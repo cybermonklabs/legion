@@ -45,8 +45,12 @@ func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliver
 	return err
 }
 
-// RecordFinalDeliveryEnd records that Envoy's role service ended a message for good, with its word for how.
+// RecordFinalDeliveryEnd records that Envoy's role service ended a message for good, with its word for how. It writes
+// behind the locks of the attempts, as RecordKeptDeliveryExpiry does.
 func RecordFinalDeliveryEnd(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryExpiry, reason string) error {
+	if err := LockRoleAttempts(ctx, tx, expiry.PostID, expiry.Role); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `
 		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, final_reason)
 		values ($1, $2, $3, $4, $5)

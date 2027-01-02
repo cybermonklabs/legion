@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -98,18 +99,23 @@ func TestTheRenewalOfClaimsRunsBesideAWriterOfTheAttemptsOfTwoIssues(t *testing.
 
 func TestTheEndOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 	const role, envelope = "kept-copy-of-a-relay", "kept-by-the-relay"
-	for _, tc := range []struct {
-		name string
-		end  func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error
-	}{
-		{"read from its notice", func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
+	fromNotice := func(finalReason string) func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
+		return func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
 			return inHolderTransaction(ctx, outbox.deps, outbox.instance, "the notice of a kept copy",
 				func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
-					written, _, err := settleKeptDelivery(ctx, outbox.deps, tx, post, bus.KeptCopyExpiry{EventID: envelope, Role: role})
+					written, _, err := settleKeptDelivery(ctx, outbox.deps, tx, post, bus.KeptCopyExpiry{EventID: envelope, Role: role, FinalReason: finalReason})
 					return written, err
 				})
-		}},
-		{"recorded before", func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		failure string
+		end     func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error
+	}{
+		{"read from its notice", model.KeptDeliveryExpiredError(false), fromNotice("")},
+		{"read from the role service's last word", rolesend.KeptEnd{FinalReason: "expired"}.Failure(), fromNotice("expired")},
+		{"recorded before", model.KeptDeliveryExpiredError(false), func(ctx context.Context, outbox *Outbox, post listenerwire.DispatchPost) error {
 			end := store.KeptDeliveryExpiry{EnvelopeID: envelope, Role: role, PostKind: post.Kind, PostID: post.ID}
 			if _, err := outbox.deps.Store.Pool.Exec(ctx, `
 				insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ($1, $2, $3, $4)`,
@@ -145,7 +151,7 @@ func TestTheEndOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 			}
 			queued := pending
 			queued.state, queued.envelope = model.DeliveryStateQueued, envelope
-			if got, want := roleAttempts(t, rig.database, post), []roleAttempt{expiredAttempt(queued)}; !slices.Equal(got, want) {
+			if got, want := roleAttempts(t, rig.database, post), []roleAttempt{expiredAttemptWith(queued, tc.failure)}; !slices.Equal(got, want) {
 				t.Errorf("the attempts are %+v, want %+v", got, want)
 			}
 		})
