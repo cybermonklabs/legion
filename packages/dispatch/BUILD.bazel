@@ -1011,6 +1011,39 @@ bun_test(
     script = "test:harness",
 )
 
+bun_script_test(
+    name = "check_limits",
+    size = "small",
+    timeout = "short",
+    command = [
+        "bun",
+        "packages/dispatch/web/scripts/check-limits.ts",
+    ],
+    data = [
+        "biome.limits.jsonc",
+        "web/scripts/change-base.ts",
+        "web/scripts/check-limits.ts",
+        ":design_lint_sources",
+        "@design_lint_base//:base",
+    ],
+    directory = "",
+    env = {"TREE_BASE_STATE": "$(rlocationpath @design_lint_base//:base)"},
+    tools = ["node"],
+)
+
+bun_test(
+    name = "check_limits_test",
+    size = "small",
+    srcs = ["scripts/check-limits.test.ts"],
+    bun_args = ["scripts/check-limits.test.ts"],
+    data = [
+        _CONTRIBUTIONS_PRELOAD,
+        "web/scripts/change-base.ts",
+        "web/scripts/check-limits.ts",
+    ],
+    script = "test:harness",
+)
+
 bun_test(
     name = "contributions_test",
     size = "small",

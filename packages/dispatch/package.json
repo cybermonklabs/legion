@@ -13,6 +13,7 @@
     "check:bundle-budget": "bun web/scripts/bundle-budget.ts dist",
     "census:structure": "bun web/scripts/census/census.ts",
     "check:modules": "bun web/scripts/check-modules.ts",
+    "check:limits": "bun web/scripts/check-limits.ts",
     "contributions": "bun web/scripts/contributions/render.ts",
     "measure:page-weight": "bun web/scripts/page-weight.ts",
     "ratchets": "bun web/scripts/ratchets/ratchets.ts",

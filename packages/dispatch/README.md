@@ -106,6 +106,12 @@ files again; give a renamed file's old and new name. With no file it writes the 
 minutes. It refuses a list with more breaches of a rule than before. Where the list conflicts with
 `main`, take `main`'s and write the files again that you changed.
 
+`bun run check:limits` compares the files of `web/src` that your change touches with the same files
+at the merge base with `origin/main`. It fails where they hold more files over 400 lines (1,000 for a
+test), or more functions over a cognitive complexity of 15, than before. What is over a limit today
+may stay so, and may be cut into parts that are still over it. The limits are in
+`biome.limits.jsonc`.
+
 From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit suite.
 Bazel groups most tests by directory and gives each group only its imported files and the
 paths it reads from `web/test-reads.bzl`. For example, run
