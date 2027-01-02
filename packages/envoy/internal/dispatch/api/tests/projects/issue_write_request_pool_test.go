@@ -44,7 +44,7 @@ type writtenTree map[string]string
 
 var hiddenInWrittenTree = []string{
 	"parent", "hidden blocker", "hidden child", "hidden waiter", "closed top", "waits for the closed top", "hidden neighbour", "hidden in a tie",
-	"hidden open child",
+	"hidden open child", "closed above",
 }
 
 func plantWrittenTree(t *testing.T, rig *testserver.PrivateProjectRig) writtenTree {
@@ -82,14 +82,16 @@ func plantWrittenTree(t *testing.T, rig *testserver.PrivateProjectRig) writtenTr
 	file("closed middle", public, "closed top")
 	file("closed low", public, "closed middle")
 	file("waits for the closed top", private, "", "closed top")
+	file("closed above", private, "")
+	file("closed below", public, "closed above")
+	file("above a hidden child", public, "")
+	file("hidden open child", private, "above a hidden child")
 	file("neighbour", public, "")
 	file("hidden neighbour", private, "")
 	file("next neighbour", public, "")
 	file("first in a tie", public, "")
 	file("hidden in a tie", private, "")
 	file("last in a tie", public, "")
-	file("above a hidden child", public, "")
-	file("hidden open child", private, "above a hidden child")
 	apitest.SeedExec(t, rig.Database, "put the hidden neighbour between the two others", `update issues set rank = first.rank || place.suffix
 		from issues first, (values ($1, 'G'), ($2, 'U'), ($3, 'm')) as place(key, suffix) where first.key = $1 and issues.key = place.key`,
 		tree["neighbour"], tree["hidden neighbour"], tree["next neighbour"])
@@ -105,7 +107,7 @@ func plantWrittenTree(t *testing.T, rig *testserver.PrivateProjectRig) writtenTr
 	for _, name := range []string{"written", "hidden child", "seen child", "closing"} {
 		move(name, "in_progress")
 	}
-	for _, name := range []string{"closed low", "closed middle", "closed top"} {
+	for _, name := range []string{"closed low", "closed middle", "closed top", "closed below", "closed above"} {
 		move(name, "done")
 	}
 	return tree
@@ -160,6 +162,7 @@ func issueWrites() []issueWrite {
 		}},
 		{"a close by a state write", "PUT /api/v2/issues/{key}/state", "closing", fields(map[string]any{"state": "done"})},
 		{"a reopening by a state write", "PUT /api/v2/issues/{key}/state", "closing", fields(map[string]any{"state": "todo"})},
+		{"a reopening by a state write below a closed issue", "PUT /api/v2/issues/{key}/state", "closed below", fields(map[string]any{"state": "todo"})},
 		{"a close by a status write", "POST /api/v2/issues/{key}/status-writes", "closing", statusWrite("closing", "done")},
 		{"a reopening by a status write", "POST /api/v2/issues/{key}/status-writes", "closing", statusWrite("closing", "todo")},
 		{"a close by a status change", "POST /api/v1/issues/{key}/status-change", "closing", fields(map[string]any{"status": "done"})},
@@ -386,6 +389,7 @@ func requireHiddenWritesHappened(t *testing.T, database *store.Store, state stri
 		"hidden child":             {"issue.stopped": 1, "issue.updated": 1},
 		"hidden waiter":            {"issue.eligibility_changed": 7},
 		"closed top":               {"issue.updated": 1, "child.status": 1},
+		"closed above":             {"issue.updated": 1, "child.status": 1},
 		"waits for the closed top": {"issue.eligibility_changed": 1},
 		"hidden in a tie":          {"issue.updated": 1},
 	} {
@@ -409,13 +413,16 @@ func requireHiddenWritesHappened(t *testing.T, database *store.Store, state stri
 		t.Errorf("while %s, the reopening did not restart the check-in on the closed top (%v)", state, err)
 	}
 	_, number, _ := strings.Cut(tree["written"], "-")
-	for what, counted := range map[string]int64{
+	counts := map[string]int64{
 		"reads that the linked pull request owes the merge window": apitest.CountRows(t, database,
 			`select count(*) from pull_request_link_reads where repo = $1 and number = $2::text::bigint`, linkedRepository, number),
-		"nodes in its project for the comment of the reopening on the closed top": apitest.CountRows(t, database, `select count(*) from comments c
+	}
+	for _, name := range []string{"closed top", "closed above"} {
+		counts["nodes in its project for the comment of the reopening on the "+name] = apitest.CountRows(t, database, `select count(*) from comments c
 			join graph_nodes n on n.kind = 'comment' and n.id = c.id::text
-			where c.issue_key = $1 and c.body like 'Dispatch moved this issue from%' and n.project_key = $2`, tree["closed top"], apitest.PrivateTestProject),
-	} {
+			where c.issue_key = $1 and c.body like 'Dispatch moved this issue from%' and n.project_key = $2`, tree[name], apitest.PrivateTestProject)
+	}
+	for what, counted := range counts {
 		if counted != 1 {
 			t.Errorf("while %s, there are %d %s, want 1", state, counted, what)
 		}
