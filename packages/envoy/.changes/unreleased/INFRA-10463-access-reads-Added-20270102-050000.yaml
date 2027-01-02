@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The reads with which our services ask what a person or a project may reach are operations of their own under
+  `/api/internal`: `GET /access/person` and, under `/projects/{key}`, `GET /membership`, `GET /repositories`, `GET /privacy`
+  and `GET /exclusion-roster`. They answer as before, except that a person read that names nobody is `400 INVALID_INPUT`
+  with the member `input`. The same reads under `/api/v2` stay as they are.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10463
