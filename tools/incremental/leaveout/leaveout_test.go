@@ -320,3 +320,20 @@ func TestTheListsAreWrittenWhereAllCouldBeRead(t *testing.T) {
 		t.Errorf("the lists are %q (%v), want %q", lists, err, want)
 	}
 }
+
+func TestATargetThatCannotRunInPartRunsWholeAndSaysWhy(t *testing.T) {
+	targets, recorded := known()
+	targets[two] = target{Tests: targets[two].Tests, Built: "as before", Whole: "its check reads the tests that ran"}
+	d := parts([]string{one, two}, targets, recorded)
+	if len(d.out) != 2 {
+		t.Errorf("with every test held %d targets are left out, want 2", len(d.out))
+	}
+	delete(recorded.Tests, "app TestC")
+	d = parts([]string{one, two}, targets, recorded)
+	if len(d.part) != 0 || !slices.Contains(d.list, two) {
+		t.Errorf("it runs %d targets in part, and the list is %q", len(d.part), d.list)
+	}
+	if said := d.report(); !strings.Contains(said, "runs      "+two+": no record holds of app TestC; it runs whole, since its check reads the tests that ran") {
+		t.Errorf("the report does not say why it runs whole:\n%s", said)
+	}
+}

@@ -50,8 +50,10 @@ if [[ -n ${tests:-} ]]; then echo '{}' > "$out"; else printf '\texample.com/plai
 	c.write("bin/gotests", "#!/bin/bash\necho \"gotests $*\" >> \"$ASKED\"; cat > /dev/null; echo 'example.com/x TestA: TestA'\n")
 	c.write("bin/incremental-engine", "#!/bin/bash\necho \"engine $1 in ${PWD##*/}\" >> \"$ASKED\"\n[[ $1 != run ]] || exit \"${ENGINE_ENDS:-0}\"\n")
 	c.write("bin/leaveout", `#!/bin/bash
-while (($#)); do case $1 in -list) list=$2 ;; -report) report=$2 ;; esac; shift; done
+echo "leaveout $*" >> "$ASKED"
+while (($#)); do case $1 in -list) list=$2 ;; -report) report=$2 ;; -parts) parts=$2 ;; esac; shift; done
 sed -i "\#^//$MODULE.*:held\$#d" "$list"; echo "some hold" > "$report"
+[[ -z ${parts:-} ]] || printf '//%s:part\tTestA\tstored pass recorded at c1\n' "$MODULE" > "$parts"
 `)
 	c.write("bin/passed", "#!/bin/bash\necho \"passed $(grep -o -- -targets <<< \"$*\" | wc -l)\" >> \"$ASKED\"\n")
 	return c
@@ -181,5 +183,45 @@ func TestAPackageOutsideAnyGoModuleIsTestedWhole(t *testing.T) {
 	want := "tests //a/one:held\ntests //a/one:changed\ntests //a/two:broken\ntests //b:held\n"
 	if err != nil || readErr != nil || !strings.Contains(asked, want) || !strings.Contains(string(report), "no package here is in a Go module") {
 		t.Errorf("the end is %v, the report %q (%v), and the programs were asked\n%s", err, report, readErr, asked)
+	}
+}
+
+// beforeBazel runs before-bazel.sh for one module, and gives what its programs were asked.
+func (c checkout) beforeBazel(environment ...string) string {
+	c.t.Helper()
+	at := filepath.Join(c.t.TempDir(), "asked")
+	c.write("list", "//a/one:held\n//a/one:changed\n//b:held\n")
+	cmd := exec.Command("bash", filepath.Join(c.root, "tools/incremental/leaveout/before-bazel.sh"), "list", "state", "report")
+	cmd.Dir = c.root
+	stand := []string{"PATH=" + filepath.Join(c.root, "bin") + ":" + os.Getenv("PATH"), "BAZEL=" + filepath.Join(c.root, "bin/bazel"), "ASKED=" + at, "BAZEL_FLAGS=--config=ci"}
+	for _, name := range []string{"RUN", "PARTS", "P", "TARGETS_OUT", "GOFLAGS"} {
+		stand = append(stand, name+"=")
+	}
+	cmd.Env = append(os.Environ(), append(stand, environment...)...)
+	cmd.Stdout, cmd.Stderr = c.t.Output(), c.t.Output()
+	if err := cmd.Run(); err != nil {
+		c.t.Fatal(err)
+	}
+	text, _ := os.ReadFile(at)
+	return string(text)
+}
+
+func TestWithPartsTheStepMakesTheRepositoryOfTheListsAndAddsToIt(t *testing.T) {
+	c := newCheckout(t)
+	if asked := c.beforeBazel("MODULE=a"); strings.Contains(asked, "-parts") {
+		t.Errorf("without PARTS leaveout was asked for parts:\n%s", asked)
+	}
+	dir := filepath.Join(t.TempDir(), "stored-passes")
+	c.beforeBazel("MODULE=a", "PARTS="+dir)
+	c.beforeBazel("MODULE=b", "PARTS="+dir)
+	want := map[string]string{
+		"REPO.bazel":  "",
+		"BUILD.bazel": "exports_files([\"lists.tsv\"])\n",
+		"lists.tsv":   "//a:part\tTestA\tstored pass recorded at c1\n//b:part\tTestA\tstored pass recorded at c1\n",
+	}
+	for name, text := range want {
+		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != text {
+			t.Errorf("%s holds %q (%v), want %q", name, got, err, text)
+		}
 	}
 }

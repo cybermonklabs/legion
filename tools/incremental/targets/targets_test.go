@@ -9,6 +9,32 @@ import (
 	"github.com/sjawhar/legion/tools/incremental/gotests/steps"
 )
 
+// wrapper.sh leaves out tests only where nothing else chooses them, so a target that chooses its tests otherwise runs whole.
+func TestATargetThatChoosesItsTestsOtherwiseRunsWhole(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"setup.sh", "wrapper.sh", "app/bus_inner", "-test.paniconexit0"}, ""},
+		{[]string{"setup.sh", "wrapper.sh", "--shard", "0", "2", "app/bus_inner"}, ""},
+		{[]string{"setup.sh", "wrapper.sh", "app/bus_inner", "-test.skip", "^(TestA|TestB)$"}, ""},
+		{[]string{"setup.sh", "wrapper.sh", "app/bus_inner", "-test.skip=^(TestA)$"}, ""},
+		{[]string{"setup.sh", "wrapper.sh", "--check", "check.sh", "app/bus_inner"}, "its check reads the tests that ran"},
+		{[]string{"setup.sh", "wrapper.sh", "--tagged", "tagged", "smoke", "app", "app/bus_inner"}, "it runs the tests of a tag"},
+		{[]string{"setup.sh", "wrapper.sh", "app/bus_inner", "-test.run", "^TestA$"}, "its tests are chosen by name"},
+		{[]string{"setup.sh", "wrapper.sh", "app/bus_inner", "-test.skip", "^TestA"}, "its own -test.skip is no list of names"},
+		{[]string{"setup.sh", "wrapper.sh", "app/bus_inner", "-test.skip=^(A)$", "-test.skip=^(B)$"}, "it has more than one -test.skip"},
+	} {
+		if got := whole(c.args); got != c.want {
+			t.Errorf("%q: %q, want %q", c.args, got, c.want)
+		}
+	}
+	got := targetOf(&steps.Answer{Starts: []string{"setup.sh", "wrapper.sh", "--check", "check.sh", "app/bus_inner"}, Lists: []string{"-pkgname", "app/bus"}}, "", nil, map[string][]string{"app/bus": {"TestA"}})
+	if got.Whole != "its check reads the tests that ran" {
+		t.Errorf("the target says %q of why it runs whole", got.Whole)
+	}
+}
+
 // The same patterns as go test has to choose the same tests: what is below a test stands behind a slash, and brackets hold both signs back.
 func TestTheArgumentsChooseWhatGoTestChooses(t *testing.T) {
 	all := []string{"TestA", "TestAB", "TestB", "ExampleC"}

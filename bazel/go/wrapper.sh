@@ -176,6 +176,102 @@ elif [ -n "$shards" ]; then
   echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$GO_TEST_SHARD_TESTS") of the $(wc -l < "$GO_TEST_DECLARED_TESTS") tests $inner declares" >&2
 fi
 
+# Stored passes: <package>/<name>_stored_passes.tsv in the runfiles names the tests that a stored pass
+# still holds for (bazel/go/stored_passes.bzl), one a line, with why after a tab. They are left out by
+# one -test.skip '^(...)$', merged with the target's own, and each is said with why in the log and in
+# left-out-tests.tsv of the undeclared outputs. Only their names are checked here: each must be a test
+# that the inner declares, or no test runs. Where the target chooses its tests in another way, it runs
+# whole. Where nothing is left but left-out tests, the inner does not start.
+stored_target=${LEGION_CASE_CAP_TARGET:-} stored_file='' stored_whole=''
+case $stored_target in
+  //*:*)
+    stored_at=${stored_target#//}
+    stored_file=${LEGION_GO_CASE_RUNFILES:-${TEST_SRCDIR:-}}/${TEST_WORKSPACE:-_main}/${stored_at%%:*}/${stored_at#*:}_stored_passes.tsv ;;
+esac
+if [ -n "$stored_file" ] && [ -s "$stored_file" ]; then
+  own_run=0 own_skips=0 own_skip='' own_names=''
+  for arg in "$@"; do
+    if [ "$own_skips" = next ]; then own_skips=1 own_skip=$arg; continue; fi
+    case $arg in
+      --|-) break ;;
+      -test.run|--test.run|-test.run=*|--test.run=*) own_run=1 ;;
+      -test.skip|--test.skip) [ "$own_skips" = 0 ] && own_skips=next || own_skips=2 ;;
+      -test.skip=*|--test.skip=*) [ "$own_skips" = 0 ] && own_skips=1 own_skip=${arg#*=} || own_skips=2 ;;
+    esac
+  done
+  case $own_skip in
+    '') ;;
+    '^('*')$') own_names=${own_skip#'^('} own_names=${own_names%')$'} ;;
+    *) own_names='|' ;;
+  esac
+  case $own_names in *[!A-Za-z0-9_\|]*|'|'*|*'|'|*'||'*) own_names='|' ;; esac
+  if [ -n "$check" ]; then stored_whole="its check $check reads the tests that ran"
+  elif [ -n "$tag" ]; then stored_whole="it runs the tests of the tag $tag"
+  elif [ -n "$native" ]; then stored_whole="it runs through the adapter $native"
+  elif [ -n "${TESTBRIDGE_TEST_ONLY:-}" ] || [ -n "$shard_filter" ] || [ "$own_run" = 1 ]; then stored_whole="its tests are chosen by name"
+  elif [ "$own_skips" != 0 ] && [ "$own_skips" != 1 ]; then stored_whole="it has more than one -test.skip"
+  elif [ "$own_names" = '|' ]; then stored_whole="its own -test.skip is no list of names"
+  fi
+  if [ -n "$stored_whole" ]; then
+    echo "wrapper.sh: $stored_target: runs whole in spite of $(wc -l < "$stored_file") stored passes: $stored_whole" >&2
+  else
+    stored_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}}
+    mkdir -p "$stored_dir"
+    declared=${GO_TEST_DECLARED_TESTS:-$stored_dir/declared-tests.txt} here=${GO_TEST_SHARD_TESTS:-$declared}
+    if [ -z "${GO_TEST_DECLARED_TESTS:-}" ] &&
+      ! GO_TEST_WRAP=0 GORACE="${GORACE:+$GORACE }atexit_sleep_ms=0" "$inner" -test.list '^(Test|Fuzz|Example)' > "$declared"; then
+      echo "wrapper.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
+      exit 1
+    fi
+    export GO_TEST_LEFT_OUT_TESTS="$stored_dir/left-out-tests.tsv"
+    : > "$GO_TEST_LEFT_OUT_TESTS"
+    names='' left=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      name=${line%%"	"*} why=${line#"$name"}
+      why=${why#"	"}
+      case $name in
+        ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) name="'$name'" ;;
+      esac
+      if ! grep -qxF -- "$name" "$declared"; then
+        echo "wrapper.sh: $stored_target: the stored passes name $name, which is no test of $inner, so the list is wrong and no test ran" >&2
+        exit 1
+      fi
+      grep -qxF -- "$name" "$here" || continue
+      names=${names:+$names|}$name left=$((left + 1))
+      printf '%s\t%s\n' "$name" "${why:-a stored pass holds}" >> "$GO_TEST_LEFT_OUT_TESTS"
+    done < "$stored_file"
+    echo "wrapper.sh: $stored_target: leaves out $left of its $(wc -l < "$here") tests, each by a stored pass that still holds" >&2
+    while IFS="	" read -r name why; do
+      echo "wrapper.sh: left out $name: $why" >&2
+    done < "$GO_TEST_LEFT_OUT_TESTS"
+    if [ "$left" -gt 0 ]; then
+      still=$(printf '%s\n' "$names" "$own_names" | tr '|' '\n' | awk 'NF' | grep -cvxF -f - "$here" || true)
+      if [ "$still" = 0 ]; then
+        echo "wrapper.sh: $stored_target: every test that would run is left out, so the inner does not start" >&2
+        exit 0
+      fi
+      pattern="^(${own_names:+$own_names|}$names)\$"
+      if [ -z "$own_skip" ]; then
+        set -- -test.skip "$pattern" "$@"
+      else
+        count=$# done=0
+        while [ "$count" -gt 0 ]; do
+          arg=$1
+          shift
+          count=$((count - 1))
+          case $done:$arg in
+            0:--|0:-) done=1 ;;
+            0:-test.skip|0:--test.skip) set -- "$@" "$arg" "$pattern"; shift; count=$((count - 1)); done=1; continue ;;
+            0:-test.skip=*|0:--test.skip=*) set -- "$@" "${arg%%=*}=$pattern"; done=1; continue ;;
+          esac
+          set -- "$@" "$arg"
+        done
+      fi
+      zero_case="no case ran of the $still tests that no stored pass holds"
+    fi
+  fi
+fi
+
 if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then
   left=$((LEGION_DEADLINE_END - $(date +%s) - 1))
   export TEST_TIMEOUT=$((left > 0 ? left : 1))

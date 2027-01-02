@@ -2,6 +2,7 @@ load("@rules_itest//:itest.bzl", "service_test", "service_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "SERVICES", "service_env", "service_test_tags")
+load("//bazel/go:stored_passes.bzl", "stored_passes")
 load("//bazel/sh:defs.bzl", "deadline_test", "service_deadline_test", "test_tags")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 
@@ -63,7 +64,9 @@ def parts_suite(name, parts):
     )
 
 def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
-    """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment."""
+    """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment.
+
+    Each leg has `<leg>_stored_passes.tsv` in its data, the tests that it leaves out (bazel/go/stored_passes.bzl)."""
     tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
     if shards:
         # Bazel fills a suite without `tests` by its tags once it has read the whole BUILD file, so a part
@@ -83,7 +86,9 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
             runner_args += ["--check", "$(rootpath %s)" % check]
             runner_data.append(check)
         src = _GO_WRAPPER
-        run_data = merge_data([":" + inner], merge_data(runner_data, data))
+        passes = public_name + "_stored_passes"
+        stored_passes(name = passes, target = "//%s:%s" % (native.package_name(), public_name), tags = ["manual"], testonly = True, visibility = ["//visibility:private"])
+        run_data = merge_data([":" + inner, ":" + passes], merge_data(runner_data, data))
         args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
         declared = go_case_cap(public_name, public.get("env") or {}, run_data, case_caps)
         if shards and shards > 1:

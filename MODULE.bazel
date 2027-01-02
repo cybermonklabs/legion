@@ -119,6 +119,11 @@ go_module_proxy_repository(
     kind = "graph",
 )
 
+stored_passes_repository = use_repo_rule("//bazel/go:stored_passes.bzl", "stored_passes_repository")
+
+# No stored pass here; before-bazel.sh gives its own with --override_repository (bazel/go/stored_passes.bzl).
+stored_passes_repository(name = "stored_passes")
+
 pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
 
 pinned_go_module_proxy(
