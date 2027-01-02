@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An issue's events, in its history and live, and the parked work of `GET /priorities` list a strategic priority
+  that an issue inherits only where the reader sees each issue that it comes through, as the issue's own read does.
+time: 2027-01-02T07:30:00Z
+custom:
+  Issue: INFRA-9224
