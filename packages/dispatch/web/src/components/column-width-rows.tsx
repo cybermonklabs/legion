@@ -89,7 +89,7 @@ export function ColumnWidthRows({
     >
       {entries.map((entry) => (
         <div
-          className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded px-2 py-1 ${surfaceMutedHoverBg}`}
+          className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md px-2 py-1 ${surfaceMutedHoverBg}`}
           data-columns-menu-entry=""
           key={entry.id}
         >
