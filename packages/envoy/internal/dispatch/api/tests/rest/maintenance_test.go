@@ -115,9 +115,6 @@ func TestAFullRepeatQueueLeavesEveryOtherSweepItsTime(t *testing.T) {
 	records := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"}, apitest.SeededSearchRecord{CallerID: "alice"})
 	apitest.AgeSearchRecord(t, database, records[0], "91 days")
 	rig.Exec(`insert into embeddings_write_counts (class, n, at) values ('insert', 7, now() - interval '36 days')`)
-	rig.Exec(`insert into meaning_vectors (project_key, kind, id, owner_id, model, embedding)
-		values ('GONE', 'document_block', 'gone#b1', 'gone', 'test', array_fill(0.01::real, array[1536])::halfvec(1536))`)
-	rig.Exec(`delete from meaning_vectors_repeat_queue`)
 	const queued, perPass = 150, 3
 	rig.Exec(`insert into meaning_vectors_repeat_queue (kind, owner_id)
 		select 'document_block', gen_random_uuid()::text from generate_series(1, $1)`, queued)
@@ -135,15 +132,12 @@ func TestAFullRepeatQueueLeavesEveryOtherSweepItsTime(t *testing.T) {
 	pass, stop := core.WithSweepCutoffForTest(t.Context(), ticks, usecases.MaintenanceSweepInterval)
 	defer stop()
 	usecases.MaintenancePassForTest(pass, storetest.Traced(t, database.Pool, trace, nil))
-	if left := rig.Count(`select count(*) from meaning_vectors_repeat_queue where owner_id <> 'gone'`); marked != perPass || pass.Err() == nil || left < queued-perPass {
+	if left := rig.Count(`select count(*) from meaning_vectors_repeat_queue`); marked != perPass || pass.Err() == nil || left < queued-perPass {
 		t.Fatalf("control: the pass marked %d owners, ended with %v and left %d queued; want %d, its cutoff, and a queue still full",
 			marked, pass.Err(), left, perPass)
 	}
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
 		t.Errorf("the pass left the search records %v, want the one of today alone, %s", left, records[1])
-	}
-	if left := rig.Count(`select count(*) from meaning_vectors`); left != 0 {
-		t.Errorf("the pass left %d stale meaning vector copies, want none", left)
 	}
 	if left := rig.Count(`select count(*) from embeddings_write_counts`); left != 0 {
 		t.Errorf("the pass left %d write counts of 36 days ago, want none", left)
@@ -160,7 +154,7 @@ func TestEachSweepThatTheEndOfItsPassCutsOffIsNamedInTheLogOnce(t *testing.T) {
 		{name: "the end of the pass", want: []string{
 			"idempotency keys", "invocations", "DPoP proofs", "issue continuations", "going requests",
 			"command-bar run recovery", "command-bar run retention", "meaning vector owner repair",
-			"stale meaning vector copies", "search records", "embeddings write counts", "unlisted recipients",
+			"search records", "embeddings write counts", "unlisted recipients",
 			"meaning vector repeats",
 		}},
 		{name: "a shutdown", shutdown: true},

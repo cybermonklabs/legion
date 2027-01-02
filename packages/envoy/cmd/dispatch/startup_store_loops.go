@@ -98,9 +98,6 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobSearchCounts, func() {
 		search.RunSearchCounts(ctx, database, leases.jobs[jobSearchCounts], startup.fillPause(database.Pool, bm25CountsPauseLines), startup.serving, boot.LeaseInterval)
 	})
-	runner.startJob(jobAnchorArtifactSpellingFill, func() {
-		documents.RunAnchorArtifactSpellingFill(ctx, documentService, leases.jobs[jobAnchorArtifactSpellingFill], boot.LeaseInterval)
-	})
 	runner.startJob(jobIndexRetirement, func() {
 		indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)
 	})

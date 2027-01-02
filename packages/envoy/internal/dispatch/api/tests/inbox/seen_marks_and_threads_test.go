@@ -59,7 +59,6 @@ func newSeenRig(t *testing.T) seenRig {
 		seenSessions[countsPublicProject], countsPublicProject, seenSessions[countsPrivateProject], countsPrivateProject)
 	apitest.SeedExec(t, database, "the sessions' people", `insert into session_owners (session_id, login) values ($1, 'carol'), ($2, 'alice')`,
 		seenSessions[countsPublicProject], seenSessions[countsPrivateProject])
-	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	return seenRig{handler: handler, database: database, deps: deps, agentOf: served.AgentOf}
 }
 

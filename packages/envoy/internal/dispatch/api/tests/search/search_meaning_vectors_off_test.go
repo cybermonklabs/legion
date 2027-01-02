@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -34,8 +33,7 @@ import (
 // statement finds neither.
 //
 // With the arms off only the read side goes dark: in each off case a hiding write still deletes its
-// owner's copies in its own transaction, and the maintenance pass's stale-copy sweep still deletes a
-// stale copy. So a partition is current when the arms are turned on.
+// owner's copies in its own transaction. So a partition is current when the arms are turned on.
 //
 // The control is the same search on a server with every arm on: its queue reads
 // the small project exactly and walks the large one's graphs, recorded read, names +vectors, and
@@ -299,18 +297,14 @@ func TestTheArmsSettingOnAnswersCommentsAndDocumentsAsOffDoes(t *testing.T) {
 
 func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	t.Helper()
-	ctx := context.Background()
-	count := func(sql string, arguments ...any) int {
+	copiesOf := func(owner string) int {
 		t.Helper()
 		var n int
-		if err := w.database.Pool.QueryRow(ctx, sql, arguments...).Scan(&n); err != nil {
+		if err := w.database.Pool.QueryRow(context.Background(),
+			`select count(*) from meaning_vectors where project_key = $1 and owner_id = $2`, w.project, owner).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
-	}
-	copiesOf := func(owner string) int {
-		t.Helper()
-		return count(`select count(*) from meaning_vectors where project_key = $1 and owner_id = $2`, w.project, owner)
 	}
 	if n := copiesOf(w.comment); n == 0 {
 		t.Fatal("the comment has no copy before its delete, so the hide reads nothing")
@@ -318,16 +312,5 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+w.comment, nil, "alice")
 	if n := copiesOf(w.comment); n != 0 {
 		t.Errorf("with the arms off the comment's delete left %d copies in %s, want none", n, w.project)
-	}
-	const stale = "5c5c5c5c-5c5c-45c5-85c5-5c5c5c5c5c5c"
-	apitest.SeedExec(t, w.database, "plant a stale copy", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-		select project_key, kind, $2 || '#b1', $2, author_kind, model, embedding from meaning_vectors
-		 where project_key = $1 and kind = 'document_block' limit 1`, w.project, stale)
-	if n := copiesOf(stale); n != 1 {
-		t.Fatalf("the planted stale copy stands %d times, want once", n)
-	}
-	usecases.MaintenancePassForTest(ctx, w.database.Pool)
-	if n := copiesOf(stale); n != 0 {
-		t.Errorf("with the arms off the maintenance pass left the stale copy (%d), want it deleted", n)
 	}
 }

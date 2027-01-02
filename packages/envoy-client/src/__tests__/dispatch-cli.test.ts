@@ -1660,16 +1660,21 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  test("dispatch results has no option --reads, and refuses it before any request", async () => {
-    const refused = await run(
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
-      omp
-    );
-    expect(refused.code, refused.stdout).toBe(2);
-    expect(refused.stdout).toContain("--reads");
-    expect(specResultQueries).toEqual([]);
-    expect(requests).toEqual([]);
-  });
+  test.each(["--reads", "--no-reads"])(
+    "dispatch results refuses %s before any request, and names the command that lists the results",
+    async (flag) => {
+      const refused = await run(
+        ["results", flag, "--project", "ACME", "--commit", SPEC_COMMIT],
+        omp
+      );
+      expect(refused.code, refused.stdout).toBe(2);
+      expect(refused.stdout).toContain(`${flag} is no flag of dispatch results any more`);
+      expect(refused.stdout).toContain("dispatch results --project KEY --commit SHA");
+      expect(refused.stdout).not.toContain("unknown flag");
+      expect(specResultQueries).toEqual([]);
+      expect(requests).toEqual([]);
+    }
+  );
 
   test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
     const results = Array.from({ length: 205 }, (_, i) =>

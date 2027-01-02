@@ -674,7 +674,6 @@ order:
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass moved-posts-copy` (until the copy is done),
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
-  `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass person-nodes-fill` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
@@ -1130,17 +1129,6 @@ before its request started, which logs at INFO and counts under `send_window` (a
 role's holder, which logs at INFO (above), a mention of the earlier comment that is still being sent,
 which no log line shows, or a NATS server that refuses the outbox's inbox, while which the outbox
 sends nothing and `/healthz` names the refusal in `outbox_inbox_refused`.
-
-A server process with the role `worker` looks at its start for copies of comments that a build
-without delivery intents still owes. Where it finds any, it logs one ERROR with two counts and goes
-on. `fallback_copies` counts the copies of a mention that such a build held back, which are never
-sent. `comment_events` counts the unpublished events of new comments that go out as ordinary copies,
-so a session that already has the mention can see the comment twice. Nothing settles a held copy any
-more, so each such start logs the ERROR again until this statement gives those copies up:
-
-```sql
-update comment_fallback_copies set settled_at = now() where settled_at is null;
-```
 
 Two counters count writes that met another write in Postgres, labelled `route`, the method and the pattern.
 `envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
@@ -1927,10 +1915,10 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker`, `rooms,worker`, `api,worker` or `all` | 140 | 50 |
+| `worker`, `rooms,worker`, `api,worker` or `all` | 139 | 49 |
 
-All 50 lease callers run in `worker`.
-They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
+All 49 lease callers run in `worker`.
+They include the key fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
 The two take-over intakes use four for their holds and renewals, and the standalone CI record watch uses two for its hold and renewal when the delivery intake has no GitHub reader.
@@ -2086,7 +2074,7 @@ files and configuration that its servers will use:
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the copy of the moved posts, which makes each stored message a comment,
    the copy of what messages say about their writers,
-   the workflow step order fill, the workflow task attempt keys fill,
+   the workflow task attempt keys fill,
    the `person_nodes` fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
@@ -2461,17 +2449,13 @@ What most of the release passes leave, and how some of them fail:
   Where one post alone meets it, `migrate` logs that post as `stopped_at` and goes on, the row stays open,
   and there is no receipt until a later release has brought the rest.
   With the receipt, `migrate` logs "the pass has its receipt" and `"pass":"moved-post-writers-copy"`.
-- The workflow step order fill indexes runs stored before the triggers were installed. It commits
-  each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
-  again with the same database. The triggers index writes from serving versions while the fill runs.
-  The starting server serves only `/livez`, `/readyz`, and `/metrics` while it
-  waits for prerequisites. `/readyz` names `pass workflow-step-order-fill` while the fill is incomplete.
+- Triggers keep the order of the workflow steps in `workflow_step_order`.
 
   If a logical replication subscriber receives both source and projection rows, disable the
   workflow step order triggers on the subscriber before applying rows. The triggers also fire in
   replica sessions and would recreate the projection rows the publisher sends. For a data-only
-  restore that includes the projection, restore the source, projection and `workflow_step_fill`
-  singleton from the same snapshot with the triggers disabled. Restore their `ENABLE ALWAYS`
+  restore that includes the projection, restore the source and the projection
+  from the same snapshot with the triggers disabled. Restore their `ENABLE ALWAYS`
   mode before letting the restored database accept writes.
 
   The step count and first-run views are derived from `workflow_step_order`.

@@ -186,7 +186,6 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	hidden := testserver.SeedProject(t, rig, apitest.PrivateTestProject, "Hidden")
 	apitest.SeedExec(t, rig.Database, "one project made private", `update projects set owner = 'alice', visibility = 'private' where key = $1`, hidden.Key)
 	apitest.SeedPeople(t, rig.Database, person)
-	apitest.SeedExec(t, rig.Database, "the sessions' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, rig.Database, "a session of the project the person sees", `insert into session_projects (session_id, project_key) values ('ses-seen', $1)`, own.Key)
 	rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+own.Issue+"/comments", map[string]any{"body": "It is in dispatch://" + own.Key + "/artifact/notes-md."})
 	parent := apitest.CreatedIssue(t, "file a parent", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": own.Key, "title": "The parent", "spec": "# The parent\n\n:::requirement{#r1}\nIt opens.\n:::\n", "force": true})).Key
