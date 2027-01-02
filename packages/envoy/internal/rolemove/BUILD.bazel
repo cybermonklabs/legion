@@ -32,6 +32,7 @@ go_test(
     size = "small",
     srcs = [
         "apart_test.go",
+        "cleanup_test.go",
         "moves_test.go",
         "rules_test.go",
         "scenes_test.go",

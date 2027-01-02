@@ -18,6 +18,7 @@ const (
 	moving   = "moving"
 	theLane  = "the lane"
 	noMark   = -1
+	receipt  = -2
 )
 
 type step struct {
@@ -38,7 +39,7 @@ type world struct {
 	MailCut     byName[cutoff]
 	RoleCut     byName[[]value]
 	Box         byName[[]entry]
-	Ended       []string
+	Ended, Read []string
 	Stored      []string
 	Holder      byName[holder]
 }

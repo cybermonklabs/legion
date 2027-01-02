@@ -4765,6 +4765,28 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What nobody can tell is an answer of its own and the zero value: a caller hears "try again" then, and an act without a caller holds still.
   A copy in a mailbox that a mover wrote names the number of its move in `rolelease.CopyRecord`, and the service ends it for its age only while the service serves the group.
 
+- A move deletes or covers a message on the side that the group leaves only if the other side has it, or knows that it was read or has ended.
+  A server can lead during the stop that lacks messages which it once had, and nothing in its answers shows that.
+  So the clean-up reads that side once more, from the place that stood before the move, and asks the other side about each message that it does not find there.
+  What the other side never had goes there late, with an alarm, and only then does the mover delete anything or mark a lane as done.
+  Apart from a copy of its own try, the mover asks for no other deletion, also where it expects a refusal: a leader that has lost the file of a copy refuses, and a server that has the file deletes it all the same.
+  A copy of an earlier try or an earlier move stays at the service, with an alarm too, where the listeners do not know its message, and it still counts as unread.
+  If the service has noted the end of such a copy, it stays until the service has told the sender.
+  If one of two copies of a message has ended, the move carries neither. It tells the sender and deletes the other copy, where that one lies at the service.
+  The copy that has ended can be gone by then. So before its first copy, the mover asks the side that the group leaves about each message that senders stored on the other side, and each later reading answers that too. The role service answers from the outcomes, and the listeners from what they are done with.
+  The clean-up leaves a copy whose end the service has noted to the service, which tells the sender first, unless the listeners know the message: then it deletes the copy, and nobody hears of an end. Such copies are the last that it deletes: if the mover ends between two deletions, they still tell the next one that no other copy of the message may go over.
+  These cases are left open:
+  - A server lacks messages and leads from the stop until the clean-up. Nobody finds these messages. In a move to the service, the mover takes them for read, and it also deletes the copies that it had made of them before the stop.
+  - A sender that got no answer at the listener sends its message again after the move. The service then has two copies of it, under two ids, and each one ends on its own. If one has ended and its sender has heard so, the holder can still get the other one, until the next move.
+  - A message has ended on the side that the group goes to, its copy is gone there, and another copy lies unread on the side that the group leaves. The mover does not ask for such an end, since what the listeners are done with can also have moved. So that copy goes over, as it would also have reached the holder without the move.
+  - A mover to the service ends after it opened that side and before its clean-up. The next start does not know the former place, so it does not look for messages that the new place covers.
+  - A mover ends after it sent a late copy and before its last record. If the holder has read the copy by then, or the write lands only later, the next start sends the message again under the same message id.
+  - A message is read at the listener between a try that was given up and the next one, and the listeners cannot tell that any more. It can come a second time after the move. If nobody holds the role then, its sender can hear that it ended unread.
+  - Two different records of a group stand under one number after a move to the service that was never finished. A message that this move had copied, and that was read at the listener since, comes a second time.
+  - The leader of the leases lacks a lease before the mover has seen its holder. The role then arrives without a holder, and its session hears at its next call that it has to claim again.
+  - After a way back, the log names only the session of a sender. So the notice of a later end does not reach the lane of a daemon, and an operator without a session hears nothing.
+  - The role service's leader lists a copy and cannot delete it, because it has lost the file. If the other side has the message, or its end is written, the mover names the copy at its end and goes on. After a later move to the service the message can come a second time under the same message id, or its sender can hear that it ended unread.
+
 - The stores of the role service can stand on two sets of NATS servers that have no link, and `topology.ServersOf` says on which set a store stands.
   `rolestore.OpenLog` and `rolestore.OpenNative` each open the stores of one set, and a test compares them with that table.
   The leases, the links, the outcomes and the role mail stand on the servers of `NATIVE_NATS_URLS`, where the agents read them.

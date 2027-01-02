@@ -540,7 +540,7 @@ func TestAMessageThatComesLateAndThatNobodyCanReadIsNamed(t *testing.T) {
 	t.Parallel()
 	for from, words := range map[rolelease.Side][]string{
 		rolelease.SideService:  {"no server can read", "late", sender},
-		rolelease.SideListener: {"lists 2", "gives 1"},
+		rolelease.SideListener: {"lists 1", "gives 0"},
 	} {
 		s := served(t, from, 1)
 		r := s.start(other(from))
@@ -603,7 +603,12 @@ func TestTheNextStartFinishesTheSecondLook(t *testing.T) {
 					for s.w.Late() > 0 {
 						s.w.Land(0)
 					}
-					if got := s.waiting(other(from)); !slices.Equal(got, []string{"m2", "late"}) {
+					got, want := s.waiting(other(from)), []string{"m2", "late"}
+					if fate == rolemovetest.Late && i == 0 {
+						// This copy lands beside the one of the next start, under the same message id.
+						want = append(want, "late")
+					}
+					if !slices.Equal(got, want) {
 						s.fail("killed at write %d, %v wait at the %s", i, got, other(from))
 					}
 					if s.failed {
@@ -985,7 +990,7 @@ func changed(r *runner, side rolelease.Side) *changedOnce {
 }
 
 // TestThePlaceCoversNoMoreThanTheShortestList has a message that lands in the stop, after the list of its number and before
-// the other lists of the log.
+// the other lists of the log. The mover that cleans up is another one, which reads the log by the new place alone.
 func TestThePlaceCoversNoMoreThanTheShortestList(t *testing.T) {
 	t.Parallel()
 	for _, role := range fourRoles() {
@@ -994,24 +999,25 @@ func TestThePlaceCoversNoMoreThanTheShortestList(t *testing.T) {
 		log := changed(r, rolelease.SideListener)
 		store := s.w.Listener.MailStore(role)
 		landed := false
-		for !s.step(r) {
-			if r.State.Step != rolemove.StepRest || landed {
-				continue
-			}
-			log.change = func(read *rolemove.SideRead) {
-				if landed = !slices.ContainsFunc(s.w.Listener.Mail(), isID("late")); landed {
-					s.put(rolelease.SideListener, role, "late")
-				}
-				mail := s.w.Listener.Mail()
-				for i := range read.Positions {
-					if p := &read.Positions[i]; p.Store != store {
-						p.Sequence, p.At = mail[len(mail)-1].Sequence+uint64(i), s.now
+		s.until(r, func(d rolemove.Decision) bool {
+			if d.State.Step == rolemove.StepRest && !landed {
+				log.change = func(read *rolemove.SideRead) {
+					if landed = !slices.ContainsFunc(s.w.Listener.Mail(), isID("late")); landed {
+						s.put(rolelease.SideListener, role, "late")
+					}
+					mail := s.w.Listener.Mail()
+					for i := range read.Positions {
+						if p := &read.Positions[i]; p.Store != store {
+							p.Sequence, p.At = mail[len(mail)-1].Sequence+uint64(i), s.now
+						}
 					}
 				}
 			}
-		}
-		if got := s.waiting(rolelease.SideService); r.last.End != rolemove.EndDone || !landed || !slices.Equal(slices.Sorted(slices.Values(got)), []string{"late", "m2"}) {
-			s.fail("%q: %s, and there wait %v", r.last.End, r.last.Cause, got)
+			return d.State.Step == rolemove.StepClean
+		})
+		s.ends(s.start(rolelease.SideService), rolemove.EndDone)
+		if got := s.waiting(rolelease.SideService); !landed || !slices.Equal(slices.Sorted(slices.Values(got)), []string{"late", "m2"}) {
+			s.fail("at the service wait %v", got)
 		}
 	}
 }
@@ -1055,6 +1061,27 @@ func TestAReadingThatIsShortIsTakenOnceMore(t *testing.T) {
 				s.fail("short at step %d: %q after %d stops, %s", step, r.last.End, stops, r.last.Cause)
 			}
 		}
+	}
+}
+
+// TestAShortReadingInTheCleanUpIsTakenOnceMore has the first reading after each write short.
+func TestAShortReadingInTheCleanUpIsTakenOnceMore(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 1)
+		r := s.start(other(from))
+		short := changed(r, from)
+		s.until(r, atStep(rolemove.StepClean))
+		lists := func(read *rolemove.SideRead) { read.Positions[0].Listed++ }
+		for short.change = lists; r.State.Step == rolemove.StepClean; {
+			if r.waits {
+				short.change = lists
+			}
+			if s.step(r); r.last.Alarm {
+				s.fail("from the %s: %s", from, r.last.Cause)
+			}
+		}
+		s.quietly(r)
 	}
 }
 

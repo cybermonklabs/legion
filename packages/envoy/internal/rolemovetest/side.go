@@ -1,6 +1,7 @@
 package rolemovetest
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,17 +19,25 @@ import (
 
 const leaseValues = 3
 
-// Side is one side's stores. A test changes Gaps and Limit before a mover reads: Limit is the largest frame that the
-// side takes, and 0 for any.
+// Side is one side's stores. A test changes Gaps, Limit, Lacks, Keeps, Loses and ShowsDone before a mover reads: Limit is
+// the largest frame that the side takes, and 0 for any. Lacks names the messages that the leader has lost with a part of
+// its stream. No reading shows or counts them, and the positions cover them all the same. Keeps names those that it cannot
+// delete. Loses does so too, but another server deletes them, and the next reading lacks them. ShowsDone has a reading of
+// the log show what the place of the request covers, as a listener may.
 type Side struct {
-	Gaps  []rolemove.Gap
-	Limit int
+	Gaps      []rolemove.Gap
+	Limit     int
+	Lacks     func(rolemove.Message) bool
+	Keeps     func(rolemove.Message) bool
+	Loses     func(rolemove.Message) bool
+	ShowsDone bool
 
 	world   *World
 	is      rolelease.Side
 	silent  bool
 	lists   uint8
 	streams []*stream
+	gone    []rolemove.Message
 	holders *holders
 	lanes   map[string]rolemove.Lane
 	told    []rolelease.Notice
@@ -139,6 +148,9 @@ func (s *Side) Send(e rolemove.Message, cutoff uint64) rolemove.WriteResult {
 	s.world.mu.Lock()
 	defer s.world.mu.Unlock()
 	e.Store = s.MailStore(e.Role)
+	if s.is == rolelease.SideListener {
+		e = inTheLog(e)
+	}
 	if value, _ := newest(s.cutoff(e.Store)); value.Revision != cutoff {
 		return refused("wrong last sequence")
 	}
@@ -167,7 +179,7 @@ func (s *Side) put(e rolemove.Message) rolemove.WriteResult {
 func (s *Side) Mail() []rolemove.Message {
 	s.world.mu.Lock()
 	defer s.world.mu.Unlock()
-	return s.mail()
+	return slices.DeleteFunc(s.mail(), s.isOver)
 }
 
 func (s *Side) mail() []rolemove.Message {
@@ -178,17 +190,22 @@ func (s *Side) mail() []rolemove.Message {
 	return mail
 }
 
-// Take takes each copy of a message away, as a receipt does. It says whether there was one.
+// Take takes each copy of a message away, as a receipt does, and as the word of its end does. It says whether there was
+// one.
 func (s *Side) Take(which func(rolemove.Message) bool) bool {
 	s.world.mu.Lock()
 	defer s.world.mu.Unlock()
-	found := false
+	before := len(s.gone)
 	for _, from := range s.streams {
-		before := len(from.messages)
-		from.messages = slices.DeleteFunc(from.messages, which)
-		found = found || len(from.messages) < before
+		from.messages = slices.DeleteFunc(from.messages, func(e rolemove.Message) bool {
+			takes := which(e)
+			if takes {
+				s.gone = append(s.gone, e)
+			}
+			return takes
+		})
 	}
-	return found
+	return len(s.gone) > before
 }
 
 // Change changes each message that which names. A mark at the listener takes a sequence of the log, which change gets.
@@ -280,6 +297,32 @@ func (s *Side) Told() []rolelease.Notice {
 	return slices.Clone(s.told)
 }
 
+// isCovered says whether the place of a request covers a message in the log.
+func (s *Side) isCovered(e rolemove.Message, request rolemove.ReadRequest) bool {
+	return s.is == rolelease.SideListener && request.Place.Done(e.Sequence, e.At, e.StoredID)
+}
+
+// endedAs is the id under which the side still knows a message that was read or has ended. The role service notes the end
+// under the id that the copy is stored under, and the copy goes with its name. In the log the copy stays.
+func (s *Side) endedAs(e rolemove.Message) string {
+	if s.is == rolelease.SideService {
+		return e.StoredID
+	}
+	return cmp.Or(e.Name, rolelease.CopyID(e.Record.From, e.ID, e.Role))
+}
+
+// isOver says whether the lanes of a message's role are done with it. A mover marks them so for what it has carried over.
+func (s *Side) isOver(e rolemove.Message) bool {
+	hasLane := false
+	for _, lane := range s.lanes {
+		if lane.Role == e.Role && lane.Through < e.Sequence {
+			return false
+		}
+		hasLane = hasLane || lane.Role == e.Role
+	}
+	return hasLane
+}
+
 // Read implements rolemove.Side.
 func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.SideRead {
 	s.world.mu.Lock()
@@ -306,12 +349,18 @@ func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.Si
 	}
 	read.Cutoffs = append(read.Cutoffs, rolemove.CutoffRead{Store: s.HolderStore(), Values: slices.Clone(s.holders.cutoff), Keeps: keeps})
 	s.lists++
+	var over []rolemove.Message
 	for i := range uint8(topology.RoleMailStreams) {
 		store := s.mailStore((i + s.lists) % uint8(topology.RoleMailStreams))
 		from := s.stream(store)
 		position := rolemove.Position{Store: store, Sequence: from.last, At: from.at}
 		for _, e := range from.messages {
-			if !isOurs(e.Role) || e.Store != store {
+			isLeftOut := s.isCovered(e, request) && !s.ShowsDone
+			if !isOurs(e.Role) || e.Store != store || isLeftOut || s.Lacks != nil && s.Lacks(e) {
+				continue
+			}
+			if s.isOver(e) {
+				over = append(over, e)
 				continue
 			}
 			position.Listed++
@@ -333,6 +382,11 @@ func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.Si
 		read.Positions = append(read.Positions, position)
 		if s.is == rolelease.SideListener {
 			from.next(s.world)
+		}
+	}
+	for _, sent := range request.Sent {
+		if slices.ContainsFunc(slices.Concat(s.gone, over), func(e rolemove.Message) bool { return s.endedAs(e) == sent.ID && !s.isCovered(e, request) }) {
+			read.Ended = append(read.Ended, sent.ID)
 		}
 	}
 	slices.SortStableFunc(read.Messages, func(a, b rolemove.Message) int { return a.First.Compare(b.First) })
@@ -394,6 +448,8 @@ func (s *Side) WriteCopy(_ context.Context, write rolemove.CopyWrite) rolemove.W
 			return refused(err.Error())
 		}
 		switch {
+		case write.Message.Name == "":
+			return refused("the copy has no name")
 		case write.Cutoff.Store != write.Message.Store || write.Message.Store != s.MailStore(write.Message.Role):
 			return refused("the copy names a cutoff that is not its role's")
 		case !s.conditionHolds(write.Cutoff):
@@ -402,6 +458,9 @@ func (s *Side) WriteCopy(_ context.Context, write rolemove.CopyWrite) rolemove.W
 			return refused("message size exceeds maximum allowed")
 		case s.is == rolelease.SideService && slices.ContainsFunc(s.stream(write.Cutoff.Store).messages, func(e rolemove.Message) bool { return e.StoredID == write.Message.StoredID }):
 			return refused("maximum messages per subject exceeded")
+		}
+		if s.is == rolelease.SideListener {
+			return s.put(inTheLog(write.Message))
 		}
 		return s.put(write.Message)
 	})
@@ -448,9 +507,17 @@ func (s *Side) Delete(_ context.Context, write rolemove.MailDelete) rolemove.Wri
 	return s.world.write(rolemove.Action{Kind: rolemove.ActionDelete, Side: s.is, Delete: write}, func() rolemove.WriteResult {
 		in := s.stream(write.Store)
 		is := func(e rolemove.Message) bool { return e.Subject == write.Subject }
-		for _, e := range in.messages {
-			if _, isBroken := in.broken[e.Sequence]; isBroken && is(e) {
-				return refused("the leader lists the copy and cannot delete it")
+		if i := slices.IndexFunc(in.messages, is); i >= 0 {
+			e := in.messages[i]
+			_, isBroken := in.broken[e.Sequence]
+			loses := s.Loses != nil && s.Loses(e)
+			if loses {
+				in.messages = slices.DeleteFunc(in.messages, is)
+			}
+			if loses || isBroken || s.Keeps != nil && s.Keeps(e) {
+				return rolemove.WriteResult{
+					State: rolemove.WriteRefused, Failure: rolemove.FailureCopyStays, Cause: "the leader lists the copy and cannot delete it",
+				}
 			}
 		}
 		in.messages = slices.DeleteFunc(in.messages, is)
@@ -504,19 +571,45 @@ func (s *Side) EndUnread(_ context.Context, unread rolemove.Unreadable) rolemove
 
 // NewMessage is a message that a session sends to a role. The same words give the same message, also on another side.
 func NewMessage(to rolelease.Role, session, id string, at time.Time) rolemove.Message {
-	from := rolelease.Sender{Kind: rolelease.CallerSession, Principal: "a principal", Session: session}
+	return NewMessageFrom(rolelease.Sender{Kind: rolelease.CallerSession, Session: session}, to, id, at)
+}
+
+// NewMessageFrom is a message that any sender sends to a role.
+func NewMessageFrom(from rolelease.Sender, to rolelease.Role, id string, at time.Time) rolemove.Message {
+	return rolemove.Message{
+		Role: to, ID: id, First: at.UTC().Truncate(time.Millisecond),
+		Record: recordOf(from, to, id, rolelease.CopyRecord{
+			Origin: "notifications.envoy.role." + to.Name, Mentions: rolelease.Mentions{Placed: true},
+			NoticeID: digest("notice", from.Session, id, to.Key())[:32], NoticeEventID: digest("event", from.Session, id, to.Key())[:32],
+		}),
+		StoredID: rolelease.CopyID(from, id, to), Frame: []byte(id),
+	}
+}
+
+func recordOf(from rolelease.Sender, to rolelease.Role, id string, said rolelease.CopyRecord) rolelease.CopyRecord {
 	record, err := rolelease.NewCopy(rolelease.Message{
-		To: to, From: from, ID: id, Origin: "notifications.envoy.role." + to.Name,
-		Mentions: rolelease.Mentions{Placed: true}, Public: func(string) rolelease.Answer { return rolelease.Yes },
-		NoticeID: digest("notice", session, id, to.Key())[:32], NoticeEventID: digest("event", session, id, to.Key())[:32],
+		To: to, From: from, ID: id, Origin: said.Origin, Mentions: said.Mentions,
+		Public:   func(string) rolelease.Answer { return rolelease.Yes },
+		NoticeID: said.NoticeID, NoticeEventID: said.NoticeEventID, DaemonLane: "notifications.envoy.kept.daemon." + to.Project + "." + to.Key(),
 	})
 	if err != nil {
 		panic(err)
 	}
-	return rolemove.Message{
-		Role: to, ID: id, First: at.UTC().Truncate(time.Millisecond), Record: record,
-		StoredID: rolelease.CopyID(from, id, to), Frame: []byte(id),
+	record.Move = said.Move
+	return record
+}
+
+// inTheLog is a copy as the listeners read it. The log keeps no sender beside the text, and that one names the session at
+// most: an operator and a daemon become that session, and somebody without one becomes nobody.
+func inTheLog(e rolemove.Message) rolemove.Message {
+	from := rolelease.Sender{Kind: rolelease.CallerUnnamed}
+	if e.Record.From.Session != "" {
+		from = rolelease.Sender{Kind: rolelease.CallerSession, Session: e.Record.From.Session}
 	}
+	if from != e.Record.From && e.Record.From.Kind != rolelease.CallerDispatch {
+		e.Record = recordOf(from, e.Role, e.ID, e.Record)
+	}
+	return e
 }
 
 func digest(words ...string) string {

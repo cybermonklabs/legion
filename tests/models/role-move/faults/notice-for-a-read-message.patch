@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -555,7 +555,7 @@
+     named(now.box.get(p.leaves), e => own(e) and e.ends != NO_MARK and (p.at == "copy ahead" or e.ends <= p.number))
+       .union(named(covered(p), e => e.ends != NO_MARK and e.ends < p.number))
+   /// Of these the sender still has to hear, but for the ones whose receipt was taken.
+-  def untold(p: Mover): Set[str] = hasEnded(p).exclude(named(now.box.get(p.leaves), e => e.ends == RECEIPT))
++  def untold(p: Mover): Set[str] = hasEnded(p).exclude(now.ended)
+   def covered(p: Mover): List[Entry] =
+     if (p.leaves == SERVICE) now.box.get(LISTENER).select(e => e.by == "sender" and e.era < p.number) else []
+ 

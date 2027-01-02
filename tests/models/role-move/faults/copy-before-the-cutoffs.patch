@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -574,7 +574,7 @@
+@@ -596,7 +596,7 @@
  
    action stop(p: Mover): bool = all {
      now.note.number == p.number,
@@ -10,14 +10,14 @@ diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_
    }
  
    /// Step 7 sends the notice of an end that had begun before the stop, and deletes the void copies in the mailbox.
-@@ -638,12 +638,13 @@
+@@ -674,12 +674,13 @@
      else if (p.carries != NONE) writeHolder(p, there)
      else if (p.at == "copy ahead") any { copyMail(p), all { now.holder.get(p.leaves).who != NOBODY, readHolder(p) }, stop(p) }
      else if (p.at == "cut off the mail here") cutOffMail(p, p.leaves, p.number + 1, "cut off the roles here")
 -    else if (p.at == "cut off the roles here") cutOffHolders(p, p.leaves, p.number + 1, "copy the rest")
 +    else if (p.at == "cut off the roles here") cutOffHolders(p, p.leaves, p.number + 1, "open")
 +    else if (p.at == "open") open(p)
-     else if (hasEnded(p) != Set()) endForThem(p)
+     else if (untold(p) != Set()) endForThem(untold(p))
      else if (toCopy(p) != Set()) copyMail(p)
      else if (there == SERVICE and voids(p) != Set()) deleteVoids(p)
      else if (differs(p)) readHolder(p)

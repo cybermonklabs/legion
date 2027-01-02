@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -460,7 +460,7 @@
+@@ -478,7 +478,7 @@
      all {
        now.moves < now.setting.moves, now.note.side != MOVING,
        become({ ...opened(now, { ...now.note, number: n, started: true }), moves: now.moves + 1, box: left }, acts,
@@ -10,25 +10,24 @@ diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_
      }
  
    /// A start after two different records under one number. Its first number stands above each other one. A store tells it
-@@ -543,7 +543,7 @@
-   def toCopy(p: Mover): Set[str] =
+@@ -566,6 +566,6 @@
      val there = other(p.leaves)
-     named(now.box.get(p.leaves), own).union(named(covered(p), own)).exclude(hasEnded(p))
+     named(now.box.get(p.leaves), own).union(named(covered(p), own).exclude(now.ended)).exclude(hasEnded(p))
 -      .exclude(named(now.box.get(there), e => own(e) and (e.era >= p.number or (there == SERVICE and e.by == "sender"))))
 +      .exclude(named(now.box.get(there), own))
-   /// The copies whose message has ended meanwhile.
-   def voids(p: Mover): Set[str] = named(now.box.get(other(p.leaves)), own).intersect(now.ended.union(hasEnded(p)))
+   /// The copies whose message has ended meanwhile, or was read by a receipt that the service has noted.
+   def voids(p: Mover): Set[str] =
+     val there = now.box.get(other(p.leaves))
+@@ -575,7 +575,7 @@
  
-@@ -551,7 +551,7 @@
-   action copyMail(p: Mover): bool =
-     val there = other(p.leaves)
-     all {
--      toCopy(p) != Set(), standing(now.mailCut.get(there)) == p.number,
-+      toCopy(p) != Set(),
-       become(putIn(now, there, {
-         of: firstOf(now, toCopy(p)), at: if (there == SERVICE) MAILBOX else LANE, era: now.mailCut.get(there).high, by: "mover", ends: NO_MARK, epoch: 0,
-       }), acts, movers),
-@@ -568,7 +568,6 @@
+   /// Every copy carries the condition that the mover's own cutoff still stands.
+   action copies(p: Mover, side: str, those: Set[str]): bool = all {
+-    those != Set(), standing(now.mailCut.get(side)) == p.number,
++    those != Set(),
+     become(putIn(now, side, {
+       of: firstOf(now, those), at: if (side == SERVICE) MAILBOX else LANE, era: now.mailCut.get(side).high, by: "mover", ends: NO_MARK, epoch: 0,
+     }), acts, movers),
+@@ -593,7 +593,6 @@
    action writeHolder(p: Mover, side: str): bool =
      val c = newest(now.roleCut.get(side))
      all {

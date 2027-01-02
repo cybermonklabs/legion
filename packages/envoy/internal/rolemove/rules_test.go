@@ -260,6 +260,35 @@ func TestAStopEndsAfterOneSecondAndTheThirdOneEndsTheMover(t *testing.T) {
 	}
 }
 
+func TestAWriteThatGoesOutOnceMoreEndsWithTheStop(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 1)
+	r := s.start(rolelease.SideService)
+	s.stops(r)
+	s.put(rolelease.SideListener, builder, "late")
+	s.until(r, writes(rolemove.ActionCopy))
+	ends := r.State.StopAt.Add(time.Second)
+	s.now = ends.Add(-50 * time.Millisecond)
+	s.fate(rolemovetest.Lost)
+	s.act(r)
+	if s.step(r); first(r.last).Kind != rolemove.ActionCopy || !r.last.Until.Equal(ends) || !r.last.CallsEnd.Equal(ends) {
+		s.fail("the stop ends at %s, and the next decision is %+v", ends, r.last)
+	}
+}
+
+// TestAStartReadsOnlyTheRecordsAtTheEndOfAnotherStop has a side that could take longer than the stop has left.
+func TestAStartReadsOnlyTheRecordsAtTheEndOfAnotherStop(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 1)
+		s.stops(s.start(other(from)))
+		d := s.until(s.start(other(from)), func(d rolemove.Decision) bool { return d.State.Own.Side == roles.GroupMoving })
+		if !d.Notes || d.Sides != [2]*rolemove.ReadRequest{} || !d.CallsEnd.IsZero() || !d.Until.Equal(d.State.StopAt.Add(time.Second)) {
+			s.fail("from the %s: %+v", from, d)
+		}
+	}
+}
+
 func TestAMoverTakesAStopThatAReplicaGaveUpForOver(t *testing.T) {
 	t.Parallel()
 	for _, from := range sides {
@@ -402,9 +431,7 @@ func TestAChangedListOfTheSmallGroupEndsTheMove(t *testing.T) {
 }
 
 func (s *stage) mark(id string) {
-	s.w.Listener.Change(isID(id), func(e *rolemove.Message, sequence uint64) {
-		e.End = &rolemove.End{Reason: rolelease.EndExpired, Store: s.w.Listener.MailStore(builder), Sequence: sequence}
-	})
+	s.endsAt(rolelease.SideListener, id, rolelease.EndExpired, false)
 }
 
 func TestOnlyAnEndThatBeganBeforeTheCutoffCounts(t *testing.T) {

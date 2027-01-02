@@ -51,7 +51,10 @@ One role stands for the group.
   `apart` says that none of them counts yet, and that no move has opened a side since.
   Each side may have served by its own record, so each one has a holder and messages of its own.
   The clock gives the epoch of a new holder, so a claim on one side has a higher epoch than an earlier one on the other.
-  A start first holds back both sides, settles who holds the role on the side that the group leaves, and then writes step 1.
+  A start first holds back both sides, and settles on the side that the group leaves who holds the role.
+  The other side can have unread messages that only an earlier move brought there.
+  They come to the side that the group leaves too, since the move takes each copy of an earlier one away.
+  Then the start writes step 1.
   Its numbers are its own.
   Where nobody holds the role then, what a session heard before counts no more, since it learns so at its next call.
   Two such starts can choose the same number, so in the stores of the holders a mover knows its value by the revision, which `by` stands for.
@@ -62,6 +65,7 @@ One role stands for the group.
 
 - **A message that was read** leaves each store at once.
   What is left of it could only come a second time.
+  Where a setting has `receipt`, the service first notes the receipt in the outcome, and deletes the copy later.
 
 - **A copy of the service at the listener** has the era of its copy in the mailbox.
   That stands for its id, since each try makes the ids of its copies anew.
@@ -82,30 +86,42 @@ One role stands for the group.
 | Property | Claim |
 | --- | --- |
 | `noMessageIsLost` | Each message whose sender heard `stored` was read, or its sender heard of its end, or it stands on the side that serves, and in a stop on the side that the group leaves. It never waits there behind something that cannot go out. |
-| `noMessageComesLate` | No message comes for the first time after a newer one. A message is newer than another one if its first send began after the sender of the other one had heard `stored`, or if it was stored behind it in the same place. The mail of a former holder is left out. So is the order of a message that its sender stored on both sides while two records contradicted each other: each side then served by one of them. |
+| `noMessageComesLate` | No message comes for the first time after a newer one. A message is newer than another one if its first send began after the sender of the other one had heard `stored`, or if it was stored behind it in the same place. The mail of a former holder is left out, and so is every start with two different records. |
 | `oneHolder` | The session that last heard that it holds the role is the holder on the side that serves. |
 | `noMessageAtAFormerHolder` | No message goes to a session after another one has heard that it holds the role, or after its own release. |
-| `noMessageEndsAndGoesOn` | No message of which the sender heard an unread end lies on the side that serves. |
+| `noMessageEndsAndGoesOn` | No message of which the sender heard an unread end lies on the side that serves. Every start with two different records is left out. |
 | `noMessageEndsDuringAMove` | No end begins by a note with a start time. |
+| `noReadMessageEnds` | No sender hears of an unread end of a message whose receipt was taken. |
 
 ## Settings
 
 `SETTINGS` bounds one behaviour: the acts that begin, the tries of a mover, and the stores that can lose their cutoff.
 Give-ups, receipts, and the steps of what has begun have no bound.
 
-Six entries of the [manifest](../manifest.json) share this model, so that each part ends within five minutes.
+Fourteen entries of the [manifest](../manifest.json) share this model, so that each part ends within five minutes.
+An entry claims only the rules for which it finds a planted fault.
 
-| Entry | What `ci` does |
-| --- | --- |
-| `role-move` | Takes samples of all settings, and finds the planted faults that have no scripted run |
-| `role-move-runs` | Takes the scripted runs of `role_move_test.qnt`, and finds the planted faults that have one |
-| `role-move-plain` | Visits every state of the settings where nothing is lost |
-| `role-move-lost` | Visits every state of the settings where a cutoff is lost |
-| `role-move-records` | Visits every state of the settings after two different records |
-| `role-move-small` | Visits every state of smaller forms of the settings that are too large for a check |
+| Entry | What `ci` does | Rules that it claims |
+| --- | --- | --- |
+| `role-move` | Takes samples of all settings but those where each message lies on both sides | `noMessageIsLost`, `noMessageAtAFormerHolder`, `noMessageEndsAndGoesOn`, `noMessageEndsDuringAMove` |
+| `role-move-runs` | Takes the scripted runs of `role_move_test.qnt` | All but `noMessageEndsDuringAMove`. The runs find the faults. The few samples that the entry takes too would find none |
+| `role-move-plain` | Visits every state of the settings where nothing is lost | All |
+| `role-move-sends` | Visits every state of a smaller form of the setting where a new message comes beside a claim | `noMessageIsLost`, `noMessageComesLate`, `oneHolder`, `noMessageAtAFormerHolder` |
+| `role-move-sends-ends` | Visits every state of the settings where a new message comes beside an end, and of those where each message lies on both sides | `noMessageIsLost`, `noMessageComesLate`, `noMessageEndsAndGoesOn`, `noMessageEndsDuringAMove` |
+| `role-move-nobody` | Visits every state of smaller forms of the settings where nobody holds the role at first | All but `noReadMessageEnds` |
+| `role-move-lost` | Visits every state of the settings where a cutoff is lost and no new message comes | `oneHolder`, `noMessageAtAFormerHolder` |
+| `role-move-lost-sends` | Visits every state of the setting where a cutoff of the holders is lost and a new message comes | `noMessageIsLost`, `noMessageAtAFormerHolder` |
+| `role-move-lost-mail` | Visits every state of the setting where a cutoff of the messages is lost and new ones come | `noMessageIsLost`, `noMessageComesLate` |
+| `role-move-lost-movers` | Visits every state of a smaller form of the setting with three movers and a lost cutoff: a claim, and no message | `oneHolder` |
+| `role-move-lost-movers-mail` | The same for the form with a message and no claim | `noMessageIsLost` |
+| `role-move-records` | Visits every state of the settings where no new message comes after two different records | `noMessageIsLost`, `oneHolder`, `noMessageEndsDuringAMove` |
+| `role-move-records-sends` | Visits every state of the settings where one comes | `noMessageIsLost`, `oneHolder`, `noMessageAtAFormerHolder`, `noMessageEndsDuringAMove` |
+| `role-move-small` | Visits every state of smaller forms of the setting with copies of the service | `noMessageIsLost`, `oneHolder` |
 
 Each setting has two movers but for those that name three, and starts at the side where its messages lie.
-After two different records `m1` lies at the listener and `m2` at the service.
+After two different records `m1` lies at the listener and `m2` at the service, in `two records after a move` as the copy of a finished move.
+A message that is read is gone from both sides in the model, so no setting has one that was read at one side and lies unread at the other.
+The tests of the package have that case.
 
 | Setting | What begins | What it is for |
 | --- | --- | --- |
@@ -114,8 +130,16 @@ After two different records `m1` lies at the listener and `m2` at the service.
 | `releases and renewals` | Three claims, renewals or releases | A holder that releases its role or renews it while a mover copies the record |
 | `a message and a claim` | Three sends, claims or releases | A message on the subject of a session, a takeover by another one, and a release with a message unread |
 | `a way back` | Two ends, with two messages in the mailbox | The lane after a way back, and a copy whose message ends at the service meanwhile |
+| `a way back with a receipt` | An end, with two messages in the mailbox that the holder reads | A receipt that the service has noted, with the copy still in the mailbox |
 | `a way back with a send` | Two sends, with one message in the mailbox | A new message behind the copies in the lane |
 | `ends` | Two ends, with two messages in the lane | An end that has begun when the stop comes |
+| `an end, and each message on both sides, from the listener` | An end, with two messages on each side, which their sender stored at both | A message that has ended at the listener and lies unread at the service |
+| `an end, and each message on both sides, from the service` | The same | One that has ended at the service, where its copy is gone, and lies unread in the lane |
+| `one record, a send and a claim` | A send and a claim, with two messages at the holder | A new message beside a new holder |
+| `one record, a send and an end, from the listener` | Three sends or ends, with one message at the holder | A new message beside an end at the service, after the move |
+| `one record, a send and an end, from the service` | Three sends or ends, with one message in the mailbox | The same before a way back |
+| `one record, nobody holds, from the listener` | Three claims, sends or ends, with one message in the lane | An end that has begun at the listener beside a new message, and the first claim |
+| `one record, nobody holds, three moves from the service` | Three claims, sends or ends, with one message in the mailbox | An end that stands still over two further moves, and a copy that comes back to the side where it began |
 | `copies of the service` | One claim, with two messages in the mailbox | Copies for a holder with today's client beside the listener's own messages |
 | `a lost cutoff, two claims` | Two claims or renewals, one lost cutoff of the holders | The look where no cutoff stands |
 | `a lost cutoff, a message` | A send and a claim, one lost cutoff of the holders | A message that is given out where no cutoff stands |
@@ -124,17 +148,18 @@ After two different records `m1` lies at the listener and `m2` at the service.
 | `a lost cutoff of messages` | Two sends, one lost cutoff of the messages | A move after such a loss |
 | `two records, claims` | Two claims of three sessions, with a holder on each side under one epoch | Who holds the role after two different records, wherever the newer holder is |
 | `two records, messages` | Two ends, with one message on each side and a holder at the service alone | What lies unread on both sides, and an end that has begun on the receiving one |
+| `two records after a move` | Two ends, with one copy of a mover on each side | Messages that only an earlier move brought to their side, and the end of one |
 | `two records, a send and a claim` | A send and a claim, with one message on each side | What goes by one of the two records while a start holds back both sides |
+| `two records, a send and an end` | Three sends or ends of one message, with nobody at the listener | A message that its sender stores on both sides and that one of them ends |
 | `two records, a send` | Two tries of a send, with one message on each side | The same without the claim |
 | `two records, a claim and nothing unread` | A send and a claim | The same without what lies unread |
 | `two records, a lost cutoff` | A claim, one lost cutoff of the holders | The empty cutoff that comes first, also while a start holds back both sides |
 | `two records, three movers` | Nothing, with one message on each side | Two starts that hold back both sides beside a third one |
 | `two records, releases and renewals` | Two claims, releases or renewals, with a holder on each side under one epoch | A release on one side and a renewal on the other one |
 
-Three settings are too large for a check: `copies of the service`, `a lost cutoff, three movers` and `two records, a send and a claim`.
-`ci` visits every state of two smaller forms of each, one without the claim and one with fewer messages.
-**`deep`** visits every state of all three as they stand in the table.
-It also takes samples of three settings that hold all of it at once, one that starts at each side and one after two different records, with three movers and six acts.
+Six settings are too large for a check: `one record, a send and a claim`, `copies of the service`, `a lost cutoff, three movers`, `two records, a send and a claim`, and the two where nobody holds the role.
+`ci` visits every state of smaller forms, with fewer claims, messages or acts.
+**`deep`** visits every state of all six as they stand in the table, and takes more samples of all settings.
 
 ## Planted faults
 
@@ -153,6 +178,7 @@ Each patch in `faults/` leaves out one rule, and breaks the property that the [m
 | It empties the receiving side only up to its own cutoff | `emptying-without-its-limit` |
 | It removes there only what a mover has copied | `emptying-takes-unread-messages` |
 | After two different records the higher epoch says who holds the role, and the same one on both sides says nobody | `holder-of-the-leaving-side` |
+| After two different records the copies of a finished move come to the side that the group leaves | `copies-of-a-finished-move-not-settled` |
 | It writes a holder on its own cutoff, and not on what the record said before | `holder-written-by-its-revision` |
 | The listener passes over a message by the place, and not by the name of the side | `side-in-place-of-the-place` |
 | On a way back the place names the void copies | `void-copies-not-named` |
@@ -161,8 +187,11 @@ Each patch in `faults/` leaves out one rule, and breaks the property that the [m
 | A copy of the service and a message of the listener never wait for each other | `copies-of-the-service-in-one-queue` |
 | A new message goes behind what waits in the lane | `send-past-the-lane` |
 | No message ends for its age while the note has a start time | `end-during-a-move` |
+| A mover sends no notice for a message whose receipt was taken | `notice-for-a-read-message` |
+| A mover asks the side that the group leaves which messages have ended there, and copies none of them from the other side | `outcome-not-asked` |
+| A message that has ended at the listener goes at the service too, also one that its sender stored there | `ended-message-left-at-the-service` |
 
-The simulator finds a counterexample for each patch that `role_move_test.qnt` does not name.
+Samples or a whole search find a counterexample for each patch that `role_move_test.qnt` does not name.
 For the others that file holds the order of steps as a scripted run, since chance seldom meets it.
 The run passes on the model, and on the patched model it ends with the broken property.
 
@@ -207,6 +236,17 @@ The side that the group was to leave serves again then, and what senders stored 
 Nothing of it is lost: the status of the group names it, and the next move that opens the other side takes it along.
 `stopGivenUpAfterTwoRecordsTest` in `role_move_test.qnt` shows both.
 
+After such a start two rules have an exception, and in every other start they have none:
+
+- A message that waited at the one side can come after a newer one that the holder read at the other side, against `noMessageComesLate`.
+  `olderMessageAfterTwoRecordsTest` shows it.
+- A message that both sides had can end at the one side and still be given out from the other, against `noMessageEndsAndGoesOn`.
+
+`oneHolder` and `noMessageAtAFormerHolder` need none, since the model says which of two answers counts: the one to the claim with the higher epoch.
+So a session that released the role at the one side still holds it if its claim at the other side is the newer one.
+
+`role-move-plain`, where every start has one record, finds a planted fault for each of these four rules.
+
 A send can stand still over a whole move.
 If the cutoff that would refuse it is lost after step 10, its message lies unread at the side that the group has left, until its age ends it there.
 `acceptedLossTest` in the same file shows this order of steps, and that `noMessageIsLost` does not hold in it.
@@ -232,13 +272,20 @@ No setting of the searches has it: there a loss of a message's cutoff leaves no 
   The mover counts a step once both of them have it.
 
 - **The order of messages from both sides** after two different records.
-  Nobody can say which of them was first, and each side's own messages keep their order.
+  Nobody can say which of them was first.
 
-- **A message that both sides have** after two different records, since its sender tried both.
-  The tests of `internal/rolemove` have it.
+- **What the service knows as read after two different records.**
+  The model copies back each message that only an earlier move brought to the other side.
+  The mover asks the service first, and leaves out what was read or has ended there.
 
 - **An end at the service whose notice is out while its copy still stands.**
   The model takes the two as one step.
+
+- **A copy that no server can read.**
+  Nobody can delete one, and the tests of `internal/rolemove` have it.
+
+- **A leader that has lost messages,** and one that lists a copy and cannot delete it.
+  Each leader here has all that was stored. The tests of `internal/rolemove` have both.
 
 - **Texts, projects, principals, ids and sizes.**
   None of them can break one of these properties.

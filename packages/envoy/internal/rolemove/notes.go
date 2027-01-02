@@ -67,7 +67,7 @@ func (m *mover) start() Decision {
 	if g.Side == roles.GroupMoving {
 		m.Leaving = rolelease.Side(g.From)
 		if !m.isOverdue() {
-			return m.reads(m.StopAt.Add(stopLasts), true, both...)
+			return m.reads(m.StopAt.Add(stopLasts), true)
 		}
 		return m.giveUp("the mover of this stop has ended")
 	}
@@ -237,6 +237,7 @@ func (m *mover) begin(g roles.Group) Decision {
 func (m *mover) forget() {
 	m.Cuts, m.Empty, m.Unsure, m.Told, m.Late, m.LateAt = nil, nil, nil, nil, nil, Position{}
 	m.Refused, m.Partial, m.CheckedAt = "", false, time.Time{}
+	m.Asked, m.Former = nil, nil
 }
 
 func (m *mover) now() time.Time { return m.in.Now.UTC().Truncate(time.Millisecond) }
@@ -410,7 +411,7 @@ func (m *mover) stands(g roles.Group) {
 			m.End = EndStops
 		}
 	case g.Goal == g.Side:
-		m.Step = StepClean
+		m.Step, m.Former, m.Asked = StepClean, &was.Place, nil
 	default:
 		m.Step, m.BeganAt = StepCutReceiving, time.Time{}
 	}

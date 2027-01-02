@@ -22,7 +22,7 @@ var steps = []string{
 	"cut off the mail here", "cut off the roles here", "copy the rest: notice", "copy the rest: copy", "copy the rest: delete",
 	"copy the rest: holder", "copy the rest: record", "empty here", "an older listener",
 	"hold back the mail there", "hold back the mail here", "hold back the roles there", "hold back the roles here",
-	"settle: holder", "settle: record", "another record", "a cutoff that is gone",
+	"settle: holder", "settle: notice", "settle: copy", "settle: record", "another record", "a cutoff that is gone",
 }
 
 var moverActions = []string{"moves", "moverStep", "copyMail", "readHolder", "stop"}
@@ -33,7 +33,7 @@ var moverActions = []string{"moves", "moverStep", "copyMail", "readHolder", "sto
 func TestTheStepsFollowTheModel(t *testing.T) {
 	t.Parallel()
 	r := replay{t: t, counts: map[string]int{}, wrong: map[string]bool{}}
-	for _, trace := range traces(t, "role_move_replay_mover", 60) {
+	for _, trace := range traces(t, "role_move_replay_mover", 70) {
 		was := decode(t, trace.States[0])
 		for _, state := range trace.States[1:] {
 			is := decode(t, state)
@@ -53,7 +53,7 @@ func TestTheStepsFollowTheModel(t *testing.T) {
 }
 
 // mover finds the mover that took the step. One that copies, deletes or tells an end stays as it is, so there any of
-// those that can do it counts.
+// those that can do it counts. None deletes before it has stopped the group.
 func (r *replay) mover(was, is step) {
 	if p, changed := newIn(was.Movers, is.Movers); changed {
 		next, _ := newIn(is.Movers, was.Movers)
@@ -63,10 +63,13 @@ func (r *replay) mover(was, is step) {
 	}
 	var took *mover
 	for _, p := range was.Movers {
-		if p.At != "copy ahead" && p.At != "copy the rest" {
+		if p.At != "copy ahead" && p.At != "copy the rest" && p.At != "settle" {
 			continue
 		}
 		what, wrote := p.wrote(was.Now, is.Now, p)
+		if p.At != "copy the rest" && strings.HasSuffix(what, ": delete") {
+			continue
+		}
 		if took == nil || p.isOwn(was.Now) {
 			took = &p
 		}
@@ -125,7 +128,11 @@ func (p mover) cuts() (side string, number uint64) {
 func (p mover) wrote(was, is world, next mover) (string, []string) {
 	there := p.receiving()
 	side, number := p.cuts()
-	_, copied := newIn(is.Box[there], was.Box[there])
+	to := there
+	if p.At == "settle" {
+		to = p.Leaves
+	}
+	_, copied := newIn(is.Box[to], was.Box[to])
 	over, tells := newIn(is.Ended, was.Ended)
 	gone := func(side string) []string {
 		var all []string
@@ -162,18 +169,14 @@ func (p mover) wrote(was, is world, next mover) (string, []string) {
 	case p.At == "empty here":
 		return p.At, gone(p.Leaves)
 	case next.Carries.Who != "":
-		to := there
-		if p.At == "settle" {
-			to = p.Leaves
-		}
 		return p.At + ": holder", []string{fmt.Sprintf("holder %s to %s", next.Carries.Who, to)}
 	case is.Note != was.Note:
 		return p.At + ": record", []string{fmt.Sprintf("record %d %s", is.Note.Number, is.Note.Side)}
 	case tells:
 		return p.At + ": notice", []string{"notice " + over}
 	case copied:
-		e := is.Box[there][len(is.Box[there])-1]
-		return p.At + ": copy", []string{fmt.Sprintf("copy %d of %s to %s", e.Era, e.Of, there)}
+		e := is.Box[to][len(is.Box[to])-1]
+		return p.At + ": copy", []string{fmt.Sprintf("copy %d of %s to %s", e.Era, e.Of, to)}
 	}
 	return p.At + ": delete", gone(there)
 }
@@ -276,6 +279,9 @@ func decided(w world, p mover, what string, wrote []string) []string {
 		state.BeganAt = clock
 	}
 	d := rolemove.Next(state, in)
+	if len(d.State.Asked) > 0 {
+		d = rolemove.Next(d.State, in)
+	}
 	var all []string
 	for _, a := range d.State.Plan {
 		if what == "settle: record" && a.Note.Record.Number > p.Number {
@@ -401,14 +407,15 @@ func (w world) input(p mover) rolemove.Input {
 	}
 	small := read(roles.Group{Side: roles.GroupListener, Number: 1})
 	return rolemove.Input{
-		Now: clock, Checked: new([]string),
+		Now: clock, NotesAt: clock, Checked: new([]string),
 		Notes: &rolemove.NotesRead{Small: [2]rolemove.NoteRead{small, small}, Rest: [2]rolemove.NoteRead{read(first), read(second)}},
 		Sides: [2]*rolemove.SideRead{w.read(listener), w.read(service)},
 	}
 }
 
 // read is what a side's stores show of this state. Each cutoff of the mail has the number of the model's one, and a
-// message lies behind the cutoff that stood when it was stored.
+// message lies behind the cutoff that stood when it was stored. What was read or has ended is known on both sides, as the
+// model's mover takes it. After two different records the model asks neither side.
 func (w world) read(side string) *rolemove.SideRead {
 	mail, holders, keeps := stores(side)
 	of := mail(uint8(topology.RoleMailStreamOf(role.Project, role.Name)))
@@ -436,11 +443,17 @@ func (w world) read(side string) *rolemove.SideRead {
 	for k := range uint8(topology.RoleMailStreams) {
 		s.Positions = append(s.Positions, rolemove.Position{Store: mail(k), Sequence: w.MailCut[side].standing() * eachCutoff, At: stored})
 	}
+	from := rolelease.Sender{Kind: rolelease.CallerSession, Principal: "a principal", Session: "sender"}
+	for _, id := range w.Stored {
+		isOver := slices.Contains(w.Ended, id) || slices.Contains(w.Read, id)
+		if isOver && !w.isApart() && !slices.ContainsFunc(w.Box[side], func(e entry) bool { return e.Of == id }) {
+			s.Ended = append(s.Ended, rolelease.CopyID(from, id, role))
+		}
+	}
 	for i, e := range w.Box[side] {
 		if e.By == "service" {
 			continue
 		}
-		from := rolelease.Sender{Kind: rolelease.CallerSession, Principal: "a principal", Session: "sender"}
 		record, err := rolelease.NewCopy(rolelease.Message{
 			To: role, From: from, ID: e.Of, Origin: "a.subject", Mentions: rolelease.Mentions{Placed: true},
 			Public:   func(string) rolelease.Answer { return rolelease.Yes },
@@ -450,13 +463,20 @@ func (w world) read(side string) *rolemove.SideRead {
 			panic(err)
 		}
 		if e.By == "mover" {
-			record.Move = uint64(e.Era)
+			// The copies of a finished move lie behind no cutoff, and each move has a number.
+			record.Move = max(1, uint64(e.Era))
 		}
 		m := rolemove.Message{
 			Role: role, ID: e.Of, First: stored.Add(time.Duration(slices.Index(w.Stored, e.Of)) * time.Second), Record: record, Store: of,
 			StoredID: storedID(e, i), Subject: storedID(e, i), Sequence: numbered(uint64(e.Era), i), At: stored,
 		}
-		if e.Ends != noMark {
+		switch e.Ends {
+		case noMark:
+		case receipt:
+			m.Outcome = &rolelease.Outcome{
+				Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Ended: rolelease.EndConfirmed, Sequence: m.Sequence, EndedAt: stored,
+			}
+		default:
 			m.End = &rolemove.End{Reason: rolelease.EndExpired, Store: of, Sequence: numbered(uint64(e.Ends), i)}
 		}
 		s.Messages = append(s.Messages, m)

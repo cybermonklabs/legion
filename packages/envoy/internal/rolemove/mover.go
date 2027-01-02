@@ -101,10 +101,10 @@ func (m *Mover) Act(ctx context.Context) {
 // within is ctx for the calls of d. In a stop they end with it, since each replica of the role service gives it up then.
 // An answer that comes later counts as none, and the next reading of the record says what became of the write.
 func (d Decision) within(ctx context.Context) (context.Context, context.CancelFunc) {
-	if d.StopLeft == 0 {
+	if d.CallsEnd.IsZero() {
 		return ctx, func() {}
 	}
-	return context.WithTimeout(ctx, d.StopLeft)
+	return context.WithDeadline(ctx, d.CallsEnd)
 }
 
 func (m *Mover) write(ctx context.Context, a Action) WriteResult {

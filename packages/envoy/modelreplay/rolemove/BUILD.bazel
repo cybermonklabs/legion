@@ -1,6 +1,51 @@
 load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
+_MODEL_FILES = [
+    "//tests/models:role-move/role_move.qnt",
+    "//tests/models:role-move/role_move_checks.qnt",
+]
+
+# The module and the number of steps of each draw.
+_MODEL_RUNS = [
+    ("role_move_replay", 50),
+    ("role_move_replay_mover", 70),
+]
+
+# keep
+genrule(
+    name = "model_traces",
+    testonly = True,
+    srcs = _MODEL_FILES + ["//packages/envoy/modelreplay:model-traces.sh"],
+    outs = ["model-traces/%s.tar" % module for module, _ in _MODEL_RUNS],
+    cmd = " ".join([
+        "bash $(location //packages/envoy/modelreplay:model-traces.sh)",
+        "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
+        "$(location //bazel/tools:quint)",
+        "$(location //bazel/tools:quint_row)",
+        "$(location //bazel/tools:quint_evaluator)",
+        "$(location //bazel/tools:quint_evaluator_row)",
+        "$(location //bazel/tools:jq)",
+        "300",
+    ] + ["$(location %s)" % file for file in _MODEL_FILES] + [
+        "--",
+    ] + [
+        "$(location model-traces/%s.tar) tests/models/role-move/role_move_checks.qnt %s 0x8535 600 600 %d" % (module, module, steps)
+        for module, steps in _MODEL_RUNS
+    ]),
+    tags = [
+        "block-network",
+    ],
+    tools = [
+        "//bazel/tools:jq",
+        "//bazel/tools:quint",
+        "//bazel/tools:quint_evaluator",
+        "//bazel/tools:quint_evaluator_row",
+        "//bazel/tools:quint_row",
+        "//packages/envoy/modelreplay/quintrun/quinttrace",
+    ],
+)
+
 go_test(
     name = "rolemove_test",
     size = "small",  # keep
@@ -10,10 +55,12 @@ go_test(
         "trace_test.go",
     ],
     data = [
+        ":model_traces",  # keep
         "//:bazel_pins",  # keep
         "//tests/models:role-move/role_move.qnt",  # keep
         "//tests/models:role-move/role_move_checks.qnt",  # keep
     ],
+    env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :model_traces)"},  # keep
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
     deps = [
@@ -66,9 +113,17 @@ go_test(
     for leg in [
         "role-move",
         "role-move-lost",
+        "role-move-lost-mail",
+        "role-move-lost-movers",
+        "role-move-lost-movers-mail",
+        "role-move-lost-sends",
+        "role-move-nobody",
         "role-move-plain",
         "role-move-records",
+        "role-move-records-sends",
         "role-move-runs",
+        "role-move-sends",
+        "role-move-sends-ends",
         "role-move-small",
     ]
 ]

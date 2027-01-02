@@ -5,6 +5,7 @@ package rolemovetest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -42,9 +43,10 @@ type World struct {
 	Service  *Side
 	Fate     func(rolemove.Action) Fate
 
-	now  func() time.Time
-	mu   sync.Mutex
-	late []func() rolemove.WriteResult
+	now    func() time.Time
+	mu     sync.Mutex
+	late   []func() rolemove.WriteResult
+	movers int
 }
 
 // New returns a world where the listeners serve both groups under the number 1, and where nothing else is stored. The two
@@ -63,11 +65,12 @@ func New(now func() time.Time) *World {
 	return w
 }
 
-// Mover is a mover of the Group that starts here now.
+// Mover is a mover of the Group that starts here now. Each start has a key of its own.
 func (w *World) Mover(goal rolelease.Side) *rolemove.Mover {
+	w.movers++
 	return &rolemove.Mover{
 		Notes: w.Notes, Listener: w.Listener, Service: w.Service,
-		State: rolemove.State{Group: w.Group, Goal: goal, Key: []byte("a key for the ids of copies")},
+		State: rolemove.State{Group: w.Group, Goal: goal, Key: fmt.Appendf(nil, "the key of start %d", w.movers)},
 	}
 }
 

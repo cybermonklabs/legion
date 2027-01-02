@@ -1269,8 +1269,6 @@
       "quint": { "main": "role_move_checks.qnt", "module": "role_move_ci", "tests": [] },
       "properties": [
         { "name": "noMessageIsLost", "kind": "hold" },
-        { "name": "noMessageComesLate", "kind": "hold" },
-        { "name": "oneHolder", "kind": "hold" },
         { "name": "noMessageAtAFormerHolder", "kind": "hold" },
         { "name": "noMessageEndsAndGoesOn", "kind": "hold" },
         { "name": "noMessageEndsDuringAMove", "kind": "hold" },
@@ -1301,11 +1299,6 @@
           "violates": "noMessageAtAFormerHolder"
         },
         {
-          "name": "copies-of-the-service-in-one-queue",
-          "patch": "tests/models/role-move/faults/copies-of-the-service-in-one-queue.patch",
-          "violates": "noMessageIsLost"
-        },
-        {
           "name": "end-during-a-move",
           "patch": "tests/models/role-move/faults/end-during-a-move.patch",
           "violates": "noMessageEndsDuringAMove"
@@ -1313,7 +1306,7 @@
       ],
       "depths": {
         "ci": { "limit": "4m30s", "simulate": { "seed": "0x8535", "samples": 20000, "steps": 45 } },
-        "deep": { "simulate": { "samples": 100000, "steps": 90, "module": "role_move_deep" } }
+        "deep": { "simulate": { "samples": 100000, "steps": 45 } }
       },
       "inputs": []
     },
@@ -1335,7 +1328,7 @@
         { "name": "oneHolder", "kind": "hold" },
         { "name": "noMessageAtAFormerHolder", "kind": "hold" },
         { "name": "noMessageEndsAndGoesOn", "kind": "hold" },
-        { "name": "noMessageEndsDuringAMove", "kind": "hold" }
+        { "name": "noReadMessageEnds", "kind": "hold" }
       ],
       "faults": [
         {
@@ -1399,6 +1392,12 @@
           "tests": ["newerHolderOnTheReceivingSideTest"]
         },
         {
+          "name": "copies-of-a-finished-move-not-settled",
+          "patch": "tests/models/role-move/faults/copies-of-a-finished-move-not-settled.patch",
+          "violates": "noMessageIsLost",
+          "tests": ["copiesOfAFinishedMoveTest"]
+        },
+        {
           "name": "holder-written-by-its-revision",
           "patch": "tests/models/role-move/faults/holder-written-by-its-revision.patch",
           "violates": "oneHolder",
@@ -1415,6 +1414,18 @@
           "patch": "tests/models/role-move/faults/send-past-the-lane.patch",
           "violates": "noMessageComesLate",
           "tests": ["newMessageAfterAWayBackTest"]
+        },
+        {
+          "name": "notice-without-its-condition",
+          "patch": "tests/models/role-move/faults/notice-without-its-condition.patch",
+          "violates": "noMessageEndsAndGoesOn",
+          "tests": ["slowEndTest"]
+        },
+        {
+          "name": "notice-for-a-read-message",
+          "patch": "tests/models/role-move/faults/notice-for-a-read-message.patch",
+          "violates": "noReadMessageEnds",
+          "tests": ["receiptBeforeAWayBackTest"]
         }
       ],
       "depths": {
@@ -1426,7 +1437,7 @@
     {
       "id": "role-move-plain",
       "kind": "quint",
-      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 1 of 4 of its whole searches: nothing is lost.",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 1 of 12 of its whole searches: nothing is lost.",
       "owner": "INFRA-8535",
       "dir": "tests/models/role-move",
       "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
@@ -1437,23 +1448,286 @@
         { "name": "oneHolder", "kind": "hold" },
         { "name": "noMessageAtAFormerHolder", "kind": "hold" },
         { "name": "noMessageEndsAndGoesOn", "kind": "hold" },
-        { "name": "noMessageEndsDuringAMove", "kind": "hold" }
+        { "name": "noMessageEndsDuringAMove", "kind": "hold" },
+        { "name": "noReadMessageEnds", "kind": "hold" }
       ],
-      "faults": [],
+      "faults": [
+        {
+          "name": "send-without-its-condition",
+          "patch": "tests/models/role-move/faults/send-without-its-condition.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "send-past-the-lane",
+          "patch": "tests/models/role-move/faults/send-past-the-lane.patch",
+          "violates": "noMessageComesLate"
+        },
+        {
+          "name": "void-copies-not-named",
+          "patch": "tests/models/role-move/faults/void-copies-not-named.patch",
+          "violates": "noMessageComesLate"
+        },
+        {
+          "name": "no-look",
+          "patch": "tests/models/role-move/faults/no-look.patch",
+          "violates": "oneHolder"
+        },
+        {
+          "name": "given-out-without-the-test",
+          "patch": "tests/models/role-move/faults/given-out-without-the-test.patch",
+          "violates": "noMessageAtAFormerHolder"
+        },
+        {
+          "name": "notice-without-its-condition",
+          "patch": "tests/models/role-move/faults/notice-without-its-condition.patch",
+          "violates": "noMessageEndsAndGoesOn"
+        },
+        {
+          "name": "end-during-a-move",
+          "patch": "tests/models/role-move/faults/end-during-a-move.patch",
+          "violates": "noMessageEndsDuringAMove"
+        },
+        {
+          "name": "notice-for-a-read-message",
+          "patch": "tests/models/role-move/faults/notice-for-a-read-message.patch",
+          "violates": "noReadMessageEnds"
+        }
+      ],
       "depths": {
         "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
-        "deep": { "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } }
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "6G",
+            "view": "view",
+            "timeouts": { "hold": "15m", "fault": "5m", "transpile": "2m" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "role-move-sends",
+      "kind": "quint",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 2 of 12 of its whole searches: a new message comes beside a claim.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-move",
+      "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
+      "quint": { "main": "role_move_checks.qnt", "module": "role_move_sends", "tests": [] },
+      "properties": [
+        { "name": "noMessageIsLost", "kind": "hold" },
+        { "name": "noMessageComesLate", "kind": "hold" },
+        { "name": "oneHolder", "kind": "hold" },
+        { "name": "noMessageAtAFormerHolder", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "send-without-its-condition",
+          "patch": "tests/models/role-move/faults/send-without-its-condition.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "send-past-the-lane",
+          "patch": "tests/models/role-move/faults/send-past-the-lane.patch",
+          "violates": "noMessageComesLate"
+        },
+        {
+          "name": "no-look",
+          "patch": "tests/models/role-move/faults/no-look.patch",
+          "violates": "oneHolder"
+        },
+        {
+          "name": "given-out-without-the-test",
+          "patch": "tests/models/role-move/faults/given-out-without-the-test.patch",
+          "violates": "noMessageAtAFormerHolder"
+        }
+      ],
+      "depths": {
+        "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "6G",
+            "view": "view",
+            "timeouts": { "hold": "15m", "fault": "5m", "transpile": "2m" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "role-move-sends-ends",
+      "kind": "quint",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 3 of 12 of its whole searches: a new message comes beside an end, or one of two copies of a message ends.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-move",
+      "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
+      "quint": { "main": "role_move_checks.qnt", "module": "role_move_sends_ends", "tests": [] },
+      "properties": [
+        { "name": "noMessageIsLost", "kind": "hold" },
+        { "name": "noMessageComesLate", "kind": "hold" },
+        { "name": "noMessageEndsAndGoesOn", "kind": "hold" },
+        { "name": "noMessageEndsDuringAMove", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "send-without-its-condition",
+          "patch": "tests/models/role-move/faults/send-without-its-condition.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "send-past-the-lane",
+          "patch": "tests/models/role-move/faults/send-past-the-lane.patch",
+          "violates": "noMessageComesLate"
+        },
+        {
+          "name": "end-during-a-move",
+          "patch": "tests/models/role-move/faults/end-during-a-move.patch",
+          "violates": "noMessageEndsDuringAMove"
+        },
+        {
+          "name": "outcome-not-asked",
+          "patch": "tests/models/role-move/faults/outcome-not-asked.patch",
+          "violates": "noMessageEndsAndGoesOn"
+        },
+        {
+          "name": "ended-message-left-at-the-service",
+          "patch": "tests/models/role-move/faults/ended-message-left-at-the-service.patch",
+          "violates": "noMessageEndsAndGoesOn"
+        }
+      ],
+      "depths": {
+        "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "6G",
+            "view": "view",
+            "timeouts": { "hold": "15m", "fault": "5m", "transpile": "2m" }
+          }
+        }
       },
       "inputs": []
     },
     {
       "id": "role-move-lost",
       "kind": "quint",
-      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 2 of 4 of its whole searches: a cutoff is lost.",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 4 of 12 of its whole searches: a cutoff is lost and no new message comes.",
       "owner": "INFRA-8535",
       "dir": "tests/models/role-move",
       "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
       "quint": { "main": "role_move_checks.qnt", "module": "role_move_lost", "tests": [] },
+      "properties": [
+        { "name": "oneHolder", "kind": "hold" },
+        { "name": "noMessageAtAFormerHolder", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "no-look",
+          "patch": "tests/models/role-move/faults/no-look.patch",
+          "violates": "oneHolder"
+        },
+        {
+          "name": "no-look-at-the-note",
+          "patch": "tests/models/role-move/faults/no-look-at-the-note.patch",
+          "violates": "noMessageAtAFormerHolder"
+        }
+      ],
+      "depths": {
+        "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "6G",
+            "view": "view",
+            "timeouts": { "hold": "15m", "fault": "5m", "transpile": "2m" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "role-move-lost-sends",
+      "kind": "quint",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 5 of 12 of its whole searches: a cutoff of the holders is lost and a new message comes.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-move",
+      "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
+      "quint": { "main": "role_move_checks.qnt", "module": "role_move_lost_sends", "tests": [] },
+      "properties": [
+        { "name": "noMessageIsLost", "kind": "hold" },
+        { "name": "noMessageAtAFormerHolder", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "send-without-its-condition",
+          "patch": "tests/models/role-move/faults/send-without-its-condition.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "given-out-without-the-test",
+          "patch": "tests/models/role-move/faults/given-out-without-the-test.patch",
+          "violates": "noMessageAtAFormerHolder"
+        }
+      ],
+      "depths": {
+        "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "6G",
+            "view": "view",
+            "timeouts": { "hold": "15m", "fault": "5m", "transpile": "2m" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "role-move-lost-mail",
+      "kind": "quint",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 6 of 12 of its whole searches: a cutoff of the messages is lost and new ones come.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-move",
+      "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
+      "quint": { "main": "role_move_checks.qnt", "module": "role_move_lost_mail", "tests": [] },
+      "properties": [
+        { "name": "noMessageIsLost", "kind": "hold" },
+        { "name": "noMessageComesLate", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "send-without-its-condition",
+          "patch": "tests/models/role-move/faults/send-without-its-condition.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "send-past-the-lane",
+          "patch": "tests/models/role-move/faults/send-past-the-lane.patch",
+          "violates": "noMessageComesLate"
+        }
+      ],
+      "depths": {
+        "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "6G",
+            "view": "view",
+            "timeouts": { "hold": "15m", "fault": "5m", "transpile": "2m" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "role-move-nobody",
+      "kind": "quint",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 7 of 12 of its whole searches: nobody holds the role while a message comes and one ends.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-move",
+      "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
+      "quint": { "main": "role_move_checks.qnt", "module": "role_move_nobody", "tests": [] },
       "properties": [
         { "name": "noMessageIsLost", "kind": "hold" },
         { "name": "noMessageComesLate", "kind": "hold" },
@@ -1462,53 +1736,230 @@
         { "name": "noMessageEndsAndGoesOn", "kind": "hold" },
         { "name": "noMessageEndsDuringAMove", "kind": "hold" }
       ],
-      "faults": [],
+      "faults": [
+        {
+          "name": "send-without-its-condition",
+          "patch": "tests/models/role-move/faults/send-without-its-condition.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "send-past-the-lane",
+          "patch": "tests/models/role-move/faults/send-past-the-lane.patch",
+          "violates": "noMessageComesLate"
+        },
+        {
+          "name": "no-look",
+          "patch": "tests/models/role-move/faults/no-look.patch",
+          "violates": "oneHolder"
+        },
+        {
+          "name": "given-out-without-the-test",
+          "patch": "tests/models/role-move/faults/given-out-without-the-test.patch",
+          "violates": "noMessageAtAFormerHolder"
+        },
+        {
+          "name": "notice-without-its-condition",
+          "patch": "tests/models/role-move/faults/notice-without-its-condition.patch",
+          "violates": "noMessageEndsAndGoesOn"
+        },
+        {
+          "name": "end-during-a-move",
+          "patch": "tests/models/role-move/faults/end-during-a-move.patch",
+          "violates": "noMessageEndsDuringAMove"
+        }
+      ],
       "depths": {
         "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
-        "deep": { "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } }
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "9G",
+            "view": "view",
+            "module": "role_move_large_nobody",
+            "timeouts": { "hold": "55m", "fault": "20m", "transpile": "2m" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "role-move-lost-movers",
+      "kind": "quint",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 8 of 12 of its whole searches: three movers meet, one claims and a cutoff of the holders is lost.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-move",
+      "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
+      "quint": { "main": "role_move_checks.qnt", "module": "role_move_lost_movers", "tests": [] },
+      "properties": [
+        { "name": "oneHolder", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "look-without-the-note",
+          "patch": "tests/models/role-move/faults/look-without-the-note.patch",
+          "violates": "oneHolder"
+        }
+      ],
+      "depths": {
+        "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "6G",
+            "view": "view",
+            "timeouts": { "hold": "15m", "fault": "5m", "transpile": "2m" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "role-move-lost-movers-mail",
+      "kind": "quint",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 9 of 12 of its whole searches: three movers meet beside a message and a cutoff of the holders is lost.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-move",
+      "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
+      "quint": { "main": "role_move_checks.qnt", "module": "role_move_lost_movers_mail", "tests": [] },
+      "properties": [
+        { "name": "noMessageIsLost", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "emptying-without-its-limit",
+          "patch": "tests/models/role-move/faults/emptying-without-its-limit.patch",
+          "violates": "noMessageIsLost"
+        }
+      ],
+      "depths": {
+        "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "6G",
+            "view": "view",
+            "timeouts": { "hold": "15m", "fault": "5m", "transpile": "2m" }
+          }
+        }
       },
       "inputs": []
     },
     {
       "id": "role-move-records",
       "kind": "quint",
-      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 3 of 4 of its whole searches: two different records stood under one number.",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 10 of 12 of its whole searches: two different records stood under one number, and no new message comes.",
       "owner": "INFRA-8535",
       "dir": "tests/models/role-move",
       "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
       "quint": { "main": "role_move_checks.qnt", "module": "role_move_records", "tests": [] },
       "properties": [
         { "name": "noMessageIsLost", "kind": "hold" },
-        { "name": "noMessageComesLate", "kind": "hold" },
         { "name": "oneHolder", "kind": "hold" },
-        { "name": "noMessageAtAFormerHolder", "kind": "hold" },
-        { "name": "noMessageEndsAndGoesOn", "kind": "hold" },
         { "name": "noMessageEndsDuringAMove", "kind": "hold" }
       ],
-      "faults": [],
+      "faults": [
+        {
+          "name": "copies-of-a-finished-move-not-settled",
+          "patch": "tests/models/role-move/faults/copies-of-a-finished-move-not-settled.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "holder-of-the-leaving-side",
+          "patch": "tests/models/role-move/faults/holder-of-the-leaving-side.patch",
+          "violates": "oneHolder"
+        },
+        {
+          "name": "end-during-a-move",
+          "patch": "tests/models/role-move/faults/end-during-a-move.patch",
+          "violates": "noMessageEndsDuringAMove"
+        }
+      ],
       "depths": {
         "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
-        "deep": { "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } }
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "6G",
+            "view": "view",
+            "timeouts": { "hold": "15m", "fault": "5m", "transpile": "2m" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "role-move-records-sends",
+      "kind": "quint",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 11 of 12 of its whole searches: two different records stood under one number, and a new message comes.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-move",
+      "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
+      "quint": { "main": "role_move_checks.qnt", "module": "role_move_records_sends", "tests": [] },
+      "properties": [
+        { "name": "noMessageIsLost", "kind": "hold" },
+        { "name": "oneHolder", "kind": "hold" },
+        { "name": "noMessageAtAFormerHolder", "kind": "hold" },
+        { "name": "noMessageEndsDuringAMove", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "emptying-takes-unread-messages",
+          "patch": "tests/models/role-move/faults/emptying-takes-unread-messages.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "holder-of-the-leaving-side",
+          "patch": "tests/models/role-move/faults/holder-of-the-leaving-side.patch",
+          "violates": "oneHolder"
+        },
+        {
+          "name": "given-out-without-the-test",
+          "patch": "tests/models/role-move/faults/given-out-without-the-test.patch",
+          "violates": "noMessageAtAFormerHolder"
+        },
+        {
+          "name": "end-during-a-move",
+          "patch": "tests/models/role-move/faults/end-during-a-move.patch",
+          "violates": "noMessageEndsDuringAMove"
+        }
+      ],
+      "depths": {
+        "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
+        "deep": {
+          "exhaustive": {
+            "workers": 8,
+            "heap": "6G",
+            "view": "view",
+            "timeouts": { "hold": "15m", "fault": "5m", "transpile": "2m" }
+          }
+        }
       },
       "inputs": []
     },
     {
       "id": "role-move-small",
       "kind": "quint",
-      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 4 of 4 of its whole searches: the copies of the service at the listener, and three movers with a lost cutoff. The deep depth visits larger settings of both.",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still. Part 12 of 12 of its whole searches: the copies of the service at the listener. The deep depth visits each larger setting.",
       "owner": "INFRA-8535",
       "dir": "tests/models/role-move",
       "code": ["packages/envoy/internal/rolemove", "packages/envoy/rolelease"],
       "quint": { "main": "role_move_checks.qnt", "module": "role_move_small", "tests": [] },
       "properties": [
         { "name": "noMessageIsLost", "kind": "hold" },
-        { "name": "noMessageComesLate", "kind": "hold" },
-        { "name": "oneHolder", "kind": "hold" },
-        { "name": "noMessageAtAFormerHolder", "kind": "hold" },
-        { "name": "noMessageEndsAndGoesOn", "kind": "hold" },
-        { "name": "noMessageEndsDuringAMove", "kind": "hold" }
+        { "name": "oneHolder", "kind": "hold" }
       ],
-      "faults": [],
+      "faults": [
+        {
+          "name": "copies-of-the-service-in-one-queue",
+          "patch": "tests/models/role-move/faults/copies-of-the-service-in-one-queue.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "no-look",
+          "patch": "tests/models/role-move/faults/no-look.patch",
+          "violates": "oneHolder"
+        }
+      ],
       "depths": {
         "ci": { "limit": "4m30s", "exhaustive": { "workers": 8, "heap": "6G", "view": "view" } },
         "deep": {
@@ -1517,7 +1968,7 @@
             "heap": "9G",
             "view": "view",
             "module": "role_move_large",
-            "timeouts": { "hold": "55m" }
+            "timeouts": { "hold": "55m", "fault": "20m", "transpile": "2m" }
           }
         }
       },

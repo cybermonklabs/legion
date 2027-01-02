@@ -78,7 +78,7 @@ func TestAMoveTakesTheUnreadMessagesAndTheHolder(t *testing.T) {
 		t.Run("from the "+string(from), func(t *testing.T) {
 			t.Parallel()
 			s := served(t, from, 3)
-			s.w.Listener.SetLane(rolemove.Lane{Role: builder, Subject: "the lane", Through: 2, Open: true})
+			s.w.Listener.SetLane(rolemove.Lane{Role: builder, Subject: "the lane", Through: 1, Open: true})
 			before, _ := s.w.Side(from).Holder(builder)
 			to := other(from)
 			began := s.now
@@ -103,7 +103,7 @@ func TestAMoveTakesTheUnreadMessagesAndTheHolder(t *testing.T) {
 				t.Errorf("the second look came after %s", took)
 			}
 			lane := s.w.Listener.Lane("the lane")
-			if from == rolelease.SideListener && (lane.Open || lane.Through <= 2) || from == rolelease.SideService && lane.Through != 2 {
+			if from == rolelease.SideListener && (lane.Open || lane.Through <= 1) || from == rolelease.SideService && lane.Through != 1 {
 				t.Errorf("the lane says %+v", lane)
 			}
 			if from == rolelease.SideService && len(s.w.Service.Mail()) > 0 {
@@ -231,6 +231,8 @@ func TestTwoStartsAtOnceMoveTheGroupOnce(t *testing.T) {
 func (s *stage) wander(random *rand.Rand, acts int) {
 	var movers []*runner
 	started := 0
+	s.w.Listener.ShowsDone = random.IntN(2) == 0
+	s.w.Service.Loses = func(rolemove.Message) bool { return random.IntN(20) == 0 }
 	pick := func(of []string) string { return of[random.IntN(len(of))] }
 	for range acts {
 		s.now = s.now.Add(time.Duration(1+random.IntN(8)) * time.Millisecond)
@@ -318,7 +320,7 @@ func TestNoOrderOfStepsBreaksAMove(t *testing.T) {
 				s := newStage(t)
 				random := rand.New(rand.NewPCG(lane, n))
 				s.tell("lane %d, schedule %d", lane, n)
-				s.wander(random, 500)
+				s.wander(random, 600)
 				moved += s.opens
 				if !s.failed {
 					s.settle(sides[random.IntN(2)], random)

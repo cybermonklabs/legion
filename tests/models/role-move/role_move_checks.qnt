@@ -1,6 +1,6 @@
 // -*- mode: Bluespec; -*-
-/// The instances of role_move that the checks run. Whole searches visit every state of several small settings, and the
-/// deep depth samples three settings that hold them all. README.md says what each setting is for.
+/// The instances of role_move that the checks run. Whole searches visit every state of several small settings, and
+/// samples go through all of them. README.md says what each setting is for.
 
 /// The settings of the whole searches. Each part ends within the five minutes of a check.
 module role_move_settings {
@@ -15,18 +15,46 @@ module role_move_settings {
       acts: Set("claim", "release", "send"), begins: 3, moves: 2, loses: Set() },
     { name: "a way back", serves: "service", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
       acts: Set("end"), begins: 2, moves: 2, loses: Set() },
+    { name: "a way back with a receipt", serves: "service", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
+      acts: Set("end", "receipt"), begins: 1, moves: 2, loses: Set() },
     { name: "a way back with a send", serves: "service", holder: "a", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set(),
       acts: Set("send"), begins: 2, moves: 2, loses: Set() },
     { name: "ends", serves: "listener", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
       acts: Set("end"), begins: 2, moves: 2, loses: Set() },
   )
+  pure val SENDS = Set(
+    { name: "one record, a send and a claim, one unread", serves: "listener", holder: "a", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set("b"),
+      acts: Set("claim", "send"), begins: 2, moves: 2, loses: Set() },
+  )
+  pure val SENDS_ENDS = Set(
+    { name: "one record, a send and an end, from the listener", serves: "listener", holder: "a", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set(),
+      acts: Set("end", "send"), begins: 3, moves: 2, loses: Set() },
+    { name: "one record, a send and an end, from the service", serves: "service", holder: "a", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set(),
+      acts: Set("end", "send"), begins: 3, moves: 2, loses: Set() },
+  )
+  pure val ENDS_TWICE = Set(
+    { name: "an end, and each message on both sides, from the listener", serves: "listener", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
+      acts: Set("end", "twice"), begins: 1, moves: 2, loses: Set() },
+    { name: "an end, and each message on both sides, from the service", serves: "service", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
+      acts: Set("end", "twice"), begins: 1, moves: 2, loses: Set() },
+  )
+  pure val NOBODY_HOLDS = Set(
+    { name: "one record, nobody holds, two acts", serves: "listener", holder: "nobody", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set("b"),
+      acts: Set("claim", "end", "send"), begins: 2, moves: 2, loses: Set() },
+    { name: "one record, ends and sends, three moves from the service", serves: "service", holder: "nobody", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set(),
+      acts: Set("end", "send"), begins: 3, moves: 3, loses: Set() },
+  )
   pure val LOST = Set(
     { name: "a lost cutoff, two claims", serves: "listener", holder: "a", client: "new", mail: [], messages: Set(), sessions: Set("b"),
       acts: Set("claim", "renewal"), begins: 2, moves: 2, loses: Set("roles") },
-    { name: "a lost cutoff, a message", serves: "listener", holder: "a", client: "new", mail: [], messages: Set("m1"), sessions: Set("b"),
-      acts: Set("claim", "send"), begins: 2, moves: 2, loses: Set("roles") },
     { name: "a lost cutoff, a way back", serves: "service", holder: "a", client: "new", mail: ["m1"], messages: Set(), sessions: Set("b"),
       acts: Set("claim"), begins: 1, moves: 2, loses: Set("roles") },
+  )
+  pure val LOST_SENDS = Set(
+    { name: "a lost cutoff, a message", serves: "listener", holder: "a", client: "new", mail: [], messages: Set("m1"), sessions: Set("b"),
+      acts: Set("claim", "send"), begins: 2, moves: 2, loses: Set("roles") },
+  )
+  pure val LOST_MAIL = Set(
     { name: "a lost cutoff of messages", serves: "listener", holder: "a", client: "new", mail: [], messages: Set("m1", "m2"), sessions: Set(),
       acts: Set("send"), begins: 2, moves: 2, loses: Set("mail") },
   )
@@ -35,10 +63,8 @@ module role_move_settings {
       acts: Set("claim"), begins: 2, moves: 2, loses: Set() },
     { name: "two records, messages", serves: "both", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
       acts: Set("end"), begins: 2, moves: 2, loses: Set() },
-    { name: "two records, a send", serves: "both", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set("m3"), sessions: Set(),
-      acts: Set("send"), begins: 2, moves: 2, loses: Set() },
-    { name: "two records, a claim and nothing unread", serves: "both", holder: "a", client: "new", mail: [], messages: Set("m1"), sessions: Set("b"),
-      acts: Set("claim", "send"), begins: 2, moves: 2, loses: Set() },
+    { name: "two records after a move", serves: "both, after a move", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
+      acts: Set("end"), begins: 2, moves: 2, loses: Set() },
     { name: "two records, a lost cutoff", serves: "both", holder: "a", client: "new", mail: [], messages: Set(), sessions: Set("b"),
       acts: Set("claim"), begins: 1, moves: 2, loses: Set("roles") },
     { name: "two records, three movers", serves: "both", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
@@ -46,13 +72,25 @@ module role_move_settings {
     { name: "two records, releases and renewals", serves: "both", holder: "a", client: "new", mail: [], messages: Set(), sessions: Set("b"),
       acts: Set("claim", "release", "renewal"), begins: 2, moves: 2, loses: Set() },
   )
+  pure val RECORDS_SENDS = Set(
+    { name: "two records, a send and an end", serves: "both", holder: "nobody", client: "new", mail: [], messages: Set("m1"), sessions: Set(),
+      acts: Set("end", "send"), begins: 3, moves: 2, loses: Set() },
+    { name: "two records, a send", serves: "both", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set("m3"), sessions: Set(),
+      acts: Set("send"), begins: 2, moves: 2, loses: Set() },
+    { name: "two records, a claim and nothing unread", serves: "both", holder: "a", client: "new", mail: [], messages: Set("m1"), sessions: Set("b"),
+      acts: Set("claim", "send"), begins: 2, moves: 2, loses: Set() },
+  )
   pure val SMALL = Set(
     { name: "copies of the service, no claim", serves: "service", holder: "a", client: "today", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
       acts: Set(), begins: 0, moves: 2, loses: Set() },
     { name: "copies of the service, one message", serves: "service", holder: "a", client: "today", mail: ["m1"], messages: Set(), sessions: Set("b"),
       acts: Set("claim"), begins: 1, moves: 2, loses: Set() },
+  )
+  pure val LOST_MOVERS = Set(
     { name: "a lost cutoff, three movers and no message", serves: "listener", holder: "a", client: "new", mail: [], messages: Set(), sessions: Set("b"),
       acts: Set("claim"), begins: 1, moves: 3, loses: Set("roles") },
+  )
+  pure val LOST_MOVERS_MAIL = Set(
     { name: "a lost cutoff, three movers and no claim", serves: "listener", holder: "a", client: "new", mail: ["m1"], messages: Set(), sessions: Set(),
       acts: Set(), begins: 0, moves: 3, loses: Set("roles") },
   )
@@ -64,12 +102,20 @@ module role_move_settings {
       acts: Set("claim"), begins: 1, moves: 2, loses: Set() },
     { name: "a lost cutoff, three movers", serves: "listener", holder: "a", client: "new", mail: ["m1"], messages: Set(), sessions: Set("b"),
       acts: Set("claim"), begins: 1, moves: 3, loses: Set("roles") },
+    { name: "one record, a send and a claim", serves: "listener", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set("m3"), sessions: Set("b"),
+      acts: Set("claim", "send"), begins: 2, moves: 2, loses: Set() },
+  )
+  pure val LARGE_NOBODY = Set(
+    { name: "one record, nobody holds, from the listener", serves: "listener", holder: "nobody", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set("b"),
+      acts: Set("claim", "end", "send"), begins: 3, moves: 2, loses: Set() },
+    { name: "one record, nobody holds, three moves from the service", serves: "service", holder: "nobody", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set("b"),
+      acts: Set("claim", "end", "send"), begins: 3, moves: 3, loses: Set() },
   )
 }
 
 module role_move_ci {
   import role_move_settings.*
-  import role_move(SETTINGS = PLAIN.union(LOST).union(RECORDS).union(LARGE)) as M from "./role_move"
+  import role_move(SETTINGS = PLAIN.union(SENDS_ENDS).union(LOST).union(LOST_SENDS).union(LOST_MAIL).union(RECORDS).union(RECORDS_SENDS).union(LARGE).union(LARGE_NOBODY)) as M from "./role_move"
   action init = M::init
   action step = M::step
   val noMessageIsLost = M::noMessageIsLost
@@ -78,6 +124,7 @@ module role_move_ci {
   val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
   val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
   val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
   observation moved = M::moved
   observation cameBack = M::cameBack
   observation newHolder = M::newHolder
@@ -96,6 +143,52 @@ module role_move_plain {
   val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
   val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
   val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
+}
+
+module role_move_sends {
+  import role_move_settings.*
+  import role_move(SETTINGS = SENDS) as M from "./role_move"
+  action init = M::init
+  action step = M::step
+  val view = M::view
+  val noMessageIsLost = M::noMessageIsLost
+  val noMessageComesLate = M::noMessageComesLate
+  val oneHolder = M::oneHolder
+  val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
+  val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
+  val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
+}
+
+module role_move_sends_ends {
+  import role_move_settings.*
+  import role_move(SETTINGS = SENDS_ENDS.union(ENDS_TWICE)) as M from "./role_move"
+  action init = M::init
+  action step = M::step
+  val view = M::view
+  val noMessageIsLost = M::noMessageIsLost
+  val noMessageComesLate = M::noMessageComesLate
+  val oneHolder = M::oneHolder
+  val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
+  val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
+  val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
+}
+
+module role_move_nobody {
+  import role_move_settings.*
+  import role_move(SETTINGS = NOBODY_HOLDS) as M from "./role_move"
+  action init = M::init
+  action step = M::step
+  val view = M::view
+  val noMessageIsLost = M::noMessageIsLost
+  val noMessageComesLate = M::noMessageComesLate
+  val oneHolder = M::oneHolder
+  val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
+  val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
+  val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
 }
 
 module role_move_lost {
@@ -110,6 +203,37 @@ module role_move_lost {
   val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
   val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
   val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
+}
+
+module role_move_lost_sends {
+  import role_move_settings.*
+  import role_move(SETTINGS = LOST_SENDS) as M from "./role_move"
+  action init = M::init
+  action step = M::step
+  val view = M::view
+  val noMessageIsLost = M::noMessageIsLost
+  val noMessageComesLate = M::noMessageComesLate
+  val oneHolder = M::oneHolder
+  val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
+  val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
+  val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
+}
+
+module role_move_lost_mail {
+  import role_move_settings.*
+  import role_move(SETTINGS = LOST_MAIL) as M from "./role_move"
+  action init = M::init
+  action step = M::step
+  val view = M::view
+  val noMessageIsLost = M::noMessageIsLost
+  val noMessageComesLate = M::noMessageComesLate
+  val oneHolder = M::oneHolder
+  val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
+  val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
+  val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
 }
 
 module role_move_records {
@@ -124,6 +248,22 @@ module role_move_records {
   val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
   val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
   val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
+}
+
+module role_move_records_sends {
+  import role_move_settings.*
+  import role_move(SETTINGS = RECORDS_SENDS) as M from "./role_move"
+  action init = M::init
+  action step = M::step
+  val view = M::view
+  val noMessageIsLost = M::noMessageIsLost
+  val noMessageComesLate = M::noMessageComesLate
+  val oneHolder = M::oneHolder
+  val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
+  val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
+  val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
 }
 
 module role_move_small {
@@ -138,6 +278,37 @@ module role_move_small {
   val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
   val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
   val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
+}
+
+module role_move_lost_movers {
+  import role_move_settings.*
+  import role_move(SETTINGS = LOST_MOVERS) as M from "./role_move"
+  action init = M::init
+  action step = M::step
+  val view = M::view
+  val noMessageIsLost = M::noMessageIsLost
+  val noMessageComesLate = M::noMessageComesLate
+  val oneHolder = M::oneHolder
+  val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
+  val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
+  val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
+}
+
+module role_move_lost_movers_mail {
+  import role_move_settings.*
+  import role_move(SETTINGS = LOST_MOVERS_MAIL) as M from "./role_move"
+  action init = M::init
+  action step = M::step
+  val view = M::view
+  val noMessageIsLost = M::noMessageIsLost
+  val noMessageComesLate = M::noMessageComesLate
+  val oneHolder = M::oneHolder
+  val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
+  val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
+  val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
 }
 
 module role_move_large {
@@ -152,29 +323,22 @@ module role_move_large {
   val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
   val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
   val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
 }
 
-module role_move_deep {
-  import role_move(SETTINGS = Set(
-    { name: "from the listener", serves: "listener", holder: "a", client: "new", mail: [], messages: Set("m1", "m2"), sessions: Set("b", "c"),
-      acts: Set("claim", "end", "release", "renewal", "send"), begins: 6, moves: 3, loses: Set("mail", "roles") },
-    { name: "from the service", serves: "service", holder: "a", client: "today", mail: ["m1"], messages: Set("m2"), sessions: Set("b", "c"),
-      acts: Set("claim", "end", "release", "renewal", "send"), begins: 6, moves: 3, loses: Set("mail", "roles") },
-    { name: "from two records", serves: "both", holder: "a", client: "today", mail: ["m1", "m2"], messages: Set("m3"), sessions: Set("b", "c"),
-      acts: Set("claim", "end", "release", "renewal", "send"), begins: 6, moves: 3, loses: Set("mail", "roles") },
-  )) as M from "./role_move"
+module role_move_large_nobody {
+  import role_move_settings.*
+  import role_move(SETTINGS = LARGE_NOBODY) as M from "./role_move"
   action init = M::init
   action step = M::step
+  val view = M::view
   val noMessageIsLost = M::noMessageIsLost
   val noMessageComesLate = M::noMessageComesLate
   val oneHolder = M::oneHolder
   val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
   val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
   val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
-  observation moved = M::moved
-  observation cameBack = M::cameBack
-  observation newHolder = M::newHolder
-  observation toldOfAnEnd = M::toldOfAnEnd
+  val noReadMessageEnds = M::noReadMessageEnds
 }
 
 /// The traces of the replay. Between the steps of a move it asks a rule about what no step shows: an act that may not go
@@ -243,12 +407,18 @@ module role_move_replay_mover {
       acts: Set("claim", "end", "release"), begins: 4, moves: 3, loses: Set("roles") },
     { name: "nobody holds the role", serves: "listener", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set("b"),
       acts: Set("claim", "end"), begins: 4, moves: 3, loses: Set() },
-    { name: "back while a message ends", serves: "service", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
-      acts: Set("end"), begins: 1, moves: 2, loses: Set() },
+    { name: "back while a message ends or is read", serves: "service", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
+      acts: Set("end", "receipt"), begins: 1, moves: 2, loses: Set() },
     { name: "two records", serves: "both", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set("b", "c"),
       acts: Set("claim"), begins: 3, moves: 3, loses: Set("roles") },
     { name: "two records, nobody at the listener", serves: "both", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set("b"),
       acts: Set("claim", "end"), begins: 3, moves: 3, loses: Set() },
+    { name: "two records after a move", serves: "both, after a move", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
+      acts: Set("end"), begins: 2, moves: 3, loses: Set() },
+    { name: "each message on both sides, from the listener", serves: "listener", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
+      acts: Set("end", "twice"), begins: 2, moves: 3, loses: Set() },
+    { name: "each message on both sides, from the service", serves: "service", holder: "nobody", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
+      acts: Set("end", "twice"), begins: 2, moves: 3, loses: Set() },
   )) as M from "./role_move"
   action moves: bool = { nondet p = M::movers.oneOf() M::moverStep(p) }
   /// An end of a message that a mover has copied ahead, which leaves a void copy.

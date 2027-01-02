@@ -71,6 +71,7 @@ type act struct {
 func newStage(t *testing.T) *stage {
 	s := &stage{t: t, now: start, served: map[rolelease.Side]roles.Group{}, heard: map[rolelease.Side]bool{}}
 	s.w = rolemovetest.New(func() time.Time { return s.now })
+	s.w.Listener.SetLane(rolemove.Lane{Role: builder, Subject: "the lane"})
 	s.observe()
 	return s
 }
@@ -393,6 +394,8 @@ func (s *stage) writeNote(g roles.Group) {
 	}
 }
 
+// check looks for each rule. Of a message that lies twice on the side that serves, one copy can have ended and the other
+// not. That side takes both once it tells the sender, and the sender can hear it from a mover before.
 func (s *stage) check() {
 	s.t.Helper()
 	s.observe()
@@ -400,18 +403,22 @@ func (s *stage) check() {
 	side := s.servedBy()
 	mail := s.w.Side(side).Mail()
 	for _, l := range s.mail {
-		ended, stands, open := s.ended(l), false, false
+		ended, stands, open, ends := s.ended(l), false, false, false
 		for _, e := range mail {
 			if e.ID != l.id || side == rolelease.SideListener && s.note.Place.Done(e.Sequence, e.At, e.StoredID) {
 				continue
 			}
 			stands = true
-			open = open || e.End == nil && e.Outcome == nil
+			if e.End == nil && e.Outcome == nil {
+				open = true
+			} else {
+				ends = true
+			}
 		}
 		if l.accepted && !l.read && !ended && !stands {
 			s.fail("%s is lost: nobody has read it, and it does not stand at %s", l.id, side)
 		}
-		if ended && !l.read && open && s.note.Side != roles.GroupMoving {
+		if ended && !l.read && open && !ends && s.note.Side != roles.GroupMoving {
 			s.fail("%s lies open at %s, and its sender heard that it ended", l.id, side)
 		}
 	}

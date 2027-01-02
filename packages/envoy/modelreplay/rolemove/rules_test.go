@@ -27,7 +27,7 @@ var compared = []string{
 func TestTheRulesFollowTheModel(t *testing.T) {
 	t.Parallel()
 	r := replay{t: t, counts: map[string]int{}, wrong: map[string]bool{}}
-	for _, trace := range slices.Concat(traces(t, "role_move_replay", 50), traces(t, "role_move_replay_mover", 60)) {
+	for _, trace := range slices.Concat(traces(t, "role_move_replay", 50), traces(t, "role_move_replay_mover", 70)) {
 		was := decode(t, trace.States[0])
 		for _, state := range trace.States[1:] {
 			is := decode(t, state)

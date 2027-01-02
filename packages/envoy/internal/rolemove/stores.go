@@ -47,6 +47,10 @@ const (
 	FailureCutoffBusy WriteFailure = "cutoff_busy"
 	// FailureNoRight refuses a write that the servers do not allow to this login. Nothing was stored.
 	FailureNoRight WriteFailure = "no_right"
+	// FailureCopyStays refuses the deletion of a copy that the leader lists and cannot delete, as one whose file it has
+	// lost. A server that still has the file deletes it all the same, so a later reading can lack the copy. The mover
+	// deletes only what it can do without, and each copy once.
+	FailureCopyStays WriteFailure = "copy_stays"
 )
 
 // WriteResult is the answer to one write. Revision is the sequence that the store gave it. Cause says in words why it was
@@ -195,13 +199,15 @@ type End struct {
 // stored. StoredID, Subject, Sequence and At are those of the message in this store.
 //
 // Record says who sent it. Its Move is the number of the mover that wrote this copy, and 0 for a message of a sender.
-// Outcome is what the role service noted of its send, and Mailbox the identity of its stream there. Frame is the message
-// itself, which only the sides read.
+// Name is the name under which a mover wrote this copy, and empty for a message of a sender. Each side keeps it with
+// the copy and gives it back. Outcome is what the role service noted of its send, and Mailbox the identity of its stream
+// there. Frame is the message itself, which only the sides read.
 type Message struct {
 	Role     rolelease.Role
 	ID       string
 	First    time.Time
 	Record   rolelease.CopyRecord
+	Name     string
 	Store    Store
 	StoredID string
 	Subject  string
@@ -254,11 +260,18 @@ type Lane struct {
 // they were first stored, also one whose end has begun and one that a mover wrote. Of the listeners' log it leaves out
 // what they stored for the role service. Holders has each record of a holder, also one that names none. Positions has one
 // for each list that the reading made: one for each stream of role mail, and in the log one for each number of a cutoff.
-// Those are made one after the other, so their sequences can differ. Lanes and Gaps are the listeners', and Unreadable is the role service's.
+// Those are made one after the other, so their sequences can differ. Lanes and Gaps are the listeners', and Unreadable is
+// the role service's.
+//
+// Ended has the IDs of those of ReadRequest.Sent that were read or have ended on this side, a receipt included. The side
+// looks for them once it has listed Messages, so that one that is read meanwhile stands in one of the two. It leaves out
+// those of which it cannot say so. At the role service the outcome says it, also once the copy is gone. In the log only
+// what lies behind ReadRequest.Place counts, since a mover marks the lanes before it as done whoever has read them.
 type SideRead struct {
 	State      ReadState
 	Cutoffs    []CutoffRead
 	Messages   []Message
+	Ended      []string
 	Holders    []Holder
 	Positions  []Position
 	Lanes      []Lane
@@ -267,13 +280,21 @@ type SideRead struct {
 	Cause      string
 }
 
+// Sent names a message about which a mover asks a side. ID is the message's name, or the StoredID of the mover's copy.
+type Sent struct {
+	Role rolelease.Role
+	ID   string
+}
+
 // ReadRequest asks for a side. Small is the list of the small group's roles, which says what belongs to either group.
 // Place lets the listener's side leave out the messages that are done by it. The reading comes from a point of each store
-// that already holds the cutoffs After.
+// that already holds the cutoffs After. Sent are the messages that the mover asks about, each under its name, and under the
+// StoredID of this mover's copy where it can have one.
 type ReadRequest struct {
 	Small []string
 	Place rolelease.Place
 	After []OwnCutoff
+	Sent  []Sent
 }
 
 // CopyWrite stores a copy of a message under Message.StoredID, on the mover's own cutoff. Message.Record.Move is the move
@@ -319,7 +340,8 @@ type LaneWrite struct {
 //
 // Read asks the leaders. If a store cannot answer from a point that holds the cutoffs of the request, the reading has the
 // State ReadUnknown. Read takes the cutoffs of a store before its messages, or both from one point: once a reading shows a
-// cutoff, the mover takes the messages beside it for all that were stored before it.
+// cutoff, the mover takes the messages beside it for all that were stored before it. Read looks for the ended ones of
+// ReadRequest.Sent after it has listed the messages.
 //
 // WriteCutoff compares the last value of the cutoff. WriteCopy, WriteNotice and WriteHolder compare the mover's own
 // cutoff alone, whatever they write over. Delete has no condition, and MarkLane the revision of the lane's record.

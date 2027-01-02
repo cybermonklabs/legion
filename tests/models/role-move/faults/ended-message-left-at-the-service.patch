@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -574,7 +574,7 @@
+   /// The copies whose message has ended meanwhile, or was read by a receipt that the service has noted.
+   def voids(p: Mover): Set[str] =
+     val there = now.box.get(other(p.leaves))
+-    named(there, own).intersect(now.ended.union(hasEnded(p)))
++    named(there, e => own(e) and e.by == "mover").intersect(now.ended.union(hasEnded(p)))
+       .union(named(there, e => e.by == "mover" and e.era >= p.number and e.ends == RECEIPT))
+ 
+   /// Every copy carries the condition that the mover's own cutoff still stands.

@@ -30,6 +30,7 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     ":dispatch_fence_manifest_paths",
     "//:go_work",
     "//packages/envoy/internal/mergestate:go_files",
+    "//packages/envoy/internal/rolemove:go_files",
     "//packages/envoy/internal/store:go_files",
     "//packages/envoy/listenerwire/native:go_files",
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
@@ -46,9 +47,17 @@ _ROLE_SERVICE_LEGS = [
 _ROLE_MOVE_LEGS = [
     "role-move",
     "role-move-lost",
+    "role-move-lost-mail",
+    "role-move-lost-movers",
+    "role-move-lost-movers-mail",
+    "role-move-lost-sends",
+    "role-move-nobody",
     "role-move-plain",
     "role-move-records",
+    "role-move-records-sends",
     "role-move-runs",
+    "role-move-sends",
+    "role-move-sends-ends",
     "role-move-small",
 ]
 
@@ -57,6 +66,7 @@ _MANIFEST_READS = _CATALOG_READS + [
     "//bazel/go:nats_server_stamp.bzl",
     "//packages/envoy/internal/mergestate:all_files",
     ":dispatch_fence_manifest_paths",
+    "//packages/envoy/internal/rolemove:all_files",
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",

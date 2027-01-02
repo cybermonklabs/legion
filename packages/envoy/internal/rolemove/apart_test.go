@@ -62,13 +62,19 @@ func afterAMove(t *testing.T, at rolelease.Side) *stage {
 	if d := s.finish(s.start(at)); d.End != rolemove.EndDone {
 		t.Fatalf("the first move ended with %q: %s", d.End, d.Cause)
 	}
+	s.differ(at)
+	return s
+}
+
+// differ puts two different records under one number into the stores. Both name the side that serves, and one shows the
+// start of a way back.
+func (s *stage) differ(at rolelease.Side) {
 	s.now = s.now.Add(time.Hour)
 	g := s.group()
 	g.Number++
 	s.w.Notes.Put(0, bus.RoleGroupRest, g)
 	g.StartedAt, g.Goal = s.now.UTC().Truncate(time.Millisecond), roles.GroupSide(other(at))
 	s.w.Notes.Put(1, bus.RoleGroupRest, g)
-	return s
 }
 
 var epochs = []struct {
@@ -340,8 +346,49 @@ func TestTheCopiesOfAFinishedMoveOutliveTwoRecords(t *testing.T) {
 	}
 }
 
-// TestACopyThatHasEndedComesNotBackAfterTwoRecords has an end of m2 that the side has noted and not told yet. The mover
-// takes that copy away, so the sender hears of the end from it. Of a receipt nobody hears.
+// TestTheMailOfAFinishedMoveOutlivesRecordsOfAnySide has records that were written by hand, so each can name either side,
+// whichever one has the mail. One of them shows a start, and the other one can have lost the place.
+func TestTheMailOfAFinishedMoveOutlivesRecordsOfAnySide(t *testing.T) {
+	t.Parallel()
+	for _, at := range sides {
+		for _, named := range [][2]rolelease.Side{
+			{rolelease.SideListener, rolelease.SideListener}, {rolelease.SideListener, rolelease.SideService},
+			{rolelease.SideService, rolelease.SideListener}, {rolelease.SideService, rolelease.SideService},
+		} {
+			for started := range named {
+				for i, to := range slices.Concat(sides, sides) {
+					s := served(t, other(at), manyUnread)
+					want := s.waiting(other(at))
+					if d := s.finish(s.start(at)); d.End != rolemove.EndDone {
+						t.Fatalf("the first move ended with %q: %s", d.End, d.Cause)
+					}
+					s.now = s.now.Add(time.Hour)
+					was, hasPlaces := s.group(), i < len(sides)
+					for store, side := range named {
+						g := was
+						g.Number, g.Side = was.Number+1, roles.GroupSide(side)
+						if store == started {
+							g.StartedAt, g.Goal = s.now.UTC().Truncate(time.Millisecond), roles.GroupSide(other(side))
+						} else if !hasPlaces {
+							g.Place = rolelease.Place{}
+						}
+						s.w.Notes.Put(store, bus.RoleGroupRest, g)
+					}
+					if d := s.runs(s.start(to)); d.End != rolemove.EndDone {
+						s.fail("%s: %q, %s", to, d.End, d.Cause)
+					}
+					if got := s.waiting(to); !slices.Equal(got, want) {
+						s.fail("the mail lay at the %s, the records name %v, store %d shows a start, both have the place: %v, at the %s wait %v", at, named, started, hasPlaces, to, got)
+					}
+					s.stays(to)
+				}
+			}
+		}
+	}
+}
+
+// TestACopyThatHasEndedComesNotBackAfterTwoRecords has an end of m2 that the side has noted and not told yet. The sender
+// hears of it once, from the side or from the mover. Of a receipt nobody hears.
 func TestACopyThatHasEndedComesNotBackAfterTwoRecords(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -362,6 +409,7 @@ func TestACopyThatHasEndedComesNotBackAfterTwoRecords(t *testing.T) {
 		if d := s.runs(s.start(c.at)); d.End != rolemove.EndDone {
 			s.fail("%s: %q, %s", name, d.End, d.Cause)
 		}
+		s.finishEnds(rolelease.SideService)
 		s.has(c.at, "m3")
 		if told := s.w.Listener.Told(); len(told) != c.hears {
 			s.fail("%s: the senders heard %+v", name, told)
@@ -370,7 +418,8 @@ func TestACopyThatHasEndedComesNotBackAfterTwoRecords(t *testing.T) {
 }
 
 // TestTheCopiesOfAnUnfinishedMoveGoWhereBothRecordsNameTheOtherSide has a try that was killed after its copies. The side
-// that both records name goes on, and m2 is read there.
+// that both records name goes on, and m2 is read there. What the listeners are done with can also have moved, so from there
+// it comes a second time.
 func TestTheCopiesOfAnUnfinishedMoveGoWhereBothRecordsNameTheOtherSide(t *testing.T) {
 	t.Parallel()
 	for _, from := range sides {
@@ -398,7 +447,7 @@ func TestTheCopiesOfAnUnfinishedMoveGoWhereBothRecordsNameTheOtherSide(t *testin
 		if d := s.runs(s.start(other(from))); d.End != rolemove.EndDone {
 			s.fail("from the %s: %q, %s", from, d.End, d.Cause)
 		}
-		s.has(other(from), "m3")
+		s.has(other(from), map[rolelease.Side][]string{rolelease.SideListener: {"m2", "m3"}, rolelease.SideService: {"m3"}}[from]...)
 	}
 }
 

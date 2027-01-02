@@ -1,0 +1,18 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -569,12 +569,12 @@
+   /// service can say that it has ended there.
+   def toCopy(p: Mover): Set[str] =
+     val there = other(p.leaves)
+-    named(now.box.get(p.leaves), own).union(named(covered(p), own).exclude(now.ended)).exclude(hasEnded(p))
++    named(now.box.get(p.leaves), own).union(named(covered(p), own)).exclude(hasEnded(p))
+       .exclude(named(now.box.get(there), e => own(e) and (e.era >= p.number or (there == SERVICE and e.by == "sender"))))
+   /// The copies whose message has ended meanwhile, or was read by a receipt that the service has noted.
+   def voids(p: Mover): Set[str] =
+     val there = now.box.get(other(p.leaves))
+-    named(there, own).intersect(now.ended.union(hasEnded(p)))
++    named(there, own).intersect(now.ended.exclude(named(covered(p), own)).union(hasEnded(p)))
+       .union(named(there, e => e.by == "mover" and e.era >= p.number and e.ends == RECEIPT))
+ 
+   /// Every copy carries the condition that the mover's own cutoff still stands.

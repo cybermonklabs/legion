@@ -4,10 +4,11 @@
 /// goes by any note that ever stood, and each write can land at any later moment. A process or a mover that dies is one
 /// that takes no further step. README.md says what each setting holds, and what the model leaves out.
 module role_move {
-  /// serves is the side that serves first, or BOTH. holder is the session that holds the role then, and mail what lies
+  /// serves is the side that serves first, or BOTH or MOVED. holder is the session that holds the role then, and mail what lies
   /// there. client is "today" for a holder that takes the mail of the service from its own subject at the listener. messages, sessions
   /// and acts are those that can begin, begins how many of them, and moves how many tries a mover can begin. loses are
-  /// the stores that can lose their cutoff, one in all.
+  /// the stores that can lose their cutoff, one in all. "twice" among the acts is none: each message of mail lies on both
+  /// sides then, as one that its sender sent again on the other side. Of these two only the one where the group is ends.
   type Setting = {
     name: str, serves: str, holder: str, client: str, mail: List[str], messages: Set[str], sessions: Set[str],
     acts: Set[str], begins: int, moves: int, loses: Set[str],
@@ -26,9 +27,15 @@ module role_move {
   /// A cutoff that somebody read and that cannot stand again.
   pure val GONE = -1
   pure val NO_MARK = -1
+  /// The mark of a copy whose receipt the service has noted.
+  pure val RECEIPT = -2
   pure def other(side: str): str = if (side == LISTENER) SERVICE else LISTENER
-  /// What serves first where two different records stand under one number, each with a side of its own.
+  /// What serves first where two different records stand under one number, each with a side of its own. With MOVED each
+  /// message lies on its side as the copy of a move that was finished.
   pure val BOTH = "both"
+  pure val MOVED = "both, after a move"
+  pure def servesBoth(s: Setting): bool = Set(BOTH, MOVED).contains(s.serves)
+  pure def liesTwice(s: Setting): bool = s.acts.contains("twice")
 
   /// started says that a move has begun and has not ended. leaves is the side that the group leaves in a stop.
   type Note = { number: int, side: str, leaves: str, started: bool }
@@ -57,13 +64,14 @@ module role_move {
   /// done, and done has those messages where the cutoff of the holders can be lost. apart says that two different records
   /// stood under one number, and that no move has opened a side since. told is the session that last heard that it holds
   /// the role. stored has the messages in the order in which they were first stored, and older the pairs of an older and a
-  /// newer one. left are the messages that lay on the subject of a former holder.
+  /// newer one. left are the messages that lay on the subject of a former holder. wronged says that a sender heard of an
+  /// unread end after the receipt of its message was taken.
   type World = {
     setting: Setting, note: Note, last: str -> int, quiet: Note, place: int, done: List[Entry],
     mailCut: str -> Cutoff, roleCut: str -> List[Value], lost: bool, apart: bool,
     holder: str -> Holder, told: str, box: str -> List[Entry],
     stored: List[str], older: Set[(str, str)], left: Set[str], accepted: Set[str], seen: Set[str], read: Set[str], ended: Set[str],
-    disorder: bool, former: bool, aged: bool, begins: int, moves: int,
+    disorder: bool, former: bool, aged: bool, wronged: bool, begins: int, moves: int,
   }
   var now: World
   var acts: Set[Act]
@@ -126,9 +134,10 @@ module role_move {
     }
 
   def canLose: bool = now.setting.loses != Set()
-  /// Whether the two stores hold different records under one number, so that none counts. The note is MOVING then, and
-  /// names no side that the group leaves.
+  /// Whether two different records stand under one number, so that none counts and nobody can say which side serves. The
+  /// note is MOVING then, and names no side that the group leaves.
   def isApart: bool = now.note.side == MOVING and now.note.leaves == NOBODY
+  def fromTwoRecords: bool = servesBoth(now.setting)
   def roleCutoff(side: str): int = newest(now.roleCut.get(side)).number
 
   action becomeAndSay(w: World, a: Set[Act], m: Set[Mover], what: str): bool = all { now' = w, acts' = a, movers' = m, said' = what }
@@ -137,22 +146,22 @@ module role_move {
   /// Where both sides serve first, m1 lies at the listener and each other message at the service, and "b" holds the role
   /// at the service under the same epoch as the holder of the setting at the listener.
   pure def startOf(s: Setting): World = {
-    val both = s.serves == BOTH
+    val both = servesBoth(s)
     val first = { number: 1, side: if (both) MOVING else s.serves, leaves: NOBODY, started: false }
     pure def holds(x: str): Holder =
       if (both) { who: if (x == SERVICE) "b" else s.holder, heard: x == SERVICE or s.holder != NOBODY, epoch: 1 }
       else if (x == s.serves) { who: s.holder, heard: true, epoch: 0 } else NO_HOLDER
     pure def lies(x: str): str = if (x == SERVICE) MAILBOX else if (s.holder == NOBODY) LANE else s.holder
-    pure def isAt(x: str, m: str): bool = if (both) (m == "m1") == (x == LISTENER) else x == s.serves
+    pure def isAt(x: str, m: str): bool = if (both) (m == "m1") == (x == LISTENER) else x == s.serves or liesTwice(s)
     {
       setting: s, note: first, last: SIDES.mapBy(x => if (both or x == s.serves) 1 else 0), quiet: if (both) { ...first, side: LISTENER } else first,
       place: 0, done: [], mailCut: SIDES.mapBy(_ => { number: 0, stands: false, high: 0 }), roleCut: SIDES.mapBy(_ => []), lost: false, apart: both,
       holder: SIDES.mapBy(holds), told: if (both) "b" else s.holder,
       box: SIDES.mapBy(x => s.mail.select(m => isAt(x, m))
-        .foldl([], (l, m) => l.append({ of: m, at: lies(x), era: 0, by: "sender", ends: NO_MARK, epoch: 0 }))),
+        .foldl([], (l, m) => l.append({ of: m, at: lies(x), era: 0, by: if (s.serves == MOVED) "mover" else "sender", ends: NO_MARK, epoch: 0 }))),
       stored: s.mail, older: if (both) Set() else s.mail.indices().map(i => s.mail.indices().filter(j => i < j).map(j => (s.mail[i], s.mail[j]))).flatten(),
       left: Set(), accepted: s.mail.indices().map(i => s.mail[i]), seen: Set(), read: Set(), ended: Set(),
-      disorder: false, former: false, aged: false, begins: 0, moves: 0,
+      disorder: false, former: false, aged: false, wronged: false, begins: 0, moves: 0,
     }
   }
 
@@ -173,7 +182,8 @@ module role_move {
   pure def after(older: Set[str], m: str): Set[(str, str)] = older.map(x => (x, m))
 
   /// m1 begins first, since the two stand for any two. A message is newer than each one whose sender has heard "stored"
-  /// before the first of its own sends began. Two that are sent at the same time have no order yet.
+  /// before the first of its own sends began. Two that are sent at the same time have no order yet. After a start with two
+  /// different records no message has one.
   action beginSend(m: str, side: str): bool =
     val f = standing(now.mailCut.get(side))
     val again = now.stored.indices().exists(i => now.stored[i] == m) or acts.exists(a => a.of == m)
@@ -182,18 +192,17 @@ module role_move {
       not(Set(now.accepted, now.read, now.ended).flatten().contains(m)),
       now.begins < now.setting.begins, now.setting.acts.contains("send"), goesOn("message", side, f),
       become({
-        ...now, begins: now.begins + 1, older: if (again or isApart) now.older else now.older.union(after(now.accepted, m)),
+        ...now, begins: now.begins + 1, older: if (again or fromTwoRecords) now.older else now.older.union(after(now.accepted, m)),
       }, acts.union(Set({ kind: "send", of: m, side: side, cutoff: f, note: 0, at: placeAt(side) })), movers),
     }
 
-  /// It is newer too than each such message that it is stored behind in the same place. While two records contradict each
-  /// other, each side serves by one of them. A message that its sender stores on both then has no order among the others.
+  /// It is newer too than each such message that it is stored behind in the same place.
   pure def putIn(w: World, side: str, e: Entry): World =
     val known = w.stored.indices().exists(i => w.stored[i] == e.of)
     {
       ...w, box: w.box.set(side, w.box.get(side).append(e)),
       stored: if (known) w.stored else w.stored.append(e.of),
-      older: if (known and w.apart) w.older.filter(p => p._2 != e.of) else if (known) w.older else w.older.union(after(w.accepted.intersect(named(w.box.get(side), x => own(x) and x.at == e.at)), e.of)),
+      older: if (known or servesBoth(w.setting)) w.older else w.older.union(after(w.accepted.intersect(named(w.box.get(side), x => own(x) and x.at == e.at)), e.of)),
       left: if (side == LISTENER and not(Set(LANE, w.holder.get(LISTENER).who).contains(e.at))) w.left.union(Set(e.of)) else w.left,
     }
 
@@ -207,10 +216,13 @@ module role_move {
       become({ ...w, accepted: if (hears) w.accepted.union(Set(a.of)) else w.accepted }, acts.exclude(Set(a)), movers),
     }
 
+  /// Whether the record names a session that has heard "held", though another one heard it last, or nobody did.
+  pure def isFormer(w: World, h: Holder): bool = h.heard and h.who != w.told
+
   pure def given(w: World, m: str, h: Holder): World = {
     ...w, seen: w.seen.union(Set(m)),
     disorder: w.disorder or (not(w.seen.contains(m)) and not(w.left.contains(m)) and w.older.exists(p => p._1 == m and w.seen.contains(p._2))),
-    former: w.former or (h.heard and h.who != w.told and (w.note.side != MOVING or w.note.leaves != NOBODY)),
+    former: w.former or (isFormer(w, h) and (w.note.side != MOVING or w.note.leaves != NOBODY)),
   }
 
   /// What a message waits for: the earlier ones in its place that nobody has seen. The copies of the service and the
@@ -263,14 +275,20 @@ module role_move {
     }
 
   /// The holder confirms a message at any moment, also in a stop. What is left of it could only come once more, so all
-  /// of it goes.
+  /// of it goes. Where the setting has "receipt", the service notes the receipt first, as the mark RECEIPT, and deletes the
+  /// copy later.
   action confirm(m: str): bool = all {
     now.seen.contains(m), not(now.read.contains(m)),
+    val noted = now.box.get(SERVICE).foldl([], (l, e) =>
+      if (e.of != m) l.append(e) else if (now.setting.acts.contains("receipt")) l.append({ ...e, ends: RECEIPT }) else l)
     become({
-      ...now, read: now.read.union(Set(m)), box: SIDES.mapBy(s => now.box.get(s).select(e => e.of != m)),
+      ...now, read: now.read.union(Set(m)), box: Map(SERVICE -> noted, LISTENER -> now.box.get(LISTENER).select(e => e.of != m)),
       done: now.done.select(e => e.of != m),
     }, acts.filter(a => a.of != m), movers),
   }
+  action deleteRead(i: int): bool =
+    val e = now.box.get(SERVICE)[i]
+    all { e.ends == RECEIPT, become({ ...now, box: now.box.setBy(SERVICE, b => b.select(x => x != e)) }, acts, movers) }
 
   /// The listener passes over a message without a word only if it is done by the place. The step that opens a side takes
   /// those away, so none is left here.
@@ -285,12 +303,14 @@ module role_move {
 
   /// The sender hears that nobody has read the message, and the side that ended it has it no more.
   pure def endedAt(w: World, side: str, m: str): World =
-    { ...w, ended: w.ended.union(Set(m)), box: w.box.setBy(side, b => b.select(e => e.of != m or not(own(e)))) }
+    { ...w, ended: w.ended.union(Set(m)), wronged: w.wronged or w.read.contains(m), box: w.box.setBy(side, b => b.select(e => e.of != m or not(own(e)))) }
   def withoutSends(m: str): Set[Act] = acts.filter(a => a.kind != "send" or a.of != m)
   def isMarked(m: str): bool = named(now.box.get(LISTENER), e => e.ends != NO_MARK).contains(m)
 
   def endsBy(side: str, e: Entry): Set[Note] =
-    Set(now.note, now.quiet).filter(n => mayEnd(side, e.by == "mover", n, standing(now.mailCut.get(side))))
+    Set(now.note, now.quiet).filter(n => and {
+      mayEnd(side, e.by == "mover", n, standing(now.mailCut.get(side))), liesTwice(now.setting) implies n.side == side,
+    })
 
   /// At the listener an end is a mark in the lane first, and then the notice.
   action beginEnd(i: int): bool =
@@ -330,7 +350,7 @@ module role_move {
   action endAtService(i: int): bool =
     val e = now.box.get(SERVICE)[i]
     all {
-      now.setting.acts.contains("end"), now.begins < now.setting.begins, endsBy(SERVICE, e) != Set(),
+      now.setting.acts.contains("end"), now.begins < now.setting.begins, e.ends == NO_MARK, endsBy(SERVICE, e) != Set(),
       become({
         ...endedAt(now, SERVICE, e.of), begins: now.begins + 1, aged: now.aged or endsBy(SERVICE, e).forall(n => n.started),
       }, withoutSends(e.of), movers),
@@ -342,7 +362,7 @@ module role_move {
   pure def isFor(x: Entry, h: Holder): bool = x.at == h.who and x.epoch == h.epoch
   def isCopied(e: Entry, h: Holder): bool = places(now.box.get(LISTENER), x => not(own(x)) and isFor(x, h) and sameCopy(x, e)) != Set()
   /// Whether the copy in the mailbox still stands of which the listener has this one.
-  def stillStands(e: Entry): bool = places(now.box.get(SERVICE), x => sameCopy(x, e)) != Set()
+  def stillStands(e: Entry): bool = places(now.box.get(SERVICE), x => sameCopy(x, e) and x.ends == NO_MARK) != Set()
 
   /// The listener stores them on the holder's subject in the order of the mailbox, by any note that names the service.
   action storeCopy(i: int): bool =
@@ -350,7 +370,7 @@ module role_move {
     val h = now.holder.get(SERVICE)
     all {
       now.setting.client == "today", h.who != NOBODY, now.last.get(SERVICE) > 0,
-      not(isCopied(b[i], h)), b.indices().forall(j => j < i implies isCopied(b[j], h)),
+      b[i].ends == NO_MARK, not(isCopied(b[i], h)), b.indices().forall(j => (j < i and b[j].ends == NO_MARK) implies isCopied(b[j], h)),
       become({ ...now, box: now.box.setBy(LISTENER, l => l.append({
         of: b[i].of, at: h.who, era: b[i].era, by: "service", ends: NO_MARK, epoch: h.epoch,
       })) }, acts, movers),
@@ -414,7 +434,7 @@ module role_move {
   action writeRole(a: Act): bool = all {
     isRole(a), a.at == "reads",
     val h = now.holder.get(a.side)
-    val counts = now.setting.client == "today" or now.setting.serves == BOTH
+    val counts = now.setting.client == "today" or servesBoth(now.setting)
     val last = if (isApart) higher(h.epoch, now.holder.get(other(a.side)).epoch) else h.epoch
     val epoch = if (counts and a.kind != "release" and h.who != a.of) last + 1 else h.epoch
     val writes = if (a.kind == "release") { who: NOBODY, heard: false, epoch: epoch } else { who: a.of, heard: h.who == a.of and h.heard, epoch: epoch }
@@ -423,7 +443,8 @@ module role_move {
   }
 
   /// The record is read before the cutoff and the note, so the three can be one step. Where two records stand, a session
-  /// can hear "held" on each side. The claim with the higher epoch is the newer one then.
+  /// can hear "held" on each side. The claim with the higher epoch is the newer one then, and what the session hears on the
+  /// other side counts no more, also if it released the role there.
   action look(a: Act): bool = all {
     isRole(a), a.at != "reads",
     val c = roleCutoff(a.side)
@@ -539,26 +560,32 @@ module role_move {
   def hasEnded(p: Mover): Set[str] =
     named(now.box.get(p.leaves), e => own(e) and e.ends != NO_MARK and (p.at == "copy ahead" or e.ends <= p.number))
       .union(named(covered(p), e => e.ends != NO_MARK and e.ends < p.number))
+  /// Of these the sender still has to hear, but for the ones whose receipt was taken.
+  def untold(p: Mover): Set[str] = hasEnded(p).exclude(named(now.box.get(p.leaves), e => e.ends == RECEIPT))
   def covered(p: Mover): List[Entry] =
     if (p.leaves == SERVICE) now.box.get(LISTENER).select(e => e.by == "sender" and e.era < p.number) else []
 
-  /// What an earlier mover copied counts as nothing.
+  /// What an earlier mover copied counts as nothing. Of a message that lies at the listener alone, the outcome at the
+  /// service can say that it has ended there.
   def toCopy(p: Mover): Set[str] =
     val there = other(p.leaves)
-    named(now.box.get(p.leaves), own).union(named(covered(p), own)).exclude(hasEnded(p))
+    named(now.box.get(p.leaves), own).union(named(covered(p), own).exclude(now.ended)).exclude(hasEnded(p))
       .exclude(named(now.box.get(there), e => own(e) and (e.era >= p.number or (there == SERVICE and e.by == "sender"))))
-  /// The copies whose message has ended meanwhile.
-  def voids(p: Mover): Set[str] = named(now.box.get(other(p.leaves)), own).intersect(now.ended.union(hasEnded(p)))
+  /// The copies whose message has ended meanwhile, or was read by a receipt that the service has noted.
+  def voids(p: Mover): Set[str] =
+    val there = now.box.get(other(p.leaves))
+    named(there, own).intersect(now.ended.union(hasEnded(p)))
+      .union(named(there, e => e.by == "mover" and e.era >= p.number and e.ends == RECEIPT))
 
-  /// Steps 4 and 7. Every write there carries the condition that the mover's own cutoff still stands.
-  action copyMail(p: Mover): bool =
-    val there = other(p.leaves)
-    all {
-      toCopy(p) != Set(), standing(now.mailCut.get(there)) == p.number,
-      become(putIn(now, there, {
-        of: firstOf(now, toCopy(p)), at: if (there == SERVICE) MAILBOX else LANE, era: now.mailCut.get(there).high, by: "mover", ends: NO_MARK, epoch: 0,
-      }), acts, movers),
-    }
+  /// Every copy carries the condition that the mover's own cutoff still stands.
+  action copies(p: Mover, side: str, those: Set[str]): bool = all {
+    those != Set(), standing(now.mailCut.get(side)) == p.number,
+    become(putIn(now, side, {
+      of: firstOf(now, those), at: if (side == SERVICE) MAILBOX else LANE, era: now.mailCut.get(side).high, by: "mover", ends: NO_MARK, epoch: 0,
+    }), acts, movers),
+  }
+  /// Steps 4 and 7.
+  action copyMail(p: Mover): bool = copies(p, other(p.leaves), toCopy(p))
 
   def differs(p: Mover): bool =
     val here = now.holder.get(p.leaves)
@@ -581,7 +608,7 @@ module role_move {
   }
 
   /// Step 7 sends the notice of an end that had begun before the stop, and deletes the void copies in the mailbox.
-  action endForThem(p: Mover): bool = become(endedAt(now, LISTENER, firstOf(now, hasEnded(p))), withoutSends(firstOf(now, hasEnded(p))), movers)
+  action endForThem(those: Set[str]): bool = become(endedAt(now, LISTENER, firstOf(now, those)), withoutSends(firstOf(now, those)), movers)
   action deleteVoids(p: Mover): bool =
     become({ ...now, box: now.box.setBy(SERVICE, b => b.select(e => not(voids(p).contains(e.of)))) }, acts, movers)
 
@@ -603,24 +630,35 @@ module role_move {
     }
 
   /// Step 3 removes only what an earlier try copied. What a sender stored there is unread: it was never copied to the
-  /// side that the group leaves. Step 9 removes all that the move has read.
+  /// side that the group leaves. Step 9 removes all that the move has read, and leaves a noted receipt to the service.
   action empty(p: Mover, side: str, which: Entry => bool, at: str): bool =
     goes(p, at, { ...now, box: now.box.setBy(side, b => b.select(e => not(which(e)))) }, acts)
 
   // Two different records under one number.
 
+  /// The copies of earlier moves that lie on the side there alone. Where such a move was finished, no other copy is left,
+  /// and this move takes away or covers each copy of an earlier one.
+  def alone(p: Mover): List[Entry] =
+    now.box.get(other(p.leaves)).select(e => e.by == "mover" and not(named(now.box.get(p.leaves), own).contains(e.of)))
+  pure def endsBefore(e: Entry, n: int): bool = e.ends != NO_MARK and e.ends < n
+
   /// Who holds the role is settled on the side that the group leaves, before a record counts again: the one with the
-  /// higher epoch, and nobody where the two sides say different things under one. Then the mover writes step 1. Where nobody
+  /// higher epoch, and nobody where the two sides say different things under one. So are the copies of alone: the sender of
+  /// each one that has ended hears of it, and the others come to that side. Then the mover writes step 1. Where nobody
   /// holds the role, a session may have heard "held" on the other side under the same epoch. It learns at its next call that
   /// this counts no more.
   action settle(p: Mover): bool =
     val here = now.holder.get(p.leaves)
     val there = now.holder.get(other(p.leaves))
     val n = p.number + 1
+    val tells = named(alone(p), e => endsBefore(e, p.number) and e.ends != RECEIPT)
+    val lacks = named(alone(p), e => not(endsBefore(e, p.number)))
     if (p.carries != NONE) writeHolder(p, p.leaves)
     else if (there.epoch > here.epoch) all { isApart, carry(p, there) }
     else if (there.epoch == here.epoch and here.who != NOBODY and here.who != there.who)
       all { isApart, carry(p, { ...here, who: NOBODY, heard: false }) }
+    else if (tells != Set()) all { isApart, standing(now.mailCut.get(LISTENER)) == p.number, endForThem(tells) }
+    else if (lacks != Set()) all { isApart, copies(p, p.leaves, lacks) }
     else all {
       isApart,
       val w = { ...now, holder: now.holder.setBy(p.leaves, h => { ...h, heard: h.heard and h.who != NOBODY }) }
@@ -634,7 +672,7 @@ module role_move {
     else if (p.at == "cut off the roles there") cutOffHolders(p, there, p.number, "look")
     else if (p.at == "look") all { not(now.lost) or now.note.number == p.number, goes(p, if (there == SERVICE) "empty" else "copy ahead", now, acts) }
     else if (p.at == "empty") empty(p, there, e => e.by == "mover" and e.era < p.number, "copy ahead")
-    else if (p.at == "empty here") empty(p, p.leaves, e => own(e) and e.era < p.number + 2, "done")
+    else if (p.at == "empty here") empty(p, p.leaves, e => own(e) and e.era < p.number + 2 and e.ends != RECEIPT, "done")
     else if (p.at == "done") become(now, acts, movers.exclude(Set(p)))
     else if (p.at == "hold back the mail there") cutOffMail(p, there, p.number, "hold back the mail here")
     else if (p.at == "hold back the mail here") cutOffMail(p, p.leaves, p.number, "hold back the roles there")
@@ -645,7 +683,7 @@ module role_move {
     else if (p.at == "copy ahead") any { copyMail(p), all { now.holder.get(p.leaves).who != NOBODY, readHolder(p) }, stop(p) }
     else if (p.at == "cut off the mail here") cutOffMail(p, p.leaves, p.number + 1, "cut off the roles here")
     else if (p.at == "cut off the roles here") cutOffHolders(p, p.leaves, p.number + 1, "copy the rest")
-    else if (hasEnded(p) != Set()) endForThem(p)
+    else if (untold(p) != Set()) endForThem(untold(p))
     else if (toCopy(p) != Set()) copyMail(p)
     else if (there == SERVICE and voids(p) != Set()) deleteVoids(p)
     else if (differs(p)) readHolder(p)
@@ -683,7 +721,7 @@ module role_move {
       writeRole(a), look(a), mark(a), notice(a),
     } },
     { nondet i = now.box.get(LISTENER).indices().oneOf() any { giveCopy(i), passOver(i), beginEnd(i), missingNotice(now.box.get(LISTENER)[i].of) } },
-    { nondet i = now.box.get(SERVICE).indices().oneOf() any { endAtService(i), storeCopy(i) } },
+    { nondet i = now.box.get(SERVICE).indices().oneOf() any { endAtService(i), deleteRead(i), storeCopy(i) } },
     { nondet i = now.done.indices().oneOf() giveDone(i) },
     { nondet m = now.seen.oneOf() confirm(m) },
     { nondet p = movers.oneOf() moverStep(p) },
@@ -706,16 +744,20 @@ module role_move {
     places(now.box.get(side), e => own(e) and e.of == m).exists(i => side == SERVICE or not(isStuck(i)))
   val noMessageIsLost = now.accepted.exclude(now.read).exclude(now.ended).forall(m =>
     if (now.apart) SIDES.exists(side => stands(side, m)) else stands(servedBy, m))
-  /// No message comes for the first time after a newer one. The mail of a former holder is left out.
+  /// No message comes for the first time after a newer one. The mail of a former holder is left out. After a start with two
+  /// different records no message is older than another one, as beginSend says.
   val noMessageComesLate = not(now.disorder)
   /// The session that last heard "held" is the holder where the group is served.
-  val oneHolder = now.note.side != MOVING implies
-    (now.holder.get(now.note.side).heard implies now.holder.get(now.note.side).who == now.told)
+  val oneHolder = now.note.side != MOVING implies not(isFormer(now, now.holder.get(now.note.side)))
   val noMessageAtAFormerHolder = not(now.former)
-  /// No message whose sender heard of an unread end lies unread on the side that serves.
-  val noMessageEndsAndGoesOn = now.note.side != MOVING implies now.ended.intersect(named(now.box.get(now.note.side), own)) == Set()
+  /// No message whose sender heard of an unread end lies unread on the side that serves. After a start with two different
+  /// records one can: the other side had a copy of its own, and the mover does not ask the one side what the other ended.
+  val noMessageEndsAndGoesOn = now.note.side != MOVING implies
+    (fromTwoRecords or now.ended.intersect(named(now.box.get(now.note.side), own)) == Set())
   /// No end begins by a note with a start time.
   val noMessageEndsDuringAMove = not(now.aged)
+  /// No sender hears of an unread end of a message whose receipt was taken.
+  val noReadMessageEnds = not(now.wronged)
 
   val moved = now.note.side == SERVICE and now.setting.serves == LISTENER and now.read != Set()
   val cameBack = now.note.side == LISTENER and now.place > 0 and now.last.get(SERVICE) > 0 and now.last.get(LISTENER) > now.last.get(SERVICE)

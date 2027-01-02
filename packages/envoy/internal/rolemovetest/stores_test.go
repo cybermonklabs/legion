@@ -62,7 +62,7 @@ func TestAWriteBehindANewerCutoffIsRefused(t *testing.T) {
 	w := newWorld()
 	message := rolemovetest.NewMessage(builder, session, "m1", start)
 	copied := message
-	copied.Record.Move, copied.Store = 20, w.Service.MailStore(builder)
+	copied.Record.Move, copied.Name, copied.Store = 20, "m1", w.Service.MailStore(builder)
 	lease := rolelease.Lease{Role: builder, Epoch: 8, Holder: &rolelease.Holder{Session: session, ClaimedAt: start}}
 	holders, mail := w.Service.HolderStore(), w.Service.MailStore(builder)
 	ownHolders := rolemove.OwnCutoff{Store: holders, Number: 20, Revision: cutoffs(t, w.Service, holders, 20, 20, 20)}
@@ -147,7 +147,7 @@ func TestAMailboxRefusesACopyThatStandsThere(t *testing.T) {
 		side := w.Side(is)
 		store := side.MailStore(builder)
 		write := rolemove.CopyWrite{Cutoff: rolemove.OwnCutoff{Store: store, Number: 20, Revision: cutoffs(t, side, store, 20)}, Message: rolemovetest.NewMessage(builder, session, "m1", start)}
-		write.Message.Record.Move, write.Message.Store = 20, store
+		write.Message.Record.Move, write.Message.Name, write.Message.Store = 20, "m1", store
 		w.Fate = func(rolemove.Action) rolemovetest.Fate { return rolemovetest.Unanswered }
 		says(t, "the first write", side.WriteCopy(t.Context(), write), rolemove.WriteUnknown)
 		w.Fate = nil

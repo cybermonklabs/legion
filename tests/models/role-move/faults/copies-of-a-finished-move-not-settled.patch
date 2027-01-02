@@ -1,0 +1,11 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -650,7 +650,6 @@
+     else if (there.epoch == here.epoch and here.who != NOBODY and here.who != there.who)
+       all { isApart, carry(p, { ...here, who: NOBODY, heard: false }) }
+     else if (tells != Set()) all { isApart, standing(now.mailCut.get(LISTENER)) == p.number, endForThem(tells) }
+-    else if (lacks != Set()) all { isApart, copies(p, p.leaves, lacks) }
+     else all {
+       isApart,
+       val w = { ...now, holder: now.holder.setBy(p.leaves, h => { ...h, heard: h.heard and h.who != NOBODY }) }
