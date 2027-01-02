@@ -69,7 +69,7 @@ const greedyCode = `
   };
   dispatchEngine.call = (request) => {
     calls += 1;
-    return (acts[request] ?? (() => call(request)))();
+    return (acts[request.trim()] ?? (() => call(request)))();
   };
 }`
 
@@ -88,11 +88,13 @@ func greedyEngine(t *testing.T, config Config, start ...exchange) *Engine {
 	return engine
 }
 
-func ofEveryInstance(engine *Engine, request string) ([]string, []error) {
+func ofEveryInstance(engine *Engine, requests ...string) ([]string, []error) {
 	answers, failures := make([]string, engine.config.Instances), make([]error, engine.config.Instances)
 	var calls sync.WaitGroup
 	for index := range answers {
-		calls.Go(func() { answers[index], failures[index] = engine.Call(context.Background(), []byte(request)) })
+		calls.Go(func() {
+			answers[index], failures[index] = engine.Call(context.Background(), []byte(requests[index%len(requests)]))
+		})
 	}
 	calls.Wait()
 	return answers, failures
@@ -110,22 +112,19 @@ func everyInstanceStillAnswers(t *testing.T, engine *Engine) {
 
 func TestEveryInstancePassesItsMemoryLimitAtOneTime(t *testing.T) {
 	// Not parallel: the engines of one process share the room of heaps.
-	for _, request := range []string{
-		"a list that grows",
-		"a list that grows in a function called 20,000 times before",
-		"a list that doubles",
-		"one parse that passes the limit",
-		"a parse whose garbage is gone before the answer",
+	for kind, requests := range map[string][]string{
+		"lists":  {"a list that grows", "a list that grows in a function called 20,000 times before", "a list that doubles"},
+		"parses": {"one parse that passes the limit", "a parse whose garbage is gone before the answer"},
 	} {
-		t.Run(request, func(t *testing.T) {
+		t.Run(kind, func(t *testing.T) {
 			engine := greedyEngine(t, Config{Instances: RoomBytes / HeapGrowth / DefaultHeapLimit})
 			for range 4000 {
 				ofEveryInstance(engine, "a warm-up")
 			}
-			answers, failures := ofEveryInstance(engine, request)
+			answers, failures := ofEveryInstance(engine, requests...)
 			for index, failure := range failures {
 				if !errors.Is(failure, ErrMemoryLimit) {
-					t.Errorf("call %d of %d past its memory limit answers %.100q, %v", index+1, len(failures), answers[index], failure)
+					t.Errorf("%s: a call past its memory limit answers %.100q, %v", requests[index%len(requests)], answers[index], failure)
 				}
 			}
 			everyInstanceStillAnswers(t, engine)
@@ -188,7 +187,7 @@ func largestAccepted(t *testing.T, head, unit string) (string, int) {
 	return "", 0
 }
 
-func TestTheLargestAcceptedTextsFitInEveryInstanceAtOneTime(t *testing.T) {
+func TestTheLargestAcceptedTextsFitInTheirInstancesAtOneTime(t *testing.T) {
 	// Not parallel: the engines of one process share the room of heaps.
 	kinds := map[string]struct{ head, unit string }{
 		"links":                {unit: "[WORDS](https://example.com/a)\n\n"},
@@ -285,7 +284,7 @@ func TestGreedyRequestsOfTheLargestSizeStayInTheirRoomAtOneTime(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			defer engine.replace(inst)
+			defer engine.replace(inst, func() {})
 			if _, err := inst.call(t.Context(), 5*time.Second, request); err != nil && !errors.Is(err, ErrMemoryLimit) && !errors.Is(err, ErrCPULimit) {
 				t.Errorf("a request of %q ends with %v", unit, err)
 			}

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/editorengine/engine.go
 +++ b/packages/envoy/internal/dispatch/editorengine/engine.go
-@@ -39,7 +39,7 @@
+@@ -45,7 +45,7 @@
  	RoomBytes = 3 << 30
  	// HeapGrowth is how many times its limit the heap of one instance can reach before its call ends:
  	// V8 doubles the limit each time the heap reaches it, so that the call can end.

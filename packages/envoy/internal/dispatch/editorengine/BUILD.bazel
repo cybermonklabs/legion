@@ -61,6 +61,7 @@ go_test(
     srcs = [
         "answers_test.go",
         "engine_test.go",
+        "large_test.go",
         "limits_test.go",
     ],
     embed = [":editorengine"],
@@ -100,6 +101,10 @@ go_tagged_inner(
 )
 
 _FAULTS = {
+    "large-calls-take-every-instance": (
+        "TestASmallCallDoesNotWaitForLargeOnes",
+        "a small call waited until a large one ended",
+    ),
     "maglev-inlining-on": (
         "TestAHeapStaysInItsRoomUntilItsCallEnds/a_list_of_800_MB_in_a_hot_forEach",
         "a call ends when its list holds 762 MiB, and its memory limit is 128 MiB",
@@ -109,8 +114,8 @@ _FAULTS = {
         "7 instances of 128 MiB, which can hold 3.5 GiB, are taken",
     ),
     "passed-memory-limit-not-reported": (
-        "TestEveryInstancePassesItsMemoryLimitAtOneTime/one_parse_that_passes_the_limit",
-        "past its memory limit answers \"5592405\", <nil>",
+        "TestEveryInstancePassesItsMemoryLimitAtOneTime/parses",
+        "one parse that passes the limit: a call past its memory limit answers \"5592405\", <nil>",
     ),
     "stopped-instance-not-replaced": (
         "TestAStoppedInstanceIsReplacedWithNoCallThatWaitsForIt",

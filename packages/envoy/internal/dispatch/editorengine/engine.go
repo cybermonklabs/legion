@@ -34,6 +34,12 @@ const (
 	// does not stop at a memory limit, and the values of this much JSON fit in HeapGrowth times
 	// DefaultHeapLimit.
 	DefaultRequestLimit = 16 << 20
+	// LargeRead is the size, in bytes, from which a request counts as large. The large requests
+	// together take at most half of the instances, so that no small one waits for them.
+	LargeRead = 128 << 10
+	// LargeWrite is that size for a request that begins with {"op":"write". It carries a tree, and V8
+	// writes each byte of one in about a fifth of the time that it reads a byte of Markdown.
+	LargeWrite = 4 * LargeRead
 	// RoomBytes is the heap that every instance of the process may hold together. V8 keeps the heaps
 	// of a process in one reservation of 4 GiB, and ends the process when it is full.
 	RoomBytes = 3 << 30

@@ -686,6 +686,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - With `DISPATCH_EDITOR_CODE=on` the server holds the document editor's own Markdown code in V8 (`internal/dispatch/editorengine`), so that it can read, edit and write a text with the code that the browser runs.
   The package is the one place that knows V8: no name that it exports carries a V8 type, and it imports neither `pmdoc` nor the store.
   An engine has a fixed number of instances, each with a heap of its own, and each runs one call at a time.
+  The large requests, from 128 KiB, and from 512 KiB where a tree is written, take at most half of the instances and wait for each other, so a small edit finds one while large texts are read.
+  Such a wait can take as long as a large call, so a caller sends no large request while it holds a database connection or a lock.
   V8 keeps the heaps of a process in one reservation of 4 GiB and ends the process when that is full, and it doubles an instance's limit each time the heap reaches it, so that the call can end.
   So each instance counts four times with its limit, the engines of a process take at most 3 GiB together, and the server starts as many instances as fit between Go's memory limit and the container's.
   V8 does not stop work of its own, such as `JSON.parse`, at a limit: a request has a greatest size, and each call ends with a step at which V8 takes a stop that is still open, because the next call would drop it and the passed limit would count as an answer.
