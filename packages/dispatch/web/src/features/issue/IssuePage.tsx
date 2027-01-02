@@ -202,6 +202,14 @@ function drawsItsDocument(route: IssueRoute, to: string, issue: IssueDetails): b
   );
 }
 
+function landsAt(
+  landing: ItemLanding | undefined,
+  itemTab: ItemTabLanding | undefined
+): string | undefined {
+  if (itemTab?.kind === "opens") return itemTab.to;
+  return landing?.kind === "redirect" || landing?.kind === "rewrite" ? landing.to : undefined;
+}
+
 function queriedLanding(
   route: IssueRoute,
   queried: ItemRoute,
@@ -209,12 +217,7 @@ function queriedLanding(
   itemTab: ItemTabLanding | undefined,
   issue: IssueDetails
 ): string | undefined {
-  const to =
-    itemTab?.kind === "opens"
-      ? itemTab.to
-      : landing?.kind === "redirect" || landing?.kind === "rewrite"
-        ? landing.to
-        : undefined;
+  const to = landsAt(landing, itemTab);
   if (to === undefined) {
     return landing?.kind === "turn" && itemTab === undefined ? buildIssuePath(queried) : undefined;
   }
@@ -233,6 +236,24 @@ const TAB_CHORDS: readonly TabChord[] = [
   { keys: "t v", label: "Activity tab", tab: "activity" },
   { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
 ];
+
+function PageError({ children }: { readonly children: ReactNode }): ReactNode {
+  return (
+    <p className={dangerText} {...{ elementtiming: PAGE_ERROR }}>
+      {children}
+    </p>
+  );
+}
+
+function useDocumentToolbar() {
+  const [showDiff, setShowDiff] = useState(false);
+  const [toolbar, setToolbar] = useState<DocumentToolbar | undefined>(undefined);
+  const onToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
+    setToolbar(next);
+    if (next === undefined) setShowDiff(false);
+  }, []);
+  return { onToolbarChange, setShowDiff, showDiff, toolbar };
+}
 
 const PANEL_CONTENT = "issue-panel-content";
 const BELOW_THE_TABS = "pt-2";
@@ -499,25 +520,11 @@ function IssueDetail({
       pathname: buildIssuePath({ key: issue.data?.key ?? route.key, kind: tab }),
       search: keptConversationSwitch(search),
     });
-  const [specShowDiff, setSpecShowDiff] = useState(false);
-  const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
-  const [artifactShowDiff, setArtifactShowDiff] = useState(false);
-  const [artifactToolbar, setArtifactToolbar] = useState<DocumentToolbar | undefined>(undefined);
+  const specBar = useDocumentToolbar();
+  const artifactBar = useDocumentToolbar();
   const [routeDocumentHasWords, setRouteDocumentHasWords] = useState<boolean | undefined>(
     undefined
   );
-  const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
-    setSpecToolbar(next);
-    if (next === undefined) {
-      setSpecShowDiff(false);
-    }
-  }, []);
-  const handleArtifactToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
-    setArtifactToolbar(next);
-    if (next === undefined) {
-      setArtifactShowDiff(false);
-    }
-  }, []);
 
   const forgetConversationScroll = useCallback(() => {
     delete panelScroll.current.conversation;
@@ -619,22 +626,14 @@ function IssueDetail({
     );
   }
   if (issue.data === undefined) {
-    return framed(
-      <p className={dangerText} {...{ elementtiming: PAGE_ERROR }}>
-        Could not load this issue.
-      </p>
-    );
+    return framed(<PageError>Could not load this issue.</PageError>);
   }
   if (route.kind === "threads" && !conversationPage.threads) return framed(<NotFoundPage />);
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
     return framed(<ContinuedRedirect to={landing.to} />);
   }
-  if (queried === undefined && itemTab?.kind === "opens") {
-    return framed(<Navigate replace to={itemTab.to} />);
-  }
-  if (queried === undefined && (landing?.kind === "redirect" || landing?.kind === "rewrite")) {
-    return framed(<Navigate replace to={landing.to} />);
-  }
+  const goesTo = queried === undefined ? landsAt(landing, itemTab) : undefined;
+  if (goesTo !== undefined) return framed(<Navigate replace to={goesTo} />);
   const queriedGoes =
     queried !== undefined && queriedSettles && !queriedInView
       ? queriedLanding(route, queried, landing, itemTab, issue.data)
@@ -668,11 +667,7 @@ function IssueDetail({
   const spec = drawn.spec;
   const routeDocument = drawn.artifacts;
   if (spec === undefined) {
-    return framed(
-      <p className={dangerText} {...{ elementtiming: PAGE_ERROR }}>
-        Could not load this issue&apos;s primary document.
-      </p>
-    );
+    return framed(<PageError>Could not load this issue&apos;s primary document.</PageError>);
   }
 
   const issueState = stateForIssue(state.data, issue.data.key);
@@ -682,7 +677,7 @@ function IssueDetail({
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
   const specVersion = isPrimaryArtifactRoute ? artifactRoute?.version : undefined;
   const selectSpecVersion = (version: number | null) => {
-    setSpecShowDiff(false);
+    specBar.setShowDiff(false);
     selectDocumentVersion(spec, version);
   };
   const routedDocument = {
@@ -830,14 +825,14 @@ function IssueDetail({
           ) : null}
         </KeptPanel>
         <KeptPanel {...panelOf("spec")} className={DOCUMENT_PANEL}>
-          {specToolbar !== undefined ? (
+          {specBar.toolbar !== undefined ? (
             <SpecToolbar
               isClosed={isClosed}
-              onShowDiffChange={setSpecShowDiff}
+              onShowDiffChange={specBar.setShowDiff}
               onVersionChange={selectSpecVersion}
               reference={documentRoute(spec, specVersion)}
-              showDiff={specShowDiff}
-              toolbar={specToolbar}
+              showDiff={specBar.showDiff}
+              toolbar={specBar.toolbar}
               version={specVersion}
             />
           ) : null}
@@ -848,10 +843,10 @@ function IssueDetail({
               artifact={spec}
               besideTree={documentsDrawn.treeShown}
               issueKey={issueKey}
-              onToolbarChange={handleSpecToolbarChange}
+              onToolbarChange={specBar.onToolbarChange}
               paragraphsActive={activeTab === "spec"}
               onVersionChange={selectSpecVersion}
-              showDiff={specShowDiff}
+              showDiff={specBar.showDiff}
               trees={dashboard === "new"}
               version={specVersion}
             />
@@ -962,10 +957,10 @@ function IssueDetail({
               isClosed={isClosed}
               isPrimaryArtifactRoute={isPrimaryArtifactRoute}
               listSearch={keptConversationSwitch(search)}
-              onShowDiffChange={setArtifactShowDiff}
+              onShowDiffChange={artifactBar.setShowDiff}
               route={route}
-              showDiff={artifactShowDiff}
-              toolbar={artifactToolbar}
+              showDiff={artifactBar.showDiff}
+              toolbar={artifactBar.toolbar}
             >
               {routeDocument?.kind === "doc" ? (
                 <ArtifactDocument
@@ -973,13 +968,13 @@ function IssueDetail({
                   artifact={routeDocument}
                   firstTextTiming={PANEL_CONTENT}
                   onFirstText={setRouteDocumentHasWords}
-                  onToolbarChange={handleArtifactToolbarChange}
+                  onToolbarChange={artifactBar.onToolbarChange}
                   paragraphsActive={activeTab === "artifacts"}
                   onVersionChange={(version) => {
-                    setArtifactShowDiff(false);
+                    artifactBar.setShowDiff(false);
                     selectDocumentVersion(routeDocument, version);
                   }}
-                  showDiff={artifactShowDiff}
+                  showDiff={artifactBar.showDiff}
                   version={artifactRoute?.version}
                 />
               ) : null}

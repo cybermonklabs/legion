@@ -552,18 +552,20 @@ export function DecisionsPanel({
     );
   }
   if (besideTree && entries.length === 0) return null;
+  const top = (
+    <>
+      {entries.length === 0 ? (
+        <p className={`text-sm ${textMutedOnSurface}`} {...{ elementtiming: "issue-panel-empty" }}>
+          This issue has no decisions yet.
+        </p>
+      ) : null}
+      <StatementNamesError failure={namesFailure} />
+    </>
+  );
   if (parts !== undefined) {
     return (
       <div className="space-y-4">
-        {entries.length === 0 ? (
-          <p
-            className={`text-sm ${textMutedOnSurface}`}
-            {...{ elementtiming: "issue-panel-empty" }}
-          >
-            This issue has no decisions yet.
-          </p>
-        ) : null}
-        <StatementNamesError failure={namesFailure} />
+        {top}
         <PartsList
           entries={entries}
           isClosed={isClosed}
@@ -583,12 +585,7 @@ export function DecisionsPanel({
   const replaced = rows.filter((row) => row.decision.replaced);
   return (
     <div className="space-y-4">
-      {entries.length === 0 ? (
-        <p className={`text-sm ${textMutedOnSurface}`} {...{ elementtiming: "issue-panel-empty" }}>
-          This issue has no decisions yet.
-        </p>
-      ) : null}
-      <StatementNamesError failure={namesFailure} />
+      {top}
       {besideTree && questions.length === 0 ? null : (
         <Section
           elementTiming={entries.length === 0 ? undefined : PANEL_TIMING}
