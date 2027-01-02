@@ -269,7 +269,7 @@ type actor struct {
 
 type designGatesWrite struct {
 	Gates []DesignGateDocument `json:"design_gates"`
-	Open  *bool                `json:"design_gates_open"`
+	Open  *bool                `json:"open"`
 	Actor actor                `json:"actor"`
 }
 
