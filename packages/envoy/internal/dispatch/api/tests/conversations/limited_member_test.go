@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -754,5 +755,97 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 				t.Errorf("after the route is cleared the issue has %q", state)
 			}
 		})
+	}
+}
+
+func signsInAs(t *testing.T, rig *testserver.BrokerTokenRig, person, session string, projects ...string) apitest.Sender {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "a login of "+session
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	if len(projects) == 0 {
+		answer = apitest.PersonScopedTokenAnswer(caller.Jkt)
+	}
+	answer.Session, answer.Person, answer.Projects = session, person, projects
+	rig.Broker.Says(token, answer)
+	return func(method, path string, body any) *httptest.ResponseRecorder {
+		return rig.Serve(caller.Presenting(t, method, path, token, body))
+	}
+}
+
+func requireFollows(t *testing.T, rig *testserver.BrokerTokenRig, follower, path string, response *httptest.ResponseRecorder, taken bool) {
+	t.Helper()
+	var follows bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (select from ask_followers where session_id = $1)
+		or exists (select from comment_thread_follows where session_id = $1 and follows)`, follower).Scan(&follows); err != nil {
+		t.Fatalf("read whether %s follows: %v", follower, err)
+	}
+	if taken != (response.Code < http.StatusMultipleChoices) || follows != taken ||
+		!taken && (response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "FOLLOWER_INPUT")) {
+		t.Errorf("%s at %s: %d %s, and it follows %t; want it taken %t, and else 400 FOLLOWER_INPUT", follower, path, response.Code, response.Body, follows, taken)
+	}
+}
+
+// TestALimitedMembersAgentFollowsOnlyWithALoginThatNamesTheProject holds an agent that follows by itself to the rule for
+// whoever makes it a follower: what its person writes there has to reach it.
+func TestALimitedMembersAgentFollowsOnlyWithALoginThatNamesTheProject(t *testing.T) {
+	t.Parallel()
+	const guest, project = "bob@example.com", "TEST"
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, project, "Rebuild the quay", "before").Key
+	ask := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "alice asks",
+		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which quay?"}, "alice"), http.StatusCreated)).ID
+	thread := apitest.CreateThreadComment(t, rig.Handler, issue, map[string]any{"body": "The north quay."}, "alice").ID
+	testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
+	for name, login := range map[string]struct {
+		projects []string
+		taken    bool
+	}{
+		"names-it":      {[]string{project}, true},
+		"lists-nothing": {nil, false},
+	} {
+		for index, path := range []string{"/api/v1/asks/" + ask, "/api/v2/asks/" + ask, "/api/v1/comments/" + thread, "/api/v2/comments/" + thread} {
+			session := fmt.Sprintf("login-%s-%d", name, index)
+			response := signsInAs(t, rig, guest, session, login.projects...)(http.MethodPut, path+"/followers/"+session, map[string]any{"actor": apitest.NamedSession(session)})
+			requireFollows(t, rig, session, path, response, login.taken)
+		}
+	}
+}
+
+// TestALimitedMemberSetsAFollowerOfAQuestionOfNoProjectByTheProjectsThatTheySee asks on a file of the conversation with the
+// member's own agent, which no project holds.
+func TestALimitedMemberSetsAFollowerOfAQuestionOfNoProjectByTheProjectsThatTheySee(t *testing.T) {
+	t.Parallel()
+	const guest, project, own = "bob@example.com", "TEST", "01a0e090-4848-7473-acc5-0000000000dd"
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	for _, key := range []string{project, "OTHER"} {
+		apitest.CreateInteractionIssue(t, rig.Handler, key, "Rebuild the quay", "before")
+	}
+	apitest.WantStatus(t, "the member's agent signs in", signsInAs(t, rig, guest, own, project)(http.MethodGet, "/api/v1/whoami", nil), http.StatusOK)
+	apitest.SeedSession(t, rig.Database, own, project)
+	if _, err := access.TieSession(t.Context(), rig.Database.Pool, own, guest, access.ProofHeld); err != nil {
+		t.Fatal(err)
+	}
+	var ask string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		with file as (
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ($1, 'quay', 'quay.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text)) returning id),
+		ask as (
+			insert into asks (artifact_id, author, question)
+			select id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
+			returning id, artifact_id, author)
+		insert into events (artifact_id, seq, type, actor, payload, notify)
+		select artifact_id, 1, 'ask.opened', author, jsonb_build_object('id', id), false from ask
+		returning payload->>'id'`, own).Scan(&ask); err != nil {
+		t.Fatalf("store a question on the conversation's file: %v", err)
+	}
+	testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
+	seedLogins(t, rig.Database, "s1", "{OTHER,TEST}")
+	seedLogins(t, rig.Database, "s3", "{OTHER}")
+	for session, taken := range map[string]bool{"s1": true, "s3": false, "s7": false} {
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/asks/" + ask
+			requireFollows(t, rig, session, path, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, path+"/followers/"+session, map[string]any{}, guest), taken)
+		}
 	}
 }
