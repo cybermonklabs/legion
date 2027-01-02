@@ -159,8 +159,9 @@ test("a return with no handoff to read takes the pull request's commits", async 
   expect(await headAtReturn({})).toBe(PULL_HEAD);
 });
 
+const scratch = temporaryDirectories("forward-count");
+
 describe("collect and resolve with local readers", () => {
-  const scratch = temporaryDirectories("forward-count");
   const ISSUE = "ACME-9";
   const DEFECT = "health.sh prints warming";
   const REQUIRED = "required-health";
@@ -296,7 +297,7 @@ describe("collect and resolve with local readers", () => {
     }
   }
 
-  test("task returns, a mixed return's two causes, the last pass and an unread project", async () => {
+  test("v-forward-count: task returns, mixed causes, last pass and unread project", async () => {
     const out = scratch();
     const transcripts = path.join(out, "transcripts");
     mkdirSync(transcripts);
@@ -341,6 +342,24 @@ describe("collect and resolve with local readers", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+    const byTask = new Map(resolved.map((row) => [row.task, row]));
+    expect([...byTask.keys()].sort()).toEqual(["mixed", "own", "retro"]);
+    expect([byTask.get("retro"), byTask.get("own")]).toEqual([
+      expect.objectContaining({ kind: "retro", class: "against-R23" }),
+      expect.objectContaining({ kind: "merge", class: "against-R23" }),
+    ]);
+    expect(byTask.get("mixed")).toMatchObject({
+      kind: "merge",
+      class: "mixed",
+      causes: [{ cause: "ci", state: "established", step: null }],
+      final: { reader: "resolver", own: true, confirmed: { ci: true } },
+    });
+
+    const summary = (name: string) =>
+      readFileSync(path.join(out, `summary-${name}.txt`), "utf8").split("\n");
+    expect(summary("ACME")).toContain("last steps passed: 1");
+    expect(summary("BLIND")).toContain(`unknown: BLIND ${day}`);
+    expect(summary("BLIND")).toContain("verdict: unknown");
     expect(
       Object.fromEntries(
         resolved.map((row) => [
@@ -368,9 +387,9 @@ describe("collect and resolve with local readers", () => {
         final: expect.objectContaining({ reader: "resolver", own: true, confirmed: { ci: true } }),
       },
     });
-
-    const summary = (name: string) =>
-      readFileSync(path.join(out, `summary-${name}.txt`), "utf8").split("\n");
+    expect(
+      Object.fromEntries(resolved.map((row) => [row.session, row.sources.transcript]))
+    ).toEqual(Object.fromEntries(moves.map(({ record }) => [record.session, "read"])));
     expect(summary("ACME")).toEqual(
       expect.arrayContaining([
         "against R23: 2",
@@ -416,8 +435,6 @@ function taskWithFailedRetro(task: string) {
   };
 }
 
-const outDirectory = temporaryDirectories("forward-count");
-
 async function collected(tasksOfRead: (read: number) => readonly object[]) {
   const stepReads: string[] = [];
   using server = Bun.serve({
@@ -438,7 +455,7 @@ async function collected(tasksOfRead: (read: number) => readonly object[]) {
       return Response.json({ code: "NO_ROUTE", error: "no such route" }, { status: 404 });
     },
   });
-  const out = outDirectory();
+  const out = scratch();
   await collect({
     dispatchUrl: server.url.origin,
     token: "stand-in",
