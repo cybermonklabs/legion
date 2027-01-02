@@ -176,7 +176,7 @@ func (v *proof) named(o *object, i int, at uint64) error {
 	}
 	for _, one := range append([]stand{first}, more...) {
 		if one.at == at {
-			if one.size != uint64(o.size(i)) {
+			if one.size != uint64(o.size(i)) && !v.byC(o, i, at) {
 				return errSize
 			}
 			return nil
@@ -474,6 +474,9 @@ func (v *proof) check(n int) error {
 	if !v.whole && o.pkg == "runtime" && filledIn[o.name(i)] {
 		return nil
 	}
+	if v.byC(o, i, at) {
+		return nil
+	}
 	if err := v.same(o, i, at); err != nil && !(o.fixed(i) && len(o.content(i)) == 0 && v.filled(o, i, at)) {
 		return fmt.Errorf("%w%s", err, v.differs(o, i, at))
 	}
@@ -725,6 +728,12 @@ func (v *proof) begins(o *object, r ref) uint64 {
 		return v.l.types
 	}
 	return v.l.rodata
+}
+
+// byC says whether a symbol is the name that a package of Go has for a function of C: a variable with nothing in it, and the linker takes the function
+// for it, as with those of the race detector.
+func (v *proof) byC(o *object, i int, at uint64) bool {
+	return !o.isText(i) && o.fixed(i) && len(o.content(i)) == 0 && at >= v.l.text && at < v.l.textEnd
 }
 
 // has says whether the program has what a place names, where its name or an earlier place says so.

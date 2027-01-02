@@ -55,7 +55,7 @@ var table = map[string]func(int) int{"a": func(n int) int { return n + 1 }, "b":
 
 var large [1 << 12]byte
 
-// The compiler puts the code of row in place of both calls, and each has the functions in it once more, under one name.
+// The compiler puts the code of row in place of each call, and then the file has the functions in it once more for each, under one name. The program has one.
 func rows(n int) []func() func() string {
 	row := func(words []string) func() func() string {
 		return func() func() string {
@@ -66,16 +66,13 @@ func rows(n int) []func() func() string {
 	return []func() func() string{row([]string{"one"}), row([]string{"two", "three"}), row(nil)}
 }
 
-// Here each call gives a constant, so the functions in the two copies can differ.
-func columns() []func() func() string {
-	column := func(name string, wide int) func() func() string {
-		return func() func() string {
-			text := name + fmt.Sprint(wide*wide)
-			return func() string { return text + name }
-		}
-	}
-	return []func() func() string{column("one", 1), column("two and more", 1<<40)}
-}
+// These get one name after the build.
+//
+//go:noinline
+func twin1(n int) int { return 7*n + 1 }
+
+//go:noinline
+func twin2(n int) int { return 7*n + 1 }
 
 func twice(n int) int { return 2 * n }
 
@@ -104,7 +101,7 @@ func Both(m map[string]int) int {
 	large[len(m)] = aa.One
 	kind(named{square: square{2}, name: "n"})
 	kind(&named{})
-	for _, row := range append(rows(3), columns()...) {
+	for _, row := range rows(twin1(1) + twin2(1)) {
 		kind(row()())
 	}
 	return a.Use(m) + b.Use(m) + table["a"](first)
@@ -208,6 +205,10 @@ func TestEachSymbolIsAsTheCompilerListsItAndAsTheProgramHasIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = in.Close() }()
+			// In the same way as the plug-in asks: nothing of the project counts as changed.
+			if asked := held(t, work, program, false, nil); len(asked.proof.against)+len(asked.strangers) > 0 || asked.proof.Functions < 50 {
+				t.Errorf("of %d functions of the project: %v; in no file: %q", asked.proof.Functions, asked.proof.against, asked.strangers)
+			}
 			var w whole
 			if err := w.compare(p, in); err != nil {
 				t.Fatal(err)
@@ -380,12 +381,26 @@ func TestEachCopyThatTheProgramCanHaveCounts(t *testing.T) {
 	}
 }
 
-// Two functions of one name are two places in the program. Each is found, and a change of either counts.
+// Two functions of one name can be two places in the program. Each is found, and a change of either counts.
 func TestTwoFunctionsOfOneNameAreBothFound(t *testing.T) {
 	work, program, _ := built(t, "amd64", "ex/a")
+	files := 0
+	if err := filepath.WalkDir(filepath.Dir(program), func(at string, e os.DirEntry, err error) error {
+		if err != nil || !e.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(at)
+		if err != nil || !bytes.Contains(data, []byte("ex.twin2")) {
+			return err
+		}
+		files++
+		return os.WriteFile(at, bytes.ReplaceAll(data, []byte("ex.twin2"), []byte("ex.twin1")), 0o755)
+	}); err != nil || files < 2 {
+		t.Fatalf("%d files have the name, of the program and of the compiler: %v", files, err)
+	}
 	home := func(f *Function) []string {
-		if twins(f.Name) {
-			return []string{"ex.rows"}
+		if f.Name == "ex.twin1" || strings.HasPrefix(f.Name, "ex.rows") {
+			return []string{f.Name}
 		}
 		return nil
 	}
@@ -394,50 +409,32 @@ func TestTwoFunctionsOfOneNameAreBothFound(t *testing.T) {
 	if err != nil || len(p.proof.against)+len(p.strangers) > 0 {
 		t.Fatalf("%v; against the files: %v; in no file: %q", err, p.proof.against, p.strangers)
 	}
-	of := map[string][]int{}
+	places, tried := map[string]map[uint64]bool{}, map[string]int{}
 	for i := range p.functions {
-		if f := &p.functions[i]; twins(f.Name) && p.proof.at[f.node] != 0 {
-			of[f.Name] = append(of[f.Name], f.node)
-		}
-	}
-	tried, apart := 0, 0
-	for name, nodes := range of {
-		t.Logf("%s stands at %d places", name, len(nodes))
-		if len(nodes) < 2 {
+		f := &p.functions[i]
+		if home(f) == nil || p.proof.at[f.node] == 0 {
 			continue
 		}
-		places, all := map[uint64]bool{}, map[uint64]bool{}
-		o, i := p.at(nodes[0])
-		first, more := p.proof.l.under(o.name(i), o.version(i), true)
-		for _, one := range append(more, first) {
-			all[one.at] = true
+		if places[f.Name] == nil {
+			places[f.Name] = map[uint64]bool{}
 		}
-		for _, n := range nodes {
-			o, i := p.at(n)
-			t.Logf("number %d of %s, %d bytes, flags %x, copies under one name: %v, at %#x; the program has %d places by that name", i, o.pkg, o.size(i), o.symbol(i)[10:13], o.entry(i) != nil, p.proof.at[n], len(all))
-			if places[p.proof.at[n]] && len(all) >= len(nodes) {
-				t.Errorf("two functions called %s have one place", name)
-			}
-			places[p.proof.at[n]] = true
-			apart = max(apart, len(places))
-			tried++
-			changed := held(t, work, program, false, func(p *Program) {
-				o, i := p.at(n)
-				o.content(i)[0]++
-			})
-			if said, err := changed.Say(home); err != nil || said.Code["ex.rows"] == right.Code["ex.rows"] {
-				t.Errorf("one of the functions called %s is another one, and nothing counts as changed (%v)", name, err)
-			}
+		places[f.Name][p.proof.at[f.node]] = true
+		tried[f.Name]++
+		changed := held(t, work, program, false, func(p *Program) {
+			o, i := p.at(f.node)
+			o.content(i)[0]++
+		})
+		if said, err := changed.Say(home); err != nil || said.Code[f.Name] == right.Code[f.Name] {
+			t.Errorf("one of the functions called %s is another one, and nothing counts as changed (%v)", f.Name, err)
 		}
 	}
-	if tried < 2 || apart < 2 {
-		t.Errorf("UNKNOWN: %d functions share a name here, and %d of them stand at places of their own", tried, apart)
+	t.Logf("functions of a name in the files: %v; places of theirs: %v", tried, places)
+	if n := len(places["ex.twin1"]); n != 2 || tried["ex.twin1"] != 2 {
+		t.Errorf("of two functions of one name %d are found, in %d places", tried["ex.twin1"], n)
 	}
-}
-
-// twins says whether a function is one of those that the compiler makes twice under one name.
-func twins(name string) bool {
-	return strings.HasPrefix(name, "ex.rows") || strings.HasPrefix(name, "ex.columns")
+	if tried["ex.rows.func1.func1"] < 2 {
+		t.Error("UNKNOWN: the compiler wrote no function twice")
+	}
 }
 
 // What each thread has for itself stands at one distance for all. A function that reaches elsewhere is named.
