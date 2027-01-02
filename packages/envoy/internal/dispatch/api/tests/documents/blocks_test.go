@@ -19,7 +19,7 @@ func TestArtifactBlocksReferenceCanonicalMarkdownByteRanges(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "blocks.md", "content": "# Heading\n\nSecond paragraph\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -156,7 +156,7 @@ func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "listing.md", "content": "# Heading\n\nSecond paragraph\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {

@@ -87,7 +87,7 @@ func TestDispatchAnswersTheJudgesReadsOfASpecAndAnAsk(t *testing.T) {
 	bare, unspecified := issue("An empty spec", nil), issue("No documents", nil)
 	f.withoutSpec(t, unspecified)
 	renamed := issue("Another document named spec", nil)
-	uploaded := f.rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+renamed+"/artifacts", map[string]string{"name": "notes.md", "content": permission})
+	uploaded := f.rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts?issue="+renamed, map[string]string{"name": "notes.md", "content": permission})
 	apitest.RequireTaken(t, "a document", uploaded, http.StatusCreated)
 	apitest.SeedExec(t, f.rig.Database, "name the document spec", `update artifacts set name = 'spec' where id = $1`,
 		apitest.DecodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID)

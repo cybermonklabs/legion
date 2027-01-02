@@ -2114,7 +2114,7 @@ func TestAPersonalTokensListHoldsACheckInWriteToTheProjectsItSees(t *testing.T) 
 	public := apitest.DecodeBody[model.Issue](t, created).Key
 	document := func(issue string) string {
 		t.Helper()
-		posted := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+		posted := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts?issue="+issue,
 			map[string]any{"name": "notes.md", "content": "# Notes\n"}, "alice")
 		requireStatus(t, "add a document to "+issue, posted, http.StatusCreated, "")
 		return apitest.DecodeBody[struct {

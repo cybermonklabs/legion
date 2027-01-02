@@ -277,23 +277,23 @@ func fillWriteMatrixComments(t *testing.T, fill writeMatrixFill) error {
 		}
 		return created.ID, nil
 	}
-	issueDocument, err := made("the anchors' document", fill.AsPerson(t, http.MethodPost, "/api/v1/issues/"+matrixCommentsIssue(matrixAnchorIssue)+"/artifacts",
+	issueDocument, err := made("the anchors' document", fill.AsPerson(t, http.MethodPost, "/api/v2/artifacts?issue="+matrixCommentsIssue(matrixAnchorIssue),
 		map[string]any{"name": matrixAnchorDocumentName, "content": matrixAnchorDocument}))
 	if err != nil {
 		return err
 	}
-	projectDocument, err := made("the project document", fill.AsPerson(t, http.MethodPost, "/api/v1/projects/"+matrixComments+"/artifacts",
+	projectDocument, err := made("the project document", fill.AsPerson(t, http.MethodPost, "/api/v2/artifacts?project="+matrixComments,
 		map[string]any{"name": matrixProjectDocumentName, "content": "# Matrix notes\n\nA note the matrix comments on.\n"}))
 	if err != nil {
 		return err
 	}
-	deletedDocument, err := made("the deleted project document", fill.AsPerson(t, http.MethodPost, "/api/v1/projects/"+matrixComments+"/artifacts",
+	deletedDocument, err := made("the deleted project document", fill.AsPerson(t, http.MethodPost, "/api/v2/artifacts?project="+matrixComments,
 		map[string]any{"name": matrixDeletedDocumentName, "content": "# Matrix notes deleted\n\nA note an earlier build deleted.\n"}))
 	if err != nil {
 		return err
 	}
 	apitest.MarkDeleted(t, fill.database, deletedDocument, 1)
-	deletedAnchors, err := made("the anchors' deleted document", fill.AsPerson(t, http.MethodPost, "/api/v1/issues/"+matrixCommentsIssue(matrixAnchorIssue)+"/artifacts",
+	deletedAnchors, err := made("the anchors' deleted document", fill.AsPerson(t, http.MethodPost, "/api/v2/artifacts?issue="+matrixCommentsIssue(matrixAnchorIssue),
 		map[string]any{"name": matrixDeletedAnchorsName, "content": "# Matrix anchors deleted\n\nA sentence of a deleted document.\n"}))
 	if err != nil {
 		return err

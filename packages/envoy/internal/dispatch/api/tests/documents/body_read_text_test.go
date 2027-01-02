@@ -119,10 +119,10 @@ func TestAProblemFormUploadRefusesAnInterruptedMultipartBodyInFixedWords(t *test
 			"the client cuts it short": io.ErrUnexpectedEOF,
 		} {
 			t.Run(name+" "+place, func(t *testing.T) {
-				request := httptest.NewRequest(http.MethodPost, "/api/v2/projects/UPLD/artifacts", &bodyCutMidway{start: start, cause: cause})
+				request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?project=UPLD", &bodyCutMidway{start: start, cause: cause})
 				request.Header = apitest.AsUser("alice")
 				request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
-				holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/projects/{key}/artifacts")
+				holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/artifacts")
 			})
 		}
 	}

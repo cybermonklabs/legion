@@ -74,7 +74,7 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 			if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks", nil, "alice"); response.Code != http.StatusOK {
 				t.Fatalf("the read of the blocks after insert %d was refused: status=%d body=%.300s, want 200", refused, response.Code, response.Body.String())
 			}
-			uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "spec.md", "precondition": apitest.UploadBaseField(t, handler, issue.PrimaryArtifactID)}, "spec.md", "text/markdown", []byte(text), "alice")
+			uploaded := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "spec.md", "precondition": apitest.UploadBaseField(t, handler, issue.PrimaryArtifactID)}, "spec.md", "text/markdown", []byte(text), "alice")
 			if uploaded.Code != http.StatusCreated {
 				t.Fatalf("upload of the document's own %d-byte text: status=%d body=%.500s, want 201", len(text), uploaded.Code, uploaded.Body.String())
 			}
@@ -90,15 +90,15 @@ func TestANewDocumentWhoseRenderingPassesTheCapIsRefused(t *testing.T) {
 		return []byte(strings.Repeat("# "+strings.Repeat("a", width-3)+"\n", 16_384))
 	}
 	upload := func(name string, markdown []byte) *httptest.ResponseRecorder {
-		return apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": name}, "body.md", "text/markdown", markdown, "alice")
+		return apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": name}, "body.md", "text/markdown", markdown, "alice")
 	}
 	if markdown := headings(64); len(markdown) != 1<<20 {
 		t.Fatalf("the headings are %d bytes, want exactly 1 MiB", len(markdown))
 	}
-	if response := upload("long.md", headings(64)); !apitest.RefusedTooLarge(t, response) || !strings.Contains(response.Body.String(), "a markdown document is at most 1 MiB (1048576 bytes), and this change would make the document's markdown 1064959 bytes") {
-		t.Fatalf("a new document whose rendering passes 1 MiB: status=%d body=%.400s, want 413 CAP_EXCEEDED naming the cap and the rendering's 1,064,959 bytes", response.Code, response.Body.String())
+	if response := upload("long.md", headings(64)); !apitest.RefusedTooLarge(t, response, "REQUEST_TOO_LARGE") || !strings.Contains(response.Body.String(), "a markdown document is at most 1 MiB (1048576 bytes), and this change would make the document's markdown 1064959 bytes") {
+		t.Fatalf("a new document whose rendering passes 1 MiB: status=%d body=%.400s, want 413 REQUEST_TOO_LARGE naming the cap and the rendering's 1,064,959 bytes", response.Code, response.Body.String())
 	}
-	if listing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, "alice"); strings.Contains(listing.Body.String(), "long.md") {
+	if listing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?issue="+issue.Key, nil, "alice"); strings.Contains(listing.Body.String(), "long.md") {
 		t.Fatalf("the refused document left an artifact behind: %.300s", listing.Body.String())
 	}
 	if response := upload("short.md", headings(62)); response.Code != http.StatusCreated {
@@ -116,7 +116,7 @@ func TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold(t *testing.T) {
 		t.Fatalf("the document has room for %d bytes, want fewer than the %d the suggestion adds", room, len(added))
 	}
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Accepted growth", "# target\n")
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "spec.md", "precondition": apitest.UploadBaseField(t, handler, issue.PrimaryArtifactID)}, "spec.md", "text/markdown", []byte(spec), "alice")
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "spec.md", "precondition": apitest.UploadBaseField(t, handler, issue.PrimaryArtifactID)}, "spec.md", "text/markdown", []byte(spec), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload of the %d-byte text: status=%d body=%.500s, want 201", len(spec), uploaded.Code, uploaded.Body.String())
 	}
@@ -156,7 +156,7 @@ func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 		if response.Code == http.StatusOK && refused == 0 {
 			continue
 		}
-		if !apitest.RefusedTooLarge(t, response) || !strings.Contains(response.Body.String(), "shorten the change, or split the document") {
+		if !apitest.RefusedTooLarge(t, response, "CAP_EXCEEDED") || !strings.Contains(response.Body.String(), "shorten the change, or split the document") {
 			t.Fatalf("edit %d: status=%d body=%.500s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, as the document service words it, and 413 after it", index+1, response.Code, response.Body.String())
 		}
 		if ask := testserver.ReadBlockAsk(t, handler, askID); ask.State != "open" || len(ask.Options) != 0 {
@@ -461,7 +461,7 @@ func TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry(t *testing.T
 			{"an agent", byAgent(index)},
 			{"a person", apitest.DispatchRequest(t, handler, http.MethodPost, target, question(index), "alice")},
 		} {
-			if !apitest.RefusedTooLarge(t, ask.response) || !strings.Contains(ask.response.Body.String(), "carry at most 1 MiB") || !strings.Contains(ask.response.Body.String(), full) {
+			if !apitest.RefusedTooLarge(t, ask.response, "CAP_EXCEEDED") || !strings.Contains(ask.response.Body.String(), "carry at most 1 MiB") || !strings.Contains(ask.response.Body.String(), full) {
 				t.Fatalf("the ask of %s on %s, over full marks: status=%d body=%.500s, want 413 CAP_EXCEEDED naming the marks' bound and %q", ask.by, words[index], ask.response.Code, ask.response.Body.String(), full)
 			}
 		}

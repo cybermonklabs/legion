@@ -171,11 +171,11 @@ func fillWriteMatrixDocuments(t *testing.T, fill writeMatrixFill) error {
 		if content != "" {
 			body["content"] = content
 		}
-		response := fill.AsPerson(t, http.MethodPost, owner+"/artifacts", body)
+		response := fill.AsPerson(t, http.MethodPost, "/api/v2/artifacts?"+owner, body)
 		apitest.RequireTaken(t, "make "+name+" of "+owner, response, http.StatusCreated)
 		return apitest.DecodeBody[apitest.UploadedArtifact](t, response).Artifact.ID
 	}
-	open := "/api/v1/issues/" + matrixDocumentIssue(matrixDocumentsOpen)
+	open := "issue=" + matrixDocumentIssue(matrixDocumentsOpen)
 	for _, made := range []struct{ name, content string }{
 		{matrixEdited, "# Edited\n\nalpha bravo charlie\n"},
 		{matrixRetired, "# Retired\n\nWords the retirement keeps.\n"},
@@ -195,11 +195,11 @@ func fillWriteMatrixDocuments(t *testing.T, fill writeMatrixFill) error {
 	ids[matrixAttachment] = apitest.SeedRoleDocumentAsFile(t, fill.database.Pool, matrixDocumentIssue(matrixDocumentsOpen),
 		matrixAttachment, "file", "text/plain", []byte("A file the matrix names.\n"))
 	closed := "/api/v1/issues/" + matrixDocumentIssue(matrixDocumentsClosed)
-	ids[matrixClosedDocument] = document(closed, matrixClosedDocument, "# Closed\n\nWords of a closed issue.\n")
-	ids["the closed issue's "+matrixPlan] = document(closed, matrixPlan, "# Plan\n\nThe closed issue's plan.\n")
-	ids[matrixProjectDocument] = document("/api/v1/projects/"+matrixDocuments, matrixProjectDocument, "# Project\n\nThe project's own words.\n")
-	ids[matrixPrivateDocument] = document("/api/v1/issues/"+private.Key, matrixPrivateDocument, "# Private\n\nWords of a private project.\n")
-	ids["the hidden terms"] = document("/api/v1/issues/"+private.Key, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
+	ids[matrixClosedDocument] = document("issue="+matrixDocumentIssue(matrixDocumentsClosed), matrixClosedDocument, "# Closed\n\nWords of a closed issue.\n")
+	ids["the closed issue's "+matrixPlan] = document("issue="+matrixDocumentIssue(matrixDocumentsClosed), matrixPlan, "# Plan\n\nThe closed issue's plan.\n")
+	ids[matrixProjectDocument] = document("project="+matrixDocuments, matrixProjectDocument, "# Project\n\nThe project's own words.\n")
+	ids[matrixPrivateDocument] = document("issue="+private.Key, matrixPrivateDocument, "# Private\n\nWords of a private project.\n")
+	ids["the hidden terms"] = document("issue="+private.Key, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
 	hiddenDefinition := apitest.CreatedIssue(t, "file the spec under the private root", fill.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": matrixDocuments, "title": "Defines a term of the private root", "force": true, "parent": private.Key,
 		"spec": apitest.SpecWithTerms(apitest.TermLine("gale", "A light wind.")),

@@ -289,7 +289,7 @@ func TestEveryVersionWriteLeavesItsDocumentIndexed(t *testing.T) {
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Created paragraph.", "with": "Edited paragraph."}})
 	requireWritten("edit route", spec, "Edited paragraph.")
 
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Uploaded paragraph.\n"), "alice")
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Uploaded paragraph.\n"), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload a document: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
@@ -297,7 +297,7 @@ func TestEveryVersionWriteLeavesItsDocumentIndexed(t *testing.T) {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
 	requireWritten("upload of a new document", notes, "Uploaded paragraph.")
-	if replaced := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md", "precondition": apitest.UploadBaseField(t, handler, notes)}, "notes.md", "text/markdown", []byte("Replaced paragraph.\n"), "alice"); replaced.Code != http.StatusCreated {
+	if replaced := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "notes.md", "precondition": apitest.UploadBaseField(t, handler, notes)}, "notes.md", "text/markdown", []byte("Replaced paragraph.\n"), "alice"); replaced.Code != http.StatusCreated {
 		t.Fatalf("replace the document: status=%d body=%s", replaced.Code, replaced.Body.String())
 	}
 	requireWritten("upload replacing a document", notes, "Replaced paragraph.")
@@ -528,7 +528,7 @@ func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 	specRef := "dispatch://" + core.Key + "/spec"
 	nodeID := core.Key + "/spec#ship_it"
 	ops := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+ops.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Decision: "+blockRef+"\n"), "alice")
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+ops.Key, map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Decision: "+blockRef+"\n"), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the citing document: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
@@ -1295,7 +1295,7 @@ func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Cites a block at the target bound", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, text.MaxTargetBytes-len(issue.Key+"/-md#x")) + ".md"
 	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": name, "content": apitest.BoundCallout("x"),
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -1311,7 +1311,7 @@ func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
 
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "See "+block+".")
 	citerRef := "dispatch://" + issue.Key + "/artifact/citer-md"
-	if citer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+	if citer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "citer.md", "content": "This document cites " + block + ".\n",
 	}, "alice"); citer.Code != http.StatusCreated {
 		t.Fatalf("upload a document citing the block: status=%d body=%.400s", citer.Code, citer.Body.String())

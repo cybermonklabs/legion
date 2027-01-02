@@ -60,7 +60,7 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	second := apitest.ReadVersionBlocks(t, reader, "/api/v2/artifacts/"+plan.ID+"/versions/2?include=blocks")
 	apitest.RequireTaskAttribute(t, "edited issue", second, "issue", pmdoc.BlockAttributeIssue, map[string]string{"child": "dispatch://ACME-2"})
 	plain := testserver.CreateIssueDocument(t, reader, issue, "notes.md", ":::plan_task{#child}\nBuild.\n:::\n")
-	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	artifacts := "/api/v2/artifacts?issue=" + issue
 	refused := apitest.DispatchRequest(t, reader, http.MethodPost, artifacts, map[string]any{"name": "notes.md", "content": apitest.QualifiedIssuePlan, "precondition": apitest.UploadBaseNamed(t, reader, artifacts, "notes.md")}, "alice")
 	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "issue" of typed block "plan_task" but cannot write it yet`)
 	if version := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v2/artifacts/"+plain.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
@@ -288,7 +288,7 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 		}
 	}
 	issue := testserver.CreatePlainIssue(t, handler, "ACME")
-	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	artifacts := "/api/v2/artifacts?issue=" + issue
 	refused := apitest.DispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{"name": "plan.md", "content": apitest.QualifiedIssuePlan}, "alice")
 	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN", `cannot write it yet`)
 	refusedRole := apitest.DispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{"name": "role.md", "content": ":::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"}, "alice")

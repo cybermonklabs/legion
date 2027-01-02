@@ -58,7 +58,7 @@ func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
 			}},
 		{name: "an uploaded version", code: "INVALID_MARKDOWN",
 			write: func(t *testing.T, handler http.Handler, issueKey, artifactID string) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/artifacts", map[string]any{
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issueKey, map[string]any{
 					"name": "spec.md", "content": callout + "\n" + testserver.DocumentMarkdown(t, handler, artifactID),
 					"precondition": apitest.UploadBase(t, handler, artifactID),
 				}, "alice")
