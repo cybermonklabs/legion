@@ -676,6 +676,11 @@ func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
 		}
 		partsOfSizesGiveTheWhole(t, l, partSize{2, 700}, partSize{7, 1 << 20})
 	})
+	t.Run("loaded, when each line has its time", func(t *testing.T) {
+		l := startLauncher(t)
+		l.loadTimed(saved(longConversation(6))...)
+		partsOfSizesGiveTheWhole(t, l, partSize{2, 700}, partSize{7, 1 << 20})
+	})
 }
 
 type partSize struct{ rows, bytes int }
@@ -747,6 +752,37 @@ func partsOfSizesGiveTheWhole(t *testing.T, l *launcher, sizes ...partSize) {
 			}
 		})
 	}
+}
+
+func TestALoadedCallStandsBeforeTheMessageThatCameWhileItRan(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	var want strings.Builder
+	for i := range 8 {
+		began := l.start - 1_000_000 + int64(i)*100
+		l.loadAt(began, person(fmt.Sprint("d", i), "Run it."))
+		l.loadAt(began+20, person(fmt.Sprint("s", i), "Say also why."))
+		l.loadAt(began+30, thought(fmt.Sprint("r", i), "I wait."))
+		l.loadAt(began+10, fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":"c%d","name":"Bash","status":"completed","title":"wait","rawInput":{"command":"wait"}}`, i))
+		l.loadAt(began+40, fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c%d","_meta":{"terminal_output_delta":{"data":"ready"},"terminal_exit":{"exit_code":0}}}`, i))
+		l.loadAt(began+50, said(fmt.Sprint("m", i), "Done."))
+		fmt.Fprintf(&want, `user (message d%d) (user ana@example.com)
+  text: Run it.
+assistant
+  Bash { "command": "wait" } "wait"
+user (message s%d) (user ana@example.com)
+  text: Say also why.
+assistant
+  reasoning: I wait.
+assistant
+  text: Done.
+`, i, i)
+	}
+	for i := range 8 {
+		fmt.Fprintf(&want, "result c%d ok: ready\n", i)
+	}
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want.String())
+	partsOfSizesGiveTheWhole(t, l, partSize{2, 400}, partSize{3, 900}, partSize{7, 3000})
 }
 
 func TestACommandThatNeverStopsPrinting(t *testing.T) {
