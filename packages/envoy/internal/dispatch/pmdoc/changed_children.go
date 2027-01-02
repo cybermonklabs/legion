@@ -45,8 +45,10 @@ func changesOf(before, after []*Node, moved map[*Node]bool, reads *NodeReads) *c
 		olds: map[int]*changedChildren{}, nexts: map[int]*changedChildren{},
 	}
 	first, end := ChangedBlocks(before, after)
-	same := func(was, now *Node) bool { return was == now }
-	for _, stretch := range changedStretches(keptInOrder(before[first:len(before)-len(after)+end], after[first:end], same)) {
+	same := func(was, now *Node) bool { return was == now || was.EqualWithBlockIDs(now) }
+	stretches := changedStretches(keptInOrder(before[first:len(before)-len(after)+end], after[first:end], same))
+	c.before = withKeptAs(before, after, first, stretches)
+	for _, stretch := range stretches {
 		for at := first + stretch.old.first; at < first+stretch.old.end; at++ {
 			c.out[at] = !moved[before[at]]
 		}
@@ -66,6 +68,30 @@ func changesOf(before, after []*Node, moved map[*Node]bool, reads *NodeReads) *c
 		}
 	}
 	return c
+}
+
+// withKeptAs is before with the child of after in place of each equal one from first on, so that both sides name a child that
+// an edit left alone by one node.
+func withKeptAs(before, after []*Node, first int, stretches []changedWindow) []*Node {
+	kept := before
+	old, next := first, first
+	until := func(end int) {
+		for ; old < end; old, next = old+1, next+1 {
+			if before[old] == after[next] {
+				continue
+			}
+			if &kept[0] == &before[0] {
+				kept = slices.Clone(before)
+			}
+			kept[old] = after[next]
+		}
+	}
+	for _, stretch := range stretches {
+		until(first + stretch.old.first)
+		old, next = first+stretch.old.end, first+stretch.next.end
+	}
+	until(len(before))
+	return kept
 }
 
 // eachUnit visits each unit that differs, and each that an edit left alone in a block that it changed.

@@ -339,7 +339,7 @@ func placeTrials() []placeTrial {
 		{
 			name: "a suggestion on a whole cell, with its word in another column", kind: MarkSuggestion,
 			markdown: between("| Who | Signed | Paid |\n| --- | --- | --- |\n| Ann | Yes | Open |"), quote: "Yes",
-			ops: []model.EditOp{{Op: "replace", Find: "Yes", With: "Later"}, {Op: "replace", Find: "Open", With: "Yes"}}, orphaned: true,
+			ops: []model.EditOp{{Op: "delete", Find: "Yes"}, {Op: "replace", Find: "Open", With: "Yes"}}, orphaned: true,
 		},
 		{
 			name: "a suggestion, the first of two replaces takes its word out and the second writes it in another sentence", kind: MarkSuggestion,
@@ -430,6 +430,7 @@ type placeRow struct {
 	orphaned bool
 	moved    bool
 	holds    string
+	torn     string
 }
 
 func TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace(t *testing.T) {
@@ -477,7 +478,7 @@ func TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace(t *testing.T) {
 		trials = append(
 			trials,
 			trial{name: "a replace around the " + string(kind), op: replace(bakery, bakery+" The cat sleeps."), rows: []placeRow{{kind: kind, quote: oven}}},
-			trial{name: "a replace over the end of the " + string(kind), op: replace(loaves, "the oven, and the rolls rise."), rows: []placeRow{{kind: kind, quote: oven, holds: map[MarkKind]string{MarkSuggestion: "The baker lights "}[kind]}}},
+			trial{name: "a replace over the end of the " + string(kind), op: replace(loaves, "the oven, and the rolls rise."), rows: []placeRow{{kind: kind, quote: oven, torn: map[MarkKind]string{MarkSuggestion: "The baker lights "}[kind]}}},
 			trial{name: "a replace over the start of the " + string(kind), op: replace("at dawn. The baker", "at noon. The baker"), rows: []placeRow{{kind: kind, quote: oven}}},
 			trial{name: "a replace that writes another end of the " + string(kind), op: replace(loaves, "a fire, and the loaves rise."), rows: []placeRow{{kind: kind, quote: oven, holds: "The baker lights "}}},
 			trial{name: "a replace that writes the words of the " + string(kind) + " twice", op: replace(bakery, oven+" and again. "+oven), rows: []placeRow{{kind: kind, quote: oven, orphaned: true}}},
@@ -528,8 +529,8 @@ func TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace(t *testing.T) {
 					continue
 				}
 				want := cmp.Or(row.holds, row.quote)
-				if !found || marked != want || anchor.Orphaned || anchor.Quote != want {
-					t.Errorf("row %d stands on %q (found %t) and holds %+v, want it on %q", index, marked, found, anchor, want)
+				if !found || marked != cmp.Or(row.torn, want) || anchor.Orphaned || anchor.Quote != want {
+					t.Errorf("row %d stands on %q (found %t) and holds %+v, want it on %q and the mark on %q", index, marked, found, anchor, want, cmp.Or(row.torn, want))
 					continue
 				}
 				if now := markedBlockID(t, service, artifactID, string(row.kind), ids[index]); (now != block) != row.moved {
