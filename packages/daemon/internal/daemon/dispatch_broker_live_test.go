@@ -2754,6 +2754,18 @@ func (r *dispatchBrokerRig) uploadSuppliedPlan(issue, text string) string {
 	return upload.Artifact.ID
 }
 
+func (r *dispatchBrokerRig) roleDispatchClient(role *rigRole) *dispatch.HTTPClient {
+	r.t.Helper()
+	transport, err := composedRoleTransport(r.broker.URL, role.session, getenvOf(map[string]string{
+		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: role.subject, cipherclient.KeyDirVar: role.keyDir,
+	}))
+	if err != nil {
+		r.t.Fatalf("the broker credential of %s: %v", role.session, err)
+	}
+	return dispatch.New(r.url, api.DaemonAPIVersion(), transport, dispatch.WritesAs(role.session))
+}
+
 func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
@@ -2776,6 +2788,8 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		{ID: "r", Role: "reviewer", Needs: []string{"i"}, Attests: []string{"i"}},
 	}
 	artifact := r.uploadSuppliedPlan(issue, planText(issue))
+	direct := r.createIssue(rigP, "A supplied plan its architect selects with its own credential", "")
+	directArtifact := r.uploadSuppliedPlan(direct, planText(direct))
 	conn, err := pgx.Connect(ctx, r.dispatch.database)
 	if err != nil {
 		t.Fatal(err)
@@ -2788,6 +2802,7 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	architect := r.registeredRole("supplied-plan-architect")
 	worker := r.registeredRole("supplied-plan-worker")
 	reviewer := r.registeredRole("supplied-plan-reviewer")
+	directWorker := r.registeredRole("supplied-plan-direct-worker")
 	subject, _ := r.daemonSubject()
 	writer, transport := r.daemonClient(subject)
 	reader := &http.Client{Transport: transport}
@@ -3107,6 +3122,71 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 			}
 		}
 	})
+	if err := writer.PutRoleHolders(ctx, direct, []dispatch.RoleHolder{{Role: "architect", Session: architect.session}}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := writer.WorkflowSnapshot(ctx, direct)
+	if err != nil || snapshot.Plan != nil || snapshot.PlanTask == nil {
+		t.Fatalf("the direct issue has no plan task to hold: %v", err)
+	}
+	directTeam, directPlan := uuid.NewString(), uuid.NewString()
+	if held, err := writer.TakeTask(ctx, direct, "@plan", dispatch.TaskTake{
+		TeamRun: directTeam, RequestID: uuid.NewString(), ReadinessRevision: snapshot.PlanTask.ReadinessRevision,
+	}); err != nil || held.Attempt == "" {
+		t.Fatalf("the daemon did not take the direct issue's plan task: %v", err)
+	}
+	if _, err := r.roleDispatchClient(architect).PutTaskPlan(ctx, direct, directPlan, dispatch.TaskPlanWrite{
+		Generation: 1, Source: "owner", Group: "owner",
+		PlanDocument: &dispatch.PlanDocument{ArtifactID: directArtifact, Version: 1}, Tasks: planTasks,
+	}); err != nil {
+		t.Fatalf("the architect did not select the plan with its own credential: %v", err)
+	}
+	directEvent := testwait.Until(t, "the authenticated HTTP log to show the architect's own selection", func() (suppliedPlanLogEvent, bool) {
+		read := readLog(direct, directPlan)
+		return read.event, read.event.ID != 0
+	})
+	if directEvent.CreatedAt.IsZero() || directEvent.Actor.Kind != "session" || !directEvent.Actor.Proven ||
+		directEvent.Actor.ID != architect.session || directEvent.Payload.Issue != direct ||
+		directEvent.Payload.ArtifactID != directArtifact || directEvent.Payload.Version != 1 ||
+		directEvent.Payload.Generation != 1 || directEvent.Payload.Source != "owner" ||
+		directEvent.Payload.SelectorSession != architect.session {
+		t.Fatalf("the architect's own selection did not bind its writer, selector and document version: actor %+v, selector %q",
+			directEvent.Actor, directEvent.Payload.SelectorSession)
+	}
+	if graph := suppliedPlanEventGraph(directEvent); !sameSuppliedPlanGraph(graph, expected) {
+		t.Fatalf("the architect's committed task graph %+v, want %+v", graph, expected)
+	}
+	directDocument := readDocument(direct, directArtifact)
+	view, err = writer.WorkflowSnapshot(ctx, direct)
+	if err != nil || len(view.Tasks) != 2 || view.Tasks[0].ID != "i" || !view.Tasks[0].Ready {
+		t.Fatalf("the architect's plan did not make its first task ready: %v", err)
+	}
+	directGrant, err := writer.TakeTask(ctx, direct, view.Tasks[0].Key, dispatch.TaskTake{
+		TeamRun: directTeam, RequestID: uuid.NewString(), ReadinessRevision: view.Tasks[0].ReadinessRevision,
+	})
+	if err != nil || directGrant.Attempt == "" {
+		t.Fatalf("take the direct issue's work after selection: %v", err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, direct)
+	if err != nil || len(view.Tasks) != 2 || view.Tasks[0].ID != "i" {
+		t.Fatalf("read the direct attempt before launching it: %v", err)
+	}
+	if _, err := writer.ConfirmTaskLaunch(ctx, direct, directGrant.Attempt, 1, report.Binding{
+		TeamRun: directTeam, BindingID: uuid.NewString(), Session: directWorker.session,
+		ReadinessRevision: view.Tasks[0].ReadinessRevision, Revision: rigCommit,
+	}); err != nil {
+		t.Fatalf("confirm the direct issue's first launch: %v", err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, direct)
+	first = slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == directGrant.Attempt })
+	if err != nil || first < 0 {
+		t.Fatalf("read the direct issue's first start: %v", err)
+	}
+	directStart := view.Attempts[first]
+	if directStart.PlanID != directPlan || directStart.PlanVersion != 1 || directStart.StartedAt == nil ||
+		!directStart.StartedAt.After(directEvent.CreatedAt) || len(directStart.Launches) != 1 {
+		t.Fatal("the direct issue's first start was not ordered after the architect's selection of the exact supplied version")
+	}
 	attemptProof := func(attempt dispatch.WorkflowAttempt) map[string]any {
 		return map[string]any{"id": attempt.ID, "task": attempt.Task, "task_key": attempt.TaskKey,
 			"plan_id": attempt.PlanID, "plan_version": attempt.PlanVersion, "started_at": attempt.StartedAt, "inputs": attempt.Inputs}
@@ -3117,6 +3197,8 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 			"first_start": attemptProof(start), "review_start": attemptProof(review),
 			"implementation_report": map[string]any{"id": start.Report.ID, "run": start.Report.Run,
 				"status": start.Report.Status, "received_at": start.Report.ReceivedAt},
+			"direct": map[string]any{"issue": direct, "plan_id": directPlan, "event": directEvent,
+				"document": directDocument, "first_start": attemptProof(directStart)},
 		}, "", "  ")
 		if err != nil {
 			t.Fatal(err)
