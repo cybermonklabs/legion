@@ -1,0 +1,379 @@
+# INFRA-6331: the Kubernetes arm of c-skills-per-role, c-start-text-and-ask-tool and c-repo-roles.
+#
+# A push to a branch INFRA-6331-kind-<name> (not INFRA-6331-kind-proof, which only holds this file)
+# reads scripts/e2e/infra-6331/kind-request.txt of the pushed commit:
+#   head=<40-hex commit of cybermonklabs/legion>
+#   controls=<comma-separated control names; empty or unfiltered-community-skills>
+# Each leg checks out that head, builds the worker image from it with release.yaml's worker_image
+# steps at that head (their workflow_dispatch path, the one the test image publisher takes),
+# checks the image's org.opencontainers.image.revision label, serves the image to the kind node
+# from a registry in the node's own network namespace (containerd pulls localhost registries over
+# plain HTTP with no configuration), and runs the head's scripts/e2e/role-profile-kind.sh with
+# LEGION_E2E_IMAGE=localhost:5000/legion-worker@<digest>. The script and the driver are the head's,
+# unchanged.
+#
+# The unfiltered-community-skills leg builds the image from the head with one change: HEAD's own
+# copy_control_plugin_tree (scripts/e2e/lib/role-profile-controls.sh) removes pi-legion's community
+# skill filter, so every launch is offered both complete community skill roots. The kind script
+# and the driver stay the head's; this leg passes when the script fails and writes a report.
+name: INFRA-6331 role profile kind proof
+run-name: INFRA-6331 kind proof ${{ github.ref_name }} ${{ github.sha }}
+
+on:
+  push:
+    branches:
+      - 'INFRA-6331-kind-*'
+      - '!INFRA-6331-kind-proof'
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      head: ${{ steps.read.outputs.head }}
+      legs: ${{ steps.read.outputs.legs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the request
+        id: read
+        run: |
+          set -euo pipefail
+          request=scripts/e2e/infra-6331/kind-request.txt
+          awk '{print "request: " $0}' "$request"
+          head=$(awk -F= '$1 == "head" {print $2}' "$request")
+          controls=$(awk -F= '$1 == "controls" {print $2}' "$request")
+          if ! [[ $head =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::$request names no 40-hex head"
+            exit 1
+          fi
+          legs=$(jq -cn --arg c "$controls" '["positive"] + ($c | split(",") | map(select(. != "")))')
+          if ! jq -e 'all(.[]; . == "positive" or . == "unfiltered-community-skills")' <<<"$legs" >/dev/null; then
+            echo "::error::$request names a control this workflow does not know: $legs"
+            exit 1
+          fi
+          printf 'head=%s\nlegs=%s\n' "$head" "$legs" | tee -a "$GITHUB_OUTPUT"
+
+  proof:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.plan.outputs.legs) }}
+    env:
+      RELEASE_SHA: ${{ needs.plan.outputs.head }}
+      RELEASE_PLAN: '{}'
+      LEG: ${{ matrix.leg }}
+      REGISTRY_IMAGE: docker.io/library/registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+    steps:
+      - name: Record the hosted runner
+        run: |
+          set -euo pipefail
+          evidence=$RUNNER_TEMP/kind-proof-evidence
+          mkdir -p "$evidence/original" "$evidence/image"
+          printf 'EVIDENCE=%s\nROLE_PROFILE_KIND_EVIDENCE_DIR=%s/original\n' "$evidence" "$evidence" >> "$GITHUB_ENV"
+          printf 'UNRUN\n' > "$evidence/native-exit.txt"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          {
+            printf 'leg=%s\nhead=%s\n' "$LEG" "$RELEASE_SHA"
+            printf 'workflow_sha=%s\nworkflow_ref=%s\nrun=%s/%s/actions/runs/%s attempt %s\n' \
+              "$GITHUB_WORKFLOW_SHA" "$GITHUB_WORKFLOW_REF" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'runner=%s %s %s %s\n' "$RUNNER_NAME" "$RUNNER_ENVIRONMENT" "$RUNNER_OS" "$RUNNER_ARCH"
+            printf 'started=%s\n' "$(date -u +%FT%TZ)"
+            nproc
+            free -b
+            df -h /
+            docker version
+          } | tee "$evidence/host.txt"
+      - name: Free the runner's disk
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker image prune -af
+          df -h /
+      # release.yaml's worker image steps check out the workflow's own commit at the workspace root
+      # for their actions and scripts; here that commit is the head under test.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          path: .release-source
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Bind both checkouts to the head
+        run: |
+          set -euo pipefail
+          printf '/.release-source/\n' >> .git/info/exclude
+          for dir in . .release-source; do
+            test "$(git -C "$dir" rev-parse HEAD)" = "$RELEASE_SHA"
+            test -z "$(git -C "$dir" status --porcelain --untracked-files=all)"
+          done
+          printf 'commit=%s\ntree=%s\n' "$RELEASE_SHA" "$(git rev-parse 'HEAD^{tree}')" | tee "$EVIDENCE/inputs.txt"
+      - uses: ./.github/actions/install-changie
+      - uses: ./.github/actions/worker-notice-sources
+        id: worker_notices
+        with:
+          source-directory: .release-source
+          save-repository-cache: 'false'
+      - name: Plan the test image's Legion version
+        id: version
+        working-directory: .release-source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          raw=$(jq -er --arg family legion -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json")
+          mapfile -t args <<< "$raw"
+          "$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" legion-v packages/daemon "$RUNNER_TEMP/release-notes.md" "${args[@]}" >> "$GITHUB_OUTPUT"
+      - name: Plan the test image's plugin versions
+        id: plugins
+        working-directory: .release-source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          resolved() {
+            local family=$1 prefix=$2 package=$3 raw plan
+            local -a args=()
+            raw=$(jq -er --arg family "$family" -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json") || return 1
+            mapfile -t args <<< "$raw" || return 1
+            plan=$("$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" "$prefix" "$package" /dev/null "${args[@]}") || return 1
+            awk -F= '$1=="version" {v=$2} $1=="previous" {p=$2} END {print v != "" ? v : p}' <<< "$plan"
+          }
+          pi_envoy=$(resolved pi_envoy pi-envoy-v packages/pi-envoy)
+          pi_legion=$(resolved pi_legion pi-legion-v packages/pi-legion)
+          pi_dispatch=$(resolved pi_dispatch pi-dispatch-v plugins/pi-dispatch)
+          printf 'pi_envoy=%s\npi_legion=%s\npi_dispatch=%s\n' "$pi_envoy" "$pi_legion" "$pi_dispatch" >> "$GITHUB_OUTPUT"
+      - name: Read the worker image versions
+        id: image
+        working-directory: .release-source
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PI_LEGION: ${{ steps.plugins.outputs.pi_legion }}
+          PI_ENVOY: ${{ steps.plugins.outputs.pi_envoy }}
+          PI_DISPATCH: ${{ steps.plugins.outputs.pi_dispatch }}
+        run: |
+          image=$(.github/scripts/repo-paths.sh worker_image)
+          omp_pin=$(<.omp-pin)
+          printf 'omp_version=%s\n' "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
+          printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${RELEASE_SHA::12}}" >> "$GITHUB_OUTPUT"
+          printf 'pi_legion=%s\npi_envoy=%s\npi_dispatch=%s\n' "$PI_LEGION" "$PI_ENVOY" "$PI_DISPATCH" >> "$GITHUB_OUTPUT"
+          printf 'image=%s\nlabel=%s\nomp_version=%s\npi_legion=%s\npi_envoy=%s\npi_dispatch=%s\n' \
+            "$image" "${VERSION:-sha-${RELEASE_SHA::12}}" "${omp_pin##*@}" "$PI_LEGION" "$PI_ENVOY" "$PI_DISPATCH" | tee "$EVIDENCE/image/versions.txt"
+      - name: Read the contract rank
+        id: contract_order
+        working-directory: .release-source
+        run: |
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$RELEASE_SHA")
+          printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
+          printf 'contract_order=%s\n' "$stamp" | tee -a "$EVIDENCE/image/versions.txt"
+      - name: Remove the community skill filter (unfiltered-community-skills leg only)
+        if: matrix.leg == 'unfiltered-community-skills'
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*" >&2; exit 1; }
+          note() { echo "   $*"; }
+          # shellcheck source=/dev/null
+          . scripts/e2e/lib/role-profile-controls.sh
+          tree=$RUNNER_TEMP/control-plugin-tree
+          copy_control_plugin_tree "$GITHUB_WORKSPACE" "$tree" "$LEG"
+          cp "$tree/packages/pi-legion/extensions/legion.ts" .release-source/packages/pi-legion/extensions/legion.ts
+          git -C .release-source diff | tee "$EVIDENCE/image/control-source.diff"
+          test "$(git -C .release-source diff --name-only)" = packages/pi-legion/extensions/legion.ts
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .release-source
+          build-contexts: ${{ steps.worker_notices.outputs.build-contexts }}
+          file: .release-source/packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          outputs: type=oci,dest=${{ runner.temp }}/worker.oci.tar
+          labels: |
+            org.opencontainers.image.revision=${{ env.RELEASE_SHA }}
+            org.opencontainers.image.version=${{ steps.image.outputs.label }}
+            dev.legion.omp-version=${{ steps.image.outputs.omp_version }}
+          build-args: |
+            LEGION_REVISION=${{ env.RELEASE_SHA }}
+            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+            PI_LEGION_VERSION=${{ steps.image.outputs.pi_legion }}
+            PI_ENVOY_VERSION=${{ steps.image.outputs.pi_envoy }}
+            PI_DISPATCH_VERSION=${{ steps.image.outputs.pi_dispatch }}
+      - id: archive
+        run: |
+          set -euo pipefail
+          digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
+            jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'digest=%s\n' "$digest" | tee "$EVIDENCE/image/digest.txt"
+          stat -c 'archive=%n %s bytes' "$RUNNER_TEMP/worker.oci.tar" | tee -a "$EVIDENCE/image/digest.txt"
+      - name: Check the image's revision and serve it from a local registry
+        env:
+          DIGEST: ${{ steps.archive.outputs.digest }}
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          set -euo pipefail
+          out=$EVIDENCE/image
+          archive=$RUNNER_TEMP/worker.oci.tar
+          from_tar() { tar -xOf "$archive" "blobs/sha256/${2#sha256:}"; }
+          from_registry() {
+            if [ "$1" = manifest ]; then
+              curl -fsS -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+                "http://127.0.0.1:5000/v2/legion-worker/manifests/$2"
+            else
+              curl -fsSL "http://127.0.0.1:5000/v2/legion-worker/blobs/$2"
+            fi
+          }
+          # Prints the revision label of the linux/amd64 image $2 names, read through $1; saves each document under $3.
+          image_revision() {
+            local get=$1 digest=$2 prefix=$3 doc media
+            doc=$($get manifest "$digest")
+            printf '%s\n' "$doc" > "$prefix-manifest.json"
+            media=$(jq -r '.mediaType // ""' <<<"$doc")
+            if [[ $media == *index* || $media == *manifest.list* ]]; then
+              digest=$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] | select(length == 1) | .[0].digest' <<<"$doc")
+              doc=$($get manifest "$digest")
+              printf '%s\n' "$doc" > "$prefix-amd64-manifest.json"
+            fi
+            $get blob "$(jq -er .config.digest <<<"$doc")" > "$prefix-config.json"
+            jq -r '.config.Labels["org.opencontainers.image.revision"] // "none"' "$prefix-config.json"
+          }
+          # Exits 1 unless label $1 is revision $2.
+          check_revision() {
+            if [ "$1" = "$2" ]; then echo "revision label $1 is $2: PASS"; else echo "revision label $1 is not $2: FAIL"; return 1; fi
+          }
+          tar -xOf "$archive" index.json > "$out/oci-index.json"
+          built=$(image_revision from_tar "$DIGEST" "$out/oci")
+          check_revision "$built" "$RELEASE_SHA" | tee "$out/revision-check.txt"
+          # The control: the same check against a commit that is not the head must fail.
+          wrong=$(tr '0-9a-f' '1-9a-f0' <<<"$RELEASE_SHA")
+          if check_revision "$built" "$wrong" > "$out/revision-control.txt"; then
+            echo "::error::the revision check passed for $wrong, a commit other than the head"
+            exit 1
+          fi
+          echo "control exit 1 as expected: $(<"$out/revision-control.txt")" | tee -a "$out/revision-control.txt"
+          docker buildx rm "$BUILDER" || true
+          docker builder prune -af || true
+          df -h /
+          command -v skopeo >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo; }
+          skopeo --version | tee "$out/skopeo-version.txt"
+          store=$RUNNER_TEMP/registry-store
+          mkdir -p "$store"
+          docker run -d --name kind-proof-registry -p 127.0.0.1:5000:5000 -v "$store:/var/lib/registry" "$REGISTRY_IMAGE"
+          for _ in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:5000/v2/ && break; sleep 1; done
+          skopeo copy --preserve-digests --dest-tls-verify=false "oci-archive:$archive" docker://127.0.0.1:5000/legion-worker:kind-proof
+          served=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "http://127.0.0.1:5000/v2/legion-worker/manifests/kind-proof" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}')
+          printf 'built=%s\nserved=%s\n' "$DIGEST" "$served" | tee "$out/registry-digest.txt"
+          test "$served" = "$DIGEST"
+          check_revision "$(image_revision from_registry "$DIGEST" "$out/registry")" "$RELEASE_SHA" | tee "$out/registry-revision-check.txt"
+          docker rm -f kind-proof-registry
+          rm -f "$archive"
+          printf 'LEGION_E2E_IMAGE=localhost:5000/legion-worker@%s\n' "$DIGEST" | tee -a "$GITHUB_ENV" "$out/image.txt"
+          df -h /
+      - name: Install the script's tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zstd
+          kubectl_version=$(awk -F= '$1 == "ARG KUBECTL_VERSION" {print $2; exit}' packages/daemon/docker/worker.Dockerfile)
+          kubectl_sha256=$(awk -F= '$1 == "ARG KUBECTL_SHA256" {print $2; exit}' packages/daemon/docker/worker.Dockerfile)
+          [[ $kubectl_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $kubectl_sha256 =~ ^[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/role-profile-tools"
+          kubectl="$RUNNER_TEMP/role-profile-tools/kubectl"
+          curl --retry 1 --retry-all-errors -fsSLo "$kubectl" "https://dl.k8s.io/release/v${kubectl_version}/bin/linux/amd64/kubectl"
+          printf '%s  %s\n' "$kubectl_sha256" "$kubectl" | sha256sum --check --strict
+          chmod 0755 "$kubectl"
+          printf '%s\n' "$RUNNER_TEMP/role-profile-tools" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          cache: false
+      - name: Run the head's role profile kind proof
+        run: |
+          set -uo pipefail
+          store=$RUNNER_TEMP/registry-store
+          printf 'command=bash scripts/e2e/role-profile-kind.sh\ncwd=%s\nLEGION_E2E_IMAGE=%s\nROLE_PROFILE_KIND_EVIDENCE_DIR=%s\nstarted=%s\n' \
+            "$PWD" "$LEGION_E2E_IMAGE" "$ROLE_PROFILE_KIND_EVIDENCE_DIR" "$(date -u +%FT%TZ)" | tee "$EVIDENCE/command.txt"
+          { printf 'checkout=%s\nstatus:\n' "$(git rev-parse HEAD)"; git status --porcelain --untracked-files=all; } | tee -a "$EVIDENCE/command.txt"
+          # When the script's kind node appears, serve the registry in the node's network namespace,
+          # so the node's localhost:5000 is the registry the image was pushed to.
+          (
+            for _ in $(seq 1 7200); do
+              node=$(docker ps --format '{{.Names}}' | awk '/^legion-role-profile-[0-9]+-control-plane$/ {print; exit}')
+              if [ -n "$node" ]; then
+                echo "$(date -u +%FT%TZ) node $node is up; starting the registry in its network namespace"
+                docker run -d --name kind-proof-node-registry --network "container:$node" -v "$store:/var/lib/registry" \
+                  -e REGISTRY_HTTP_ADDR=:5000 "$REGISTRY_IMAGE"
+                for _ in $(seq 1 60); do
+                  if docker exec "$node" curl -fsS -o /dev/null -w 'localhost:5000/v2/ answers %{http_code} in the node\n' http://localhost:5000/v2/; then
+                    exit 0
+                  fi
+                  sleep 1
+                done
+                echo "the registry did not answer in the node within 60s"
+                exit 1
+              fi
+              sleep 1
+            done
+            echo "no kind node appeared"
+            exit 1
+          ) > "$EVIDENCE/node-registry.log" 2>&1 &
+          watcher=$!
+          bash scripts/e2e/role-profile-kind.sh 2>&1 | tee "$EVIDENCE/output.log"
+          statuses=("${PIPESTATUS[@]}")
+          kill "$watcher" 2>/dev/null
+          wait "$watcher"
+          printf 'watcher exit %s\n' "$?" >> "$EVIDENCE/node-registry.log"
+          printf '%s\n' "${statuses[0]}" > "$EVIDENCE/native-exit.txt"
+          printf '%s\n' "${statuses[1]}" > "$EVIDENCE/tee-exit.txt"
+          printf 'ended=%s\nexit=%s\n' "$(date -u +%FT%TZ)" "${statuses[0]}" | tee -a "$EVIDENCE/command.txt"
+      - name: Record the registry and Docker state after the script's teardown
+        if: always()
+        run: |
+          docker logs kind-proof-node-registry > "$EVIDENCE/node-registry-access.log" 2>&1 || true
+          docker rm -f kind-proof-node-registry || true
+          docker ps -a --no-trunc > "$EVIDENCE/docker-after.txt"
+          docker network ls >> "$EVIDENCE/docker-after.txt"
+      - name: Judge the leg
+        env:
+          DIGEST: ${{ steps.archive.outputs.digest }}
+        run: |
+          set -euo pipefail
+          status=$(<"$EVIDENCE/native-exit.txt")
+          summary=$(awk '/^role profile kind e2e: (PASS|FAIL)/ {line=$0} END {print line}' "$EVIDENCE/output.log")
+          pulled=$(awk -v m="/v2/legion-worker/manifests/$DIGEST" 'index($0, m) {n++} END {print n + 0}' "$EVIDENCE/node-registry-access.log")
+          {
+            printf 'leg=%s\nexit=%s\nsummary=%s\nnode manifest requests for %s: %s\n' "$LEG" "$status" "$summary" "$DIGEST" "$pulled"
+            if [ -f "$ROLE_PROFILE_KIND_EVIDENCE_DIR/report.json" ]; then echo "report.json: present"; else echo "report.json: absent"; fi
+          } | tee "$EVIDENCE/verdict.txt"
+          [ "$pulled" -gt 0 ] || { echo "::error::the node pulled nothing from the registry"; exit 1; }
+          if [ "$LEG" = positive ]; then
+            [ "$status" = 0 ] && [[ $summary == 'role profile kind e2e: PASS'* ]]
+          else
+            [ "$status" != 0 ] && [ "$status" != UNRUN ] && [ -f "$ROLE_PROFILE_KIND_EVIDENCE_DIR/report.json" ]
+          fi
+      - name: Upload the proof evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: infra-6331-kind-${{ matrix.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kind-proof-evidence/
+          if-no-files-found: error
