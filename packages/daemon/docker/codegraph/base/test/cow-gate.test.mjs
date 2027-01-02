@@ -56,6 +56,10 @@ test("when the re-index leaves a stale row, prepare falls back to a full copy wi
   assert.equal(r.fallback.reason, "content-check");
   assert.equal(r.fallback.forced, 1);
   assert.equal(r.fallback.contentCheck.hashMismatches, 1);
+  // The receipt carries every count the check returns, so a reader sees which kind of row failed.
+  const counts = ["ok", "scanned", "rows", "hashMismatches", "missingRows", "extraRows", "duplicateRows", "unreadable"];
+  assert.deepEqual(Object.keys(r.fallback.contentCheck).sort(), [...counts].sort());
+  assert.deepEqual(Object.keys(r.contentCheck).sort(), [...counts].sort());
   assert.equal(r.contentCheck.ok, true, "the full copy passes");
   assert.equal(syncs(log).length, 3, "cow, cow again, then the copy");
   const indexDir = path.join(checkout, ".codegraph");

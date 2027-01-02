@@ -403,8 +403,8 @@ async function staged(indexDir, fill) {
 }
 
 function checkCounts(check) {
-  const { ok, scanned, rows, hashMismatches, missingRows, extraRows, unreadable } = check;
-  return { ok, scanned, rows, hashMismatches, missingRows, extraRows, unreadable };
+  const { ok, scanned, rows, hashMismatches, missingRows, extraRows, duplicateRows, unreadable } = check;
+  return { ok, scanned, rows, hashMismatches, missingRows, extraRows, duplicateRows, unreadable };
 }
 
 // Cow mode: the staged codegraph.db becomes a pointer to a container over the stored base (cgcow_attach), and
