@@ -19,6 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+// insertDocument stores a document past the server, which would hold an uploaded one open and save versions of its own.
+func insertDocument(t *testing.T, w *searchAtCutWorld, slug string) (id string) {
+	t.Helper()
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select key, project_key, $2, $2 || '.md', 'doc', '{"kind":"user","id":"alice"}' from issues where key = $1
+		returning id::text`, w.issue, slug).Scan(&id); err != nil {
+		t.Fatalf("store the document %s: %v", slug, err)
+	}
+	return id
+}
+
 func saveVersions(t *testing.T, database *store.Store, artifactID string, first, last int, text func(number int) string) {
 	t.Helper()
 	for number := first; number <= last; number++ {
@@ -51,29 +63,29 @@ func foldedWorld(t *testing.T) (w *searchAtCutWorld, cuts []asof.Cut) {
 	t.Helper()
 	w = newSearchAtCutWorld(t, "FOLD", "Stow the anchor", "The anchor notes.")
 	texts := map[string]func(number int) string{
-		"often.md": func(number int) string {
+		"often": func(number int) string {
 			return fmt.Sprintf("# Often\n\n%sThe sextant came in version%d.\n", strings.Repeat("The marlinspike lies aft. ", 1+number%5), number)
 		},
-		"long.md": func(number int) string {
+		"long": func(number int) string {
 			return fmt.Sprintf("# Long\n\nA marlinspike for turn%d.\n\n%s\n", number, strings.Repeat("Coil the rope down by the mast and make it fast. ", 200))
 		},
-		"apart.md": func(number int) string {
+		"apart": func(number int) string {
 			lies := "lies"
 			if number > 60 {
 				lies = "once lay"
 			}
 			return fmt.Sprintf("# Apart\n\nThe marlinspike %s forward, turn%d.\n", lies, number)
 		},
-		"gone.md": func(number int) string {
+		"gone": func(number int) string {
 			if number > 30 {
 				return fmt.Sprintf("# Gone\n\nThe belaying pin lies below, turn%d.\n", number)
 			}
 			return fmt.Sprintf("# Gone\n\nIt's the captain's marlinspike, e.g. back\\slash and 3.14, turn%d.\n", number)
 		},
 	}
-	ids, saved := map[string]string{}, 1
-	for name, text := range texts {
-		ids[name] = apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, name, text(1)).ID
+	ids, saved := map[string]string{}, 0
+	for name := range texts {
+		ids[name] = insertDocument(t, w, name)
 	}
 	for _, last := range []int{17, 45, 100, 121} {
 		for name, text := range texts {

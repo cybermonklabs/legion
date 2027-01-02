@@ -24,6 +24,7 @@ $$`
 func TestMeasureTheFunctionOverUnfoldedVersions(t *testing.T) {
 	w := newSearchAtCutWorld(t, "COST", "Stow the anchor", "The anchor notes.")
 	random := rand.New(rand.NewPCG(1, 2))
+	var ids []string
 	words := func(count int) string {
 		var text strings.Builder
 		for index := range count {
@@ -34,22 +35,14 @@ func TestMeasureTheFunctionOverUnfoldedVersions(t *testing.T) {
 		}
 		return text.String()
 	}
-	for document := range 200 {
-		name := fmt.Sprintf("cost-%d.md", document)
+	for document := range 60 {
 		first := "# Cost\n\nThe marlinspike lies aft.\n\n" + words(2500)
-		id := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, name, first).ID
-		saveVersions(t, w.database, id, 2, 4, func(number int) string { return first + fmt.Sprintf("\n\nTurn %d.\n", number) })
+		id := insertDocument(t, w, fmt.Sprintf("cost-%d", document))
+		ids = append(ids, id)
+		saveVersions(t, w.database, id, 1, 4, func(number int) string { return first + fmt.Sprintf("\n\nTurn %d.\n", number) })
 	}
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
-	rows, err := w.database.Pool.Query(t.Context(), `select id::text from artifacts where name like 'cost-%'`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, id := range ids {
 		saveVersions(t, w.database, id, 5, 5, func(int) string { return "# Cost\n\nThe belaying pin.\n" })
 	}

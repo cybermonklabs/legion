@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -387,4 +389,107 @@ func TestDeletingADocumentDeletesItsSections(t *testing.T) {
 	if sections, folds := rows(); sections != 0 || folds != 0 {
 		t.Errorf("the deleted document leaves %d rows of sections and %d of progress, want none", sections, folds)
 	}
+}
+
+func TestSavesAndSearchesGoOnWhileOldVersionsAreFolded(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "busy", 100)
+	before := wordsRead(t, db, id, "v.search")
+	group, ctx := errgroup.WithContext(t.Context())
+	group.Go(func() error {
+		for number := 102; number <= 181; number++ {
+			if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+				if err := docs.LockDocumentRoom(ctx, tx, id); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1::uuid, $2, $3, '[]')`, id, number, fmt.Sprintf("The rope of turn%d.", number))
+				return err
+			}); err != nil {
+				return fmt.Errorf("save version %d: %w", number, err)
+			}
+		}
+		return nil
+	})
+	group.Go(func() error {
+		for range 40 {
+			var found int
+			if err := db.Pool.QueryRow(ctx, `with q as materialized (select 'rope'::tsquery as tsq)
+				select count(*) from q cross join artifact_versions v where v.artifact_id = $1::uuid and v.number <= 100 and (`+versions.SearchForQuery("v", foldedQuery)+`) @@ q.tsq`, id).Scan(&found); err != nil {
+				return fmt.Errorf("search the versions: %w", err)
+			}
+			if found != 100 {
+				return fmt.Errorf("a search finds the word in %d of the 100 versions that hold it", found)
+			}
+		}
+		return nil
+	})
+	group.Go(func() error {
+		for range 40 {
+			report, err := versions.Fold(ctx, db.Pool, docs.TryLockDocumentRoom, noSpecs, versions.DefaultFoldLimits, passLogger(t))
+			if err != nil || report.Failed > 0 {
+				return fmt.Errorf("fold: %+v, %w", report, err)
+			}
+		}
+		return nil
+	})
+	if err := group.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	foldToTheEnd(t, db)
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(180)) {
+		t.Errorf("these versions are folded: %v, want 1 to 180", folded)
+	}
+	after := wordsRead(t, db, id, versions.SearchOf("v"))
+	requireSameWords(t, before, after)
+	if after[150] != "'rope':2 'turn150':4" {
+		t.Errorf("version 150, saved beside the fold, reads the words %q", after[150])
+	}
+}
+
+func TestALargeDocumentsSmallEditsCostLittle(t *testing.T) {
+	t.Parallel()
+	const old, mostBytesAVersion = 100, 30_000
+	db := storetest.Open(t)
+	id := seedDocument(t, db, "FLD", "FLD-1", 1, "large")
+	random := rand.New(rand.NewPCG(1, 2))
+	word := func() string { return fmt.Sprintf("word%d", int(random.ExpFloat64()*1500)) }
+	var text []string
+	for size := 0; size < 1<<20-4096; {
+		next := word()
+		text, size = append(text, next), size+len(next)+1
+	}
+	for number := 1; number <= old+1; number++ {
+		text[random.IntN(16_000)] = word()
+		storetest.PastTheTriggersWithoutTimeout(t, db, `insert into artifact_versions (artifact_id, number, markdown, authors, search)
+			select $1::uuid, $2, $3, '[]', document_version_words($3)`, id, number, strings.Join(text, " "))
+	}
+	if _, err := db.Pool.Exec(t.Context(), `insert into artifact_version_counts (artifact_id, version_count) values ($1::uuid, $2)
+		on conflict (artifact_id) do update set version_count = excluded.version_count`, id, old+1); err != nil {
+		t.Fatal(err)
+	}
+	cost := func(what string) (bytes int) {
+		if err := db.Pool.QueryRow(t.Context(), `
+			select ((select sum(pg_column_size(v.search)) from artifact_versions v where v.artifact_id = $1::uuid and v.number <= $2)
+			  + (select coalesce(sum(pg_column_size(s.*)), 0) from artifact_version_sections s where s.artifact_id = $1::uuid)
+			  + (select coalesce(sum(pg_column_size(f.word_pieces) + pg_column_size(f.word_starts)), 0)
+			       from artifact_version_forms f join artifact_versions v on v.id = f.version_id where v.artifact_id = $1::uuid)) / $2`, id, old).Scan(&bytes); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s the words of an old version take %d bytes", what, bytes)
+		return bytes
+	}
+	before := wordsRead(t, db, id, "v.search")
+	if bytes := cost("before the fold"); bytes <= mostBytesAVersion {
+		t.Errorf("without the fold the words of an old version take %d bytes, so the limit of %d shows nothing", bytes, mostBytesAVersion)
+	}
+	foldToTheEnd(t, db)
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(old)) {
+		t.Errorf("these versions are folded: %v, want 1 to %d", folded, old)
+	}
+	if bytes := cost("after the fold"); bytes > mostBytesAVersion {
+		t.Errorf("folded, the words of an old version take %d bytes, want at most %d", bytes, mostBytesAVersion)
+	}
+	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
+	requireSameAnswers(t, db, id, `'word0'`, `'word1' & 'word900'`, `'word3' & !'barnacle'`)
 }

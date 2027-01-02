@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1670,13 +1671,49 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) 
 	tools := storetest.RequireClients(t, builds.database)
 	builds.startPrevious(t, withBriefWaits(map[string]string{blockIndexWakeSetting: "1"}))
 	world := writePreviousWorld(t, builds)
+	world.writeLogbook(t, builds)
 	startVersionReadBackUpgrade(t, builds, withBriefWaits(versionPassEvery200ms()))
 	awaitVersionReadBackUpgrade(t, builds, world)
+	testwait.UntilPolling(t, 200*time.Millisecond, "the version fold to fold the 120 old versions of the logbook", func() (int, bool) {
+		folded := foldedVersions(t, builds.database)
+		return folded, folded == 120
+	})
+	search := atTheCut(t, "/api/v1/search?"+url.Values{"q": {readBackEarlierWord}, "keywords_only": {"true"}}.Encode(), world.cut)
+	if answer := builds.current().send(t, http.MethodGet, search, "", asUser(dispatchTestLogin)); answer.status != http.StatusOK || !strings.Contains(string(answer.body), "logbook") {
+		t.Errorf("once the logbook's versions are folded, GET %s does not find the one that held at the cut: %s", search, answer)
+	}
 	for _, approval := range world.approvals {
 		approveVersion(t, builds.current(), readBackReviewer, approval.document.id, approval.number)
 	}
 	written, _ := writeHeadVersions(t, builds, world)
 	checkTheRestore(t, builds, tools, world, world.reads(t), written)
+}
+
+func (w *previousWorld) writeLogbook(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	page := func(word string) string { return "# Logbook\n\nThe " + word + " stands on page 1.\n" }
+	opened := w.cut.Literal() + " - interval '1 hour'"
+	var id string
+	if err := builds.database.Pool.QueryRow(t.Context(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		select key, project_key, 'logbook', 'logbook.md', 'doc', jsonb_build_object('kind', 'user', 'id', $2::text), `+opened+` from issues where key = $1
+		returning id::text`, w.issue, dispatchTestLogin).Scan(&id); err != nil {
+		t.Fatalf("store the logbook: %v", err)
+	}
+	execPastDeadlocks(t, builds.database, `
+		insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+		select $1::uuid, page, replace(case when page <= 60 then $2 else $3 end, 'page 1', 'page ' || page), '[]',
+		       case when page <= 60 then `+opened+` + page * interval '1 second' else now() end
+		  from generate_series(1, 121) page`, id, page(readBackEarlierWord), page(readBackLaterWord))
+}
+
+func foldedVersions(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var folded int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions v where `+dispatchversions.IsFolded("v")).Scan(&folded); err != nil {
+		t.Fatalf("count the folded versions: %v", err)
+	}
+	return folded
 }
 
 func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, world *previousWorld, reads []versionRead, written []headVersion) {
@@ -1700,6 +1737,9 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	began := time.Now()
 	restored := restoreReadBack(t, builds, tools)
 	restoredTaskRuns := world.storedPlanTaskRuns(t, restored)
+	if before, after := foldedVersions(t, builds.database), foldedVersions(t, restored); before == 0 || after != before {
+		t.Errorf("the restored database has %d folded versions, want the %d of the dumped one and at least one", after, before)
+	}
 	_, nats := multiprocessNATS(t)
 	options := builds.options(versionPassOff())
 	options.NATSURL = nats

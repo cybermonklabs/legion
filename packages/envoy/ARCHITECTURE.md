@@ -2505,6 +2505,23 @@ The six share one module, which pins their dependency versions, and one image; t
   A direct read of `artifact_versions.markdown` silently returns null for a delta, so Go readers of version text call `versions.Text` or `versions.TextOf` (`internal/dispatch/versions`), and SQL readers call `public.artifact_version_text`.
   That SQL function refuses a rebuilt text whose SHA-256 is not the stored one.
 
+- The search words of old versions stand in sections (`artifact_version_sections`), and `artifact_versions.search` of such a version holds only a marker.
+  So Go readers of a version's words call `versions.SearchOf`, SQL readers call `public.artifact_version_search`, and `checks/graph-kinds` lists each read of the column itself with its reason.
+  A statement that matches or ranks by one query uses `versions.SearchForQuery`, which reads only the query's words: a search at a past time would otherwise join a whole list for each document.
+  Where the words are only a part of what is matched, as the spec of an issue is, it uses `versions.WordsForQuery`, because the other words may stand in the rest.
+
+- `public.artifact_version_search` has to stay one expression with no sub-select and no setting, or PostgreSQL calls it for each version instead of putting it in place, also for the versions that are not folded.
+  Its signature stays too, because a server of an earlier release calls it over versions that are already folded.
+
+- A row of a section is found by its first word: the words of a section are in byte order, and a word stands in the last row whose first word is not after it.
+  So no word is ever split over two rows.
+
+- The version fold (`versions.Fold`) never folds the newest version that has its words, also where a newer one still waits for its own.
+  The words of that version are the newest that the document has, and what copies them to the search of the present reads the column itself (`store.FillVersionWords`).
+
+- PostgreSQL gives each place past 16,383 the number 16,383, so in a long text one place can hold thousands of words.
+  The cutter cuts that place by its words, because one piece of it would be stored anew with each edit.
+
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.
   Otherwise it is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
