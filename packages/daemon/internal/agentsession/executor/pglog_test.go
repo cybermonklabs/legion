@@ -119,12 +119,20 @@ func (p *pgLog) setFailClose(hook func(reason, detail string) error) {
 // context's error. It is a handoff slower than closeTimeout whose commit the caller never hears of.
 var errLostAfterCommit = errors.New("test: commit the close, then lose its answer past its deadline")
 
+// errBlockUntilDone, answered by the failClose hook, makes a handoff commit nothing and wait for
+// its context: a log that does not answer until the caller gives up.
+var errBlockUntilDone = errors.New("test: answer nothing until the close's context ends")
+
 func (p *pgLog) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error {
 	err := p.closeRefused("handoff", detail)
 	if errors.Is(err, errLostAfterCommit) {
 		if err := p.PG.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child); err != nil {
 			return err
 		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if errors.Is(err, errBlockUntilDone) {
 		<-ctx.Done()
 		return ctx.Err()
 	}

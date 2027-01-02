@@ -162,11 +162,20 @@ func (e *Executor) openRights(ctx context.Context, session uuid.UUID) (map[uuid.
 	return held, true
 }
 
-// tryClose closes one right against what became of its launch. When the launch itself did not
-// say, the reaper's own record does: it is kept before every clone, so it never reads a launch
-// that cloned as one that did not, and a failed exec is closed only on its leaf's kept reading.
+// tryClose closes one right against what became of its launch, whatever became of the caller's
+// context: a close made once the launch has an answer must outlive the Run that asked for it. It
+// is still bounded by closeTimeout.
 func (e *Executor) tryClose(ctx context.Context, c ticketClose) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	return e.closeWithin(context.WithoutCancel(ctx), c)
+}
+
+// closeWithin closes one right against what became of its launch, and gives up when ctx ends,
+// and in any case after closeTimeout. When the launch itself did not say, the reaper's own record
+// does: it is kept before every clone, so it never reads a launch that cloned as one that did
+// not, and a failed exec is closed only on its leaf's kept reading. The reaper's calls take no
+// context; each is bounded by the client's own deadline, and ctx is checked before each one.
+func (e *Executor) closeWithin(ctx context.Context, c ticketClose) error {
+	ctx, cancel := context.WithTimeout(ctx, closeTimeout)
 	defer cancel()
 	reporter, err := e.credential()
 	if err != nil {
@@ -180,6 +189,9 @@ func (e *Executor) tryClose(ctx context.Context, c ticketClose) error {
 		// reaper to ask. Nothing that reaper recorded can be read, so the right stays open.
 		return fmt.Errorf("executor: no reaper of the generation of %s (attempt %s) is held here, so the launch cannot be closed against its record", c.what, c.attempt)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.refused != nil && !errors.Is(c.refused, reaper.ErrStarted) {
 		proof, err := noForkProof(c.gen.launcher, c.attempt, c.what+" was refused before any clone: "+c.refused.Error())
 		if err != nil {
@@ -189,6 +201,9 @@ func (e *Executor) tryClose(ctx context.Context, c ticketClose) error {
 	}
 	at, err := attemptIn(c.gen.launcher, c.attempt)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if leaf, proved := emptyLeafOf(at); proved {
@@ -206,6 +221,9 @@ func (e *Executor) tryClose(ctx context.Context, c ticketClose) error {
 		// the incarnation keeps owing, until evidence that nothing of the clone runs closes it.
 		return fmt.Errorf("executor: attempt %s cloned (%s, exec error %q) and the reaper names no child to hand the right off to, nor an empty leaf", c.attempt, at.State, at.ExecError)
 	default:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		proof, err := noForkProof(c.gen.launcher, c.attempt, c.what+" was never cloned by the reaper")
 		if err != nil {
 			return err

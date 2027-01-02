@@ -98,7 +98,9 @@ func (e *Executor) settleRight(ctx context.Context, sid, attempt uuid.UUID) (Rig
 	}
 	wait := retryFirst
 	for {
-		last := e.tryClose(ctx, c)
+		// Each try ends with ctx: a caller that gives up is answered ErrRightOpen at once, with the
+		// close kept for retryCloses, rather than after closeTimeout.
+		last := e.closeWithin(ctx, c)
 		read, err := e.cfg.Log.LaunchRight(ctx, sid, attempt)
 		switch {
 		case err != nil:

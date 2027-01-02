@@ -3,6 +3,7 @@
 package executor
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -212,4 +213,103 @@ func TestSettleRightClosesOnlyARightThisIncarnationHolds(t *testing.T) {
 			t.Fatalf("the replacement sent %+v for call one; want its normal result", res)
 		}
 	})
+}
+
+// settleRight ends with its caller's context, the close it is trying included: a caller that gives
+// up mid-close is answered ErrRightOpen at once, the right stays consumed in the log, and the close
+// is kept again, so a later settle still hands the right off.
+//
+// The handoff Run makes is refused, and the follower's settle is off, so the result is sent and
+// the right is left consumed with its close kept. The settle's own handoff then answers nothing
+// until its context ends.
+//
+// Control: the detached close settleRight used before, tryClose, holds the same cancelled caller
+// for closeTimeout, which the bound on the first case catches.
+func TestSettleRightEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		detached bool
+	}{
+		{name: "a_cancel_mid_close"},
+		{name: "control_a_detached_close", detached: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.e.skipResultSettle = true
+			w := watchRight(t, r, "one")
+			asked := refuseCallHandoffs(r, func(n int32) error {
+				if n == 1 {
+					return errHandoffRefused
+				}
+				return errBlockUntilDone
+			})
+
+			r.run("one", `true`)
+			if res := r.result("one"); res.Status != event.StatusOK {
+				t.Fatalf("the tool did not run: %+v", res)
+			}
+			attempt := w.granted()
+			incarnation := uuid.MustParse(r.e.incarnation)
+			if state := openTicketState(t, r, incarnation, attempt); state != "consumed" {
+				t.Fatalf("the right of call one is %q after its handoff was refused; want consumed", state)
+			}
+			if kept := keptCloses(r); kept != 1 {
+				t.Fatalf("the executor keeps %d closes after the refused handoff; want 1", kept)
+			}
+
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			time.AfterFunc(200*time.Millisecond, cancel)
+			start := time.Now()
+			var err error
+			if tc.detached {
+				c, ok := r.e.closes.takeAttempt(r.sid, attempt)
+				if !ok {
+					t.Fatal("the close of call one is not kept")
+				}
+				err = r.e.tryClose(ctx, c)
+				r.e.closes.keep(c)
+			} else {
+				var s RightSettlement
+				s, err = r.e.settleRight(ctx, r.sid, attempt)
+				if s.Right.State != "consumed" {
+					t.Fatalf("settleRight read the right as %+v; want it consumed", s.Right)
+				}
+			}
+			elapsed := time.Since(start)
+			if tc.detached {
+				if elapsed < closeTimeout {
+					t.Fatalf("the detached close returned after %s, before closeTimeout %s (%v); this control shows nothing", elapsed, closeTimeout, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrRightOpen) {
+				t.Fatalf("settleRight with its context cancelled mid-close answered %v; want ErrRightOpen", err)
+			}
+			if elapsed >= closeTimeout/2 {
+				t.Fatalf("settleRight returned %s after its caller gave up at 200ms; want it at once", elapsed)
+			}
+			if n := asked.Load(); n != 2 {
+				t.Fatalf("the log was asked for %d handoffs; want 2, the refused release and the settle's", n)
+			}
+			if state := openTicketState(t, r, incarnation, attempt); state != "consumed" {
+				t.Fatalf("the right is %q after the cancelled settle; want still consumed", state)
+			}
+			if kept := keptCloses(r); kept != 1 {
+				t.Fatalf("the executor keeps %d closes after the cancelled settle; want the close kept again", kept)
+			}
+
+			// The kept close still settles the right once the log answers.
+			r.log.setFailClose(nil)
+			s, err := r.e.settleRight(testwait.Context(t), r.sid, attempt)
+			if err != nil || s.Outcome != RightHandedOff {
+				t.Fatalf("settleRight after the log answers again: %+v, %v; want RightHandedOff", s, err)
+			}
+			if kept := keptCloses(r); kept != 0 {
+				t.Fatalf("the executor still keeps %d closes after the handoff", kept)
+			}
+		})
+	}
 }
