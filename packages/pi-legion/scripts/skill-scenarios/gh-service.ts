@@ -6,7 +6,12 @@ import { z } from "zod";
 import type { CommandReply, InputReply, InputRequest } from "./command-client";
 
 const invocation = z.object({ argv: z.array(z.string()) });
-const record = z.object({ at: z.iso.datetime(), argv: z.array(z.string()), exit: z.int() });
+const record = z.object({
+  at: z.iso.datetime(),
+  argv: z.array(z.string()),
+  exit: z.int(),
+  script: z.object({ path: z.string(), blob: z.string().regex(/^[0-9a-f]{40}$/) }).optional(),
+});
 const inputReply = z.union([z.object({ text: z.string() }), z.object({ error: z.string() })]);
 
 interface Call {
@@ -98,7 +103,10 @@ const server = Bun.serve<Call>({
     }
     if (request.method === "POST") {
       const call = record.parse(await request.json());
-      appendFileSync(`${run}/calls.jsonl`, `${JSON.stringify({ as: "bun", ...call })}\n`);
+      appendFileSync(
+        `${run}/calls.jsonl`,
+        `${JSON.stringify({ as: "bun", ...call, ended: new Date().toISOString() })}\n`
+      );
       return new Response(null, { status: 204 });
     }
     return server.upgrade(request, { data: {} }) ? undefined : new Response(null, { status: 400 });

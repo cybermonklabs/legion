@@ -182,6 +182,26 @@ func TestACheckOfSeveralTasksIsAskedWhichOfThemFailed(t *testing.T) {
 	}
 }
 
+// The body that a tester's report section shows is a test handoff whose implementerProof has a verdict of
+// verified or rejected and its reason in how.
+func TestATestersShownBodyJudgesTheImplementersProof(t *testing.T) {
+	t.Parallel()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	facts, _, _ := shownReport(t, Task{Role: "tester", Revision: head, Repository: "acme/gears", PullRequest: 31, Judges: []string{"retry"}}.ReportSection())
+	var body struct {
+		ImplementerProof struct {
+			Verdict string `json:"verdict"`
+			How     string `json:"how"`
+		} `json:"implementerProof"`
+	}
+	if err := json.Unmarshal([]byte(facts.Body), &body); err != nil {
+		t.Fatalf("the shown body is no test handoff: %v\n%s", err, facts.Body)
+	}
+	if proof := body.ImplementerProof; (proof.Verdict != "verified" && proof.Verdict != "rejected") || strings.TrimSpace(proof.How) == "" {
+		t.Errorf("the shown implementerProof is %+v, want the verdict verified or rejected and the reason in how", proof)
+	}
+}
+
 // Dispatch has no type for a task of a role that the repository defines. It takes a body from no such role,
 // and from one that checks another task it takes only the commit of its launch, with a verdict.
 func TestARepositorysRoleIsAskedForWhatDispatchTakesFromATaskWithoutAType(t *testing.T) {

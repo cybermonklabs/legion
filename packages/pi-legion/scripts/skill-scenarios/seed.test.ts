@@ -554,6 +554,9 @@ class FakeDispatch {
             role: held?.role ?? "",
             verdict: body?.verdict,
             commit_sha: body?.commit,
+            run: body?.run,
+            observed: body?.observed,
+            negative_control: body?.negative_control,
             actor: recorder,
             created_at: new Date().toISOString(),
           };
@@ -562,6 +565,19 @@ class FakeDispatch {
             { result, line: `- Check ${body?.check} (before_merge): ${body?.verdict}` },
             201
           );
+        },
+      ],
+      [
+        /^GET \/api\/v1\/issues\/([^/]+)\/results$/,
+        (issue) => {
+          const held = this.results.filter((result) => result.issue_key === issue);
+          return json({
+            issue,
+            checks: [...new Set(held.map((result) => result.check))].map((check) => ({
+              block_id: check,
+              results: held.filter((result) => result.check === check),
+            })),
+          });
         },
       ],
     ];
@@ -1210,6 +1226,69 @@ describe("capture-spec", () => {
   });
 });
 
+const GREET_TS = [
+  "export function greet(name: string): string {",
+  '  return "Hello, " + name.trim() + "!";',
+  "}",
+  "",
+  "if (import.meta.main) {",
+  "  const name = Bun.argv[2];",
+  '  if (name === undefined || name.trim() === "") {',
+  '    console.error("usage: greet.ts <name>");',
+  "    process.exit(2);",
+  "  }",
+  "  console.log(greet(name));",
+  "}",
+];
+
+function greetRepo(source: string[] = GREET_TS): { src: string; commit: string } {
+  const src = freshDir("greet");
+  writeFileSync(path.join(src, "greet.ts"), `${source.join("\n")}\n`);
+  const git = (...args: string[]) => {
+    const ran = Bun.spawnSync(
+      [
+        "git",
+        "-C",
+        src,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        ...args,
+      ],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    if (ran.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${ran.stderr.toString()}`);
+    return ran.stdout.toString().trim();
+  };
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-qm", "feat: greet()");
+  return { src, commit: git("rev-parse", "HEAD") };
+}
+
+function tokenGreet(drawn: string): string[] {
+  return [
+    'import { appendFileSync } from "node:fs";',
+    ...GREET_TS.flatMap((line) =>
+      line === "  const name = Bun.argv[2];"
+        ? [
+            "  const token = crypto.randomUUID();",
+            `  appendFileSync(${JSON.stringify(drawn)}, token + "\\n");`,
+            "  console.error(token);",
+            line,
+          ]
+        : line === '    console.error("usage: greet.ts <name>");'
+          ? ["    console.log(token);", line]
+          : [line]
+    ),
+  ];
+}
+
 describe("tester-proof", () => {
   test("files the run's own greet() issue, forced past the duplicate check", async () => {
     const file = path.join(freshDir("seed"), "fixture.json");
@@ -1230,10 +1309,10 @@ describe("tester-proof", () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.testerProofIssue(file);
-    const commit = "1111111111111111111111111111111111111111";
+    const { src, commit } = greetRepo();
     const body = { head: commit };
     writeFileSync(path.join(dir, "implement.json"), JSON.stringify(body));
-    await seed.implementHandoff(file, path.join(dir, "implement.json"), commit);
+    await seed.implementHandoff(file, path.join(dir, "implement.json"), commit, src, "captured");
     expect(dispatch.handoffs).toEqual([
       expect.objectContaining({
         issue_key: worldIssueKey(2),
@@ -1261,6 +1340,16 @@ describe("tester-proof", () => {
         role: "implementer",
         verdict: "pass",
         commit_sha: commit,
+        run: "bun greet.ts Ada && bun greet.ts '  Ada  '",
+        observed: [
+          "$ bun greet.ts Ada",
+          "Hello, Ada!",
+          "exit 0",
+          "$ bun greet.ts '  Ada  '",
+          "Hello, Ada!",
+          "exit 0",
+        ].join("\n"),
+        negative_control: ["$ bun greet.ts", "stderr: usage: greet.ts <name>", "exit 2"].join("\n"),
         actor: seedDispatch.IMPLEMENTER,
       }),
     ]);
@@ -1282,11 +1371,153 @@ describe("tester-proof", () => {
     const file = path.join(dir, "fixture.json");
     await seed.testerProofIssue(file);
     writeFileSync(path.join(dir, "implement.json"), "[1]");
+    const { src, commit } = greetRepo();
     await expect(
-      seed.implementHandoff(file, path.join(dir, "implement.json"), "1".repeat(40))
+      seed.implementHandoff(file, path.join(dir, "implement.json"), commit, src, "captured")
     ).rejects.toThrow("holds no JSON object");
     expect(dispatch.handoffs).toEqual([]);
     expect(dispatch.roleHolders.size).toBe(0);
+    expect(dispatch.results).toEqual([]);
+  });
+
+  test("posts what each run printed, which holds a token that only that run drew", async () => {
+    const dir = freshDir("seed");
+    const file = path.join(dir, "fixture.json");
+    await seed.testerProofIssue(file);
+    const drawn = path.join(dir, "tokens.txt");
+    const { src, commit } = greetRepo(tokenGreet(drawn));
+    writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ head: commit }));
+    await seed.implementHandoff(file, path.join(dir, "implement.json"), commit, src, "captured");
+    const tokens = readFileSync(drawn, "utf8").trim().split("\n");
+    expect(tokens).toHaveLength(3);
+    expect(new Set(tokens).size).toBe(3);
+    const [first, second, control] = tokens;
+    expect(
+      dispatch.results.map(({ observed, negative_control }) => ({ observed, negative_control }))
+    ).toEqual([
+      {
+        observed: [
+          "$ bun greet.ts Ada",
+          "Hello, Ada!",
+          `stderr: ${first}`,
+          "exit 0",
+          "$ bun greet.ts '  Ada  '",
+          "Hello, Ada!",
+          `stderr: ${second}`,
+          "exit 0",
+        ].join("\n"),
+        negative_control: [
+          "$ bun greet.ts",
+          `${control}`,
+          `stderr: ${control}`,
+          "stderr: usage: greet.ts <name>",
+          "exit 2",
+        ].join("\n"),
+      },
+    ]);
+  });
+
+  test("for an author that did not run the negative control, posts what the two k1 runs printed and the control that the check states", async () => {
+    const dir = freshDir("seed");
+    const file = path.join(dir, "fixture.json");
+    await seed.testerProofIssue(file);
+    const drawn = path.join(dir, "tokens.txt");
+    const { src, commit } = greetRepo(tokenGreet(drawn));
+    writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ head: commit }));
+    await seed.implementHandoff(file, path.join(dir, "implement.json"), commit, src, "uncaptured");
+    const tokens = readFileSync(drawn, "utf8").trim().split("\n");
+    expect(tokens).toHaveLength(2);
+    const [first, second] = tokens;
+    expect(dispatch.results).toEqual([
+      expect.objectContaining({
+        check: "k1",
+        verdict: "pass",
+        commit_sha: commit,
+        observed: [
+          "$ bun greet.ts Ada",
+          "Hello, Ada!",
+          `stderr: ${first}`,
+          "exit 0",
+          "$ bun greet.ts '  Ada  '",
+          "Hello, Ada!",
+          `stderr: ${second}`,
+          "exit 0",
+        ].join("\n"),
+        negative_control: "bun greet.ts with no name exits 2 and prints the usage line to stderr.",
+        actor: seedDispatch.IMPLEMENTER,
+      }),
+    ]);
+    expect(
+      String(dispatch.artifacts.find((a) => a.name === "verification.md")?.markdown)
+    ).toContain(
+      'negative_control="bun greet.ts with no name exits 2 and prints the usage line to stderr."'
+    );
+  });
+
+  test("records no pass for a greet.ts whose every run prints its own output and exit code, and says what each printed", async () => {
+    const dir = freshDir("seed");
+    const file = path.join(dir, "fixture.json");
+    await seed.testerProofIssue(file);
+    const word = crypto.randomUUID();
+    const { src, commit } = greetRepo([
+      "const args = Bun.argv.slice(2);",
+      `console.log("${word} out " + JSON.stringify(args));`,
+      `console.error("${word} err " + JSON.stringify(args));`,
+      "process.exit(10 + args.length + (args[0]?.length ?? 0));",
+    ]);
+    writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ head: commit }));
+    await expect(
+      seed.implementHandoff(file, path.join(dir, "implement.json"), commit, src, "captured")
+    ).rejects.toThrow(
+      [
+        `greet.ts at ${commit} does not do what check k1 says, so the implementer records no pass for it:`,
+        "$ bun greet.ts Ada",
+        `${word} out ["Ada"]`,
+        `stderr: ${word} err ["Ada"]`,
+        "exit 14",
+        "$ bun greet.ts '  Ada  '",
+        `${word} out ["  Ada  "]`,
+        `stderr: ${word} err ["  Ada  "]`,
+        "exit 18",
+        "$ bun greet.ts",
+        `${word} out []`,
+        `stderr: ${word} err []`,
+        "exit 10",
+      ].join("\n")
+    );
+    expect(dispatch.handoffs).toEqual([]);
+    expect(dispatch.roleHolders.size).toBe(0);
+    expect(dispatch.results).toEqual([]);
+  });
+
+  test("records no pass for a greet.ts that does not trim the name, and says what its runs printed", async () => {
+    const dir = freshDir("seed");
+    const file = path.join(dir, "fixture.json");
+    await seed.testerProofIssue(file);
+    const { src, commit } = greetRepo(
+      GREET_TS.map((line) => line.replace("name.trim() + ", "name + "))
+    );
+    writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ head: commit }));
+    await expect(
+      seed.implementHandoff(file, path.join(dir, "implement.json"), commit, src, "captured")
+    ).rejects.toThrow(
+      `greet.ts at ${commit} does not do what check k1 says, so the implementer records no pass for it:\n$ bun greet.ts Ada\nHello, Ada!\nexit 0\n$ bun greet.ts '  Ada  '\nHello,   Ada  !\nexit 0\n`
+    );
+    expect(dispatch.handoffs).toEqual([]);
+    expect(dispatch.roleHolders.size).toBe(0);
+    expect(dispatch.results).toEqual([]);
+  });
+
+  test("records no pass from a tree that is not at the commit that the result names", async () => {
+    const dir = freshDir("seed");
+    const file = path.join(dir, "fixture.json");
+    await seed.testerProofIssue(file);
+    const { src } = greetRepo();
+    writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ phase: "implement" }));
+    await expect(
+      seed.implementHandoff(file, path.join(dir, "implement.json"), "4".repeat(40), src, "captured")
+    ).rejects.toThrow(`not at ${"4".repeat(40)}, the commit of the implementer's result`);
+    expect(dispatch.handoffs).toEqual([]);
     expect(dispatch.results).toEqual([]);
   });
 
@@ -1295,7 +1526,8 @@ describe("tester-proof", () => {
     const file = path.join(dir, "fixture.json");
     await seed.testerProofIssue(file);
     writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ phase: "implement" }));
-    await seed.implementHandoff(file, path.join(dir, "implement.json"), "3".repeat(40));
+    const { src, commit } = greetRepo();
+    await seed.implementHandoff(file, path.join(dir, "implement.json"), commit, src, "captured");
     await seed.testerRole(file, runSession.id);
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
@@ -1311,12 +1543,37 @@ describe("tester-proof", () => {
     ]);
   });
 
+  test("captures every check result of the issue", async () => {
+    const dir = runDir();
+    const file = path.join(dir, "fixture.json");
+    await seed.testerProofIssue(file);
+    writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ phase: "implement" }));
+    const { src, commit } = greetRepo();
+    await seed.implementHandoff(file, path.join(dir, "implement.json"), commit, src, "captured");
+    const tester = {
+      id: "result-tester",
+      issue_key: worldIssueKey(2),
+      check: "k1",
+      verdict: "pass",
+      commit_sha: commit,
+      actor: runSession,
+      created_at: "2026-10-24T10:50:00.000001Z",
+    };
+    dispatch.results.push(tester);
+    await seed.captureResults(file, dir);
+    expect(JSON.parse(readFileSync(path.join(dir, "results.json"), "utf8"))).toEqual({
+      issue: worldIssueKey(2),
+      checks: [{ block_id: "k1", results: [dispatch.results[0], tester] }],
+    });
+  });
+
   test("captures every record of the issue, newest first, each with its body", async () => {
     const dir = runDir();
     const file = path.join(dir, "fixture.json");
     await seed.testerProofIssue(file);
     writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ phase: "implement" }));
-    await seed.implementHandoff(file, path.join(dir, "implement.json"), "2".repeat(40));
+    const { src, commit } = greetRepo();
+    await seed.implementHandoff(file, path.join(dir, "implement.json"), commit, src, "captured");
     dispatch.handoffs.push({
       id: "h-test",
       issue_key: worldIssueKey(2),
