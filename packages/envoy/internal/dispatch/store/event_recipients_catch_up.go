@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -268,8 +269,7 @@ func (s *Store) lockRecipientsCatchUp(ctx context.Context) (pgx.Tx, error) {
 		if err != nil {
 			return nil, err
 		}
-		var locked bool
-		err = tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`).Scan(&locked)
+		locked, err := advisorystore.TryRecipientsCatchUp().Try(ctx, tx)
 		if err == nil && locked {
 			return tx, nil
 		}

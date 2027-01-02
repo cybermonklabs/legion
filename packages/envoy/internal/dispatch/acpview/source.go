@@ -498,7 +498,7 @@ func (v *view) connect(j *joining, f *fold) {
 	}
 	v.mu.Unlock()
 	c, err := v.start(ctx, f)
-	if err != nil {
+	if err != nil && !errors.Is(err, errUnread) {
 		err = fmt.Errorf("%w: %w", agentstream.ErrNoResponder, err)
 	}
 	v.mu.Lock()

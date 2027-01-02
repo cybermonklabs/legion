@@ -33,8 +33,6 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, q core.Queryer, holder
 	if errors.Is(err, envoy.ErrNotFound) {
 		return HolderLiveness{fetched: true}, nil
 	}
-	// While no absence is known, a viewer who is not told of the holder gets what they get of a live one. Any other
-	// answer would tell them that it does not run.
 	if errors.Is(err, envoy.ErrAbsenceUnknown) && !s.ToldOfHolder(ctx, q, viewer, holder.Actor.ID) {
 		return HolderLiveness{fetched: true, holder: &envoy.Session{SessionID: holder.Actor.ID, State: envoy.StateLive}}, nil
 	}

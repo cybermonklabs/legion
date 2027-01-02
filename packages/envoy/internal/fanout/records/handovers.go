@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"golang.org/x/sync/errgroup"
@@ -70,6 +71,7 @@ func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string
 	if h.of == of {
 		return h.leads, nil
 	}
+	began := time.Now()
 	floor, err := r.lowestRead(ctx, log.Now)
 	if err != nil {
 		return nil, err
@@ -87,6 +89,7 @@ func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string
 	leads, err := r.handovers(ctx, sessions, floor)
 	if err == nil {
 		h.of, h.leads = of, leads
+		slog.InfoContext(ctx, "fanout: the handovers that the log holds are read for every slice of this process", "sessions", len(sessions), "down_to", floor, "took_ms", time.Since(began).Milliseconds())
 	}
 	return leads, err
 }

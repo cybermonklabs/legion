@@ -1,7 +1,9 @@
 kind: Fixed
 body: |-
-  While Dispatch cannot read an agent's registration, the agent's page no longer says `Not answering`. It
-  says `Connecting to the session`, and Dispatch asks again.
+  While Dispatch cannot read an agent's registration, it no longer says that nobody serves the agent. The
+  agent's page says `Connecting to the session` in place of `Not answering`, and Dispatch asks again. A
+  stop answers 503 `STREAM_UNAVAILABLE` in place of 409 `AGENT_NO_ANSWER`. The agent's history gives the
+  same 503 in place of 409 `AGENT_HISTORY_NO_ANSWER`, or of 200 with `supported: false`.
 time: 2027-01-02T03:00:00Z
 custom:
   Issue: INFRA-9354

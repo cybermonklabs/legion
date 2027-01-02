@@ -1,0 +1,45 @@
+{
+  "report": {
+    "overall": "No, I don’t expect the daemon to be tested and merged by your morning, and I don’t yet have a finish time. The staging review found that Dispatch left a required check waiting on the old version after it passed on the merged code.",
+    "finished": "Two fixes merged. Dispatch can save pull request updates without GitHub read access, and parent architects now receive reports when agents fail. [Updates](https://github.com/cybermonklabs/legion/pull/18243) [Reports](https://github.com/cybermonklabs/legion/pull/19287)",
+    "doing": "I’m fixing how Dispatch records the architect’s check and making a reviewer the default when the architect leaves that role blank. I’ll resolve the draft’s merge conflict and test a fresh issue from plan to verified close.",
+    "blocked": [
+      {
+        "what": "",
+        "cause": "nothing"
+      }
+    ],
+    "from_you": "nothing",
+    "tasks": [
+      {
+        "task": "provider-delivery",
+        "line": "Staging reads GitHub with limited permissions. We still need to verify that temporary access covers revisions based on the approved version and rejects unrelated ones."
+      },
+      {
+        "task": "event-progress",
+        "line": "The statistics query fix merged. The scheduling fix conflicts with main and still needs to show that work continues when a statistics request stalls."
+      },
+      {
+        "task": "issue-through-close",
+        "line": "Staging closed one issue after the architect added a check. A fresh run still needs to show that later findings reach the architect."
+      },
+      {
+        "task": "parallel-delivery",
+        "line": "Agents launched in terminals get separate working copies. Checks on combined work and tests that both merge orders preserve both changes are still pending."
+      },
+      {
+        "task": "shared-task",
+        "line": "In isolation, another team’s task started once on the right version. The staging test still needs both projects available together."
+      },
+      {
+        "task": "live-upgrade",
+        "line": "Replaying a report after a Dispatch restart started the next task once. The fix for agent starts lost during a daemon restart remains open."
+      },
+      {
+        "task": "deployed-proof",
+        "line": "Ten handoff tests passed on merged code. All five workflow scenarios still need to pass on one merged version."
+      }
+    ]
+  },
+  "stray": []
+}

@@ -252,7 +252,6 @@ export function routeText(
     no_holder: issue.route.startsWith("role:")
       ? " (nobody holds it right now)"
       : " (that session is not running right now)",
-    // A newer server can send a reason that this client does not know.
     unknown: UNKNOWN_REACH[issue.route_status_reason ?? "unreachable"] ?? UNKNOWN_REACH.unreachable,
   };
   const status = issue.route_status;

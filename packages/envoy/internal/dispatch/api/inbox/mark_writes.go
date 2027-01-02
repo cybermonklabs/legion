@@ -58,7 +58,26 @@ func markItemWrite(item MarkItemV2) (markWrite, error) {
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
 		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}
+	if err := refuseMutedOffThread(item.Kind, item.ID, item.members); err != nil {
+		return markWrite{}, err
+	}
 	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
+}
+
+func refuseMutedOffThread(kind, id string, members []byte) error {
+	if kind == "thread" {
+		return nil
+	}
+	var named map[string]json.RawMessage
+	if json.Unmarshal(members, &named) != nil {
+		return nil
+	}
+	for name := range named {
+		if strings.EqualFold(name, "muted") {
+			return core.Errorf(apicode.InvalidState, "muted is a member of a thread mark alone: the %s mark on %s takes none", kind, id)
+		}
+	}
+	return nil
 }
 
 type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error)
@@ -73,10 +92,10 @@ func markEvents(event *model.Event) (int, []model.Event) {
 }
 
 type markDismissals struct {
-	dismiss, restore inboxDismissRows
-	read             []string
-	issues, asks     []string
-	cutoffs          []*string
+	dismiss, mute, restore inboxDismissRows
+	read, unmute           []string
+	issues, asks           []string
+	cutoffs                []*string
 }
 
 type markPass struct {
@@ -99,6 +118,7 @@ func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.R
 	var err error
 	if kind := r.PathValue("kind"); kind != "" {
 		writes = []markWrite{{kind: kind, id: r.PathValue("id"), arm: core.V2BodyArm(r)}}
+		err = refuseMutedOffThread(kind, r.PathValue("id"), core.V2BodyBytes(r))
 	} else if writes, err = core.V2Body[marksPatchV2Input](r).itemWrites(); err == nil {
 		r, err = s.markHiddenMarkTargets(r, writes)
 	}
@@ -145,6 +165,7 @@ func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
+		mute:    inboxDismissRows{seenVersions: map[string]int64{}},
 	}
 	var steps []markStep
 	for _, write := range writes {
@@ -199,13 +220,13 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 
 func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, time.Time, error) {
 	login := model.CanonicalLogin(actor.ID)
-	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
+	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.mute, &dismissals.restore} {
 		slices.Sort(rows.threads)
 		slices.Sort(rows.roots)
 		slices.Sort(rows.seenUnread)
 		rows.seenUnread = slices.Compact(rows.seenUnread)
 	}
-	asked := dismissals.dismiss.named() || dismissals.restore.named()
+	asked := dismissals.dismiss.named() || dismissals.mute.named() || dismissals.restore.named()
 	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return 0, nil, time.Time{}, err
@@ -237,7 +258,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	updated := 0
 	dismissed := 0
 	var events []model.Event
-	for _, pass := range []markPass{found.dismiss, found.restore} {
+	for _, pass := range []markPass{found.dismiss, found.mute, found.restore} {
 		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor, pass.plan, pass.read, credential)
 		if err != nil {
 			return 0, nil, time.Time{}, err
@@ -273,16 +294,16 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 }
 
 type markTargets struct {
-	threads          inboxReadThreads
-	projects         []string
-	dismiss, restore markPass
-	ownersAlone      bool
+	threads                inboxReadThreads
+	projects               []string
+	dismiss, mute, restore markPass
+	ownersAlone            bool
 }
 
 func readMarkTargets(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, dismissals markDismissals, credential []byte,
 ) (markTargets, error) {
-	named := slices.Concat(dismissals.read, dismissals.dismiss.threads, dismissals.restore.threads)
+	named := slices.Concat(dismissals.read, dismissals.unmute, dismissals.dismiss.threads, dismissals.mute.threads, dismissals.restore.threads)
 	slices.Sort(named)
 	threads := newInboxReadThreads()
 	if err := readInboxNamedThreads(ctx, tx, &threads, login, slices.Compact(named)); err != nil {
@@ -290,6 +311,10 @@ func readMarkTargets(
 	}
 	dismiss := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{}), read: threads.only(dismissals.dismiss.threads)}
 	if err := readInboxNamedRoots(ctx, tx, actor, dismiss.plan, dismissals.dismiss, &dismiss.read, credential); err != nil {
+		return markTargets{}, err
+	}
+	mute := markPass{plan: inboxMutePlan(), read: threads.only(dismissals.mute.threads)}
+	if err := readInboxNamedRoots(ctx, tx, actor, mute.plan, dismissals.mute, &mute.read, credential); err != nil {
 		return markTargets{}, err
 	}
 	restore := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{Restore: true}), read: threads.only(dismissals.restore.threads)}
@@ -302,7 +327,7 @@ func readMarkTargets(
 	}
 	return markTargets{
 		threads: threads, projects: append(projects, threads.threadProjects()...),
-		dismiss: dismiss, restore: restore, ownersAlone: len(dismissals.read) > 0,
+		dismiss: dismiss, mute: mute, restore: restore, ownersAlone: len(dismissals.read) > 0,
 	}, nil
 }
 

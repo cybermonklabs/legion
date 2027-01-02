@@ -153,8 +153,9 @@ func TestASessionWithoutTheMarkIsNeverDialed(t *testing.T) {
 	} {
 		source := overNATS(t, dispatch, row.registration)
 		watch(t, source)
-		if _, err := source.Replay(t.Context(), dispatchSession); !errors.Is(err, row.want) {
-			t.Errorf("%s: the replay answered %v, want %v", name, err, row.want)
+		_, err := source.Replay(t.Context(), dispatchSession)
+		if nobody := errors.Is(row.want, agentstream.ErrNoResponder); !errors.Is(err, row.want) || errors.Is(err, agentstream.ErrNoResponder) != nobody {
+			t.Errorf("%s: the replay answered %v, want %v, and that nobody serves the session: %t", name, err, row.want, nobody)
 		}
 	}
 	if err := dispatch.Flush(); err != nil {
