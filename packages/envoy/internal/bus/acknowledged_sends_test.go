@@ -127,6 +127,8 @@ func TestAnAcknowledgementIsTimedWhenTheBusReadsIt(t *testing.T) {
 	w := client.WindowUntil(nil)
 	items := batchItems(7)
 	holder := contracts.LegacyAgentSubject("ses_acknowledged_at")
+	request := items[2]
+	request.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	for i, row := range []struct {
 		name string
 		send func() <-chan error
@@ -136,7 +138,7 @@ func TestAnAcknowledgementIsTimedWhenTheBusReadsIt(t *testing.T) {
 			return w.PublishStoredAsync(items[1].Topic, items[1], bus.StoredMsgID(items[1]), nil)
 		}},
 		{"a request", func() <-chan error {
-			return w.Request(holder, items[2], bus.RequestOptions{MsgID: bus.ForwardMsgID("acknowledged-at", holder), Timeout: time.Hour})
+			return w.Request(holder, request, bus.RequestOptions{MsgID: bus.ForwardMsgID("acknowledged-at", holder), Timeout: time.Hour})
 		}},
 	} {
 		held := proxy.WithholdPublishAck(bus.Stream, uint64(i+1))
