@@ -108,6 +108,14 @@ const STORED: Readonly<Record<string, readonly (readonly [markdown: string, stor
       'bullet_list[list_item[paragraph["[x]: /u"] paragraph[hardbreak[]]]]',
     ],
     [
+      "- [x]: /u\n  [](/a)\n  # h",
+      'bullet_list[spaced list_item[paragraph["[x]: /u"] paragraph[] heading["h"]]]',
+    ],
+    [
+      "- [x]: /u\n  [\\\n  ](/a)\n  > q",
+      'bullet_list[spaced list_item[paragraph["[x]: /u"] paragraph[hardbreak[]] blockquote[paragraph["q"]]]]',
+    ],
+    [
       "- a [r]\n\n  [r]: /u\n\n  b",
       'bullet_list[spaced list_item[paragraph["a " "r"(/u)] paragraph["b"]]]',
     ],

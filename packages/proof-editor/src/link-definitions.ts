@@ -124,7 +124,11 @@ function holdsOnlyBreaks(node: MdastNode): boolean {
 }
 
 function writtenBlocks(blocks: readonly MdastNode[]): MdastNode[] {
-  return blocks.filter((block) => block.type !== "paragraph" || !holdsOnlyBreaks(block));
+  const unwritten = (block: MdastNode) => block.type === "paragraph" && holdsOnlyBreaks(block);
+  const start = blocks.length > 1 && unwritten(blocks[0]) ? 1 : 0;
+  let end = blocks.length;
+  while (end > start && unwritten(blocks[end - 1])) end -= 1;
+  return blocks.slice(start, end);
 }
 
 function standsApart(block: MdastNode, previous: MdastNode): boolean {
