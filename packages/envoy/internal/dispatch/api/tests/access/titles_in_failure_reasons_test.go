@@ -334,6 +334,15 @@ func reasonsIn(t *testing.T, body []byte) []string {
 				walk(item)
 			}
 		case map[string]any:
+			if tries, grouped := value["attempts"].([]any); grouped {
+				for _, each := range tries {
+					if try, held := each.(map[string]any); held {
+						if agent, names := try["agent"]; names {
+							try["target"], try["session_id"] = value["target"], agent
+						}
+					}
+				}
+			}
 			_, attempt := value["attempt"]
 			_, envelope := value["envelope_id"]
 			if attempt && envelope && (value["state"] != "pending" || value["error"] != nil) {

@@ -1,9 +1,11 @@
 package core
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -21,11 +23,16 @@ func (s *Server) BrokerCredentialActor(r *http.Request) (model.Actor, bool, erro
 // CallerProject is the project that the request's broker token is bound to. Every other
 // credential is bound to none.
 func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
-	actor, _, ok := AdmittedCallerOf(r)
+	return CallerProjectIn(r.Context())
+}
+
+// CallerProjectIn is CallerProject for the caller that ctx carries.
+func CallerProjectIn(ctx context.Context) (ProjectTie, error) {
+	project, ok := sightkit.AdmittedProjectIn(ctx)
 	if !ok {
 		return ProjectTie{}, ErrNoAdmittedCaller
 	}
-	return ProjectOfCaller(r, actor), nil
+	return project, nil
 }
 
 func (s *Server) CallerSession(r *http.Request) (string, bool, error) {

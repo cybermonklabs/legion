@@ -79,19 +79,7 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 			return
 		}
 	}
-	delivery, err := conversationkit.ValidateCreateMessage(&input)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	issueKey := r.PathValue("key")
-	if err := s.RefuseMissingIssueOnPool(r.Context(), issueKey); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	var people []string
-	input.MentionPeople = &people
-	message, advice, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor, &recovery)
+	message, people, advice, err := s.storeIssueMessage(r.Context(), r.PathValue("key"), input, actor, recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -99,6 +87,21 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 	routing.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(issueMessageResponse{
 		ShapedMessage: NewShapedMessage(message, texttrees.Wanted(r)), People: people,
 	}, advice))
+}
+
+func (s *Server) storeIssueMessage(
+	ctx context.Context, issueKey string, input core.CreateMessageInput, actor model.Actor, recovery core.RecoveryHandle[core.MessageRecovery],
+) (message model.Message, people []string, advice *displaymodel.WriteAdvice, err error) {
+	delivery, err := conversationkit.ValidateCreateMessage(&input)
+	if err != nil {
+		return model.Message{}, nil, nil, err
+	}
+	if err := s.RefuseMissingIssueOnPool(ctx, issueKey); err != nil {
+		return model.Message{}, nil, nil, err
+	}
+	input.MentionPeople = &people
+	message, advice, err = conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", &issueKey, input, delivery, false, actor, &recovery)
+	return message, people, advice, err
 }
 
 type CreateAgentMessageInput struct {
@@ -132,8 +135,8 @@ func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request, reco
 	s.sendAgentMessage(w, r, actor, input, recovery)
 }
 
-func hasLiveViewMessageSource(r *http.Request) bool {
-	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
+func hasLiveViewMessageSource(headers http.Header) bool {
+	return slices.Equal(headers.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
 }
 
 func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput, recovery core.RecoveryHandle[core.MessageRecovery]) {
@@ -144,36 +147,55 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	session := r.PathValue("session_id")
 	messageInput := input.MessageTo(session)
-	messageInput.LiveView = hasLiveViewMessageSource(r)
-	delivery, err := conversationkit.ValidateCreateMessage(&messageInput)
+	messageInput.LiveView = hasLiveViewMessageSource(r.Header)
+	message, err := s.storeAgentMessage(r.Context(), w, actor, agentMessage{
+		Session: session, Input: messageInput, ConnectedOnly: input.ConnectedOnly, AtCommit: webcaps.HeaderHasCapability(r.Header, contracts.WebCapabilitySendAtCommit),
+	}, recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	ctx, known, err := s.MayWriteToAgent(r.Context(), w, session)
-	if err == nil && messageInput.InReplyTo != nil {
-		err = s.requireReadReplyParent(ctx, *messageInput.InReplyTo)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	messageInput.ReturnPending = !known || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)
-	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
-		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
-		messageInput.SendRequestKey = &claim.Logical
-	}
-	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, messageInput, delivery, input.ConnectedOnly, actor, &recovery)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	noteAgentSend(r.Context(), &message)
-	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.LiveView)
-	if !known {
-		core.WithholdWriteRecipients(r.Context())
 	}
 	routing.WriteJSON(w, http.StatusCreated, NewShapedMessage(message, texttrees.Wanted(r)))
+}
+
+// agentMessage is a text to the agent Session. AtCommit says that its caller takes the answer before the delivery settles.
+type agentMessage struct {
+	Session       string
+	Input         core.CreateMessageInput
+	ConnectedOnly bool
+	AtCommit      bool
+}
+
+func (s *Server) storeAgentMessage(
+	ctx context.Context, w http.ResponseWriter, actor model.Actor, send agentMessage, recovery core.RecoveryHandle[core.MessageRecovery],
+) (model.Message, error) {
+	input := send.Input
+	delivery, err := conversationkit.ValidateCreateMessage(&input)
+	if err != nil {
+		return model.Message{}, err
+	}
+	ctx, known, err := s.MayWriteToAgent(ctx, w, send.Session)
+	if err == nil && input.InReplyTo != nil {
+		err = s.requireReadReplyParent(ctx, *input.InReplyTo)
+	}
+	if err != nil {
+		return model.Message{}, err
+	}
+	input.ReturnPending = !known || actor.Act == nil && send.AtCommit
+	if claim, ok := ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
+		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
+		input.SendRequestKey = &claim.Logical
+	}
+	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, input, delivery, send.ConnectedOnly, actor, &recovery)
+	if err != nil {
+		return model.Message{}, err
+	}
+	noteAgentSend(ctx, &message)
+	accesslog.NoteDirectMessage(ctx, message.ID, input.LiveView)
+	if !known {
+		core.WithholdWriteRecipients(ctx)
+	}
+	return message, nil
 }
 
 func (s *Server) requireReadReplyParent(ctx context.Context, id string) error {
@@ -219,7 +241,7 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 	if withheld {
 		core.WithholdWriteRecipients(r.Context())
 	}
-	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
+	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r.Header))
 	routing.WriteJSON(w, http.StatusCreated, NewShapedMessage(message, texttrees.Wanted(r)))
 }
 

@@ -15,6 +15,11 @@ var ErrNoAdmittedCaller = errors.New("api: the request reached a layer behind th
 
 type admittedCallerKey struct{}
 
+type admittedCaller struct {
+	wirekit.ResolvedCaller
+	project ProjectTie
+}
+
 func AdmittedCallerOf(r *http.Request) (actor model.Actor, human, ok bool) {
 	return AdmittedCallerIn(r.Context())
 }
@@ -25,12 +30,19 @@ func AdmitCaller(r *http.Request, caller wirekit.ResolvedCaller) *http.Request {
 	if _, decided := ctx.Value(wirekit.ResolvedCallerKey{}).(wirekit.ResolvedCaller); !decided {
 		ctx = context.WithValue(ctx, wirekit.ResolvedCallerKey{}, caller)
 	}
-	return r.WithContext(context.WithValue(ctx, admittedCallerKey{}, caller))
+	return r.WithContext(context.WithValue(ctx, admittedCallerKey{}, admittedCaller{ResolvedCaller: caller, project: ProjectOfCaller(r, caller.Actor)}))
 }
 
 func AdmittedCallerIn(ctx context.Context) (actor model.Actor, human, ok bool) {
-	caller, ok := ctx.Value(admittedCallerKey{}).(wirekit.ResolvedCaller)
+	caller, ok := ctx.Value(admittedCallerKey{}).(admittedCaller)
 	return caller.Actor, caller.Human, ok
+}
+
+// AdmittedProjectIn is the project that the broker token of the admitted caller is bound to, and ok
+// is false where ctx carries no admitted caller.
+func AdmittedProjectIn(ctx context.Context) (project ProjectTie, ok bool) {
+	caller, ok := ctx.Value(admittedCallerKey{}).(admittedCaller)
+	return caller.project, ok
 }
 
 func BearerRefusal(rule routing.Caller) error {
