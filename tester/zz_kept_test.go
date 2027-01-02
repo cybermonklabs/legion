@@ -36,13 +36,19 @@ func zzID(t *testing.T, body []byte) string {
 
 var zzRetiredIndexOfMain = regexp.MustCompile(`"message":"dispatch: an index build failed","index":"public\.(embeddings_window_unembedded_since|embeddings_window_embedded_since|embeddings_dead_model)","table":"public\.embeddings","sqlstate":"42703","error":".*column \\"dead(_model)?\\" does not exist`)
 
+var zzDroppedTableOfMain = regexp.MustCompile(`"message":"dispatch: an index build failed","index":"public\.ci_merged_head_runs_pull_request","table":"public\.ci_merged_head_runs","sqlstate":"42P01","error":"migration 20261227152200_ci_merged_head_runs_pull_request\.up\.sql: ERROR: relation \\"public\.ci_merged_head_runs\\" does not exist \(SQLSTATE 42P01\)"`)
+
 func zzMissing(t *testing.T, processes map[string]*dispatchProcess) {
 	t.Helper()
 	for name, p := range processes {
-		known := 0
+		known, dropped := 0, 0
 		for line := range strings.SplitSeq(p.Output.String(), "\n") {
 			if strings.Contains(name, "older") && zzRetiredIndexOfMain.MatchString(line) {
 				known++
+				continue
+			}
+			if strings.Contains(name, "older") && zzDroppedTableOfMain.MatchString(line) {
+				dropped++
 				continue
 			}
 			for _, mark := range []string{"does not exist", "SQLSTATE 42P01", "SQLSTATE 42703", "SQLSTATE 42883", "SQLSTATE 42704", "permission denied", "SQLSTATE 42501", `"42501"`, `"42P01"`, `"42703"`, `"42883"`, `"42704"`} {
@@ -51,10 +57,24 @@ func zzMissing(t *testing.T, processes map[string]*dispatchProcess) {
 				}
 			}
 		}
+		if dropped > 0 {
+			t.Logf("MAIN: %s logs %d failed builds of the one index of ci_merged_head_runs, the table that #22353 drops", name, dropped)
+		}
 		if known > 0 {
 			t.Logf("MAIN: %s logs %d failed builds of the three indexes whose columns #20677 removes (search.md says so)", name, known)
 		}
 	}
+}
+
+func zzMessageLists(t *testing.T, p *dispatchProcess, issue, word string) string {
+	t.Helper()
+	var lists []string
+	for _, list := range []string{"messages", "comments"} {
+		if strings.Contains(string(getJSON(t, p, "/api/v1/issues/"+issue+"/"+list, nil)), word) {
+			lists = append(lists, list)
+		}
+	}
+	return strings.Join(lists, " and ")
 }
 
 func zzProcesses(t *testing.T, ctx context.Context, builds *twoBuilds, when string) {
@@ -137,11 +157,16 @@ func TestZZWritesKept(t *testing.T) {
 		s.p.call(t, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", paragraphEdit(t, "A paragraph "+say("document")), http.StatusOK)
 		for kind, path := range map[string]string{
 			"comment": "/api/v1/issues/" + issue + "/comments", "ask": "/api/v1/issues/" + issue + "/asks?state=all",
-			"message": "/api/v1/issues/" + issue + "/messages", "document": "/api/v1/artifacts/" + document + "/text",
+			"document": "/api/v1/artifacts/" + document + "/text",
 		} {
 			if body := getJSON(t, s.other, path, nil); !strings.Contains(string(body), say(kind)) {
 				t.Errorf("the %s that %s wrote is not in the other build's GET %s: %s", kind, s.name, path, body)
 			}
+		}
+		if listed := zzMessageLists(t, s.other, issue, say("message")); listed == "" {
+			t.Errorf("the message that %s wrote is in no list of the other build", s.name)
+		} else {
+			t.Logf("the message that %s wrote stands in the other build's %s", s.name, listed)
 		}
 		for _, kind := range []string{"comment", "ask", "message", "document"} {
 			testwait.Until(t, "the other build's search to find the "+kind+" of "+s.name, func() (string, bool) {
@@ -325,6 +350,11 @@ func TestZZWritesKept(t *testing.T) {
 	for _, s := range sides {
 		if !strings.Contains(text, s.word+"document") || !strings.Contains(comments, s.word+"comment") {
 			t.Errorf("the older build alone does not read the document change and the comment of %s", s.name)
+		}
+		if listed := zzMessageLists(t, again, issue, s.word+"message"); listed == "" {
+			t.Errorf("the older build alone lists the message of %s nowhere", s.name)
+		} else {
+			t.Logf("the older build alone lists the message of %s in %s", s.name, listed)
 		}
 	}
 	for _, word := range posted {

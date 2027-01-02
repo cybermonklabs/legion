@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -144,18 +145,23 @@ func ztHoldTheQueue(t *testing.T, db *store.Pool) func(time.Time) {
 	if _, err := tx.Exec(ctx, `lock table search_term_queue in row exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
+	const before, closes = "20270102040523", "20270102040756"
 	var seen, freed time.Time
+	var through bool
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer func() { _ = tx.Commit(ctx) }()
 		deadline := time.Now().Add(4 * time.Minute)
 		for time.Now().Before(deadline) {
-			var waits int
-			if err := db.QueryRow(ctx, `select count(*) from pg_locks where relation = 'public.search_term_queue'::regclass and mode = 'AccessExclusiveLock' and not granted`).Scan(&waits); err == nil && waits > 0 {
+			var reached bool
+			if err := db.QueryRow(ctx, `select exists (select 1 from schema_migrations where version::text = $1)`, before).Scan(&reached); err == nil && reached {
 				seen = time.Now()
 				time.Sleep(2500 * time.Millisecond)
 				freed = time.Now()
+				if err := db.QueryRow(ctx, `select exists (select 1 from schema_migrations where version::text = $1)`, closes).Scan(&through); err != nil {
+					t.Error(err)
+				}
 				return
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -163,11 +169,14 @@ func ztHoldTheQueue(t *testing.T, db *store.Pool) func(time.Time) {
 	}()
 	return func(began time.Time) {
 		<-done
-		if seen.IsZero() {
-			t.Error("the migration never waited for the held queue, so the case proves nothing")
+		if seen.IsZero() || through {
+			t.Errorf("the held queue did not hold the migration off (reached %t, through %t), so the case proves nothing", !seen.IsZero(), through)
 			return
 		}
-		t.Logf("the migration waited for the held queue at +%s, the holder let go at +%s, and the step ended after it", seen.Sub(began).Round(time.Millisecond), freed.Sub(began).Round(time.Millisecond))
+		if n := ztCount(t, db, `select count(*) from schema_migrations where version::text = '`+closes+`'`); n != 1 {
+			t.Errorf("the migration that closes the queue is recorded %d times after the step, want 1", n)
+		}
+		t.Logf("the migration reached the held queue at +%s, the holder let go at +%s, and the step ended after it", seen.Sub(began).Round(time.Millisecond), freed.Sub(began).Round(time.Millisecond))
 	}
 }
 
@@ -258,10 +267,12 @@ func TestZTMigrateUnderLoad(t *testing.T) {
 			t.Errorf("a write waited %s during the migrate step: %s", took, what)
 		}
 	}
-	for _, a := range applied {
-		if strings.HasPrefix(a.version, "20270101") {
-			t.Logf("applied %s at +%s", a.version, a.at.Sub(began).Round(time.Millisecond))
+	for steps := range slices.Chunk(applied, 20) {
+		var line []string
+		for _, a := range steps {
+			line = append(line, a.version+" +"+a.at.Sub(began).Round(time.Millisecond).String())
 		}
+		t.Logf("applied: %s", strings.Join(line, ", "))
 	}
 	t.Logf("%d migrations were applied", len(applied))
 	for i, s := range load.slow {

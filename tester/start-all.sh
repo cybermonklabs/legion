@@ -5,7 +5,7 @@ d=$TMPDIR/test10507-small-rows; short=${ref:0:8}
 z() { gzip -9 < "$d/$1" | base64 -w0; }
 go() {
   out=$1 script=$2; shift 2
-  "$LEGION_REMOTE_TEST" --ref "$ref" --cpus 12 --cpu-request 6 --mem 32Gi --work-disk 96Gi --deadline 7200 --out "$d/$out-$short${PART:-}.log" --tail 6 --sh "$(for v in "$@"; do printf "%s='%s'\n" "${v%%=*}" "$(z "${v#*=}")"; done)
+  "$LEGION_REMOTE_TEST" --ref "$ref" --cpus 12 --cpu-request 6 --mem 32Gi --work-disk 96Gi --deadline 7200 --out "$d/$out-$short${PART:-}.${LOGTAG:-}.log" --tail 6 --sh "$(for v in "$@"; do printf "%s='%s'\n" "${v%%=*}" "$(z "${v#*=}")"; done)
 NEWEST='$newest'
 FLOOR='$floor'
 TAGS='${TAGS:-}'
@@ -13,6 +13,7 @@ DIRECT='${DIRECT:-}'
 BASE='${BASE:-}'
 SKIP_PRUNE='${SKIP_PRUNE:-}'
 ONLY_KEPT='${ONLY_KEPT:-}'
+ONLY_RESTARTS='${ONLY_RESTARTS:-}'
 $(cat "$d/$script")"
 }
 case $3 in

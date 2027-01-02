@@ -19,13 +19,15 @@ for tag in $([ -n "${DIRECT:-}" ] || echo $BRIDGE) ${TAGS:-$FLOOR $NEWEST}; do
   echo "BUILD $tag rc=$rc $(cat /work/tmp/builds/$tag/COMMIT 2>/dev/null)"; [ $rc = 0 ] || { tail -30 /tmp/build-$tag.log; echo "RUN-SET none: $tag did not build"; exit 1; }
 done
 cd packages/envoy/cmd/dispatch
-run() { name=$1; shift; echo "=== RUN-SET $name"; env "$@" /work/tmp/zz.test -test.v -test.timeout 15m -test.run "$PATTERN" > /tmp/$name.log 2>&1; echo "RUN-SET $name exit=$?"; grep -vE '^\s*$' /tmp/$name.log | grep -E '_test\.go:[0-9]+:|^(=== RUN|--- |\s+--- |PASS|FAIL|ok|panic|SKIP)|does not exist|refused|holds no file of it|owes the index|FENCE_NOT| forms=' | grep -vE '^\s+\{"time"' | cut -c1-900 | head -150; }
+run() { name=$1; shift; echo "=== RUN-SET $name"; env "$@" /work/tmp/zz.test -test.v -test.timeout 15m -test.run "$PATTERN" > /tmp/$name.log 2>&1; echo "RUN-SET $name exit=$?"; grep -vE '^\s*$' /tmp/$name.log | grep -E '_test\.go:[0-9]+:|^(=== RUN|--- |\s+--- |PASS|FAIL|ok|panic|SKIP)|does not exist|refused|holds no file of it|owes the index|FENCE_NOT| forms=' | grep -vE '^\s+\{"time"' | cut -c1-900 | head -220; }
 for tag in ${TAGS:-$FLOOR $NEWEST}; do
   export ZZ_BRIDGE_BUILD=; [ -z "${DIRECT:-}" ] && older $tag $BRIDGE && ZZ_BRIDGE_BUILD=/work/tmp/builds/$BRIDGE
   PATTERN='^TestZTMigrateUnderLoad$'; export PATTERN
+  if [ -z "${ONLY_RESTARTS:-}" ]; then
   run migrate-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
   run migrate-held-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_HOLD=1
   run migrate-untriggered-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_NOTRIGGERS=1
+  fi
   PATTERN='^TestZTRegistryFacts$'
   run registry-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
   run control-registry-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_CONTROL=facts
@@ -38,12 +40,12 @@ for tag in ${TAGS:-$FLOOR $NEWEST}; do
   PATTERN='^TestZZWritesKept$'
   run kept-$tag ZZ_ROLLBACK= DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
   PATTERN='^TestZZReadToken$'
-  run token-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
+  [ -n "${ONLY_RESTARTS:-}" ] || run token-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
   PATTERN='^TestZZWritesKept$'
   run control-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_CONTROL=facts
 done
 cd "$root" && rm -f packages/envoy/cmd/dispatch/zz_*_test.go && unset PATTERN
-(
+[ -n "${ONLY_RESTARTS:-}" ] || (
 set -uo pipefail
 export DISPATCH_TEST_LAZY_TEMPLATES=1
 : "${BASE:?set BASE to the main side of the merge}"; base=$BASE
@@ -86,7 +88,11 @@ git diff --stat
 run control-prune 1 '^(TestZTAReadmission|TestAReadmissionBesideAPrune)' internal/dispatch/processes
 fi
 git checkout --quiet -- $d/processes.go; rm -f $d/zz_prune_test.go $g/zz_going_test.go
+run delivery-columns-head 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store
+run delivery-columns-head-again 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store
 git checkout --quiet $base && put && rm -f $d/zz_prune_test.go
 run control-going-base 1 '^TestZTGoingRunOfAReadRow$' internal/dispatch/api/tests/going
+run delivery-columns-main 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store
+run delivery-columns-main-again 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store
 )
 echo "RUN-SETS END"

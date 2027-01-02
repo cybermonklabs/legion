@@ -40,5 +40,9 @@ git diff --stat
 run control-prune 1 '^(TestZTAReadmission|TestAReadmissionBesideAPrune)' internal/dispatch/processes
 fi
 git checkout --quiet -- $d/processes.go; rm -f $d/zz_prune_test.go $g/zz_going_test.go
+run delivery-columns-head 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store
+run delivery-columns-head-again 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store
 git checkout --quiet $base && put && rm -f $d/zz_prune_test.go
 run control-going-base 1 '^TestZTGoingRunOfAReadRow$' internal/dispatch/api/tests/going
+run delivery-columns-main 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store
+run delivery-columns-main-again 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store

@@ -19,13 +19,15 @@ for tag in $([ -n "${DIRECT:-}" ] || echo $BRIDGE) ${TAGS:-$FLOOR $NEWEST}; do
   echo "BUILD $tag rc=$rc $(cat /work/tmp/builds/$tag/COMMIT 2>/dev/null)"; [ $rc = 0 ] || { tail -30 /tmp/build-$tag.log; echo "RUN-SET none: $tag did not build"; exit 1; }
 done
 cd packages/envoy/cmd/dispatch
-run() { name=$1; shift; echo "=== RUN-SET $name"; env "$@" /work/tmp/zz.test -test.v -test.timeout 15m -test.run "$PATTERN" > /tmp/$name.log 2>&1; echo "RUN-SET $name exit=$?"; grep -vE '^\s*$' /tmp/$name.log | grep -E '_test\.go:[0-9]+:|^(=== RUN|--- |\s+--- |PASS|FAIL|ok|panic|SKIP)|does not exist|refused|holds no file of it|owes the index|FENCE_NOT| forms=' | grep -vE '^\s+\{"time"' | cut -c1-900 | head -150; }
+run() { name=$1; shift; echo "=== RUN-SET $name"; env "$@" /work/tmp/zz.test -test.v -test.timeout 15m -test.run "$PATTERN" > /tmp/$name.log 2>&1; echo "RUN-SET $name exit=$?"; grep -vE '^\s*$' /tmp/$name.log | grep -E '_test\.go:[0-9]+:|^(=== RUN|--- |\s+--- |PASS|FAIL|ok|panic|SKIP)|does not exist|refused|holds no file of it|owes the index|FENCE_NOT| forms=' | grep -vE '^\s+\{"time"' | cut -c1-900 | head -220; }
 for tag in ${TAGS:-$FLOOR $NEWEST}; do
   export ZZ_BRIDGE_BUILD=; [ -z "${DIRECT:-}" ] && older $tag $BRIDGE && ZZ_BRIDGE_BUILD=/work/tmp/builds/$BRIDGE
   PATTERN='^TestZTMigrateUnderLoad$'; export PATTERN
+  if [ -z "${ONLY_RESTARTS:-}" ]; then
   run migrate-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
   run migrate-held-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_HOLD=1
   run migrate-untriggered-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_NOTRIGGERS=1
+  fi
   PATTERN='^TestZTRegistryFacts$'
   run registry-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
   run control-registry-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_CONTROL=facts
