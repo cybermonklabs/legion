@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -116,14 +117,13 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	mention := func(ctx context.Context, tx pgx.Tx) error {
 		return conversations.LockCommentMentionForTest(ctx, tx, comment, "role:reviewer")
 	}
-	commentAttempt := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockCommentAttemptTxForTest(ctx, tx, comment, "role:reviewer", 1)
-	}
+	attempt := attempts.Key{PostID: comment, Target: "role:reviewer", Number: 1}
+	commentAttempt := func(ctx context.Context, tx pgx.Tx) error { return attempts.Lock(ctx, tx, attempt) }
 	withdrawnAttempts := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockWithdrawnAttemptsForTest(ctx, tx, []string{comment}, []string{"role:reviewer"}, []int32{1})
+		return attempts.Withdraw(ctx, tx, []attempts.Key{attempt})
 	}
 	roleAttempts := func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockRoleAttempts(ctx, tx, comment, "reviewer")
+		return attempts.LockRole(ctx, tx, comment, "reviewer")
 	}
 	agentRoots := func(ctx context.Context, tx pgx.Tx) error {
 		return inbox.LockInboxAgentRootsForTest(ctx, tx, []string{post})
@@ -165,9 +165,9 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a direct post's row, which its take and a reply to its block lock (lockDirectPost)", Hold: delivered, Wait: delivered},
 		{Name: "a stop's withdrawn posts (lockWithdrawnPosts)", Hold: withdrawn, Wait: withdrawn},
 		{Name: "a mention a Retry claims an attempt of (lockCommentMention)", Hold: mention, Wait: mention},
-		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
-		{Name: "a stop's withdrawn attempts (lockWithdrawnAttempts)", Hold: commentAttempt, Wait: withdrawnAttempts},
-		{Name: "the attempts that the end of a role's kept copy can end (LockRoleAttempts)", Hold: commentAttempt, Wait: roleAttempts},
+		{Name: "an attempt's row (attempts.Lock)", Hold: commentAttempt, Wait: commentAttempt},
+		{Name: "a stop's withdrawn attempts (attempts.Withdraw)", Hold: commentAttempt, Wait: withdrawnAttempts},
+		{Name: "the attempts that the end of a role's kept copy can end (attempts.LockRole)", Hold: commentAttempt, Wait: roleAttempts},
 		{Name: "a removed document's row (lockRemovedDocument)", Hold: removed, Wait: removed},
 		{Name: "a request's key (HoldUntilBound)", Hold: requestKey, Wait: requestKey},
 		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},

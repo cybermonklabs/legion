@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -185,8 +185,7 @@ func (s *Server) settleSupersededMention(ctx context.Context, attempt model.Comm
 	if err != nil {
 		return false, err
 	}
-	settled, err := s.supersedeCommentDelivery(
-		ctx, comment, attempt, comment.Author, AttemptClaim{attempt: attempt.Attempt})
+	settled, err := s.supersedeCommentDelivery(ctx, comment, attempt, comment.Author)
 	if err != nil {
 		return false, err
 	}
@@ -239,12 +238,9 @@ func (s *Server) SettleUndeliverableMention(ctx context.Context, undeliverable U
 	err = s.runDeliverySettlement(ctx, comment.ID, commentDeliveryReceipt(comment, comment.Author,
 		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt},
 	), func(ctx context.Context, tx pgx.Tx) error {
-		failed, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
-			update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
-			where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
-			  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
-			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
+		failed, err := attempts.FailUndeliverable(ctx, tx,
+			attempts.Key{PostID: comment.ID, Target: undeliverable.target, Number: undeliverable.attempt},
+			undeliverable.cause, commentAttemptMentionGone+` or `+commentAttemptDocumentGone)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

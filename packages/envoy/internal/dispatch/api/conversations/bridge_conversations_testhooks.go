@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -34,8 +35,6 @@ func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyFo
 	}
 	return copies
 }
-
-func AttemptClaimClaimedAtForTest(v *AttemptClaim) *time.Time { return &v.claimedAt }
 
 var CommentAttemptsReadForTest = commentAttemptsRead
 
@@ -84,7 +83,6 @@ func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWr
 	}
 	settle := func(settle RelaySettle) func(ctx context.Context) error {
 		return relay(func(ctx context.Context, relay *CommentRelay) error {
-			settle.claim = AttemptClaim{attempt: intent.Attempt, claimedAt: *intent.ClaimedAt}
 			_, err := server.SettleRelayIntent(ctx, intent, relay, settle, model.Fence{})
 			return err
 		})
@@ -95,13 +93,8 @@ func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWr
 			return err
 		})},
 		{"the undo of a stamp", relay(func(ctx context.Context, relay *CommentRelay) error {
-			relay.Intent.FirstTriedAt = nil
-			return relay.undoStamp(ctx, stampedTry{firstTried: *intent.FirstTriedAt, changed: true}, model.Fence{})
+			return relay.undoStamp(ctx, attempts.Try{FirstTriedAt: *intent.FirstTriedAt, Changed: true}, model.Fence{})
 		})},
-		{"the next time of an intent that another sender holds", func(ctx context.Context) error {
-			_, err := server.deferHeldIntent(ctx, intent, time.Now().Add(time.Hour), model.Fence{})
-			return err
-		}},
 		{"the record of a retry", relay(func(ctx context.Context, relay *CommentRelay) error {
 			_, err := server.recordIntentRetry(ctx, intent, relay, SendOutcome{failure: failure}, model.Fence{})
 			return err
@@ -120,8 +113,6 @@ func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWr
 const LateStopAnswerWindowForTest = lateStopAnswerWindow
 
 const ListenerUnreachablePrefixForTest = listenerUnreachablePrefix
-
-var LoadPendingIntentForTest = loadPendingIntent
 
 func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *CommentListWarmPlan {
 	return &CommentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
@@ -142,8 +133,6 @@ func NewResolvedDeliveryForTest(f ResolvedDeliveryFieldsForTest) *resolvedDelive
 func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention {
 	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
 }
-
-var OpenCommentDeliveryAttemptForTest = openCommentDeliveryAttempt
 
 type PendingAttemptsReadForTest = pendingAttemptsRead
 

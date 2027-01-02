@@ -156,7 +156,6 @@ func (r *StoreWriterRig) RelayIntentSettle() apitest.StoreWriter {
 					outcome, err := api.ServerSettleRelayIntentForTest(r.Direct, ctx, intent,
 						api.NewCommentRelayForTest(api.CommentRelayFieldsForTest{S: r.Direct, Intent: intent, Comment: comment, Actor: actor}),
 						*conversations.NewRelaySettleForTest(conversations.RelaySettleFieldsForTest{
-							Claim:         *conversations.NewAttemptClaimForTest(conversations.AttemptClaimFieldsForTest{Attempt: 1, ClaimedAt: claimed}),
 							IntentState:   model.IntentSent,
 							AttemptState:  model.DeliveryStateSent,
 							EnvelopeID:    &envelope,
