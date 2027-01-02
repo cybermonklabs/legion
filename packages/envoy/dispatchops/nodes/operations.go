@@ -44,11 +44,9 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		List:         resource.Bounds,
 		Orders:       Paging.Orders(),
 		Refusals: slices.Concat(resource.ListRefusals, Paging.Refusals(), []apicode.Refusal{
-			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
-			{Condition: apicode.ReferenceQueryInvalid, Code: apicode.InvalidReference},
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.QueryProjectMalformed, Code: apicode.InvalidProject},
-			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
+			{Condition: apicode.ThingMissing, Code: apicode.NotFound},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 			{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable},
 		}),

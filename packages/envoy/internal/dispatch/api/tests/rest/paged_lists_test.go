@@ -123,7 +123,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/me/threads",
 	"/api/v2/members",
 	"/api/v2/messages/{id}/corrections",
-	"/api/v2/nodes",
 	"/api/v2/priorities",
 	"/api/v2/priorities/{id}/acts",
 	"/api/v2/projects",

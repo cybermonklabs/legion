@@ -1,6 +1,7 @@
 package nodes
 
 import (
+	"errors"
 	"net/url"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -52,6 +53,14 @@ func selectedWay(sent url.Values) (string, error) {
 		return "", refused("view", "view goes with kind=decision alone")
 	}
 	return way, nil
+}
+
+func misread(input string, err error) error {
+	var refusal *apicode.Refused
+	if errors.As(err, &refusal) && refusal.Code == apicode.InvalidReference {
+		return refused(input, "%s", refusal.Message)
+	}
+	return err
 }
 
 func refused(input, format string, args ...any) error {

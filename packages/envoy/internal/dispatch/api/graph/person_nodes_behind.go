@@ -45,8 +45,6 @@ func (node listedPersonNode) target() refs.Target {
 const (
 	personNodeKindListed = `case kind when '` + graphstore.KindLensBlock + `' then '` + ops.KindFinding + `' else kind end`
 
-	// The plan reads each project's comments from this time back. The condition behind the page's place alone
-	// does not start the index there.
 	personNodesFrom = `coalesce($4::timestamptz, 'infinity')`
 )
 
@@ -115,7 +113,9 @@ func personNodesHidingBehind(behind, order string) string {
 }
 
 // ListPersonNodes reads the nodes of a person that page asks for, or those behind the first offset ones where
-// offset is not nil. The list of a person whom the reader credential does not see is empty.
+// offset is not nil. The list of a person whom the reader credential does not see is empty. A node whose
+// own address answers the reader nothing is left out. The statement names the time that the page begins at
+// beside its place, since the condition behind the place alone does not start the index there.
 func (s *Server) ListPersonNodes(ctx context.Context, credential model.Actor, login string, projects []string, page resource.PlacePage, offset *int) (PersonNodeList, error) {
 	read, err := s.openPersonRead(ctx, credential, login)
 	if err != nil {

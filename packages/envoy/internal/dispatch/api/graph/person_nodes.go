@@ -171,8 +171,6 @@ func personNodesPageTexts(body string) string {
 
 const personNodesPageOrder = `order by page.created_at desc, page.kind, page.id desc`
 
-// personNodesHidingSources reads the nodes that the reader sees. The list of nodes sets addressed: it leaves out a node
-// whose own address answers the reader nothing.
 func personNodesHidingSources(addressed bool) string {
 	placed := ""
 	if addressed {
