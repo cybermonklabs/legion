@@ -139,7 +139,12 @@ func (d *installedJoinedDaemon) installProfile(build installedJoinedBuild) insta
 	work := t.TempDir()
 	p := installedJoinedProfile{name: "joined-" + build.Commit[:12], omp: filepath.Join(work, "omp"),
 		dispatch: filepath.Join(work, "dispatch")}
-	packProofPluginsFrom(t, "", build.dir, work, d.home, p.name, omp)
+	makeProofHome(t, d.home, omp)
+	for _, plugin := range []string{"pi-envoy", "pi-legion"} {
+		if err := untarStripped(filepath.Join(build.dir, plugin+".tgz"), filepath.Join(work, plugin)); err != nil {
+			t.Fatalf("unpack %s for worker image %s: %v", plugin, build.Commit, err)
+		}
+	}
 	agent := filepath.Join(d.home, ".omp", "profiles", p.name, "agent")
 	if err := os.MkdirAll(agent, 0700); err != nil {
 		t.Fatal(err)
