@@ -289,9 +289,9 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 				t.Errorf("%s seq %d: source %q, program %q, want both dispatch", key, seq, item.envelope.Source, item.payload.Program)
 			}
 			wantID := githubrateevents.MessageID(identity, githubrateevents.Scope{Kind: item.payload.ScopeKind, ID: item.payload.ScopeID}, seq)
-			if item.envelope.SourceEventID != wantID || item.envelope.DedupeKey != wantID || item.msg.Header.Get(natsgo.MsgIdHdr) != wantID {
-				t.Errorf("%s seq %d: source_event_id %q, dedupe_key %q, Nats-Msg-Id %q, want each %q", key, seq,
-					item.envelope.SourceEventID, item.envelope.DedupeKey, item.msg.Header.Get(natsgo.MsgIdHdr), wantID)
+			if item.envelope.SourceEventID != wantID || item.envelope.DedupeKey != wantID || item.msg.Header.Get(natsgo.MsgIdHdr) != item.envelope.EventID {
+				t.Errorf("%s seq %d: source_event_id %q, dedupe_key %q, want each %q; Nats-Msg-Id %q, want the event_id %q", key, seq,
+					item.envelope.SourceEventID, item.envelope.DedupeKey, wantID, item.msg.Header.Get(natsgo.MsgIdHdr), item.envelope.EventID)
 			}
 			if err := item.envelope.Validate(); err != nil {
 				t.Errorf("%s seq %d: the envelope does not validate: %v", key, seq, err)
@@ -548,24 +548,14 @@ func TestCancelClientCallIsPublishedForItsInstallation(t *testing.T) {
 func TestADuplicatedMessageStoresOneRowByMessageID(t *testing.T) {
 	t.Parallel()
 	identity := githubrateevents.Identity{Program: githubrateevents.ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: time.Now()}
-	scope := githubrateevents.InstallationScope(4242, 101, "acme")
-	built := func(at time.Time) contracts.Envelope {
-		envelope, err := githubrateevents.Envelope(identity, scope, 7, at, nil, false, nil, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return envelope
-	}
-	first := time.Now()
-	retried := []contracts.Envelope{built(first), built(first.Add(time.Minute))}
-	if retried[0].EventID == retried[1].EventID || retried[0].SourceEventID != retried[1].SourceEventID {
-		t.Fatalf("the retry's event id %q and id %q, the first's %q and %q; want a fresh event id under the same id",
-			retried[1].EventID, retried[1].SourceEventID, retried[0].EventID, retried[0].SourceEventID)
+	report, err := githubrateevents.Envelope(identity, githubrateevents.InstallationScope(4242, 101, "acme"), 7, time.Now(), nil, false, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	within, withinJS := githubRateHub(t, 10*time.Minute)
-	for _, envelope := range retried {
-		if err := githubRatePublish(busGitHubRate(within), newGitHubRatePublications(metrics.New()))(t.Context(), envelope); err != nil {
+	for range 2 {
+		if err := githubRatePublish(busGitHubRate(within), newGitHubRatePublications(metrics.New()))(t.Context(), report); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 	}
@@ -576,11 +566,11 @@ func TestADuplicatedMessageStoresOneRowByMessageID(t *testing.T) {
 	window := time.Second
 	past, pastJS := githubRateHub(t, window)
 	publish := githubRatePublish(busGitHubRate(past), newGitHubRatePublications(metrics.New()))
-	if err := publish(t.Context(), retried[0]); err != nil {
+	if err := publish(t.Context(), report); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 	testwait.Span(t, window+500*time.Millisecond, "the stream's duplicate window ends on the NATS server's clock, which no state of this test reaches: the second publish must come after it")
-	if err := publish(t.Context(), built(first.Add(3*time.Minute))); err != nil {
+	if err := publish(t.Context(), report); err != nil {
 		t.Fatalf("publish past the window: %v", err)
 	}
 	stored := storedGitHubRates(t, pastJS)

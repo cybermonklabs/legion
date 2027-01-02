@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The JetStream message id of the daemon's reports on its GitHub calls is now the envelope's `EventID`, and a report that is sent again keeps it. The report's own id stays in the envelope's `source_event_id` and `dedupe_key`.
+time: 2027-01-02T11:10:00Z
+custom:
+  Issue: INFRA-7057

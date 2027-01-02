@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -261,13 +262,45 @@ func TestIndependentOwnIDWritersRemainPhysicalWithAKey(t *testing.T) {
 	ctx := testwait.Context(t)
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "body"}, "notifications.dispatch.independent-own", "dispatch-independent-own")
 	item.SourceEventID = "independent-random-ci-event"
-	ack, err := client.publishOnOwnID(ctx, item, Stream, testwait.Remaining(t, time.Second))
+	ack, err := client.publishOnOwnID(ctx, item, physicalMessageID(item.SourceEventID), Stream, testwait.Remaining(t, time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	stored, err := client.NextStoredMessage(ctx, item.Topic, ack.Sequence)
 	if err != nil || stored.MsgID != item.SourceEventID {
 		t.Fatalf("independent own-ID writer was re-encoded: %q, %v", stored.MsgID, err)
+	}
+}
+
+func TestAGithubRateReportIsStoredOnceUnderItsEventID(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	report := func(seq int64) contracts.Envelope {
+		return contracts.GithubRateEnvelope("dispatch", "github-rate.dispatch.d.p/1.1.none.dispatch."+strconv.FormatInt(seq, 10),
+			contracts.GithubRateSubject(contracts.GithubRateScopeNone, "dispatch", ""),
+			contracts.GithubRateSummary("dispatch", contracts.GithubRateScopeNone, "dispatch", seq, 0, 0), []byte(`{}`))
+	}
+	first, second := report(1), report(2)
+	if first.EventID == second.EventID {
+		t.Fatalf("two reports have one event id, %q", first.EventID)
+	}
+	for _, send := range []struct {
+		item      contracts.Envelope
+		duplicate bool
+	}{{first, false}, {first, true}, {second, false}} {
+		ack, err := client.PublishGithubRate(ctx, send.item)
+		if err != nil || ack.Duplicate != send.duplicate {
+			t.Fatalf("publish %s: %+v, %v; want duplicate %t", send.item.SourceEventID, ack, err, send.duplicate)
+		}
+		stored, err := client.NextStoredMessage(ctx, send.item.Topic, ack.Sequence)
+		if err != nil || stored.MsgID != send.item.EventID {
+			t.Fatalf("%s is stored under %q, %v; want its event id %q", send.item.SourceEventID, stored.MsgID, err, send.item.EventID)
+		}
 	}
 }
 

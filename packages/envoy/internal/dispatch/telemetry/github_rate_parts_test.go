@@ -55,7 +55,7 @@ func TestGithubUseViewsReadAMinuteInParts(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = store.JS.Publish(envelope.Topic, data, nats.MsgId(envelope.SourceEventID))
+		_, err = store.JS.Publish(envelope.Topic, data, nats.MsgId(envelope.EventID))
 		return err
 	}
 	windows, callers, holds := githubRateLargestMinute(at, one)
@@ -184,7 +184,7 @@ func TestGitHubOutboxCallsByMethod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.JS.Publish(envelope.Topic, data, nats.MsgId(envelope.SourceEventID)); err != nil {
+	if _, err := store.JS.Publish(envelope.Topic, data, nats.MsgId(envelope.EventID)); err != nil {
 		t.Fatal(err)
 	}
 	store.Settle(t)

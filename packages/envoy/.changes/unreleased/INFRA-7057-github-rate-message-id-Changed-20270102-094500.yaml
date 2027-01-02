@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The JetStream message id of a report on GitHub calls, which Dispatch, each Legion daemon and the secrets broker publish on `notifications.envoy.github_rate.>`, is now the envelope's `EventID`, and a report that is sent again keeps it. The report's own id stays in the envelope's `source_event_id` and `dedupe_key`, and it stays the key of its row in `events.github_rate`.
+time: 2027-01-02T09:45:00Z
+custom:
+  Issue: INFRA-7057

@@ -2,7 +2,7 @@
   "pr": "W1-I",
   "subject": "notifications.envoy.github_rate.octo-org._",
   "headers": {
-    "Nats-Msg-Id": "github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157"
+    "Nats-Msg-Id": "9f2c4e1a7b3d4f60a1c2e3f405162738"
   },
   "envelope": {
     "event_id": "9f2c4e1a7b3d4f60a1c2e3f405162738",
@@ -106,7 +106,7 @@
   "example_time": "2026-12-19T03:42:00Z",
   "embedded_times": [
     {
-      "where": "headers.Nats-Msg-Id",
+      "where": "envelope.source_event_id",
       "pattern": "\\.(\\d{19})\\.installation\\.",
       "unit": "ns",
       "equals": "payload.process_started_at"

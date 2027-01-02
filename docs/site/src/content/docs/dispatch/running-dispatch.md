@@ -1493,10 +1493,11 @@ answers.
 The subjects are `notifications.envoy.github_rate.<account>._` for an installation,
 `notifications.envoy.github_rate._app.<app id>` for an App and
 `notifications.envoy.github_rate._none.dispatch`; the stream `ENVOY_NOTIFICATIONS` stores them, for
-ClickHouse's durable and for no session, under the
-message id `github-rate.dispatch.<deployment>.<process>.<process start, Unix ns>.<scope kind>.<scope id>.<seq>`,
-which is the envelope's `source_event_id` and `dedupe_key`, so a message stored twice is one row in
-ClickHouse. Each message carries the scope, the server's deployment (its pod name less the
+ClickHouse's durable and for no session.
+A report's message id is the envelope's `event_id`, and a report that is sent again keeps it.
+The report's own id, `github-rate.dispatch.<deployment>.<process>.<process start, Unix ns>.<scope kind>.<scope id>.<seq>`,
+is the envelope's `source_event_id` and `dedupe_key`, so a message stored twice is one row in ClickHouse.
+Each message carries the scope, the server's deployment (its pod name less the
 ReplicaSet's suffixes), process (`<host>/<pid>`) and start, a `seq` from 1 for each scope since the
 start, `read_at` and `previous_read_at` (null on `seq` 1), the installation's live rate windows
 (one for each reset of core and of GraphQL that the server's answers named, with its limit,
