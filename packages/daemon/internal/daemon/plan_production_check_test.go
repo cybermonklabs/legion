@@ -275,7 +275,7 @@ func productionResultEvent(t *testing.T, checks *doneByChecksRig, result string)
 func replayProductionEvent(t *testing.T, checks *doneByChecksRig, event doneByChecksEvent) time.Time {
 	t.Helper()
 	var stored wholeList[json.RawMessage]
-	if err := checks.personRead(fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", checks.key, event.ID), &stored); err != nil {
+	if err := checks.personRead(issueEventsPath(checks.key, fmt.Sprintf("ids=%d", event.ID)), &stored); err != nil {
 		t.Fatal(err)
 	}
 	if len(stored) != 1 {

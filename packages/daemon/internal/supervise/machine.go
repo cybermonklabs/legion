@@ -2092,6 +2092,16 @@ func (m *Machine) TaskWorkerKey(seen Claim) string {
 	return v.workerKey
 }
 
+// TaskWorkerKeyRefused returns the broker's final no to the key of the exact live process that the caller read.
+func (m *Machine) TaskWorkerKeyRefused(seen Claim) (KeyRefusal, bool) {
+	v := m.view.Load()
+	c := v.Claim
+	if c.Locator == nil || seen.Locator == nil || c.Locator.Incarnation != seen.Locator.Incarnation {
+		return KeyRefusal{}, false
+	}
+	return v.keyRefused, v.keyRefused.Reason != ""
+}
+
 func (m *Machine) SignOffLaunchOwed() bool {
 	p := m.view.Load()
 	c := p.Claim
@@ -2192,6 +2202,9 @@ func (m *Machine) publish() {
 	if r := m.claimedPodRegistration(); r != nil {
 		view.workerKey, view.workerKeyExpires = r.thumbprint, r.expires
 	}
+	if r := m.registration; r != nil && m.claim.Locator != nil && r.incarnation == m.claim.Locator.Incarnation {
+		view.keyRefused = r.refused
+	}
 	m.view.Store(view)
 }
 
@@ -2205,6 +2218,7 @@ func (m *Machine) pacedWake() *wake {
 type publishedView struct {
 	workerKey        string
 	workerKeyExpires time.Time
+	keyRefused       KeyRefusal
 
 	ClaimView
 	place        *wakepace.Place
@@ -2253,7 +2267,7 @@ func (m *Machine) unlock() {
 	if m.rereadOwed == "" {
 		m.publish()
 		if r := m.claimedPodRegistration(); r != nil && r.wakeTask &&
-			(m.claim.State == StateReady || m.claim.State == StateIdle) && m.TaskWorkerKey(m.claim) != "" {
+			(m.claim.State == StateReady || m.claim.State == StateIdle || m.claim.State == StateWorking) && m.TaskWorkerKey(m.claim) != "" {
 			r.wakeTask = false
 			tellKeyReady = m.deps.TaskWorkerKeyReady
 		}
@@ -3723,9 +3737,10 @@ func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLos
 		m.log.Warn(line, fields...)
 	}
 	why, detail := forgetWords(cause, m.claim.Session, kept)
+	tells := m.deps.SessionLost != nil && (cause != SessionLossGone || m.claim.sessionHadTurn())
 	m.forgetSession(why)
 	m.lostCause = cause
-	if m.deps.SessionLost != nil {
+	if tells {
 		m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
 	}
 	if cause == SessionLossProfileChanged || cause == SessionLossBackendChanged {
@@ -3759,6 +3774,17 @@ func (m *Machine) workingRepository(ctx context.Context, loc runtime.Locator, la
 		return &launched
 	}
 	return &place
+}
+
+// sessionHadTurn says whether a turn began or ended since the claim left its session before this one. Claude Code
+// saves a conversation with its first turn, so a process that ends earlier leaves no file to resume and loses no work.
+// The end counts too: a turn that begins while an earlier one still stands open keeps that one's start.
+func (c *Claim) sessionHadTurn() bool {
+	last := c.LastTurnStart
+	if c.LastTurnEnd.After(last) {
+		last = c.LastTurnEnd
+	}
+	return !last.IsZero() && !last.Before(c.Abandoned.At)
 }
 
 func forgetLine(cause SessionLoss) string {
@@ -5013,6 +5039,8 @@ func claimOf(ev Event) claim.Token {
 	case SignOffMarked:
 		return ev.Claim
 	case PodSessionTaken:
+		return ev.Claim
+	case PodSessionRefused:
 		return ev.Claim
 	case SessionConflict:
 		return ev.Claim

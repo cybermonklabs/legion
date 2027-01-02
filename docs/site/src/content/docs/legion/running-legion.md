@@ -1714,6 +1714,25 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   the secrets broker before the pane opens, so list the box's machine identity in the broker's
   `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A
   Claude Code pane presents the file's bearer.
+
+  A person's own daemon under `runtime: tmux` on a Compute Engine box needs three things before
+  the broker registers its panes:
+
+  - The box runs as a fleet service account that `BROKER_VM_SERVICES` lists.
+  - The account's exchange entry, `<account>=<PROJECT>=<person>` in `BROKER_VM_EXCHANGE_ACCOUNTS`,
+    names the Dispatch project and the person it writes for, and `BROKER_PANE_REGISTRARS` lists
+    the same account. The broker answers `403 MACHINE_REFUSED` to a registrar whose entry names
+    no person, since a pane's token acts for that person.
+  - The daemon's environment sets `AGENT_SECRETS_MACHINE_IDENTITY=metadata`, with
+    `AGENT_SECRETS_MACHINE_AUDIENCE` set to the broker's `BROKER_GOOGLE_OIDC_AUDIENCE`, so the
+    daemon presents the box's own Google identity token as the registrar. Without it the daemon
+    holds no machine identity to present, and no pane starts.
+
+  In theorem-labs/agent-infra, one `Fleet` entry in `shared/boxaccounts`, marked
+  `BrokerPrincipal` and with `DispatchPerson` and `DispatchProject`, gives the broker all of these
+  settings: the `broker/` program renders the account into `BROKER_VM_SERVICES`,
+  `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_PANE_REGISTRARS` (theorem-labs/agent-infra#30120).
+
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
   its own, each role trades its pod's identity for one of its own session, and no launch carries an
@@ -2654,13 +2673,71 @@ If a pod that no reader can read may hold work that you need, stop and ask the L
 Move nothing while a pod that `legion project release` left stands, and stop and ask the Legion owner how to recover it.
 In a daemon left running, the read of the task roster that the finish asks for can start a claim of such a pod again in the pod it left, where the release reopened the task its phase held: it runs there on its disk.
 
-A release that stopped short, or that a boot ended before it finished, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
+A release that stopped short can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
 
-Stop the daemon at once when `legion project release` exits 0.
+A daemon that restarts during a release goes on with that release and starts nothing of the project until the release finishes.
+Run `legion project release` again to follow it to its end.
+
+To keep the project from starting again when the release finishes, [release it while it is paused](#release-a-project-that-stays-paused).
+Where the project is not paused, stop the daemon at once when `legion project release` exits 0.
 The daemon starts the project's work again in this cluster as soon as the release finishes: the task of each claim the release stopped, each start that came due during the release, and the controller.
 Then list the project's Sandboxes in this cluster (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`).
 A Sandbox that stands was started after the release finished: start the daemon again on this cluster's configuration, since a daemon process runs one release, and release the project again.
 Once that list finds no Sandbox of the project, no role of the project runs until the daemon starts on the other cluster's configuration.
+
+## Release a project that stays paused
+
+To move a project to another cluster, keep it paused from before the release until the daemon runs on the other cluster's configuration.
+Then no agent starts in the cluster that you empty, and you do not need to stop the daemon the moment the release finishes.
+
+1. One hour before the release, tell each agent of the project to push its work.
+   Do this before the pause, because a pause holds messages to agents.
+   The release reads no workspace and deletes each pod with its disk, so work that an agent did not push is lost.
+
+2. Pause the project, and read the pause's id from the answer:
+
+   ```sh
+   legion project pause --config legion.yaml --operator-token-file operator-token --reason 'the project moves to another cluster'
+   ```
+
+   The pause holds new work only: a running agent goes on with its turn.
+
+3. Release the project, and name that pause:
+
+   ```sh
+   legion project release --config legion.yaml --operator-token-file operator-token --pause 7
+   ```
+
+   The daemon goes on with the release if the command stops or the daemon restarts.
+   Run the same command again to follow the release to its end.
+
+4. List the project's Sandboxes in this cluster (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`).
+   Move nothing while one stands.
+
+5. Start the daemon on the other cluster's configuration, and resume the project with `legion project resume`.
+   The daemon starts nothing of the project before that.
+
+`--pause` only checks the pause: without it, a paused project is released too.
+A pause that begins while the release runs also holds the project after the release, until the resume.
+
+The daemon refuses these requests and changes nothing:
+
+- `409 PROJECT_PAUSE_MISMATCH`: the id is not the project's open pause by the operator.
+  The pause has ended, another pause replaced it, it is a pause of another project, or the controller made it.
+
+- `409 PROJECT_RELEASE_ALREADY_RAN`: this daemon process already ran a release, which did not finish under the pause you named, so agents may have started since.
+  Restart the daemon and run the release again.
+
+- `409 PROJECT_RELEASING`, for a resume: the release still runs.
+  Resume the project when the release has finished.
+
+The release waits with no time limit for the unfinished task of a started agent, also after a restart of the daemon.
+The pause and the release hold the messages to that agent, so a task that waits for a message does not end by itself.
+To let the release go on without that task, stop the agent with `legion claims stop`.
+The daemon starts that agent again on its task once the release has finished, or at the resume of a paused project.
+
+A daemon that starts during a release does not probe its worker image.
+Restart the daemon once the release has finished to run that probe.
 
 ## Delete the actor of an issue whose work is saved
 

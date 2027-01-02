@@ -2,23 +2,28 @@ package rolestore_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -272,5 +277,62 @@ func TestTheCopyOfTheLeasesPassesNoOlderLeaseForOneThatTheLeaderCannotRead(t *te
 	})
 	if value, named := copied["ACME.reviewer"]; !named || value != nil || len(copied) != 3 {
 		t.Errorf("the copy has %q, want three roles, with no value under ACME.reviewer", copied)
+	}
+}
+
+// A watch that was down goes on behind the last lease that it brought. Where the server then cannot load a newer
+// lease, the watch brings the later ones and says nothing of the gap. The copy's first watch starts behind it here.
+func TestAScheduledReadTakesAFormerHolderOutOfTheCopyOfTheLeases(t *testing.T) {
+	t.Parallel()
+	const role, other = "ACME.reviewer", "ACME.writer"
+	former, holder := storetest.Record("the former holder"), storetest.Record("the new holder")
+	_, address := testnats.Start(t)
+	writer := testnats.Connect(t, address)
+	t.Cleanup(writer.Close)
+	testnats.CreateStreamOn(t, writer, rolestoretest.Configs()[leasesStream])
+	rolestoretest.Put(t, writer, bus.RoleLeasesBucket, role, former)
+	rolestoretest.Put(t, writer, bus.RoleLeasesBucket, role, holder)
+	rolestoretest.Put(t, writer, bus.RoleLeasesBucket, other, former)
+	const formersRevision, othersRevision = 1, 3
+	var watched atomic.Bool
+	relay := testnats.StartPublishRewriteRelayOn(t, address, "$JS.API.CONSUMER.CREATE."+leasesStream+".>", func(create []byte) ([]byte, error) {
+		if watched.Swap(true) {
+			return create, nil
+		}
+		var request map[string]any
+		if err := json.Unmarshal(create, &request); err != nil {
+			return nil, err
+		}
+		maps.Copy(request["config"].(map[string]any), map[string]any{"deliver_policy": "by_start_sequence", "opt_start_seq": othersRevision})
+		return json.Marshal(request)
+	})
+	conn := testnats.Connect(t, relay.URL())
+	t.Cleanup(conn.Close)
+	leases, err := rolestore.OpenBucket(testwait.Context(t), conn, bus.RoleLeasesBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := &kvwatchtest.Waits{}
+	all, end, err := rolestore.FollowAfter(testwait.Context(t), leases, role, former, formersRevision, kvwatch.WithAfterFunc(waits.After))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(end)
+	whole := func() map[string][]byte {
+		return testwait.Until(t, "the copy to be whole", func() (map[string][]byte, bool) {
+			copied, err := all(testwait.Context(t))
+			return copied, err == nil
+		})
+	}
+	if copied := whole(); !bytes.Equal(copied[role], former) || copied[other] == nil {
+		t.Fatalf("before the scheduled read the copy has %q, so this test shows nothing: want %q under %s", copied, former, role)
+	}
+	if scheduled := waits.Armed(); scheduled == nil || scheduled.Delay() != time.Minute {
+		t.Errorf("the copy waits for %+v, want a whole read after a minute", scheduled)
+	} else {
+		scheduled.Fire()
+	}
+	if copied := whole(); !bytes.Equal(copied[role], holder) || len(copied) != 2 {
+		t.Errorf("after the scheduled read the copy has %q, want two roles, with %q under %s", copied, holder, role)
 	}
 }

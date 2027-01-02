@@ -1358,6 +1358,11 @@ func (m *Machine) retirePending(ctx context.Context) error {
 
 func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, turnSettled bool) error {
 	p := m.claim.Pending
+	if p.ConfirmedAt.IsZero() {
+		if err := m.claimWriteFailed(m.pendingWriteMethod(), m.writeCarried(ctx)); err != nil {
+			return err
+		}
+	}
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
 	var completion PhaseCompletion

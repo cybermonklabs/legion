@@ -18,7 +18,6 @@ export interface Answer {
   readonly status: number;
   readonly body: unknown;
   readonly headers?: Record<string, string>;
-  readonly refused?: ErrorBody;
 }
 
 export interface Endpoint {
@@ -33,8 +32,7 @@ export function answers(body: unknown, status = 200): Answer {
 }
 
 export function refusal(code: string, error: string, status: number): Answer {
-  const refused = { code, error } satisfies ErrorBody;
-  return { body: refused, refused, status };
+  return answers({ code, error } satisfies ErrorBody, status);
 }
 
 export function getEndpoint<Path extends PathsOf<"get">>(

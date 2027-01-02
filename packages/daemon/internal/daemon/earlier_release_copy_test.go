@@ -48,7 +48,7 @@ func (c earlierCopy) queue(ctx context.Context, tx pgx.Tx, records record.Store)
 			return 0, false, err
 		}
 	}
-	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
+	for _, table := range []string{"parked_decisions", "kept_approvals"} {
 		if _, err := tx.Exec(ctx, "update "+table+" set claimed_by = $2 where claimed_by = $1", c.of, id); err != nil {
 			return 0, false, err
 		}

@@ -277,13 +277,12 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 			}
 			var sourceSettled bool
 			if err := database.Pool.QueryRow(ctx, `select v.version = $2 and v.windows_owed_at is null
-				and s.block_state = v.version::text and exists (select from document_blocks b
+				and exists (select from document_blocks b
 					where b.artifact_id = v.artifact_id and b.block_id = 'incoming')
 				and not exists (select from document_blocks b where b.artifact_id = v.artifact_id and b.block_id = 'old')
-				from document_block_versions v join embedding_window_states s
-					on s.kind = 'document_block' and s.owner_key = v.artifact_id::text
+				from document_block_versions v
 				where v.artifact_id = $1::uuid`, owner, version[owner]).Scan(&sourceSettled); err != nil || !sourceSettled {
-				t.Fatalf("the old writer must clear debt and stamp the incoming source version despite stale covers: %v", err)
+				t.Fatalf("the old writer must clear debt at the incoming source version despite stale covers: %v", err)
 			}
 
 			mustExec(t, database.Pool, `drop table public.search_upkeep_switched`)

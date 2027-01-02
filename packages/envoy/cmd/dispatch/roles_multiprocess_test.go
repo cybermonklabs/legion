@@ -113,7 +113,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
 	{name: "anchor-artifact-spelling-fill", fill: "anchor_artifact_spelling_fill", doneSQL: `select done from anchor_artifact_spelling_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
-	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
 	{name: docs.ReferenceExcerptLease, wake: docs.ExcerptsOwedChannel,
 		doneSQL: `select exists (select from refs where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1' and excerpt_version is not null)`},
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
@@ -157,6 +156,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "version-words:", otherTest: "TestAVersionWhoseBuilderStoppedGetsItsWordsFromAnotherOne"},
+	{name: store.DocumentWordsFillLease, otherTest: "TestOneFirstFillGoesOnAtATime"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "search-index-compaction-end", otherTest: "TestAStepThatSeveralProcessesFindWaitedForGetsOneCancel"},
 	{name: "search-index-write-out", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
@@ -231,10 +231,10 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		pushDevice: push.Subscribe(t),
 	}
 	listener := startFakeListener(t, resumeSession)
-	architecture := startArchitectureGitHub(t, takeoverArchitecture, map[string]map[string]string{
+	architecture := githubtest.ServeArchitecture(t, takeoverArchitecture, map[string]map[string]string{
 		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
 	})
-	github, webhook := takeoverGitHub(t, architecture.server.URL)
+	github, webhook := takeoverGitHub(t, architecture.URL)
 	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey, SettleDelay: time.Hour}
 	a := startTaggedRole(t, database, "takeover-a", "api,rooms", options)
 	a.waitHealthy(t)
@@ -513,7 +513,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobSessionTuples, wait: 5 * time.Second, seed: (*workerAloneRig).seedSessionTuples, check: workerAloneSQL(
 		`select not exists (select from session_tuple_marks)`)},
 	{job: jobItemClaimMarks, seed: (*workerAloneRig).seedItemClaimMarks, check: workerAloneSQL(`select
-		exists (select from pull_request_heads where repo = 'acme/alone' and number = 41 and item_claims_unread is false)
+		exists (select from pull_request_items where repo = 'acme/alone' and number = 41 and item_claims_unread is false)
 		and not exists (select from pull_request_item_claim_marks where repo = 'acme/alone' and number = 41)`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
@@ -534,7 +534,7 @@ var workerAloneWork = []workerAloneRow{
 		and exists (select from search_word_projects where project_key = 'ACME' and not listed)
 		and exists (select from search_word_counts where project_key = 'ACME' and word = 'zqxpl')`)},
 	{job: jobAnchorArtifactSpellingFill, seed: (*workerAloneRig).seedAnchorArtifactSpellingFill, check: workerAloneSQL(`select done from anchor_artifact_spelling_fill`)},
-	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
+	{job: jobSearchIndexBuild, unitTests: []string{"TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
@@ -550,9 +550,6 @@ var workerAloneWork = []workerAloneRow{
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},
 	{job: jobSettlementResumption, seed: (*workerAloneRig).seedSettlement, check: (*workerAloneRig).checkSettlement},
-	{job: jobTermStatisticsRefresh, check: workerAloneSQL(`select
-		exists (select from search_term_totals where project_key = 'ACME' and items > 0)
-		and exists (select from search_term_stats where project_key = 'ACME' and lexeme = 'zqxpl' and ndoc = 1)`)},
 	{job: jobSearchItemLengths, check: workerAloneSQL(`select exists (select from search_item_lengths where kind = 'comment' and items > 0 and words > 0)`)},
 	{job: jobTaskProgressReconciliation, check: workerAloneSQL(`select exists (
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
@@ -687,13 +684,13 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener := startFakeListener(t, resumeSession)
-	architecture := startArchitectureGitHub(t, takeoverArchitecture, map[string]map[string]string{
+	architecture := githubtest.ServeArchitecture(t, takeoverArchitecture, map[string]map[string]string{
 		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
 	})
-	architecture.holdBlobs(takeoverArchitecture)
+	architecture.HoldBlobs(takeoverArchitecture)
 	pulls := newMergedPullRequestFake()
 	rate := &serverRateGitHub{graphQLReset: time.Now().Add(time.Hour).Unix(), coreResetReady: make(chan struct{})}
-	env, webhook := workerGitHub(t, architecture.server.URL, pulls, rate)
+	env, webhook := workerGitHub(t, architecture.URL, pulls, rate)
 	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
 	defer cancel()
 	r := workerAloneRig{
@@ -734,7 +731,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	t.Run(jobs[jobGitHubReadsCopy].name, func(t *testing.T) {
 		r := r.forRow(t, 0)
 		defer r.cancel()
-		defer architecture.releaseHeld()
+		defer architecture.ReleaseBlobs()
 		r.checkGitHubReads()
 	})
 	for _, row := range workerAloneWork {

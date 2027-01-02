@@ -54,13 +54,13 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		{"an address that /api/v1 has too", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Policy.Versions = 0 }), "neither OnlyV2 nor OnlyInternal", ""},
 		{"an address of /api/v2 alone", startsWith[struct{}](Policy{}, BodyForm{}, nil), "", ""},
 		{"an address of /api/internal alone", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Policy.Versions = OnlyInternal }), "", ""},
-		{"a union", startsWith[struct{ Body any }](Policy{}, union, nil), "one of several types", ""},
+		{"a union", startsWith[struct{ Body any }](Policy{}, union, nil), "", ""},
 		{"an upload", startsWith[struct {
 			Body boundBody
 			File UploadFile
 		}](Policy{}, BodyForm{}, nil), "an upload", ""},
 		{"a request that its module reads", startsWith[struct{}](Policy{Undecoded: true}, BodyForm{}, nil).WithInputReader(func(*http.Request) (any, error) { return nil, nil }), "Undecoded", ""},
-		{"a judge", startsWith[struct{}](Policy{Judge: &JudgeAdmission{Queries: []url.Values{{}}}}, BodyForm{}, nil), "judge", ""},
+		{"a judge", startsWith[struct{}](Policy{Judge: &JudgeAdmission{Queries: []url.Values{{}}}}, BodyForm{}, nil), "", ""},
 		{"a body that the operation states by hand", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{ Body boundBody }, struct{}]) {
 			op.Huma.RequestBody = &huma.RequestBody{}
 		}), "beside its input's", ""},

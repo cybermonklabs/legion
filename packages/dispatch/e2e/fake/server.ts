@@ -28,6 +28,7 @@ import {
   readDocument,
 } from "./contract";
 import {
+  type Answer,
   type Ask,
   type Endpoint,
   isJsonObject,
@@ -157,6 +158,19 @@ function refusalFor(
       error,
     },
     headers: { "content-type": "application/problem+json" },
+    status,
+  };
+}
+
+function inItsRefusalForm(method: string, path: string, answer: Answer): Sending {
+  const { body, status } = answer;
+  if (status < 400 || !isJsonObject(body)) return answer;
+  const { code, error, ...more } = body;
+  if (typeof code !== "string" || typeof error !== "string") return answer;
+  const refused = refusalFor(method, path, code, error, status);
+  return {
+    body: Object.assign(more, refused.body),
+    headers: { ...refused.headers, ...answer.headers },
     status,
   };
 }
@@ -764,12 +778,7 @@ export function startFake(options: FakeOptions): Fake {
           return responseOf(request, written(own));
         }
         landed = !Object.hasOwn(SAFE_METHODS, request.method) && answer.status < 300;
-        const { refused, status } = answer;
-        return keep(
-          refused === undefined
-            ? answer
-            : refusalFor(request.method, path, refused.code, refused.error, status)
-        );
+        return keep(inItsRefusalForm(request.method, path, answer));
       } finally {
         write?.settle(kept, landed);
       }

@@ -5,12 +5,13 @@
 # must fail: TestALoginWaitsForAChangeThatIsNotCommitted/a-path-that-only-a-change-tells
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -336,7 +336,9 @@
- 
+@@ -510,8 +510,9 @@
  func (s Store) insertPath() string {
  	return `insert into ` + s.table("session_paths") + ` as p (session, path, link, set_at, used_at, holder, programs, actor)
--		values ($1, $2, $3, clock_timestamp(), clock_timestamp(), nullif($4, ''), $5, $6)` + overARowThatCountsAsNone
-+		values ($1, $2, $3, clock_timestamp(), clock_timestamp(), nullif($4, ''), $5, $6)
+ 		select $1::text, $2::text, $3::text, clock_timestamp(), clock_timestamp(), nullif($4::text, ''), $5::text[], $6::boolean
+-		where $2::text <> 'legacy' or not ` + s.oldPathHasEnded() + overARowThatCountsAsNone +
+-		` or excluded.path = 'native' and ` + s.pathOfARow() + ` = 'ended'`
++		where $2::text <> 'legacy' or not ` + s.oldPathHasEnded() + `
 +		on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at, used_at = excluded.used_at,
 +			holder = excluded.holder, programs = excluded.programs, actor = excluded.actor`
  }

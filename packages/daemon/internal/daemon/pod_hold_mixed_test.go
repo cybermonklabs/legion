@@ -41,8 +41,8 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 	board := startScratchDispatchOn(t, scratchDispatchOptions{env: createsStaged})
 	first := createScratchDispatchIssue(t, board.base, "legion")
 	var second scratchIssue
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "title": "Second issue", "labels": []string{"legion"}}, &second, asPerson)
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": project, "title": "Second issue", "labels": []string{"legion"}, "force": true}, &second, asPerson)
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/LEGION", map[string]any{"default_repository": repo}, nil)
 	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
 	db, err := pgx.Connect(ctx, board.database)
@@ -129,7 +129,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 	failures := &podFailures{}
 	failures.workflow.Store(r.w)
 	for i, key := range []string{first, second.Key} {
-		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+key,
+		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v2/issues/"+key,
 			map[string]string{"repo": repo, "status": "in_progress"}, nil, asPerson)
 		branch := claim.IssueBranch(key)
 		ctxGit.Run(seed, "git", "commit", "--allow-empty", "-m", "published work of "+key)

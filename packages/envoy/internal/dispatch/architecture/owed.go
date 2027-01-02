@@ -166,7 +166,7 @@ func newClaimToken() string {
 	return hex.EncodeToString(id[:])
 }
 
-// MarkGranted records a grant on the enabled sources it reaches. The next independently claimed
+// MarkGranted records a grant on the sources it reaches. The next independently claimed
 // read can clear the mark. The grant does not set read_owed_at or extend an active read's work; a
 // source whose last answer refused the App's access is due on the mark alone (grantDue).
 func (i *Importer) MarkGranted(ctx context.Context, tx pgx.Tx, installationID int64, account string, repositories []string) error {
@@ -176,7 +176,7 @@ func (i *Importer) MarkGranted(ctx context.Context, tx pgx.Tx, installationID in
 	_, err := tx.Exec(ctx, `
 		with locked as materialized (
 			select project_key, id from architecture_sources
-			where enabled and case
+			where case
 				when $3::text[] is not null then lower(repo) in (select lower(name) from unnest($3::text[]) as added(name))
 				else installation_id = $1 or ($2::text <> '' and lower(split_part(repo, '/', 1)) = lower($2::text))
 			end
@@ -254,7 +254,7 @@ func (i *Importer) claimOwed(ctx context.Context) (*readClaim, error) {
 			    read_owed_at = coalesce(s.read_owed_at, now())
 			from (
 				select project_key, id from architecture_sources
-				where enabled and (read_owed_at is not null or `+grantDue+`)
+				where (read_owed_at is not null or `+grantDue+`)
 				  and (read_retry_at is null or read_retry_at <= now())
 				  and (read_claim_until is null or read_claim_until < now())
 				order by coalesce(read_owed_at, grant_owed_at), project_key, id
@@ -286,7 +286,7 @@ type personMark struct {
 	marks   int64
 }
 
-// claimForPerson writes a person's mark on the source, turned off in Settings or not, and claims
+// claimForPerson writes a person's mark on the source and claims
 // its read in the same statement unless a read holds the source and may still ask GitHub
 // (readsEnded). That read keeps its claim, so none of its requests is cut, and claimForPerson
 // answers no claim: the person waits for an answer that covers the mark, and reads the source
@@ -510,7 +510,7 @@ func (i *Importer) readClaimed(claim *readClaim) {
 	i.runAfterRead(claim, err)
 }
 
-// markStale marks, in the database's time, each enabled source with no owed read that no answer of
+// markStale marks, in the database's time, each source with no owed read that no answer of
 // GitHub reached for a day, or that the release before marked by setting succeeded_at to null.
 // While the push intake's hold (PushIntakeHold) is live it leaves out a source whose last read
 // refused its notes (notesRefused), as the release before's pass does: a push, a save or a
@@ -524,7 +524,7 @@ func (i *Importer) markStale(ctx context.Context) {
 		tag, err := tx.Exec(ctx, `
 			with locked as materialized (
 				select project_key, id from architecture_sources
-				where enabled and read_owed_at is null
+				where read_owed_at is null
 				  and not (`+notesRefused+` and exists (select 1 from duty_holds where name = $2 and expires_at > now()))
 				  and (answered_at is null or succeeded_at is null
 				       or answered_at < now() - make_interval(secs => $1::double precision))

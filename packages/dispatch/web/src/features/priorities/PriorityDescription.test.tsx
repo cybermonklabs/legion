@@ -10,6 +10,8 @@ import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import { api } from "../../api/client";
+import type { WriteAnswer } from "../../components/field-arrival";
+import { SAVE_AFTER_MS } from "../../components/InPlaceField";
 import type { CreateEditor } from "../doc/editor";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
@@ -19,8 +21,6 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "../refs/parse-worker-fixture";
-import type { WriteAnswer } from "./field-arrival";
-import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 
 beforeAll(async () => {

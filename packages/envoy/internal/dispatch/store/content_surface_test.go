@@ -51,7 +51,7 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		contentIssueTargetsKeyCase(),
 	}
 	for _, family := range []contentCatalogFamily{
-		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
+		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
 		{"fixed-issue-message-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_ins", "check_result_retractions", "check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "event_write_ids", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "message_block_state", "message_blocks", "message_send_request_keys", "question_owner_revisions", "search_coverage_issues", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_threads"}, contentSeedOverrides, nil, "No request changes the project of an issue, of a message or of a project's document, so a row below one keeps the project it was written with.", ""},
 		{"live-conversation-document-parents", []string{"artifact_deletions", "artifact_retirements", "artifact_version_counts", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_room_state", "document_block_versions", "document_edit_notices", "embedding_window_states", "file_text", "question_document_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"}, conversationSeedOverrides, moveContentConversationDocument, "", ""},
 		{"fixed-post-parents", []string{"agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_send_request_keys", "comment_thread_follows", "comment_watermarks", "definitions", "item_person_mentions", "kept_delivery_expiries", "user_agent_comment_thread_dismissed", "user_ask_snooze", "word_questions", "write_suggestions"}, contentSeedOverrides, nil, "No request gives a comment, an ask or a message another issue or document, so what is made from one keeps its project.", ""},
@@ -59,6 +59,7 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		{"copied-document-and-post-history", []string{"doc_checkpoints", "doc_snapshots", "doc_updates", "outbox_role_copy_expiries", "post_body_history", "project_access_changes"}, contentSeedOverrides, nil, "Document checkpoints, snapshots and updates retain the document protection stamped with their stored bytes; body history retains its post protection, and event-derived rows follow the event's immutable copied home, not a later source move.", ""},
 		{"command-runs-and-plans", []string{"going_events", "going_plan_landings", "going_plan_rows", "going_plans", "going_requests", "going_run_events", "going_run_steps", "going_runs"}, contentSeedOverrides, moveContentCatalogRuns, "", ""},
 		{"personal-state", []string{"user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state"}, contentSeedOverrides, nil, "Personal agent state belongs to its login, not to any project of the session named in its address.", "person:carol"},
+		{"marks-on-an-agent", []string{"user_agents"}, contentSeedOverrides, nil, "A person's marks on an agent belong to the person alone, and no write gives a row another login.", "person:carol"},
 		{"deployment-roster", []string{"route_roster"}, contentSeedOverrides, nil, "The roster is deployment-owned and has no project parent or writing credential.", "deployment"},
 		{"broadcast-writing-credential", []string{"broadcasts"}, contentSeedOverrides, moveContentCatalogBroadcast, "", ""},
 	} {
@@ -92,6 +93,9 @@ func contentCatalogKeyCase(family contentCatalogFamily) rowSecurityKeyCase {
 			identities = contentCatalogIdentities(t, database, tables, owner)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
+			if slices.Contains(tables, "component_facts") {
+				written = map[string]string{"components": `{"digest":"writer update"}`}
+			}
 			for _, table := range tables {
 				if RowSecurityClasses[table].PartitionOf != "" {
 					continue
@@ -270,7 +274,6 @@ var contentOldAssignments = map[string]string{
 	"project_privacy_acks":                "acked_at = acked_at + interval '1 microsecond'",
 	"project_privacy_preparations":        "asked_at = asked_at + interval '1 microsecond'",
 	"project_rank_orders":                 "rank_order = 'board_rank_alone'",
-	"project_role_holder_marks":           "marked_at = marked_at + interval '1 microsecond'",
 	"projects":                            "name = name || ' writer update'",
 	"question_document_revisions":         "weight = weight + 1",
 	"question_owner_revisions":            "weight = weight + 1",
@@ -291,6 +294,7 @@ var contentOldAssignments = map[string]string{
 	"user_agent_reply_read":               "reply_id = '55000000-0000-4000-8000-000000000001'",
 	"user_agent_state":                    "cleared_before = cleared_before + interval '1 microsecond'",
 	"user_agent_thread_dismissed":         "dismissed_at = dismissed_at + interval '1 microsecond'",
+	"user_agents":                         "pinned_at = now()",
 	"user_ask_snooze":                     "snoozed_until = snoozed_until + interval '1 microsecond'",
 	"user_document_reads":                 "version = version + 1",
 	"user_issue_state":                    "pinned = not pinned",
@@ -310,6 +314,9 @@ func contentCatalogIdentities(t *testing.T, database *Store, tables []string, ow
 		}
 		if column, _, found := strings.Cut(assignment, " = "); found && table != "asks" {
 			columns = append(columns, column)
+		}
+		if table == "components" {
+			columns = append(columns, "digest")
 		}
 		key := pgx.Identifier{RowSecurityClasses[table].KeyColumn()}.Sanitize()
 		placement, want := "t."+key+" = $2", "SEEDA"
@@ -777,6 +784,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"user_threads":                {"kind": "'comment'", "thread_id": comment, "project_key": "'SEEDA'", "login": "'carol'"},
 		"user_agent_thread_dismissed": {"message_id": message},
 		"user_agent_pin":              {"login": "'carol'"}, "user_agent_read": {"login": "'carol'"}, "user_agent_reply_read": {"login": "'carol'"}, "user_agent_state": {"login": "'carol'"},
+		"user_agents":                         {"login": "'carol'", "session_id": "'marked-session'", "read_through": "now()"},
 		"comment_acceptances":                 {"comment_id": comment},
 		"comment_send_request_keys":           {"comment_id": comment},
 		"user_agent_comment_thread_dismissed": {"comment_id": comment},

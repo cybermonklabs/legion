@@ -21,6 +21,16 @@ import (
 
 func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t *testing.T) {
 	t.Parallel()
+	for _, address := range []string{"pointers", "node-operations"} {
+		t.Run(address, func(t *testing.T) {
+			t.Parallel()
+			aPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStandingAt(t, address)
+		})
+	}
+}
+
+func aPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStandingAt(t *testing.T, address string) {
+	t.Helper()
 	rig := testserver.NewPremortemRig(t)
 	ctx := context.Background()
 	premortem := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", nil)
@@ -33,8 +43,13 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, written)
 	document := rig.OtherIssueDocumentID
 	appendHandler, appendPID := testserver.OneConnectionHandler(t, rig.Deps)
-	appending := rig.ReasoningRig
-	appending.Handler = appendHandler
+	path, body := rig.Routes.Under(rig.Issue, apitest.NodePath(risk.Address, "pointers")), map[string]any{
+		"kind": graphstore.TuplePreventedBy, "action": "append", "to": rig.OtherIssueCheck,
+	}
+	if address == "node-operations" {
+		body["op"], body["node"] = "pointers", risk.Address
+		path, body = "/api/v2/issues/"+rig.Issue+"/node-operations", map[string]any{"ops": []map[string]any{body}}
+	}
 
 	tx, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {
@@ -48,9 +63,7 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- appending.Post(apitest.NodePath(risk.Address, "pointers"), map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": "append", "to": rig.OtherIssueCheck,
-		}, "alice")
+		answered <- apitest.DispatchRequest(t, appendHandler, http.MethodPost, path, body, "alice")
 	}()
 	appended, early := storetest.WaitForQueuedBehind(t, tx, appendPID, answered)
 	if early {

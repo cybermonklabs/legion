@@ -397,7 +397,7 @@ func composedPreviousDispatchRefusesNewerContent(t *testing.T, current *scratchD
 		Artifact struct{ ID string }
 		Version  struct{ Number int }
 	}
-	dispatchCallAs(t, old.base, http.MethodPost, "/api/v2/issues/ACME-1/artifacts", map[string]string{
+	dispatchCallAs(t, old.base, http.MethodPost, issueDocumentsPath("ACME-1"), map[string]string{
 		"name": "binding.md", "content": compatible,
 	}, &uploaded, asPerson)
 	if uploaded.Artifact.ID == "" || uploaded.Version.Number != 1 {

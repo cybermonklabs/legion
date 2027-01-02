@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 )
 
@@ -21,7 +22,7 @@ func openDocumentsLimitReachesTheService(t *testing.T) {
 		ofTheMemory = memory / docs.OpenDocumentsShare
 	}
 	for value, want := range map[string]int64{"": ofTheMemory, " 8589934592 ": 8 << 30, "1": 1} {
-		documents, _ := newDocumentService(resolveWith(t, map[string]string{name: value}), "", docs.Deps{})
+		documents, _ := newDocumentService(resolveWith(t, map[string]string{name: value}), "", doctext.Go(), docs.Deps{})
 		t.Cleanup(func() {
 			if err := documents.Shutdown(context.Background()); err != nil {
 				t.Errorf("shut the document service down: %v", err)

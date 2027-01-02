@@ -6,7 +6,6 @@ def _bun_store_impl(ctx):
     files = [ctx.actions.declare_file(prefix + path) for path in ctx.attr.files]
     links = [ctx.actions.declare_symlink(prefix + path) for path in ctx.attr.links]
 
-    # Consumers resolve the marker to find the store with package links and files together.
     marker = ctx.actions.declare_file(prefix + ".root")
     outputs = directories + files + links + [marker]
     ctx.actions.run_shell(

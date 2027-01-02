@@ -5,9 +5,9 @@ go_library(
     srcs = [
         "allocate.go",
         "create.go",
+        "list.go",
         "lock.go",
         "plan.go",
-        "probe.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/boardrank",
     visibility = [
@@ -16,7 +16,6 @@ go_library(
     ],
     deps = [
         "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",

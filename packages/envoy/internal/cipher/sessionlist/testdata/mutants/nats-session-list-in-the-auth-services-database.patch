@@ -3,7 +3,7 @@
 # must fail: TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -462,6 +462,11 @@
+@@ -463,6 +463,11 @@
  	fatal(err)
  	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
  	paths.store.PoolReadsByKey = pathPool != login.Pool
@@ -12,6 +12,6 @@
 +		create table if not exists public.session_list_looks (session text primary key, stamp uuid, finished_at timestamptz)`)
 +	fatal(err)
 +	paths.lists.Pool, paths.lists.Schema, paths.lists.Writes = st.Pool, "public", nil
+ 	fatal(paths.endOldPath(ctx, thisStart(), slog.Default()))
  	paths.log()
  	watchPathPool(registry, pathPool, login.Pool)
- 	provider, err := oauth.New(oauth.Config{

@@ -246,6 +246,9 @@ func TestAProjectReleaseCloseIsNoEndAndAnyOtherCloseIsAStop(t *testing.T) {
 	}{
 		{name: "a release a boot ended", team: attestOwnRun, releases: func(t *testing.T, st *store.Store) (int64, *releaseStoppedClaims) {
 			run := startRelease(t, st)
+			if err := st.FinishProjectRelease(t.Context(), run, finishedRelease, time.Now()); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := st.EndProjectReleasesAtBoot(t.Context(), "legion", time.Now()); err != nil {
 				t.Fatal(err)
 			}

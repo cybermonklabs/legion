@@ -263,7 +263,7 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 			if _, got := rig.admits(t, rig.both, tc.number); !slices.Equal(got, tc.targets) {
 				t.Errorf("#%d is of the projects %q, want %q", tc.number, got, tc.targets)
 			}
-			for _, table := range []string{"pull_request_heads", "delivery_pull_requests", "pull_request_items"} {
+			for _, table := range []string{"delivery_pull_requests", "pull_request_items"} {
 				var got bool
 				if err := rig.pool.QueryRow(rig.ctx, `select item_own_claimed from `+table+` where lower(repo) = $1 and number = $2`,
 					gadgetsRepo, tc.number).Scan(&got); err != nil {
@@ -447,8 +447,8 @@ func TestEveryExistingIssueItsWordsNameIsClaimed(t *testing.T) {
 		rig.refresh(t, fake, number)
 		var ownClaimed, wordsUnread, unread bool
 		if err := rig.pool.QueryRow(rig.ctx, `select item_own_claimed, item_words_unread, item_claims_unread
-			from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&ownClaimed, &wordsUnread, &unread); err != nil {
-			t.Fatalf("read head flags of #%d: %v", number, err)
+			from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&ownClaimed, &wordsUnread, &unread); err != nil {
+			t.Fatalf("read the flags of #%d: %v", number, err)
 		}
 		if !ownClaimed || !wordsUnread || unread {
 			t.Errorf("head-only own_decided #%d = (ownClaimed=%t, wordsUnread=%t, unread=%t), want (true, true, false)",

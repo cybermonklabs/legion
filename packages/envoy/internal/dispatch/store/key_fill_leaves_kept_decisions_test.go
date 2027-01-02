@@ -20,6 +20,7 @@ const (
 
 func releaseBeforeKeptDecisionsLeft() RowSecurityList {
 	classes := cloneRowSecurityClasses(RowSecurityClasses)
+	delete(classes, "user_agents")
 	table := classes[keptDecisions]
 	table.Leaving = ""
 	classes[keptDecisions] = table

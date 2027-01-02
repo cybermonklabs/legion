@@ -266,12 +266,12 @@ func (w *releaseWorld) addCase(name, title string, acts ...func(issue string) re
 	var child struct {
 		Key string `json:"key"`
 	}
-	dispatchCall(w.t, w.r.scratch.base, http.MethodPost, "/api/v1/issues", map[string]any{"project": w.r.cfg.Project,
-		"title": name + " sub-item " + strings.ToLower(randomSuffix(w.t)), "parent": issue}, &child)
+	dispatchCall(w.t, w.r.scratch.base, http.MethodPost, "/api/v2/issues", map[string]any{"project": w.r.cfg.Project,
+		"title": name + " sub-item " + strings.ToLower(randomSuffix(w.t)), "parent": issue, "force": true}, &child)
 	if child.Key == "" {
 		w.t.Fatalf("Dispatch created no child under %s", issue)
 	}
-	dispatchCall(w.t, w.r.scratch.base, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "backlog"}, nil)
+	dispatchCall(w.t, w.r.scratch.base, http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{"status": "backlog"}, nil)
 	c := &releaseCase{name: name, issue: issue, token: w.r.token(issue, claim.RoleImplementer)}
 	for _, act := range acts {
 		c.script = append(c.script, act(issue))
@@ -285,7 +285,7 @@ func (w *releaseWorld) addCase(name, title string, acts ...func(issue string) re
 func (w *releaseWorld) seed(c *releaseCase) {
 	t, r := w.t, w.r
 	t.Helper()
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/issues/"+c.issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	task := dispatch.WorkflowTask{ID: "implementer", Role: "implementer", Type: string(stepplan.BuiltinRoles()["implementer"].Type),
 		Agent: "implementer", Needs: []string{}, Merges: new(false)}
 	write := dispatch.TaskPlanWrite{Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{task}}
@@ -446,7 +446,7 @@ func (w *releaseWorld) planDocument(c *releaseCase) *dispatch.PlanDocument {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	dispatchCall(t, w.r.scratch.base, http.MethodPost, "/api/v1/issues/"+c.issue+"/artifacts", map[string]any{"name": "plan.md",
+	dispatchCall(t, w.r.scratch.base, http.MethodPost, issueDocumentsPath(c.issue), map[string]any{"name": "plan.md",
 		"content": ":::plan_task{#implementer}\nImplement the issue.\n:::\n"}, &uploaded)
 	c.document = uploaded.Artifact.ID
 	document, err := w.tasks.PlanDocument(t.Context(), c.document, 1)
@@ -472,8 +472,10 @@ func (w *releaseWorld) removeTask(c *releaseCase) {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	dispatchCall(t, w.r.scratch.base, http.MethodPost, "/api/v1/artifacts/"+c.document+"/edits",
-		map[string]any{"ops": []map[string]string{{"op": "delete", "block": "implementer"}}}, &edited)
+	dispatchCall(t, w.r.scratch.base, http.MethodPost, "/api/v2/artifacts/"+c.document+"/edits", map[string]any{
+		"ops":          []map[string]string{{"op": "delete", "block": "implementer"}},
+		"precondition": map[string]string{"document": documentToken(t, w.r.scratch.base, c.document)},
+	}, &edited)
 	if edited.Version == nil {
 		t.Fatalf("case %s: the edit of the plan document %s wrote no version", c.name, c.document)
 	}
@@ -865,7 +867,7 @@ func (w *releaseWorld) backlogStop() {
 	w.noReadsNoConsent()
 	w.assertHeld(c)
 	stopped := time.Now()
-	dispatchCall(t, w.r.scratch.base, http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]any{"status": "backlog"}, nil)
+	dispatchCall(t, w.r.scratch.base, http.MethodPatch, "/api/v2/issues/"+c.issue, map[string]any{"status": "backlog"}, nil)
 	var ended time.Time
 	var podGone bool
 	if !testwait.Holds(3*time.Minute, proofReleasePoll, func() bool {

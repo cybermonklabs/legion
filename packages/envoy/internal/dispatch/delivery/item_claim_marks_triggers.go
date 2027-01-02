@@ -173,49 +173,10 @@ create or replace function public.pull_request_items_item_heads() returns trigge
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
     insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
-    select distinct new.repo, new.number, lower(stored.head_sha), coalesce(stored.head_ref, ''),
-        regexp_replace(lower(coalesce(stored.read_via, '')), '\.git$', '')
-    from (
-        select h.head_sha, h.head_ref, h.read_via
-        from public.pull_request_heads h
-        where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number
-        union all
-        select f.head_sha, null, (
-            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)
-        from public.pull_request_former_heads f
-        where regexp_replace(lower(f.repo), '\.git$', '') = new.repo and f.number = new.number
-    ) stored
-    where stored.head_sha <> '' and (stored.head_ref is not null or not exists (
-        select from public.pull_request_heads h
-        where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number and lower(h.head_sha) = lower(stored.head_sha)))
+    select distinct new.repo, new.number, lower(h.head_sha), coalesce(h.head_ref, ''), regexp_replace(lower(coalesce(h.read_via, '')), '\.git$', '')
+    from public.pull_request_heads h
+    where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number and h.head_sha <> ''
     on conflict do nothing;
-    return null;
-end $$;
-
-create or replace function public.pull_request_former_heads_item_heads() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-    v_writes jsonb;
-begin
-    if tg_op = 'INSERT' then
-        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(f.repo), '\.git$', ''), 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
-            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
-        into v_writes from new_rows f where f.head_sha <> '';
-    elsif tg_op = 'DELETE' then
-        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(f.repo), '\.git$', ''), 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
-            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
-        into v_writes from old_rows f where f.head_sha <> '' and not exists (select from public.pull_request_items i
-                where i.repo = regexp_replace(lower(f.repo), '\.git$', '') and i.number = f.number);
-    else
-        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(f.repo), '\.git$', ''), 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
-            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
-        into v_writes from (
-            select repo, number, head_sha from new_rows
-            except
-            select repo, number, head_sha from old_rows
-        ) f where f.head_sha <> '';
-    end if;
-    perform public.maintain_pull_request_item_claims(v_writes, true);
     return null;
 end $$;
 
@@ -337,9 +298,6 @@ begin
     ), affected (repo, number) as (
         select regexp_replace(lower(h.repo), '\.git$', ''), h.number from public.pull_request_heads h where h.issue_key = any(v_keys)
         union
-        select regexp_replace(lower(h.repo), '\.git$', ''), h.number from named n join public.pull_request_heads h
-            on public.item_search_hashes(h.item_claim_issue_keys || h.commit_keys || h.commit_trailer_keys) && n.hashes
-        union
         select regexp_replace(lower(d.repo), '\.git$', ''), d.number from public.delivery_pull_requests d where d.issue_key = any(v_keys)
         union
         select regexp_replace(lower(d.repo), '\.git$', ''), d.number from named n join public.delivery_pull_requests d
@@ -411,7 +369,6 @@ type itemClaimTrigger struct {
 
 var itemClaimTriggers = []itemClaimTrigger{
 	{"pull_request_heads", "pull_request_heads_item_claims", []string{"insert", "update", "delete"}},
-	{"pull_request_former_heads", "pull_request_former_heads_item_heads", []string{"insert", "update", "delete"}},
 	{"delivery_pull_requests", "delivery_pull_requests_item_claims", []string{"insert", "update", "delete"}},
 	{"issue_external_links", "issue_external_links_item_claims", []string{"insert", "update", "delete"}},
 	{"workflow_task_pull_requests", "workflow_task_pull_requests_item_claims", []string{"insert", "update", "delete"}},

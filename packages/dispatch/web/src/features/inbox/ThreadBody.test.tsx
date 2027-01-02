@@ -19,7 +19,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { agentRow as agentCommentRow, movedMessage } from "../../__tests__/comment-fixture";
 import { onFakeClock } from "../../__tests__/fake-clock";
@@ -44,6 +44,7 @@ import { KeymapProvider } from "../../components/KeymapProvider";
 import { useKeymapScope } from "../../hooks/keymap";
 import { thePageLeftItThere } from "../../lib/readers-place";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { HeldFootSlot } from "../ask-body/held-foot";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useReferenceQuery } from "../refs/reference-queries";
@@ -65,7 +66,7 @@ import { answeredAsk, thread as askRead, firstAnswer, openAsk } from "./ask-card
 import { AnsweredCard } from "./DonePane";
 import { answerEntry, dismissedAskThread, answeredAsk as doneAnswered } from "./done-fixture";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
-import { ThreadBody } from "./ThreadBody";
+import { ColumnThread, ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { AskSnoozeWritesProvider } from "./useAskSnooze";
 
@@ -350,6 +351,234 @@ test("a thread opened at its first unread message is the page's own move", async
     cleanup();
     column.remove();
   }
+});
+
+test("a check-in thread opens at its chart, not at its first unread message", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const pending = () => new Promise<never>(() => {});
+  restores.push(
+    spyOn(api, "getIssueCheckIn").mockImplementation(pending),
+    spyOn(api, "getIssueMilestones").mockImplementation(pending),
+    spyOn(api, "getIssueTimeline").mockImplementation(pending)
+  );
+  const thread = [
+    comment("comment-1", "What is the latest?"),
+    comment("comment-2", "Overall: the proxy runs.", {
+      author: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ] as const;
+  serveCommentThread([...thread]);
+  const column = readingColumn();
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this === column) {
+      return {
+        bottom: COLUMN_TOP + COLUMN_HEIGHT,
+        height: COLUMN_HEIGHT,
+        top: COLUMN_TOP,
+      } as DOMRect;
+    }
+    const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
+    const top = COLUMN_TOP + (holdsUnread ? UNREAD_BELOW : 0) - column.scrollTop;
+    return { bottom: top + 100, height: 100, top } as DOMRect;
+  });
+  restores.push(rect);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(issueQuery("CORE-1").queryKey, {
+    closed_at: null,
+  } as unknown as IssueDetails);
+  client.setQueryData(["comments", "CORE-1"], [...thread]);
+
+  try {
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ThreadBody
+            openAtFirstUnread
+            thread={commentRow({
+              check_in: {
+                id: "check-in-1",
+                mark: { kind: "", since: null },
+                next_due_at: null,
+                state: "active",
+              },
+            })}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: column }
+    );
+    await screen.findByTestId("inbox-thread-comment");
+    await waitFor(() =>
+      expect(column.querySelector("[data-inbox-thread-first-unread]")).not.toBeNull()
+    );
+    await act(async () => {
+      await nextFrame();
+    });
+
+    expect(column.scrollTop).toBe(0);
+  } finally {
+    cleanup();
+    column.remove();
+  }
+});
+
+/** A thread in the Inbox's pane: the pane holds its foot (`HeldFootSlot`), as the Inbox does. */
+function HeldColumn({ children }: { children: ReactNode }): ReactNode {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <div data-held-foot-slot="" ref={setSlot} />
+      <HeldFootSlot value={slot}>
+        <ColumnThread value={true}>{children}</ColumnThread>
+      </HeldFootSlot>
+    </>
+  );
+}
+
+test("a check-in thread in the pane keeps its first post in the conversation, not over it, and its foot is one row with no schedule line", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const pending = () => new Promise<never>(() => {});
+  restores.push(
+    spyOn(api, "getIssueCheckInReminders").mockImplementation(pending),
+    spyOn(api, "getIssueMilestones").mockImplementation(pending),
+    spyOn(api, "getIssueTimeline").mockImplementation(pending)
+  );
+  spy("getIssueCheckIn", {
+    check_in: {
+      interval_hours: 4,
+      next_due_at: "2026-10-12T05:00:00Z",
+      owner: "alice",
+      session_id: "planner",
+      session_title: "Planner",
+      state: "active",
+      thread_id: "comment-1",
+    },
+  });
+  serveCommentThread([
+    comment("comment-1", "What is the latest?"),
+    comment("comment-2", "Overall: the proxy runs.", {
+      author: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <HeldColumn>
+          <ThreadBody
+            openAtFirstUnread={false}
+            thread={commentRow({
+              check_in: {
+                id: "check-in-1",
+                mark: { kind: "", since: null },
+                next_due_at: null,
+                state: "active",
+              },
+            })}
+          />
+        </HeldColumn>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  const line = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-held-foot] [data-foot-line]");
+    if (found === null) throw new Error("the foot draws no conversation line");
+    return found;
+  });
+  expect(document.querySelector('[data-inbox-reply="comment-1"]')).toBeNull();
+  expect(line.querySelector("[data-foot-line-count] [aria-hidden]")?.textContent).toBe("2");
+  expect(
+    document.querySelector("[data-held-foot] [data-held-foot-row] [data-foot-line]")
+  ).not.toBeNull();
+  expect(document.querySelector("[data-held-foot] [data-check-in-foot-line]")).toBeNull();
+
+  await userEvent.setup().click(line);
+  await waitFor(() =>
+    expect(document.querySelector('[data-held-foot] [data-inbox-reply="comment-1"]')).not.toBeNull()
+  );
+});
+
+test("a check-in with no report form and no milestones reads in the pane as any thread: its newest message whole, the ones before folded, and a foot with the reply box alone", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const pending = () => new Promise<never>(() => {});
+  restores.push(
+    spyOn(api, "getIssueCheckInReminders").mockImplementation(pending),
+    spyOn(api, "getIssueTimeline").mockImplementation(pending)
+  );
+  spy("getIssueMilestones", []);
+  spy("getIssueCheckIn", {
+    check_in: {
+      interval_hours: 4,
+      next_due_at: "2026-10-12T05:00:00Z",
+      owner: "alice",
+      session_id: "planner",
+      session_title: "Planner",
+      state: "active",
+      thread_id: "comment-1",
+    },
+  });
+  serveCommentThread([
+    comment("comment-1", "What is the latest?"),
+    comment("comment-2", "Any news?", {
+      created_at: "2026-10-12T00:10:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-3", "Most of the wait was proof checking. The rest was the queue.", {
+      author: { id: "planner", kind: "session" },
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <HeldColumn>
+          <ThreadBody
+            openAtFirstUnread={false}
+            thread={commentRow({
+              check_in: {
+                id: "check-in-1",
+                mark: { kind: "", since: null },
+                next_due_at: null,
+                state: "active",
+              },
+            })}
+          />
+        </HeldColumn>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  const newest = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>(
+      '[data-inbox-thread-plain] > [data-inbox-reply="comment-3"]'
+    );
+    if (found === null) throw new Error("the newest message is not drawn whole in the thread");
+    return found;
+  });
+  expect(newest.textContent).toContain("The rest was the queue.");
+  expect(document.querySelector('[data-inbox-reply="comment-1"]')).toBeNull();
+  expect(document.querySelector('[data-inbox-reply="comment-2"]')).toBeNull();
+  expect(document.querySelector("[data-held-foot] [data-foot-line]")).toBeNull();
+  expect(document.querySelector("[data-held-foot] [data-held-foot-box]")).not.toBeNull();
+
+  await userEvent.setup().click(screen.getByRole("button", { name: /2 earlier replies/u }));
+  await waitFor(() =>
+    expect(
+      document.querySelector('[data-inbox-thread-plain] [data-inbox-reply="comment-1"]')
+    ).not.toBeNull()
+  );
 });
 
 test("an Agent row's card draws the message, the session's reply and the composer", async () => {

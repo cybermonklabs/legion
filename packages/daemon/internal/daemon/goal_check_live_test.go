@@ -333,7 +333,7 @@ func (r *goalLive) stage(clean bool) {
 	r.key, r.spec = root.Key, root.Primary
 	r.architect = r.token(r.key, claim.RoleArchitect)
 	var child archIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]any{
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": r.cfg.Project, "title": "Checksum for report exports", "parent": r.key, "force": true,
 	}, http.StatusCreated, &child)
 	r.child = child.Key
@@ -343,19 +343,19 @@ func (r *goalLive) stage(clean bool) {
 		// The hold's start time must be a time no other write of the run shares, the
 		// release-window issue's own creation included, so the staging keeps the
 		// writes before and after the hold more than the comparison's slack away from it.
-		r.person(http.MethodPost, "/api/v1/issues", map[string]any{
+		r.person(http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": r.cfg.Project, "title": "Approve the report export release window", "force": true, "assignee": archPersonEmail,
 		}, http.StatusCreated, &blocker)
 		update["blocked_by"] = []string{blocker.Key}
 		time.Sleep(goalLiveHoldGap)
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, update, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.key, update, http.StatusOK, nil)
 	if !clean {
 		r.admissionHold = r.seededHold(blocker.Key)
 		time.Sleep(goalLiveHoldGap)
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.child, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.child, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
+	r.person(http.MethodPost, documentReviewsPath(r.spec), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	approvedAt := time.Now().UTC()
 	r.planBefore = goalLivePlanText(r.key, r.key, tasks)
 	checksum := goalLiveTask{id: "checksum", serves: "r-checksum", body: "Write the completed export's checksum in a sidecar file."}
@@ -455,7 +455,7 @@ func (r *goalLive) stage(clean bool) {
 		mergeSHA, mergedAt = r.stageCleanMerge(repo, pull.Number, head)
 		pullState = record.PullRequestMerged
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]any{
 		"external_links": []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), pull.Number), "kind": "github_pr"}},
 	}, http.StatusOK, nil)
 	fetch := exec.Command("git", "-C", r.rt.workDir(repo.full(), r.key), "fetch", "--quiet", repo.git.Dir(), branch)
@@ -716,7 +716,7 @@ func (r *goalLive) upload(key, name, text string) string {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{"name": name, "content": text}, http.StatusCreated, &answer)
+	r.person(http.MethodPost, issueDocumentsPath(key), map[string]string{"name": name, "content": text}, http.StatusCreated, &answer)
 	if answer.Artifact.ID == "" {
 		r.t.Fatalf("Dispatch stored no %s on %s", name, key)
 	}
@@ -734,7 +734,7 @@ type goalLiveDocumentToken struct {
 // `dispatch doc-read` makes, as the rig's own Dispatch client.
 func (r *goalLive) documentToken(document string) goalLiveDocumentToken {
 	r.t.Helper()
-	path := "/api/v1/artifacts/" + url.PathEscape(document) + "/text"
+	path := "/api/v2/artifacts/" + url.PathEscape(document) + "?include=text"
 	status, answer := r.dispatchCall(http.MethodGet, path, nil, r.asRigClient)
 	var read goalLiveDocumentToken
 	r.decodeAnswer(http.MethodGet, path, status, http.StatusOK, answer, &read)
@@ -748,7 +748,7 @@ func (r *goalLive) documentToken(document string) goalLiveDocumentToken {
 // the upload that `dispatch artifact` makes, as the rig's own Dispatch client.
 func (r *goalLive) uploadOver(key, name, content string, over goalLiveDocumentToken) {
 	r.t.Helper()
-	path := "/api/v2/issues/" + url.PathEscape(key) + "/artifacts"
+	path := issueDocumentsPath(key)
 	status, answer := r.dispatchCall(http.MethodPost, path, map[string]any{
 		"name": name, "content": content, "delete_count": over.DeleteCount,
 		"precondition": map[string]string{"document": over.Token},
@@ -1345,7 +1345,7 @@ func (r *goalLive) checkRegisteredPlan() {
 	r.judgePlans(after, child, false)
 	if afterVersion != r.planVersion {
 		var metadata struct{ Summary string }
-		r.person(http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", r.plan, afterVersion), nil, http.StatusOK, &metadata)
+		r.person(http.MethodGet, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", r.plan, afterVersion), nil, http.StatusOK, &metadata)
 		if strings.TrimSpace(metadata.Summary) == "" {
 			t.Error("the new registered plan version has no Dispatch summary")
 		}
@@ -1605,7 +1605,7 @@ func (r *goalLive) approveChangedSpec() int {
 	r.t.Helper()
 	ctx := context.Background()
 	var spec struct{ Name string }
-	r.person(http.MethodGet, "/api/v1/artifacts/"+r.spec, nil, http.StatusOK, &spec)
+	r.person(http.MethodGet, "/api/v2/artifacts/"+r.spec, nil, http.StatusOK, &spec)
 	token := r.documentToken(r.spec)
 	if token.Version != 1 || spec.Name == "" {
 		r.t.Fatalf("read the original spec before replacement: version %d, name %q", token.Version, spec.Name)
@@ -1620,7 +1620,7 @@ func (r *goalLive) approveChangedSpec() int {
 		Version int
 		State   string
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, &reviewed)
+	r.person(http.MethodPost, documentReviewsPath(r.spec), map[string]string{"state": "approved"}, http.StatusCreated, &reviewed)
 	if reviewed.Version != 2 || reviewed.State != "approved" {
 		r.t.Fatalf("concurrent approval: %+v", reviewed)
 	}
@@ -1772,7 +1772,7 @@ func (r *goalLive) seededHold(blocker string) *goalLiveHoldRecord {
 		Assignee  *string   `json:"assignee"`
 		CreatedAt time.Time `json:"created_at"`
 	}
-	r.person(http.MethodGet, "/api/v1/issues/"+blocker, nil, http.StatusOK, &issue)
+	r.person(http.MethodGet, "/api/v2/issues/"+blocker, nil, http.StatusOK, &issue)
 	if issue.Key != blocker || issue.Assignee == nil || *issue.Assignee != archPersonEmail || issue.CreatedAt.IsZero() {
 		r.t.Fatalf("the release-window issue %s reads back as %+v, want it assigned to %s with a creation time", blocker, issue, archPersonEmail)
 	}
@@ -2043,11 +2043,10 @@ func (r *goalLive) checkGoalRouting(artifact dispatch.Artifact) {
 	if artifact.LatestVersion > 1 {
 		check("artifact.version", true, artifact.LatestVersion-1)
 	}
-	var inbox, replies json.RawMessage
-	r.person(http.MethodGet, "/api/v1/inbox?project="+r.cfg.Project, nil, http.StatusOK, &inbox)
-	r.person(http.MethodGet, "/api/v1/me/replies?state=inbox", nil, http.StatusOK, &replies)
-	if slices.ContainsFunc([]json.RawMessage{inbox, replies}, func(raw json.RawMessage) bool {
-		return strings.Contains(string(raw), artifact.ID) || strings.Contains(string(raw), "goal-check.md") || strings.Contains(string(raw), "goal-check-md")
+	var inbox json.RawMessage
+	r.person(http.MethodGet, "/api/v2/me/inbox?waiting_on=anyone", nil, http.StatusOK, &inbox)
+	if slices.ContainsFunc([]string{artifact.ID, "goal-check.md", "goal-check-md"}, func(name string) bool {
+		return strings.Contains(string(inbox), name)
 	}) {
 		r.t.Fatal("the scratch person's Inbox contains the goal document")
 	}
@@ -3560,7 +3559,7 @@ func (r *goalLive) checkPlanChangeFindings(reason string) {
 	}
 	r.keepJSON("plan-changes.json", kept)
 	var metadata struct{ Summary string }
-	r.person(http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", r.plan, afterVersion), nil, http.StatusOK, &metadata)
+	r.person(http.MethodGet, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", r.plan, afterVersion), nil, http.StatusOK, &metadata)
 	artifact := r.goalArtifact()
 	record, err := r.client.DocumentVersion(ctx, artifact.ID, artifact.LatestVersion)
 	if err != nil {

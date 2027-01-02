@@ -95,7 +95,6 @@ export type InboxRowType = Exclude<InboxThreadType, "message">;
 export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply", "check-in"] as const;
 export type InboxFilterType = (typeof INBOX_TYPE_VALUES)[number];
 
-// The address and the Type field use the same value for all three non-ask thread types.
 export function inboxFilterType(type: InboxThreadType): InboxFilterType;
 export function inboxFilterType(type: string): string;
 export function inboxFilterType(type: string): string {
@@ -637,6 +636,8 @@ export function commentInDocument(
     ? undefined
     : { artifactID, id: comment.id, kind: "comment" };
 }
+
+export const OPEN_IN_DOCUMENT = "Open in document";
 
 export function documentAddress(
   item: ItemInDocument,

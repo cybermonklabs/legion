@@ -70,7 +70,7 @@ func (s *stay) failQueueRead(t *testing.T) {
 
 func published(t *testing.T, h *mergewindowtest.Harness, head string) (conclusion, title string, id int64, ok bool) {
 	t.Helper()
-	err := h.Store.Pool.QueryRow(t.Context(), `select conclusion, title, check_run_id from merge_window_verdicts where repo = $1 and head_sha = $2`,
+	err := h.Store.Pool.QueryRow(t.Context(), `select conclusion, title, check_run_id from check_run_verdicts where repo = $1 and head_sha = $2`,
 		mergewindowtest.Repo, head).Scan(&conclusion, &title, &id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", 0, false
@@ -316,7 +316,7 @@ func TestAQueueStayReplacesALegacyUnreadSuccessUntilTheQueueIsRead(t *testing.T)
 	old.Method = http.MethodPatch
 	old.Title = "Could not judge, holds nothing: GitHub not read since " + h.Clock.Now().UTC().Format(time.RFC3339)
 	h.GitHub.LandLatePatch(old)
-	h.Exec(`update merge_window_verdicts set title = $3 where repo = $1 and head_sha = $2`, mergewindowtest.Repo, x.p, old.Title)
+	h.Exec(`update check_run_verdicts set title = $3 where repo = $1 and head_sha = $2`, mergewindowtest.Repo, x.p, old.Title)
 
 	s := &stay{pair: x}
 	s.failQueueRead(t)
@@ -380,8 +380,8 @@ func landLegacyUnreadPatch(t *testing.T, h *mergewindowtest.Harness, run mergewi
 	run.Title = "Could not judge, holds nothing: GitHub not read since " + h.Clock.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
 	h.GitHub.LandLatePatch(run)
 	requireLatestPublication(t, h, run.Head, "success", run.Title)
-	tag := h.Exec(`insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved)
-		values ('installation:1', $1, $2, $3, true)`, h.Clock.Now().Add(-time.Minute), mergewindowtest.Repo, run.Head)
+	tag := h.Exec(`insert into check_run_post_attempts (installation, attempted_at, repo, head_sha, check_name, unresolved)
+		values ('installation:1', $1, $2, $3, 'merge-window', true)`, h.Clock.Now().Add(-time.Minute), mergewindowtest.Repo, run.Head)
 	if tag.RowsAffected() != 1 {
 		t.Fatalf("the lost output patch left %d outstanding intents, want one", tag.RowsAffected())
 	}
@@ -434,7 +434,7 @@ func TestAnUnreadPublicationCannotSettleALowerLayerUnderTheQueueCap(t *testing.T
 				old.Conclusion, old.Title = tc.conclusion, tc.title
 				h.GitHub.LandLatePatch(old)
 				requireLatestPublication(t, h, lower, tc.conclusion, tc.title)
-				if n := h.Exec(`update merge_window_verdicts set conclusion = $3, title = $4
+				if n := h.Exec(`update check_run_verdicts set conclusion = $3, title = $4
 					where repo = $1 and head_sha = $2`,
 					mergewindowtest.Repo, lower, tc.conclusion, tc.title).RowsAffected(); n != 1 {
 					t.Fatalf("seeded %d previous settlements, want one", n)
@@ -442,7 +442,7 @@ func TestAnUnreadPublicationCannotSettleALowerLayerUnderTheQueueCap(t *testing.T
 			}
 
 			if tc.unconfirmed {
-				if n := h.Exec(`update merge_window_verdicts set confirmed = false where repo = $1 and head_sha = $2`,
+				if n := h.Exec(`update check_run_verdicts set confirmed = false where repo = $1 and head_sha = $2`,
 					mergewindowtest.Repo, lower).RowsAffected(); n != 1 {
 					t.Fatalf("marked %d prior successful publications unconfirmed, want one", n)
 				}

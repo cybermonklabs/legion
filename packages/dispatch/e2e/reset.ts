@@ -65,7 +65,6 @@ const tables = [
   "ci_repair_passes",
   "ci_repair_turns",
   "ci_loss_recovery",
-  "ci_loss_interior_scan",
   "ci_head_evidence",
   "pull_request_event_window_checks",
   "pull_request_window_check_first_reads",
@@ -80,6 +79,7 @@ const tables = [
   "user_agent_reply_read",
   "user_agent_thread_dismissed",
   "user_agent_comment_thread_dismissed",
+  "user_agents",
   "user_threads",
   "events",
   "session_titles",
@@ -137,6 +137,7 @@ const tables = [
   "file_text_search_owed",
   "search_term_queue",
   "document_search",
+  "document_words",
   "search_records",
   "embeddings",
   "embedding_window_states",
@@ -156,11 +157,8 @@ const tables = [
   "reference_excerpt_owed",
   "refs_forms_owed",
   "table_copy_open",
-  // kept for one release: decisions-ref-repair
   "refs_decisions_forms_owed",
-  // kept for one release: decisions-ref-repair
   "refs_decisions_forms_seed_owed",
-  // kept for one release: store-forms-ref-repair
   "refs_store_forms_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
@@ -271,11 +269,8 @@ const tablesIfPresent = [
   "ask_rewrites",
   "definitions",
   "issue_task_progress_rules",
-  // kept for one release: result-forms-ref-repair
   "refs_result_forms_owed",
-  // kept for one release: one-source-ref-repair
   "refs_one_source_owed",
-  // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
   "merge_bot_build_journal",
   "merge_bot_first_readiness",
@@ -296,10 +291,6 @@ const tablesIfPresent = [
   "merge_bot_tree_claims",
   "merge_bot_tree_checks",
   "merge_bot_stagings",
-  "merge_bot_runner_event_failures",
-  "merge_bot_runner_events_parked",
-  "merge_bot_runner_events",
-  "merge_bot_runner_event_positions",
   "pull_request_commit_read_heads",
 ];
 
@@ -371,7 +362,7 @@ function scopedTables(): string {
 const rowLocked = ["meaning_vectors"];
 
 const keptBuildAssets =
-  "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
+  "`migrate` publishes each build's assets here once, before its server starts (migration 0136), and in two-process mode each server answers the other build's chunks from here: a reset must not delete what those runs published";
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/search/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
@@ -422,22 +413,22 @@ const kept: Readonly<Record<string, Kept>> = {
   server_process_excerpts_owed_by_document: {
     class: "server",
     reason:
-      "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
+      "a row of each live server process that the database keeps with its server_processes row for an older build that serves beside it (migration 20270101033000): emptied, each version that owes its document would also set every mention row null in that build",
   },
   server_process_fence_protocols: {
     class: "server",
     reason:
-      "each live server process's registration that it checks the Legion fence (migration 20261202165325), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before the fence, and every raise of a fence would answer 503 FENCE_NOT_CHECKED (internal/dispatch/processes)",
+      "a row of each live server process that the database keeps with its server_processes row for an older build that serves beside it (migration 20270101033000): emptied, every raise of a fence would answer 503 FENCE_NOT_CHECKED in that build",
   },
   server_process_keyword_spec_vectors: {
     class: "server",
     reason:
-      "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
+      "a row of each live server process that the database keeps with its server_processes row for an older build that serves beside it (migration 20270101033000): emptied, the keyword table's pass would narrow nothing in that build",
   },
   server_process_rank_lock_order: {
     class: "server",
     reason:
-      "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
+      "a row of each live server process that the database keeps with its server_processes row for an older build that serves beside it (migration 20270101033000): emptied, each move between equal neighbours would answer 409 RANK_CONTENDED in that build",
   },
   server_process_search_upkeep: {
     class: "server",
@@ -462,12 +453,12 @@ const kept: Readonly<Record<string, Kept>> = {
   server_process_mergeable_barriers: {
     class: "server",
     reason:
-      "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
+      "no release from v92.0.0 on writes a row, and each one still deletes its own process's, so the table stays while one of them can run; the database deletes a row that is left with its server_processes row (migration 20270101033000)",
   },
   server_process_version_forms: {
     class: "server",
     reason:
-      "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
+      "a row of each live server process that the database keeps with its server_processes row for an older build that serves beside it (migration 20270101033000): emptied, the version pass would store no delta row in that build",
   },
   workflow_task_readiness_repositories: {
     class: "server",
@@ -584,12 +575,12 @@ const kept: Readonly<Record<string, Kept>> = {
   },
   schema_migrations: {
     class: "server",
-    reason: "the schema's own rows: boot applies every version it does not hold",
+    reason: "the schema's own rows: `migrate` applies every version it does not hold",
   },
   release_pass_receipts: {
     class: "server",
     reason:
-      "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready where DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project (internal/dispatch/readiness)",
+      "written only by the release passes of `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a server started without a migrate run, at not ready where DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project (internal/dispatch/readiness)",
   },
   search_word_counts: { class: "restored", reason: keptWordCounts },
   search_word_projects: { class: "restored", reason: keptWordCounts },
@@ -634,10 +625,10 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
   },
-  // kept for one release: one-source-ref-repair
   refs_one_source_seed_cursor: {
     class: "server",
-    reason: "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
+    reason:
+      "no server of this build reads it, and the release before's forms duty would start its stored-edge repair again from an emptied one",
   },
   qualified_need_legacy_instances: {
     class: "server",
@@ -1077,13 +1068,8 @@ async function resetDatabaseOnce(): Promise<void> {
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
         -- delivery tables log their own deletions into delivery_changes, a delete of a text's
         -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
-        -- text or a document queues search_items_queue and search_term_queue. So a pass that
-        -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
-        -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
-        -- 20261126040100, refs_forms_owed_store_relay, migration 20261206140100, and
-        -- refs_forms_owed_result_relay, migration 20261211023100): each relay writes its queue
-        -- only for a source that still exists, so once the sources are gone a later pass empties
-        -- what it wrote.
+        -- text or a document queues search_items_queue. So a pass that emptied a table whose
+        -- deletion fires one (pg_trigger's tgtype bit 8) probes again.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;

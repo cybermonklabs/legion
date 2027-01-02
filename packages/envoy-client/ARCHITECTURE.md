@@ -641,6 +641,23 @@ Each host supplies the session identity, working directory and shell environment
   The library leaves the list out of an answer that changes nothing in the last one that it gave, so the host keeps that one (`listOfLibrary`) and ends the topic only where the saved list lacks it too, since another process can have saved an older or a newer one.
   Where another process follows a topic on the relay after the list was saved, nothing tells this process, so its next registration asks.
 
+- An ask for a topic that Envoy takes off while the ask is under way is not saved, and it does not go to Envoy (`takenOffIn` in `src/host/session-mail-news.ts`).
+  A registration picks its topics from a list that it has read before, and by the save the agent can have read that the session does not follow the topic.
+  The rule rests on what the process knew at the pick (`sync` gives it back), and not on the list at the save, since the removal can be saved between the two, and a tool of the agent can read the list again there.
+  Where such a read has ended the topic before the save, the registration does not make it known again, so an ask from after that read is a new wish.
+  In Oh My Pi, an ask of the agent or of a task subagent, and Legion's ask for a topic of a role, therefore read the list before they begin.
+  An ask of the agent or of a subagent reads it once more when it begins: a removal that the first read finds is older than the ask, and one that only the second finds is told as a refusal.
+  A start of Oh My Pi reads it before it takes its saved topics, since it can then wait for the holder of its role, and a removal from that time needs a list to be compared with.
+  In Claude Code an ask of the agent can wait for an earlier registration or for the stop, so its time decides: one from before the removal ends with it, and a later one is a new wish.
+  An ask from before the native path ends with the removal where the session's records had it already (`savedHere`).
+  At a stop nothing looks again between the read and the append, so a removal that is saved between them loses to an ask that waits.
+  The session's own unfollow does not count, so an ask that follows it is saved.
+  A person's removal that comes as a message of Dispatch is saved as the session's own unfollow, so an ask that is saved after it brings the topic back.
+  A topic that only Envoy's list lacks still stands in the saved one, so its ask is saved too.
+  The append looks again, since another process of the session can save the removal after the first look.
+  Each refused append leaves out at least one ask, so there is at most one refusal for each, and the asks that are left are saved.
+  The host then ends the topic at once, and the tool's answer names it as refused.
+
 - Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts for the next list (`standing` in `stepOfNews`).
   The topic was followed on the relay since, and an older open follow would keep it against a person who takes it off.
   An open unfollow does not count either where a later open change of the topic is a follow, also where the same news answers that follow.
@@ -726,6 +743,7 @@ Each host supplies the session identity, working directory and shell environment
 
 - A session that ran on the relay without a topic has an empty list after its move, not a lost one (`relayHadNoTopic`).
   The position that the relay saves says so, and only where the records were never lost and no name of a topic waits.
+  The save of that empty list looks again, since a follow can have been saved after the first look.
 
 - On the native path only a `save` of the library ends `wholeListAsked` (`wholeList: "over"`): by `listAskIsOver`, or by a list whose gap has `followsSlept`.
   A gap of a page does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
@@ -760,6 +778,26 @@ Each host supplies the session identity, working directory and shell environment
   Where Envoy has lost its list, a start sends the saved one in its place, and that would bring back mail of a topic that the agent takes for closed.
   The list keeps its `at`, since Envoy judges it by its number and never by its topics, and without the number it could not tell that a list was lost.
   The library's own copy of the list follows the same rule (`afterSave` in `src/native/session-news.ts`).
+
+- The record keeps the last answer of the sign-in that carried a number, with the path that it named (`pathAnswer`).
+  The sign-in counts the moves of a session, so an answer that puts it on the other path with a lower number comes from a sign-in that has lost moves, and so does the old path with the number 0 for a session that stood on the native one.
+  Its mail stays on the path that it left, so the host tells the agent that messages may be missing (`src/host/path-loss.ts`).
+  The line also names each replaced session in the record (`replaces`) whose mail Envoy has not answered for.
+  Where a person went back to such a session and left it again, its newer end says whether its agent was told already (`owesNoLoss`), and it counts as native where either stay was.
+  Only a program with the native path's servers saves those names, so after a `/clear` in a program without them the new session hears nothing of the earlier one's mail.
+  The notice is saved in one write with the answer and shows on either path, also in a program without the native path's servers (`createRelayLosses`).
+  It stays owed until it stands in the agent's conversation, and after that no start repeats it.
+  A second loss after a new stay on the native path is told again.
+  Each answer names its session, and one that comes before that session's own records are open waits in memory until they are.
+  A store that wrote first would make the record look like one that had begun already, and a fork would then not take over the topics of its parent.
+  An answer without a number tells nothing.
+  An answer without one that opens the native path begins a new stay there.
+
+- Four cases of that notice stay open.
+  An answer without a number that names the native path counts as a stay there from the moment it comes, also while the session still waits for its delivery modes and has not opened the path: a later loss can then be told although no mail was lost.
+  Two processes of one session save their answers in the order of their writes, which need not be the order in which the sign-in gave them: a loss can then be told once too often or not at all.
+  Codex cuts a long line, so with very many replaced sessions the last ones are not named.
+  A replaced session whose record could not be read counts as one that can still have mail, so the line can name it although it had none.
 
 - A line on missing mail that begins at `recordLostAt` says "or earlier", since the host only noticed the loss then.
   So does one that begins at the first opening of the mail, except in a new session: Envoy names the last handled message only later, and until then the record can turn out to be incomplete.
@@ -941,7 +979,7 @@ A conclusion such as "lost" or "a `read` is due" is right only until the next ev
 | New rights that no answer has proved yet, after a `not_allowed` | The answer to a claim, or a `read` that does not name this session's own lease |
 | Since when a wanted role is not held and the host has heard nothing of it | A hold, a word to the host, a new word of the host, or an answer that still names the holder for whom the role is pending |
 | The rights refuse the role | New rights alone. The mode of a release is a fact of its own: a refusal makes it `release`, and a hand-back after that counts again |
-| Why a `read` is due: a loss, a refusal, a heartbeat, a question of the host | For each reason, a definite answer to a `read` that went out later. The answer to a claim that counts ends the loss and the heartbeat too |
+| Why a `read` is due: a loss, a refusal, a heartbeat, a question of the host | For each reason, a definite answer to a `read` that went out later. An `unavailable` with the epoch of a holder answers the host's question too. The answer to a claim that counts ends the loss and the heartbeat too |
 | At which heartbeat a slow look at a role that the host has given up was due last | A `read` that goes out after it. A later heartbeat takes its place |
 | How long each kind of call pauses, and since when it has had no answer | Its own kind of call alone |
 | What the host heard last, and after which of its words | A word to the host |
@@ -1021,7 +1059,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   Where the host has let the role go, or the epoch of that answer is over, that epoch is released, also a newer one than that of the `done`.
   Where the host wants the role again, a newer epoch is its new hold and stays.
 
-- A claim by force for which the host names no epoch takes the role only where nobody has it.
+- A claim by force for which the host names no epoch takes the role only where nobody has it, or from a holder in doubt whose epoch a `read` has named.
   A `read` goes first, and the claim goes directly after the answer that nobody has the role, with no other call or word between.
   The claim names the epoch of that `read`, also an older one than the newest, and also where the `read` shows the session's own lease as handed back.
   So a claim that arrives late takes the role from nobody who came after that `read`.
@@ -1043,6 +1081,12 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   The same holds for a `read` that gives an epoch while the soft claim waits.
   So is the claim after a `read` that names somebody with an older epoch while the session holds the role.
   A host that wants to take the role from its holder names the epoch that `holder` gave it.
+  The service can answer a `read` with `unavailable` and the epoch of a holder, where it cannot say whether that holder runs or whether the session may see it.
+  Then the claim goes at once with that epoch, as if the host had named it, since the wait of that answer holds back only the next `read`.
+  An epoch older than the newest one that the library knows counts only where the `read` went out after the library had learned that newest one: the service itself goes by an older lease then.
+  Where a claim for the same word has no answer yet, or the epoch is the session's own, the wish goes on as a soft one.
+  So does a wish whose soft claim has to wait: no claim by force without an epoch follows it any more.
+  `holder` hands such an answer on to the host, which hears of no holder by it.
 
 - Another session keeps the role where it is `live`, has not handed the role back and is not the program's last session.
   From any other holder a soft claim wins, at the latest five minutes after a hand-back, so a `read` that names one ends no wish.
@@ -1927,9 +1971,9 @@ Where a pause of the library can have caused a delay, the judge counts it as one
 By itself the test plays single events, and `bun_test_native_session_events` does so in shares with each change.
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
 The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`, `bun_test_native_session_long` and `bun_test_native_session_search`.
-The number of shares is no multiple of the number of starts: each share would play one start alone then, and those of the slow starts would run out of time.
-No wildcard runs it, because all shares together take about four hours of CPU time.
-`LEGION_TEST_SESSION_DEPTH=3` plays every order of three from five of the starts, about three and a half hours of CPU time.
+It has 601 shares, a prime, so each share plays rows of many starts and the slow starts don't fill one that has to end within the 60 seconds of a target.
+No wildcard runs it, because all shares together take about three and a half hours of CPU time.
+`LEGION_TEST_SESSION_DEPTH=3` plays every order of three from five of the starts, which takes several times as long.
 No target does that, so play it by hand after a change to the library's rules, the judge or the search.
 Divide it by 300 (`LEGION_TEST_SESSION_SHARE=1/300` and so on): then no share gets two parts with the same first event, since the long parts are those of a few first events.
 Every order of five events doesn't end on the whole step, in this library or in the one in Go, so the two search in different ways.

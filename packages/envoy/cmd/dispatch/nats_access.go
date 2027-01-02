@@ -133,7 +133,7 @@ func connectSessions(machineID string, urls []string, lookup func(string) (strin
 	if err != nil {
 		return nil, nil, err
 	}
-	sessions, err := envoybus.ConnectDispatchSessions(sessionsConnection, urls, lookup, natsgrant.DispatchEndpointsReplyPrefix(machineID), bus.ListenerSpelling(machineID), handed, logger)
+	sessions, err := envoybus.ConnectDispatchSessions(sessionsConnection, urls, lookup, natsgrant.DispatchEndpointsReplyPrefix(machineID), machineID, handed, logger)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   Release 1 makes the comment of each stored message after its migrations, as the release pass
-  `moved-posts-copy` of `envoy-dispatch migrate` (or of a step-off boot, before it listens), in
+  `moved-posts-copy` of `envoy-dispatch migrate`, in
   batches that each commit, so a write of the release before to a message waits at most for one
   batch. A batch after one that took more than half a second is half its size. A batch that meets
   a lock cycle, or waits too long for a lock, runs again from the last commit, for up to a minute;

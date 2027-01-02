@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -46,6 +47,60 @@ func TestAResumeOfAMissingSessionStartsFreshUnchargedAndReportsTheLoss(t *testin
 	}
 	if !strings.Contains(details[0], session) || !strings.Contains(details[0], "no session store") {
 		t.Errorf("the loss was reported as %q, want it to name the session and why", details[0])
+	}
+}
+
+func TestAMissingSessionThatNeverHadATurnIsNotReportedLost(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		diesIn []ClaimState
+		want   []int
+	}{
+		"each process ends before its first turn":            {diesIn: []ClaimState{StateReady, StateReady}, want: []int{0, 0}},
+		"the second session had a turn":                      {diesIn: []ClaimState{StateReady, StateIdle}, want: []int{0, 1}},
+		"only the session before the missing one had a turn": {diesIn: []ClaimState{StateIdle, StateReady}, want: []int{1, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			reported := 0
+			h.deps.SessionLost = func(Claim, SessionLoss, string) { reported++ }
+			h.store.PutClaim(h.ctx, queuedClaim())
+			h.start(queuedClaim())
+			for i, state := range tc.diesIn {
+				h.reach(state)
+				h.clock.Advance(time.Second)
+				h.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w", testToken, runtime.ErrSessionFileMissing)})
+				h.observe(runtime.Gone)
+				h.wantCalls("Resume", i+1)
+				h.wantCalls("Spawn", i+2)
+				h.wantState(StateLaunching)
+				if reported != tc.want[i] {
+					t.Fatalf("after process %d, which ended in the state %s, %d lost sessions were reported, want %d", i+1, state, reported, tc.want[i])
+				}
+				h.clock.Advance(time.Second)
+			}
+		})
+	}
+}
+
+func TestASessionHadATurnWhenOneBeganOrEndedInIt(t *testing.T) {
+	t.Parallel()
+	before, left, after := epoch, epoch.Add(time.Minute), epoch.Add(time.Hour)
+	for name, tc := range map[string]struct {
+		start, end, left time.Time
+		want             bool
+	}{
+		"no turn yet":                            {},
+		"no turn since the session before":       {start: before, end: before, left: left},
+		"its first turn is open":                 {start: after, end: before, left: left, want: true},
+		"its turn kept the start of an open one": {start: before, end: after, left: left, want: true},
+		"the claim's first session":              {start: before, end: before, want: true},
+	} {
+		c := Claim{LastTurnStart: tc.start, LastTurnEnd: tc.end, Abandoned: AbandonedSession{At: tc.left}}
+		if got := c.sessionHadTurn(); got != tc.want {
+			t.Errorf("%s: had a turn %t, want %t", name, got, tc.want)
+		}
 	}
 }
 

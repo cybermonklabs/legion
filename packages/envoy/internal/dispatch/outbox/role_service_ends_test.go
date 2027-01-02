@@ -182,6 +182,10 @@ func (rig *servedRig) isAt(stored, moment time.Time) bool {
 
 type sentPost struct{ kind, id string }
 
+func (post sentPost) reference() string {
+	return "the comment dispatch://" + relayIssue + "/comment/" + post.id
+}
+
 func (rig *servedRig) comment(t *testing.T) sentPost {
 	t.Helper()
 	return sentPost{"comment", createdID(t, "the comment", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/comments",
@@ -230,7 +234,7 @@ func (rig *servedRig) askedFor(post sentPost) []rolesend.Request {
 func (rig *servedRig) firstTried(t *testing.T, post sentPost) time.Time {
 	t.Helper()
 	var at time.Time
-	if err := rig.database.Pool.QueryRow(t.Context(), `select first_tried_at from delivery_intents where post_id = $1`, post.id).Scan(&at); err != nil {
+	if err := rig.database.Pool.QueryRow(t.Context(), `select min(first_tried_at) from delivery_intents where post_id = $1`, post.id).Scan(&at); err != nil {
 		t.Fatalf("read when the %s was first tried: %v", post.kind, err)
 	}
 	return at.Add(rig.aged)
@@ -259,11 +263,11 @@ func (rig *servedRig) requireTold(t *testing.T, what string, asked func() int, s
 	return body
 }
 
-func (rig *servedRig) requirePostTold(t *testing.T, post sentPost, says ...string) {
+func (rig *servedRig) requirePostTold(t *testing.T, post sentPost, says ...string) string {
 	t.Helper()
-	reference := "the comment dispatch://" + relayIssue + "/comment/" + post.id
-	body := rig.requireTold(t, reference, func() int { return len(rig.askedFor(post)) }, append(says, reference, "`"+rig.mention+"`")...)
-	rig.requireTimes(t, reference, body, rig.firstTried(t, post))
+	body := rig.requireTold(t, post.reference(), func() int { return len(rig.askedFor(post)) }, append(says, post.reference(), "`"+rig.mention+"`")...)
+	rig.requireTimes(t, post.reference(), body, rig.firstTried(t, post))
+	return body
 }
 
 var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC)[:.] `)
@@ -308,6 +312,7 @@ const (
 	mayBeThere   = "Dispatch does not know whether "
 	noReadSeen   = "No read of "
 	sendAgain    = "send it the work again"
+	tellHolder   = "If the role needs to know of it, tell the session that should hold the role."
 	lookFirst    = rolesend.MayHaveArrivedAdvice
 
 	inTheServersLog = "The details are in the server's log"
@@ -335,7 +340,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		event := rig.event(t)
 		rig.told.tell(refuse("key_taken"))
 		rig.pass(t)
-		rig.requireEventTold(t, event, rig.now(), notDelivered, "(`key_taken`)", sendAgain)
+		rig.requireEventTold(t, event, rig.now(), notDelivered, "(`key_taken`)", tellHolder)
 
 		for eventType, payload := range map[string]any{
 			contracts.DispatchChildStatus: model.ChildStatusEventPayload{ChildKey: "KID-7", From: "todo", To: "done"},
@@ -348,7 +353,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 				t.Errorf("the requests of %s are %+v, want one that names its project and the other issue's", eventType, asked)
 			}
 			rig.requireTold(t, eventType, func() int { return len(sent()) },
-				notDelivered+"an event to the role `"+rig.route+"`. "+inTheServersLog+".")
+				fmt.Sprintf("%san event to the role `%s`. %s, at event %d.", notDelivered, rig.route, inTheServersLog, ofAnother.ID))
 		}
 	})
 
@@ -445,7 +450,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			asked[2].PublicationID != envoybustest.KeptAttemptMsgID(asked[2].Envelope.DedupeKey, rig.route, 3) {
 			t.Errorf("the event was kept by the requests %+v, want one for each keep, each keep again under an id of its own", asked)
 		}
-		rig.requireEventTold(t, event, rig.now(), notDelivered, sendAgain)
+		rig.requireEventTold(t, event, rig.now(), notDelivered, tellHolder)
 	})
 
 	t.Run("no-answer, an event waits on", func(t *testing.T) {
@@ -569,12 +574,12 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 	})
 
 	for _, row := range []struct {
-		word, opens, says, advice string
+		word, opens, says, ofPost, ofEvent string
 	}{
-		{"expired", noReadSeen, "was recorded", lookFirst},
-		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain},
-		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst},
-		{"a_later_word", mayBeThere, inTheServersLog, lookFirst},
+		{"expired", noReadSeen, "was recorded", lookFirst, lookFirst},
+		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain, tellHolder},
+		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst, lookFirst},
+		{"a_later_word", mayBeThere, inTheServersLog, lookFirst, lookFirst},
 	} {
 		t.Run("ended, "+row.word, func(t *testing.T) {
 			t.Parallel()
@@ -584,12 +589,12 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			post := rig.comment(t)
 			rig.pass(t)
 			rig.pass(t)
-			rig.requirePostTold(t, post, row.opens, row.says, row.advice)
+			rig.requirePostTold(t, post, row.opens, row.says, row.ofPost)
 			event := rig.event(t)
 			rig.told.tell(ended, unavailable)
 			rig.pass(t)
 			rig.pass(t)
-			rig.requireEventTold(t, event, rig.now(), row.opens, row.says, row.advice)
+			rig.requireEventTold(t, event, rig.now(), row.opens, row.says, row.ofEvent)
 			if sends := len(rig.asked(fmt.Sprint(event.ID))); sends != 2 {
 				t.Errorf("the event was sent %d times, want no send after the final answer to the second", sends)
 			}
@@ -608,6 +613,15 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 		t.Helper()
 		rig.pass(t)
 		rig.outbox.relayDueIntents(t.Context(), unfenced{}, false)
+	}
+	retry := func(t *testing.T, rig *servedRig, post sentPost, mode string) {
+		t.Helper()
+		retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/"+post.kind+"s/"+post.id+"/deliveries",
+			map[string]any{"target": "role:" + rig.mention, "delivery": mode})
+		if retried.Code != http.StatusCreated {
+			t.Fatalf("retry the %s: status=%d body=%s", post.kind, retried.Code, retried.Body.String())
+		}
+		rig.requireNewAttempt(t, post)
 	}
 	for _, first := range []struct {
 		name  string
@@ -675,17 +689,53 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 				for _, write := range first.posts {
 					post := write(rig, t)
 					first.leave(t, rig, post)
-					retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/"+post.kind+"s/"+post.id+"/deliveries",
-						map[string]any{"target": "role:" + rig.mention, "delivery": first.mode})
-					if retried.Code != http.StatusCreated {
-						t.Fatalf("retry the %s: status=%d body=%s", post.kind, retried.Code, retried.Body.String())
-					}
-					rig.requireNewAttempt(t, post)
+					retry(t, rig, post, first.mode)
 					end.run(t, rig)
 					rig.requirePostTold(t, post, append([]string{end.says}, first.says...)...)
 				}
 			})
 		}
+	}
+
+	t.Run("an answer was lost before a refusal, and the Retry was never tried", func(t *testing.T) {
+		t.Parallel()
+		rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
+		for _, write := range []func(*servedRig, *testing.T) sentPost{comment, message} {
+			post := write(rig, t)
+			rig.told.tell(taken, lost)
+			rig.pass(t)
+			rig.pass(t)
+			rig.requirePostTold(t, post, doubt...)
+			retry(t, rig, post, "steer")
+			rig.age(t, 73*time.Hour)
+			relay(t, rig)
+			body := rig.requirePostTold(t, post)
+			want := "Dispatch does not know whether " + post.reference() + " reached the role `" + rig.mention + "`. TIMES " +
+				"it could not be sent within 72 hours of its write, but an earlier try may have arrived. " + lookFirst
+			if got := toldTimes.ReplaceAllString(body, "TIMES "); got != want {
+				t.Errorf("the undelivered comment about %s is\n%s\nwant\n%s", post.reference(), got, want)
+			}
+		}
+	})
+
+	for _, earlier := range []struct{ name, left, began string }{
+		{"an older build tried it and recorded no time", `attempt_count = 3, first_tried_at = null`, "The time of its first try is not known, and Dispatch stopped at "},
+		{"it was never tried", `attempt_count = 0, first_tried_at = null`, "It was first tried at "},
+	} {
+		t.Run(earlier.name+", and the Retry was refused", func(t *testing.T) {
+			t.Parallel()
+			rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
+			for _, write := range []func(*servedRig, *testing.T) sentPost{comment, message} {
+				post := write(rig, t)
+				rig.told.tell(taken)
+				rig.pass(t)
+				rig.requirePostTold(t, post)
+				rig.exec(t, `update delivery_intents set `+earlier.left+` where post_id = $1`, post.id)
+				retry(t, rig, post, "steer")
+				relay(t, rig)
+				rig.requireTold(t, post.reference(), func() int { return len(rig.askedFor(post)) }, notDelivered, "(`key_taken`)", earlier.began)
+			}
+		})
 	}
 }
 
@@ -1002,7 +1052,7 @@ func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
 	setSendEndsTime(t, &rig.outbox.deps, 0)
 	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 	rig.pass(t)
-	rig.requireEventTold(t, refusedCopy, rig.now(), notDelivered, "(`key_taken`)", sendAgain)
+	rig.requireEventTold(t, refusedCopy, rig.now(), notDelivered, "(`key_taken`)", tellHolder)
 }
 
 func TestAnUnsentPostsWindowIsNotAWaitForTheRoleService(t *testing.T) {

@@ -42,7 +42,7 @@ func TestAMessageOutlivesAShortOutageThroughDirect(t *testing.T) {
 	}}
 	publisher := &apitest.EnvoyPublisher{}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
+		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher, nil),
 		Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A short outage", "before")
@@ -84,7 +84,7 @@ func TestAPrivateMentionIsStoredForNoSessionWithoutTheProject(t *testing.T) {
 	}
 	publisher := &apitest.EnvoyPublisher{}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher),
+		EnvoyURL: listener.Server.URL, EnvoyDirectory: testserver.Direct(sessions, publisher, nil),
 		Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A private issue", "before")
@@ -136,7 +136,7 @@ func TestTheSubscriberListAsksOnlyForWhatItShows(t *testing.T) {
 			return []presence.PresenceEntry{{StoredAt: now.Add(-age), Record: &native.Presence{SessionID: sessionID, Title: "the title of " + sessionID}}}
 		},
 	}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL, EnvoyDirectory: testserver.Direct(sessions, nil)})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL, EnvoyDirectory: testserver.Direct(sessions, nil, nil)})
 	key := testserver.CreateTestIssue(t, handler, "TEST", "A followed issue")
 	topic = contracts.LegacyDispatchIssueSubject(key, ">")
 

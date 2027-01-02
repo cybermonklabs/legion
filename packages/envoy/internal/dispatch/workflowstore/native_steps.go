@@ -3,8 +3,12 @@ package workflowstore
 import (
 	"cmp"
 	"context"
+	"fmt"
+	"maps"
 	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,19 +22,20 @@ type RecordedStepPass struct {
 }
 
 // IssueNativeSteps returns the caller's visible attempts. When observe is set,
-// it also observes every projected run and returns the standing pass of each task.
-func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, observe func(model.StepRecord), hiddenPull func(string, StepPullRequest)) ([]model.StepRecord, map[string]RecordedStepPass, error) {
+// it also observes every projected run and returns the standing passes and recorded failure targets.
+// For a legacy round with several receipts, each check counts only failed attempts it attested.
+func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, observe func(model.StepRecord), hiddenPull func(string, StepPullRequest)) ([]model.StepRecord, map[string]RecordedStepPass, map[string][]string, error) {
 	held, err := IssueHasTaskAttempts(ctx, q, issue)
 	if err != nil || !held {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	w, err := readTaskWorkflowFacts(ctx, q, issue)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if observe != nil && w.Plan.TaskForm() {
 		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	projectionSight := visible
@@ -38,7 +43,7 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 		projectionSight = func(string) bool { return true }
 	}
 	if err := w.ProjectNativeSteps(ctx, q, plans, projectionSight); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if hiddenPull != nil {
 		for i := range w.Attempts {
@@ -55,6 +60,8 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 	}
 	steps := make([]model.StepRecord, 0, len(w.Attempts))
 	var passes map[string]RecordedStepPass
+	var failures map[string][]string
+	legacyReceipts := make(map[string]*TaskAttempt)
 	ordinals := make(map[nativeStepOrdinal]int)
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
@@ -82,9 +89,61 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 			ordinals[key]++
 			step.Attempt = ordinals[key]
 			steps = append(steps, step)
+			if observe == nil || step.Result != ResultFailed || attempt.Report == nil {
+				continue
+			}
+			phase := StepPhase(step.Kind, step.Role, step.Type)
+			if phase != "test" && phase != "review" {
+				continue
+			}
+			if failures == nil {
+				failures = make(map[string][]string)
+			}
+			targets := w.byAttempt[attempt.ID].failedAttempts
+			if targets == nil && len(attempt.Report.FailedTasks) != 0 {
+				if named, valid := TaskFailureTargets(w, attempt, attempt.Report.FailedTasks); valid {
+					targets = named
+				}
+			}
+			if targets == nil {
+				legacyReceipts[attempt.Report.ID] = attempt
+				targets = []string{}
+			}
+			failures[step.ID] = targets
 		}
 	}
-	return steps, passes, nil
+	if len(legacyReceipts) != 0 {
+		if err := readLegacyFailureTargets(ctx, q, issue, legacyReceipts, failures); err != nil {
+			return nil, nil, nil, fmt.Errorf("read recorded targets of older failed checks: %w", err)
+		}
+	}
+	return steps, passes, failures, nil
+}
+
+func readLegacyFailureTargets(ctx context.Context, q store.Queryer, issue string, receipts map[string]*TaskAttempt, failures map[string][]string) error {
+	rows, err := q.Query(ctx, `
+		select report_id::text, target::text, cardinality(r.reports) > 1
+		from workflow_task_failure_rounds r
+		cross join lateral unnest(r.reports) report_id
+		cross join lateral unnest(r.failed) target
+		where r.issue_key = $1 and report_id = any($2::text[]::uuid[])
+		union all
+		select d.receipt::text, d.attempt::text, false from workflow_task_defects d
+		where d.issue_key = $1 and d.receipt = any($2::text[]::uuid[])`, issue, slices.Collect(maps.Keys(receipts)))
+	if err != nil {
+		return err
+	}
+	var receipt, target string
+	var sharedRound bool
+	_, err = pgx.ForEachRow(rows, []any{&receipt, &target, &sharedRound}, func() error {
+		attempt := receipts[receipt]
+		if sharedRound && !slices.Contains(attempt.Inputs, AttemptInput{Attempt: target, Attests: true}) {
+			return nil
+		}
+		failures[attempt.ID] = append(failures[attempt.ID], target)
+		return nil
+	})
+	return err
 }
 
 // ProjectNativeSteps adds Step records for views of native attempts. It uses

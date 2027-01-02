@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,4 +106,36 @@ func TestMergeBotStagingFindsTheMembersOfAWholeTreeTestByOneRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantVerdict(t, mergebot.FindStagingCause(failureEntries(timedOut), other, nil), mergebot.CauseLeaves, []int{2})
+}
+
+// The writer names each checkout file that .bazelrc or MODULE.bazel names by its path, as
+// global_files, and keeps its base name among the global names for a reader that does not read
+// global_files. A member reaches such a file only by changing that path: a file of the same name in
+// another directory reaches nothing, while a global name the file does not list by path, such as
+// go.mod, still reaches every failed target wherever it is. A file with no global_files, as an older
+// writer writes it, reads each global name as before, in every directory.
+func TestMergeBotRedGroupAGlobalFileReachesOnlyByItsPath(t *testing.T) {
+	t.Parallel()
+	const older = `{"version":2,"complete":true,"global_names":["MODULE.bazel","downloader.cfg","go.mod","tool.pin"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go"]}]}`
+	newer := strings.Replace(older, `"global_dirs":[]`, `"global_dirs":[],"global_files":[".github/actions/setup-bazel/downloader.cfg","tool.pin"]`, 1)
+	for _, tc := range []struct {
+		file, changed string
+		want          mergebot.CauseVerdict
+		leave         []int
+	}{
+		{newer, ".github/actions/setup-bazel/downloader.cfg", mergebot.CauseLeaves, []int{2}},
+		{newer, "tool.pin", mergebot.CauseLeaves, []int{2}},
+		{newer, "docs/downloader.cfg", mergebot.CauseLands, nil},
+		{newer, "b/tool.pin", mergebot.CauseLands, nil},
+		{newer, "b/go.mod", mergebot.CauseLeaves, []int{2}},
+		{newer, "MODULE.bazel", mergebot.CauseLeaves, []int{2}},
+		{older, "docs/downloader.cfg", mergebot.CauseLeaves, []int{2}},
+		{older, "b/tool.pin", mergebot.CauseLeaves, []int{2}},
+		{older, "README.md", mergebot.CauseLands, nil},
+	} {
+		c := mergebot.FindCause(failureEntries([]byte(tc.file)), []mergebot.MemberChange{change(1, "b/b.go"), change(2, tc.changed)})
+		if got, leave := c.Verdict(); got != tc.want || !slices.Equal(leave, tc.leave) {
+			t.Errorf("a change to %s, global_files given %t: %s leaving %v, want %s leaving %v (%+v)", tc.changed, tc.file == newer, got, leave, tc.want, tc.leave, c)
+		}
+	}
 }

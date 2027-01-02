@@ -55,6 +55,7 @@ const (
 	signInAudience = "example-device-client.apps.googleusercontent.example"
 	boxAudience    = "https://secrets.example/box"
 	boxAccount     = "example-fleet@example-project.iam.gserviceaccount.com"
+	boxUniqueID    = "100000000000000000001"
 	projectOwner   = "owner@example.com"
 
 	lostProjectLimit = 10 * time.Minute
@@ -154,12 +155,17 @@ func (s *signIns) settings(t *testing.T, dispatch *dispatchAnswers) []string {
 		"BROKER_GOOGLE_OIDC_ISSUER=" + s.google.URL(),
 		"BROKER_GOOGLE_OIDC_AUDIENCE=" + boxAudience,
 		"BROKER_VM_SERVICES=example-fleet=" + boxAccount,
+		"BROKER_VM_UNIQUE_IDS=" + boxAccount + "=" + boxUniqueID,
 	}
 }
 
 func (s *signIns) identity(t *testing.T, email, audience, kind string) proofOfIdentity {
 	t.Helper()
-	claims := s.google.Claims("subject-of-"+email, audience)
+	subject := "subject-of-" + email
+	if email == boxAccount {
+		subject = boxUniqueID
+	}
+	claims := s.google.Claims(subject, audience)
 	claims["email"], claims["email_verified"] = email, true
 	if kind == oauthwire.SubjectTokenTypePerson {
 		claims["hd"] = signInDomain

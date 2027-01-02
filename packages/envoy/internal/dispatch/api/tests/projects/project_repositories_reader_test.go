@@ -79,10 +79,8 @@ var walkRepositoriesRoutes = []string{
 }
 
 var walkAccessAccountRoutes = []string{
-	"GET /api/v1/projects/{key}/membership",
 	"GET /api/v2/projects/{key}/membership",
 	"GET /api/internal/projects/{key}/membership",
-	"GET /api/v1/access/person",
 	"GET /api/v2/access/person",
 	"GET /api/internal/access/person",
 	"POST /api/internal/access/logins",
@@ -91,8 +89,8 @@ var walkAccessAccountRoutes = []string{
 // While DISPATCH_PROJECT_REPOSITORY_READERS lists a subject, a verified service-account token is
 // accepted only where its settings list it, each entry a subject of its issuer: a reader's on the
 // project repositories route, an access account's (DISPATCH_ACCESS_ACCOUNTS) on the two access
-// answers at both versions and on the record of a login, a subject both list on all of them, and an
-// unlisted subject's nowhere. Each route takes the same subjects at its internal address.
+// answers and on the record of a login, a subject both list on all of them, and an unlisted
+// subject's nowhere. Each route takes the same subjects at its internal address.
 // Each reads a stored project through the routes it is admitted to, 200, and is 401 UNAUTHORIZED on
 // the others. Sent to every other route the table mounts, test hooks and public routes included,
 // and to the live socket, each token is 401 UNAUTHORIZED, the answer a bearer Dispatch does not
@@ -122,10 +120,8 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	reads := map[string]string{
 		"GET /api/v2/access/projects/{key}/repositories": "/api/v2/access/projects/SEEN/repositories",
 		"GET /api/internal/projects/{key}/repositories":  "/api/internal/projects/SEEN/repositories",
-		"GET /api/v1/projects/{key}/membership":          "/api/v1/projects/SEEN/membership?person=" + apitest.AccessFull,
 		"GET /api/v2/projects/{key}/membership":          "/api/v2/projects/SEEN/membership?person=" + apitest.AccessFull,
 		"GET /api/internal/projects/{key}/membership":    "/api/internal/projects/SEEN/membership?person=" + apitest.AccessFull,
-		"GET /api/v1/access/person":                      "/api/v1/access/person?person=" + apitest.AccessFull,
 		"GET /api/v2/access/person":                      "/api/v2/access/person?person=" + apitest.AccessFull,
 		"GET /api/internal/access/person":                "/api/internal/access/person?person=" + apitest.AccessFull,
 	}

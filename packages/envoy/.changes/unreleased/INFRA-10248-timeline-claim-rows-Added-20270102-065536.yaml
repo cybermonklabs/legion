@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  On the new issue page, the timeline draws the tasks of a claim plan. Each step of such a task is
+  drawn from its own start to its own end, with no run and no role; a running step ends at now, and a
+  step marked done with no start recorded is drawn as a point at its end. A milestone finds a claim
+  plan's task by its task id.
+time: 2027-01-02T06:55:36Z
+custom:
+  Issue: INFRA-10248

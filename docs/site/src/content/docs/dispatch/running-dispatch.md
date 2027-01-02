@@ -36,7 +36,7 @@ The [Configuration](/legion/dispatch/reference/configuration/) reference lists e
 its `_FILE` form, default, whether it is required, and its description.
 It is generated from `envoy-dispatch settings`, whose rows are declared in
 `packages/envoy/cmd/dispatch/settings_<feature>.go`.
-For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations](#migrations).
+Run `envoy-dispatch migrate` before each new version, and before the first start on an empty database: a server does no release work, and waits until that work is done ([Migrations](#migrations)).
 
 To enable reranking for full searches of the present, set `DISPATCH_RERANKER=azure` with
 `DISPATCH_AZURE_RERANK_ENDPOINT` and `DISPATCH_AZURE_RERANK_DEPLOYMENT` for the separate reranking
@@ -65,6 +65,10 @@ Every role serves `/healthz`, `/livez` and `/metrics`.
 The `worker` role runs both the merge window reconcile and the evaluator when `DISPATCH_MERGE_WINDOW_REPOS` names repositories and the GitHub App's private key is configured.
 The `DISPATCH_POOL_SIZE_*` settings are optional, and only for pools the process's roles open.
 [Roles](#roles), under Running more than one copy, says what each role serves and which pools it opens, with each pool's default and floor.
+
+`DISPATCH_EDITOR_CODE` chooses the code that a process reads and writes Markdown with: `off`, the default, is the server's Go code, and `on` is the document editor's own code.
+A process reads the setting once, at its start, so a change takes a restart and no new build.
+A build that does not hold the editor's code refuses to start with `on`, and `config check`, `migrate` and `stored-order` refuse it too.
 
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
@@ -100,16 +104,25 @@ If Dispatch cannot connect or cannot read the stream, it logs the problem and st
 It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
 These startup and read rules hold whatever `ENVOY_STREAMS_OPERATOR_MADE` says.
 
-Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
-With `ENVOY_STREAMS_OPERATOR_MADE` unset or `0` (the default), it creates the bucket or raises its replica count when the first connected sweep opens it, not during boot.
-Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
-Dispatch ignores the setting and warns at startup if it is set.
+Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on the listener alone.
+Dispatch ignores both, and warns at startup about each one that is set.
 
-With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch makes no stream or bucket: it opens the existing redelivery bucket without creating it or raising its replicas.
-The topology Job (`envoy-infra topology apply`) makes that bucket from its table, and the hub's session listener makes the notification stream at its start.
-A missing redelivery bucket does not end Dispatch's boot.
-It fails the sweep's open, and the next sweep tries again.
-The error names the bucket's stream and the topology Job; Dispatch creates nothing while it waits.
+### The webhook redelivery bucket
+
+The sweep that recovers failed webhook deliveries keeps its state in the NATS bucket `envoy_webhook_redelivery`.
+Dispatch only opens this bucket: it never creates it and never changes its number of copies.
+The topology Job (`envoy-infra topology apply`) makes it, with three copies, which a single NATS server cannot hold.
+A hub where a release before this one ran the sweep already holds the bucket, and needs nothing.
+On a single NATS server without it, make the bucket yourself, once, before you start this version:
+
+```sh
+nats kv add envoy_webhook_redelivery --history=1 --ttl=72h --storage=file --replicas=1
+```
+
+Without the bucket, Dispatch starts and serves, and each pass of the sweep fails with an error that names the bucket and both ways to make it.
+The first pass after the bucket exists goes on, with no restart.
+
+### When only the operator and the topology Job make streams
 
 Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts with `ENVOY_STREAMS_OPERATOR_MADE=1`.
 The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's, the session listener's among them.
@@ -118,6 +131,8 @@ The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete o
 From then on the topology Job still makes the redelivery bucket, but no program's start makes a missing notification stream, whichever step an error names.
 So the hub must hold every store that a running program needs before you turn the setting on.
 The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
+
+### How a message reaches a role
 
 `DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role: `listener`, the default, through the Envoy listener and the notification stream, or `service`, through Envoy's role service.
 At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
@@ -129,30 +144,35 @@ A comment, a direct message or an event that is too large for one message arrive
 An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
 While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
-Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
+With `DISPATCH_SESSION_DELIVERY=envoy` beside it, Dispatch also asks the role service who holds a role, and an event waits until it says so.
+While a message or such a question waits, Dispatch logs a warning, `dispatch outbox: role sends wait`.
 It logs an error, `dispatch outbox: role sends are not taken`, when somebody has to act. Its `reason` says why:
 
 - `right_refused`: NATS refuses the request or the subscription for its answer. The auth service has no entry for `machine_id`, or its release gives no such right.
 - `forbidden_caller`: the role service does not accept what Dispatch states about itself, so the two run releases that do not match.
 - `topic_not_in_project`: Dispatch's rights do not cover the role's project.
-- `outage`: a message has waited since `since`, at least five minutes, and the role service has taken no message in that time.
+- `outage`: a message, or the question who holds a role, has waited since `since`, at least five minutes. In that time the role service has taken no message, or, where only such questions wait, has not said who holds any role.
 
 Dispatch writes each of these lines once a minute at most.
-`count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
+`count` is how many sends and such questions the line stands for: its own, and those since the line before it with the same reason. Those that no later line follows are not counted anywhere.
 To go back, set `listener`: the waiting messages then go out that way.
 
 `DISPATCH_SESSION_DELIVERY` says how Dispatch reads sessions and their follows, and sends each message to one session: `listener`, the default, through the Envoy listener's routes, or `envoy`, through Envoy's public interfaces.
 At `envoy` Dispatch reads the presence records, asks the endpoints that a listener serves for Dispatch, and stores each message on the notification stream itself.
 By its presence records a session is `live` for 5 minutes and `gone` after 1 hour. `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` do not move those two limits. They still count in what the listener answers about one session, so at other values than their defaults a list and a message can judge the same session differently.
 It needs `ENVOY_MACHINE_ID` by the rule of `DISPATCH_ROLE_DELIVERY=service`, and it stops beside `DISPATCH_NATS_DISABLED=1`. Each of the two settings works at either value of the other.
-At `DISPATCH_ROLE_DELIVERY=listener` a message to a role still goes through the listener's send route, and who holds a role comes from the listener at either value, so keep `ENVOY_URL` set.
+At `DISPATCH_ROLE_DELIVERY=listener` a message to a role still goes through the listener's send route, and the listener says who holds a role.
+At `service`, and `DISPATCH_SESSION_DELIVERY=envoy` beside it, the role service says who holds a role.
+Set both before a role moves to the role service: the listener names no holder of such a role, so Dispatch could not say whose mode a refused message lacks, and would refuse that holder's reply.
+Keep `ENVOY_URL` set at every value.
 At `envoy` Dispatch stores what it sends to one session, such as a direct message or a mention, on `notifications.dispatch.agent.<project>.<session>`, also while `DISPATCH_SESSION_COPY_FORM` is unset.
 Before you set `envoy`:
 
-- Update each listener that serves sessions to `legion-envoy` 95.0.0 or later, so that it writes presence records. A session whose listener writes none is missing from every page and mention.
-- Update the listener beside Dispatch, which serves the endpoints, to the release of this Dispatch or a later one.
+- Make sure that each listener that serves sessions writes presence records, as `legion-envoy` 70.0.0 already does. A session whose listener writes none is missing from every page and mention.
+- Update the listener beside Dispatch, which serves the endpoints, to the release of this Dispatch or a later one. At `legion-envoy` 82.0.0 it does not name the sessions that run without a registration, which the agents list needs, and it takes 64 requests at once, too few for a broadcast to more than 64 sessions.
 - Make sure that the listener release that you would go back to also reads `notifications.dispatch.agent.<project>.<session>`. An older one leaves the messages there unread.
 - Make sure that the bucket `envoy_known_sessions` exists. A listener serves without it, but only its records name a session that runs with no registration, so without them Dispatch cannot list every session.
+- At `DISPATCH_ROLE_DELIVERY=service`, update the role service and every listener to `legion-envoy` 95.0.0 or later. A stack that runs both settings already does so before this Dispatch. An older one of either does not say who holds a role that a listener serves. Dispatch then keeps every event for such a role waiting, and answers a reply that needs the role's holder with `503`.
 - Set `ENVOY_DISPATCH_ENDPOINTS=on` on the listener beside Dispatch, and wait until `dispatch_endpoints` on its `/healthz` says that it serves them.
 - Give Dispatch its machine id, and let NATS grant the three rights that go with it: the presence records, the answers of the endpoints and the acknowledgements of the stream.
 
@@ -160,7 +180,7 @@ Then give each process of the server the same value.
 The change is done once `/readyz` of each new process names nothing in `missing` and a message to a running session has arrived once.
 While nobody serves the endpoints, messages to sessions wait and go out once they are served. None goes to the listener instead.
 At `envoy` a comment in a private project, and a follower's copy of an event there, goes to no session that lacks the project: Dispatch asks Envoy before it stores the copy, and a refused mention says so on its delivery line. Envoy has no list of projects for a session that runs without a registration, so that session gets its copy, as at `listener`.
-To go back, set `listener`: what waits goes out that way. Dispatch gives a message the same id at both values, so the stream keeps one copy for the session of a message that was tried at each. The Legion daemon of a stopped agent can be handed such a message a second time, and takes it once.
+To go back, set `listener`: what waits goes out that way. Dispatch gives a message the same id at both values, so the stream keeps one copy for the session of a message that was tried at each.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -639,12 +659,12 @@ the server: they read no caller address, so a bad `X-Forwarded-For` never makes 
 `400 FORWARDED_FOR_INVALID`.
 
 Use `GET /livez` for liveness and startup probes: it answers `204` with no body as soon as the
-server listens, also while a step-on server waits to serve, and reads no Postgres, NATS or file
+server listens, also while it waits to serve, and reads no Postgres, NATS or file
 store. A liveness probe on `/healthz` or `/readyz` would restart servers during a database outage,
 and each new server while Dispatch's NATS grant lacks the outbox's inbox.
 
 Use `GET /readyz` to decide when to send traffic. Ask the new server itself, not a proxy that can
-answer from the previous version. While a step-on server starts, `/readyz` answers `503` with
+answer from the previous version. While a server starts, `/readyz` answers `503` with
 `{"ready":false,"missing":[...]}`, and `missing` names what the release still lacks, in this
 order:
 
@@ -652,6 +672,7 @@ order:
 - `migration <version>` for each migration that the newest baseline names, of which the image holds no file, where the database records other migrations but not this one.
   No run of this version applies it: `envoy-dispatch migrate` refuses such a database and names the release to run first ([Migrations](#migrations)).
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
+  `pass moved-posts-copy` (until the copy is done),
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
@@ -662,9 +683,11 @@ order:
 - `assets` when this version's dashboard build or its asset links are not stored.
 - `database` when Postgres cannot be read.
 
+While migrations or passes are missing, the server also logs the warning `dispatch: waiting for envoy-dispatch migrate`, with the same names in `missing`: once when it first reads them, and again each time the list changes.
+
 Once those pass, `missing` is `registry` while the server waits to register, with `assets` added
 if its assets disappear during that wait and `database` if its last read failed.
-While it registers, a step-on server treats these as Postgres being unreachable: a connect that
+While it registers, a server treats these as Postgres being unreachable: a connect that
 fails, a connection lost with no server code (a failed dial or startup, a closed connection, an
 end of stream or another network error), a server code of SQLSTATE class `08`, `53300` (too many
 connections), `57P01` to `57P03` (shutdown or startup), or a database probe that reaches its
@@ -673,15 +696,9 @@ succeeds, waits two seconds and tries to register again on a new connection. Eve
 code ends the start, also one that refuses the connect itself: among them `28P01` (invalid
 password), `28000` (invalid authorization), `3D000` (missing database), `42501` (missing
 privilege) and the rest of class `53`, such as `53200` (out of memory). Any other registration
-error ends a step-on start too. A server with the step off exits on a connection error during
-registration and does not try again.
+error ends the start too.
 
-Until one read finds nothing missing, a server with the step off answers `/readyz` from a read of
-the release prerequisites on its shared pool, within one second: `503` naming what is missing as
-the list above does, or `database` when that read fails, with `outbox_inbox` beside either while the
-outbox's reply path is not ready.
-After the gate opens, or once that read of a server with the step off finds nothing missing,
-`/readyz` answers `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a
+After the gate opens, `/readyz` answers `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a
 dedicated health connection within one second and the outbox's reply path is ready, and `503`
 otherwise, with `missing` naming each part that is not: `database`, `outbox_inbox` or both. It
 does not check the release prerequisites again, and the file store does not decide readiness.
@@ -724,7 +741,7 @@ outbox's inbox: a server started during the outage has sent no subscription, so 
 returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
-At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
+At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role, and at `DISPATCH_SESSION_DELIVERY=envoy` of one with the `api` role, also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
 The process waits up to five seconds for that answer at its start.
 Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
@@ -739,7 +756,7 @@ Give that line an alert: a right that goes away from a running server shows nowh
 
 ### Dependencies and build
 
-Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
+Use `GET /healthz` for dependency and build diagnostics. Before a server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
 fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers and
 the outbox's reply path is ready, as `/readyz` reads it:
@@ -749,8 +766,7 @@ the outbox's reply path is ready, as `/readyz` reads it:
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
-  ready, as `/readyz` reads it. `envoy-infra`'s `gcp:Dispatch` readiness probe without
-  `migrateStep`, `aws:Dispatch`'s load balancer target group, the Compose health check and its
+  ready, as `/readyz` reads it. `aws:Dispatch`'s load balancer target group, the Compose health check and its
   auto-deployer read this status, so while NATS is up a release whose grant lacks the outbox's
   inbox does not pass them.
 - `db` is whether Postgres answered within two seconds. When it does not, the answer is `503` with
@@ -781,7 +797,7 @@ the outbox's reply path is ready, as `/readyz` reads it:
   when NATS is turned off.
 - `role_delivery` is the value of `DISPATCH_ROLE_DELIVERY`, in every role.
 - `role_service_replies` is whether NATS admits the subscription that the role service's answers arrive on: `not_connected`, `pending`, `confirmed` or `refused`.
-  It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
+  It is `null` in a process that asks the role service nothing: at `listener`, with NATS turned off, or without the `worker` role, unless it has the `api` role at `DISPATCH_SESSION_DELIVERY=envoy`.
   It never decides `ok` or the status.
 - `session_delivery` is the value of `DISPATCH_SESSION_DELIVERY`, in every role.
 - `refused` names what NATS refuses this process now: `role_service_replies`, `session_endpoint_replies` and `session_presence`, as [readiness](#the-outboxs-inbox-and-readiness) says.
@@ -879,7 +895,7 @@ again and no repository a project defaults to.
 The architecture import reads a source only when the source's row says a read is owed. A push
 of the source's branch or a Settings save that needs a new import marks it owed in the transaction
 that records the event. A **Refresh** (`dispatch architecture-sync`) marks it owed before trying
-to claim the read. A save can keep a successful import of an enabled source when its access check
+to claim the read. A save can keep a successful import of a source when its access check
 confirms the same installation and commit on the default branch, the CI checks map is at that commit,
 all projected dependencies have types, and the source has no active read, owed read or pending grant.
 A push makes the source due at once, also during the wait after a read GitHub did not answer.
@@ -907,8 +923,6 @@ release before reads such a source then only on a push, a save in Settings or a 
 this release reads it on the same events. With no live hold (no NATS client, or an intake that
 stopped) no push reaches the server, and the mark reads such a source once its last answer is 24
 hours old, where the release before reads it at each pass.
-A **Refresh** marks and reads a source turned off in Settings too; no other mark reaches such a
-source, and no server's claims below take it.
 A **Refresh** on a server that runs a read of the source waits for that read, and answers with it
 when that read looked the branch head up after the Refresh began. On any server, a **Refresh**
 never takes the source from a read that may still ask GitHub: it writes its mark and waits until
@@ -950,7 +964,7 @@ server read it since, one retry asks first for the part that failed and looks up
 only after that part answers. Each retry after it starts from the branch head, so a part GitHub
 keeps refusing, such as a blob that is gone, cannot hide a branch that moved.
 When GitHub does not answer the repository metadata request, the import can store the notes and leave the existing CI checks map in place.
-After the notes import succeeds, an enabled source stays owed for a map retry in one hour.
+After the notes import succeeds, the source stays owed for a map retry in one hour.
 A read that a database error stopped records no failure and no retry time on the source's row,
 and does not give its claim back; it keeps the listings and blobs it got as a read GitHub did not
 answer does, under its claim, so the next read asks GitHub for none of them again. The source stays
@@ -1132,7 +1146,7 @@ Two counters count writes that met another write in Postgres, labelled `route`, 
 `envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
 `envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
 A route whose second counter rises has writes that keep each other from finishing.
-`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer for another reason: the parents or dependencies that they lock changed in each of three rounds, or an issue was created that they had looked for and not found.
+`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer because what decides their locks kept changing: the issue trees that they need, the projects whose delivery order they move, or the checks of an issue that a reversal writes. An issue that appeared after a write looked for it in vain counts too.
 
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
@@ -1627,8 +1641,7 @@ A server that closed an idle connection first could close it at the instant the 
 ## Running more than one copy
 
 Dispatch runs as more than one server against one database, so a new version rolls out without taking Dispatch away from everyone.
-Run the new image's `migrate` step while the old version serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`.
-With the step off, the new version does the release work at boot.
+Run the new image's `envoy-dispatch migrate` while the old version serves, then start the new version.
 Wait for `/readyz` to return `200` on the new processes before sending them traffic or stopping the old version.
 Four things have to be true first; Dispatch checks the first for you.
 
@@ -1692,13 +1705,13 @@ out.
 A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
 Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
-Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` processes beside them.
+Count serving, surge and terminating Dispatch processes together when sizing a roll, and the `envoy-dispatch migrate` processes beside them.
 Five kinds of connection are outside `ConnectionsPerProcess` ([Connection budget](/legion/dispatch/server/database-limits/#connection-budget)).
 Three of them can last for minutes or hours: five connections at most across the deployment at the default `DISPATCH_MEANING_GRAPH_BUILD_CPUS`, and one more for each migration run.
 While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection; one process migrates at a time.
 A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search and owed index builds, and two for each CPU of `DISPATCH_MEANING_GRAPH_BUILD_CPUS` (1 by default) for the meaning graphs.
 Each concurrent migration run also holds a dedicated session through its retry pauses, with a 60-second idle timeout renewed every 20 seconds, so another `bm25` build does not start between its attempts.
-Count one such session for each migrate Job that can overlap, or, with the migrate step off, each new pod that can migrate during a roll.
+Count one such session for each `envoy-dispatch migrate` that can run at the same time.
 For `N` such runs, a PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`, those five and `N`: `floor((max_connections - superuser_reserved_connections - 5 - N) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
@@ -1749,9 +1762,8 @@ What a reader sees while two servers are serving:
   project the writer can no longer reach.
 
 - A page of either version keeps loading.
-  With `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` stores the new version's dashboard files in the database, and the server waits for them before taking traffic.
-  With the step off, each server stores its version's files at startup and does not start if it cannot store them.
-  A database that refuses the write, or a file over 8 MiB, fails `migrate` or that start, and the earlier version keeps serving.
+  `envoy-dispatch migrate` stores the new version's dashboard files in the database, and the server waits for them before taking traffic.
+  A database that refuses the write, or a file over 8 MiB, fails `migrate`, and the earlier version keeps serving.
   Storing a version already stored writes no file again.
   Publication includes the `.br` and `.gz` copies and each chunk's source map.
   Dispatch never serves source maps from the dist: `/source-maps` and every path below it answer `404`.
@@ -1763,8 +1775,8 @@ What a reader sees while two servers are serving:
   The answer carries `Cache-Control: private, no-cache`, and the scripts beside it `public`.
   So a cache in front of Dispatch must keep to that header: a rule that stores everything below `/assets/` would give the maps to callers that are not signed in.
   After storing them, Dispatch deletes the files no version still needs: it keeps every version a running server serves and the 20 versions most recently stored or started.
-  A failed deletion fails `migrate`; a start with the step off logs it and goes on.
-  A server registers only once its version's files are all stored. When an older server's deletion removes them first, the server waits for them to be stored again, and, with the step on, `/readyz` names `assets` meanwhile.
+  A failed deletion fails `migrate`.
+  A server registers only once its version's files are all stored. When an older server's deletion removes them first, the server waits for them to be stored again, and `/readyz` names `assets` meanwhile.
   Registration checks the build row and its asset links under the registry lock.
   If an older build's prune removes the row before registration updates its serving-start time,
   registration rolls back and waits for publication again.
@@ -1915,10 +1927,9 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 141 | 51 |
+| `worker`, `rooms,worker`, `api,worker` or `all` | 140 | 50 |
 
-All 51 lease callers run in `worker`.
+All 50 lease callers run in `worker`.
 They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
@@ -2009,7 +2020,7 @@ The migration creates the table, its index and the function, and locks no existi
 The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/usecases/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
 That lock holds the table's writes, never its reads, for the catalog writes.
 A vacuum to prevent wraparound, a manual `VACUUM`, the HNSW freeze's among them, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot.
-A migration run ends the server's own vacuums and index builds, and one behind another such holder for longer than the runner's three minutes would fail the boot.
+A migration run ends the server's own vacuums and index builds, and one behind another such holder for longer than the runner's three minutes would fail the run.
 Until the install succeeds, each attempt that waits holds the writes of `embeddings` queued behind its lock request for up to 500 ms, once a minute.
 An attempt that fails at any statement rolls back whole, leaving none of its own changes, and two attempts that race converge through that transaction, the second finding the first's triggers under the lock; the sweep's lease runs one process's attempt at a time anyway.
 The coverage start is the database's `clock_timestamp()` read once the lock is held, so every write of a transaction that starts at or after it waits for the triggers and is counted; a missing or disagreeing comment on any of the three makes the install incomplete, and the next attempt records one new start on all three.
@@ -2040,11 +2051,16 @@ An empty database needs no older release.
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
 Its own migrations drop the tables of the older one-time fills, which only an earlier release can finish, so those fills come first.
 This version holds no file of the migrations that its newest baseline names.
-`envoy-dispatch migrate`, and a start with the migrate step off, refuse a database that records some migrations but lacks one of those, or that still owes the index build of one.
-They refuse it before they change anything, and the message names the version or the index.
-This version first runs on a database in `envoy-dispatch migrate` (step 2 below), or, with the step off, in the first start of a server of this version.
+`envoy-dispatch migrate` refuses a database that records some migrations but lacks one of those, or that still owes the index build of one.
+It refuses the database before it changes anything, and the message names the version or the index.
+This version first runs on a database in `envoy-dispatch migrate` (step 2 below).
 
-To run migrations separately from serving, use the new image and the same database, dashboard
+Dispatch applies migrations and the other work of a release in `envoy-dispatch migrate`, never in a server.
+`gcp:Dispatch` runs it as a Job before it changes the servers, unless its `migrateStep` is `false`.
+In `aws:Dispatch` and the two Compose files, the server's container runs it and then starts the server.
+A stop during the step reaches it there: the step cancels the statement that it runs, no server starts, and the next start runs the step again.
+The build of a search index is the exception: PostgreSQL goes on with it after the stop.
+In any other deployment, run it with the new image and the same database, dashboard
 files and configuration that its servers will use:
 
 1. Run `envoy-dispatch config check` to check the configuration without contacting the database
@@ -2068,7 +2084,8 @@ files and configuration that its servers will use:
    It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, naming the release that gives the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the copy of what messages say about their writers,
+   release passes in this order: the copy of the moved posts, which makes each stored message a comment,
+   the copy of what messages say about their writers,
    the workflow step order fill, the workflow task attempt keys fill,
    the `person_nodes` fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
@@ -2079,8 +2096,9 @@ files and configuration that its servers will use:
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
    publication or prune exits nonzero, so do not roll out the image if it fails. It registers no
    serving process and announces no build.
-3. Start the new servers with `DISPATCH_MIGRATE_STEP=on` and use `/readyz` for traffic admission
-   ([Health check](#health-check)). A step-on server runs no migration and no release pass, and no
+3. Start the new servers and use `/readyz` for traffic admission
+   ([Health check](#health-check)). Leave `DISPATCH_MIGRATE_STEP` unset: `on` means the same, and a
+   server, `config check` and `migrate` refuse `off`. A server runs no migration and no release pass, and no
    `text_trees` partition ensure at boot: where `migrate`'s ensure failed, the first store at its
    version makes a missing partition whenever that store comes, which for a row-writing background
    loop can be before the server is ready, and the display tree fill, which it starts once it is
@@ -2099,7 +2117,6 @@ files and configuration that its servers will use:
 
 On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.
 
-With the step off or unset, a server runs migrations and release passes before it listens.
 A migration baseline takes the place of the files it covers on an empty database only.
 A database that records no version runs the newest baseline and then each file the baseline does not cover; a database that records any version applies each file it lacks and never runs a baseline.
 Concurrent migration runners take turns so a migration applies once.
@@ -2108,7 +2125,7 @@ A concurrent index build or drop of a migration run waits up to five minutes for
 A build within the run's 30-second budget (below) waits no longer than what is left of it, and is then recorded as owed.
 The `owed index build` job below waits for its builds' locks with the longest bound that Postgres takes, almost 25 days.
 If a lock holder outlasts the attempts of any other migration, the run fails and names the migration and what it waited on; let the holder finish and try again.
-A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
+A failed release pass fails `migrate` in the same way, and during a roll the earlier version keeps serving.
 
 **To upgrade an existing database** that a release before `legion-envoy-v79.6.0` created, take these steps in order.
 A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 3 and 4.
@@ -2292,7 +2309,7 @@ Without the second, an index build that sets nothing itself can run in several p
 With their default error handling, `pg_restore` reports each failed grant and exits `1`, `psql` reports them and exits `0`, and both leave the data restored without the grants.
 A restore that leaves the grants out loses the grants of every migration the database already records.
 Where `dispatch_reader` is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration.
-A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and Dispatch's error says that the deployment must make the role first: make it as a login that may, then start Dispatch again.
+A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and the error of `envoy-dispatch migrate` says that the deployment must make the role first: make it as a login that may, then run `envoy-dispatch migrate` again.
 
 **After you restore a backup and before Dispatch starts, make each project private again that was private before the restore, and take off each project's list again whom somebody took off since the backup.**
 The backup holds each project's visibility, its list and its owner as they were when it was taken, so a project that turned private since then can be public again, and a person who lost a private project since then would see it again.
@@ -2388,6 +2405,7 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
 7. Start Dispatch from the release that you start next.
    Where that is a release before this version, go on with [the upgrade steps](#migrations) from there: the auto-deployer's service starts only in their last step.
    Otherwise start that service now.
+   On `gcp:Dispatch`, an apply that changes nothing of the migrate Job runs no step on the restored database: [Migration jobs and the event store](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#migration-jobs-and-the-event-store) says how to run it again.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 
@@ -2424,11 +2442,15 @@ While each of the last two runs, writes of issues, of their components and of th
 **Before a release older than `legion-envoy-v56.0.0`, such as `legion-envoy-v51.1.1` or `legion-envoy-v51.5.9`, starts on a restored database, raise its event ids by hand,** as step 4 after a restore says.
 The upgrade steps above say which release to start first on it.
 
-`migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
-the step off only logs a warning for that count.
+`migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`.
 
 What most of the release passes leave, and how some of them fail:
 
+- The copy of the moved posts makes each stored message a comment with the same id.
+  Each batch commits on its own, and a batch that waits too long for a lock is tried again for up to a minute.
+  A lock held past that minute and any other error fail `migrate`, and the next run goes on from the last batch that committed.
+  The earlier version serves on meanwhile.
+  `migrate` logs `dispatch: every step of the copy of the moved posts has ended` with its `batches`, `rows` and `duration`.
 - The copy of what messages say about their writers gives each comment that was made from a message, and each delivery attempt of one,
   what the message says about who wrote it.
   It commits up to 50 rows at a time, looks again at each release, and records a receipt in `release_pass_receipts` for this build.
@@ -2442,8 +2464,7 @@ What most of the release passes leave, and how some of them fail:
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.
-  With the migrate step off, the server runs the fill before it listens.
-  With the step on, the starting server serves only `/livez`, `/readyz`, and `/metrics` while it
+  The starting server serves only `/livez`, `/readyz`, and `/metrics` while it
   waits for prerequisites. `/readyz` names `pass workflow-step-order-fill` while the fill is incomplete.
 
   If a logical replication subscriber receives both source and projection rows, disable the
@@ -2463,8 +2484,7 @@ What most of the release passes leave, and how some of them fail:
   The triggers update the metadata as earlier server versions continue serving.
   The pass locks up to 256 source rows at a time and commits each batch with its cursor.
   If `migrate` stops during the fill, run it again with the same database.
-  A step-on server names `pass workflow-task-attempt-keys-fill` in `/readyz` until the fill is done and its triggers are `ENABLE ALWAYS`.
-  A step-off server completes the pass before it listens.
+  A starting server names `pass workflow-task-attempt-keys-fill` in `/readyz` until the fill is done and its triggers are `ENABLE ALWAYS`.
 
   On a logical replication publisher, include `workflow_task_attempts` and exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill`.
   The subscriber's source triggers maintain its own projection, and `migrate` fills any older attempts on that database.
@@ -2506,6 +2526,8 @@ What most of the release passes leave, and how some of them fail:
   ```
 
   The started server then walks every table again, unless `paused` is true or `watched_until` has passed in `key_fill_control`.
+  If this version's migrations have run on the database, start this version or a later one first after the reset: it ends the row of each dropped table before its first step.
+  An earlier release that starts first tries the dropped `project_role_holder_marks`, and its fill stops.
 
 - Each receipt in `release_pass_receipts` is keyed by the pass and the build. The build is the
   name the build claims for itself: the stamped commit; in a build
@@ -2554,14 +2576,14 @@ this check, with no name, takes the identity the release records of the file and
 refused, so the first start of the release that brings the check refuses nothing; its applied text
 stays empty, since the runner cannot know which text ran. When the
 database records another file under a version, or a text of it the release's file does not name,
-as a database that ran another branch's edit does, the start fails before it applies any
-migration, and the log names the version, what the database records and what the release's file
-is. Dispatch judges every recorded migration again before each one it applies, so a start that
-finds such a row only then, because another server recorded it meanwhile, stops before that
+as a database that ran another branch's edit does, `migrate` fails before it applies any
+migration, and its error names the version, what the database records and what the release's file
+is. Dispatch judges every recorded migration again before each one it applies, so a run that
+finds such a row only then, because another run recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
-create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` and `dispatch_open` (`GRANT dispatch_app, dispatch_open TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
-or a start with the step off. This includes a
+create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` and `dispatch_open` (`GRANT dispatch_app, dispatch_open TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`.
+This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you
 reset it. It includes too a development or preview database
@@ -2617,14 +2639,14 @@ P=$(kubectl -n <namespace> get deployment <hostname> -o json | jq --arg img "$IM
 
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
-Dispatch applies each migration, in `envoy-dispatch migrate` or at a start with the step off, under a lock timeout, with retries.
+`envoy-dispatch migrate` applies each migration under a lock timeout, with retries.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`.
 A migration that declares a statement timeout for a concurrent index build is refused; a migration
 that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`),
 or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none.
 A migration with a statement that exceeds its timeout fails that run, except an index build within the run's 30-second budget (below).
-A migrate run or a start runs no marked index build, a migration marked `-- pgmigrate:non-transactional`
+A migrate run runs no marked index build, a migration marked `-- pgmigrate:non-transactional`
 whose statement is `CREATE INDEX CONCURRENTLY`, on a table larger than 64 MiB: it records the build as
 owed and goes on, and the `owed index build` job of the processes whose roles include `worker` builds the index, with no statement
 timeout and without holding a release (`packages/envoy/internal/dispatch/store/background-index-builds.md`).
@@ -2632,8 +2654,7 @@ A run builds an index on a smaller table within one 30-second budget that the ru
 records a build that the budget ends, and each later one, as owed too.
 Every server reads the owed index builds at its start and then each hour, and logs
 `dispatch: an index build is overdue` for each index owed for more than 6 hours.
-With the migrate step on, the first read comes as soon as the server's database is open, also while the server waits for its release prerequisites.
-With the step off, it comes once the server's migrations have run.
+The first read comes as soon as the server's database is open, also while the server waits for its release prerequisites.
 The search task also records each missing index at its first try, before checking advisory keys or other builds, and the meaning-vector task records each missing graph at its first turn to be built.
 The overdue check counts six hours from that first try, across later tries and process restarts.
 An overdue line for `public.meaning_vectors_*_hnsw` names no single index: graphs of the meaning vectors have waited that long and none has had a turn, for example because no `worker` process runs.
@@ -2654,11 +2675,11 @@ To undo it, run `alter database <database> reset max_parallel_maintenance_worker
 
 Leave the row of either migration in `schema_migrations`: no later run sets the default again while it stands, and this version refuses a database without it.
 
-Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
-The leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
-The overdue check starts earlier, while a step-on server waits for release prerequisites.
+Every server whose roles include `worker` starts background repairs; none of them holds up serving.
+The leased repairs wait until the server's gate opens.
+The overdue check starts earlier, while the server waits for release prerequisites, and only reads until they pass.
 `retire-plain-refresh-tokens` and then `rewrite-links` run on one lease-pool reservation, each under a lease of its own.
-On a step-on server, the parent status repair runs first on the same reservation, under the lease
+The parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
@@ -2684,10 +2705,10 @@ What a repair committed stays written (tokens in batches of 500), so a server th
   ([Links to GitHub](/legion/dispatch/issues-and-projects/#links-to-github)).
   It waits until every live server serves one build, since an earlier one still stores a link as it was typed, and logs that it waits.
   It changes only the address of such a link, removes none, and logs `dispatch: stored the links to GitHub by their usual address` with the count `rewritten`.
-- The third, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- `issue-ask-repair` first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
-- A step-on server's fourth, the parent status repair, reopens each listed issue that a server of
+- The parent status repair reopens each listed issue that a server of
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
@@ -2705,8 +2726,8 @@ written that way is split across releases that can. At one, the default on
 `gcp:Dispatch`, the Deployment stops every old pod before a new one starts
 (`strategy: Recreate`). The stop-the-world migrations `0113`, `0117` and `20261111210103` break
 the rule, and each is crossed only with every server of the earlier version stopped.
-On `gcp:Dispatch` with `migrateStep` on, or with `roles`, one replica is not enough for that: the
-migrate Job, or the first Deployment to change, runs the new version while old pods serve. So first
+On `gcp:Dispatch` one replica is not enough for that, because
+`envoy-dispatch migrate` runs the new version while old pods serve. So first
 scale every Deployment that runs `envoy-dispatch` to zero and wait until its pods are gone. After the
 release, scale each one that has an autoscaler to its minimum by hand, because Kubernetes stops an
 autoscaler whose target is at zero.

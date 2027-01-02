@@ -31,18 +31,23 @@ func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
 	if err := run([]string{"-url", uri}, &out, noFixtureEnv); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.StreamInfo("KV_envoy_private_projects"); !errors.Is(err, natsgo.ErrStreamNotFound) {
-		t.Fatalf("unrequested bucket: %v, want stream not found", err)
+	rows := map[string]time.Duration{"KV_envoy_private_projects": 0, "KV_envoy_webhook_redelivery": 72 * time.Hour}
+	for stream := range rows {
+		if _, err := js.StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Fatalf("unrequested %s: %v, want stream not found", stream, err)
+		}
 	}
 	if err := run([]string{"-url", uri, "-private-projects"}, &out, noFixtureEnv); err != nil {
 		t.Fatal(err)
 	}
-	info, err := js.StreamInfo("KV_envoy_private_projects")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != 0 {
-		t.Fatalf("private-projects stream configuration: %+v", info.Config)
+	for stream, age := range rows {
+		info, err := js.StreamInfo(stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != age {
+			t.Fatalf("%s stream configuration: %+v", stream, info.Config)
+		}
 	}
 }
 

@@ -334,7 +334,7 @@ func TestASendReadsASessionWhoseConnectionClosedUnderItsEntryAsUnresponsive(t *t
 
 	connected := rig.send(t, checked, nil)
 	connected.requireAnswer(t, "a send to a session whose plugin holds its relay subject", sessionStateConnected, session.Live)
-	if probed := plugin.probed.Load(); probed != 1 {
+	if probed := plugin.probesHeard(t); probed != 1 {
 		t.Fatalf("the plugin was probed %d times, want once", probed)
 	}
 	entry := rig.entry(t, checked)
@@ -381,7 +381,7 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	if answer.elapsed > 1500*time.Millisecond {
 		t.Fatalf("the denied probe answered after %s, want within 1.5s", answer.elapsed)
 	}
-	if probed := plugin.probed.Load(); probed != 0 {
+	if probed := plugin.probesHeard(t); probed != 0 {
 		t.Fatalf("the plugin was probed %d times, so the publish was not denied", probed)
 	}
 	if logs := rig.harness.logs.String(); !strings.Contains(logs, "listener connection probe did not complete; the session counts as connected") {
@@ -419,12 +419,10 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	probed.requireAnswer(t, "the same session in consumer mode, nothing on its relay subject", "", session.Unresponsive)
 }
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it requires the send to answer within the 3.5 s sendRequestBudget after a probe that waits out its 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
 func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
+	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+	rig.stillClock()
 	budgetsUntilTheDeadline(t, rig.deps)
 	startSecondListener(t, rig.url)
 
@@ -440,12 +438,11 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 		t.Fatalf("flush the silent subscriber: %v", err)
 	}
 
-	answer := rig.send(t, quiet, nil)
+	answer := rig.sendOnStillClock(t, quiet, nil)
 
 	answer.requireAnswer(t, "a send to a session whose relay subscriber never answers", sessionStateConnected, session.Live)
-	if answer.elapsed < connectionProbeTimeout || answer.elapsed > sendRequestBudget {
-		t.Fatalf("the send answered after %s, want after the probe's %s of silence and inside the %s budget",
-			answer.elapsed, connectionProbeTimeout, sendRequestBudget)
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(quiet)); held != 1 {
+		t.Fatalf("the stream holds %d messages for %s after the send, want 1", held, quiet)
 	}
 	const markerHeader = "Envoy-Test-Marker"
 	marker := natsgo.NewMsg(bus.DeliverSubject(quiet))
@@ -477,7 +474,6 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 	if next := testwait.Receive(t, "the silent subscriber to hear the marker sent after the answer", heard); next.Header.Get(markerHeader) == "" {
 		t.Fatalf("the silent subscriber heard %v before the marker, after the probe: the send probed it more than once", next.Header)
 	}
-	t.Logf("the send to a silent relay subscriber answered connected after %s", answer.elapsed)
 }
 
 func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
@@ -618,7 +614,7 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	rig.register(t, live, deliveryModes(nil))
 	answer := rig.send(t, live, map[string]any{"connected_only": true})
 	answer.requireAnswer(t, "a connected_only send to a connected session", sessionStateConnected, session.Live)
-	if probed := plugin.probed.Load(); probed != 1 {
+	if probed := plugin.probesHeard(t); probed != 1 {
 		t.Fatalf("the plugin was probed %d times, want once", probed)
 	}
 }

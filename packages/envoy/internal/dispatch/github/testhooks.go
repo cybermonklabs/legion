@@ -38,11 +38,11 @@ func (a Aging) statement() (statement string, args []any, ok bool) {
 	}
 	switch a.Kind {
 	case "visibility":
-		return `update github_repository_visibility set validated_at = now() - ($2::double precision / 1000) * interval '1 second' where repository = $1`,
+		return `update github_repository_generations set visibility_checked_at = now() - ($2::double precision / 1000) * interval '1 second' where repository = $1 and visibility is not null`,
 			[]any{a.Repository, *a.AgeMS}, a.Repository != ""
 	case "proof", "denial":
 		if a.GitHubUserID == "" && a.Kind == "denial" {
-			return `update github_repository_visibility set validated_at = now() - ($2::double precision / 1000) * interval '1 second' where repository = $1 and visibility = ''`,
+			return `update github_repository_generations set visibility_checked_at = now() - ($2::double precision / 1000) * interval '1 second' where repository = $1 and visibility = ''`,
 				[]any{a.Repository, *a.AgeMS}, a.Repository != ""
 		}
 		return `update github_reader_proofs set validated_at = now() - ($3::double precision / 1000) * interval '1 second'
@@ -90,7 +90,8 @@ func AuthorityForTest(ctx context.Context, q store.Queryer, kind, repository str
 	case "generation":
 		err = q.QueryRow(ctx, `select coalesce((select generation from github_repository_generations where repository = $1), 0)::text`, repository).Scan(&record.Generation)
 	case "visibility":
-		err = q.QueryRow(ctx, `select validated_at from github_repository_visibility where repository = $1`, repository).Scan(&record.ValidatedAt)
+		err = q.QueryRow(ctx, `select visibility_checked_at from github_repository_generations
+			where repository = $1 and visibility is not null`, repository).Scan(&record.ValidatedAt)
 	case "proof":
 		err = q.QueryRow(ctx, `select p.validated_at from github_reader_proofs p
 			join github_connections c on c.issuer = p.issuer and c.subject = p.subject and c.github_user_id = p.github_user_id

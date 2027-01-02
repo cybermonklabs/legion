@@ -45,7 +45,7 @@ insert into run_retros (issue, generation, tree, started_at, retro_started_at, o
 insert into pod_holds (project, issue, reason, first_at, at) values ('fix', 'FIX-1', 'unpushed_work', now(), now());
 insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, with_pod, record, written_at)
 	values ('fix', 'op-1', 'FIX-1', 'u-1', 'pod', 'u-2', false, '{"at":"x","role":"tester","head":"h","kept":"k"}', now());
-insert into project_releases (project, started_at, bound_at) values ('fix', now() - interval '1 hour', now());
+insert into project_releases (project, started_at, bound_at, finished_at) values ('fix', now() - interval '1 hour', now(), now());
 insert into dispatch_issue_refills (project, marked_at, refilled_at) values ('FIX', now(), now());
 insert into core_subjects (core, subject, now, minted) values ('workflow', 'FIX-8', 5, 3);
 insert into core_obligation_tables (core, project, now, state) values ('workflow', 'OUT', 1, '{"Table":{"Entries":[],"Highest":[],"LastEffect":3,"Outage":9,"LastOutage":9},"Issues":null}');

@@ -150,7 +150,8 @@ export const commentQuery = (id: string | undefined) =>
     ...singleRead("/api/v2/comments/{id}", { id }, undefined, { answer: commentRead }),
   });
 
-const askReferenceQuery = (id: string | undefined) =>
+/** An ask's read as a reference link reads it: fresh with the events that change it. */
+export const askReferenceQuery = (id: string | undefined) =>
   queryOptions({ ...askQuery(id), ...EVENT_FRESH });
 
 const commentReferenceQuery = (id: string | undefined) =>

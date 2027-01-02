@@ -291,7 +291,7 @@ func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 			t.Fatalf("dialOutbox under the machine id %q = a reply path reading %+v, want an error refusing its inbox %q before any dial", quoted, status, natsgrant.DispatchOutboxInbox(quoted))
 		}
 		process := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{
-			NATSURL: server.URL(), SkipProvision: true,
+			NATSURL: server.URL(), SkipProvision: true, WithoutStep: true,
 			Env: map[string]string{machineIDSetting: quoted, natscred.NkeySeedEnvVar: seed},
 		})
 		process.WaitExit(t, "its boot under a machine id holding a quote")

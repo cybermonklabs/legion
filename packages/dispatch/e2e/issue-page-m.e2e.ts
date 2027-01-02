@@ -893,7 +893,6 @@ async function drawFramesBeforeTimers(page: Page): Promise<void> {
 }
 
 for (const [name, write] of [
-  ["Accept", "accept"],
   ["Reject", "reject"],
   ["Retry", "deliveries"],
 ] as const) {
@@ -4051,6 +4050,13 @@ async function afterTo(
     collaboratorsControl(page),
     "t o did not focus the Collaborators control"
   ).toBeFocused();
+  await expect(
+    collaboratorsRow(page).getByRole("region", {
+      exact: true,
+      name: PROPERTY_LABELS.collaborators,
+    }),
+    "the Collaborators row never drew who worked the issue"
+  ).toBeVisible();
   return { context, page };
 }
 

@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-const olderServer = `insert into server_processes (instance, commit, started_at, owner_lock_protocol) values ('9e000000-0000-4000-8000-000000000001', 'older1', '2026-12-01T10:00:00Z', 1)`
+const olderServer = `insert into server_processes (instance, commit, started_at, owner_lock_protocol, schema_version) values ('9e000000-0000-4000-8000-000000000001', 'older1', '2026-12-01T10:00:00Z', 1, 25)`
 
 const recordsSessions = `insert into server_process_session_recording (instance, session_recording) select instance, 1 from server_processes`
 

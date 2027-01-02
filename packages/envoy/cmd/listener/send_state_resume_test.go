@@ -26,7 +26,7 @@ func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 		t.Fatalf("a send to the registered session: status %d, body %s; want 200 connected and live",
 			connected.status, connected.raw)
 	}
-	if probed := first.probed.Load(); probed != 1 {
+	if probed := first.probesHeard(t); probed != 1 {
 		t.Fatalf("the plugin was probed %d times, want once", probed)
 	}
 	frames := first.receive(t, 1)

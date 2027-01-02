@@ -175,8 +175,8 @@ func closedResultAttempt(passes map[string]*dispatch.WorkflowAttempt, slot dispa
 // that the daemon will certainly open again, so that the close is no end of the task. A project
 // release closes each slot its team holds under taskReleaseID("project", the release, ...)
 // (closeIssueTasks), and opens it again once the claims it stops settle; where they do not, it leaves
-// the slot closed (stopClaims, projectrelease_stop.go:198-200). The next boot ends every release no
-// boot has ended (store EndProjectReleasesAtBoot, store/project_release.go:203-215), the set of
+// the slot closed (stopClaims, projectrelease_stop.go:198-200). The next boot goes on with a release
+// that still runs, and ends every other release no boot has ended (store EndProjectReleasesAtBoot), the set of
 // releases a boot ended never drops one (EndedProjectReleaseIDs, :217-225; no row is deleted), and
 // each reconcile of the issue, after this read, opens a closed slot under such a release whose team
 // is the issue's task team (resumeProjectTaskReleases, task_reconcile.go:297-301,
@@ -187,9 +187,9 @@ func closedResultAttempt(passes map[string]*dispatch.WorkflowAttempt, slot dispa
 // with that close and no change (envoy workflowstore/task_release.go:111-113, after the checks of
 // api/workflow_tasks.go:375-388 and :440-442, which that slot meets). Only a boot ends a release, and
 // a release can start while an earlier one that finished is still not ended (StartProjectRelease
-// refuses only a pause). So a close under a release in that set, or under any release no boot has
+// reads no earlier release). So a close under a release in that set, or under any release no boot has
 // ended yet (UnendedProjectReleaseIDs), not the newest alone, is opened again at the latest after
-// the next boot, and this is the test that code applies.
+// the first boot that follows the release's finish, and this is the test that code applies.
 func (w *workflowRuntime) transientClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, projectReleases func() ([]int64, error)) (bool, error) {
 	if slot.ClosedAt == nil || slot.ReleaseID == "" || slot.Attempt == "" || slot.Cancelled || w.bootStore == nil {
 		return false, nil

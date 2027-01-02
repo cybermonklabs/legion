@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Which commits of a pull request a push replaced, and when, stands in `pull_request_item_heads` (`left_at`, `left_event_at`). Triggers keep `pull_request_former_heads` equal for the release before, until a later release deletes it.
+time: 2027-01-02T08:12:00Z
+custom:
+  Issue: INFRA-10506

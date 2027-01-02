@@ -340,6 +340,9 @@ export const WRITE_ROWS = {
   ),
   claimIssue: claimedIssue,
   releaseIssueClaim: claimedIssue,
+  saveClaimPlan: /* @__PURE__ */ lazySchema("WRITE_ROWS.saveClaimPlan", () =>
+    writeObject({ id: z.uuid(), version: z.number().int().positive() })
+  ),
   putMilestone: /* @__PURE__ */ lazySchema("WRITE_ROWS.putMilestone", () =>
     milestone.extend({
       created: z.boolean(),
@@ -491,7 +494,11 @@ export const WRITE_ROWS = {
   resolveComment: commentOwner,
   reopenComment: commentOwner,
   acceptSuggestion: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptSuggestion", () =>
-    commentOwner.extend({ lost: z.boolean().nullish() })
+    commentOwner.extend({
+      lost: z.boolean().nullish(),
+      sentence: z.string().nullish(),
+      before_version: z.looseObject({ number: z.number(), exact: z.boolean() }).nullish(),
+    })
   ),
   rejectSuggestion: commentOwner,
   editComment: commentOwner,

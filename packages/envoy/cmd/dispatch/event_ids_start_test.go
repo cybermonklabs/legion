@@ -34,23 +34,9 @@ func TestMigrateRaisesEventIDsBeforeItsFirstEvent(t *testing.T) {
 
 func TestServerRaisesEventIDsBeforeItsFirstEvent(t *testing.T) {
 	t.Parallel()
-	checkServerRaisesEventIDs(t, false)
-}
-
-func TestMigrateStepServerRaisesEventIDsBeforeItsFirstEvent(t *testing.T) {
-	t.Parallel()
-	checkServerRaisesEventIDs(t, true)
-}
-
-func checkServerRaisesEventIDs(t *testing.T, step bool) {
-	t.Helper()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	if step {
-		releaseResult(t, env, 0, "completed release build", "migrate")
-	} else {
-		env["DISPATCH_MIGRATE_STEP"] = "off"
-	}
+	releaseResult(t, env, 0, "completed release build", "migrate")
 	guardFirstEventID(t, db)
 	process := stepProcess(t, db, env)
 	process.waitHealthy(t)

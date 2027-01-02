@@ -385,7 +385,9 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 			state == "merged" && pull.State == "closed" && pull.Merged && pull.MergeCommitSHA != nil && *pull.MergeCommitSHA == merge) &&
 		pull.UpdatedAt != nil && !pull.UpdatedAt.Before(eventAt)
 	var repositoryObservation *string
+	var size pullSizeObservation
 	if matched {
+		size = pull.sizeObservation()
 		headRepo := pull.Head.Repo
 		switch {
 		case pull.headRepositoryDeleted:
@@ -421,7 +423,17 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 				verified_repository_event_at = case when $14 is not null then $11 else stored.verified_repository_event_at end,
 				verified_repository_pull_repository_id = case when $14 is not null then $3 else stored.verified_repository_pull_repository_id end,
 				verified_repository_pull_request_id = case when $14 is not null then $4 else stored.verified_repository_pull_request_id end,
-				task_repository_refresh_after = case when $14 is not null then null when $15 then 'infinity'::timestamptz else $16 end
+				task_repository_refresh_after = case when $14 is not null then null when $15 then 'infinity'::timestamptz else $16 end,
+				pull_created_at = coalesce(stored.pull_created_at, $23),
+				(file_counts, file_counts_head_sha, file_counts_base_ref, file_counts_read_at) = (
+					select observed.counts, observed.head, observed.base, observed.read_at
+					from (values
+						($21::bigint[], $8::text, $9::text, $22::timestamptz, true),
+						(stored.file_counts, stored.file_counts_head_sha, stored.file_counts_base_ref, stored.file_counts_read_at, false)
+					) as observed(counts, head, base, read_at, incoming)
+					where observed.counts is not null
+					order by ((observed.head, observed.base) = (stored.head_sha, stored.base_ref)) desc nulls last,
+						observed.read_at desc nulls last, observed.incoming desc limit 1)
 			where stored.repo = $1 and stored.number = $2
 			  and stored.pull_repository_id = $3 and stored.pull_request_id = $4
 			  and stored.issue_key = $7 and stored.head_sha = $8 and stored.base_ref = $9
@@ -432,7 +444,8 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 			  and exists (`+legacyTaskPullRepositorySubject+`)`,
 			row.Repo, row.Number, repositoryID, pullID, AttributionRuleVersion, now,
 			issue, head, base, merge, eventAt, checkedAt, factsAt,
-			repositoryObservation, refused, now.Add(2*r.tickInterval()), unreadMarks, previousOffer, state, branch)
+			repositoryObservation, refused, now.Add(2*r.tickInterval()), unreadMarks, previousOffer, state, branch,
+			size.Counts, pull.fileCountsReadAt, size.CreatedAt)
 		return err
 	})
 	return errors.Join(readErr, writeErr)

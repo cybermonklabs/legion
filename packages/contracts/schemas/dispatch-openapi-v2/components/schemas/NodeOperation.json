@@ -1,5 +1,14 @@
 {
   "properties": {
+    "action": {
+      "description": "In pointers, what the op does with the pointer.",
+      "enum": [
+        "append",
+        "retract",
+        "retarget"
+      ],
+      "type": "string"
+    },
     "after": {
       "type": "string"
     },
@@ -60,6 +69,10 @@
       },
       "type": "object"
     },
+    "from": {
+      "description": "In a retarget of pointers, the far end that the pointer has now.",
+      "type": "string"
+    },
     "informed_by": {
       "items": {
         "type": "string"
@@ -67,10 +80,15 @@
       "type": "array"
     },
     "kind": {
+      "description": "In a create, the kind of the node: requirement, check or supersession. In pointers, the kind of the pointer: has_kind, triggered_by, constrained_by or prevented_by.",
       "enum": [
         "requirement",
         "check",
-        "supersession"
+        "supersession",
+        "has_kind",
+        "triggered_by",
+        "constrained_by",
+        "prevented_by"
       ],
       "type": "string"
     },
@@ -94,7 +112,9 @@
         "settle",
         "unsettle",
         "delete",
-        "restore"
+        "restore",
+        "state",
+        "pointers"
       ],
       "type": "string"
     },
@@ -108,7 +128,22 @@
       },
       "type": "array"
     },
+    "state": {
+      "description": "In state, the state the node takes.",
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
     "text": {
+      "type": "string"
+    },
+    "to": {
+      "description": "In pointers, the far end of the pointer: the one a retarget moves it to.",
       "type": "string"
     },
     "under": {

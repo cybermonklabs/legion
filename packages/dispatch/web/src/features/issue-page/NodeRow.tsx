@@ -13,7 +13,6 @@ import {
 import { Link } from "react-router-dom";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { DIALOG_RETURN_ATTRIBUTE } from "../../hooks/useDialog";
-import { moveTheScroll } from "../../lib/readers-place";
 import {
   pageFailedText,
   pageFocusedRow,
@@ -48,10 +47,8 @@ import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
-import { bringOnScreen, partToPlace, useHeldInRoom } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
 import { LineAct } from "./LineAct";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
@@ -75,6 +72,7 @@ import {
 import { RowLabel, type RowLabelKind, type RowLabelPlace } from "./RowLabel";
 import { RowText, useOutOfTabOrder } from "./RowText";
 import { ROW_STEPS, rowDepthGuides, rowEdges } from "./row-depth-guides";
+import { BELOW_WHAT_STAYS, useRowOnScreen } from "./row-on-screen";
 import { titleReading } from "./statement-rules";
 import { TextMargin, TextMarginThread } from "./TextMargin";
 import { rowPathKey } from "./tree-keys";
@@ -374,55 +372,6 @@ export const NODE_ROW_LAYOUT = {
   marginState:
     "flex flex-wrap items-center justify-end gap-x-2 font-semibold max-[761px]:inline-flex max-[761px]:justify-start",
 } as const;
-
-export function useRowOnScreen(
-  row: RefObject<HTMLElement | null>,
-  focused: boolean,
-  below: number = BELOW_WHAT_STAYS,
-  placesItself = true
-): () => void {
-  const seen = useHeldInRoom(row, focused);
-  const pressed = useRef(false);
-  const placing = useRef(placesItself);
-  placing.current = placesItself;
-  const press = () => {
-    pressed.current = true;
-    const ended = new AbortController();
-    const release = () => {
-      pressed.current = false;
-      ended.abort();
-    };
-    window.addEventListener("pointerup", release, { capture: true, signal: ended.signal });
-    window.addEventListener("pointercancel", release, { capture: true, signal: ended.signal });
-  };
-  useLayoutEffect(() => {
-    const element = row.current;
-    if (!focused || element === null) return;
-    const place = () => {
-      if (!placing.current) return;
-      if (pressed.current) return;
-      const part = partToPlace(element, seen.current);
-      bringOnScreen(part);
-      belowWhatStays(part, below);
-    };
-    place();
-    if (typeof ResizeObserver === "undefined") return;
-    const grown = new ResizeObserver(place);
-    grown.observe(element);
-    return () => grown.disconnect();
-  }, [below, focused, row, seen]);
-  return press;
-}
-
-const BELOW_WHAT_STAYS = 8;
-
-function belowWhatStays(element: HTMLElement, below: number): void {
-  if (element.closest(`aside[${DETAILS_ATTRIBUTE}]`) !== null) return;
-  const stays = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
-  if (!Number.isFinite(stays)) return;
-  const top = element.getBoundingClientRect().top;
-  if (top < stays) moveTheScroll(element, top - stays - below);
-}
 
 export const UNTYPED: Readonly<Partial<Record<NodeType, true>>> = { comment: true, message: true };
 

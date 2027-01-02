@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A session whose mail path Envoy has ended, and which gets no other one, now tells its agent so, and
+  that only a new session gets messages. Before, it said that Envoy's sign-in does not say on which
+  path the session is.
+time: 2027-01-02T07:40:00Z
+custom:
+  Issue: INFRA-9590

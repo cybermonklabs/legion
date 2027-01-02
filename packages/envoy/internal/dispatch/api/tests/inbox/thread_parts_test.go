@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -96,10 +95,7 @@ func TestAReplyAfterASnoozeAloneChangesNoInbox(t *testing.T) {
 
 type partlessRig struct {
 	seenRig
-	threadsOn               string
-	snoozed, commented      string
-	unread, read, dismissed string
-	dismissedAt             time.Time
+	threadsOn, snoozed, commented string
 }
 
 func newPartlessRig(t *testing.T, limit func(*testing.T, seenRig)) partlessRig {
@@ -116,19 +112,15 @@ func newPartlessRig(t *testing.T, limit func(*testing.T, seenRig)) partlessRig {
 	rig.comments(t, "/api/v1/issues/"+hidden+"/comments", seenWords[countsPrivateProject], map[string]any{})
 
 	rig.threads(t, countsPublicProject)
-	rig.read = rig.direct(t, countsPublicProject)
+	rig.direct(t, countsPublicProject)
 	apitest.WantStatus(t, "mark all of it as read", rig.send(t, http.MethodPatch, "/api/v2/me/marks",
 		map[string]any{"filter": map[string]any{}, "set": map[string]any{"read_through": rig.now(t)}}), http.StatusOK)
 	for kind, thread := range rig.threads(t, countsPublicProject) {
 		rig.dismiss(t, kind, thread)
 	}
 	rig.threads(t, countsPublicProject)
-	rig.unread, rig.dismissed = rig.direct(t, countsPublicProject), rig.direct(t, countsPublicProject)
-	rig.dismiss(t, "a direct message to an agent", rig.dismissed)
-	if err := rig.database.Pool.QueryRow(t.Context(), `select dismissed_at from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2`,
-		seenReader, rig.dismissed).Scan(&rig.dismissedAt); err != nil {
-		t.Fatalf("read the dismissal of %s: %v", rig.dismissed, err)
-	}
+	rig.direct(t, countsPublicProject)
+	rig.dismiss(t, "a direct message to an agent", rig.direct(t, countsPublicProject))
 	limit(t, rig.seenRig)
 	return rig
 }
@@ -138,29 +130,14 @@ func (rig seenRig) now(t *testing.T) string {
 	return testserver.DatabaseNow(t, rig.database.Pool).UTC().Format(time.RFC3339Nano)
 }
 
-func (rig seenRig) plantConversation(t *testing.T, root string, readBy time.Duration, dismissedAt *time.Time) {
-	t.Helper()
-	reply := rig.replyTo(t, root)
-	var at time.Time
-	if err := rig.database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, reply).Scan(&at); err != nil {
-		t.Fatalf("read the time of %s: %v", reply, err)
-	}
-	storetest.PlantConversation(t, rig.database, seenReader, root,
-		storetest.ConversationMark{ReadThrough: at.Add(readBy), RepliedAt: &at, LastReply: &reply, DismissedAt: dismissedAt})
-}
-
 func (rig partlessRig) plant(t *testing.T) {
 	t.Helper()
 	storetest.PlantSnoozeAlone(t, rig.database, seenReader, "ask", rig.snoozed)
 	storetest.PlantSnoozeAlone(t, rig.database, seenReader, "comment", rig.commented)
-	later := rig.dismissedAt.Add(time.Second)
-	rig.plantConversation(t, rig.unread, -time.Millisecond, nil)
-	rig.plantConversation(t, rig.read, time.Millisecond, nil)
-	rig.plantConversation(t, rig.dismissed, time.Millisecond, &later)
 }
 
 func (rig partlessRig) planted() []string {
-	return []string{rig.snoozed, rig.commented, rig.unread, rig.read, rig.dismissed}
+	return []string{rig.snoozed, rig.commented}
 }
 
 func (rig partlessRig) plantedRows(t *testing.T) []string {
@@ -235,9 +212,7 @@ func TestARowWithoutAPartIsNoThreadOfItsPerson(t *testing.T) {
 			t.Parallel()
 			rig, without := newPartlessRig(t, limit), newPartlessRig(t, limit)
 
-			above := "/api/v2/me/threads?kind=reply,agent&state=dismissed&after=" +
-				url.QueryEscape(rig.dismissedAt.Add(time.Second/2).UTC().Format(time.RFC3339Nano)+","+rig.dismissed)
-			reads := []string{"/api/v2/me/inbox", "/api/v2/me/marks?kind=thread&limit=100", above}
+			reads := []string{"/api/v2/me/inbox", "/api/v2/me/marks?kind=thread&limit=100"}
 			for _, state := range []string{"unread", "inbox", "dismissed"} {
 				reads = append(reads, "/api/v1/me/replies?kind=reply,agent&state="+state, "/api/v2/me/threads?kind=reply,agent&state="+state)
 			}
@@ -246,8 +221,7 @@ func TestARowWithoutAPartIsNoThreadOfItsPerson(t *testing.T) {
 			}
 			before := rig.answers(t, reads...)
 			for path, answer := range before {
-				if want := map[bool]string{false: "200 ", true: "400 "}[path == above]; !strings.HasPrefix(answer, want) ||
-					path == above && !strings.Contains(answer, "POSITION_INVALID") {
+				if !strings.HasPrefix(answer, "200 ") {
 					t.Fatalf("before a row without a part, GET %s answers %s", path, answer)
 				}
 			}
@@ -294,13 +268,15 @@ func TestARowWithoutAPartIsNoThreadOfItsPerson(t *testing.T) {
 func TestAConversationsRowHidesItFromNobody(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
-	storetest.LetThreadRowsLackAPart(t, rig.database)
 	rig.makePrivate(t)
 	rig.revoke(t)
-	plain, planted := rig.direct(t, countsPublicProject), rig.direct(t, countsPublicProject)
-	rig.plantConversation(t, planted, -time.Millisecond, nil)
+	plain, marked := rig.direct(t, countsPublicProject), rig.direct(t, countsPublicProject)
+	dismissal := []string{dismissedRowOf("a direct message to an agent", marked)}
+	rig.dismiss(t, "a direct message to an agent", marked)
+	apitest.WantStatus(t, "restore the conversation", rig.send(t, http.MethodPost, "/api/v1/me/inbox/dismiss",
+		map[string]any{"threads": dismissal, "restore": true}), http.StatusOK)
 	for _, restore := range []bool{false, true} {
-		for _, root := range []string{plain, planted} {
+		for _, root := range []string{plain, marked} {
 			rows := []string{dismissedRowOf("a direct message to an agent", root)}
 			body := map[string]any{"threads": rows, "restore": true}
 			if !restore {
@@ -308,13 +284,13 @@ func TestAConversationsRowHidesItFromNobody(t *testing.T) {
 			}
 			answer := rig.answer(t, markRequest{http.MethodPost, "/api/v1/me/inbox/dismiss", body})
 			var dismissals int
-			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2`,
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(dismissed_at) from user_threads where login = $1 and thread_id = $2`,
 				seenReader, root).Scan(&dismissals); err != nil {
 				t.Fatalf("read the dismissals of %s: %v", root, err)
 			}
 			if want := map[bool]int{false: 1, true: 0}[restore]; answer != `200 {"dismissed":1}` || dismissals != want {
 				t.Errorf("restore %t of a conversation with a row of its own %t answers %s and leaves %d dismissals, want 1 changed and %d",
-					restore, root == planted, answer, dismissals, want)
+					restore, root == marked, answer, dismissals, want)
 			}
 		}
 	}

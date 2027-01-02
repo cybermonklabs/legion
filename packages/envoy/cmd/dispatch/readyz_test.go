@@ -6,13 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,15 +113,15 @@ func requireStartingRoutes(t *testing.T, p *dispatchProcess) {
 func stepProcess(t *testing.T, db *store.Store, env map[string]string) *dispatchProcess {
 	t.Helper()
 	return startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{
-		WebDist: env["DISPATCH_WEB_DIST"], Env: env,
+		WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"], Env: env,
 	})
 }
 
 func stepEnvironment(t *testing.T, db *store.Store) map[string]string {
 	t.Helper()
 	return map[string]string{
-		"DISPATCH_WEB_DIST": migrateDashboard(t), "DISPATCH_MIGRATE_STEP": "on",
-		"DATABASE_URL": db.Pool.Config().ConnString(),
+		"DISPATCH_WEB_DIST": migrateDashboard(t),
+		"DATABASE_URL":      db.Pool.Config().ConnString(),
 	}
 }
 
@@ -272,7 +270,7 @@ const (
 	attemptKeyCutoverGate = 729012
 )
 
-func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
+func TestAttemptKeyListsWaitForMigrateToFinishTheFill(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	db := storetest.Open(t)
@@ -306,7 +304,7 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 	testwait.Eventually(t, "/readyz to name the owed attempt key fill", func() bool {
 		got := readReadyz(t, on.url(""), 2*time.Second)
 		if got.matches(nil) {
-			t.Fatal("step-on reported ready before migrate ran the attempt key fill")
+			t.Fatal("the server reported ready before migrate ran the attempt key fill")
 		}
 		return got.matches([]string{missing})
 	})
@@ -346,33 +344,16 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 		create trigger refuse_attempt_key_replay before insert on workflow_task_attempt_keys
 			for each row when (new.id <= '%s') execute function refuse_attempt_key_replay()`, attemptKeyCutoverID(256)))
 
-	offEnv := maps.Clone(env)
-	offEnv["DISPATCH_MIGRATE_STEP"] = "off"
-	off := stepProcess(t, db, offEnv)
-	testwait.Eventually(t, "step-off to resume at the held attempt key batch", func() bool {
-		if off.listening() {
-			t.Fatalf("step-off listened before completing the attempt key fill:\n%s", off.Output)
-		}
-		select {
-		case <-off.Exited:
-			t.Fatalf("step-off exited before resuming the attempt key fill:\n%s", off.Output)
-		default:
-		}
-		return migrateRead[bool](t, db, `select exists (select from pg_stat_activity where datname = current_database()
-			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, storetest.ConnOf(holder).PgConn().PID())
-	})
+	resumed := startReleaseCommand(t, env, "migrate")
+	waitForReleaseLock(t, db, "advisory", insert, 1, resumed)
 	firstBatch()
-	if got := readReadyz(t, off.url(""), 250*time.Millisecond); got.Err == nil || off.listening() {
-		t.Fatalf("step-off served before the attempt key fill committed: %+v\n%s", got, off.Output)
-	}
 	requireAttemptKeyListsStarting(t, on)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	waitReadyz(t, off)
+	releaseProcessExit(t, resumed, 0)
 	waitReadyz(t, on)
 	requireAttemptKeyListsReady(t, on)
-	requireAttemptKeyListsReady(t, off)
 }
 
 func attemptKeyCutoverID(n int) string {
@@ -549,8 +530,8 @@ func TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseI
 func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers(t *testing.T) {
 	db := storetest.Open(t)
 	env := map[string]string{
-		"DISPATCH_WEB_DIST": t.TempDir(), "DISPATCH_MIGRATE_STEP": "on",
-		"DATABASE_URL": db.Pool.Config().ConnString(),
+		"DISPATCH_WEB_DIST": t.TempDir(),
+		"DATABASE_URL":      db.Pool.Config().ConnString(),
 	}
 	releaseResult(t, env, 0, "", "migrate")
 	unlock := holdServingRegistry(t, db)
@@ -883,77 +864,16 @@ func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
-}
-
-//nolint:paralleltest // the prerequisite read must end inside /readyz's one-second bound (readyzTimeout) after a lock it waits for is released: a wall-clock bound load could break.
-func TestAProbeWhoseClientLeavesKeepsThePrerequisiteReadsConnection(t *testing.T) {
-	ctx := context.Background()
-	watch := storetest.Open(t)
-	config := watch.Pool.Config().Copy()
-	config.MaxConns = 1
-	shared, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a one-connection shared pool: %v", err)
-	}
-	database := &store.Store{Pool: store.NewPool(shared)}
-	t.Cleanup(database.Pool.Close)
-	backend := func() (pid uint32) {
-		t.Helper()
-		if err := shared.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-			t.Fatalf("read the shared pool's backend: %v", err)
-		}
-		return pid
-	}
-	read, dialed := backend(), shared.Stat().NewConnsCount()
-
-	held, err := watch.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the lock: %v", err)
-	}
-	defer func() { _ = held.Rollback(ctx) }()
-	if _, err := held.Exec(ctx, `lock table schema_migrations in access exclusive mode`); err != nil {
-		t.Fatalf("hold the table the prerequisite read waits for: %v", err)
-	}
-	probe, leave := context.WithCancel(ctx)
-	defer leave()
-	answer := httptest.NewRecorder()
-	answered := make(chan struct{}, 1)
-	go func() {
-		readyzHandler(database, &readiness.Build{}, nil, nil)(answer, httptest.NewRequestWithContext(probe, http.MethodGet, "/readyz", nil))
-		answered <- struct{}{}
-	}()
-	testwait.UntilBeforeAnswer(t, "the prerequisite read waits for the held table", "the probe", answered, func() (bool, bool) {
-		var waiting bool
-		if err := watch.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, read).Scan(&waiting); err != nil {
-			t.Fatalf("read the prerequisite read's locks: %v", err)
-		}
-		return waiting, waiting
-	})
-	leave()
-	if err := held.Rollback(ctx); err != nil {
-		t.Fatalf("release the held table: %v", err)
-	}
-	testwait.Receive(t, "the probe's answer", answered)
-
-	if after := backend(); after != read {
-		t.Errorf("the shared pool's next statement ran on backend %d, want %d, the one the probe read on", after, read)
-	}
-	if after := shared.Stat().NewConnsCount(); after != dialed {
-		t.Errorf("the shared pool dialed %d connections after the client left, want none", after-dialed)
-	}
-	if strings.Contains(answer.Body.String(), `"database"`) {
-		t.Errorf("the probe answered %s, want the prerequisites it read: its read ended with the client's connection", answer.Body.String())
-	}
 }
 
 //nolint:paralleltest // the held probe must end at /readyz's one-second health bound (readyzTimeout) inside requireReadyz's two seconds, and the next probe must answer within one second while the first probe's connection is still held: wall-clock bounds load could break.
 func TestReadyzRecoversOnTheNextProbeWhileTheTimedOutConnectionIsHeld(t *testing.T) {
 	gate := storetest.NewStatementGate()
 	database, link := storetest.LinkedStore(t, storetest.Open(t), gate)
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
 
@@ -996,15 +916,6 @@ func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *outage) 
 	requireReadyz(t, p.url(""), 1200*time.Millisecond, "database")
 	blocked.Store(false)
 	waitReadyz(t, p)
-}
-
-func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{WebDist: migrateDashboard(t)})
-	waitReadyz(t, p)
-	requireServedAsset(t, p)
-	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
 }
 
 //nolint:paralleltest // it holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could break that bound.

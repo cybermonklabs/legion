@@ -556,6 +556,7 @@ async function pathHost(tokens?: NatsTokenFunctions) {
   const dropped: string[] = [];
   const starts: string[] = [];
   const controller = createTransportPath({
+    onPath: () => undefined,
     context: {},
     capabilities: NATIVE_CAPABLE,
     servers: PATH_SERVERS,

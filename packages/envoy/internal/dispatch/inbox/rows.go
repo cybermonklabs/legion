@@ -1,8 +1,6 @@
-// Package inbox reads a person's whole Inbox - the asks that wait on them, the threads they take
-// part in and their conversations with agents, with the counts of the Inbox number - in two
-// database statements over one snapshot of the tables that hold it (Read). It answers rows, not
-// items: each row is the records the older reads of package api scan, which api shapes into the
-// items those reads answer, so an entry of the one read is the item the page already reads.
+// Package inbox reads a person's whole Inbox in one snapshot (Read). One statement reads the
+// asks, another the threads and agent conversations, and linked report questions take one more
+// statement when present. The API shapes these rows with the scanners its older reads use.
 package inbox
 
 import (
@@ -14,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The states, the waiting_on values and the types a Request names.
@@ -63,8 +62,9 @@ type Request struct {
 	// total; otherwise the read answers every entry the request keeps and their total.
 	CountsOnly bool
 	// Trees reads the stored display trees of the page's texts.
-	Trees  bool
-	Schema pmdoc.Schema
+	Trees   bool
+	Schema  pmdoc.Schema
+	Origins text.Origins
 	// RewriteBound is how long an ask's rewrite reads as running (package api's
 	// askRewriteBound), which an ask's rewrite is read under.
 	RewriteBound time.Duration
@@ -98,12 +98,14 @@ type AskRow struct {
 // ThreadRow is one thread entry: its row (inboxsql.MyRepliesPageRestFor), the answer of its ask
 // where its newest write by somebody else is that answer (inboxsql.MyReplyAnswers), its issue's
 // priority rank, and its check-in where it has one that is not removed (inboxsql.PageCheckIns).
+// FromYou is whether that check-in's newest visible form has an item that still needs the reader.
 type ThreadRow struct {
 	ThreadID string
 	Row      Record
 	Answer   Record
 	Rank     Record
 	CheckIn  Record
+	FromYou  bool
 }
 
 // AgentRow is one agent entry: its row (inboxsql.MyAgentRowColumns).
@@ -257,7 +259,7 @@ func ThreadRowsApart(rows []ThreadRow) []ThreadRow {
 	for index, r := range rows {
 		apart[index] = ThreadRow{
 			ThreadID: r.ThreadID, Row: r.Row.under(types, row), Answer: r.Answer.under(types, answer), Rank: r.Rank.under(types, rank),
-			CheckIn: r.CheckIn.under(types, checkIn),
+			CheckIn: r.CheckIn.under(types, checkIn), FromYou: r.FromYou,
 		}
 	}
 	return apart

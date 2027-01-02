@@ -110,7 +110,6 @@ import { OutlineWriterProvider } from "../issue-page/outline-writer";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, specArtifact, stubViewport } from "../margin/margin-fixture";
-import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { useSelectionBarKeys } from "../threads/quote-reply";
@@ -2112,7 +2111,7 @@ test("a refused Resolve keeps the thread and its reply, and the one that lands c
   }
 });
 
-for (const action of ["Resolve", "Accept", "Reject"] as const) {
+for (const action of ["Resolve", "Reject"] as const) {
   test(`${action} hands the focus on once its write lands`, async () => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
@@ -2132,8 +2131,7 @@ for (const action of ["Resolve", "Accept", "Reject"] as const) {
     const closed = {
       ...root,
       resolved: true,
-      suggestion:
-        root.suggestion === null ? null : { ...root.suggestion, accepted: action === "Accept" },
+      suggestion: root.suggestion === null ? null : { ...root.suggestion, accepted: false },
     };
     const stub = stubLists({ comments: [root] });
     const reread = Promise.withResolvers<Awaited<ReturnType<typeof api.listCommentThreads>>>();
@@ -2141,11 +2139,7 @@ for (const action of ["Resolve", "Accept", "Reject"] as const) {
     const answer = Promise.withResolvers<Comment>();
     const write = spyOn(
       api,
-      action === "Resolve"
-        ? "resolveComment"
-        : action === "Accept"
-          ? "acceptComment"
-          : "rejectComment"
+      action === "Resolve" ? "resolveComment" : "rejectComment"
     ).mockReturnValue(answer.promise);
     const client = newQueryClient();
     const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
@@ -2187,7 +2181,7 @@ for (const action of ["Resolve", "Accept", "Reject"] as const) {
   });
 }
 
-test("Accept hands the focus on when an earlier read of the comments was paused at its landing", async () => {
+test("Reject hands the focus on when an earlier read of the comments was paused at its landing", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const root = comment("focus-comment", {
@@ -2205,10 +2199,10 @@ test("Accept hands the focus on when an earlier read of the comments was paused 
   const closed = {
     ...root,
     resolved: true,
-    suggestion: root.suggestion === null ? null : { ...root.suggestion, accepted: true },
+    suggestion: root.suggestion === null ? null : { ...root.suggestion, accepted: false },
   };
   const stub = stubLists({ comments: [root] });
-  const write = spyOn(api, "acceptComment").mockResolvedValue({ ...closed, lost: false });
+  const write = spyOn(api, "rejectComment").mockResolvedValue(closed);
   const client = newQueryClient();
   const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
   try {
@@ -2216,7 +2210,7 @@ test("Accept hands the focus on when an earlier read of the comments was paused 
     const opener = screen.getByRole("button", { name: "Expand thread" });
     act(() => opener.focus());
     await user.keyboard("{Enter}");
-    const control = screen.getByRole("button", { name: "Accept suggestion" });
+    const control = screen.getByRole("button", { name: "Reject suggestion" });
     act(() => control.focus());
     const read = client
       .getQueryCache()
@@ -2288,13 +2282,13 @@ function answerDecisionRead(decided: Comment, until: Promise<void> = Promise.res
   return read;
 }
 
-test("under Open, a folded suggestion that another person rejected first stays in the list with the refusal of its Accept", async () => {
+test("under Open, a folded suggestion that another person rejected first offers no Accept and stays in the list with the refusal of its Reject", async () => {
   const user = userEvent.setup();
   const root = suggested("folded-comment");
   answerDecisionRead(rejectedByBob(root));
   const stub = stubLists({ comments: [root] });
   const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
-  const write = spyOn(api, "acceptComment").mockRejectedValue(
+  const write = spyOn(api, "rejectComment").mockRejectedValue(
     new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
   );
   const client = newQueryClient();
@@ -2304,14 +2298,15 @@ test("under Open, a folded suggestion that another person rejected first stays i
     await user.click(screen.getByRole("button", { name: "Open" }));
     stub.lists.comments = [rejectedByBob(root)];
     const reads = list.mock.calls.length;
-    await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
+    expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Reject suggestion" }));
     await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
     await afterFrameAndTasks();
     expect(screen.getByText(DECIDED_WORDS)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Expand thread" }));
     expect(await screen.findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
     expect(screen.queryByText(/^Resolved by/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject suggestion" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
     expect(write).toHaveBeenCalledTimes(1);
   } finally {
@@ -2322,51 +2317,17 @@ test("under Open, a folded suggestion that another person rejected first stays i
   }
 });
 
-test("under Open, a suggestion whose accepted text another edit removed stays in the list with that notice", async () => {
-  const user = userEvent.setup();
-  const root = suggested("lost-comment");
-  const accepted: Comment = {
-    ...rejectedByBob(root),
-    suggestion: { accepted: true, replace_with: "Replacement words" },
-  };
-  const stub = stubLists({ comments: [root] });
-  const write = spyOn(api, "acceptComment").mockImplementation(async () => {
-    stub.lists.comments = [accepted];
-    return { ...accepted, lost: true } as Comment & { lost: boolean };
-  });
-  const client = newQueryClient();
-  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
-  try {
-    await screen.findByText(root.body);
-    await user.click(screen.getByRole("button", { name: "Open" }));
-    await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
-    expect(await screen.findByText(LOST_ACCEPT_WORDS)).toBeVisible();
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
-    );
-    await afterFrameAndTasks();
-    expect(screen.getByText(LOST_ACCEPT_WORDS)).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Closed" }));
-    expect(screen.getByText(LOST_ACCEPT_WORDS)).toBeVisible();
-  } finally {
-    view.unmount();
-    client.clear();
-    write.mockRestore();
-    stub.restore();
-  }
-});
-
-test("under Closed, an open suggestion whose Accept failed for another reason than a decision is not listed", async () => {
+test("under Closed, an open suggestion whose Reject failed for another reason than a decision is not listed", async () => {
   const user = userEvent.setup();
   const root = suggested("open-comment");
   const stub = stubLists({ comments: [root] });
-  const write = spyOn(api, "acceptComment").mockRejectedValue(
+  const write = spyOn(api, "rejectComment").mockRejectedValue(
     new ApiError(409, { code: "CAP_EXCEEDED", error: "the document is full" })
   );
   const client = newQueryClient();
   const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
   try {
-    await user.click(await screen.findByRole("button", { name: "Accept suggestion" }));
+    await user.click(await screen.findByRole("button", { name: "Reject suggestion" }));
     await screen.findByText("the document is full");
     await user.click(screen.getByRole("button", { name: "Closed" }));
     expect(screen.queryByText(root.body)).toBeNull();
@@ -2395,7 +2356,7 @@ test.each([
     const stub = stubLists({ comments: [root] });
     const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
     const reread = Promise.withResolvers<CommentThreadPage>();
-    const write = spyOn(api, "acceptComment").mockRejectedValue(
+    const write = spyOn(api, "rejectComment").mockRejectedValue(
       new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
     );
     const client = newQueryClient();
@@ -2409,7 +2370,7 @@ test.each([
           ? await screen.findByRole("dialog", { name: "Thread" })
           : screen.getByRole("region", { name: "Conversation" });
       list.mockReturnValue(reread.promise);
-      act(() => within(place).getByRole("button", { name: "Accept suggestion" }).focus());
+      act(() => within(place).getByRole("button", { name: "Reject suggestion" }).focus());
       await user.keyboard("{Enter}");
       await within(place).findByText(DECIDED_WORDS);
       expect(within(place).getByRole("button", { name: "Cancel reply" })).toHaveFocus();
@@ -2487,7 +2448,7 @@ test.each([
     const stub = stubLists({ comments: [root] });
     const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
     const reread = Promise.withResolvers<CommentThreadPage>();
-    const write = spyOn(api, "acceptComment").mockRejectedValue(
+    const write = spyOn(api, "rejectComment").mockRejectedValue(
       new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
     );
     const client = newQueryClient();
@@ -2502,11 +2463,10 @@ test.each([
           ? await screen.findByRole("dialog", { name: "Thread" })
           : screen.getByRole("region", { name: "Conversation" });
       list.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
-      await user.click(within(place).getByRole("button", { name: "Accept suggestion" }));
+      await user.click(within(place).getByRole("button", { name: "Reject suggestion" }));
       await within(place).findByText(DECIDED_WORDS);
       await within(place).findByText(COMMENTS_FAILED);
       expect(screen.getAllByText(COMMENTS_FAILED, { exact: false })).toHaveLength(1);
-      expect(within(place).queryByRole("button", { name: "Accept suggestion" })).toBeNull();
       expect(within(place).queryByRole("button", { name: "Reject suggestion" })).toBeNull();
       expect(within(place).queryByRole("button", { name: "Resolve" })).toBeNull();
       expect(within(place).queryByText(/^(Accepted|Rejected|Resolved)/)).toBeNull();
@@ -2786,7 +2746,7 @@ test("a decided suggestion whose decision could not be read says Rejected and wh
   );
   answerRequests(http.get(`/api/v2/comments/${root.id}`, failedRead));
   const stub = stubLists({ comments: [root] });
-  const write = spyOn(api, "acceptComment").mockRejectedValue(
+  const write = spyOn(api, "rejectComment").mockRejectedValue(
     new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
   );
   const client = newQueryClient();
@@ -2797,7 +2757,7 @@ test("a decided suggestion whose decision could not be read says Rejected and wh
     await screen.findByText(root.body);
     await user.click(screen.getByRole("button", { name: "Expand thread" }));
     stub.lists.comments = [rejectedByBob(root)];
-    act(() => screen.getByRole("button", { name: "Accept suggestion" }).focus());
+    act(() => screen.getByRole("button", { name: "Reject suggestion" }).focus());
     await user.keyboard("{Enter}");
     expect(await screen.findByText(/^Resolved by/)).toHaveTextContent("Resolved by bob");
     expect(failedRead).toHaveBeenCalled();
@@ -2865,7 +2825,7 @@ test("each of three failed reads has its own line, and a Retry takes away its li
   }
 });
 
-test("Accept whose answer was lost and then stopped reads the thread again", async () => {
+test("Reject whose answer was lost and then stopped reads the thread again", async () => {
   const root = suggested("stopped-comment");
   const decided = {
     ...root,
@@ -2877,8 +2837,8 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
   answerDecisionRead(decided);
   const stub = stubLists({ comments: [root] });
   const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
-  const write = spyOn(api, "acceptComment").mockRejectedValue(
-    new NetworkError("/api/v1/comments/stopped-comment/accept", new TypeError("Failed to fetch"))
+  const write = spyOn(api, "rejectComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/stopped-comment/reject", new TypeError("Failed to fetch"))
   );
   const client = newQueryClient();
   const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
@@ -2888,7 +2848,7 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
     await onFakeClock(async () => {
       const user = userOnFakeClock();
       await user.click(screen.getByRole("button", { name: "Expand thread" }));
-      await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
+      await user.click(screen.getByRole("button", { name: "Reject suggestion" }));
       expect(write).toHaveBeenCalled();
       stub.lists.comments = [decided];
       reads = list.mock.calls.length;
@@ -2896,7 +2856,7 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
     });
     expect(list.mock.calls.length).toBeGreaterThan(reads);
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
+      expect(screen.queryByRole("button", { name: "Reject suggestion" })).toBeNull()
     );
     expect(await screen.findByText(/^Accepted by/)).toHaveTextContent("Accepted by bob");
     expect(screen.queryByText(/^Resolved by/)).toBeNull();

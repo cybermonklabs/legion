@@ -1,7 +1,7 @@
 package inbox
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"time"
 
@@ -19,31 +19,35 @@ var myAgentRootIsDirect = `
 		exists (
 			select 1 from (
 				select c.id, c.direct_session_id, c.reply_to, c.author, c.body
-				from comments c where c.id = d.comment_id
+				from comments c where c.id = d.thread_id
 				offset 0
 			) root
 			where ` + inboxsql.MyAgentRootFilter("root") + `
 			offset 0
 		)`
 
-var (
-	myAgentDismissedRootsHead = inboxsql.MyAgentMarks + `
+func myAgentDismissedRootsHead(viewer string) string {
+	return inboxsql.MyAgentMarks + `
 	roots as (
-		select d.comment_id as root_id, d.dismissed_at
-		from user_agent_comment_thread_dismissed d
-		where d.login = $1
-		  and ` + myAgentRootIsDirect
+		select d.thread_id as root_id, d.dismissed_at, d.read_through, d.dismissed_at as dismissal
+		from ` + inboxsql.AgentDismissals(viewer) + ` d
+		where ` + myAgentRootIsDirect
+}
+
+func myAgentDismissedRoots(viewer string) string {
+	return myAgentDismissedRootsHead(viewer) + `
+	)`
+}
+
+var (
 	myAgentDismissedCursor = `
-		  and (d.dismissed_at, d.comment_id) < ($5::text::timestamptz, $6::uuid)`
+		  and (d.dismissed_at, d.thread_id) < ($5::text::timestamptz, $6::uuid)`
 	myAgentDismissedPageCut = `
-		order by d.dismissed_at desc, d.comment_id desc
+		order by d.dismissed_at desc, d.thread_id desc
 		limit $4
 	)`
-	myAgentDismissedRootsEnd = `
-	)`
-	myAgentDismissedRoots = myAgentDismissedRootsHead + myAgentDismissedRootsEnd
-	myAgentDismissedPage  = myAgentDismissedRootsHead + myAgentDismissedPageCut
-	myAgentDismissedFrom  = myAgentDismissedRootsHead + myAgentDismissedCursor + myAgentDismissedPageCut
+	myAgentDismissedPage = myAgentDismissedRootsHead(inboxsql.EveryRow) + myAgentDismissedPageCut
+	myAgentDismissedFrom = myAgentDismissedRootsHead(inboxsql.EveryRow) + myAgentDismissedCursor + myAgentDismissedPageCut
 )
 
 const myAgentRowsOrder = `
@@ -58,23 +62,24 @@ func myAgentCountedRowsSelect(viewer string) string {
 }
 
 var (
-	myAgentRowsQuery             = inboxsql.MyAgentUnreadRoots("") + inboxsql.MyAgentRowsSelect("") + myAgentRowsOrder
-	myAgentCountedRowsQuery      = inboxsql.MyAgentUnreadRoots("") + myAgentCountedRowsSelect("") + myAgentRowsOrder
-	myAgentInboxRowsQuery        = inboxsql.MyAgentInboxRoots + inboxsql.MyAgentRowsSelect("") + myAgentRowsOrder
-	myAgentCountedInboxRowsQuery = inboxsql.MyAgentInboxRoots + myAgentCountedRowsSelect("") + myAgentRowsOrder
-	myAgentDismissedRowsQuery    = myAgentDismissedPage + inboxsql.MyAgentRowsSelect("")
-	myAgentDismissedFromQuery    = myAgentDismissedFrom + inboxsql.MyAgentRowsSelect("")
+	myAgentRowsQuery             = inboxsql.MyAgentUnreadRoots(inboxsql.EveryRow) + inboxsql.MyAgentRowsSelect(inboxsql.EveryRow) + myAgentRowsOrder
+	myAgentCountedRowsQuery      = inboxsql.MyAgentUnreadRoots(inboxsql.EveryRow) + myAgentCountedRowsSelect(inboxsql.EveryRow) + myAgentRowsOrder
+	myAgentInboxRowsQuery        = inboxsql.MyAgentInboxRoots(inboxsql.EveryRow) + inboxsql.MyAgentRowsSelect(inboxsql.EveryRow) + myAgentRowsOrder
+	myAgentCountedInboxRowsQuery = inboxsql.MyAgentInboxRoots(inboxsql.EveryRow) + myAgentCountedRowsSelect(inboxsql.EveryRow) + myAgentRowsOrder
+	myAgentDismissedRowsQuery    = myAgentDismissedPage + inboxsql.MyAgentRowsSelect(inboxsql.EveryRow)
+	myAgentDismissedFromQuery    = myAgentDismissedFrom + inboxsql.MyAgentRowsSelect(inboxsql.EveryRow)
 )
 
 func myAgentRootListed(root, viewerParam string) string {
-	return `exists (select 1 from comments seen_root where seen_root.id = ` + root + ` and ` + access.ConversationClause("seen_root", viewerParam) + `
-			and ` + inboxsql.MyAgentRootAnswered("seen_root", viewerParam) + ` offset 0)`
+	return `case when ` + access.EveryRowSeen(viewerParam) + ` then true else exists (
+			select 1 from comments seen_root where seen_root.id = ` + root + ` and ` + access.ConversationClause("seen_root", viewerParam) + `
+			and ` + inboxsql.MyAgentRootAnswered("seen_root", viewerParam) + ` offset 0) end`
 }
 
 func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward bool, viewerParam string) string {
 	if state == myRepliesStateDismissed {
-		head := myAgentDismissedRootsHead + `
-		  and ` + myAgentRootListed("d.comment_id", viewerParam)
+		head := myAgentDismissedRootsHead(viewerParam) + `
+		  and ` + myAgentRootListed("d.thread_id", viewerParam)
 		if forward {
 			return myAgentDismissedForward(head, from, viewerParam)
 		}
@@ -85,7 +90,7 @@ func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward 
 	}
 	roots, rows := inboxsql.MyAgentUnreadRoots(viewerParam), inboxsql.MyAgentRowsSelect(viewerParam)
 	if state == myRepliesStateInbox {
-		roots = inboxsql.MyAgentInboxRoots
+		roots = inboxsql.MyAgentInboxRoots(viewerParam)
 	}
 	if counted {
 		rows = myAgentCountedRowsSelect(viewerParam)
@@ -115,15 +120,15 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 	}
 }
 
-func (s *Server) ScanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.MyReplyRow, int, error) {
-	read := []displaymodel.MyReplyRow{}
+func (s *Server) ScanMyAgentRows(ctx context.Context, rows pgx.Rows, counted bool) ([]displaymodel.MyReplyRowV2, int, error) {
+	read := []displaymodel.MyReplyRowV2{}
 	total := 0
 	for rows.Next() {
 		var extra []any
 		if counted {
 			extra = append(extra, &total)
 		}
-		row, err := scanMyAgentRow(rows, s.Deps.Origins, extra...)
+		row, err := scanMyAgentRow(ctx, rows, s.Deps.Origins, extra...)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -135,8 +140,9 @@ func (s *Server) ScanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.My
 	return read, total, nil
 }
 
-func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displaymodel.MyReplyRow, error) {
-	row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: displaymodel.MyReplyReply{Kind: "reply"}}
+func scanMyAgentRow(ctx context.Context, scanned pgx.Row, origins text.Origins, extra ...any) (displaymodel.MyReplyRowV2, error) {
+	var row displaymodel.MyReplyRowV2
+	row.Kind, row.Reply.Kind = myReplyKindAgent, "reply"
 	var session, subject, body string
 	var author []byte
 	var repliedAt time.Time
@@ -145,14 +151,13 @@ func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displa
 		&row.Reply.ID, &author, &body, &row.Reply.CreatedAt,
 		&row.UnreadCount, &row.UnreadReplyIDs,
 	}, extra...)...); err != nil {
-		return displaymodel.MyReplyRow{}, fmt.Errorf("scan my agent thread: %w", err)
+		return displaymodel.MyReplyRowV2{}, fmt.Errorf("scan my agent thread: %w", err)
 	}
-	if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
-		return displaymodel.MyReplyRow{}, fmt.Errorf("decode my agent reply author: %w", err)
+	if err := readReplyPreview(ctx, &row.Reply, author, body, nil, origins); err != nil {
+		return displaymodel.MyReplyRowV2{}, err
 	}
 	row.Ref = "/agents/" + session + "/live"
 	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
-	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
 	row.NamedDocument = model.NamedDocumentOf(model.TextScope{Named: true})
 	row.Reply.NamedDocument = row.NamedDocument
 	row.Unread = row.UnreadCount > 0

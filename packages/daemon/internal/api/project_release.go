@@ -30,14 +30,33 @@ var ErrProjectReleaseRunsNoWorkflow = errors.New(ProjectReleaseRunsNoWorkflow)
 
 const projectReleaseNoWorkflow = "PROJECT_RELEASE_NO_WORKFLOW"
 
+const (
+	projectPauseMismatch     = "PROJECT_PAUSE_MISMATCH"
+	projectReleaseAlreadyRan = "PROJECT_RELEASE_ALREADY_RAN"
+)
+
+// ProjectReleaseAlreadyRanError refuses a release from Pause in a daemon process whose one release,
+// Release, finished with no such pause open. What that release held may have started again since, so
+// answered with it, the caller would read an emptied project that is not empty.
+type ProjectReleaseAlreadyRanError struct {
+	Release int64
+	Pause   int64
+}
+
+func (e *ProjectReleaseAlreadyRanError) Error() string {
+	return fmt.Sprintf("this daemon process already ran project release %d, which did not finish under pause %d", e.Release, e.Pause)
+}
+
 type ProjectRelease interface {
 	Start(ctx context.Context, bound time.Duration, dryRun bool) (view ProjectReleaseResponse, started bool, err error)
+	StartFromPause(ctx context.Context, pause int64, bound time.Duration, dryRun bool) (view ProjectReleaseResponse, started bool, err error)
 	Read(ctx context.Context) (ProjectReleaseResponse, bool, error)
 }
 
 type ProjectReleaseRequest struct {
 	Bound  string `json:"bound,omitempty"`
 	DryRun bool   `json:"dryRun,omitempty"`
+	Pause  *int64 `json:"pause,omitempty"`
 }
 
 type ProjectReleaseResponse struct {
@@ -182,8 +201,24 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 		}
 		bound = parsed
 	}
-	view, started, err := s.projectRelease.Start(r.Context(), bound, req.DryRun)
-	var paused *store.ProjectPausedError
+	if req.Pause != nil && *req.Pause <= 0 {
+		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("pause %d is no pause's id, which is a positive number", *req.Pause))
+		return
+	}
+	var (
+		view    ProjectReleaseResponse
+		started bool
+		err     error
+	)
+	if req.Pause == nil {
+		view, started, err = s.projectRelease.Start(r.Context(), bound, req.DryRun)
+	} else {
+		view, started, err = s.projectRelease.StartFromPause(r.Context(), *req.Pause, bound, req.DryRun)
+	}
+	var (
+		mismatched *store.PauseMismatchError
+		alreadyRan *ProjectReleaseAlreadyRanError
+	)
 	switch {
 	case errors.Is(err, ErrProjectReleaseRunsNoPod):
 		s.writeFailure(w, r, http.StatusConflict, projectReleaseNoPod, ProjectReleaseRunsNoPod)
@@ -191,10 +226,16 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrProjectReleaseRunsNoWorkflow):
 		s.writeFailure(w, r, http.StatusConflict, projectReleaseNoWorkflow, ProjectReleaseRunsNoWorkflow)
 		return
-	case errors.As(err, &paused):
-		s.log.Info("api: refused a project release: the project is paused", "dry_run", req.DryRun,
-			"pause", paused.Pause.ID)
-		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, releasePausedFailure(paused))
+	case errors.As(err, &mismatched):
+		s.log.Info("api: refused a project release: it names a pause that is not the project's open operator pause",
+			"dry_run", req.DryRun, "pause", mismatched.Asked, "open_pause", mismatched.Standing.ID)
+		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, pauseMismatchFailure(mismatched))
+		return
+	case errors.As(err, &alreadyRan):
+		s.log.Info("api: refused a project release: this process already ran one that did not finish under the pause it names",
+			"dry_run", req.DryRun, "pause", alreadyRan.Pause, "release", alreadyRan.Release)
+		s.writeFailure(w, r, http.StatusConflict, projectReleaseAlreadyRan, alreadyRan.Error()+
+			"; nothing was recorded, stopped or deleted. A daemon process runs one release: restart the daemon, then run the release again")
 		return
 	case err != nil:
 		s.logRequestFailure(r, err, "api: the project release could not start")
@@ -208,13 +249,20 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 	s.writeUnparsedAnswer(w, r, status, view)
 }
 
-func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
-	view := pauseViewOf(refused.Pause)
-	return PauseFailure{
-		Failure: Failure{Code: projectPaused, Error: "project release refused: the project is paused (" + describePause(refused.Pause) +
-			"). A release does not run while the project is paused; nothing was recorded, stopped or deleted. Resume the project first (legion project resume), then run the release again"},
-		Pause: &view,
+func pauseMismatchFailure(refused *store.PauseMismatchError) PauseFailure {
+	failure := PauseFailure{}
+	why := "the project is not paused"
+	if refused.Standing.ID != 0 {
+		view := pauseViewOf(refused.Standing)
+		failure.Pause, why = &view, "the project's open pause is another ("+describePause(refused.Standing)+")"
+		if refused.Standing.ID == refused.Asked {
+			why = "the controller made it (" + describePause(refused.Standing) + "), and it lets the controller start"
+		}
 	}
+	failure.Failure = Failure{Code: projectPauseMismatch, Error: fmt.Sprintf(
+		"project release from pause %d refused: %s. The id must be the operator's pause that is open now; nothing was recorded, stopped or deleted",
+		refused.Asked, why)}
+	return failure
 }
 
 func (s *server) readProjectRelease(w http.ResponseWriter, r *http.Request) {

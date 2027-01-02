@@ -77,7 +77,7 @@ import type {
   UserStateUpdatedEventPayload,
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
-import type { MilestoneRead } from "./dispatch-api-v2.generated";
+import type { MilestoneRead, components as V2Components } from "./dispatch-api-v2.generated";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
 import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";
@@ -114,7 +114,7 @@ export const StepRecordSchema = /* @__PURE__ */ lazySchema("StepRecordSchema", (
       .array(z.object({ model: z.string(), calls: z.number().int().positive() }))
       .nullable(),
     profile: z.string().nullable(),
-    generation: z.number().int().positive(),
+    generation: z.number().int().positive().nullable(),
     attempt: z.number().int().positive(),
     started_at: z.iso.datetime().nullable(),
     ended_at: z.iso.datetime().nullable(),
@@ -468,6 +468,14 @@ export type DispatchEvent =
           readonly trunk: string;
         }[];
       };
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.claim_plan_changed";
+      readonly payload: Record<string, never>;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.claim_step_changed";
+      readonly payload: Omit<V2Components["schemas"]["ClaimStepChange"], "write_recipients">;
     })
   | (DispatchEventBase & {
       readonly type: "handoff.recorded";

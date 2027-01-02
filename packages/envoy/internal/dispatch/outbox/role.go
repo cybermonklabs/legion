@@ -136,9 +136,9 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 	return forward
 }
 
-// resolveRole resolves role's holder as the outbox reads it, within ctx: the role and session
-// buckets directly (Deps.RoleClaims, Deps.Sessions), and the holder judged by the state its own
-// last registration puts it in, with a holder that is not answering logged and its claim left
+// resolveRole resolves role's holder as the outbox reads it, within ctx: the role's claim
+// (Deps.RoleClaims) and the holder's record (Deps.Sessions), and the holder judged by the state its
+// own last registration puts it in, with a holder that is not answering logged and its claim left
 // exactly as it is. A resolution a store missing beside ENVOY_STREAMS_OPERATOR_MADE=1 stops is
 // logged too, since its error names the store and the step that makes it. It is the one resolution
 // a batch's open (resolveRoleHolders) and the handover behind a keep (handOverKept) share, so the
@@ -295,9 +295,9 @@ func (h *holderReads) resolveCopies(ctx context.Context, deps Deps, events []*ba
 // resolveRoleHolders resolves the holder of every role a batch's events route to and have not
 // reached yet, once per role and every role at once, within ctx (resolveRole), and gives each
 // such role destination its forward (forwardOf) and each delivery intent of a role its holder. It
-// reads the role and session buckets directly (Deps.RoleClaims, Deps.Sessions) and writes to
-// neither: a holder that is not answering keeps its claim. Events that are not due are resolved
-// too: their unreached role destinations hold later events back from the holder.
+// reads Deps.RoleClaims and Deps.Sessions and writes to neither: a holder that is not answering
+// keeps its claim. Events that are not due are resolved too: their unreached role destinations
+// hold later events back from the holder.
 func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 	resolveHoldersOf(ctx, deps, events, func(*batchEvent, destination) bool { return true })
 }

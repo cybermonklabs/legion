@@ -423,18 +423,12 @@ test("accepting a suggestion changes the text in both browsers and names a versi
       throw new Error("The accepted suggestion has no anchor.");
     }
 
+    const accept = marginCard(alicePage, accepted.id).getByRole("button", {
+      name: "Accept suggestion",
+    });
+    await accept.click();
+    await expect(accept).toHaveCount(0);
     await navigateInApp(alicePage, `/issues/${issue.key}/conversation`);
-    await alicePage
-      .locator(`[data-turn="comment:${accepted.id}"]`)
-      .getByTestId(`margin-comment-${accepted.id}`)
-      .getByRole("button", { name: "Accept suggestion" })
-      .click();
-    await expect(
-      alicePage
-        .locator(`[data-turn="comment:${accepted.id}"]`)
-        .getByTestId(`margin-comment-${accepted.id}`)
-        .getByRole("button", { name: "Accept suggestion" })
-    ).toHaveCount(0);
     await conversationFilter(alicePage, "Open").click();
     await expect(alicePage.locator(`[data-turn="comment:${accepted.id}"]`)).toHaveCount(0);
     await conversationFilter(alicePage, "Closed").click();
@@ -1397,10 +1391,12 @@ for (const { name, press } of [
       await page.routeWebSocket(isLiveSocketUrl, (route) =>
         route.close({ code: 1011, reason: "this row reads no live event" })
       );
+      const transport = await documentTransport(page);
       await page.goto(`/issues/${issue.key}/spec`);
       const card = marginCard(page, suggestion.id);
       const accept = card.getByRole("button", { name: "Accept suggestion" });
       await expect(accept).toBeVisible();
+      transport.holdServerFrames(() => true);
       await rejectSuggestion(suggestion.id, { login: "bob" });
 
       await press(accept);
@@ -1463,6 +1459,7 @@ for (const { decided, name, place } of [
       await page.routeWebSocket(isLiveSocketUrl, (route) =>
         route.close({ code: 1011, reason: "this row reads no live event" })
       );
+      const transport = await documentTransport(page);
       if (!decided) {
         await page.route(`**/api/v*/comments/${suggestion.id}/accept`, async (route) => {
           await refusal.promise;
@@ -1487,7 +1484,10 @@ for (const { decided, name, place } of [
         .press("Enter");
       const resolved = page.getByRole("region", { name: "Resolved" });
       await expect(marginCard(page, done.id)).toBeVisible();
-      if (decided) await rejectSuggestion(suggestion.id, { login: "bob" });
+      if (decided) {
+        transport.holdServerFrames(() => true);
+        await rejectSuggestion(suggestion.id, { login: "bob" });
+      }
 
       await accept.focus();
       await page.keyboard.press("Enter");

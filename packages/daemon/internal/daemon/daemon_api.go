@@ -118,6 +118,16 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.opensByCommand(s, workflow, st, controllerLock)
 	}
 
+	releaser := newProjectReleaser(s, st, workflow)
+	if p.carriedRelease != nil {
+		carrying, endCarrying := bootBudget(ctx)
+		err := releaser.carryOn(carrying, *p.carriedRelease, s.claims)
+		endCarrying()
+		if err != nil {
+			return fmt.Errorf("go on with project release %d: %w", p.carriedRelease.ID, err)
+		}
+	}
+
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun, workflow == nil)
 	if pacer := s.supervisor.deps.WakePace.Pacer; pacer != nil {
@@ -215,7 +225,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RoleHoldersChanged:   roleHoldersChanged,
 		ClaimActivity:        st,
 		ProjectReleaseHolds:  p.release.held,
-		ProjectRelease:       newProjectReleaser(s, st, workflow),
+		ProjectRelease:       releaser,
 		WakeTaskIssue:        wakeTaskIssue,
 		TaskRetryIssues:      taskRetryIssues,
 		ReconcilesTaskIssue:  reconcilesTaskIssue,

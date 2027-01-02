@@ -7,11 +7,11 @@ import type { NativeClock } from "../native/clock";
 import type { RoleName } from "../native/host";
 import type { RoleMail } from "../native/mail-open";
 import type { RoleHolder } from "../native/mail-options";
-import type { TopicChange } from "../native/session-news";
 import type { NatsServers } from "../nats-connection";
 import { type NatsTokenFunctions, rightsOf } from "../nats-credential";
 import type { HandledIdentity } from "./identity";
 import type { NativeRemovalHost } from "./native-removals";
+import { type OnPath, savesPathAnswers } from "./path-loss";
 import type { RecordView } from "./records";
 import {
   type NativeSessionPayload,
@@ -38,6 +38,7 @@ import {
   type Unfinished,
   unsavedLines,
 } from "./session-mail-host";
+import type { TopicWish } from "./session-mail-news";
 import { movingWords } from "./session-mail-words";
 import {
   createSessionOutage,
@@ -117,10 +118,7 @@ export interface SessionTransportSetup extends NativePath {
 
 export interface NativeSession {
   readonly ready: Promise<void>;
-  change(
-    wanted: readonly Pick<TopicChange, "topic" | "kind">[],
-    when?: "unless-asked"
-  ): ReturnType<MailHost["change"]>;
+  change(wanted: readonly TopicWish[], when?: "unless-asked"): ReturnType<MailHost["change"]>;
   saveAsked(asked: readonly string[]): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
   wantRole(role: RoleName, previous?: string): void;
@@ -151,7 +149,7 @@ export interface SessionTransport
 }
 
 const epochOf = (holder: RoleHolder): bigint | undefined =>
-  holder !== "not-known" && holder.result === "lease" ? holder.holder_epoch : undefined;
+  holder !== "not-known" && "holder_epoch" in holder ? holder.holder_epoch : undefined;
 
 async function beforeAbort(work: Promise<void>, signal: AbortSignal): Promise<void> {
   const aborted = Promise.withResolvers<never>();
@@ -404,7 +402,14 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       if (left === "not-known") isWhole = false;
       const entries =
         typeof left === "string"
-          ? [{ session, path: "relay" as const, connectedAt: "not-known" as const }]
+          ? [
+              {
+                session,
+                path: "relay" as const,
+                connectedAt: "not-known" as const,
+                ...(left === "no record" ? { owesNoLoss: true as const } : {}),
+              },
+            ]
           : left;
       for (const entry of entries) {
         if (chain.has(entry.session)) continue;
@@ -457,6 +462,16 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     const returned = unanswered.map(({ session }) => session).filter((id) => back.has(id));
     if (returned.length > 0) await setup.save({ returned });
   };
+  const savePathAnswer = savesPathAnswers({
+    view: setup.view,
+    save: setup.save,
+    noticed() {
+      open?.mail.showOwed();
+      savedCards?.showLosses();
+    },
+    failed: (error) => warn("the sign-in's number was not saved", error),
+  });
+  const onPath: OnPath = (_session, path, place) => savePathAnswer(path, place);
   const refuseAfterLeaving = (): void => {
     if (hasLeft) throw new LoggableError("another session has taken the place of this one");
   };
@@ -618,6 +633,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
               throw error;
             });
           cards.show(rightsOf(given.tokens?.held(sessionId))?.scope);
+          cards.showLosses();
           return {
             ...relay,
             async close() {
@@ -628,6 +644,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         },
         startNative,
         tell: outage.tellPath,
+        onPath,
         onError: (error) => warn("the session's path to Envoy failed", error),
       });
       if (takeOrder !== undefined) controller.onOrder(takeOrder);

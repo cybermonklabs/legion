@@ -696,6 +696,9 @@ export const pageWordsText = "text-page-words";
 export const pageGuideLineBg = "bg-page-line";
 export const pageFocusedRow =
   "bg-page-pane shadow-[0_0_0_1px_var(--color-page-hair),inset_3px_0_0_var(--color-page-muted)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid forced-colors:outline-[CanvasText]";
+/** The name's cell of a focused chart row in a pane, which stands over the row's start as the
+ *  time scrolls under it: the row's own fill and its mark at the start. */
+export const pageFocusedRowName = "bg-page-pane shadow-[inset_3px_0_0_var(--color-page-muted)]";
 export const pageOwnWordsRule = "shadow-[inset_2px_0_0_var(--color-page-ink)] pl-2.5";
 export const pageFoldedHalo = "shadow-[0_0_0_4px_var(--color-page-hair)]";
 export const pagePointRing = "outline-[1.5px] outline-offset-2 outline-page-quiet";
@@ -766,6 +769,15 @@ export const pageGanttPlanned = "border-page-step bg-page-step-tint";
 export const pageGanttNow = "bg-page-ink forced-colors:bg-[CanvasText]";
 export const pageGanttLink = "stroke-page-quiet forced-colors:stroke-[CanvasText]";
 export const pageGanttLinkFocused = "stroke-page-step forced-colors:stroke-[CanvasText]";
+/** The reader's last look on a timeline: a line of round dots in the quiet slate of its own, so it
+ *  reads as neither the due day's dashes nor the finish's solid rule, the time since it in a faint
+ *  tint of that slate, and its words in the slate over the page. On the phone its words sit on the
+ *  mark band beside the due day's, where the slate is too light to read, so they take the ink the
+ *  due day's words take. */
+export const pageTimelineChecked =
+  "bg-[radial-gradient(circle,var(--color-page-agent)_1.25px,transparent_1.75px)] bg-size-[3px_6px] bg-repeat-y forced-colors:bg-[radial-gradient(circle,CanvasText_1.25px,transparent_1.75px)]";
+export const pageTimelineCheckedSpan = "bg-page-agent/20 forced-colors:bg-transparent";
+export const pageTimelineCheckedText = "text-page-agent forced-colors:text-[CanvasText]";
 export const pageTimelineClosed = "bg-page-passed forced-colors:bg-[CanvasText]";
 export const pageTimelineDocument = "bg-page-muted forced-colors:bg-[CanvasText]";
 export const pageTimelineLate = "bg-page-failed forced-colors:bg-[Highlight]";

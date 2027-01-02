@@ -319,9 +319,6 @@ func (r *Runtime) keepWarmPool(ctx context.Context) {
 			pools[strings.ToLower(named)] = &pool{repo: repo, size: size}
 		}
 	}
-	// A warm pod a launch is adopting, or one this runtime adopted whose label the store does not
-	// show yet, is no longer the pool's: it is neither counted, so its replacement is made at once,
-	// nor deleted.
 	r.pool.mu.Lock()
 	reserved := maps.Clone(r.pool.reserved)
 	for _, record := range r.pool.adopted {
@@ -352,7 +349,6 @@ func (r *Runtime) keepWarmPool(ctx context.Context) {
 		}
 		p.held = append(p.held, s)
 	}
-	// The names this pass makes, which the store may not show yet when the next make picks one.
 	taken := map[string]bool{}
 	for _, key := range slices.Sorted(maps.Keys(pools)) {
 		p := pools[key]
@@ -438,7 +434,6 @@ func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken m
 	}); err != nil {
 		return fmt.Errorf("write warm pod %s's pool Secret: %w", name, err)
 	}
-	// No annotation is named: a merge patch's null annotations would remove the repository's.
 	if _, err := r.mergePatch(creating, s, modeRunning, map[string]*string{}, false); err != nil {
 		return fmt.Errorf("start warm pod %s: %w", name, err)
 	}

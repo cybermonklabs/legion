@@ -7,7 +7,6 @@ depends_on:
   dispatch-events: build
   dispatch-lib: build
   dispatch-model: build
-  dispatch-platform: build
   dispatch-pmdoc: build
   dispatch-store: build
   dispatch-versions: build

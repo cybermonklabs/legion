@@ -85,7 +85,7 @@ const joinOutlived = 400 * time.Millisecond
 // out as an expired one, a hard take-over after a graceful stop.
 func TestAStopEndsALeaseJoinStillTryingAndReleasesTheLeaseItTook(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 
 	t.Run("a join the stop ended takes no lease", func(t *testing.T) {
 		rig := startJoiningReceiverRigVia(t, uri, uri, "box-join-ended", patientLeaseTiming(), nil)
@@ -297,7 +297,7 @@ const joinShutdownRounds = 16
 // subscription still open. A round the wait sends to the join logs leaseJoinedHolderLine.
 func TestAShutdownThatComesAsTheLeaseJoinsEndsTheTermItReceivedOn(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	for round := range joinShutdownRounds {
 		if !t.Run(fmt.Sprintf("round %d", round), func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -384,7 +384,7 @@ func (h *heldLogLine) Write(p []byte) (int, error) {
 // lease under it.
 func TestAShutdownRightAfterTheLeaseTookTheTermOverHandsTheTermBack(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	held := &heldLogLine{line: []byte(leaseJoinedHolderLine), at: make(chan struct{}), release: make(chan struct{})}
 	rig := startJoiningReceiverRigVia(t, uri, uri, "box-join-taken", patientLeaseTiming(), func(rig *receiverRig, options *joiningOptions) {
 		held.w = rig.logs
@@ -435,7 +435,7 @@ func TestAShutdownRightAfterTheLeaseTookTheTermOverHandsTheTermBack(t *testing.T
 // as an unbounded one does.
 func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	held := &heldLogLine{line: []byte(leaseJoinedHolderLine), at: make(chan struct{}), release: make(chan struct{})}
 	relays := &sessionRelays{
 		delivery: &sessionDelivery{},
@@ -662,7 +662,7 @@ func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing
 		{"a record the bucket's MaxAge dropped", "box-join-dropped", true, leaseTakenAbsent},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			uri := testnats.URL(t)
+			uri := testnats.URLInMemory(t)
 			handle, received := recordingHandler()
 			rig := startJoiningReceiverRigVia(t, uri, uri, row.machineID, patientLeaseTiming(), func(_ *receiverRig, options *joiningOptions) {
 				options.handle = handle
@@ -735,7 +735,7 @@ func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing
 	}
 
 	t.Run("a live holder's record stands the join by", func(t *testing.T) {
-		uri := testnats.URL(t)
+		uri := testnats.URLInMemory(t)
 		const machineID = "box-join-live"
 		conn := testnats.Connect(t, uri)
 		t.Cleanup(conn.Close)
@@ -794,7 +794,7 @@ func TestALateLeaseJoinSettlesBesideTheCopiesItHoldsForSessionsConsumers(t *test
 		{"a message sent back for a retry", "box-join-retry", false, "cap"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			uri := testnats.URL(t)
+			uri := testnats.URLInMemory(t)
 			deferred := newUnplaceableDeferrals(0)
 			naked := make(chan struct{})
 			var nakOnce sync.Once
@@ -858,7 +858,7 @@ func TestALateLeaseJoinSettlesBesideTheCopiesItHoldsForSessionsConsumers(t *test
 // and the held ones a whole ack wait later, after them.
 func TestALateLeaseJoinOverAHolderThatTookMessagesDeliversThoseFirst(t *testing.T) {
 	// Not parallel: the join must come inside the held messages' 6 s ack wait.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-join-held"
 	proxy := testnats.StartProxy(t, uri)
 	handle, received := recordingHandler()

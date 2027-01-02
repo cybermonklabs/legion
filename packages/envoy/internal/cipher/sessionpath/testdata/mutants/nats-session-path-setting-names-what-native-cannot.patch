@@ -3,8 +3,8 @@
 # must fail: TestTheSettingsOfTheSessionPathsRefuse/no-id-of-native
 --- a/packages/envoy/internal/cipher/config/nats_session_path.go
 +++ b/packages/envoy/internal/cipher/config/nats_session_path.go
-@@ -42,7 +42,7 @@
- 		return NATSSessionPaths{}, fmt.Errorf("%s must be legacy, legacy,native or restore, got %q", NATSSessionProfilesVariable, profiles)
+@@ -49,7 +49,7 @@
+ 		return NATSSessionPaths{}, fmt.Errorf("%s must be legacy, legacy,native, native or restore, got %q", NATSSessionProfilesVariable, profiles)
  	}
  	for _, session := range strings.Fields(getenv(NATSNativeSessionsVariable)) {
 -		if !native.ValidNativeSessionID(session) || !exchange.ValidStoredSession(session) {

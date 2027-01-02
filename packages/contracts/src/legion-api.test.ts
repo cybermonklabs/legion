@@ -346,8 +346,9 @@ const schemas: Record<string, z.ZodType> = {
   "project-pause-refused.json": LegionPauseFailureResponse,
   "project-paused.json": LegionPauseFailureResponse,
   "project-resume-refused.json": LegionPauseFailureResponse,
-  "project-pause-releasing.json": LegionPauseFailureResponse,
-  "project-release-paused.json": LegionPauseFailureResponse,
+  "project-resume-releasing.json": LegionPauseFailureResponse,
+  "project-release-pause-mismatch.json": LegionPauseFailureResponse,
+  "project-release-already-ran.json": LegionPauseFailureResponse,
   "p0-bound.json": LegionP0BoundResponse,
   "p0-bound-none.json": LegionP0BoundResponse,
   "p0-bound-clear.json": LegionP0BoundResponse,
@@ -2149,8 +2150,9 @@ test("the pause goldens answer the pause begun and the pause ended, and each ref
     ["project-pause-refused.json", "PROJECT_ALREADY_PAUSED", { pause }],
     ["project-paused.json", "PROJECT_PAUSED", { pause }],
     ["project-resume-refused.json", "PROJECT_NOT_PAUSED", { lastPause: ended }],
-    ["project-pause-releasing.json", "PROJECT_RELEASING", {}],
-    ["project-release-paused.json", "PROJECT_PAUSED", { pause }],
+    ["project-resume-releasing.json", "PROJECT_RELEASING", {}],
+    ["project-release-pause-mismatch.json", "PROJECT_PAUSE_MISMATCH", { pause }],
+    ["project-release-already-ran.json", "PROJECT_RELEASE_ALREADY_RAN", {}],
   ];
   for (const [name, code, named] of refusals) {
     const { code: refusedWith, error, ...rest } = LegionPauseFailureResponse.parse(fixture(name));

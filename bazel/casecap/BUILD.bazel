@@ -33,7 +33,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# Fabricated completion records and JUnit; no test body waits on the clock.
 go_test(
     name = "check_test",
     size = "small",
@@ -41,7 +40,6 @@ go_test(
     embed = [":check_lib"],
 )
 
-# Millisecond graph controls without invoking Bazel.
 harness_test(
     name = "graph_test",
     size = "small",
@@ -177,6 +175,7 @@ tool_harness_test(
         "inventory_unjudged_test.py",
         "stale.py",
         "//bazel:bazel_patterns.py",
+        "//bazel:main_run.py",
         "//bazel:ratchet_moves.py",
         "//bazel:size_ratchet.py",
         "//bazel:slow_tests.py",

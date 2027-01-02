@@ -496,6 +496,13 @@ func ownerCalls(statements ...string) []OwnerFunctionCall {
 }
 
 var ownerFunctionProofs = map[string]OwnerFunctionProof{
+	"dependency_trees_hold": {
+		Rows: []string{catalogueIssues},
+		Calls: []OwnerFunctionCall{{
+			Setup: []string{`select set_config('dispatch.dependency_locks', 'tree', true)`},
+			SQL:   `select public.dependency_trees_hold(array['CAT-1'])`,
+		}},
+	},
 	"dispatch_agent_standings": {
 		Rows: []string{catalogueProject, catalogueSession},
 		Calls: []OwnerFunctionCall{{
@@ -871,6 +878,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"pull_request_items_admission": {
 		Rows:  cataloguePullRequests,
 		Calls: pullRequestCalls(`select * from public.pull_request_items_admission(array['%s'], array[%d])`),
+	},
+	"pull_request_left_commit": {
+		Rows: slices.Concat(cataloguePullRequests, []string{`insert into public.pull_request_item_heads (repo, number, head_sha, left_at)
+			values ('acme/catalogue', 2, repeat('1', 40), now())`}),
+		Calls: ownerCalls(`select public.pull_request_left_commit('acme/catalogue', 2, repeat('1', 40))`),
 	},
 	"session_addressed_visible": {
 		Rows: []string{
