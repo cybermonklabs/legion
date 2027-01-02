@@ -62,6 +62,7 @@ const (
 	ServiceListPrivacyStoresForTest            = sightkit.ServiceListPrivacyStoresForTest
 	ServiceListProjectRepositoryReadersForTest = sightkit.ServiceListProjectRepositoryReadersForTest
 	SessionRecordsLimitForTest                 = sightkit.SessionRecordsLimitForTest
+	SessionUseSettingsForTest                  = sightkit.SessionUseSettings
 	SessionUseTimeoutForTest                   = sightkit.SessionUseTimeoutForTest
 	TokenExpiresHeaderForTest                  = sightkit.TokenExpiresHeaderForTest
 )
