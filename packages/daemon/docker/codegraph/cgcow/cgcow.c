@@ -637,7 +637,7 @@ static int sector_size(sqlite3_file *file) {
 static int device_characteristics(sqlite3_file *file) {
     CowFile *f = (CowFile *)file;
     /* A logical write changes a slot and its metadata, including on atomic-write media. */
-    return f->kind == MAIN ? 0 : f->real->pMethods->xDeviceCharacteristics(f->real);
+    return f->kind == MAIN ? SQLITE_IOCAP_SUBPAGE_READ : f->real->pMethods->xDeviceCharacteristics(f->real);
 }
 
 static int wrapped_sync(sqlite3_file *file, int flags) {
