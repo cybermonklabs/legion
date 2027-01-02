@@ -40,6 +40,15 @@ for (const [type, events, schema] of [
   });
 }
 
+test("an authored plan can retain its verified selector independently of its writer", () => {
+  const payload = {
+    ...plans[1]?.payload,
+    selector_session: "session-architect",
+  };
+  expect(PlanRecordedPayloadSchema.parse(payload).selector_session).toBe("session-architect");
+  expect(PlanRecordedPayloadSchema.safeParse({ ...payload, selector_session: "" }).success).toBe(false);
+});
+
 test("a step's result is one of its words", () => {
   const end = stepEvents[1]?.payload;
   expect(StepRecordedPayloadSchema.safeParse({ ...end, result: "done" }).success).toBe(false);

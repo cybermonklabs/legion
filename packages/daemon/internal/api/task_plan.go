@@ -62,12 +62,8 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 		id = held.ID
 		group = held.Group
 	}
-	var session string
-	if attempt != "" {
-		session = grant.Session
-	}
 	selected, ok := s.putRegisteredTaskPlan(w, r, client, issue, id, dispatch.TaskPlanWrite{
-		PlanAttempt: attempt, ArchitectSession: session,
+		PlanAttempt: attempt, ArchitectSession: grant.Session,
 		Generation: generation, Source: "owner", Group: group, Tasks: tasks,
 		Cancellations: req.Cancellations,
 		Transfers:     req.Transfers,

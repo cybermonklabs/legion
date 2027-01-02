@@ -12,6 +12,10 @@ const TaskReturnModeHeader = "Legion-Task-Return"
 // GroupedTaskReturnMode tells Dispatch that the daemon sends explicit grouped Returns.
 const GroupedTaskReturnMode = "grouped"
 
+// PlanRelayArchitectHeader names the architect of an authored plan relay before custody.
+// It stays outside the saved request body so a daemon upgrade does not change cancellation replay identity.
+const PlanRelayArchitectHeader = "Legion-Plan-Relay-Architect"
+
 // TaskTake requests custody at the readiness revision returned by the snapshot.
 type TaskTake struct {
 	TeamRun           string                 `json:"team_run" required:"true"`

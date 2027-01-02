@@ -269,6 +269,57 @@ func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string
 	return s.ReadEventPage(ctx, who, eventLogRows, query, arguments...)
 }
 
+var visiblePlanSelectorsSQL = `select receipt.event_id, to_jsonb(receipt.selector_session)
+	from public.plan_selection_receipts receipt join public.events event on event.id = receipt.event_id
+	where receipt.event_id = any($1::bigint[])
+		and not ` + access.HiddenSessionClause("receipt.selector_session", "$2") +
+	` and not ` + access.HiddenSessionClause("event.actor->>'id'", "$2")
+
+// The identity is not in the event sent to listeners or stored for earlier log readers.
+func (s *Server) projectPlanSelectionReceipts(ctx context.Context, page []model.Event, viewer model.Viewer) error {
+	var ids []int64
+	var candidates map[int64]*model.Event
+	for i := range page {
+		event := &page[i]
+		if event.Type != model.PlanRecordedEventType || event.Actor.Kind != "session" || !event.Actor.Proven {
+			continue
+		}
+		if candidates == nil {
+			candidates = make(map[int64]*model.Event)
+		}
+		ids = append(ids, event.ID)
+		candidates[event.ID] = event
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	ctx = asof.WithoutCut(ctx)
+	return store.AsOwnerIn(ctx, s.Database(), store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, visiblePlanSelectorsSQL, ids, access.VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		var id int64
+		var selector json.RawMessage
+		_, err = pgx.ForEachRow(rows, []any{&id, &selector}, func() error {
+			event := candidates[id]
+			raw := event.Payload.(json.RawMessage)
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				return &UndecodablePlanError{eventID: id, err: err}
+			}
+			fields["selector_session"] = selector
+			shown, err := contracts.EncodeInStoredOrder(raw, fields)
+			if err != nil {
+				return err
+			}
+			event.Payload = shown
+			return nil
+		})
+		return err
+	})
+}
+
 type eventRows int
 
 const (
@@ -393,6 +444,16 @@ func (s *Server) readEventPage(ctx context.Context, reads eventReads, who model.
 	}
 	if err := s.fillEventPage(ctx, reads, who, events, planViewer); err != nil {
 		return nil, err
+	}
+	if kind == eventLogRows {
+		if viewer, held := ViewerFrom(ctx); held {
+			if planViewer != nil {
+				viewer = *planViewer
+			}
+			if err := s.projectPlanSelectionReceipts(ctx, events, viewer); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return events, nil
 }

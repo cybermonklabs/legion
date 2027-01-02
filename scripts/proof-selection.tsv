@@ -72,6 +72,7 @@ TestParentWaitsLive	bazel	//scripts:parent_waits_released_and_closed_test
 TestParentWaitsTemplate	bazel	//scripts:parent_waits_released_and_closed_test
 TestPlanGuidanceControlLive	missing	scripts/e2e/plan-guidance.sh selects it, and packages/daemon/internal/daemon/plan_guidance_live_test.go holds its helpers but no such test
 TestPlanGuidanceLive	missing	scripts/e2e/plan-guidance.sh selects it, and packages/daemon/internal/daemon/plan_guidance_live_test.go holds its helpers but no such test
+TestPrivateSuppliedPlanSelectionThroughTheBroker	bazel	//scripts:dispatch_broker_supplied_plan_test
 TestProofCheckoutRootLayouts	unrun	a check of the checkout root the live proofs find; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestQualifiedReferencesAcrossTwoDispatchBuilds	unrun	it skips unless a composed workflow driver supplies the real services and an earlier Dispatch build, and no script selects it
 TestRHRGateHoldsEachHashedTaskClaimAlone	unrun	a check of a helper of TestRoleHoldersRealSessionsLive, the one test scripts/e2e/role-holders-real-sessions.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand

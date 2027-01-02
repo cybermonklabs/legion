@@ -264,6 +264,10 @@ func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pg
 		}
 		appended = append(appended, event)
 	}
+	s.commitRecordAnswer(w, r, tx, record, appended...)
+}
+
+func (s *Server) commitRecordAnswer(w http.ResponseWriter, r *http.Request, tx pgx.Tx, record any, appended ...model.Event) {
 	if err := tx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

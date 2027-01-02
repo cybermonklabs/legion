@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Legion includes the architect's authenticated session when it registers a supplied task plan before the issue has a planning attempt.
+  Dispatch can verify the selector without attributing the choice to the daemon.
+time: 2027-01-02T03:57:22Z
+custom:
+  Issue: INFRA-3570

@@ -22,74 +22,92 @@ func TaskSourceScope(ctx context.Context, q Queryer, writer IssueWriter, issue s
 }
 
 func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt, architectSession string) error {
+	_, err := taskPlanSelector(ctx, q, writer, issue, project, planAttempt, architectSession)
+	return err
+}
+
+func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt, architectSession string) (string, error) {
 	if err := TaskSourceScope(ctx, q, writer, issue); err != nil {
-		return err
+		return "", err
 	}
 	held, err := ReadTaskPlanHolder(ctx, q, issue)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !held.Recorded {
 		if planAttempt == "" && writer.ProvesProjectDaemon(project) {
-			return nil
+			if architectSession == "" {
+				return "", nil
+			}
+			current, err := CurrentTaskArchitect(ctx, q, issue)
+			if err != nil || current == "" {
+				return "", err
+			}
+			if current != architectSession {
+				return "", errNotPlanArchitect
+			}
+			return current, nil
 		}
-		return Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
+		return "", Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
 	}
 	if !held.Current || planAttempt != "" && planAttempt != held.Attempt {
-		return ErrReportStale
+		return "", ErrReportStale
 	}
 	if held.TeamIssue != issue {
 		attempt, err := ActiveTaskTeamRun(ctx, q, held.TeamIssue, held.TeamProject, held.TeamRun)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if attempt != held.TeamPlanAttempt {
-			return ErrReportStale
+			return "", ErrReportStale
 		}
 	} else if err := RequireActiveTaskIssue(ctx, q, issue); err != nil {
-		return err
+		return "", err
 	}
 	architect, err := CurrentTaskArchitect(ctx, q, held.TeamIssue)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if architect == "" {
-		return Errorf(apicode.RunReportForbidden, "the plan holder needs its proven current architect")
+		return "", Errorf(apicode.RunReportForbidden, "the plan holder needs its proven current architect")
+	}
+	selector := architect
+	if held.TeamProject != project {
+		selector = ""
 	}
 	if planAttempt != "" && architectSession == architect && writer.ProvesProjectDaemon(held.TeamProject) {
-		return nil
+		return selector, nil
 	}
 	if writer.Caller.ID == architect && writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
 		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(held.TeamProject) {
-		return nil
+		return selector, nil
 	}
-	return errNotPlanArchitect
+	return "", errNotPlanArchitect
 }
 
-// RequireTaskPlanVersion is RequireTaskPlanSelection for the version tasks. Where the caller is not
-// the plan holder's current architect, its refusal also names each task of the selected plan that the
-// version changes or removes, if the caller can read the issue. Nil tasks, a write that is no plan of
-// tasks, names none.
-func RequireTaskPlanVersion(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt, architectSession string, tasks []workflowstore.PlanTask) error {
-	refusal := RequireTaskPlanSelection(ctx, q, writer, issue, project, planAttempt, architectSession)
+// TaskPlanVersionSelector authorizes the version and returns the verified selector, if one is known.
+// Where the caller is not the plan holder's current architect, its refusal names the changed tasks
+// if the caller can read the issue.
+func TaskPlanVersionSelector(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt, architectSession string, tasks []workflowstore.PlanTask) (string, error) {
+	selector, refusal := taskPlanSelector(ctx, q, writer, issue, project, planAttempt, architectSession)
 	if refusal != errNotPlanArchitect || tasks == nil {
-		return refusal
+		return selector, refusal
 	}
 	held, err := workflowstore.NewestPlan(ctx, q, issue)
 	if err != nil {
-		return err
+		return "", err
 	}
 	changed := held.TasksChangedBy(tasks)
 	if len(changed) == 0 {
-		return refusal
+		return "", refusal
 	}
 	visible, err := IssuesVisibleTo(ctx, q, writer.CallerProject, []string{issue})
 	if err != nil || !visible[issue] {
-		return cmp.Or(err, refusal)
+		return "", cmp.Or(err, refusal)
 	}
 	named := "task " + changed[0]
 	if len(changed) > 1 {
 		named = "tasks " + strings.Join(changed, ", ")
 	}
-	return Errorf(apicode.RunReportForbidden, "%s, so this version cannot change or remove %s of %s", errNotPlanArchitect.Message, named, issue)
+	return "", Errorf(apicode.RunReportForbidden, "%s, so this version cannot change or remove %s of %s", errNotPlanArchitect.Message, named, issue)
 }

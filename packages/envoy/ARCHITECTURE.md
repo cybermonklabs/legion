@@ -4106,6 +4106,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The row in `session_projects_filled` says that the pairs of the acts before those triggers are written too; without it, a caller finds no session but its own while a project is private.
   The table has no unique key, so that a write never waits for another's open insert, and two writes at once can store one pair twice: ask whether a pair exists, and never count them.
 
+- The committed `plan.recorded` event identifies its authenticated writer, which can be the daemon.
+  A sidecar written in the same transaction identifies the verified architect who selected a new authored task-plan version for an issue in its own project.
+  Only the HTTP event log shows `selector_session`, and only to readers who can see the event, its writer and its selector.
+  Older readers, Envoy and live feeds never read the sidecar.
+
 - An events view whose reader stops seeing a project ends, and its next start says that the replay is not complete, so the page reads again all that it holds.
   The event that took the project away names the project, so it goes only to those who still see it.
   The view reads its reader again before it sends an event that can take a project away, since the database's notice of the change can come later or never.
