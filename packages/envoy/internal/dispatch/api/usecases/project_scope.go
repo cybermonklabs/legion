@@ -77,12 +77,16 @@ func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFun
 			return
 		}
 		viewed := r
-		if err := s.projectScopeRefusal(r.Context(), s.Database(), tie, caller.Credential, func(context.Context) (model.Viewer, error) {
+		project, err := s.checkProjectScope(r.Context(), s.Database(), tie, caller.Credential, func(context.Context) (model.Viewer, error) {
 			viewed = core.RequestWithViewer(viewed, caller)
 			return s.RequestViewer(viewed.Context())
-		}, &mounted, r); err != nil {
+		}, &mounted, r)
+		if err != nil {
 			s.WriteHandlerError(w, viewed, err)
 			return
+		}
+		if mounted.Caller.ProvenIssueDaemon {
+			viewed = viewed.WithContext(core.WithWriteTargetProject(viewed.Context(), project))
 		}
 		handler(w, viewed)
 	}
@@ -99,7 +103,7 @@ func writesByDelegation(token *model.Credential, route *core.ApiRoute) bool {
 	return token != nil && token.Delegated && !route.DelegationRead
 }
 
-func (s *Server) projectScopeRefusal(
+func (s *Server) checkProjectScope(
 	ctx context.Context,
 	q core.Queryer,
 	callerProject core.ProjectTie,
@@ -107,32 +111,32 @@ func (s *Server) projectScopeRefusal(
 	viewer func(context.Context) (model.Viewer, error),
 	route *core.ApiRoute,
 	path core.PathValues,
-) error {
+) (string, error) {
 	if !callerProject.Tied() {
-		return nil
+		return "", nil
 	}
 	switch route.Scope {
 	case routing.ScopeProject:
 	case routing.ScopeDeployment:
 		method, pattern := route.CalledAddress()
-		return core.Errorf(apicode.ProjectScopeDeployment,
+		return "", core.Errorf(apicode.ProjectScopeDeployment,
 			"this request's credential names %s, and %s %s belongs to the deployment rather than to a project",
 			callerProject.Named(), method, pattern)
 	default:
-		return nil
+		return "", nil
 	}
 	delegatedWrite := writesByDelegation(token, route)
 	resolve, addressed := s.projectResolverFor(*route)
 	if !addressed {
-		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+		return "", core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	reads, err := viewer(ctx)
 	if err != nil {
-		return fmt.Errorf("read which projects the caller reads: %w", err)
+		return "", fmt.Errorf("read which projects the caller reads: %w", err)
 	}
 	if conversations.AnswersDelivery(*route) {
 		if bySession, err := conversations.AnsweredBySession(ctx, q, path.PathValue("id"), reads); err != nil || bySession {
-			return err
+			return "", err
 		}
 	}
 	reader := reads
@@ -142,27 +146,27 @@ func (s *Server) projectScopeRefusal(
 	belongsTo, private, err := resolve(ctx, q, path)
 	stop()
 	if err != nil {
-		return fmt.Errorf("read the project of the write's target: %w", err)
+		return "", fmt.Errorf("read the project of the write's target: %w", err)
 	}
 	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
-		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+		return "", core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if route.HidesRow != nil && !reads.Reads(belongsTo) {
-		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+		return "", core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.SecondProjectResolverFor(*route); second != nil {
 		stop := core.AuthTimeOf(ctx).Span()
 		checkProject, checkPrivate, err := second(ctx, q, path)
 		stop()
 		if err != nil {
-			return fmt.Errorf("read the project of the retracted check: %w", err)
+			return "", fmt.Errorf("read the project of the retracted check: %w", err)
 		}
 		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
 			route.HidesRow != nil && !reads.Reads(checkProject) {
-			return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+			return "", core.OutsideScopeRefusal(callerProject, delegatedWrite)
 		}
 	}
-	return nil
+	return belongsTo, nil
 }
 
 func (s *Server) UndecidableWrites(routes []core.ApiRoute) []string {

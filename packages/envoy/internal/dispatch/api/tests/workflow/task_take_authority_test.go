@@ -3,7 +3,9 @@
 package workflow_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -21,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -627,6 +631,322 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestOnlyTheIssueDaemonRecordsAnOutsideReviewAttestation(t *testing.T) {
+	t.Parallel()
+	for _, mount := range []struct {
+		name, version string
+		named         bool
+	}{
+		{"v1 positional", "v1", false},
+		{"v2 positional", "v2", false},
+		{"v2 named", "v2", true},
+		{"internal positional", "internal", false},
+		{"internal named", "internal", true},
+	} {
+		t.Run(mount.name, func(t *testing.T) {
+			t.Parallel()
+			checkOutsideReviewAttestation(t, mount.version, mount.named)
+		})
+	}
+}
+
+func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
+	t.Helper()
+	source := testserver.NewTaskSettlementFixtureServing(t, apptest.RegisterHTTPRouter,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}},
+		map[string]any{"id": "other-review", "role": "reviewer", "attests": []string{"work"}})
+	person := testserver.TourPerson("alice")
+	readIssue := func(t *testing.T) model.Issue {
+		t.Helper()
+		return apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "read the issue",
+			source.Call(t, http.MethodGet, "", person, nil), http.StatusOK))
+	}
+	issue := readIssue(t)
+	work := source.Take(t, "work", source.Team)
+	producer := source.Worker(t, "session-producer")
+	produced := source.ReportFor(t, work, source.ConfirmAt(t, work, producer, apitest.TaskWorkflowHead), producer,
+		report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+
+	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+	takerProject := source.ProjectOf(t, taker.Issue)
+	if issue.Key != source.Issue.Key || issue.Project == "" || issue.Project == takerProject {
+		t.Fatalf("expected the issue in its original project and the review team in a different one: issue %s project %q, team project %q", issue.Key, issue.Project, takerProject)
+	}
+	issueDaemon := "legion-daemon:" + issue.Project
+	assignment := report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+	outsideReview := func(task string) (report.Receipt, testserver.TourCaller) {
+		t.Helper()
+		granted := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the outside review",
+			source.Call(t, http.MethodPost, "/tasks/"+task+"/take", taker.Daemon,
+				apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, task), assignment.Repository, "reviewer")), http.StatusOK))
+		reviewer := taker.Worker(t, "session-outside-"+task)
+		binding := uuid.NewString()
+		apitest.WantStatus(t, "bind the outside review launch",
+			source.Call(t, http.MethodPut, "/runs/"+granted.Attempt+"/launches/1"+apitest.DurableReportBind, taker.Daemon, report.Binding{
+				TeamRun: team, Session: reviewer.Token, BindingID: binding, AgentKey: reviewer.Token,
+				ReadinessRevision: source.LaunchRevision(t, granted.Attempt),
+				Repository:        assignment.Repository, PullRequest: assignment.Number, Revision: apitest.TaskWorkflowHead,
+			}), http.StatusOK)
+		return source.ReportFor(t, granted.Attempt, binding, reviewer, report.Facts{
+			Summary: "Reviewed the input in " + task, Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}", PullRequest: &assignment,
+		}), reviewer
+	}
+	receipt, reviewer := outsideReview("review")
+	other, _ := outsideReview("other-review")
+	if receipt.HandoffID == "" || other.HandoffID == "" || receipt.HandoffID == other.HandoffID || receipt.Verdict != other.Verdict {
+		t.Fatalf("the fixture needs two distinct signed reports with the same verdict: %+v and %+v", receipt, other)
+	}
+	workflow := source.Workflow(t)
+	checked := apitest.TaskAttemptIn(t, workflow, receipt.Run)
+	if !workflow.Open || !checked.Current || checked.Task != "review" || checked.TeamRun != team || checked.TeamIssue != taker.Issue.Key ||
+		checked.TeamProject != takerProject || checked.Report == nil || checked.Report.ID != receipt.ID || checked.Decision != report.TaskPass {
+		t.Fatalf("the outside review did not settle on the executing team's attempt: %+v", checked)
+	}
+	step := apitest.StepOf(t, source.Handler, source.Issue.Key, receipt.Run)
+	if step.Generation != 1 || step.Task != checked.Task || step.Step != 1 || step.Role != "reviewer" || step.Attempt < 1 ||
+		step.Report == nil || *step.Report != receipt.HandoffID || step.EndCommit == nil || *step.EndCommit != receipt.Commit {
+		t.Fatalf("the recorded review step did not identify the signed report: %+v", step)
+	}
+	readRecords := func(t *testing.T) ([]model.AttestationRecord, int, *httptest.ResponseRecorder) {
+		t.Helper()
+		if current := readIssue(t); current.Project != issue.Project || current.Key != issue.Key {
+			t.Fatalf("the source issue moved during the outside review: %s/%s to %s/%s", issue.Project, issue.Key, current.Project, current.Key)
+		}
+		read := apitest.WantStatus(t, "read the issue attestations",
+			source.Call(t, http.MethodGet, "/attestations", person, nil), http.StatusOK)
+		listed := apitest.DecodeBody[model.IssueAttestations](t, read)
+		if listed.Issue != issue.Key {
+			t.Fatalf("attestation list names issue %s, want %s", listed.Issue, issue.Key)
+		}
+		var stored int
+		if err := source.Database.Pool.QueryRow(t.Context(), `
+			select count(*) from workflow_nodes
+			where starts_with(id, $1 || '/') and kind in ($2, $3, $4)`,
+			issue.Key, workflowstore.KindAttestation, workflowstore.KindPullRequestAttestation, workflowstore.KindAttestationRun).Scan(&stored); err != nil {
+			t.Fatalf("count the issue's attestation and run rows: %v", err)
+		}
+		return listed.Attestations, stored, read
+	}
+	if !t.Run("signed report alone", func(t *testing.T) {
+		if rows, stored, _ := readRecords(t); len(rows) != 0 || stored != 0 {
+			t.Fatalf("signed reports alone created attestations: listed %d, stored %d nodes, want zero", len(rows), stored)
+		}
+	}) {
+		return
+	}
+
+	keyPath := fmt.Sprintf("/%d/work/%s/%d", step.Generation, step.Task, step.Step)
+	positional := "/attestations" + keyPath
+	namedPath := fmt.Sprintf("/pull-request-attestations%s/%s/%d", keyPath, assignment.Repository, assignment.Number)
+	target := positional
+	if named {
+		target = namedPath
+	}
+	body := map[string]any{
+		"step": step.ID, "entry": checked.CheckSerial, "attempt": step.Attempt, "verdict": receipt.Verdict,
+		"source_head": produced.Commit, "read_head": receipt.Commit, "report": receipt.HandoffID,
+	}
+	request := func(t *testing.T, version, target string, caller testserver.TourCaller, actor map[string]any, key string) *http.Request {
+		t.Helper()
+		path := "/api/" + version + "/issues/" + issue.Key + target
+		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: path}})
+		return source.Request(t, route, testserver.TourRequest{As: caller, Body: apitest.WithFields(body, map[string]any{"actor": actor})}, key)
+	}
+	send := func(t *testing.T, version, target string, caller testserver.TourCaller, actor map[string]any, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return source.Serve(request(t, version, target, caller, actor, key))
+	}
+	unrelatedProject := source.Project(t)
+	unrelated := testserver.OutageByItsDaemon(t, source.RouteTour, unrelatedProject, nil).As
+	delegated := testserver.NewBrokerCaller(t)
+	const delegatedToken = "delegated-attestation"
+	source.BrokerTokens.SaysRaw(delegatedToken, strings.ReplaceAll(apitest.DelegationWireAnswer(t, delegated.Jkt, producer.Token), "ACME", issue.Project))
+	for _, refused := range []struct {
+		name, code, actorProject string
+		caller                   testserver.TourCaller
+	}{
+		{"outside daemon", "PROJECT_SCOPE", takerProject, taker.Daemon},
+		{"person naming the issue daemon", "STEP_WRITER", issue.Project, person},
+		{"personal bearer naming the issue daemon", "STEP_WRITER", issue.Project, testserver.TourBearer(source.PersonToken)},
+		{"unrelated daemon", "PROJECT_SCOPE", unrelatedProject, unrelated},
+		{"shared bearer", "STEP_WRITER", issue.Project, testserver.TourBearer("agent-token")},
+		{"actor mismatch", "ACTOR_SESSION_MISMATCH", takerProject, source.Daemon},
+		{"delegated broker token", apitest.DelegationOnlyCode, issue.Project, testserver.TourCaller{Token: delegatedToken, Broker: delegated}},
+	} {
+		if !t.Run(refused.name, func(t *testing.T) {
+			response := send(t, version, target, refused.caller, apitest.DaemonSessionOf(refused.actorProject), uuid.NewString())
+			rows, stored, _ := readRecords(t)
+			if response.Code != http.StatusForbidden || len(rows) != 0 || stored != 0 {
+				t.Fatalf("%s: status %d, %d listed attestations and %d stored nodes, want 403 and zero: %s",
+					refused.name, response.Code, len(rows), stored, response.Body)
+			}
+			apitest.RequireRefused(t, response, http.StatusForbidden, refused.code)
+		}) {
+			return
+		}
+	}
+	if !t.Run("late gate refuses a delegated issue daemon", func(t *testing.T) {
+		req := request(t, version, target, source.Daemon, apitest.DaemonSessionOf(issue.Project), uuid.NewString())
+		response := attestationAsDelegatedDaemon(t, source.RouteTour, req)
+		rows, stored, _ := readRecords(t)
+		if response.Code != http.StatusForbidden || len(rows) != 0 || stored != 0 {
+			t.Fatalf("delegated issue daemon: status %d, %d listed attestations and %d stored nodes, want 403 and zero: %s",
+				response.Code, len(rows), stored, response.Body)
+		}
+		apitest.RequireRefused(t, response, http.StatusForbidden, "STEP_WRITER")
+	}) {
+		return
+	}
+	if version == "v1" {
+		if !t.Run("retired v1 named route", func(t *testing.T) {
+			response := send(t, "v1", namedPath, source.Daemon, apitest.DaemonSessionOf(issue.Project), uuid.NewString())
+			rows, stored, _ := readRecords(t)
+			if response.Code != http.StatusGone || len(rows) != 0 || stored != 0 {
+				t.Fatalf("retired v1 named route: status %d, %d listed attestations and %d stored nodes, want 410 and zero: %s", response.Code, len(rows), stored, response.Body)
+			}
+			apitest.RequireRefused(t, response, http.StatusGone, "API_V1_ENDED")
+		}) {
+			return
+		}
+	}
+
+	requestKey := uuid.NewString()
+	publish := func(t *testing.T, assertion string) (model.AttestationRecord, *httptest.ResponseRecorder) {
+		t.Helper()
+		response := send(t, version, target, source.Daemon, apitest.DaemonSessionOf(issue.Project), requestKey)
+		rows, stored, read := readRecords(t)
+		if response.Code != http.StatusOK || len(rows) != 1 || stored != 2 {
+			t.Fatalf("%s: status %d, %d listed attestations and %d stored nodes, want 200, one attestation, and its two nodes: %s",
+				assertion, response.Code, len(rows), stored, response.Body)
+		}
+		row := rows[0]
+		if row.Writer.Kind != "session" || row.Writer.ID != issueDaemon || !row.Writer.Proven || row.Issue != issue.Key || row.Generation != step.Generation ||
+			row.Task != "work" || row.Attester != step.Task || row.Place != step.Step || row.Step != step.ID || row.Entry != checked.CheckSerial ||
+			row.Attempt != int64(step.Attempt) || row.SourceHead != produced.Commit || row.ReadHead != receipt.Commit || row.Verdict != receipt.Verdict {
+			t.Fatalf("attestation fields differ from the issue daemon and recorded attempt: %+v", row)
+		}
+		if row.Report == nil || *row.Report != receipt.HandoffID {
+			t.Fatalf("attestation report reference: got %q, want the signed review handoff %q", core.Deref(row.Report), receipt.HandoffID)
+		}
+		kept := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "read the signed report behind the attestation",
+			source.Call(t, http.MethodGet, "/runs/"+receipt.Run+"/reports/"+receipt.ID, reviewer, nil), http.StatusOK))
+		if kept.ID != receipt.ID || kept.HandoffID != *row.Report || !kept.ForLaunch(issue.Key, step.ID, receipt.Launch, step.Session) ||
+			kept.Commit != row.ReadHead || kept.Verdict != row.Verdict || kept.PullRequest == nil ||
+			kept.PullRequest.Repository != assignment.Repository || kept.PullRequest.Number != assignment.Number {
+			t.Fatalf("the referenced signed report lost its assigned pull request, revision or verdict: %+v", kept)
+		}
+		switch {
+		case !named && (row.Repo != nil || row.PullRequest != nil):
+			t.Fatalf("positional attestation has a repository or pull request: %+v", row)
+		case named && (row.Repo == nil || *row.Repo != kept.PullRequest.Repository):
+			t.Fatalf("named attestation repository differs from the signed report: %+v", row)
+		case named && (row.PullRequest == nil || *row.PullRequest != kept.PullRequest.Number):
+			t.Fatalf("named attestation pull number differs from the signed report: %+v", row)
+		}
+		if !named {
+			wire := apitest.DecodeBody[struct {
+				Attestations []map[string]json.RawMessage `json:"attestations"`
+			}](t, read).Attestations[0]
+			if string(wire["repo"]) != "null" || string(wire["pull_request"]) != "null" {
+				t.Fatalf("positional attestation must return null repo and pull_request: %s", read.Body)
+			}
+		}
+		answer := apitest.DecodeBody[model.AttestationRecord](t, response)
+		if !reflect.DeepEqual(answer, row) {
+			t.Fatalf("the write answered %+v, but the read gave %+v", answer, row)
+		}
+		return row, response
+	}
+	var first model.AttestationRecord
+	if !t.Run("issue daemon publication", func(t *testing.T) {
+		first, _ = publish(t, "issue daemon publication")
+	}) {
+		return
+	}
+	if !t.Run("identical replay", func(t *testing.T) {
+		again, response := publish(t, "identical replay")
+		if !reflect.DeepEqual(first, again) {
+			t.Fatalf("identical replay changed the saved attestation: first %+v, again %+v", first, again)
+		}
+		if version != "v1" && response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+			t.Fatal("the replay did not return the original keyed response")
+		}
+	}) {
+		return
+	}
+	correct := func(t *testing.T, key, verdict string) {
+		t.Helper()
+		body["verdict"] = verdict
+		response := send(t, version, target, source.Daemon, apitest.DaemonSessionOf(issue.Project), key)
+		rows, stored, _ := readRecords(t)
+		if response.Code != http.StatusOK || len(rows) != 1 || stored != 2 {
+			t.Fatalf("corrected verdict: status %d, %d listed attestations and %d stored nodes, want 200, one attestation, and its two nodes: %s",
+				response.Code, len(rows), stored, response.Body)
+		}
+		want := first
+		want.Verdict, want.WrittenAt = verdict, rows[0].WrittenAt
+		if answer := apitest.DecodeBody[model.AttestationRecord](t, response); !reflect.DeepEqual(rows[0], want) || !reflect.DeepEqual(answer, want) {
+			t.Fatalf("corrected verdict: response %+v, stored %+v, want %+v", answer, rows[0], want)
+		}
+	}
+	if !t.Run("changed verdict replay", func(t *testing.T) {
+		if version == "v1" {
+			correct(t, requestKey, "fail")
+			return
+		}
+		body["verdict"] = "fail"
+		response := send(t, version, target, source.Daemon, apitest.DaemonSessionOf(issue.Project), requestKey)
+		rows, stored, _ := readRecords(t)
+		if response.Code != http.StatusUnprocessableEntity || len(rows) != 1 || stored != 2 || !reflect.DeepEqual(rows[0], first) {
+			t.Fatalf("changed verdict replay: status %d, attestations %+v and %d stored nodes, want 422 and the original attestation: %s",
+				response.Code, rows, stored, response.Body)
+		}
+		apitest.RequireRefused(t, response, http.StatusUnprocessableEntity, contracts.IdempotencyKeyReused)
+	}) {
+		return
+	}
+	if version == "v1" {
+		t.Run("legacy read then pass without a key", func(t *testing.T) {
+			correct(t, "", "read")
+			correct(t, "", "pass")
+		})
+	} else {
+		t.Run("changed verdict with a new key", func(t *testing.T) {
+			correct(t, uuid.NewString(), "fail")
+		})
+	}
+}
+
+func attestationAsDelegatedDaemon(t *testing.T, tour *testserver.RouteTour, request *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	caller, human, err := api.ServerOptionalActorForTest(tour.Served, request)
+	if err != nil {
+		t.Fatalf("resolve the issue daemon's broker credential: %v", err)
+	}
+	credential := *caller.Credential
+	credential.Delegated, credential.ActingSession = true, caller.ID
+	caller.Credential = &credential
+	resolved := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: caller, Human: human})
+	request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, resolved))
+
+	mux := http.NewServeMux()
+	for _, route := range tour.Table() {
+		if route.Method != http.MethodPut || !route.Caller.ProvenIssueDaemon {
+			continue
+		}
+		handler := api.ServerGateCallerRuleLateForTest(tour.Served, route, route.Handler)
+		handler = api.ServerReadV2BodyForTest(tour.Served, usecases.MustV2DecoderForTest(route), handler)
+		handler = api.ServerWithinProjectScopeForTest(tour.Served, route, handler)
+		handler = api.ServerGateCallerRuleForTest(tour.Served, route, handler)
+		handler = api.ServerGateCallerScopesForTest(tour.Served, route, handler)
+		mux.HandleFunc(route.Method+" "+route.Pattern, api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, handler))
+	}
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	return response
 }
 
 func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterFailedReview(t *testing.T) {

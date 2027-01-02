@@ -38,7 +38,22 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !s.isIssueDaemon(r, actor, r.PathValue(path)) {
+		if rule.ProvenIssueDaemon {
+			writer, err := s.IssueWriterAs(r, caller, actor)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			project := writer.CallerProject.Key()
+			if project == "" || !writer.ProvesProjectDaemon(project) || writer.Credential.Delegated {
+				s.RefuseCaller(w, r, rule)
+				return
+			}
+			if target, _ := r.Context().Value(writeTargetProjectKey{}).(string); target != project {
+				s.WriteHandlerError(w, r, OutsideProjectScopeError(writer.CallerProject))
+				return
+			}
+		} else if !s.isIssueDaemon(r, actor, r.PathValue(path)) {
 			s.RefuseCaller(w, r, rule)
 			return
 		}

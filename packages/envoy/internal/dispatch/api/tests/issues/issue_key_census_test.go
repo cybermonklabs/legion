@@ -245,6 +245,9 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 		if answer, declared := issueKeyPathAnswers[row.route]; declared && row.code == "" {
 			row.status, row.code = answer.status, answer.code
 		}
+		if route.Caller.ProvenIssueDaemon {
+			row.status, row.code = http.StatusForbidden, "PROJECT_SCOPE"
+		}
 		twin := row
 		twin.route = route.Method + " /api/v1" + step.Pattern
 		var v1 *core.ApiRouteForTest
@@ -265,7 +268,9 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			request.Path = maps.Clone(request.Path)
 			request.Path[param] = unborn
 			own := request.As
-			request.As = issues.reachingCaller(t, own)
+			if !route.Caller.ProvenIssueDaemon {
+				request.As = issues.reachingCaller(t, own)
+			}
 			issues.Run(t, issues.tour.Served, row, route, request, unborn)
 			if request.As.Token != own.Token {
 				bound, scoped := request, row

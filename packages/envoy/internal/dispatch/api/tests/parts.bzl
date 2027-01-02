@@ -296,6 +296,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         data = ["//:dispatch_architecture"],
     ),
+    "attestation_writer_test": _part(
+        ["attestation_writer"],
+        check = _CASES_CHECK,
+        env = {"REQUIRED_CASES": "TestOnlyTheIssueDaemonRecordsAnOutsideReviewAttestation"},
+    ),
     "board_telemetry_containers_test": _part(
         ["board_telemetry"],
         limit = _limit("medium", "moderate", 150),
