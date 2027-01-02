@@ -62,11 +62,6 @@ type HolderLivenessFieldsForTest struct {
 
 type IssueCloseActorForTest = issueCloseActor
 
-type IssueCommentFieldsForTest struct {
-	Author model.Actor
-	Words  func(before model.Issue) string
-}
-
 func IssueWaitsInputTargetsForTest(v *IssueWaitsInput) []string { return v.Targets }
 
 type IssueWriteCallFieldsForTest struct {
@@ -96,10 +91,6 @@ var LegionBoardPopulationCardForTest = (*legionBoardPopulation).card
 type LegionBoardPopulationForTest = legionBoardPopulation
 
 var LegionIssueStateOfForTest = legionIssueStateOf
-
-func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
-	return &IssueComment{Author: f.Author, Words: f.Words}
-}
 
 func NewIssueWriteCallForTest(f IssueWriteCallFieldsForTest) *IssueWriteCall {
 	return &IssueWriteCall{AdviceRoute: f.AdviceRoute, Comment: f.Comment, Fields: f.Fields, Key: f.Key, Outliving: f.Outliving, Writer: f.Writer}

@@ -174,7 +174,3 @@ func WithoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage
 func WriteSpaces(written *strings.Builder, count int) {
 	speckit.WriteSpaces(written, count)
 }
-
-func projectNamedPeopleQuery(project string, person string, candidates string) string {
-	return speckit.ProjectNamedPeopleQuery(project, person, candidates)
-}

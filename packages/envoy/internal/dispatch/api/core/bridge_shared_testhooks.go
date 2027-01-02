@@ -251,8 +251,6 @@ const MaxDocumentMarkdownBytesForTest = MaxDocumentMarkdownBytes
 
 const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
 
-var MessageDeliveryOfForTest = MessageDeliveryOf
-
 type MountFieldsForTest struct {
 	Name    string
 	Policy  *apirefusal.RoutePolicy
@@ -336,8 +334,6 @@ type PastAnswerFieldsForTest struct {
 	Misnamed       func(route string, problem string)
 	Route          string
 }
-
-var PastWaitingOnStatementForTest = pastWaitingOnStatement
 
 const PrioritySideDropForTest = prioritySideDrop
 

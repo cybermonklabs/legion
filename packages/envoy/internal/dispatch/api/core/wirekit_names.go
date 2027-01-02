@@ -113,7 +113,6 @@ type (
 )
 
 const (
-	AnswerCompressionLevel      = wirekit.AnswerCompressionLevel
 	ApiV1                       = wirekit.ApiV1
 	ApiV2                       = wirekit.ApiV2
 	AsOfCommentListAtACut       = wirekit.AsOfCommentListAtACut

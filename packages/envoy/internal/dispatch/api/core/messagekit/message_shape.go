@@ -1,4 +1,4 @@
-package core
+package messagekit
 
 import (
 	"context"
@@ -11,6 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/eventkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -44,7 +47,7 @@ func (route MessageRoute) Answer(value any, trees bool) any {
 	switch value := value.(type) {
 	case CommentWriteResponse:
 		message := route.Answer(value.ShapedComment, trees)
-		if shaped, ok := message.(ShapedMessage); ok && len(value.People) > 0 {
+		if shaped, ok := message.(wirekit.ShapedMessage); ok && len(value.People) > 0 {
 			return IssueMessageResponse{ShapedMessage: shaped, People: value.People}
 		}
 		return message
@@ -61,7 +64,7 @@ func (route MessageRoute) Answer(value any, trees bool) any {
 		}
 		return NewShapedMessage(MessageOfComment(value), trees)
 	case CommentReplyRead:
-		return ReplyRead{ShapedMessage: NewShapedMessage(MessageOfComment(value.Comment), trees), Duplicate: value.Duplicate}
+		return eventkit.ReplyRead{ShapedMessage: NewShapedMessage(MessageOfComment(value.Comment), trees), Duplicate: value.Duplicate}
 	case model.CommentDelivery:
 		return MessageDeliveryOf(value)
 	case AcceptedCommentDelivery:
@@ -77,7 +80,7 @@ var messageRouteCodes = map[apicode.Code]apicode.Code{
 	apicode.CommentIDInput:  apicode.MessageIDInput,
 }
 
-func messageRouteCode(r *http.Request, code apicode.Code) apicode.Code {
+func MessageRouteCode(r *http.Request, code apicode.Code) apicode.Code {
 	if _, ok := MessageRouteOf(r); ok {
 		return MessageCodeOf(code)
 	}
@@ -91,12 +94,12 @@ func MessageCodeOf(code apicode.Code) apicode.Code {
 	return code
 }
 
-func AcceptedMessageOf(accepted AcceptedCommentDelivery) AcceptedDelivery {
-	return AcceptedDelivery{MessageDelivery: MessageDeliveryOf(accepted.CommentDelivery), Body: accepted.Body}
+func AcceptedMessageOf(accepted AcceptedCommentDelivery) eventkit.AcceptedDelivery {
+	return eventkit.AcceptedDelivery{MessageDelivery: MessageDeliveryOf(accepted.CommentDelivery), Body: accepted.Body}
 }
 
-func ShapedMessageOf(comment displaymodel.ShapedComment) ShapedMessage {
-	return ShapedMessage{
+func ShapedMessageOf(comment displaymodel.ShapedComment) wirekit.ShapedMessage {
+	return wirekit.ShapedMessage{
 		Message: MessageOfComment(comment.Comment), BodyTree: comment.BodyTree, ReplyBlock: comment.ReplyBlock,
 		NamedDocument: comment.NamedDocument,
 	}
@@ -113,7 +116,7 @@ func MessageOfComment(comment model.Comment) model.Message {
 		if target != nil && delivery.Target == *target {
 			attempt := MessageDeliveryOf(delivery)
 			if comment.BroadcastID != nil && attempt.SessionID == "" {
-				attempt.SessionID = Deref(comment.DirectSessionID)
+				attempt.SessionID = sightkit.Deref(comment.DirectSessionID)
 			}
 			deliveries = append(deliveries, attempt)
 		}
@@ -129,7 +132,7 @@ func MessageOfComment(comment model.Comment) model.Message {
 
 func MessageDeliveryOf(delivery model.CommentDelivery) model.MessageDelivery {
 	return model.MessageDelivery{
-		MessageID: delivery.CommentID, Attempt: delivery.Attempt, Delivery: delivery.Delivery, SessionID: Deref(delivery.SessionID),
+		MessageID: delivery.CommentID, Attempt: delivery.Attempt, Delivery: delivery.Delivery, SessionID: sightkit.Deref(delivery.SessionID),
 		EnvelopeID: delivery.EnvelopeID, Duplicate: delivery.Duplicate, State: delivery.State, Error: delivery.Error,
 		ReplyID: delivery.ReplyID, CreatedAt: delivery.CreatedAt, RequestedBy: delivery.RequestedBy,
 		AcceptedAt: delivery.AcceptedAt, AcceptedAs: delivery.AcceptedAs, WithdrawnAt: delivery.WithdrawnAt,
@@ -170,7 +173,7 @@ func AddressedToSQL(post string) string {
 }
 
 // MessageMentions is the recipient of each post of ids that MessageMentionSQL names one for.
-func MessageMentions(ctx context.Context, q Queryer, ids []string) (map[string]string, error) {
+func MessageMentions(ctx context.Context, q wirekit.Queryer, ids []string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `select post.id::text, `+MessageMentionSQL("post.id")+` from unnest($1::text[]::uuid[]) as post(id)`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the recipients of posts: %w", err)
@@ -189,7 +192,7 @@ func MessageMentions(ctx context.Context, q Queryer, ids []string) (map[string]s
 	return mentions, nil
 }
 
-func MessageMention(ctx context.Context, q Queryer, id string) (*string, error) {
+func MessageMention(ctx context.Context, q wirekit.Queryer, id string) (*string, error) {
 	post, err := uuid.Parse(id)
 	if err != nil {
 		return nil, nil

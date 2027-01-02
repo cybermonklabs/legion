@@ -1,4 +1,4 @@
-package core
+package messagekit
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/speckit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
@@ -26,10 +27,10 @@ with listed as (
 select l.id::text, l.project, null::text from listed l
 union all
 select null, scope.project, person.email from readable scope
-cross join lateral (` + projectNamedPeopleQuery("scope.named_in", "$2", "null::text[]") + `) person`
+cross join lateral (` + speckit.ProjectNamedPeopleQuery("scope.named_in", "$2", "null::text[]") + `) person`
 
-func queueNamesSeen(ctx context.Context, b *pgx.Batch, askIDs []string) func(askID, person string) bool {
-	viewer, limited := RestrictedPersonViewer(ctx)
+func QueueNamesSeen(ctx context.Context, b *pgx.Batch, askIDs []string) func(askID, person string) bool {
+	viewer, limited := speckit.RestrictedPersonViewer(ctx)
 	if _, past := asof.CutFrom(ctx); !past || !limited {
 		return nil
 	}

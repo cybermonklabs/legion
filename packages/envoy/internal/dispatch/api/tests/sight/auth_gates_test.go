@@ -452,7 +452,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			Send: by(apitest.ScopedToken, http.MethodPost, issue+"/status-change", map[string]any{"status": "backlog"})},
 		{What: "a credential's reply under an id that no message holds", Gate: "core.SideQuestionWriter", Status: http.StatusNotFound,
 			Send: by(apitest.ScopedToken, http.MethodPost, "/api/v2/messages/"+uuid.NewString()+"/replies", map[string]any{"attempt": 1, "body": "Answered."})},
-		{What: "a person's reply that names a direct post", Gate: "core.SeesDirectPost", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
+		{What: "a person's reply that names a direct post", Gate: "messagekit.SeesDirectPost", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
 			viewer, err := api.ServerRequestViewerForTest(rig.Served, ctx)
 			if err != nil {
 				return err
@@ -560,7 +560,7 @@ func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.
 	}
 	return []apitest.GateRow{
 		{What: "their issue given to another person", Gate: "issuekit.AllowedProjectLogin", Status: http.StatusOK, Send: send(http.MethodPatch, issue, map[string]any{"assignee": apitest.NamedPersonAuthor})},
-		{What: "their mention of another person", Gate: "core.VisiblePersonMentions", Status: http.StatusCreated, Send: send(http.MethodPost, issue+"/comments",
+		{What: "their mention of another person", Gate: "messagekit.VisiblePersonMentions", Status: http.StatusCreated, Send: send(http.MethodPost, issue+"/comments",
 			map[string]any{"body": "The notes are ready.", "mentions": []map[string]string{{"target": "person:" + apitest.NamedPersonAuthor}}})},
 		{What: "their comment, whose answer names who it reaches", Gate: "core.(*namedPeopleFilter).names", Status: http.StatusCreated, Send: send(http.MethodPost, issue+"/comments", map[string]any{"body": "Who reads this?"})},
 		{What: "their read of an issue's events", Gate: "core.(*namedPeopleFilter).names", Status: http.StatusOK, Send: send(http.MethodGet, issue+"/events", nil)},

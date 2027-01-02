@@ -12,23 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type RoleHolderReply struct {
-	route string
-	named bool
-}
-
-func (r RoleHolderReply) Allows(route string) bool {
-	return r.named && r.route == route
-}
-
-// Route is the only route that Allows takes, and empty where it takes none.
-func (r RoleHolderReply) Route() string {
-	if !r.named {
-		return ""
-	}
-	return r.route
-}
-
 func (s *Server) CallerPrincipal(r *http.Request) (string, error) {
 	actor, resolved, err := s.BrokerCredentialActor(r)
 	if err != nil {
@@ -41,7 +24,7 @@ func (s *Server) CallerPrincipal(r *http.Request) (string, error) {
 }
 
 func (s *Server) LookUpRoleHolderReply(ctx context.Context, route string, attemptSession *string, actor model.Actor, actsFor string) (RoleHolderReply, error) {
-	verdict := RoleHolderReply{route: route}
+	verdict := RoleHolderReply{RouteForAPI: route}
 	parsed, err := model.ParseRoute(route)
 	if err != nil || s.Deps.Envoy == nil || (attemptSession != nil && *attemptSession == actor.ID) {
 		return verdict, nil
@@ -57,7 +40,7 @@ func (s *Server) LookUpRoleHolderReply(ctx context.Context, route string, attemp
 					append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 			})
 		}
-		verdict.named = err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive
+		verdict.Named = err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive
 	case "session":
 		if attemptSession == nil {
 			return verdict, nil
@@ -75,14 +58,7 @@ func (s *Server) LookUpRoleHolderReply(ctx context.Context, route string, attemp
 			return verdict, Errorf(apicode.EnvoyUnavailable,
 				"the Envoy listener cannot yet read which sessions replaced the one this delivery went to, so Dispatch cannot tell whether this session may answer it")
 		}
-		verdict.named = err == nil && slices.Contains(successors.Successors, actor.ID) && actsForSuccessorPrincipal(actor, actsFor, successors.Principal)
+		verdict.Named = err == nil && slices.Contains(successors.Successors, actor.ID) && actsForSuccessorPrincipal(actor, actsFor, successors.Principal)
 	}
 	return verdict, nil
-}
-
-func actsForSuccessorPrincipal(actor model.Actor, actsFor, principal string) bool {
-	if !actor.Proven {
-		return true
-	}
-	return actsFor != "" && actsFor == principal
 }

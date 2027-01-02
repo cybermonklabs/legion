@@ -1,8 +1,9 @@
-package core
+package messagekit
 
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,6 +25,6 @@ type CommentReads struct {
 	Started   time.Time           `json:"-" dispatch:"private"`
 	Project   string              `json:"-" dispatch:"private"`
 	Parties   []string            `json:"-" dispatch:"private"`
-	Item      ItemReads           `json:"-" dispatch:"private"`
+	Item      wirekit.ItemReads   `json:"-" dispatch:"private"`
 	Followers []model.AskFollower `json:"-" dispatch:"private"`
 }

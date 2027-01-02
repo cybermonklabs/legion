@@ -1,17 +1,14 @@
-package core
+package messagekit
 
 import (
 	"context"
-
 	"fmt"
 	"maps"
-
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -31,9 +28,9 @@ func CommentsOwedIndexSQL(column string) string {
 			       end, '')`, owed, owedIndexesReadWhole, named("s.comment_id"), named("c.id"), column)
 }
 
-var ErrReplyOutsideOwner = Errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
+var ErrReplyOutsideOwner = wirekit.Errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
 
-func LoadAnswerTargets(ctx context.Context, q Queryer, comments []model.Comment) error {
+func LoadAnswerTargets(ctx context.Context, q wirekit.Queryer, comments []model.Comment) error {
 	answers := map[string]*model.Comment{}
 	for index := range comments {
 		if comment := &comments[index]; comment.Answers != nil {
@@ -53,7 +50,7 @@ func LoadAnswerTargets(ctx context.Context, q Queryer, comments []model.Comment)
 	return nil
 }
 
-func answerTargets(ctx context.Context, q Queryer, ids []string) (map[string]string, error) {
+func answerTargets(ctx context.Context, q wirekit.Queryer, ids []string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `
 		select c.id::text, coalesce(c.answer_target, answered.target)
 		from comments c

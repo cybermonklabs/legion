@@ -1,4 +1,4 @@
-package core
+package messagekit
 
 import (
 	"bytes"
@@ -82,14 +82,14 @@ type CommentList struct {
 type CommentListCache struct {
 	Limit int64 `json:"-" dispatch:"private"`
 
-	mu      sync.Mutex
-	held    int64
+	Mu      sync.Mutex                       `json:"-" dispatch:"private"`
+	Held    int64                            `json:"-" dispatch:"private"`
 	Items   map[CommentListKey]*list.Element `json:"-" dispatch:"private"`
 	Order   *list.List                       `json:"-" dispatch:"private"`
-	evicted int
+	Evicted int                              `json:"-" dispatch:"private"`
 }
 
-type commentListEntry struct {
+type CommentListEntry struct {
 	key  CommentListKey
 	list *CommentList
 	size int64
@@ -103,14 +103,14 @@ func (c *CommentListCache) Get(key CommentListKey) *CommentList {
 	if c == nil {
 		return nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
 	element, held := c.Items[key]
 	if !held {
 		return nil
 	}
 	c.Order.MoveToFront(element)
-	return element.Value.(*commentListEntry).list
+	return element.Value.(*CommentListEntry).list
 }
 
 func (c *CommentListCache) Put(key CommentListKey, kept *CommentList) {
@@ -118,36 +118,36 @@ func (c *CommentListCache) Put(key CommentListKey, kept *CommentList) {
 		return
 	}
 	size := commentListEntrySize(key, kept)
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
 	element, held := c.Items[key]
 	switch {
 	case size > c.Limit && held:
 		c.drop(element)
 	case size > c.Limit:
 	case held:
-		entry := element.Value.(*commentListEntry)
-		c.held += size - entry.size
+		entry := element.Value.(*CommentListEntry)
+		c.Held += size - entry.size
 		entry.list, entry.size = kept, size
 		c.Order.MoveToFront(element)
 	default:
 		key.Owner, key.Filter = strings.Clone(key.Owner), strings.Clone(key.Filter)
-		c.Items[key] = c.Order.PushFront(&commentListEntry{key: key, list: kept, size: size})
-		c.held += size
+		c.Items[key] = c.Order.PushFront(&CommentListEntry{key: key, list: kept, size: size})
+		c.Held += size
 	}
-	for c.held > c.Limit {
+	for c.Held > c.Limit {
 		c.drop(c.Order.Back())
 	}
-	if c.evicted > 0 && 2*c.evicted >= len(c.Items) {
+	if c.Evicted > 0 && 2*c.Evicted >= len(c.Items) {
 		c.renewItems()
 	}
 }
 
 func (c *CommentListCache) drop(element *list.Element) {
-	entry := c.Order.Remove(element).(*commentListEntry)
+	entry := c.Order.Remove(element).(*CommentListEntry)
 	delete(c.Items, entry.key)
-	c.held -= entry.size
-	c.evicted++
+	c.Held -= entry.size
+	c.Evicted++
 }
 
 func (c *CommentListCache) renewItems() {
@@ -156,13 +156,13 @@ func (c *CommentListCache) renewItems() {
 		items[key] = element
 	}
 	c.Items = items
-	c.evicted = 0
+	c.Evicted = 0
 }
 
 func (c *CommentListCache) NearlyFull() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.held >= c.Limit/4*3
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	return c.Held >= c.Limit/4*3
 }
 
 func (l *CommentList) ContinuedBy(now CommentListStamp, marked []CommentListMark) bool {
@@ -204,7 +204,7 @@ func WriteCommentListText(w io.Writer, rows []*CommentListRow, first bool) {
 
 var commentListClose = func() []byte {
 	var closed bytes.Buffer
-	writer, _ := flate.NewWriter(&closed, AnswerCompressionLevel)
+	writer, _ := flate.NewWriter(&closed, wirekit.AnswerCompressionLevel)
 	_, _ = writer.Write([]byte("]\n"))
 	_ = writer.Close()
 	return closed.Bytes()

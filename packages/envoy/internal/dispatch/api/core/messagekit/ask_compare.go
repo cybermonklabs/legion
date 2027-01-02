@@ -1,4 +1,4 @@
-package core
+package messagekit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
