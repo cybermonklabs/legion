@@ -22,6 +22,15 @@ const PLACES: readonly {
     source: "First words.\n\nSecond words.",
   };
   const twice = { drawn: "a cat and a cat", source: "**a cat** and a cat" };
+  const named = {
+    drawn: "I wrote café before and café after.",
+    source: "I wrote **café** before and caf&eacute; after.",
+  };
+  const decimal = { drawn: "café then café.", source: "caf&#233; then caf**é**." };
+  const hex = { drawn: "Ok 😀 then go", source: "Ok &#x1F600; then **go**" };
+  const escaped = { drawn: "Keep *this* word", source: "Keep \\*this\\* word" };
+  const space = { drawn: "5\u00a0% off", source: "5&nbsp;% off" };
+  const code = { drawn: "a &amp; \\* b and c & d", source: "`a &amp; \\* b` and c &amp; d" };
   return [
     { at: 9, drawn: "The map helps.", place: 9, source: "The map helps.", what: "plain words" },
     {
@@ -74,6 +83,62 @@ const PLACES: readonly {
       place: 22,
       source: "Same line.\n\nSame line.\n\nSame line.",
       what: "the second of three like lines",
+    },
+    {
+      at: named.drawn.lastIndexOf("café") + 2,
+      drawn: named.drawn,
+      place: named.source.indexOf("caf&eacute;") + 2,
+      source: named.source,
+      what: "the second of two like words, written with a named entity",
+    },
+    {
+      at: named.drawn.indexOf(" after"),
+      drawn: named.drawn,
+      place: named.source.indexOf(" after"),
+      source: named.source,
+      what: "the end of a word whose last letter is an entity",
+    },
+    {
+      at: decimal.drawn.indexOf(" then"),
+      drawn: decimal.drawn,
+      place: decimal.source.indexOf(" then"),
+      source: decimal.source,
+      what: "the end of the first of two like words, written with a decimal entity",
+    },
+    {
+      at: hex.drawn.indexOf(" then"),
+      drawn: hex.drawn,
+      place: hex.source.indexOf(" then"),
+      source: hex.source,
+      what: "the place after an emoji of two code units, written with a hexadecimal entity",
+    },
+    {
+      at: escaped.drawn.indexOf(" word"),
+      drawn: escaped.drawn,
+      place: escaped.source.indexOf(" word"),
+      source: escaped.source,
+      what: "the place after an escaped character",
+    },
+    {
+      at: space.drawn.indexOf("%"),
+      drawn: space.drawn,
+      place: space.source.indexOf("%"),
+      source: space.source,
+      what: "the place after a non-breaking space written as an entity",
+    },
+    {
+      at: code.drawn.indexOf("amp") + 1,
+      drawn: code.drawn,
+      place: code.source.indexOf("amp") + 1,
+      source: code.source,
+      what: "an entity inside code, which is drawn as written",
+    },
+    {
+      at: code.drawn.indexOf(" d"),
+      drawn: code.drawn,
+      place: code.source.indexOf(" d"),
+      source: code.source,
+      what: "the place after an entity that follows code",
     },
     { at: 0, drawn: "", place: 0, source: "", what: "no words" },
   ];

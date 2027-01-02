@@ -1,7 +1,15 @@
 import { flushSync } from "react-dom";
 
+import { storedRoot } from "../decision-card/stored-reading";
+
 const WORD = /[\p{L}\p{N}\p{M}_]+/gu;
 const AROUND = 3;
+const WRITTEN = /\\[!-/:-@[-`{-~]|&(?:#[xX][\da-fA-F]{1,6}|#\d{1,7}|[A-Za-z][\dA-Za-z]{0,31});/gu;
+const DRAWN_AS_WRITTEN: ReadonlySet<string> = new Set(["code", "html", "inlineCode", "yaml"]);
+const FINGER = 6;
+const SPACE = 0.3;
+
+type Stored = ReturnType<typeof storedRoot>;
 
 interface Word {
   readonly text: string;
@@ -55,7 +63,48 @@ function sameWord(drawn: readonly Word[], at: number, source: readonly Word[]): 
   return place === undefined ? undefined : source[place];
 }
 
-export function sourcePlace(source: string, drawn: string, at: number): number {
+function asWritten(
+  node: Stored | Stored["children"][number],
+  spans: [number, number][] = []
+): readonly [number, number][] {
+  if (DRAWN_AS_WRITTEN.has(node.type)) {
+    spans.push([node.position?.start.offset ?? 0, node.position?.end.offset ?? 0]);
+  } else if ("children" in node) {
+    for (const child of node.children) asWritten(child, spans);
+  }
+  return spans;
+}
+
+function referenced(reference: string): string {
+  const [paragraph] = storedRoot(`.${reference}.`).children;
+  const [text] = paragraph?.type === "paragraph" ? paragraph.children : [];
+  return text?.type === "text" ? text.value.slice(1, -1) : reference;
+}
+
+function asRead(source: string): { readonly read: string; readonly places: readonly number[] } {
+  const spans = asWritten(storedRoot(source));
+  const places: number[] = [];
+  let read = "";
+  let from = 0;
+  const copy = (to: number) => {
+    for (let at = from; at < to; at += 1) places.push(at);
+    read += source.slice(from, to);
+  };
+  for (const { 0: written, index } of source.matchAll(WRITTEN)) {
+    if (spans.some(([start, end]) => index >= start && index < end)) continue;
+    const character = written.startsWith("\\") ? written.slice(1) : referenced(written);
+    if (character === written) continue;
+    copy(index);
+    for (let unit = 0; unit < character.length; unit += 1) places.push(index);
+    read += character;
+    from = index + written.length;
+  }
+  copy(source.length);
+  places.push(source.length);
+  return { places, read };
+}
+
+function placeIn(source: string, drawn: string, at: number): number {
   if (source === drawn) return at;
   const words = wordsIn(drawn);
   const sources = wordsIn(source);
@@ -69,6 +118,12 @@ export function sourcePlace(source: string, drawn: string, at: number): number {
     return place;
   }
   return words.length === 0 ? source.length : 0;
+}
+
+export function sourcePlace(source: string, drawn: string, at: number): number {
+  if (source === drawn) return at;
+  const { places, read } = asRead(source);
+  return places[placeIn(read, drawn, at)] ?? source.length;
 }
 
 function caretAt({
@@ -114,6 +169,47 @@ export function pressedWords(press: {
   const selecting = window.getSelection()?.isCollapsed === false;
   if (held || selecting || !(press.target instanceof Element)) return null;
   return press.target.closest("[data-tree-words]");
+}
+
+export function pressedOnText(words: Element, point: Point, touch: boolean): boolean {
+  const around = touch ? FINGER : 0;
+  let laidOut = false;
+  const among = (boxes: DOMRectList, of: Element) => {
+    const { fontSize, lineHeight } = getComputedStyle(of);
+    for (const box of boxes) {
+      if (box.height === 0) continue;
+      laidOut = true;
+      const above = Math.max(0, ((Number.parseFloat(lineHeight) || 0) - box.height) / 2) + around;
+      const past = box.width === 0 ? SPACE * Number.parseFloat(fontSize) : 0;
+      if (
+        point.clientX >= box.left - around &&
+        point.clientX <= box.right + past + around &&
+        point.clientY >= box.top - above &&
+        point.clientY <= box.bottom + above
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const range = document.createRange();
+  const nodes = document.createTreeWalker(words, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let node = nodes.nextNode(); node !== null; node = nodes.nextNode()) {
+    if (node instanceof Element) {
+      const { display } = getComputedStyle(node);
+      if (display.startsWith("inline") && among(node.getClientRects(), node)) return true;
+      continue;
+    }
+    const parent = node.parentElement ?? words;
+    range.selectNodeContents(node);
+    if (among(range.getClientRects(), parent)) return true;
+    for (const { index } of (node.nodeValue ?? "").matchAll(/\s/gu)) {
+      range.setStart(node, index);
+      range.setEnd(node, index + 1);
+      if (among(range.getClientRects(), parent)) return true;
+    }
+  }
+  return !laidOut;
 }
 
 export function openAtPress(words: Element, point: Point, open: () => void): void {

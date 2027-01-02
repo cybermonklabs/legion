@@ -47,7 +47,7 @@ import {
 import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { rowLineKey } from "./kept-lines";
-import { openAtPress, pressedWords } from "./pressed-place";
+import { openAtPress, pressedOnText, pressedWords } from "./pressed-place";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { useNodesWithSentAnswers } from "./sent-answers";
 import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from "./steady-rows";
@@ -1216,7 +1216,7 @@ function ReadersTree({
     const row = tree.rows.get(id);
     const words = pressedWords(event);
     pressedRow.current = id;
-    if (words !== null) {
+    if (words !== null && pressedOnText(words, event, press?.touch === true)) {
       const line = lineOf.get(id);
       if (line !== undefined && reopens(line)) {
         openAtPress(words, event, () => {

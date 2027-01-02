@@ -10,6 +10,7 @@
 import { baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 import { comment, requirement } from "./tree-arrivals";
+import { beforeLetter } from "./tree-words-place";
 
 const PROJECT = "TYPING";
 
@@ -516,10 +517,12 @@ for (const place of PLACES) {
     const held = place === "blank line" ? page.locator("[data-tree-line]") : row;
     await expect(held, "the row says the server refused the words").toContainText(REFUSED);
     await expect(field, "the field closed with the refusal").toHaveCount(0);
-    await held.getByText(typed).first().click();
-    await page.keyboard.press("e");
+    const draft = held.locator("[data-tree-words]");
+    const at = await beforeLetter(draft, "server refuses", 0);
+    await page.mouse.click(at.x, at.y);
     await expect(field).toBeFocused();
     await expect(field, "the refused words are back in the field").toHaveValue(words);
+    await page.keyboard.press("End");
     await page.keyboard.type(" Taken now.");
     await expect(field).toHaveValue(`${words} Taken now.`);
     await page.unroute(refused);

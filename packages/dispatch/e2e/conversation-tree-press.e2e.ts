@@ -1,43 +1,37 @@
 /** @stack real one press on the words of a row opens them where the press landed: the caret stands
- *  before the pressed letter also where the row draws Markdown, nothing on the page moves, and a
- *  press that selects words, one with Shift held, and one on another person's post open nothing */
+ *  before the pressed letter also where the row draws Markdown, the pressed row stays, and a press
+ *  beside or below the words, one that selects words, one with Shift held, and one on another
+ *  person's post open nothing; a finger's press a few px off the words still opens them */
 
 import { expect, type Locator, type Page, test } from "./test";
 import { ask, comment, newIssue, readyThePhone, rowOf } from "./tree-keyboard";
-import { topOf } from "./tree-words-place";
+import { beforeLetter, type Point, topOf } from "./tree-words-place";
 
 test.use({ conversation: "rule" });
 test.beforeEach(readyThePhone);
+
+function wordsOf(page: Page, id: string): Locator {
+  return rowOf(page, id).locator("[data-tree-words]");
+}
+
+function textLines(words: Locator): Promise<DOMRect[]> {
+  return words.evaluate((root) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const lines: DOMRect[] = [];
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      range.selectNodeContents(node);
+      for (const box of range.getClientRects()) lines.push(box.toJSON() as DOMRect);
+    }
+    return lines;
+  });
+}
 
 const LINES = [
   "Read **the whole** lease first, then [the guide](https://example.com/guide) and answer.",
   "- One reader at a time.\n- A reader gives its lease back.",
 ];
 const WRITTEN = LINES.join("\n\n");
-
-interface Point {
-  readonly x: number;
-  readonly y: number;
-}
-
-function before(row: Locator, words: string, letter: number): Promise<Point> {
-  return row.locator("[data-tree-words]").evaluate(
-    (root, { letter, words }) => {
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-        const at = node.textContent?.indexOf(words) ?? -1;
-        if (at < 0) continue;
-        const range = document.createRange();
-        range.setStart(node, at + letter);
-        range.setEnd(node, at + letter + 1);
-        const box = range.getBoundingClientRect();
-        return { x: box.left + 1, y: box.top + box.height / 2 };
-      }
-      throw new Error(`the row draws no text that holds ${words}`);
-    },
-    { letter, words }
-  );
-}
 
 async function readable(page: Page, key: string, rows: readonly string[]): Promise<void> {
   await page.goto(`/issues/${key}/conversation`);
@@ -74,7 +68,7 @@ for (const { height, touch, width } of [
         ["and answer", 4],
         ["gives its lease", 6],
       ] as const) {
-        await press(await before(row, words, letter));
+        await press(await beforeLetter(wordsOf(page, own), words, letter));
         await expect(field, `the press on ${words} opens the words`).toBeFocused();
         await expect(field).toHaveValue(WRITTEN);
         const place = WRITTEN.indexOf(words) + letter;
@@ -91,7 +85,7 @@ for (const { height, touch, width } of [
         expect(await topOf(rowOf(page, other)), "the row below came back to its place").toBe(below);
       }
 
-      await press(await before(row, "lease first", 0));
+      await press(await beforeLetter(wordsOf(page, own), "lease first", 0));
       const saved = page.waitForResponse(
         (response) =>
           response.request().method() === "PATCH" &&
@@ -103,11 +97,81 @@ for (const { height, touch, width } of [
       await page.reload();
       await expect(rowOf(page, own)).toContainText("Read the whole signed lease first");
     });
+
+    // SLOW(>=2s): one page load; presses in the blank parts of two posts, then on their words.
+    test("tree-press-beside: a press in the blank part of the line right of the last word, or below the words, only takes the row; one between two words or on the space at a wrap opens them, and a plain post's open words push nothing down", async ({
+      page,
+    }) => {
+      const key = await newIssue("Blank parts beside the words");
+      const at = `dispatch://${key}`;
+      const plain = `comment/${await comment(key, at, "The whole line.")}`;
+      const short = `comment/${await comment(key, at, "A first paragraph, the longer one of the two.\n\nShort.")}`;
+      const long = `comment/${await comment(key, at, "A reader gives its lease back when it is done. ".repeat(8).trim())}`;
+      await readable(page, key, [plain, short, long]);
+      const field = page.locator("[data-tree-editor]");
+      const press = ({ x, y }: Point) =>
+        touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+      const takesTheRow = async (id: string, point: Point, where: string) => {
+        const box = await wordsOf(page, id).boundingBox();
+        expect(point.x, `${where} is inside the words' own box`).toBeLessThan(
+          (box?.x ?? 0) + (box?.width ?? 0)
+        );
+        await press(point);
+        await expect(rowOf(page, id)).toHaveAttribute("aria-selected", "true");
+        await expect(field, `a press ${where} opened the words`).toHaveCount(0);
+      };
+      const opens = async (id: string, point: Point, where: string) => {
+        await press(point);
+        await expect(
+          rowOf(page, id).locator("[data-tree-editor]"),
+          `a press ${where}`
+        ).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(field).toHaveCount(0);
+      };
+
+      const [line] = await textLines(wordsOf(page, plain));
+      if (line === undefined) throw new Error("the plain post draws no line");
+      const middle = line.y + line.height / 2;
+      const right = line.x + line.width;
+      await takesTheRow(
+        plain,
+        { x: right + (touch ? 150 : 320), y: middle },
+        "far right of the line"
+      );
+      const [first, second] = await textLines(wordsOf(page, short));
+      if (first === undefined || second === undefined) throw new Error("two paragraphs expected");
+      await takesTheRow(
+        short,
+        { x: first.x + first.width - 4, y: second.y + second.height / 2 },
+        "below the words"
+      );
+      await takesTheRow(plain, { x: right + (touch ? 16 : 10), y: middle }, "just past the line");
+
+      const top = await topOf(rowOf(page, plain));
+      const next = await topOf(rowOf(page, short));
+      await press(await beforeLetter(wordsOf(page, plain), " line", 0));
+      await expect(rowOf(page, plain).locator("[data-tree-editor]")).toBeFocused();
+      expect(await topOf(rowOf(page, plain)), "the pressed row moved").toBe(top);
+      expect(await topOf(rowOf(page, short)), "a plain post's open words pushed").toBe(next);
+      await page.keyboard.press("Escape");
+      await expect(field).toHaveCount(0);
+
+      const wrapped = await textLines(wordsOf(page, long));
+      const [head] = wrapped;
+      if (head === undefined || wrapped.length < 2) throw new Error("the long post does not wrap");
+      await opens(
+        long,
+        { x: head.x + head.width + 2, y: head.y + head.height / 2 },
+        "on the space at the wrap"
+      );
+      if (touch) await opens(plain, { x: right + 4, y: middle }, "a finger's width past the line");
+    });
   });
 }
 
 // SLOW(>=2s): one page load; five presses that open nothing and one that saves the open row.
-test("tree-press-takes-the-row: a press with Shift held, one that selects words, one beside the words and one on another person's post or an agent's question open no field; a press on another own post saves the open one", async ({
+test("tree-press-takes-the-row: a press with Shift held, one that selects words and one on another person's post or an agent's question open no field; a press on another own post saves the open one", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -124,7 +188,7 @@ test("tree-press-takes-the-row: a press with Shift held, one that selects words,
   ]);
   const row = rowOf(page, `comment/${first}`);
   const field = page.locator("[data-tree-editor]");
-  const start = await before(row, "first thought", 0);
+  const start = await beforeLetter(wordsOf(page, `comment/${first}`), "first thought", 0);
 
   await page.keyboard.down("Shift");
   await page.mouse.click(start.x, start.y);
@@ -133,7 +197,7 @@ test("tree-press-takes-the-row: a press with Shift held, one that selects words,
   await expect(field, "a press with Shift held").toHaveCount(0);
   await page.evaluate(() => window.getSelection()?.removeAllRanges());
 
-  const end = await before(row, "thought of mine", 7);
+  const end = await beforeLetter(wordsOf(page, `comment/${first}`), "thought of mine", 7);
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(end.x, end.y, { steps: 4 });
@@ -146,7 +210,7 @@ test("tree-press-takes-the-row: a press with Shift held, one that selects words,
     [`comment/${theirs}`, "somebody else"],
     [`ask/${question}`, "do we meet"],
   ] as const) {
-    const at = await before(rowOf(page, id), words, 2);
+    const at = await beforeLetter(wordsOf(page, id), words, 2);
     await page.mouse.click(at.x, at.y);
     await expect(rowOf(page, id)).toHaveAttribute("aria-selected", "true");
     await expect(field, `a press on ${words}`).toHaveCount(0);
@@ -160,7 +224,7 @@ test("tree-press-takes-the-row: a press with Shift held, one that selects words,
       response.request().method() === "PATCH" &&
       new URL(response.url()).pathname.endsWith(`/comments/${first}`)
   );
-  const other = await before(rowOf(page, `comment/${second}`), "second thought", 3);
+  const other = await beforeLetter(wordsOf(page, `comment/${second}`), "second thought", 3);
   await page.mouse.click(other.x, other.y);
   await expect(rowOf(page, `comment/${second}`).locator("[data-tree-editor]")).toBeFocused();
   expect((await saved).ok(), "the press on the second post saved the first").toBe(true);

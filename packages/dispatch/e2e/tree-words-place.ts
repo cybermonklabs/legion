@@ -34,6 +34,30 @@ export async function wordsPlace(words: Locator): Promise<WordsPlace> {
   return { height: tenth(read.height), line: tenth(read.line), top: tenth(read.top) };
 }
 
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+export function beforeLetter(words: Locator, text: string, letter: number): Promise<Point> {
+  return words.evaluate(
+    (root, { letter, text }) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const at = node.textContent?.indexOf(text) ?? -1;
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at + letter);
+        range.setEnd(node, at + letter + 1);
+        const box = range.getBoundingClientRect();
+        return { x: box.left + 1, y: box.top + box.height / 2 };
+      }
+      throw new Error(`no text holds ${text}`);
+    },
+    { letter, text }
+  );
+}
+
 export async function topOf(row: Locator): Promise<number> {
   return tenth(await row.evaluate((element) => element.getBoundingClientRect().top));
 }
