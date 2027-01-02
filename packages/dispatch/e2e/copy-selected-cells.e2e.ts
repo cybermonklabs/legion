@@ -1,6 +1,6 @@
 /** @stack real the priority's description editor loads the description the server stores, and the
  *  server stores what a paste writes back and keeps each version in the priority's history */
-import { SAVE_AFTER_MS } from "../web/src/features/priorities/InPlaceField";
+import { SAVE_AFTER_MS } from "../web/src/components/InPlaceField";
 import { createPriority, listPriorities, listPriorityActs } from "./api";
 import { dragAcrossCells, tableCell } from "./editor";
 import { engineTables } from "./read-back";
