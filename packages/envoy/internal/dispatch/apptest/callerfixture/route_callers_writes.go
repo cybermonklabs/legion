@@ -193,28 +193,6 @@ func CallerWriteSends() map[string]CallerWrite {
 	add("POST /api/v1/artifacts/{id}/versions/{number}/reviews", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		return CallerSend{Target: "/api/v1/artifacts/" + tour.Issue(t).Document + "/versions/1/reviews", Body: map[string]any{"state": "approved"}}
 	})
-	slugged := func(suffix string, body func() any) CallerWrite {
-		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
-			made := tour.Issue(t)
-			return CallerSend{Target: "/api/v1/issues/" + made.Key + "/artifacts/" + tour.SlugOf(t, made.Document) + suffix, Body: body()}
-		}
-	}
-	insertLine := func() any {
-		return map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A line the tour adds."}}}
-	}
-	named := func() any { return map[string]any{"summary": "The version the tour names."} }
-	add("POST /api/v1/issues/{key}/artifacts/{slug}/edits", slugged("/edits", insertLine))
-	add("POST /api/v1/issues/{key}/artifacts/{slug}/versions", slugged("/versions", named))
-	projectSlugged := func(suffix string, body func() any) CallerWrite {
-		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
-			project := tour.ProjectOf(t, tour.Issue(t))
-			document := testserver.CreateProjectDocument(t, tour.Handler, project, "notes-"+uuid.NewString()[:8]+".md", "# Notes\n\nA passage the tour reads.\n")
-			testserver.AwaitSettled(t, tour.Database, document.ID)
-			return CallerSend{Target: "/api/v1/projects/" + project + "/artifacts/" + document.Slug + suffix, Body: body()}
-		}
-	}
-	add("POST /api/v1/projects/{key}/artifacts/{slug}/edits", projectSlugged("/edits", insertLine))
-	add("POST /api/v1/projects/{key}/artifacts/{slug}/versions", projectSlugged("/versions", named))
 	add("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		made := tour.Issue(t)
 		premortem := tour.IssueDocument(t, made.Key, "premortem.md", callerPremortem)

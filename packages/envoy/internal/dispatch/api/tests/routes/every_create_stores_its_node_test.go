@@ -287,15 +287,11 @@ var v1PostCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/approval-requests": {succeeds: true, session: true, body: map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}},
 	"POST /api/v1/agents/{session_id}/artifacts":    {succeeds: true, upload: true},
 
-	"POST /api/v1/artifacts/{id}/edits":                  askBlockEdit("every-create-document-edit", "Does an edited document's ask name its project?"),
-	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":   askBlockEdit("every-create-spec-edit", "Does an edited spec's ask name its project?"),
-	"POST /api/v1/projects/{key}/artifacts/{slug}/edits": askBlockEdit("every-create-slug-edit", "Does an ask edited in by slug name its project?"),
-	"POST /api/v1/comments/{id}/accept":                  {succeeds: true, askBlock: acceptedAskBlock},
+	"POST /api/v1/artifacts/{id}/edits": askBlockEdit("every-create-document-edit", "Does an edited document's ask name its project?"),
+	"POST /api/v1/comments/{id}/accept": {succeeds: true, askBlock: acceptedAskBlock},
 	"POST /api/v1/artifacts/{id}/rebuild": {succeeds: true, askBlock: rebuiltAskBlock, body: map[string]any{
 		"markdown": "# Unloadable\n\n" + apitest.AskBlockMarkdown(rebuiltAskBlock, "Does a rebuilt document's ask name its project?")}},
-	"POST /api/v1/artifacts/{id}/versions":                  {succeeds: true, body: map[string]any{"summary": "The project document, named."}},
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":   {succeeds: true, body: map[string]any{"summary": "The spec, named."}},
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions": {succeeds: true, body: map[string]any{"summary": "The project document, named by its slug."}},
+	"POST /api/v1/artifacts/{id}/versions": {succeeds: true, body: map[string]any{"summary": "The project document, named."}},
 
 	"POST /api/v1/issues/{key}/claim":                                      noObject,
 	"POST /api/v1/issues/{key}/results":                                    noObject,

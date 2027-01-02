@@ -32,6 +32,8 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
 	"GET /api/v1/issues/_test/task-progress-worker": {Target: "/api/v1/issues/_test/task-progress-worker",
 		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
+	"GET /api/v2/artifacts/{id}/blocks/{block_id}": {Target: "/api/v2/artifacts/$spec/blocks/$block",
+		Statement: apitest.StatementOf(`\bselect\s+h\.version,\s*coalesce\(u\.xmin::text`)},
 	"GET /api/v2/agents/{session_id}/artifacts": {Target: "/api/v2/agents/$session/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
 	"GET /api/v2/artifacts/{id}/versions":       {Target: "/api/v2/artifacts/$notes/versions", Statement: apitest.StatementOf(`\bfrom\s+artifact_versions\s+v\s+where\b`)},
 	"GET /api/v2/issues/{key}/artifacts":        {Target: "/api/v2/issues/$issue/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
@@ -46,7 +48,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/artifacts/{id}/blocks/{block_id}":               {From: "GET /api/v1/artifacts/{id}/blocks/{block_id}"},
 	"GET /api/v2/artifacts/{id}/events":                          {From: "GET /api/v1/artifacts/{id}/events"},
 	"GET /api/v2/artifacts/{id}/reviews":                         {From: "GET /api/v1/artifacts/{id}/reviews"},
 	"GET /api/v2/artifacts/{id}/spec-form":                       {From: "GET /api/v1/artifacts/{id}/spec-form"},

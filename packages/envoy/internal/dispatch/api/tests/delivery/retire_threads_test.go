@@ -239,11 +239,11 @@ func TestANamedVersionOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T
 
 	named := map[string]any{"summary": "Named once the document was retired."}
 	refusedOnRetired(t, handler, database, []retiredRefusal{
-		{what: "a named version of the retired notes.md by its id", route: "/api/v1/artifacts/" + notes.ID + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
-		{what: "a named version of the retired notes.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/" + notes.Slug + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
-		{what: "a named version of the retired decisions.md by its id", route: "/api/v1/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
-		{what: "a named version of the retired decisions.md by its slug", route: "/api/v1/issues/" + issue.Key + "/artifacts/decisions-md/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
-		{what: "a named version of the retired project document by its slug", route: "/api/v1/projects/CORE/artifacts/" + design.Slug + "/versions", body: named, document: design.ID, code: "DOCUMENT_RETIRED"},
+		{what: "a named version of the retired notes.md at /api/v1", route: "/api/v1/artifacts/" + notes.ID + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
+		{what: "a named version of the retired notes.md at /api/v2", route: "/api/v2/artifacts/" + notes.ID + "/versions", body: named, document: notes.ID, code: "DOCUMENT_RETIRED"},
+		{what: "a named version of the retired decisions.md at /api/v1", route: "/api/v1/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.V1Name()},
+		{what: "a named version of the retired decisions.md at /api/v2", route: "/api/v2/artifacts/" + decisions + "/versions", body: named, document: decisions, code: apicode.DecisionsAreNodes.Name()},
+		{what: "a named version of the retired project document", route: "/api/v2/artifacts/" + design.ID + "/versions", body: named, document: design.ID, code: "DOCUMENT_RETIRED"},
 	})
 }
 
