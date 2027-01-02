@@ -1164,6 +1164,12 @@ BROWSER_SPLIT_SPECS = {
             2182,
         ],
     },
+    "e2e/tree-paste-measure.e2e.ts": {
+        "seconds": 900,
+        "size": "enormous",
+        "workers": 1,
+        "shards": [2290],
+    },
     "e2e/writing-surfaces.e2e.ts": {
         "seconds": 76,
         "shards": [
