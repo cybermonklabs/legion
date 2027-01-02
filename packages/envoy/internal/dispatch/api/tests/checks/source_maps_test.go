@@ -72,7 +72,9 @@ func sourceMapOptions(t *testing.T, database *store.Store, assets core.Dashboard
 	t.Helper()
 	return testserver.TestServerOptions{
 		Store: database, DashboardAssets: assets,
-		Serve:    func(served *api.ServerForTest) http.Handler { return api.ServerBackgroundForTest(served).SourceMap },
+		Serve: func(served *api.ServerForTest, _ http.Handler) http.Handler {
+			return api.ServerBackgroundForTest(served).SourceMap
+		},
 		Identity: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
 	}
 }

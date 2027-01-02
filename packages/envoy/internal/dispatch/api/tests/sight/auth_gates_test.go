@@ -525,14 +525,14 @@ func snippetGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRo
 }
 
 func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRow {
-	f := testserver.NewNamedPersonFixtureOn(t, testserver.TestServerOptions{Metrics: metrics.New(), Tracer: gates, Serve: func(served *api.ServerForTest) http.Handler {
+	f := testserver.NewNamedPersonFixtureOn(t, testserver.TestServerOptions{Metrics: metrics.New(), Tracer: gates, Serve: func(served *api.ServerForTest, mounted http.Handler) http.Handler {
 		api.ServerDepsForTest(served).ResolveWriteDestinations = func(_ context.Context, _ func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 			return []model.WriteEventDestinations{{
 				Event: model.Event{ID: ids[0], Project: apitest.NamedPersonProject},
 				Items: []model.WriteRecipient{{Kind: "person", ID: apitest.NamedPersonAuthor}},
 			}}, nil
 		}
-		return gates.Serve(served)
+		return gates.Serve(served, mounted)
 	}})
 	ask := f.OpenAsk(t, f.Issue)
 	issue := "/api/v1/issues/" + f.Issue
