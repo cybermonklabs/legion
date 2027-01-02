@@ -275,6 +275,7 @@ function MarkdownTableFrame({
               {(frame.editable || !paged) && !active ? (
                 <Button
                   onClick={() => change((before) => ({ ...before, allRows: paged, page: null }))}
+                  wrap
                 >
                   {paged ? "Edit table cells" : "Read by page"}
                 </Button>
