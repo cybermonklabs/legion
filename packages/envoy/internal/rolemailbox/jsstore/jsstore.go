@@ -47,15 +47,15 @@ const (
 )
 
 const (
-	codeMessageTooLarge nats.ErrorCode = 10054
-	codeNotStored       nats.ErrorCode = 10077
-	codeHeaderTooLarge  nats.ErrorCode = 10097
+	codeMessageTooLarge jetstream.ErrorCode = 10054
+	codeNotStored       jetstream.ErrorCode = 10077
+	codeHeaderTooLarge  jetstream.ErrorCode = 10097
 )
 
 type answer struct {
-	Error    *nats.APIError `json:"error"`
-	Sequence uint64         `json:"seq"`
-	Purged   uint64         `json:"purged"`
+	Error    *jetstream.APIError `json:"error"`
+	Sequence uint64              `json:"seq"`
+	Purged   uint64              `json:"purged"`
 	Message  *struct {
 		Subject  string    `json:"subject"`
 		Sequence uint64    `json:"seq"`
@@ -96,7 +96,7 @@ func (s *Store) send(ctx context.Context, msg *nats.Msg) (answer, error) {
 	return a, nil
 }
 
-func meaning(refusal *nats.APIError) error {
+func meaning(refusal *jetstream.APIError) error {
 	switch refusal.ErrorCode {
 	case codeMessageTooLarge, codeHeaderTooLarge:
 		return rolemailbox.ErrTooLarge
@@ -108,8 +108,8 @@ func meaning(refusal *nats.APIError) error {
 	return rolemailbox.ErrTryAgain
 }
 
-func refusedWith(err error, codes ...nats.ErrorCode) bool {
-	var refusal *nats.APIError
+func refusedWith(err error, codes ...jetstream.ErrorCode) bool {
+	var refusal *jetstream.APIError
 	return errors.As(err, &refusal) && slices.Contains(codes, refusal.ErrorCode)
 }
 
@@ -198,7 +198,7 @@ func (s *Store) Put(ctx context.Context, subject string, meta map[string]string,
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
 	_, err = s.write(ctx, copyMessage(subject, meta, body))
-	if refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant) {
+	if refusedWith(err, jetstream.JSErrCodeStreamWrongLastSequence, jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
 	return err
@@ -216,7 +216,7 @@ func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, err
 		if err == nil {
 			return copyOf(a, subject)
 		}
-		if !refusedWith(err, nats.JSErrCodeMessageNotFound) {
+		if !refusedWith(err, jetstream.JSErrCodeMessageNotFound) {
 			return rolemailbox.Copy{}, err
 		}
 		listed, err := s.info(ctx, infoRequest{Subjects: subject})

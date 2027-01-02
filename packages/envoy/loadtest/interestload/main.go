@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -22,6 +21,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -56,13 +56,13 @@ func main() {
 		}
 		s.rates = append(s.rates, rate)
 	}
-	var policies []nats.RetentionPolicy
+	var policies []jetstream.RetentionPolicy
 	for _, name := range strings.Split(retentions, ",") {
 		switch name {
 		case "interest":
-			policies = append(policies, nats.InterestPolicy)
+			policies = append(policies, jetstream.InterestPolicy)
 		case "limits":
-			policies = append(policies, nats.LimitsPolicy)
+			policies = append(policies, jetstream.LimitsPolicy)
 		default:
 			fail("retention %q: want interest or limits", name)
 		}
@@ -107,7 +107,7 @@ func main() {
 		}
 	}
 	fmt.Printf("measuring nats-server %s at %s\n", nc.ConnectedServerVersion(), nc.ConnectedUrlRedacted())
-	js, err := nc.JetStream(nats.MaxWait(time.Minute), nats.PublishAsyncMaxPending(4000))
+	js, err := jetstream.New(nc, jetstream.WithDefaultTimeout(time.Minute), jetstream.WithPublishAsyncMaxPending(4000))
 	if err != nil {
 		fail("jetstream: %v", err)
 	}
@@ -116,9 +116,10 @@ func main() {
 	}
 }
 
-func measure(js nats.JetStreamContext, s settings, retention nats.RetentionPolicy, builds []build) {
-	cfg := &nats.StreamConfig{Name: stream, Subjects: []string{"load.>"}, MaxAge: 72 * time.Hour, Replicas: 3, Retention: retention}
-	retry("create the stream", func() error { _, err := js.AddStream(cfg); return err })
+func measure(js jetstream.JetStream, s settings, retention jetstream.RetentionPolicy, builds []build) {
+	ctx := context.Background()
+	cfg := jetstream.StreamConfig{Name: stream, Subjects: []string{"load.>"}, MaxAge: 72 * time.Hour, Replicas: 3, Retention: retention}
+	retry("create the stream", func() error { _, err := js.CreateStream(ctx, cfg); return err })
 	if builds != nil {
 		info, err := placed(js, stream, cfg.Replicas, time.Minute)
 		if err != nil {
@@ -128,8 +129,8 @@ func measure(js nats.JetStreamContext, s settings, retention nats.RetentionPolic
 			fail("%v", err)
 		}
 	}
-	add(js, &nats.ConsumerConfig{Durable: "ci-reader", FilterSubject: "load.github.ci.>", AckPolicy: nats.AckExplicitPolicy})
-	add(js, &nats.ConsumerConfig{Durable: "keep", FilterSubjects: []string{"load.other.>", "load.agent.>"}, AckPolicy: nats.AckExplicitPolicy, MaxDeliver: -1})
+	add(js, jetstream.ConsumerConfig{Durable: "ci-reader", FilterSubject: "load.github.ci.>", AckPolicy: jetstream.AckExplicitPolicy})
+	add(js, jetstream.ConsumerConfig{Durable: "keep", FilterSubjects: []string{"load.other.>", "load.agent.>"}, AckPolicy: jetstream.AckExplicitPolicy, MaxDeliver: -1})
 	began := time.Now()
 	body := make([]byte, s.payload)
 	for i := range s.stored {
@@ -145,7 +146,7 @@ func measure(js nats.JetStreamContext, s settings, retention nats.RetentionPolic
 		}
 	}
 	<-js.PublishAsyncComplete()
-	info, err := js.StreamInfo(stream)
+	info, err := streamInfo(ctx, js, stream)
 	if err != nil {
 		fail("stream info: %v", err)
 	}
@@ -174,15 +175,15 @@ func measure(js nats.JetStreamContext, s settings, retention nats.RetentionPolic
 	for _, rate := range s.rates {
 		run(js, retention, rate, s, floors, rng)
 	}
-	if err := js.DeleteStream(stream); err != nil {
+	if err := js.DeleteStream(ctx, stream); err != nil {
 		fmt.Fprintf(os.Stderr, "delete the stream: %v\n", err)
 	}
 }
 
-func session(i int, start uint64) *nats.ConsumerConfig {
-	return &nats.ConsumerConfig{
+func session(i int, start uint64) jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
 		Durable: "s-" + strconv.Itoa(i), FilterSubject: "load.agent." + strconv.Itoa(i),
-		AckPolicy: nats.AckExplicitPolicy, DeliverPolicy: nats.DeliverByStartSequencePolicy, OptStartSeq: start,
+		AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: start,
 	}
 }
 
@@ -197,26 +198,25 @@ type samples struct {
 	deletes []deleted
 }
 
-func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64, s settings, floors []uint64, rng *rand.Rand) {
+func run(js jetstream.JetStream, retention jetstream.RetentionPolicy, rate float64, s settings, floors []uint64, rng *rand.Rand) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.length)
 	defer cancel()
 	pick := rand.New(rand.NewPCG(s.seed, uint64(rate*10)))
 	var got samples
 	var wg sync.WaitGroup
-	pull := func(durable, subject string) {
-		sub, err := js.PullSubscribe(subject, durable, nats.Bind(stream, durable))
+	pull := func(durable string) {
+		consumer, err := js.Consumer(ctx, stream, durable)
 		if err != nil {
 			fail("bind %s: %v", durable, err)
 		}
-		defer sub.Unsubscribe()
 		for ctx.Err() == nil {
-			msgs, err := sub.Fetch(16, nats.MaxWait(time.Second))
-			if err != nil && !errors.Is(err, nats.ErrTimeout) && !errors.Is(err, context.DeadlineExceeded) {
+			batch, err := consumer.Fetch(16, jetstream.FetchMaxWait(time.Second))
+			if err != nil {
 				continue
 			}
-			for _, m := range msgs {
+			for m := range batch.Messages() {
 				start := time.Now()
-				if err := m.AckSync(nats.Context(ctx)); err == nil {
+				if err := m.DoubleAck(ctx); err == nil {
 					got.mu.Lock()
 					got.acks = append(got.acks, time.Since(start))
 					got.mu.Unlock()
@@ -225,9 +225,9 @@ func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64,
 		}
 	}
 	for i := range s.active {
-		wg.Go(func() { pull("s-"+strconv.Itoa(i), "load.agent."+strconv.Itoa(i)) })
+		wg.Go(func() { pull("s-" + strconv.Itoa(i)) })
 	}
-	wg.Go(func() { pull("ci-reader", "load.github.ci.>") })
+	wg.Go(func() { pull("ci-reader") })
 	wg.Go(func() {
 		if s.deleteEvery <= 0 {
 			return
@@ -240,14 +240,14 @@ func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64,
 				return
 			case <-tick.C:
 			}
-			info, err := js.StreamInfo(stream)
+			info, err := streamInfo(context.Background(), js, stream)
 			if err != nil {
 				continue
 			}
 			i := s.active + pick.IntN(len(floors)-s.active)
 			lag := info.State.LastSeq - floors[i]
 			start := time.Now()
-			if err := js.DeleteConsumer(stream, "s-"+strconv.Itoa(i)); err != nil {
+			if err := js.DeleteConsumer(context.Background(), stream, "s-"+strconv.Itoa(i)); err != nil {
 				fmt.Fprintf(os.Stderr, "delete s-%d: %v\n", i, err)
 				continue
 			}
@@ -280,7 +280,7 @@ func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64,
 		}
 		msg.Data = body
 		start := time.Now()
-		if _, err := js.PublishMsg(msg); err != nil {
+		if _, err := js.PublishMsg(context.Background(), msg); err != nil {
 			fail("publish %d: %v", n, err)
 		}
 		publishes = append(publishes, time.Since(start))
@@ -415,10 +415,18 @@ func measuredAmong(connected string, builds []build) error {
 	return fmt.Errorf("the server this program connected to, %q, is none of the servers -monitors names (%s): the builds printed above are not the build it would measure", connected, strings.Join(names, ", "))
 }
 
-func placed(js nats.JetStreamContext, name string, replicas int, within time.Duration) (*nats.StreamInfo, error) {
+func streamInfo(ctx context.Context, js jetstream.JetStream, name string) (*jetstream.StreamInfo, error) {
+	held, err := js.Stream(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return held.CachedInfo(), nil
+}
+
+func placed(js jetstream.JetStream, name string, replicas int, within time.Duration) (*jetstream.StreamInfo, error) {
 	until := time.Now().Add(within)
 	for {
-		info, err := js.StreamInfo(name)
+		info, err := streamInfo(context.Background(), js, name)
 		if err == nil && hasCopies(info, replicas) {
 			return info, nil
 		}
@@ -429,11 +437,11 @@ func placed(js nats.JetStreamContext, name string, replicas int, within time.Dur
 	}
 }
 
-func hasCopies(info *nats.StreamInfo, replicas int) bool {
+func hasCopies(info *jetstream.StreamInfo, replicas int) bool {
 	return info != nil && info.Cluster != nil && info.Cluster.Leader != "" && len(info.Cluster.Replicas) == replicas-1
 }
 
-func placedAmong(info *nats.StreamInfo, builds []build) error {
+func placedAmong(info *jetstream.StreamInfo, builds []build) error {
 	if info.Cluster == nil {
 		return fmt.Errorf("stream %s reports no cluster placement, so its servers cannot be held to the builds printed above", info.Config.Name)
 	}
@@ -460,8 +468,8 @@ func placedAmong(info *nats.StreamInfo, builds []build) error {
 	return nil
 }
 
-func add(js nats.JetStreamContext, cfg *nats.ConsumerConfig) {
-	retry("create "+cfg.Durable, func() error { _, err := js.AddConsumer(stream, cfg); return err })
+func add(js jetstream.JetStream, cfg jetstream.ConsumerConfig) {
+	retry("create "+cfg.Durable, func() error { _, err := js.CreateOrUpdateConsumer(context.Background(), stream, cfg); return err })
 }
 
 func retry(what string, f func() error) {

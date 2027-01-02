@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -99,59 +100,60 @@ func observe(ctx context.Context, args []string) error {
 		return err
 	}
 	defer nc.Close()
-	js, err := nc.JetStream()
+	js, err := jetstream.New(nc)
 	if err != nil {
 		return err
 	}
-	info, err := js.StreamInfo(copyStream)
+	stream, err := js.Stream(ctx, copyStream)
 	if err != nil {
 		return err
 	}
-	epoch := info.Created.UnixMicro()
+	epoch := stream.CachedInfo().Created.UnixMicro()
 	name := "ci-observer-" + uuid.NewString()
-	if _, err := js.AddConsumer(copyStream, &nats.ConsumerConfig{
+	consumer, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable:       name,
 		FilterSubject: ciCopyFilter,
-		DeliverPolicy: nats.DeliverNewPolicy,
-		AckPolicy:     nats.AckExplicitPolicy,
+		DeliverPolicy: jetstream.DeliverNewPolicy,
+		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       2 * time.Minute,
 		MaxDeliver:    -1,
 		MaxAckPending: 10_000,
-	}); err != nil {
-		return err
-	}
-	defer func() { _ = js.DeleteConsumer(copyStream, name) }()
-	sub, err := js.PullSubscribe(ciCopyFilter, name, nats.Bind(copyStream, name))
+	})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = sub.Unsubscribe() }()
+	defer func() { _ = js.DeleteConsumer(context.Background(), copyStream, name) }()
 	fmt.Println("ready")
 	enc := json.NewEncoder(f)
 	for {
 		if ctx.Err() != nil {
-			consumer, err := js.ConsumerInfo(copyStream, name)
+			info, err := consumer.Info(context.Background())
 			if err != nil {
 				return err
 			}
-			if consumer.NumPending == 0 && consumer.NumAckPending == 0 {
+			if info.NumPending == 0 && info.NumAckPending == 0 {
 				return f.Sync()
 			}
 		}
-		msgs, err := sub.Fetch(256, nats.MaxWait(time.Second))
-		if err != nil && !errors.Is(err, nats.ErrTimeout) {
+		batch, err := consumer.Fetch(256, jetstream.FetchMaxWait(time.Second))
+		if err != nil {
 			return err
 		}
-		for _, msg := range msgs {
+		var msgs []jetstream.Msg
+		for msg := range batch.Messages() {
+			msgs = append(msgs, msg)
 			meta, err := msg.Metadata()
 			if err != nil {
 				return err
 			}
-			line := copyFromMessage(msg.Subject, msg.Data, meta.Sequence.Stream)
+			line := copyFromMessage(msg.Subject(), msg.Data(), meta.Sequence.Stream)
 			line.Epoch, line.Published = epoch, meta.Timestamp.UTC()
 			if err := enc.Encode(line); err != nil {
 				return err
 			}
+		}
+		if err := batch.Error(); err != nil {
+			return err
 		}
 		if len(msgs) == 0 {
 			continue

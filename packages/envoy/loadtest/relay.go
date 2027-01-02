@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/csv"
 	"encoding/hex"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -292,13 +294,13 @@ func streamConsumerCount(url string) (int, error) {
 		return 0, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
 	}
 	defer nc.Close()
-	js, err := nc.JetStream()
+	js, err := jetstream.New(nc)
 	if err != nil {
 		return 0, fmt.Errorf("jetstream: %w", err)
 	}
-	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
+	stream, err := js.Stream(context.Background(), testnatsstream.NotificationsStream)
 	if err != nil {
 		return 0, fmt.Errorf("stream info %s: %w", testnatsstream.NotificationsStream, err)
 	}
-	return info.State.Consumers, nil
+	return stream.CachedInfo().State.Consumers, nil
 }

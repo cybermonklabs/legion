@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsconn"
@@ -161,7 +162,7 @@ func publishBacklog(url string, plans []backlogPlan, wait time.Duration) (backlo
 		return backlogSummary{}, fmt.Errorf("nats connect: %w", natsconn.ConnectionError(err))
 	}
 	defer nc.Close()
-	js, err := nc.JetStream(nats.PublishAsyncMaxPending(1024))
+	js, err := jetstream.New(nc, jetstream.WithPublishAsyncMaxPending(1024))
 	if err != nil {
 		return backlogSummary{}, fmt.Errorf("jetstream: %w", err)
 	}
@@ -171,7 +172,7 @@ func publishBacklog(url string, plans []backlogPlan, wait time.Duration) (backlo
 	}
 	start := time.Now()
 	sum.StartedAt, sum.StartedNs = start.UTC().Format(time.RFC3339Nano), start.UnixNano()
-	futures := make([]nats.PubAckFuture, 0, len(plans))
+	futures := make([]jetstream.PubAckFuture, 0, len(plans))
 	for _, p := range plans {
 		if d := time.Until(start.Add(p.At)); d > 0 {
 			time.Sleep(d)
@@ -180,7 +181,7 @@ func publishBacklog(url string, plans []backlogPlan, wait time.Duration) (backlo
 		if err != nil {
 			return sum, err
 		}
-		future, err := js.PublishMsgAsync(&nats.Msg{Subject: contracts.LegacyAgentSubject(p.Session), Data: data}, nats.MsgId(backlogMsgID(p)))
+		future, err := js.PublishMsgAsync(&nats.Msg{Subject: contracts.LegacyAgentSubject(p.Session), Data: data}, jetstream.WithMsgID(backlogMsgID(p)))
 		if err != nil {
 			sum.PublishErrors++
 			if sum.FirstError == "" {
