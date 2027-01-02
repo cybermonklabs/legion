@@ -43,6 +43,7 @@ This is new to read since `ef28347cfafe`:
 - **Three lines that said something false or old:** the empty list of Threads under "Waiting on you" says "No unread reply is waiting on you.", since it holds unread replies alone. The link above a document counts "2 open asks", where it said "2 open decisions". The list of credential requests says "No agent named."
 - **A decision that a person kept** says "Agreed" where no name follows, in Spec and in Details, where it ended with "Agreed by". Where a name follows, it is "Agreed by alice" as before.
 - **Why a delivery failed:** the pages and `dispatch read` say "no live agent …" and "no agent confirmed in time that it read it". The stored causes keep their text, because the servers compare it. `deliveryCauseText` of `packages/contracts` makes the exchange in one place, and `--json` shows the stored text. An issue's thread and a row of Conversation drew the stored cause as it was. They say the same words now, and `ThreadRecord.test.tsx` holds it.
+- **Who acted for a person:** an answer that an agent gave for a person says "alice, acting through agent …" in the Inbox, in Search, in the activity list and in the command. It said "session". The identifier is the same and still fits `--session`. `session-answers.ts` compares a saved list with a new one, so it reads the older line of a list that an older release saved as the new one. `session-answers-takes.test.ts` holds it: it fails without the repair.
 
 @@RUNS@@
 

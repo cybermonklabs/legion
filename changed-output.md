@@ -35,6 +35,7 @@ Nothing else changed: no command, flag, exit code or error code, no key of `--js
 | `next-issue` | `No todo issue in {P} is free of open asks and unfinished blockers.` | `No todo issue in {P} is ready. An issue is ready when it has no open ask and each issue it needs is done.` |
 | the merge bot's shadow report | `no priority` | `no priority level` |
 | `comment`, and an approval request in `read` | `waiting on human` | `waiting on person` |
+| `read`, `answers`, `answer`, `review`, and a like ask that `ask` finds | `{name}, acting through session {id}` | `{name}, acting through agent {id}` |
 | `requirement`, `check` | `State: settled.` | `State: accepted.` |
 | `requirement`, `check` | `State: gone.` | `State: deleted.` |
 
