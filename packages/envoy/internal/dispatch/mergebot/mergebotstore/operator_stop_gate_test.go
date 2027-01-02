@@ -259,3 +259,27 @@ func TestAResumeMakesTheNextStagingStepDueAtOnce(t *testing.T) {
 		t.Fatalf("%d of two claims at once after a resume took the staging step, want exactly one", winners)
 	}
 }
+
+// TestAStopCountsAnUnansweredSendOfAGoneProcessOnce holds the record of a send that its sender
+// marked unanswered before its process left the registry. The stop reports it once, as unanswered,
+// and counts its removal once.
+//
+// Fails where one record counts both as unanswered and as gone.
+func TestAStopCountsAnUnansweredSendOfAGoneProcessOnce(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	if _, err := pool.Exec(t.Context(), `insert into merge_bot_operator_stop_sends (repo, instance, unanswered) values ($1, gen_random_uuid(), true)`, repo); err != nil {
+		t.Fatal(err)
+	}
+	stopper, _, _ := stopProbe(s, clocktest.New(time.Time{}))
+	stopped := setStopAside(t, stopper, repo, model.Actor{Kind: "user", ID: "octo"}, "main is red")
+	failure := unconfirmedStop(t, testwait.Receive(t, "the stop to report the unanswered send", stopped))
+	if failure.Unanswered != 1 || failure.Gone != 0 || failure.Pending != 0 || failure.Unread {
+		t.Fatalf("the stop reported %+v, want one unanswered send and no gone sender", failure)
+	}
+	if left := sendRecords(t, pool, repo); left != 0 {
+		t.Fatalf("%d records remain, want the unanswered send removed", left)
+	}
+	requireRemoved(t, s, repo, 1, 0)
+}
