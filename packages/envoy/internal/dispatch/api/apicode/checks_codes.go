@@ -19,9 +19,7 @@ var (
 
 var (
 	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest, "A document write sets a check's branches to an empty list, or to an entry that is neither a valid Git branch name nor a valid owner/repo:branch.")
-	// InvalidCICheck caused by a recorded result other than ci_absent needs a new block ID:
-	// the result belongs to the old check, so delete the old block.
-	InvalidCICheck = both("INVALID_CI_CHECK", http.StatusBadRequest, "A document write gives a check a ci_check or ci_repo that breaks one of their rules; the error names the check and the rule. To make a check that already has a recorded result CI-proved, use a new block id and delete the old block.")
+	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest, "A document write gives a check a ci_check or ci_repo that breaks one of their rules; the error names the check and the rule.")
 )
 
 var (

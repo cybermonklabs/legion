@@ -29,6 +29,7 @@ The command needs the platform identity token of the tool that moves sessions, w
 The hub gives that login the grant `natsgrant.SessionMove`, and the sign-in service admits it by its `session-move` entry.
 The sign-in service must offer the native path to the session, and the session's program must have said that it can run it.
 The records of moves (`KV_envoy_transfers`) must exist, and the listeners must be able to read them.
+On the servers that hold the log, `envoy-infra topology apply` makes that store once each auth service that answers them runs a release that declares it.
 Every running listener of the stack must have the release in which the listener heeds these records: without it nobody deletes the old consumer, and the move goes back or stays open.
 Before a session that follows `notifications.envoy.github_rate.…` moves, the stack must run a release whose mail service delivers that lane.
 Open no move while the alarm for a listener's scan of these records fires: a listener that has not seen the record of a session can make a consumer for it beside the new side.
@@ -54,10 +55,43 @@ So first upgrade each daemon that writes to it, and then wait until its messages
 
 ## Several moves at the same time
 
-Move at most three sessions at the same time, each with its own run of the command.
-A session counts from the start of its move until its program has changed to the new path, which can be later than the end of the move.
-For that long the session's client goes on asking the listener for its old path, and each time the listener refuses it with `path_elsewhere`.
-That is about 27 refusals in 10 minutes for one session, and the alarm `envoy_registration_refused` fires above 100 for one cause: three sessions stay below it, and four do not.
+Move at most 100 sessions at the same time, each with its own run of the command.
+
+Write the ids of the sessions in a file, one for each line, and start the runs together:
+
+```bash
+mapfile -t sessions <sessions.txt
+runs=$(mktemp -d)
+for n in "${!sessions[@]}"; do
+  echo "$runs/$n.progress has the progress of ${sessions[n]}"
+done
+for n in "${!sessions[@]}"; do
+  (
+    envoy-admin session move --to native \
+      --servers tls://hub.example.test:4222 \
+      --sign-in-url https://sign-in.example.test \
+      --token-file /run/session-move/token \
+      -- "${sessions[n]}" >"$runs/$n.result" 2>"$runs/$n.progress" </dev/null
+    echo "${sessions[n]} ended with $?" >"$runs/$n.end"
+    cat "$runs/$n.result" >>"$runs/$n.end"
+    cat "$runs/$n.end"
+  ) &
+done
+wait
+```
+
+This first prints which file has the progress of each session, and then the exit code and the result of each run as soon as it ends.
+A session without an exit code still moves, and a move can wait without a limit for the delete of the old consumer.
+Its file says what the run waits for, and for a wrong call, which ends with 2, what was wrong.
+Act on the exit code and the result as ["How it ends"](#how-it-ends) says.
+For 75 that is mostly to run the same command again.
+A run can end with 0 and still leave a topic behind, and no later run of the command prints that topic again.
+
+After the end of its move, a session's program can still ask the listener for the old path, until it has changed to the new one.
+Each time the listener refuses it with `path_elsewhere`, or with `path_too_old` where the program cannot take its mail on the new path.
+If a program still does so more than 30 minutes after the end of the move, the alarm `envoy_session_move_program_left_behind` fires: the program gets no mail.
+Start the agent's program again.
+["Alarms"](#alarms) says how to find the session.
 
 ## A move
 
@@ -192,6 +226,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `envoy_session_move_unfinished` | For more than 30 minutes a move has stood open, a record has not said which side serves its session, or a session that came back still owes the end of its list on the native path. | The listener's log names the session, in the line `the record of a session's moves holds the session back` or `a session came back, and the end of its list on the new path is still owed`. Run the same command again, and act on its reasons. |
 | `envoy_session_move_went_back` | In the last hour a move to the native path went back to the old path. A move to the old path that somebody ordered does not count. | Read the reason in the output of the run. Move no other session until you know that the reason is not theirs too. |
 | `envoy_session_move_scan_stopped` | A listener has not read all records for more than 10 minutes. | Open no move. Look at the listener's log for the cause: the hub, the listener's right to the records, or a record that the store does not return. |
+| `envoy_session_move_program_left_behind` | A program of a session has asked for the old path within the last 5 minutes, although the session's move to the native path ended more than 30 minutes ago. It gets no mail. | The listener's log names the session, in the line `a program of a session still asks for the old path, long after the session's move to the new path ended`. Start the agent's program again. If the alarm stays on after that, the program is too old for the native path: install its newest release, and start it again. |
 
 ## Reasons
 
