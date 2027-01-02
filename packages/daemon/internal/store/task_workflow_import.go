@@ -1598,12 +1598,16 @@ type CapturedProcessCustody uint8
 
 const (
 	// CapturedProcessHeld: the claim may still hold the captured process, or runs or launches its session again, so the
-	// import binds the captured launch to the claim's process of the captured generation, or holds it for the claim.
+	// import binds the captured launch to the claim's process of the captured generation, or holds it for the claim. It is
+	// also the custody of a process whose session the claim gave up (its abandoned session): the import holds the launch
+	// with no process, as main's import holds every captured launch, and the task roster ends it as a lost session
+	// (Store.EndLostTaskSession) at the time the claim gave the session up.
 	CapturedProcessHeld CapturedProcessCustody = iota
 	// CapturedProcessEnded: a release ended the captured process, at ReleaseEnd.At.
 	CapturedProcessEnded
-	// CapturedProcessMoved: the claim moved on from the captured process, to another session, an earlier generation or
-	// a later one that Answers does not count, so the captured process ended and the claim's own launch goes on.
+	// CapturedProcessMoved: the claim moved on from the captured process, to another session it did not give the captured
+	// one up for, an earlier generation or a later one that Answers does not count, so the captured process ended and the
+	// claim's own launch goes on.
 	CapturedProcessMoved
 	// CapturedProcessWaits: only a release can end the captured process, and no release's evidence ends it yet. The
 	// old process may still run on the kept session.
@@ -1624,13 +1628,15 @@ type CapturedClaim struct {
 	Located        bool
 	Over           bool
 	RelaunchOwed   bool
+	// Abandoned is the session the claim gave up (claims.abandoned_session), or "".
+	Abandoned string
 }
 
 // CapturedClaimOf reads a supervised claim as a staged task import reads its stored row.
 func CapturedClaimOf(c supervise.Claim) CapturedClaim {
 	return CapturedClaim{Session: c.Session, Generation: c.Generation, TreeArchitect: claim.IsTreeArchitect(c.Role, c.Issue, c.Tree),
 		Queued: c.State == supervise.StateQueued, Launching: c.State == supervise.StateLaunching, ReleaseStopped: c.ProjectReleaseStopped,
-		Located: c.Locator != nil, Over: c.Over, RelaunchOwed: c.BootRelaunchOwed}
+		Located: c.Locator != nil, Over: c.Over, RelaunchOwed: c.BootRelaunchOwed, Abandoned: c.Abandoned.Session}
 }
 
 // ReleaseEnd is what the project releases after a captured process's launch say of its end: Stop, the end the first
@@ -1706,6 +1712,9 @@ func (c CapturedClaim) stoppedBy(stop ReleaseStop) bool {
 func (c CapturedClaim) Custody(p ImportedTaskProcess, end ReleaseEnd) CapturedProcessCustody {
 	switch {
 	case !c.Answers(p):
+		if p.Session != "" && c.Abandoned == p.Session {
+			return CapturedProcessHeld
+		}
 		return CapturedProcessMoved
 	case !c.ReadsReleaseEnd(), end.Stop == ReleaseStopNone && !c.ReleaseStopped:
 		return CapturedProcessHeld
@@ -1730,9 +1739,10 @@ func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProces
 		locator     []byte
 	)
 	err := tx.QueryRow(ctx, `select c.session, c.generation, c.role, c.issue, c.tree, c.state, c.release_stopped, c.locator,
-		c.over is not false, c.boot_relaunch_owed from claims c where c.issue = $1 and c.token = $2 for update`, p.Issue, p.Claim).
+		c.over is not false, c.boot_relaunch_owed, coalesce(c.abandoned_session->>'session', '') from claims c
+		where c.issue = $1 and c.token = $2 for update`, p.Issue, p.Claim).
 		Scan(&held.Session, &generation, &role, &held.Issue, &held.Tree, &state, &held.ProjectReleaseStopped, &locator, &held.Over,
-			&held.BootRelaunchOwed)
+			&held.BootRelaunchOwed, &held.Abandoned.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CapturedProcessHeld, nil, nil
 	}
