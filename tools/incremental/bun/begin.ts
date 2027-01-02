@@ -7,7 +7,12 @@ import { BETWEEN, MARKS_GLOBAL, type Marked, markName, RUN, type Run, unitOf } f
 
 const { INCREMENTAL_BUN_OPTIONS: options } = process.env;
 if (options !== undefined) giveBack(options);
-const { INCREMENTAL_MARK: mark, INCREMENTAL_BUN_ROOT: root, INCREMENTAL_BUN_SCRATCH: scratch, INCREMENTAL_BUN_UMASK: umask } = process.env;
+const {
+  INCREMENTAL_MARK: mark,
+  INCREMENTAL_BUN_ROOT: root,
+  INCREMENTAL_BUN_SCRATCH: scratch,
+  INCREMENTAL_BUN_UMASK: umask,
+} = process.env;
 if (root && scratch) {
   // A file before this one in the process can have left these two: Bun sets everything else back.
   process.title = "bun";
@@ -45,7 +50,9 @@ function giveBack(options: string) {
 }
 
 function giveMarked(marked: string, ran: Uint8Array[]): void {
-  const { filter, modules }: { filter: string; modules: Marked[] } = JSON.parse(readFileSync(`${marked}.json`, "utf8"));
+  const { filter, modules }: { filter: string; modules: Marked[] } = JSON.parse(
+    readFileSync(`${marked}.json`, "utf8")
+  );
   const numbers = new Map(modules.map(([path], module) => [path, module]));
   const texts = openSync(`${marked}.texts`, "r");
   Bun.plugin({

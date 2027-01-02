@@ -45,7 +45,11 @@ export class WhatCounts {
   readonly #loading = new Map<string, Load>();
   /** By the entries before the last one. */
   readonly #reached = new Map<string, Set<number>>();
-  constructor(modules: Map<string, ModuleFacts>, leadsTo: LeadsTo, leadsOut: (from: string, specifier: string) => string) {
+  constructor(
+    modules: Map<string, ModuleFacts>,
+    leadsTo: LeadsTo,
+    leadsOut: (from: string, specifier: string) => string
+  ) {
     // In the order of their paths, so that parts side by side belong to one module and the same facts give the same key.
     this.#paths = [...modules.keys()].sort();
     this.#facts = this.#paths.map((path) => modules.get(path)!);
@@ -54,10 +58,17 @@ export class WhatCounts {
     this.#paths.forEach((path, module) => this.#numbers.set(path, module));
     this.#facts.forEach((facts, module) => {
       const byName = new Map<string, number>();
-      for (const { name, digest, mentions } of facts.functions) byName.set(name, this.#parts.push({ module, name, digest, mentions }) - 1);
+      for (const { name, digest, mentions } of facts.functions)
+        byName.set(name, this.#parts.push({ module, name, digest, mentions }) - 1);
       const declared = new Map<string, number[]>();
       const statements = facts.statements.map(({ declares, digest, mentions }) => {
-        const part = this.#parts.push({ module, name: declares.join() || `a statement of ${digest}`, digest, mentions }) - 1;
+        const part =
+          this.#parts.push({
+            module,
+            name: declares.join() || `a statement of ${digest}`,
+            digest,
+            mentions,
+          }) - 1;
         for (const name of declares) declared.set(name, [...(declared.get(name) ?? []), part]);
         return part;
       });
@@ -121,7 +132,8 @@ export class WhatCounts {
         if (module < 0) continue;
         for (const mention of mentions) {
           if (mention === PLACES) places = "all";
-          else if (mention === EVERYTHING) unknown ??= "it can ask for a module by a name that is made in the run";
+          else if (mention === EVERYTHING)
+            unknown ??= "it can ask for a module by a name that is made in the run";
           else if (mention.startsWith("import(")) {
             const to = this.#leadsTo(this.#paths[module]!, mention.slice(7, -1));
             if (to !== null) loadPath(to, early.has(module) ? nothing : before);
@@ -137,14 +149,19 @@ export class WhatCounts {
       unknown ??= `it loaded ${path}, and no import shows that`;
     }
     for (const module of loaded) {
-      if (places === "all" || places.includes(this.#paths[module]!)) count(this.#other(`every byte ${this.#paths[module]} ${this.#facts[module]!.text}`));
+      if (places === "all" || places.includes(this.#paths[module]!))
+        count(this.#other(`every byte ${this.#paths[module]} ${this.#facts[module]!.text}`));
     }
     return { order, parts: counted, unknown };
   }
 
   /** The key of a test file: it changes where something that counts for it does. `places` says of which modules code took a piece of the text.
    *  `unknown` says why nobody can tell it: then the file has to run each time. */
-  key(entries: string[], ran: Map<string, string[]>, places: Places): { key: string; unknown: string | null } {
+  key(
+    entries: string[],
+    ran: Map<string, string[]>,
+    places: Places
+  ): { key: string; unknown: string | null } {
     const { order, parts: counted, unknown } = this.#count(entries, ran, places);
     const hash = new Bun.CryptoHasher("sha256");
     hash.update(`${entries.join("\n")}\n\n`);
@@ -158,7 +175,9 @@ export class WhatCounts {
       if (module >= 0) hash.update(`${this.#bound[part]}\n`);
     }
     // What is no part of a module gets its number when it is first met, so its order says nothing.
-    const others = [...counted].filter((part) => this.#parts[part]!.module < 0).map((part) => this.#parts[part]!.digest);
+    const others = [...counted]
+      .filter((part) => this.#parts[part]!.module < 0)
+      .map((part) => this.#parts[part]!.digest);
     return { key: hash.update(`\n${others.sort().join("\n")}`).digest("hex"), unknown };
   }
 
@@ -194,9 +213,13 @@ export class WhatCounts {
     const found = new Set(modules);
     this.#reached.set(key, found);
     for (const module of found) {
-      const parts = [...this.#statements[module]!, ...this.#functions[module]!.values()].flatMap((part) => this.#parts[part]!.mentions);
+      const parts = [...this.#statements[module]!, ...this.#functions[module]!.values()].flatMap(
+        (part) => this.#parts[part]!.mentions
+      );
       if (parts.includes(EVERYTHING)) for (const any of this.#facts.keys()) found.add(any);
-      const later = parts.filter((mention) => mention.startsWith("import(")).map((mention) => this.#own(module, mention.slice(7, -1)) ?? -1);
+      const later = parts
+        .filter((mention) => mention.startsWith("import("))
+        .map((mention) => this.#own(module, mention.slice(7, -1)) ?? -1);
       for (const to of [...this.#loadsOf(module).own, ...later]) if (to >= 0) found.add(to);
     }
     return found;
@@ -217,7 +240,12 @@ export class WhatCounts {
       entered.add(module);
       found.modules.push(module);
       const circle = this.#circles[module]!;
-      way.push({ module, next: 0, circles: this.#sizes.get(circle)! > 1 && !around.includes(circle) ? [...around, circle] : around });
+      way.push({
+        module,
+        next: 0,
+        circles:
+          this.#sizes.get(circle)! > 1 && !around.includes(circle) ? [...around, circle] : around,
+      });
     };
     enter(first, []);
     while (way.length) {
@@ -235,7 +263,8 @@ export class WhatCounts {
       // A module runs after all that it imports, but not in a circle. What a module of the circle does can then meet names that are not set
       // yet: those of each module in the circle and below it that runs later. Where one runs before all that, its place says nothing.
       const isLate = at.circles.some((circle) => begun.has(circle));
-      if (acting.length || isLate) found.order.add(isLate ? `${this.#paths[at.module]} late` : this.#paths[at.module]!);
+      if (acting.length || isLate)
+        found.order.add(isLate ? `${this.#paths[at.module]} late` : this.#paths[at.module]!);
       if (acting.length) begun.add(this.#circles[at.module]!);
       found.acting.push(...acting);
     }
@@ -247,8 +276,13 @@ export class WhatCounts {
     const known = this.#loads[module];
     if (known) return known;
     const { loads } = this.#facts[module]!;
-    const own = loads.map((specifier) => this.#numbers.get(this.#leadsTo(this.#paths[module]!, specifier) ?? "") ?? -1);
-    return (this.#loads[module] = { own, all: loads.map((specifier, i) => (own[i]! < 0 ? this.#outOf(module, specifier) : specifier)) });
+    const own = loads.map(
+      (specifier) => this.#numbers.get(this.#leadsTo(this.#paths[module]!, specifier) ?? "") ?? -1
+    );
+    return (this.#loads[module] = {
+      own,
+      all: loads.map((specifier, i) => (own[i]! < 0 ? this.#outOf(module, specifier) : specifier)),
+    });
   }
 
   /** What loading this module does by itself. */
@@ -256,14 +290,22 @@ export class WhatCounts {
     const known = this.#acting[module];
     if (known) return known;
     const { statements, imports, exports, broken } = this.#facts[module]!;
-    const found = this.#statements[module]!.filter((_, i) => statements[i]!.acts || statements[i]!.takes.some((name) => !this.#isEarly(module, name)));
+    const found = this.#statements[module]!.filter(
+      (_, i) =>
+        statements[i]!.acts || statements[i]!.takes.some((name) => !this.#isEarly(module, name))
+    );
     if (broken) found.push(this.#other(`broken ${this.#paths[module]} ${broken}`));
     // A name that the other module does not give, or gives twice, ends the load with an error, whether anything uses it or not.
     for (const given of [...Object.values(imports), ...Object.values(exports)]) {
       const to = "from" in given ? this.#own(module, given.from) : null;
       if (to === null || !("from" in given)) continue;
       const origins = this.#originsOf(to, given.name);
-      if (origins.size !== 1) found.push(this.#other(`${this.#paths[to]} gives ${given.name} from ${[...origins].sort().join(" and ") || "nowhere"}`));
+      if (origins.size !== 1)
+        found.push(
+          this.#other(
+            `${this.#paths[to]} gives ${given.name} from ${[...origins].sort().join(" and ") || "nowhere"}`
+          )
+        );
     }
     return (this.#acting[module] = found);
   }
@@ -286,7 +328,11 @@ export class WhatCounts {
     const [origin = "", ...others] = to === null ? [] : this.#originsOf(to, imports[name]!.name);
     const at = origin.lastIndexOf(" ");
     const from = this.#numbers.get(origin.slice(0, at));
-    return !others.length && from !== undefined && this.#facts[from]!.early.includes(origin.slice(at + 1));
+    return (
+      !others.length &&
+      from !== undefined &&
+      this.#facts[from]!.early.includes(origin.slice(at + 1))
+    );
   }
 
   /** Where a name that the module exports comes from: nowhere, one place, or several, which the engine takes for an error. */
@@ -307,7 +353,9 @@ export class WhatCounts {
       if ("from" in given) return behind(given);
       if (Object.hasOwn(imports, given.local)) return behind(imports[given.local]!);
       // Bun leaves out an export of a name that the module does not have.
-      return new Set(this.#declared[module]!.has(given.local) ? [`${this.#paths[module]} ${given.local}`] : []);
+      return new Set(
+        this.#declared[module]!.has(given.local) ? [`${this.#paths[module]} ${given.local}`] : []
+      );
     }
     return new Set(name === "default" ? [] : stars.flatMap((from) => [...behind({ from, name })]));
   }
@@ -332,16 +380,24 @@ export class WhatCounts {
     if (Object.hasOwn(exports, name)) return this.#given(module, name, way);
     const found = stars.flatMap((star) => {
       const to = name === "default" ? null : this.#own(module, star);
-      return to !== null && this.#originsOf(to, name).size ? this.#exported(module, { from: star, name }, way) : [];
+      return to !== null && this.#originsOf(to, name).size
+        ? this.#exported(module, { from: star, name }, way)
+        : [];
     });
-    return found.length ? [...new Set(found)] : [this.#other(`missing ${this.#paths[module]} ${name}`)];
+    return found.length
+      ? [...new Set(found)]
+      : [this.#other(`missing ${this.#paths[module]} ${name}`)];
   }
 
   /** What a module gives to one that takes it whole: each name and what it leads to. */
   #everyName(module: number, way: string[] = []): number[] {
     const { exports, stars } = this.#facts[module]!;
-    const names = Object.keys(exports).sort().map((name) => ({ name, to: this.#given(module, name, way) }));
-    const said = names.map(({ name, to }) => `${name}=${to.map((part) => this.#nameOf(part)).join("+")}`);
+    const names = Object.keys(exports)
+      .sort()
+      .map((name) => ({ name, to: this.#given(module, name, way) }));
+    const said = names.map(
+      ({ name, to }) => `${name}=${to.map((part) => this.#nameOf(part)).join("+")}`
+    );
     return [
       this.#other(`names ${this.#paths[module]} ${said.join()}`),
       ...names.flatMap(({ to }) => to),
@@ -369,24 +425,34 @@ export class WhatCounts {
         for (const one of to) found.add(one);
       }
     found.delete(part);
-    this.#bound[part] = leads.length > 1 ? new Bun.CryptoHasher("sha256").update(leads.join("\n")).digest("base64url") : digest;
+    this.#bound[part] =
+      leads.length > 1
+        ? new Bun.CryptoHasher("sha256").update(leads.join("\n")).digest("base64url")
+        : digest;
     return (this.#edges[part] = [...found]);
   }
 
   /** The parts that a mention in a module leads to. */
   #ledToBy(module: number, mention: string): number[] {
     if (mention === EVERYTHING || mention === PLACES) return [];
-    if (mention.startsWith("import(")) return this.#exported(module, { from: mention.slice(7, -1), name: "*" });
+    if (mention.startsWith("import("))
+      return this.#exported(module, { from: mention.slice(7, -1), name: "*" });
     const dot = mention.indexOf(".");
     if (dot < 0) return this.#named(module, mention);
     const { imports } = this.#facts[module]!;
     const space = mention.slice(0, dot);
-    return Object.hasOwn(imports, space) ? this.#exported(module, { from: imports[space]!.from, name: mention.slice(dot + 1) }) : [];
+    return Object.hasOwn(imports, space)
+      ? this.#exported(module, { from: imports[space]!.from, name: mention.slice(dot + 1) })
+      : [];
   }
 
   #findCircles(): Int32Array {
     const size = this.#facts.length;
-    const [met, low, circle] = [new Int32Array(size).fill(-1), new Int32Array(size), new Int32Array(size).fill(-1)];
+    const [met, low, circle] = [
+      new Int32Array(size).fill(-1),
+      new Int32Array(size),
+      new Int32Array(size).fill(-1),
+    ];
     const stack: number[] = [];
     let clock = 0;
     for (let first = 0; first < size; first++) {

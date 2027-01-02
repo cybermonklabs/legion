@@ -9,7 +9,8 @@ const FIRST = new RegExp(`\\s*${ONE};`, "g");
 const BEFORE = new RegExp(`\\(${ONE}, ?`);
 const ASKED = new RegExp(`${PLACES_GLOBAL}\\(`);
 /** What can hold a bracket that closes nothing, and the brackets and commas. Bun prints a division with a space behind it. */
-const TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/(?![ =])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n])+\/|[()[\]{},]/g;
+const TOKEN =
+  /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/(?![ =])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n])+\/|[()[\]{},]/g;
 
 /** What stands in front of the bracket that closes more than `text` opens, the text behind it, and what of the first is in no bracket. */
 function upToTheEnd(text: string): [inner: string, rest: string, outer: string] {
@@ -20,7 +21,8 @@ function upToTheEnd(text: string): [inner: string, rest: string, outer: string] 
     if (open === 0) outer += text.slice(last, index);
     last = index + token.length;
     if (/^[([{]$/.test(token)) open++;
-    else if (/^[)\]}]$/.test(token) && --open < 0) return [text.slice(0, index), text.slice(last), outer];
+    else if (/^[)\]}]$/.test(token) && --open < 0)
+      return [text.slice(0, index), text.slice(last), outer];
     if (open === 0 && token === ",") outer += token;
   }
   return [text, "", outer];
@@ -37,10 +39,18 @@ function bodyOf(inner: string, outer: string): string {
 /** The text of a function as it is without marks. */
 function withoutMarks(marked: string): string {
   let text = marked.replace(ALONE, "{}").replace(FIRST, "");
-  for (let found = ASKED.exec(text) ?? BEFORE.exec(text); found; found = ASKED.exec(text) ?? BEFORE.exec(text)) {
+  for (
+    let found = ASKED.exec(text) ?? BEFORE.exec(text);
+    found;
+    found = ASKED.exec(text) ?? BEFORE.exec(text)
+  ) {
     const [inner, rest, outer] = upToTheEnd(text.slice(found.index + found[0].length));
     // Before `.stack`, what has an operator outside of its own brackets needs brackets.
-    const plain = found[0].startsWith(PLACES_GLOBAL) ? (outer.replace(/^new /, "").includes(" ") ? `(${inner})` : inner) : bodyOf(inner, outer);
+    const plain = found[0].startsWith(PLACES_GLOBAL)
+      ? outer.replace(/^new /, "").includes(" ")
+        ? `(${inner})`
+        : inner
+      : bodyOf(inner, outer);
     text = text.slice(0, found.index) + plain + rest;
   }
   return text;
@@ -49,7 +59,8 @@ function withoutMarks(marked: string): string {
 // The first preload loads this file before any code of the project runs.
 const given = COLLECTIONS.map((name) => globalThis[name]);
 /** Whether the collections are the engine's own still, as the analysis takes them to be. */
-export const isAsGiven = (): boolean => COLLECTIONS.every((name, i) => globalThis[name] === given[i]);
+export const isAsGiven = (): boolean =>
+  COLLECTIONS.every((name, i) => globalThis[name] === given[i]);
 
 /** What says how a stack is written, before any code of the project runs. */
 const writeStack: unknown = Reflect.get(Error, "prepareStackTrace");
@@ -69,7 +80,8 @@ export function hearTexts(heard: (places: Places) => void): void {
   Object.defineProperty(globalThis, PLACES_GLOBAL, {
     configurable: true,
     value: (of: unknown) => {
-      if (typeof of === "object" && of !== null && "stack" in of && typeof of.stack === "string") heard(onStack(of.stack));
+      if (typeof of === "object" && of !== null && "stack" in of && typeof of.stack === "string")
+        heard(onStack(of.stack));
       return of;
     },
   });
@@ -83,5 +95,9 @@ export function hearTexts(heard: (places: Places) => void): void {
       return withoutMarks(text);
     },
   };
-  Object.defineProperty(Function.prototype, "toString", { value: toString, writable: true, configurable: true });
+  Object.defineProperty(Function.prototype, "toString", {
+    value: toString,
+    writable: true,
+    configurable: true,
+  });
 }

@@ -14,7 +14,13 @@ export const RUN = Symbol.for("incremental-bun");
 export type Places = "all" | string[];
 
 /** What the preloads know of the test file that runs: the two paths for its end, which functions ran, and which pieces of its own text it took. */
-export type Run = { mark: string | undefined; unit: string; told: string; ran: Uint8Array[]; places: Set<string> };
+export type Run = {
+  mark: string | undefined;
+  unit: string;
+  told: string;
+  ran: Uint8Array[];
+  places: Set<string>;
+};
 
 /** What the recorder notes between two test files of a process: Bun looks at the next one before any code of ours can name it. It is no unit,
  *  so that look counts for none. Nothing of the project runs there: the plug-in hands Bun each of the project's preloads after its own. */
@@ -42,7 +48,9 @@ export function markName(unit: string): string {
   return [...new TextEncoder().encode(unit)]
     .map((byte) => {
       const letter = String.fromCharCode(byte);
-      return /[A-Za-z0-9._-]/.test(letter) ? letter : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+      return /[A-Za-z0-9._-]/.test(letter)
+        ? letter
+        : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
     })
     .join("");
 }

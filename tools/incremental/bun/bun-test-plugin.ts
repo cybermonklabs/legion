@@ -10,35 +10,121 @@
 // `bun test` gets two preloads of this directory. They say to the recorder where each test file begins and ends, give Bun the modules of the
 // project with a mark in each function, and say at the end which functions ran. A kept file rests on what those functions are and mention
 // (`what-counts.ts`), on the content of every other file that it used, and on where imports lead.
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { FACTS_VERSION } from "./module-facts";
-import { aroundPackages, isModule, isTable, lookAroundPackages, Project, SETTINGS_OF_IMPORTS, type Table, type Used } from "./project";
+import {
+  aroundPackages,
+  isModule,
+  isTable,
+  lookAroundPackages,
+  Project,
+  SETTINGS_OF_IMPORTS,
+  type Table,
+  type Used,
+} from "./project";
 import { MARKS_GLOBAL, markName, PLACES_GLOBAL, type Told } from "./told";
 
 type Case = { name: string; ended: string };
 type Request = { id: number; units: { unit: string }[] };
-type Question = { units: string | null } | { asks: string } | { may_keep: string } | { own: [kind: string, of: string] };
+type Question =
+  | { units: string | null }
+  | { asks: string }
+  | { may_keep: string }
+  | { own: [kind: string, of: string] };
 type Message = { answer?: { questions: Question[] }; run?: Request };
 
 const ROOT = process.cwd();
 const HERE = import.meta.dir;
 /** The flags of `bun test` whose value is an argument of its own where no `=` joins them. */
 const WITH_VALUE = new Set([
-  "--timeout", "--rerun-each", "--retry", "--seed", "--coverage-reporter", "--coverage-dir", "-t", "--test-name-pattern", "--reporter", "--reporter-outfile",
-  "--max-concurrency", "--path-ignore-patterns", "--shard", "--timings", "-r", "--preload", "--require", "--import", "-c", "--config", "-d", "--define",
-  "-l", "--loader", "--conditions", "--tsconfig-override", "--env-file", "--cwd", "--parallel", "--parallel-delay",
+  "--timeout",
+  "--rerun-each",
+  "--retry",
+  "--seed",
+  "--coverage-reporter",
+  "--coverage-dir",
+  "-t",
+  "--test-name-pattern",
+  "--reporter",
+  "--reporter-outfile",
+  "--max-concurrency",
+  "--path-ignore-patterns",
+  "--shard",
+  "--timings",
+  "-r",
+  "--preload",
+  "--require",
+  "--import",
+  "-c",
+  "--config",
+  "-d",
+  "--define",
+  "-l",
+  "--loader",
+  "--conditions",
+  "--tsconfig-override",
+  "--env-file",
+  "--cwd",
+  "--parallel",
+  "--parallel-delay",
 ]);
 /** These don't change how a test file ends. */
-const SAYS_ONLY_HOW = ["--parallel", "--parallel-delay", "--timings", "--dots", "--only-failures", "--reporter", "--reporter-outfile"];
+const SAYS_ONLY_HOW = [
+  "--parallel",
+  "--parallel-delay",
+  "--timings",
+  "--dots",
+  "--only-failures",
+  "--reporter",
+  "--reporter-outfile",
+];
 /** With any other flag, or other settings of `bun test`, nothing is kept: Bun can then read a module in another way than this plug-in takes it to. */
 const FLAGS = new Set([
-  ...SAYS_ONLY_HOW, "--timeout", "--rerun-each", "--retry", "--seed", "--randomize", "--concurrent", "--max-concurrency", "--todo", "--only", "--pass-with-no-tests", "--isolate",
-  "-t", "--test-name-pattern", "-r", "--preload", "--require", "--import", "-c", "--config", "--env-file",
+  ...SAYS_ONLY_HOW,
+  "--timeout",
+  "--rerun-each",
+  "--retry",
+  "--seed",
+  "--randomize",
+  "--concurrent",
+  "--max-concurrency",
+  "--todo",
+  "--only",
+  "--pass-with-no-tests",
+  "--isolate",
+  "-t",
+  "--test-name-pattern",
+  "-r",
+  "--preload",
+  "--require",
+  "--import",
+  "-c",
+  "--config",
+  "--env-file",
 ]);
-const SETTINGS_OF_TESTS = new Set(["preload", "randomize", "seed", "timeout", "retry", "rerunEach", "onlyFailures", "concurrentTestGlob"]);
+const SETTINGS_OF_TESTS = new Set([
+  "preload",
+  "randomize",
+  "seed",
+  "timeout",
+  "retry",
+  "rerunEach",
+  "onlyFailures",
+  "concurrentTestGlob",
+]);
 const TEST_FILE = /[._](?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
 /** The engine gives out the first test files while it still decides about others, and nothing says which are the last. So they wait until the
  *  engine was silent for so long, and for twice its longest pause before. A file that comes later costs a second `bun test`, and no wrong result. */
@@ -85,7 +171,9 @@ function settings(): { test: Table; others: Table } {
 }
 /** The names of the modules that `bun test` loads before each test file, in this order. */
 function preloadNames(): string[] {
-  return [settings().test.preload, valuesOf(...PRELOAD)].flat().filter((name) => typeof name === "string");
+  return [settings().test.preload, valuesOf(...PRELOAD)]
+    .flat()
+    .filter((name) => typeof name === "string");
 }
 /** The same by their paths from the root. */
 function preloads(): string[] {
@@ -111,7 +199,9 @@ function testFiles(): string[] {
   const walk = (path: string): string[] => {
     const at = lstatSync(path, { throwIfNoEntry: false });
     if (!at?.isDirectory()) return at && TEST_FILE.test(path) ? [below(path)] : [];
-    return readdirSync(path).flatMap((name) => (name === "node_modules" || name.startsWith(".") ? [] : walk(join(path, name))));
+    return readdirSync(path).flatMap((name) =>
+      name === "node_modules" || name.startsWith(".") ? [] : walk(join(path, name))
+    );
   };
   if (!places.length) return walk(IN).sort();
   const all: string[] = [];
@@ -125,7 +215,8 @@ function testFiles(): string[] {
 }
 
 const pack = (value: unknown) => deflateRawSync(JSON.stringify(value)).toString("base64url");
-const unpack = (text: string) => JSON.parse(inflateRawSync(Buffer.from(text, "base64url")).toString());
+const unpack = (text: string) =>
+  JSON.parse(inflateRawSync(Buffer.from(text, "base64url")).toString());
 
 const project = new Project(ROOT, preloads(), MEMORY && join(MEMORY, "facts.json"));
 
@@ -133,7 +224,10 @@ function answerAll(questions: Question[]): unknown[] {
   let known: boolean | null = null;
   const isKnown = () => (known ??= project.look(testFiles()));
   return questions.map((question) => {
-    if ("units" in question) return { value: question.units === null ? testFiles().map((unit) => ({ unit, asker: "bun" })) : [] };
+    if ("units" in question)
+      return {
+        value: question.units === null ? testFiles().map((unit) => ({ unit, asker: "bun" })) : [],
+      };
     if ("asks" in question) return { value: { asks: [{ file: question.asks }], complete: false } };
     if ("may_keep" in question) return isKnownRun() ? "yes" : null;
     const [kind, of] = question.own;
@@ -144,7 +238,11 @@ function answerAll(questions: Question[]): unknown[] {
       case "what counts": {
         const [unit, used]: [string, Used] = unpack(of);
         if (!isKnown()) return null;
-        return { answer: project.key(unit, used).answer, rests_on: [{ own: ["project", ""] }], complete: true };
+        return {
+          answer: project.key(unit, used).answer,
+          rests_on: [{ own: ["project", ""] }],
+          complete: true,
+        };
       }
       case "packages": {
         const { answer, rests } = lookAroundPackages(ROOT, unpack(of));
@@ -163,7 +261,12 @@ function flagsThatCount(): string {
 }
 function isKnownRun(): boolean {
   const { test, others } = settings();
-  return !process.env.BUN_OPTIONS && flags.every((flag) => FLAGS.has(nameOf(flag))) && Object.keys(test).every((name) => SETTINGS_OF_TESTS.has(name)) && Object.keys(others).every((name) => name === "install");
+  return (
+    !process.env.BUN_OPTIONS &&
+    flags.every((flag) => FLAGS.has(nameOf(flag))) &&
+    Object.keys(test).every((name) => SETTINGS_OF_TESTS.has(name)) &&
+    Object.keys(others).every((name) => name === "install")
+  );
 }
 
 /** What the report of `bun test` says of each test file, by its path from the root. */
@@ -171,14 +274,31 @@ function read(report: string): Map<string, Case[]> {
   const files = new Map<string, Case[]>();
   const named: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
   const text = (raw: string) =>
-    raw.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (all, hex?: string, number?: string, name = "") =>
-      hex ? String.fromCodePoint(Number.parseInt(hex, 16)) : number ? String.fromCodePoint(Number(number)) : (named[name.toLowerCase()] ?? all),
+    raw.replace(
+      /&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi,
+      (all, hex?: string, number?: string, name = "") =>
+        hex
+          ? String.fromCodePoint(Number.parseInt(hex, 16))
+          : number
+            ? String.fromCodePoint(Number(number))
+            : (named[name.toLowerCase()] ?? all)
     );
-  for (const [, attributes = "", , body = ""] of report.matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
-    const of = Object.fromEntries([...attributes.matchAll(/(\w+)="([^"]*)"/g)].map(([, key, value]) => [key, text(value!)]));
+  for (const [, attributes = "", , body = ""] of report.matchAll(
+    /<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g
+  )) {
+    const of = Object.fromEntries(
+      [...attributes.matchAll(/(\w+)="([^"]*)"/g)].map(([, key, value]) => [key, text(value!)])
+    );
     const unit = below(resolve(IN, of.file ?? ""));
-    const ended = /<(?:failure|error)\b/.test(body) ? "fail" : /<skipped\b/.test(body) ? "skip" : "pass";
-    files.set(unit, [...(files.get(unit) ?? []), { name: `${of.classname ? `${of.classname} > ` : ""}${of.name}`, ended }]);
+    const ended = /<(?:failure|error)\b/.test(body)
+      ? "fail"
+      : /<skipped\b/.test(body)
+        ? "skip"
+        : "pass";
+    files.set(unit, [
+      ...(files.get(unit) ?? []),
+      { name: `${of.classname ? `${of.classname} > ` : ""}${of.name}`, ended },
+    ]);
   }
   return files;
 }
@@ -200,7 +320,8 @@ class Contents {
     if (!before) content = false;
     else if (before.isFile() && before.ctimeMs < this.#began) {
       const digest = new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
-      if (lstatSync(path, { throwIfNoEntry: false })?.ctimeMs === before.ctimeMs) content = digest + (before.mode & 0o100 ? " x" : "");
+      if (lstatSync(path, { throwIfNoEntry: false })?.ctimeMs === before.ctimeMs)
+        content = digest + (before.mode & 0o100 ? " x" : "");
     }
     this.#known.set(path, content);
     return content;
@@ -214,10 +335,15 @@ class Contents {
 
 /** The directories that say where an import of a package leads, from the modules of packages among these. */
 function placesOf(files: Iterable<string>): string[] {
-  return aroundPackages(ROOT, [...files].filter((path) => path.split("/").includes("node_modules")));
+  return aroundPackages(
+    ROOT,
+    [...files].filter((path) => path.split("/").includes("node_modules"))
+  );
 }
 function packages(dirs: string[]): unknown[] {
-  return dirs.length ? [[{ own: ["packages", pack(dirs)] }, lookAroundPackages(ROOT, dirs).answer]] : [];
+  return dirs.length
+    ? [[{ own: ["packages", pack(dirs)] }, lookAroundPackages(ROOT, dirs).answer]]
+    : [];
 }
 
 /** Where Bun looks for the settings of these modules. It keeps what it read, so the recorder sees that only for
@@ -230,7 +356,9 @@ function settingsAbove(modules: Iterable<string>): string[] {
       if (dir === ROOT || dir.endsWith("/node_modules")) break;
     }
   }
-  return [...dirs].filter((dir) => !dir.endsWith("/node_modules")).flatMap((dir) => SETTINGS_OF_IMPORTS.map((name) => join(dir, name)));
+  return [...dirs]
+    .filter((dir) => !dir.endsWith("/node_modules"))
+    .flatMap((dir) => SETTINGS_OF_IMPORTS.map((name) => join(dir, name)));
 }
 
 /** Writes the output of `bun test` on, without the marks in the lines of the program that Bun shows. Gives the test files, as Bun names them,
@@ -264,7 +392,9 @@ class Times {
   readonly #store = MEMORY && join(MEMORY, "times.json");
   #read(path: string | null): { files: Record<string, number> } {
     try {
-      const { files }: { files?: Record<string, number> } = JSON.parse(readFileSync(path ?? "", "utf8"));
+      const { files }: { files?: Record<string, number> } = JSON.parse(
+        readFileSync(path ?? "", "utf8")
+      );
       return { files: files ?? {} };
     } catch {
       return { files: {} };
@@ -275,7 +405,9 @@ class Times {
     const { files } = this.#read(this.#store);
     const own = units.map((unit) => relative(IN, join(ROOT, unit))).filter((file) => file in files);
     const isMuch = own.length > 2 * workers;
-    if (isMuch) for (const file of own.sort((a, b) => files[a]! - files[b]!).slice(0, workers)) files[file] = Number.MAX_SAFE_INTEGER;
+    if (isMuch)
+      for (const file of own.sort((a, b) => files[a]! - files[b]!).slice(0, workers))
+        files[file] = Number.MAX_SAFE_INTEGER;
     writeFileSync(to, JSON.stringify({ version: 1, files }));
     return [`--timings=${to}`, "--update-timings", ...(isMuch ? ["--parallel-delay=0"] : [])];
   }
@@ -284,7 +416,13 @@ class Times {
     try {
       mkdirSync(dirname(this.#store), { recursive: true });
       const made = `${this.#store}.${process.pid}`;
-      writeFileSync(made, JSON.stringify({ version: 1, files: { ...this.#read(this.#store).files, ...this.#read(from).files } }));
+      writeFileSync(
+        made,
+        JSON.stringify({
+          version: 1,
+          files: { ...this.#read(this.#store).files, ...this.#read(from).files },
+        })
+      );
       renameSync(made, this.#store);
     } catch {
       // The next run starts them in another order.
@@ -305,13 +443,31 @@ function start(scratch: string): { flags: string[]; variables: Record<string, st
     writeFileSync(to, Bun.TOML.stringify({ ...others, test: settings }) ?? "");
     return to;
   };
-  const own = new Set([...PRELOAD, "--parallel", "--reporter", "--reporter-outfile", ...(isTaken ? ["-c", "--config"] : [])]);
+  const own = new Set([
+    ...PRELOAD,
+    "--parallel",
+    "--reporter",
+    "--reporter-outfile",
+    ...(isTaken ? ["-c", "--config"] : []),
+  ]);
   const rest = flags.filter((flag) => !own.has(nameOf(flag)));
-  const loads = [join(HERE, "begin.ts"), ...preloadNames(), join(HERE, "end.ts")].flatMap((name) => ["--preload", name]);
+  const loads = [join(HERE, "begin.ts"), ...preloadNames(), join(HERE, "end.ts")].flatMap(
+    (name) => ["--preload", name]
+  );
   if (!isTaken) return { flags: [...rest.flat(), ...loads], variables: {} };
   const options = process.env.BUN_OPTIONS ?? "";
-  const variables = { BUN_OPTIONS: `${options} "--config=${write("workers.toml", kept)}"`.trim(), INCREMENTAL_BUN_OPTIONS: options };
-  return { flags: [...rest.flat(), `--config=${write("files.toml", { ...kept, randomize: false })}`, ...loads], variables };
+  const variables = {
+    BUN_OPTIONS: `${options} "--config=${write("workers.toml", kept)}"`.trim(),
+    INCREMENTAL_BUN_OPTIONS: options,
+  };
+  return {
+    flags: [
+      ...rest.flat(),
+      `--config=${write("files.toml", { ...kept, randomize: false })}`,
+      ...loads,
+    ],
+    variables,
+  };
 }
 
 const running = new Set<Bun.Subprocess>();
@@ -329,40 +485,94 @@ async function run(id: number, units: string[]) {
   const workers = Number(valuesOf("--parallel").at(-1)) || Math.min(4, availableParallelism());
   const { flags: given, variables } = start(scratch);
   const command = ["bun", "test", ...given, `--parallel=${workers}`];
-  command.push(...times.flags(join(scratch, "times.json"), units, workers), "--reporter=junit", `--reporter-outfile=${report}`, ...units.map((unit) => `./${relative(IN, join(ROOT, unit))}`));
+  command.push(
+    ...times.flags(join(scratch, "times.json"), units, workers),
+    "--reporter=junit",
+    `--reporter-outfile=${report}`,
+    ...units.map((unit) => `./${relative(IN, join(ROOT, unit))}`)
+  );
   const child = Bun.spawn(command, {
     cwd: IN,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
     // A shell would name the directory in PWD. Bun keeps what it made of a module for the next process, and doesn't ask a plug-in then.
-    env: { ...process.env, ...variables, PWD: IN, INCREMENTAL_BUN_ROOT: ROOT, INCREMENTAL_BUN_SCRATCH: scratch, INCREMENTAL_BUN_UMASK: String(umask), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
+    env: {
+      ...process.env,
+      ...variables,
+      PWD: IN,
+      INCREMENTAL_BUN_ROOT: ROOT,
+      INCREMENTAL_BUN_SCRATCH: scratch,
+      INCREMENTAL_BUN_UMASK: String(umask),
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+    },
   });
   running.add(child);
   const [code, , erred] = await Promise.all([child.exited, say(child.stdout), say(child.stderr)]);
   running.delete(child);
   times.keep(join(scratch, "times.json"));
-  const results = existsSync(report) ? read(readFileSync(report, "utf8")) : new Map<string, Case[]>();
+  const results = existsSync(report)
+    ? read(readFileSync(report, "utf8"))
+    : new Map<string, Case[]>();
   const all = units.map((unit) => {
     const at = join(scratch, "told", markName(unit));
     const said: Told | null = existsSync(at) ? JSON.parse(readFileSync(at, "utf8")) : null;
-    const loaded = new Set((said?.modules ?? []).map((path) => path.replace(/\?.*$/s, "")).filter((path) => path.startsWith("/")));
-    const ran = new Map((said?.ran ?? []).map(([module, functions]) => [marked[module]!.path, functions.map((at) => marked[module]!.facts.functions[at]!.name)]));
+    const loaded = new Set(
+      (said?.modules ?? [])
+        .map((path) => path.replace(/\?.*$/s, ""))
+        .filter((path) => path.startsWith("/"))
+    );
+    const ran = new Map(
+      (said?.ran ?? []).map(([module, functions]) => [
+        marked[module]!.path,
+        functions.map((at) => marked[module]!.facts.functions[at]!.name),
+      ])
+    );
     for (const path of ran.keys()) loaded.add(join(ROOT, path));
     const own = [...loaded].map(below).filter(isModule).sort();
-    const used: Used = { ran: own.map((path) => [path, ran.get(path) ?? null]), places: typeof said?.places === "object" ? said.places.map(below).filter((path) => ran.has(path)).sort() : "all" };
+    const used: Used = {
+      ran: own.map((path) => [path, ran.get(path) ?? null]),
+      places:
+        typeof said?.places === "object"
+          ? said.places
+              .map(below)
+              .filter((path) => ran.has(path))
+              .sort()
+          : "all",
+    };
     // The marks tell what of a module counts. Of everything else, the content does.
-    const files = new Set([...loaded].filter((path) => !ran.has(below(path))).concat(settingsAbove(loaded), SETTINGS));
+    const files = new Set(
+      [...loaded].filter((path) => !ran.has(below(path))).concat(settingsAbove(loaded), SETTINGS)
+    );
     return { unit, said, cases: results.get(unit), files, used };
   });
   const told = all.filter(({ said }) => said);
-  const failed = new Set(all.filter(({ unit, said, cases = [] }) => cases.some(({ ended }) => ended === "fail") || erred.has(relative(IN, join(ROOT, unit))) || (!said && code !== 0)).map(({ unit }) => unit));
+  const failed = new Set(
+    all
+      .filter(
+        ({ unit, said, cases = [] }) =>
+          cases.some(({ ended }) => ended === "fail") ||
+          erred.has(relative(IN, join(ROOT, unit))) ||
+          (!said && code !== 0)
+      )
+      .map(({ unit }) => unit)
+  );
   // `bun test` failed, and nothing above says where.
   if (code !== 0 && !failed.size) for (const unit of units) failed.add(unit);
   // What every test file had is one list, which the engine reads once.
-  const common = new Set([...(told[0]?.files ?? [])].filter((path) => contents.of(path) !== null && told.every(({ files }) => files.has(path))));
+  const common = new Set(
+    [...(told[0]?.files ?? [])].filter(
+      (path) => contents.of(path) !== null && told.every(({ files }) => files.has(path))
+    )
+  );
   const inEach = new Set(placesOf(common));
-  if (told.length) send({ shared: { name: `modules of ${id}`, asked: [...[...common].map((path) => contents.asked(path)), ...packages([...inEach])] } });
+  if (told.length)
+    send({
+      shared: {
+        name: `modules of ${id}`,
+        asked: [...[...common].map((path) => contents.asked(path)), ...packages([...inEach])],
+      },
+    });
   for (const { unit, said, cases = [], files, used } of all) {
     const { answer, unknown } = project.key(unit, used);
     const counts = [{ own: ["what counts", pack([unit, used])] }, answer];
@@ -370,7 +580,9 @@ async function run(id: number, units: string[]) {
       ran: {
         unit,
         ended: failed.has(unit) ? "failed" : "done",
-        outputs: { report: { text: cases.map(({ name, ended }) => `(${ended}) ${name}\n`).join("") } },
+        outputs: {
+          report: { text: cases.map(({ name, ended }) => `(${ended}) ${name}\n`).join("") },
+        },
         asked: [
           counts,
           [{ own: ["flags", ""] }, flagsThatCount()],
@@ -381,7 +593,17 @@ async function run(id: number, units: string[]) {
         parts: [
           { files: [scratch], asked: [counts] },
           // The version of this plug-in stands for its own modules.
-          { files: ["begin.ts", "end.ts", "hear.ts", "told.ts", "package.json", "tsconfig.json"].map((name) => join(HERE, name)), asked: [] },
+          {
+            files: [
+              "begin.ts",
+              "end.ts",
+              "hear.ts",
+              "told.ts",
+              "package.json",
+              "tsconfig.json",
+            ].map((name) => join(HERE, name)),
+            asked: [],
+          },
         ],
         complete: said ? (unknown ?? true) : "the test file said nothing of its modules",
       },
@@ -400,9 +622,13 @@ async function work() {
   if (isBusy) return;
   isBusy = true;
   while (waiting.length) {
-    while (performance.now() - spoke < Math.max(SILENT_MS, Math.min(2 * pause, 10 * SILENT_MS))) await Bun.sleep(SILENT_MS / 4);
+    while (performance.now() - spoke < Math.max(SILENT_MS, Math.min(2 * pause, 10 * SILENT_MS)))
+      await Bun.sleep(SILENT_MS / 4);
     const requests = waiting.splice(0);
-    await run(requests[0]!.id, requests.flatMap(({ units }) => units.map(({ unit }) => unit)));
+    await run(
+      requests[0]!.id,
+      requests.flatMap(({ units }) => units.map(({ unit }) => unit))
+    );
     for (const { id } of requests) send({ done: id });
   }
   isBusy = false;

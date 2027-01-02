@@ -1,12 +1,24 @@
 // The project's own modules that test files can load: their facts, where their imports lead, and on what all of that rests.
-import { existsSync, type Stats, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  type Stats,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { FACTS_VERSION, type ModuleFacts, readModule, withMarks } from "./module-facts";
 import type { Marked, Places } from "./told";
 import { WhatCounts } from "./what-counts";
 
 export type Table = Record<string, unknown>;
-export const isTable = (value: unknown): value is Table => typeof value === "object" && value !== null && !Array.isArray(value);
+export const isTable = (value: unknown): value is Table =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 /** A question that the engine answers. */
 export type Place = { file: string } | { dir: string } | { link: string };
 type Module = { digest: string; facts: ModuleFacts; stamp: string };
@@ -25,14 +37,19 @@ const OPTIONS = new Set(
     "noErrorTruncation noFallthroughCasesInSwitch noImplicitAny noImplicitOverride noImplicitReturns noImplicitThis noPropertyAccessFromIndexSignature noUncheckedIndexedAccess noUncheckedSideEffectImports " +
     "noUnusedLocals noUnusedParameters outDir paths pretty resolveJsonModule resolvePackageJsonExports resolvePackageJsonImports rootDir skipDefaultLibCheck skipLibCheck sourceMap strict strictNullChecks " +
     "target tsBuildInfoFile typeRoots types verbatimModuleSyntax"
-  ).split(" "),
+  ).split(" ")
 );
 
 /** What a test file used of the modules: each that it loaded, with the functions that ran, or null where it had no marks. */
 export type Used = { ran: [path: string, functions: string[] | null][]; places: Places };
 /** A file of the project whose functions this can tell apart. */
 export function isModule(path: string): boolean {
-  return SOURCE.test(path) && !path.endsWith(".d.ts") && !path.split("/").includes("node_modules") && !path.startsWith("/");
+  return (
+    SOURCE.test(path) &&
+    !path.endsWith(".d.ts") &&
+    !path.split("/").includes("node_modules") &&
+    !path.startsWith("/")
+  );
 }
 
 export class Project {
@@ -112,7 +129,11 @@ export class Project {
       this.#known.set(key, facts);
       this.#isNew = true;
     }
-    return { digest: key, facts: this.#strangeAbove(dirname(path)) === null ? facts : { ...facts, isForBun: true }, stamp };
+    return {
+      digest: key,
+      facts: this.#strangeAbove(dirname(path)) === null ? facts : { ...facts, isForBun: true },
+      stamp,
+    };
   }
 
   #strangeAbove(dir: string): string | null {
@@ -120,7 +141,9 @@ export class Project {
     if (known !== undefined) return known;
     let found = dir === "." ? null : this.#strangeAbove(dirname(dir));
     const own = CONFIGS.map((name) => join(dir, name));
-    for (const path of [...own, ...this.#inherited(own)]) for (const what of settingsIn(join(this.#root, path)).strange) found ??= `${path} has ${what}, which this plug-in does not know`;
+    for (const path of [...own, ...this.#inherited(own)])
+      for (const what of settingsIn(join(this.#root, path)).strange)
+        found ??= `${path} has ${what}, which this plug-in does not know`;
     this.#strange.set(dir, found);
     return found;
   }
@@ -130,7 +153,12 @@ export class Project {
     const hash = new Bun.CryptoHasher("sha256");
     for (const place of this.rests()) {
       if ("file" in place && this.#modules.has(place.file)) continue;
-      const found = "file" in place ? contentOf(join(this.#root, place.file)) : "link" in place ? linkOf(join(this.#root, place.link)) : namesOf(join(this.#root, place.dir)).join("/");
+      const found =
+        "file" in place
+          ? contentOf(join(this.#root, place.file))
+          : "link" in place
+            ? linkOf(join(this.#root, place.link))
+            : namesOf(join(this.#root, place.dir)).join("/");
       hash.update(`${JSON.stringify(place)} ${found}\n`);
     }
     return hash.digest("hex");
@@ -167,9 +195,14 @@ export class Project {
   /** Where Bun finds what a name asks for: `./` and the path from the root where it is below it. */
   #find(from: string, name: string): string {
     try {
-      const found = Bun.resolveSync(name, resolve(this.#root, from.endsWith("/") ? from : dirname(from)));
+      const found = Bun.resolveSync(
+        name,
+        resolve(this.#root, from.endsWith("/") ? from : dirname(from))
+      );
       // `./a.ts?first` leads to `a.ts`.
-      return found.startsWith(`${this.#root}/`) ? `.${found.slice(this.#root.length).replace(/\?.*$/s, "")}` : found;
+      return found.startsWith(`${this.#root}/`)
+        ? `.${found.slice(this.#root.length).replace(/\?.*$/s, "")}`
+        : found;
     } catch {
       return "nowhere";
     }
@@ -177,7 +210,8 @@ export class Project {
 
   /** Where a name leads that leads to no module of the project. A file or a package that is new can lead it elsewhere though no module changed.
    *  Bun keeps where it found a module for the next test file of the process, so the recorder sees it look only for the first one. */
-  #leadsOut = (from: string, name: string): string => this.leadsTo(from, name) ?? this.#outside.get(placeOf(from, name))!;
+  #leadsOut = (from: string, name: string): string =>
+    this.leadsTo(from, name) ?? this.#outside.get(placeOf(from, name))!;
 
   has(path: string): boolean {
     return this.#modules.has(path);
@@ -185,20 +219,39 @@ export class Project {
 
   /** What counts for a test file, as one text. `unknown` says why nobody can tell it: then the file has to run each time. */
   key(unit: string, { ran, places }: Used): { answer: string; unknown: string | null } {
-    this.#whole ??= new WhatCounts(new Map([...this.#modules].map(([path, { facts }]) => [path, facts])), this.leadsTo, this.#leadsOut);
+    this.#whole ??= new WhatCounts(
+      new Map([...this.#modules].map(([path, { facts }]) => [path, facts])),
+      this.leadsTo,
+      this.#leadsOut
+    );
     // Nobody saw which functions of a module without marks ran, or whether its code read a stack.
-    const named = new Map(ran.map(([path, names]) => [path, names ?? this.#modules.get(path)?.facts.functions.map(({ name }) => name) ?? []]));
-    const reads = ran.some(([path, names]) => names === null && this.#modules.get(path)?.facts.readsStack);
-    const { key, unknown } = this.#whole.key([...this.#preloads, unit], named, reads ? "all" : places);
-    const strange = ran.map(([path]) => this.#strangeAbove(dirname(path))).find((one) => one !== null);
+    const named = new Map(
+      ran.map(([path, names]) => [
+        path,
+        names ?? this.#modules.get(path)?.facts.functions.map(({ name }) => name) ?? [],
+      ])
+    );
+    const reads = ran.some(
+      ([path, names]) => names === null && this.#modules.get(path)?.facts.readsStack
+    );
+    const { key, unknown } = this.#whole.key(
+      [...this.#preloads, unit],
+      named,
+      reads ? "all" : places
+    );
+    const strange = ran
+      .map(([path]) => this.#strangeAbove(dirname(path)))
+      .find((one) => one !== null);
     return { answer: key, unknown: strange ?? unknown };
   }
 
   /** A digest of everything that `key` is made from. */
   digest(): string {
     const hash = new Bun.CryptoHasher("sha256");
-    for (const [path, { digest }] of [...this.#modules].sort(([a], [b]) => (a < b ? -1 : 1))) hash.update(`${path} ${digest}\n`);
-    for (const [key, to] of [...this.#places].sort(([a], [b]) => (a < b ? -1 : 1))) hash.update(`${key} ${to ?? this.#outside.get(key)}\n`);
+    for (const [path, { digest }] of [...this.#modules].sort(([a], [b]) => (a < b ? -1 : 1)))
+      hash.update(`${path} ${digest}\n`);
+    for (const [key, to] of [...this.#places].sort(([a], [b]) => (a < b ? -1 : 1)))
+      hash.update(`${key} ${to ?? this.#outside.get(key)}\n`);
     return hash.update(`${this.#around?.last}`).digest("hex");
   }
 
@@ -230,7 +283,10 @@ export class Project {
       for (const name of SETTINGS_OF_IMPORTS) questions.push({ file: join(dir, name) });
       questions.push(...this.#packagesIn(dir));
     }
-    for (const file of this.#inherited([...above].flatMap((dir) => CONFIGS.map((name) => join(dir, name))))) questions.push({ file });
+    for (const file of this.#inherited(
+      [...above].flatMap((dir) => CONFIGS.map((name) => join(dir, name)))
+    ))
+      questions.push({ file });
     return questions;
   }
 
@@ -242,7 +298,8 @@ export class Project {
       if (name.startsWith(".")) continue;
       if (name.startsWith("@")) {
         questions.push({ dir: join(at, name) });
-        for (const inner of namesOf(join(this.#root, at, name))) questions.push({ link: join(at, name, inner) });
+        for (const inner of namesOf(join(this.#root, at, name)))
+          questions.push({ link: join(at, name, inner) });
       } else questions.push({ link: join(at, name) });
     }
     return questions;
@@ -289,11 +346,15 @@ export class Project {
     let at = 0;
     for (const path of wanted) {
       const { facts, digest } = this.#modules.get(path)!;
-      if (facts.broken || facts.isForBun || /\.[cm][jt]s$/.test(path) || units.includes(path)) plain.add(path);
+      if (facts.broken || facts.isForBun || /\.[cm][jt]s$/.test(path) || units.includes(path))
+        plain.add(path);
       if (plain.has(path)) continue;
       const source = readFileSync(join(this.#root, path), "utf8");
       // Somebody wrote to it since it was read: Bun reads it itself, and its content counts.
-      if (`${new Bun.CryptoHasher("sha256").update(source).digest("hex")}${path.slice(path.lastIndexOf("."))}` !== digest) {
+      if (
+        `${new Bun.CryptoHasher("sha256").update(source).digest("hex")}${path.slice(path.lastIndexOf("."))}` !==
+        digest
+      ) {
         plain.add(path);
         continue;
       }
@@ -323,13 +384,23 @@ function settingsIn(path: string): { from: string[]; strange: string[] } {
   if (!isTable(all)) return { from: [], strange: [] };
   const from = [all.extends ?? []].flat().map(String);
   const options = isTable(all.compilerOptions) ? all.compilerOptions : {};
-  const others = Object.keys(options).filter((name) => !OPTIONS.has(name) && !(name === "jsx" && options.jsx === "react-jsx"));
-  return { from: from.filter((name) => name.startsWith(".")), strange: [...from.filter((name) => !name.startsWith(".")).map((name) => `settings of "${name}"`), ...others.map((name) => `"${name}"`)] };
+  const others = Object.keys(options).filter(
+    (name) => !OPTIONS.has(name) && !(name === "jsx" && options.jsx === "react-jsx")
+  );
+  return {
+    from: from.filter((name) => name.startsWith(".")),
+    strange: [
+      ...from.filter((name) => !name.startsWith(".")).map((name) => `settings of "${name}"`),
+      ...others.map((name) => `"${name}"`),
+    ],
+  };
 }
 
 /** Every name by which a module asks for another one. */
 function namesIn(facts: ModuleFacts): string[] {
-  const dynamic = [...facts.functions, ...facts.statements].flatMap(({ mentions }) => mentions.filter((one) => one.startsWith("import(") && one !== "import()"));
+  const dynamic = [...facts.functions, ...facts.statements].flatMap(({ mentions }) =>
+    mentions.filter((one) => one.startsWith("import(") && one !== "import()")
+  );
   return [...facts.loads, ...dynamic.map((one) => one.slice(7, -1))];
 }
 
@@ -358,13 +429,19 @@ export function aroundPackages(root: string, files: Iterable<string>): string[] 
     const own = dirname(file);
     if (dirs.has(own)) continue;
     dirs.add(own);
-    for (let dir = own; dir !== dirname(dir) && dir !== root; dir = dirname(dir)) if (!dir.endsWith("/node_modules")) dirs.add(join(dir, "node_modules"));
+    for (let dir = own; dir !== dirname(dir) && dir !== root; dir = dirname(dir))
+      if (!dir.endsWith("/node_modules")) dirs.add(join(dir, "node_modules"));
   }
-  return [...dirs].map((dir) => (dir.startsWith(`${root}/`) ? dir.slice(root.length + 1) : dir)).sort();
+  return [...dirs]
+    .map((dir) => (dir.startsWith(`${root}/`) ? dir.slice(root.length + 1) : dir))
+    .sort();
 }
 
 /** What is at those places now, and the questions that say whether it is still so. */
-export function lookAroundPackages(root: string, dirs: string[]): { answer: string; rests: Place[] } {
+export function lookAroundPackages(
+  root: string,
+  dirs: string[]
+): { answer: string; rests: Place[] } {
   const hash = new Bun.CryptoHasher("sha256");
   const rests: Place[] = [];
   const look = (dir: string, isScope: boolean) => {
