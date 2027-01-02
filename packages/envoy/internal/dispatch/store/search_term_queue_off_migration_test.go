@@ -11,7 +11,7 @@ import (
 
 const (
 	searchTermQueueOff   = 20270101032000
-	searchTermTablesGone = 20270102040007
+	searchTermTablesGone = 20270102060007
 )
 
 func TestAWriteQueuesNoSearchTermChangeOnceTheQueueIsOff(t *testing.T) {
