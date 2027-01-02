@@ -190,8 +190,7 @@ func (k *controllerKeeper) held(level slog.Level, msg string, token claim.Token,
 func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
 func (k *controllerKeeper) ready(c supervise.Claim) {
-	m, ok := k.supervisor.Machine(c.Token)
-	if !ok {
+	if _, ok := k.supervisor.Machine(c.Token); !ok {
 		return
 	}
 	k.confirmLaunch(c)
