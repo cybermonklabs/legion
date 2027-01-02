@@ -1473,7 +1473,6 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
 		"DISPATCH_TOKEN_FILE",
 		runtime.SystemPromptArmsVariable,
-		"LEGION_TASK_WORKTREE_NAME", "LEGION_TASK_WORKTREE_REVISION",
 	}
 	reservedOnly = append(reservedOnly, unset...)
 	for _, name := range reservedOnly {
@@ -1504,7 +1503,58 @@ func reviewAndTaskRepositorySpecs(t *testing.T) []runtime.SpawnSpec {
 	outside := workerSpec(t)
 	outside.TaskScope, outside.TaskPodUID = true, "team-pod-uid"
 	outside.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "review", Profile: "tester"}
-	return []runtime.SpawnSpec{reviewer, checkout, outside}
+	return []runtime.SpawnSpec{reviewer, checkout, outside, retrospectiveCheckoutSpec(t)}
+}
+
+func retrospectiveCheckoutSpec(t *testing.T) runtime.SpawnSpec {
+	t.Helper()
+	token, err := claim.NewToken("legion", testTree, claim.RoleRetro)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := testSpec(t, token, claim.RoleRetro, testTree)
+	spec.TaskWorktree = &runtime.TaskWorktree{
+		Name: "legion/LEGION-208.retro", Revision: "0123456789abcdef0123456789abcdef01234567", RequireBase: true,
+	}
+	return spec
+}
+
+func TestRetrospectiveCheckoutEnvironmentIsOnlySetByTheLauncher(t *testing.T) {
+	t.Parallel()
+	r, err := configure(testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assigned := retrospectiveCheckoutSpec(t)
+	retro := launchOf(t, r, assigned)
+	initial := envOf(containerNamed(t, r.podTemplate(retro).Spec, retro.kind.container()))
+	assignedFrame := launcherCommand(retro, r)
+	ordinary := assigned
+	ordinary.TaskWorktree = nil
+	ordinaryFrame := launcherCommand(launchOf(t, r, ordinary), r)
+
+	for _, tc := range []struct{ name, want string }{
+		{"LEGION_TASK_WORKTREE_NAME", assigned.TaskWorktree.Name},
+		{"LEGION_TASK_WORKTREE_REVISION", assigned.TaskWorktree.Revision},
+		{"LEGION_TASK_WORKTREE_REQUIRE_BASE", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			override := assigned
+			override.Env = map[string]string{tc.name: "caller-supplied"}
+			if _, err := r.prepare(override); err == nil || !strings.Contains(err.Error(), tc.name) {
+				t.Errorf("prepare with a caller override of %s = %v, want refusal of the override", tc.name, err)
+			}
+			if _, exists := initial[tc.name]; exists {
+				t.Errorf("the pod container starts with %s before the launcher sets it", tc.name)
+			}
+			if slices.ContainsFunc(ordinaryFrame.Env, func(entry string) bool { return strings.HasPrefix(entry, tc.name+"=") }) {
+				t.Errorf("the launcher sent %s without an assigned checkout", tc.name)
+			}
+			if got := shimwire.EnvValue(assignedFrame.Env, tc.name); got != tc.want {
+				t.Errorf("the launcher sent %s=%q for the assigned checkout, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
 }
 
 func taskRepositoryCredential(_ context.Context, role appauth.RepositoryLeaseRole, _ ghrepo.Repository) (ghconfig.Bundle, error) {

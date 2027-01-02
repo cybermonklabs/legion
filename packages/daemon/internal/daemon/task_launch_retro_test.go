@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -32,6 +33,121 @@ import (
 func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *testing.T) {
 	t.Parallel()
 	checkGeneratedRetroDelivery(t)
+}
+
+func TestGeneratedRetroCheckoutFollowsTheOriginalInput(t *testing.T) {
+	t.Parallel()
+	const original = "0123456789abcdef0123456789abcdef01234567"
+	const receipt = "original-reviewed-work"
+	for _, state := range []string{"open", "merged"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			definition := dispatch.WorkflowTask{ID: generatedRetroTask, BlockID: generatedRetroTask, Role: "retro", Repository: generatedRetroRepository, PullRequest: 5}
+			a := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: generatedRetroTask, Definition: definition,
+				Inputs: []dispatch.WorkflowInput{{Attempt: "producer"}}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION",
+				Attempts: []dispatch.WorkflowAttempt{a, {ID: "producer", TaskKey: "default/build", Delivered: state == "merged",
+					Report: &report.Receipt{ID: receipt, Run: "producer", Launch: 1, Commit: original,
+						PullRequest: &report.ResultPullRequest{Repository: generatedRetroRepository, Number: 5}}}},
+				PullRequests: []dispatch.WorkflowPull{{Repository: generatedRetroRepository, Number: 5, Head: generatedRetroHead, State: state}}}
+			confirmed := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: generatedRetroRepository,
+				PullRequest: 5, Revision: generatedRetroHead}
+			if state == "merged" {
+				confirmed.Revision = strings.Repeat("d", 40)
+				snapshot.PullRequests[0].Merge = confirmed.Revision
+			}
+			w := &workflowRuntime{}
+			s, err := w.selectedTaskLaunchSpec(t.Context(), snapshot, a, custodyTestIssue, confirmed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !s.usesTaskWorktree() {
+				t.Fatal("the generated retro would start in the shared issue directory, which can be recreated from main")
+			}
+			if got := s.taskWorktree(custodyTestIssue); got.Revision != original || got.Name == "" || !got.RequireBase {
+				t.Fatalf("the retro would open %+v; want a separate checkout of the reviewed commit %s", got, original)
+			}
+			if s.Placement != confirmed {
+				t.Fatalf("physical checkout changed the confirmed placement: %+v", s.Placement)
+			}
+			launch := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: custodyTestIssue, Task: generatedRetroTask, Attempt: a.ID, Launch: 1}}
+			brief, err := renderTaskLaunchBrief(snapshot, a, launch, report.Confirmation{Placement: &confirmed}, taskTextOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, input := range []string{original, receipt, generatedRetroRepository + "#5"} {
+				if !strings.Contains(brief, input) {
+					t.Errorf("the worker's brief omits its retrospective input %q", input)
+				}
+			}
+			if strings.Contains(brief, confirmed.Revision) {
+				t.Errorf("the worker's brief exposes placement revision %s instead of the reviewed revision %s", confirmed.Revision, original)
+			}
+		})
+	}
+}
+
+func TestGeneratedRetroWaitsForItsExistingProcessReceipt(t *testing.T) {
+	t.Parallel()
+	worker := mustClaimToken(t, custodyTestIssue, claim.RoleRetro)
+	loc := &runtime.Locator{Claim: worker, Incarnation: "retro-generation-2"}
+	place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: generatedRetroRepository,
+		PullRequest: 5, Revision: generatedRetroHead}
+	attempt := dispatch.WorkflowAttempt{
+		ID: custodyTestAttempt, TaskKey: generatedRetroTask, TeamRun: "team",
+		Definition: dispatch.WorkflowTask{ID: generatedRetroTask, BlockID: generatedRetroTask, Role: "retro"},
+		Launches:   []dispatch.WorkflowLaunch{{Number: 1, Session: generatedRetroSession, Placement: &place}},
+	}
+	s := taskStart{
+		snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Attempts: []dispatch.WorkflowAttempt{attempt}},
+		attempt:  attempt,
+		issue:    custodyTestIssue,
+		binding:  report.Binding{Repository: generatedRetroRepository},
+		expected: place,
+		launch: store.SavedTaskLaunch{
+			TaskLaunch:      claim.TaskLaunch{Issue: custodyTestIssue, Task: generatedRetroTask, Attempt: attempt.ID, Launch: 1},
+			TaskLaunchProof: claim.TaskLaunchProof{TeamRun: attempt.TeamRun},
+			Claim:           worker, Session: generatedRetroSession, ProcessGeneration: 2,
+		},
+		c: supervise.Claim{
+			Token: worker, Role: claim.RoleRetro, State: supervise.StateReady,
+			Session: generatedRetroSession, Generation: 2, Locator: loc,
+		},
+	}
+	s.readDispatchLaunch()
+	s.facts.Left.Settled = true
+	s.facts.Launch = taskgraph.StartLaunch{Number: 1, Generation: 2, Session: generatedRetroSession}
+	s.facts.Worker = taskgraph.StartWorker{State: taskgraph.WorkerFree, Process: taskgraph.ProcessRuns, Session: generatedRetroSession}
+	s.facts.Message = taskgraph.MessageOfLaunch
+	next := func() taskgraph.StartStep {
+		t.Helper()
+		s.facts.Place = taskgraph.PlaceUnread
+		s.facts.Worker.OwnsLaunch = taskSessionOwnsLaunch(s.c, s.launch, attempt.TeamRun)
+		if err := s.readPlace(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return taskgraph.NextStart(s.facts)
+	}
+	if step := next(); step.Do != taskgraph.StartWaits || step.Missing != taskgraph.MissingSession || !step.Unbound {
+		t.Fatalf("an unproved process should wait for reconciliation before delivery, got %+v", step)
+	}
+	s.launch.ProcessLocator = loc
+	s.held = []store.SavedTaskLaunch{s.launch}
+	if step := next(); step.Do != taskgraph.SendMessage {
+		t.Fatalf("the recovered process should receive its existing delivery, got %+v", step)
+	}
+
+	s.launch.Launch++
+	s.launch.Session, s.launch.ProcessGeneration, s.launch.ProcessLocator = "", 0, nil
+	s.readDispatchLaunch()
+	s.facts.Launch = taskgraph.StartLaunch{Number: 2}
+	s.facts.Dispatch = taskgraph.DispatchLaunch{}
+	s.facts.Message = taskgraph.MessageNone
+	s.facts.Fit.Read = true
+	s.facts.Confirmed = true
+	if step := next(); step.Do != taskgraph.RestartProcess {
+		t.Fatalf("a retry of the same task should reopen the copy without losing its session, got %+v", step)
+	}
 }
 
 func checkGeneratedRetroDelivery(t *testing.T) {

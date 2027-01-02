@@ -178,6 +178,15 @@ func (r *Runtime) readPane(ctx context.Context, pane string, recorded incarnatio
 	return verdict{reason: reasonVerified}, nil
 }
 
+// VerifyIssueWorkspace confirms that a previously bound legacy pane remains in its issue copy.
+func (r *Runtime) VerifyIssueWorkspace(ctx context.Context, loc runtime.Locator, repo ghrepo.Repository, issue string) error {
+	root, err := workspace.Location(r.stateDir, repo, issue)
+	if err != nil {
+		return err
+	}
+	return r.verifyProcessDirectory(ctx, loc, root.Dir)
+}
+
 // VerifyTaskWorktree reads the live shim's directory before the daemon reuses its pane.
 func (r *Runtime) VerifyTaskWorktree(ctx context.Context, loc runtime.Locator, repo ghrepo.Repository, issue, name string) error {
 	root, err := workspace.Location(r.stateDir, repo, issue)
@@ -188,7 +197,13 @@ func (r *Runtime) VerifyTaskWorktree(ctx context.Context, loc runtime.Locator, r
 	if err != nil {
 		return err
 	}
-	dir := task.Dir
+	if err := r.verifyProcessDirectory(ctx, loc, task.Dir); err != nil {
+		return err
+	}
+	return workspace.CheckTaskWorktree(task)
+}
+
+func (r *Runtime) verifyProcessDirectory(ctx context.Context, loc runtime.Locator, dir string) error {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
 		return err
@@ -228,7 +243,7 @@ func (r *Runtime) VerifyTaskWorktree(ctx context.Context, loc runtime.Locator, r
 			return fmt.Errorf("pane %s's process %d could not be reverified after reading its working directory: running=%t, error=%v", pane, p.pid, alive, err)
 		}
 	}
-	return workspace.CheckTaskWorktree(task)
+	return nil
 }
 
 func (r *Runtime) matchesProcessDirectory(ctx context.Context, pid int, dir string) (bool, error) {

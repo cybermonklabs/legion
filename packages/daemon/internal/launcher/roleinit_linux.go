@@ -87,6 +87,7 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 func roleWorkspace(ctx context.Context) error {
 	dir := os.Getenv("LEGION_WORKSPACE")
 	name, revision := os.Getenv(workspace.TaskWorktreeNameVariable), os.Getenv(workspace.TaskWorktreeHeadVariable)
+	requireBase := os.Getenv(workspace.TaskWorktreeBaseVariable) == "1"
 	taskWorktree := name != "" || revision != ""
 	if dir == "" && !taskWorktree {
 		return nil
@@ -108,12 +109,13 @@ func roleWorkspace(ctx context.Context) error {
 		run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout,
 			map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
 		opened, err := workspace.ProvisionPodTaskAt(ctx, run, dir, os.Getenv(workspace.TaskDefaultBranchVariable),
-			name, revision, origin, func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+line) })
+			name, revision, origin, func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+line) }, workspace.BaseRequirement(requireBase))
 		if err != nil {
 			return fmt.Errorf("prepare the assigned task worktree: %w", err)
 		}
 		dir = opened.Dir
-		if err := errors.Join(os.Setenv("LEGION_WORKSPACE", dir), os.Unsetenv(workspace.TaskWorktreeNameVariable), os.Unsetenv(workspace.TaskWorktreeHeadVariable)); err != nil {
+		if err := errors.Join(os.Setenv("LEGION_WORKSPACE", dir), os.Unsetenv(workspace.TaskWorktreeNameVariable),
+			os.Unsetenv(workspace.TaskWorktreeHeadVariable), os.Unsetenv(workspace.TaskWorktreeBaseVariable)); err != nil {
 			return err
 		}
 	}

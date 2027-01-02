@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -96,6 +97,40 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "review", custodyTestAttempt)
 	if err != nil || !found || launch.EndedAt == nil || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil {
 		t.Fatalf("local custody has no durable no-process end: %+v, %t, %v", launch, found, err)
+	}
+}
+
+func TestRetrospectiveCheckoutRefusalKeepsTheLaunch(t *testing.T) {
+	t.Parallel()
+	const squash = "6d4bc89f6daa36c72bcc929281ff60775b089f75"
+	place := report.Placement{Workspace: "issue", Revision: squash}
+	spec := taskLaunchSpec{Placement: place, RetroWorktree: runtime.TaskWorktree{
+		Name: "legion/LEGION-42.retro", Revision: checkoutMismatchHead, RequireBase: true,
+	}}
+	s := taskStart{
+		w:         &workflowRuntime{},
+		confirmed: report.Confirmation{Placement: &place},
+	}
+	missing := missingCheckoutRevision(checkoutMismatchHead)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want taskgraph.StartStep
+	}{
+		{"missing original input", missing, taskgraph.StartStep{Do: taskgraph.StartWaits, Missing: taskgraph.MissingCheckout}},
+		{"unproved process scope", errors.Join(missing, runtime.ErrPreparedCheckoutNeedsScopeProof), taskgraph.StartStep{Do: taskgraph.ReturnFailure}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := taskgraph.StartFacts{
+				Left:    taskgraph.StartLeft{Settled: true},
+				Launch:  taskgraph.StartLaunch{Number: 1},
+				Worker:  taskgraph.StartWorker{State: taskgraph.WorkerQueued},
+				Failure: s.failureOf(spec, tc.err),
+			}
+			if got := taskgraph.NextStart(facts); got != tc.want {
+				t.Fatalf("after %v: next start step = %+v, want %+v", tc.err, got, tc.want)
+			}
+		})
 	}
 }
 

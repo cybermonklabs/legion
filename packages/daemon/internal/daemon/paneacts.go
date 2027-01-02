@@ -104,7 +104,7 @@ func (a ownActs) ProvisionTask(ctx context.Context, stateDir string, issue works
 	if origin.URL != "" {
 		fetch = workspace.OriginWithToken(origin.URL, tokenOf(ctx, origin.Token), a.credentialDir(stateDir)).Trusting(origin.Git)
 	}
-	made, err := workspace.ProvisionTaskAt(ctx, a.runner(), issue, task.Name, task.Revision, relay.Line, store, fetch)
+	made, err := workspace.ProvisionTaskAt(ctx, a.runner(), issue, task.Name, task.Revision, relay.Line, store, fetch, workspace.BaseRequirement(task.RequireBase))
 	return made.Dir, err
 }
 
@@ -195,7 +195,8 @@ func (a paneUserActs) ProvisionTask(ctx context.Context, stateDir string, issue 
 	}
 	answer, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, paneuser.WorkspaceRequest{
 		Act: paneuser.ActProvisionTask, Tools: a.tools, Workspace: WorkspaceAt(issue), TaskWorkspace: task.Name,
-		Head: task.Revision, OriginURL: origin.URL, CredentialDir: a.credentialDir(stateDir), GitBase: origin.Git.Base, GitCA: ca,
+		RequireBase: task.RequireBase,
+		Head:        task.Revision, OriginURL: origin.URL, CredentialDir: a.credentialDir(stateDir), GitBase: origin.Git.Base, GitCA: ca,
 	}, PaneAnswers{Store: store, Token: origin.Token, Log: log, Located: WorkspaceAt(located)})
 	if err != nil && ctx.Err() == nil && answer.MissingHead != nil && *answer.MissingHead == task.Revision {
 		return "", &workspace.TaskCheckoutUnavailable{Revision: task.Revision, Err: err}

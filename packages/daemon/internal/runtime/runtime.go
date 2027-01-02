@@ -793,8 +793,9 @@ func NoProcessStarted(err error) error {
 
 // TaskWorktree names a local working copy and the revision from which to create it.
 type TaskWorktree struct {
-	Name     string
-	Revision string
+	Name        string
+	Revision    string
+	RequireBase bool `json:",omitempty"`
 }
 
 type SpawnSpec struct {
