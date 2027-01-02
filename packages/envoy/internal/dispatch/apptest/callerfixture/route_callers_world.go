@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -181,7 +182,7 @@ type CallerWorld struct {
 	Session                        string
 	claimed                        map[string]bool
 	said                           map[string]bool
-	Drive                          *testserver.DriveWorld
+	Drive                          *routedrives.DriveWorld
 	Tour                           *testserver.RouteTour
 	listener                       *httptest.Server
 	SignIns                        map[string]*CallerWorld
@@ -316,7 +317,7 @@ func NewCallerWorld(t *testing.T, server CallerServer, mount CallerMount, servic
 func NewCallerReads(t *testing.T, server CallerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *CallerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
-	drive := &testserver.DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &testserver.DriveGitHub{}, Values: map[string]string{}}
+	drive := &routedrives.DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &testserver.DriveGitHub{}, Values: map[string]string{}}
 	githubBase := drive.Github.Serve(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	fakes := CallerFakes{
@@ -499,8 +500,9 @@ func CallerHookedDocuments(t *testing.T, served *api.ServerForTest, deps *core.D
 	t.Helper()
 	service := docs.New(docs.Deps{
 		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(apitest.TestServerURL, nil, nil),
-		Logger: deps.Logger, TestHooks: true, RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, NoCompactionQueue: true,
+		Logger: deps.Logger, TestHooks: true, RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut,
 	})
+	service.ShutCompactionQueueForTest()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

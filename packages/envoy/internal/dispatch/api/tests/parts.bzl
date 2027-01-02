@@ -160,7 +160,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
+    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["first_commits_%d" % part for part in range(1, 7)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
         "other_project_walk_%d" % part
         for part in range(1, 5)
     ] + [
@@ -171,6 +171,7 @@ _PARTS = {
         "listener_results",
         "open_head_states",
         "published_states",
+        "read_class_drive",
         "read_only_results",
         "settle_stops",
         "settler_ci_record",
@@ -195,8 +196,6 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
-        "cut_few_items",
-        "cut_nearest_items",
         "cut_task_comments",
         "hidden_direct_messages",
         "hidden_keyword_answers",
@@ -301,10 +300,27 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
-    "cut_copies_test": _part(
-        ["cut_copies"],
+    "cut_copies_answers_test": _part(
+        ["cut_copies_answers"],
         check = _SKIPS_CHECK,
-        parallel = 2,
+        parallel = 1,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_copies_reads_test": _part(
+        ["cut_copies_reads"],
+        check = _SKIPS_CHECK,
+        parallel = 1,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_few_items_test": _part(
+        ["cut_few_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_nearest_items_test": _part(
+        ["cut_nearest_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
@@ -459,6 +475,10 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    "one_list_counted_test": _part(
+        ["one_list_counted"],
+        check = _SKIPS_CHECK,
+    ),
     "one_source_test": _part(
         ["one_source"],
         limit = _SHORT,
@@ -837,7 +857,7 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for part in range(1, 13)
+    for part in range(1, 25)
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves

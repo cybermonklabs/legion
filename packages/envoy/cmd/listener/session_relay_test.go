@@ -1363,7 +1363,7 @@ func startRefusedDirectSendRecords(t *testing.T) (relay *relayRig, tries *clockt
 func TestARelayTriesARefusedDirectSendsRecordsUntilTheirTimeIsOver(t *testing.T) {
 	t.Parallel()
 	const originFor = time.Minute
-	_, tries, originEnded := startRefusedDirectSendRecords(t)
+	relay, tries, originEnded := startRefusedDirectSendRecords(t)
 	handlingEnd := tries.Now().Add(contracts.UserTurnAcceptLongest)
 	originEnd := tries.Now().Add(originFor)
 	tries.Set(handlingEnd.Add(-time.Nanosecond))
@@ -1381,8 +1381,11 @@ func TestARelayTriesARefusedDirectSendsRecordsUntilTheirTimeIsOver(t *testing.T)
 	})
 	tries.Set(originEnd)
 	testwait.Receive(t, "the origin's tries to end with its time", originEnded)
+	if !relay.relays.lines.wait(testwait.Context(t)) {
+		t.Fatal("a direct Send's records are still tried once their time is over")
+	}
 	if left := tries.Armed(); len(left) != 0 {
-		t.Fatalf("a direct Send's records are still tried once their time is over, next at %v", left)
+		t.Fatalf("the ended tries of a direct Send's records left timers at %v", left)
 	}
 }
 

@@ -97,6 +97,20 @@ func TestCompareFindsTheOldestLostNumber(t *testing.T) {
 	}
 }
 
+func TestTheSignOfALostListEntryNamesItsWriteID(t *testing.T) {
+	log := newServedLog(10)
+	place := log.known(5)[0]
+	entry := place
+	entry.Write = "00000000000000000000000000000001"
+	log.stored[5] += 1e6
+	for _, known := range [][]Known{{place, entry}, {entry, place}} {
+		found, err := log.log().Compare(t.Context(), func(Lead) []Known { return known })
+		if err != nil || found.Verdict != Sign || found.Known != entry {
+			t.Errorf("a place and a list entry at one lost number give %+v (%v), want the sign of the entry", found, err)
+		}
+	}
+}
+
 func TestCompareStartsAgainUnderAnotherLead(t *testing.T) {
 	log := newServedLog(10)
 	known, next := log.known(3, 5), Leadership{Server: "two", Since: ago(30 * time.Second)}

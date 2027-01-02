@@ -1,4 +1,4 @@
-import type { GraphEdge } from "../../web/src/api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { issueProject } from "../../web/src/lib/issue-key";
 import {
   devSignInCookie,
@@ -115,13 +115,13 @@ export class Preview {
   }
 
   async lensKind(): Promise<string> {
-    const answer = await this.request("GET", "/api/v2/lens-kinds");
+    const answer = await this.request("GET", "/api/v2/schema");
     const first =
       typeof answer === "object" &&
       answer !== null &&
-      "items" in answer &&
-      Array.isArray(answer.items)
-        ? (answer.items[0] as unknown)
+      "lens_kinds" in answer &&
+      Array.isArray(answer.lens_kinds)
+        ? (answer.lens_kinds[0] as unknown)
         : undefined;
     if (
       typeof first === "object" &&

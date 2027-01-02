@@ -26,21 +26,10 @@ export type {
 export { asObject } from "./dispatch-commands/context";
 export {
   OPEN_BLOCK_ASK_THE_HUMAN,
-  OPEN_BLOCK_SETTLES,
   OPEN_BLOCK_WAIVED,
   refuseOpenDecisionBlocks,
 } from "./dispatch-commands/decision-blocks";
-export type {
-  DocumentBlock,
-  DocumentBlocks,
-  DocumentTarget,
-  DocumentTargetContext,
-} from "./dispatch-commands/document-targets";
-export {
-  readDocumentBlocks,
-  resolveIssueDocument,
-  resolveIssueDocumentId,
-} from "./dispatch-commands/document-targets";
+export { resolveIssueDocument, resolveIssueDocumentId } from "./dispatch-commands/document-targets";
 export { dispatchRefFromUrl, linkBaseOf } from "./dispatch-commands/links";
 export { formatOpenAsksSummary, positionText } from "./dispatch-commands/render-item";
 export { parseDispatchRef } from "./dispatch-owner";
@@ -49,6 +38,8 @@ export { checkDispatchCall, dispatchServerUrls, dryRunAsksDispatch };
 export async function executeDispatchTool(
   input: ExecuteDispatchToolInput
 ): Promise<DispatchToolResult> {
+  const now = input.now ?? Date.now;
+  const began = now();
   let identity: Promise<WhoamiResponse> | undefined;
   const whoami = (): Promise<WhoamiResponse> => {
     identity ??= dispatchClientFor(input)
@@ -70,7 +61,7 @@ export async function executeDispatchTool(
   }
   const command: DispatchCommand | undefined = dispatchCommands[input.tool as DispatchToolName];
   if (command === undefined) throw new Error(`Unknown Dispatch tool: ${input.tool}`);
-  const session = sessionContext(input, checked);
+  const session = sessionContext(input, checked, () => now() - began);
   if (!command.reads) {
     return command.origin === "none"
       ? command.run(session)

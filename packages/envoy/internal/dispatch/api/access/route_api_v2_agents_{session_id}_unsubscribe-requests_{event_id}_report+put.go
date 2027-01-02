@@ -11,7 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Caller: routing.Caller{Kind: routing.CallerNamedSession}, Versions: routing.OnlyV2,
-		Sight: routing.SightOwn,
+		Internal: core.InternalAddress{Programs: []core.Program{core.AgentPlugin}},
+		Sight:    routing.SightOwn,
 		Description: "The session's own program reports that it carried out one unsubscribe request, so the request is " +
 			"open no longer: event_id is the one GET /api/v2/agents/{session_id}/unsubscribe-requests answers. Appends " +
 			"subscription.removed with reported true on the issue or the document the request is about, which the " +

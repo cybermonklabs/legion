@@ -14,4 +14,5 @@ import "../issue/pin-write";
 import "../issue/unsubscribe-write";
 import "../priorities/priority-write-kinds";
 import "../project/issues-table-recovery";
+import "../threads/reply-choices";
 import "../threads/thread-message-write";

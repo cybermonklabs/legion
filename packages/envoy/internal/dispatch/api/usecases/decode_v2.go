@@ -24,8 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -33,6 +35,8 @@ type V2Decoder struct {
 	requestkit.V2DecoderKey `dispatch:"private"`
 	arms                    map[string]reflect.Type
 	query                   routing.QuerySchema
+	orders                  []keyset.Order
+	ownPage                 routing.OwnPage
 	tooLarge                *apicode.Refused
 }
 
@@ -40,15 +44,15 @@ var (
 	v2Decoders = map[requestkit.V2DecoderKey][]*V2Decoder{}
 )
 
-func cachedV2Decoder(key requestkit.V2DecoderKey, body routing.RequestBody) (*V2Decoder, error) {
+func cachedV2Decoder(key requestkit.V2DecoderKey, route core.ApiRoute) (*V2Decoder, error) {
 	requestkit.V2DecodersMu.Lock()
 	defer requestkit.V2DecodersMu.Unlock()
 	for _, decoder := range v2Decoders[key] {
-		if maps.Equal(decoder.arms, body.Arms) {
+		if maps.Equal(decoder.arms, route.Body.Arms) && decoder.pagesAs(route) {
 			return decoder, nil
 		}
 	}
-	decoder, err := buildV2Decoder(key, body)
+	decoder, err := buildV2Decoder(key, route)
 	if err != nil {
 		return nil, err
 	}
@@ -63,10 +67,10 @@ func NewV2Decoder(route core.ApiRoute) (*V2Decoder, error) {
 		Optional: route.Body.Optional, TextChecked: route.Body.TextChecked,
 		List: route.List, BodyLimit: route.BodyLimitForAPI(),
 		NoSession: route.NoSession, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry && requestkit.RouteWrites(route), SwitchReads: route.SwitchReads,
-	}, route.Body)
+	}, route)
 }
 
-func buildV2Decoder(key requestkit.V2DecoderKey, body routing.RequestBody) (*V2Decoder, error) {
+func buildV2Decoder(key requestkit.V2DecoderKey, route core.ApiRoute) (*V2Decoder, error) {
 	query, err := core.V2QuerySchemaFor(key.QueryType)
 	if err != nil {
 		return nil, fmt.Errorf("its Query: %w", err)
@@ -75,10 +79,16 @@ func buildV2Decoder(key requestkit.V2DecoderKey, body routing.RequestBody) (*V2D
 		(key.List.Default < 1 || key.List.Max < key.List.Default) {
 		return nil, fmt.Errorf("its List bounds %+v: a list's default limit is 1 or more, and its largest limit no smaller", key.List)
 	}
-	if err := requestkit.CheckV2Body(body); err != nil {
+	if err := query.CheckOrders(route.Orders); err != nil {
+		return nil, fmt.Errorf("its Orders: %w", err)
+	}
+	if err := requestkit.CheckV2Body(route.Body); err != nil {
 		return nil, fmt.Errorf("its Body: %w", err)
 	}
-	return &V2Decoder{V2DecoderKey: key, arms: maps.Clone(body.Arms), query: query, tooLarge: core.BodyLimitRefusal(key.BodyLimit)}, nil
+	return &V2Decoder{
+		V2DecoderKey: key, arms: maps.Clone(route.Body.Arms), query: query,
+		orders: route.Orders, ownPage: route.OwnPage, tooLarge: core.BodyLimitRefusal(key.BodyLimit),
+	}, nil
 }
 
 func MustV2Decoder(route core.ApiRoute) *V2Decoder {
@@ -171,6 +181,7 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	if err != nil {
 		return r, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
 	}
+	d.noteListQuery(r, given)
 	for _, key := range slices.Sorted(maps.Keys(given)) {
 		if _, declared := d.query.Field(key); !declared && (key != "session" || d.NoSession) {
 			keys := d.query.Declared()
@@ -204,7 +215,13 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 		}
 		decoded.Query = value.Interface()
 	}
-	return requestkit.WithDecodedV2(r, decoded), nil
+	read := requestkit.WithDecodedV2(r, decoded)
+	page, err := d.openPage(read, decoded)
+	if err != nil {
+		return r, err
+	}
+	decoded.Page = page
+	return read, nil
 }
 
 func (d *V2Decoder) DecodeAgain(r *http.Request) (*http.Request, error) {
@@ -282,6 +299,13 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 	if err != nil {
 		return nil, err
 	}
+	if typ == reflect.TypeFor[apiissues.PatchIssueV2Input]() {
+		if json.Unmarshal(data, &decoded.Members) == nil {
+			if err := apiissues.RefuseIssuePartSiblings(decoded.Members); err != nil {
+				return nil, err
+			}
+		}
+	}
 	value := reflect.New(typ)
 	read, err := core.DecodeJSONValue(bytes.NewReader(data), value.Interface(), d.tooLarge)
 	if err == nil && !d.TextChecked {
@@ -297,8 +321,10 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 		}
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &decoded.Members); err != nil {
-		return nil, core.InvalidJSONBody(err)
+	if decoded.Members == nil {
+		if err := json.Unmarshal(data, &decoded.Members); err != nil {
+			return nil, core.InvalidJSONBody(err)
+		}
 	}
 	decoded.Raw = data
 	decoded.Body = value.Elem().Interface()

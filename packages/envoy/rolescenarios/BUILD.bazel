@@ -44,6 +44,7 @@ go_test(
         "-test.skip",
         anchored([test for tests in _PARTS.values() for test in tests]),
     ],  # keep
+    data = ["//packages/envoy/cmd/listener:testdata/dispatch-frames.json"],  # keep
     deadline = 60,  # keep
     shards = 1,  # keep
     shared_inner = True,  # keep
@@ -52,7 +53,6 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",

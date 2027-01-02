@@ -326,7 +326,7 @@ func TestAnIssueCreatesRepeatedDuplicateGateRefusesOrRecordsItsExistingFallback(
 			}
 			if unrecorded {
 				created := apitest.RequireCreatedIssue(t, response)
-				if check := testserver.CreatedSuggestions(t, response).NearCopyCheck; check != graphkit.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: original.Key, Title: title}) {
+				if check := testserver.CreatedSuggestions(t, response).NearCopyCheck; check != graphkit.NearCopyCheckUnrecorded(model.DuplicateCandidate{Key: original.Key, Title: title}) {
 					t.Errorf("the repeated gate's unrecorded refusal answered %q, want the existing unrecorded-refusal advice", check)
 				}
 				if count := apitest.CountRows(t, database, `select count(*) from issues where project_key = 'TEST'`); count != 2 {

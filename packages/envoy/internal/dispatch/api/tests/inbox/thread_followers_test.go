@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -90,7 +93,7 @@ func TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoo
 	f.FollowThread(t, "/api/v1", http.MethodDelete, deepest, apitest.AnswersSession)
 	var recorded string
 	if err := f.Database.Pool.QueryRow(ctx, `
-		select comment_id::text from comment_thread_follows where session_id = $1 and not follows
+		select from_id from graph_tuples where kind = 'followed_by' and to_id = $1 and not asserted
 	`, apitest.AnswersSession).Scan(&recorded); err != nil {
 		t.Fatalf("read the recorded leave: %v", err)
 	}
@@ -262,6 +265,99 @@ func TestThreadFollowChangesAppendOneEventEach(t *testing.T) {
 	})
 }
 
+type threadLink struct {
+	Follows bool
+	Who     string
+	Cause   string
+}
+
+func threadLinks(t *testing.T, f *testserver.AnswersFixture, root, session string) ([]threadLink, []time.Time) {
+	t.Helper()
+	rows, err := f.Database.Pool.Query(t.Context(), `
+		select t.asserted, t.who->>'id', e.type, t.at
+		from graph_tuples t
+		join graph_nodes node on node.kind = t.to_kind and node.id = t.to_id
+		left join events e on e.id = t.source_event and e.payload->>'comment_id' = t.from_id and e.payload->>'session_id' = t.to_id
+		where t.from_kind = 'comment' and t.from_id = $1 and t.kind = 'followed_by' and t.to_kind = 'session' and t.to_id = $2
+		order by t.seq
+	`, root, session)
+	if err != nil {
+		t.Fatalf("read the links of thread %s to %s: %v", root, session, err)
+	}
+	var links []threadLink
+	var times []time.Time
+	var link threadLink
+	var at time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&link.Follows, &link.Who, &link.Cause, &at}, func() error {
+		links, times = append(links, link), append(times, at)
+		return nil
+	}); err != nil {
+		t.Fatalf("read the links of thread %s to %s: %v", root, session, err)
+	}
+	return links, times
+}
+
+func TestEachFollowAndLeaveOfAThreadIsALinkOfItsFirstComment(t *testing.T) {
+	t.Parallel()
+	onEachFollowVersion(t, func(t *testing.T, version string) {
+		f := testserver.NewAnswersFixture(t)
+		root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+		own := f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
+		if links, _ := threadLinks(t, f, root, apitest.AnswersSession); len(links) != 0 {
+			t.Fatalf("a session that only wrote in the thread has the links %+v, want none", links)
+		}
+
+		f.FollowThread(t, version, http.MethodDelete, own, apitest.AnswersSession)
+		f.Comment(t, map[string]any{"body": "Thursday, then.", "reply_to": root}, apitest.AnswersSession)
+		f.FollowThread(t, version, http.MethodDelete, own, apitest.AnswersSession)
+		follow := apitest.DispatchRequest(t, f.Handler, http.MethodPut, version+"/comments/"+root+"/followers/"+apitest.AnswersSession, nil, "alice")
+		if follow.Code >= http.StatusBadRequest {
+			t.Fatalf("a person makes %s follow: status=%d body=%s", apitest.AnswersSession, follow.Code, follow.Body.String())
+		}
+
+		links, times := threadLinks(t, f, root, apitest.AnswersSession)
+		left := threadLink{Follows: false, Who: apitest.AnswersSession, Cause: "thread.follower_removed"}
+		if want := []threadLink{left, left, {Follows: true, Who: "alice", Cause: "thread.follower_added"}}; !slices.Equal(links, want) {
+			t.Fatalf("the links are %+v, want %+v", links, want)
+		}
+		if !slices.IsSortedFunc(times, time.Time.Compare) || times[0].Equal(times[1]) {
+			t.Fatalf("the links are of %v, want each later than the one before", times)
+		}
+	})
+}
+
+func TestWhoAThreadReachesIsReadFromItsLinks(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAnswersFixture(t)
+	const follower = "session-follower"
+	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
+	f.Comment(t, map[string]any{"body": "Friday.", "reply_to": root}, apitest.AnswersSession)
+	f.Comment(t, map[string]any{"body": "Friday works.", "reply_to": root}, apitest.AnswersOther)
+	f.FollowThread(t, "/api/v1", http.MethodDelete, root, apitest.AnswersSession)
+	f.FollowThread(t, "/api/v1", http.MethodPut, root, follower)
+	if _, err := f.Database.Pool.Exec(t.Context(), `delete from comment_thread_follows`); err != nil {
+		t.Fatalf("empty the table that releases before this one read: %v", err)
+	}
+
+	f.RequireThreadFollowers(t, root, "with the links alone", []conversations.CommentThreadFollowerForTest{
+		{SessionID: apitest.AnswersOther, How: recipients.HowWriter},
+		{SessionID: follower, How: recipients.HowExplicit},
+	})
+	reply := f.Comment(t, map[string]any{"body": "Then Friday it is.", "reply_to": root}, "alice")
+	f.PublishOutbox(t)
+	for session, want := range map[string]bool{apitest.AnswersSession: false, apitest.AnswersOther: true, follower: true} {
+		if got := f.Reaches(t, reply, session); got != want {
+			t.Errorf("the reply reached %s: %t, want %t", session, got, want)
+		}
+	}
+	events := apitest.CountRows(t, f.Database, `select count(*) from events where type like 'thread.%'`)
+	f.FollowThread(t, "/api/v1", http.MethodDelete, root, apitest.AnswersSession)
+	f.FollowThread(t, "/api/v1", http.MethodPut, root, follower)
+	if now := apitest.CountRows(t, f.Database, `select count(*) from events where type like 'thread.%'`); now != events {
+		t.Errorf("a leave and a follow that stand already appended %d events, want none", now-events)
+	}
+}
+
 func TestOnlyACopySentForFollowingTheThreadSaysSo(t *testing.T) {
 	t.Parallel()
 	published := &apitest.RecordingOutboxPublisher{}
@@ -397,8 +493,8 @@ func TestAThreadFollowOfACommentItsCallerCannotReadAnswersAsAMissingOne(t *testi
 					method, hidden.Code, hidden.Body.String(), absent.Code, want)
 			}
 		}
-		if n := apitest.CountRows(t, f.Database, `select count(*) from comment_thread_follows`); n != 0 {
-			t.Fatalf("the refused writes left %d follow rows, want none", n)
+		if n := apitest.CountRows(t, f.Database, `select count(*) from graph_tuples where kind = 'followed_by'`); n != 0 {
+			t.Fatalf("the refused writes left %d follows, want none", n)
 		}
 	})
 }

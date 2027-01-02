@@ -32,27 +32,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type searchRecordAnswer struct {
-	ID             string                        `json:"id"`
-	SearchedAt     time.Time                     `json:"searched_at"`
-	Source         string                        `json:"source"`
-	CallerKind     string                        `json:"caller_kind"`
-	CallerID       string                        `json:"caller_id"`
-	Client         string                        `json:"client"`
-	Words          string                        `json:"words"`
-	KeywordsOnly   bool                          `json:"keywords_only"`
-	FallbackReason *string                       `json:"fallback_reason"`
-	TotalUS        int64                         `json:"total_us"`
-	EmbedUS        *int64                        `json:"embed_us"`
-	LessEmbedUS    int64                         `json:"less_embed_us"`
-	Status         string                        `json:"status"`
-	RealCaller     bool                          `json:"real_caller"`
-	Results        []map[string]json.RawMessage  `json:"results"`
-	OpenedHits     []map[string]json.RawMessage  `json:"opened_hits"`
-	Steps          []searchkit.SearchStepForTest `json:"steps"`
+	ID             string                       `json:"id"`
+	SearchedAt     time.Time                    `json:"searched_at"`
+	Source         string                       `json:"source"`
+	CallerKind     string                       `json:"caller_kind"`
+	CallerID       string                       `json:"caller_id"`
+	Client         string                       `json:"client"`
+	Words          string                       `json:"words"`
+	KeywordsOnly   bool                         `json:"keywords_only"`
+	FallbackReason *string                      `json:"fallback_reason"`
+	TotalUS        int64                        `json:"total_us"`
+	EmbedUS        *int64                       `json:"embed_us"`
+	LessEmbedUS    int64                        `json:"less_embed_us"`
+	Status         string                       `json:"status"`
+	RealCaller     bool                         `json:"real_caller"`
+	Results        []map[string]json.RawMessage `json:"results"`
+	OpenedHits     []map[string]json.RawMessage `json:"opened_hits"`
+	Steps          []searchkit.SearchStep       `json:"steps"`
 }
 
 type searchRecordsAnswer struct {
@@ -262,6 +264,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 		{Source: "/api/v2/search-results", CallerKind: "broker-token", CallerID: "alice", Client: "Bun/1.3.0", Fallback: "embed_failed", Status: "timed_out"},
 		{Source: "/api/v1/search/results", CallerKind: "session", CallerID: "session-0123456789abcdef", Client: "dispatch/0.0.0-dev (source)", KeywordsOnly: true, Status: "failed"},
 		{Source: "/api/v1/search", CallerKind: "token", CallerID: "bob", Client: "claude-envoy/0.3.0", Fallback: "meaning_timeout"},
+		{Source: "/api/v2/search", CallerKind: "session", CallerID: "session-0123456789abcdef", Client: "dispatch/1.5.0 (example-plugin)"},
 	}
 	started := time.Now().Add(-time.Hour)
 	for index := range records {
@@ -289,7 +292,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 		rows = append(rows, row{"client_prefix " + start, url.Values{"client_prefix": {start}},
 			func(record apitest.SeededSearchRecord) bool { return strings.HasPrefix(record.Client, start) }})
 	}
-	for _, source := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", "answerer"} {
+	for _, source := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", "/api/v2/search", "answerer"} {
 		rows = append(rows, row{"source " + source, url.Values{"source": {source}},
 			func(record apitest.SeededSearchRecord) bool { return record.Source == source }})
 	}
@@ -325,6 +328,22 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The sources that the table takes are those that the list's filter names: each address that searches, and the answer
+// runs. So no search is stored under a source that the list cannot find, and the list offers none that no row can hold.
+func TestTheTableOfSearchRecordsTakesTheSourcesThatItsListNames(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	now := time.Now().UTC()
+	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Format(time.RFC3339Nano)}}
+	named := func(source string) bool {
+		window.Set("source", source)
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-records?"+window.Encode(), nil, "bob").Code == http.StatusOK
+	}
+	storetest.HoldCheckRows(t, database, "search_records_source_check", storetest.StringCheckRows("source", named,
+		searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String(), searchorigin.V2Search.String(),
+		searchorigin.AnswererSource, "/api/v2/search/", "/api/v2/searches", "Answerer"))
 }
 
 // A reader who may see a record reads its words, filters, caller and client, and each result and

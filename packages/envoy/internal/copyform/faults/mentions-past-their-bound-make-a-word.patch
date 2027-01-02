@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -149,10 +149,6 @@
+@@ -166,10 +166,6 @@
  	body := f.common
- 	body.Body, body.MentionDedupeKeys = text, mentions
+ 	body.Body, body.MentionDedupeKeys, body.SourceProjects = text, mentions, sources
  	encoded, err := body.Encode(kind)
 -	if err != nil && len(body.MentionDedupeKeys) > 0 {
 -		body.MentionDedupeKeys = map[string]string{}

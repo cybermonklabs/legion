@@ -93,7 +93,9 @@ async function read<Body>(running: Fake, path: string): Promise<Body> {
   return (await (await fetch(`${running.url}${path}`)).json()) as Body;
 }
 
-function report(running: Fake): Promise<{ checked: number; offContract: string[] }> {
+function report(
+  running: Fake
+): Promise<{ checked: number; hidden: string[]; offContract: string[]; unanswered: string[] }> {
   return read(running, "/__fake/report");
 }
 
@@ -659,6 +661,7 @@ test("a successful answer at one MiB replays, and an answer one byte over preser
     const first = await sent();
     expect(first.status).toBe(201);
     expect((await first.arrayBuffer()).byteLength).toBe(expected);
+    const beforeReplay = await report(running);
     const second = await sent();
     expect(second.status).toBe(201);
     expect(second.headers.get("idempotency-replayed")).toBe("?1");
@@ -670,9 +673,37 @@ test("a successful answer at one MiB replays, and an answer one byte over preser
         code: "ANSWER_NOT_KEPT",
         error: expect.stringContaining("read what the request wrote"),
       });
+      expect((await report(running)).offContract).toEqual(beforeReplay.offContract);
     }
   }
   expect(calls).toBe(2);
+});
+
+test("an ordinary 201 with an answer-not-kept body is still off contract", async () => {
+  const running = fake({
+    ...shellScenario(),
+    endpoints: [
+      {
+        answer: () => ({
+          ...answers({ code: "ANSWER_NOT_KEPT", error: "Not a replay." }, 201),
+          headers: { "idempotency-replayed": "?1" },
+        }),
+        method: "POST",
+        path: "/api/v1/issues/{key}/comments",
+      },
+    ],
+  });
+  const response = await reply(running, { ask_id: LEASE_ASK, body: "An ordinary write." });
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({ code: "ANSWER_NOT_KEPT" });
+  expect(await report(running)).toEqual({
+    checked: 1,
+    hidden: [],
+    offContract: [
+      `POST ${REPLY_PATH} 201: the answer fails the contract's schema - data must have required property 'id'`,
+    ],
+    unanswered: [],
+  });
 });
 
 for (const [code, kept] of [
@@ -1069,7 +1100,7 @@ test("a reply the fake cannot place is unanswered, not invented", async () => {
   expect([...running.unanswered].sort()).toEqual(expectedReport);
 });
 
-test("a reply is attributed to the signed-in person and stays in that person's world", async () => {
+test("the installed reply credits the person signed in and reaches both readers of the ask", async () => {
   const running = fake();
   const signin = await fetch(`${running.url}/auth/_dev/signin?login=Bob`, { redirect: "manual" });
   expect(signin.status).toBe(302);
@@ -1090,7 +1121,10 @@ test("a reply is attributed to the signed-in person and stays in that person's w
       expect.objectContaining({ body: "Bob's reply" }),
     ],
   });
-  expect(thread.replies.map(({ body }) => body)).toEqual(["CI is green on the final head."]);
+  expect(thread.replies.map(({ body }) => body)).toEqual([
+    "CI is green on the final head.",
+    "Bob's reply",
+  ]);
 });
 
 test("ask reads order posted and seeded replies, and issue counts include each ask", async () => {
@@ -1164,22 +1198,6 @@ function put(running: Fake, path: string, body: string, headers: Record<string, 
     method: "PUT",
   });
 }
-
-test("a refusal takes the form of its operation: an undecoded v2 route refuses in plain JSON", async () => {
-  const running = fake();
-  const refuse = { code: "FORBIDDEN", error: "not yours", status: 403 };
-  await rule(running, { method: "PUT", path: "/api/v2/settings/delivery", refuse });
-  await rule(running, { method: "PUT", path: "/api/v2/settings/new-issue", refuse });
-
-  const plain = await put(running, "/api/v2/settings/delivery", "{}");
-  const problem = await put(running, "/api/v2/settings/new-issue", "{}");
-
-  expect(plain.status).toBe(403);
-  expect(plain.headers.get("content-type")).toStartWith("application/json");
-  expect(await plain.json()).toEqual({ code: "FORBIDDEN", error: "not yours" });
-  expect(problem.headers.get("content-type")).toBe("application/problem+json");
-  expect(await report(running)).toMatchObject({ offContract: [] });
-});
 
 test("an endpoint that refuses without writing releases its key, so a repeat runs again", async () => {
   let calls = 0;

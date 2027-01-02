@@ -17,6 +17,6 @@
  		origins:   origins,
 -		http:      redirects.Refused(client),
 +		http:      client,
- 		arm:       options.WaitArm,
+ 		arm:       arm,
  		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
  		address:   options.Address,
