@@ -42,6 +42,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const heldGroups = 4
+
 // endedBody says when the server has read a body to its end.
 type endedBody struct {
 	io.Reader

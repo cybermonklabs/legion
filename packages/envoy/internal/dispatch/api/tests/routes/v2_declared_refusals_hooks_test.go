@@ -4,7 +4,6 @@ package routes_test
 
 import (
 	"cmp"
-	"fmt"
 	"maps"
 	"net/http/httptest"
 	"slices"
@@ -21,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-const heldGroups = 4
+const heldParts = 8
 
 // Every /api/v2 row in the problem form is held to its policy (routeRefusalPolicy) by the
 // requests that reach it: each step's own request and the refusals the tour draws of each step (a
@@ -29,10 +28,26 @@ const heldGroups = 4
 // and tourRefusals). Each request carries a receiver of the violations its writes make (sendHeld),
 // so a handler that writes a code its row does not declare, or a layer that writes one the
 // document does not name for its row, fails the request's subtest, naming the route, the scope of
-// the write and the code. A row in the problem form that no request reaches fails too. The requests
-// run in heldGroups subtests beside each other, each on a route tour of its own, which keeps the
-// case within the 60-second cap of a Bazel test case. A row in the plain form is held to no policy.
-func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
+// the write and the code. A row in the problem form that no request reaches fails part 1. The
+// requests are dealt to heldParts top-level tests that run beside each other, each on a route tour
+// of its own. A row in the plain form is held to no policy.
+func TestEveryV2RowsHandlerIsHeldToItsRefusalsPart1(t *testing.T) { holdRefusalsPart(t, 0) }
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusalsPart2(t *testing.T) { holdRefusalsPart(t, 1) }
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusalsPart3(t *testing.T) { holdRefusalsPart(t, 2) }
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusalsPart4(t *testing.T) { holdRefusalsPart(t, 3) }
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusalsPart5(t *testing.T) { holdRefusalsPart(t, 4) }
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusalsPart6(t *testing.T) { holdRefusalsPart(t, 5) }
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusalsPart7(t *testing.T) { holdRefusalsPart(t, 6) }
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusalsPart8(t *testing.T) { holdRefusalsPart(t, 7) }
+
+func holdRefusalsPart(t *testing.T, part int) {
 	t.Parallel()
 	rows := map[string]core.ApiRouteForTest{}
 	for _, route := range apptest.ReadOnlyTable() {
@@ -51,45 +66,41 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 			first[step.Route()] = step
 		}
 	}
-	var unreached []string
-	for _, name := range slices.Sorted(maps.Keys(rows)) {
-		if _, stepped := first[name]; !stepped {
-			unreached = append(unreached, name)
-		}
-	}
-	if len(unreached) > 0 {
-		t.Errorf("no request of this test reaches %d /api/v2 rows in the problem form:\n\t%s\nGive each its step of the route tour.",
-			len(unreached), strings.Join(unreached, "\n\t"))
-	}
 	var refused []string
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
 		if _, held := first[name]; held {
 			refused = append(refused, name)
 		}
 	}
-	t.Logf("%d rows in the problem form, %d steps and %d routes of tourRefusals reach them", len(rows), len(steps), len(refused))
-
-	for group := range heldGroups {
-		t.Run(fmt.Sprintf("group %d of %d", group+1, heldGroups), func(t *testing.T) {
-			t.Parallel()
-			if len(steps) == 0 {
-				return
+	if part == 0 {
+		var unreached []string
+		for _, name := range slices.Sorted(maps.Keys(rows)) {
+			if _, stepped := first[name]; !stepped {
+				unreached = append(unreached, name)
 			}
-			tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-			for index := group; index < len(steps); index += heldGroups {
-				step := steps[index]
-				t.Run(step.NameMethod(), func(t *testing.T) { holdStep(t, tour, rows[step.Route()], step) })
-			}
-			for index := group; index < len(refused); index += heldGroups {
-				name := refused[index]
-				for _, refusal := range tourRefusals[name] {
-					t.Run(name+": "+refusal.Name, func(t *testing.T) {
-						tour, setup := first[name].SetupMethod(t, tour)
-						refuseHeld(t, tour, rows[name], refusal.Change(t, tour, setup), refusal.Code)
-					})
-				}
-			}
-		})
+		}
+		if len(unreached) > 0 {
+			t.Errorf("no request of this test reaches %d /api/v2 rows in the problem form:\n\t%s\nGive each its step of the route tour.",
+				len(unreached), strings.Join(unreached, "\n\t"))
+		}
+		t.Logf("%d rows in the problem form, %d steps and %d routes of tourRefusals reach them, in %d parts", len(rows), len(steps), len(refused), heldParts)
+	}
+	if len(steps) == 0 {
+		return
+	}
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	for index := part; index < len(steps); index += heldParts {
+		step := steps[index]
+		t.Run(step.NameMethod(), func(t *testing.T) { holdStep(t, tour, rows[step.Route()], step) })
+	}
+	for index := part; index < len(refused); index += heldParts {
+		name := refused[index]
+		for _, refusal := range tourRefusals[name] {
+			t.Run(name+": "+refusal.Name, func(t *testing.T) {
+				tour, setup := first[name].SetupMethod(t, tour)
+				refuseHeld(t, tour, rows[name], refusal.Change(t, tour, setup), refusal.Code)
+			})
+		}
 	}
 }
 
