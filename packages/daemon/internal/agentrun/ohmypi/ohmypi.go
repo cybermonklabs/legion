@@ -80,6 +80,7 @@ type OhMyPi struct {
 	compacted bool
 	own       *ownEnd // how the turn ended that Oh My Pi started itself, until Ending reads it
 	jobs      []agentrun.Job
+	unsaved   map[string]error // why the store refuses the rows of a conversation, by conversation
 }
 
 type ownEnd struct {
@@ -103,7 +104,7 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &OhMyPi{settings: settings, agentDir: agentDir, disk: rows.Disk{Sync: rows.Sync}, read: map[string]bool{}, paid: map[string]bool{}}
+	o := &OhMyPi{settings: settings, agentDir: agentDir, disk: rows.Disk{Sync: rows.Sync}, read: map[string]bool{}, paid: map[string]bool{}, unsaved: map[string]error{}}
 	storage := env[ompsessions.StorageVariable]
 	if storage == ompsessions.FileStorage && settings.SeesFiles {
 		if o.sessionsDir, err = ompdirs.SessionsDir(env, settings.Directory); err != nil {
@@ -231,6 +232,7 @@ func (o *OhMyPi) Background() []agentrun.Job {
 
 // Extension reads where a turn begins and ends that Oh My Pi starts itself, and the list of all background jobs
 // that run, which Oh My Pi sends after each change. The ID of a job starts again with each process of Oh My Pi.
+// It also reads what Oh My Pi says of its saves, which begins and ends no turn.
 func (o *OhMyPi) Extension(method string, params json.RawMessage) agentrun.Signal {
 	switch method {
 	case "_omp/turn/start":
@@ -259,6 +261,8 @@ func (o *OhMyPi) Extension(method string, params json.RawMessage) agentrun.Signa
 		defer o.mu.Unlock()
 		o.own = &end
 		return agentrun.Signal{Result: true}
+	case savesNotice:
+		o.readSaves(params)
 	}
 	return agentrun.Signal{}
 }
