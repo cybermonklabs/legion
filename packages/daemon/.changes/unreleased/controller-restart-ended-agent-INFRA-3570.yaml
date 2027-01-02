@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  An agent whose process ended while the daemon had stopped starting its issue's pod now shows as starting, with its relaunch waiting on the launch check, instead of running.
+  The controller's issue retry, pod delete or agent retry starts that relaunch at once, in its own project only, and a stop ends it.
+time: 2027-01-02T13:10:57Z
+custom:
+    Issue: INFRA-3570

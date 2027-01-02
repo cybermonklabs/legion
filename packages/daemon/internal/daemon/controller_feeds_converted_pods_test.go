@@ -284,7 +284,45 @@ func (p *podProject) order(path string, body any) controllerAnswer {
 	return controllerAnswer{status: status, body: bytes.TrimSpace(answer)}
 }
 
+func (p *controlledPods) endOf(name string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, pod := range p.byIncarnation {
+		if pod.name == name {
+			return pod.ended
+		}
+	}
+	return ""
+}
+
+func (p *podProject) startsNothingWhileEnded(t *testing.T, endedPod string, endedAfter time.Time, launchesBefore int) {
+	t.Helper()
+	died := p.p.rig.d.claim(p.architect).LastDeathAt
+	if died == nil || !died.After(endedAfter) || p.pods.endOf(endedPod) == "" || p.launches() != launchesBefore {
+		t.Fatalf("the daemon of %s shows the last death of the architect of %s at %v, though its pod %s ended %q after %s, and started %d new processes of it; "+
+			"want that end shown, its pod ended and no new process before the controller's order",
+			p.name(), p.key(), died, endedPod, p.pods.endOf(endedPod), endedAfter, p.launches()-launchesBefore)
+	}
+}
+
+func (p *podProject) startedOnceAfterItsPodEnded(t *testing.T, endedPod string, endedGeneration uint64, launchesBefore int, after string) {
+	t.Helper()
+	if testwait.Holds(secondStartShowsWithin, 50*time.Millisecond, func() bool { return p.launches() > launchesBefore+1 }) || p.launches() != launchesBefore+1 {
+		t.Errorf("%s the daemon of %s started %d architect processes of %s, want exactly one", after, p.name(), p.launches()-launchesBefore, p.key())
+	}
+	started := p.p.rig.architects[p.key()].launch.Generation
+	runsIn, _ := p.pods.live(p.key())
+	if end := p.pods.endOf(endedPod); end == "" || runsIn == "" || runsIn == endedPod || started <= endedGeneration {
+		t.Errorf("%s the old architect process of %s, of generation %d, ran in pod %s, which ended %q; the new one is of generation %d and runs in pod %q; "+
+			"want the old pod ended, then a later generation in a new pod", after, p.key(), endedGeneration, endedPod, end, started, runsIn)
+	}
+}
+
 const endedArchitectStartsWithin = 10 * time.Second
+
+const secondStartShowsWithin = time.Second
+
+const stoppedArchitectStaysWithin = 3 * time.Second
 
 func theControllerActsOnlyOnThePodsOfItsOwnProject(t *testing.T, own, other *podProject) {
 	t.Helper()
@@ -341,6 +379,7 @@ func theControllerActsOnlyOnThePodsOfItsOwnProject(t *testing.T, own, other *pod
 	})
 
 	ownPod, _ := own.pods.live(own.key())
+	deletedGeneration := own.p.rig.d.claim(own.architect).Generation
 	launchesBeforeDelete := own.launches()
 	t.Run("the own pod is deleted and its stop ends", func(t *testing.T) {
 		var deleted api.PodDeleteResponse
@@ -361,8 +400,19 @@ func theControllerActsOnlyOnThePodsOfItsOwnProject(t *testing.T, own, other *pod
 		}
 	})
 
+	t.Run("one new architect process starts after the delete, and only after its old pod ended", func(t *testing.T) {
+		own.startedOnceAfterItsPodEnded(t, ownPod, deletedGeneration, launchesBeforeDelete, "after the controller of "+own.name()+" deleted the pod of "+own.key()+",")
+	})
+
+	retriedPod, _ := own.pods.live(own.key())
+	retriedGeneration := own.p.rig.d.claim(own.architect).Generation
+	retriedEndAfter := time.Now()
 	own.podFailsThreeTimes(true)
 	launchesBeforeRetry := own.launches()
+	t.Run("the ended architect starts nothing before the controller's retry of its issue", func(t *testing.T) {
+		own.startsNothingWhileEnded(t, retriedPod, retriedEndAfter, launchesBeforeRetry)
+	})
+
 	t.Run("the own stopped issue goes on after the controller's retry", func(t *testing.T) {
 		var retried api.IssueRetryResponse
 		retryOwn := own.order("/legion/v1/issues/retry", api.IssueRetryRequest{GrantID: own.grant, Issue: own.key()})
@@ -377,6 +427,38 @@ func theControllerActsOnlyOnThePodsOfItsOwnProject(t *testing.T, own, other *pod
 			t.Fatalf("the daemon of %s started no new architect process of %s within %s after its controller let the stopped issue go on",
 				own.name(), own.key(), endedArchitectStartsWithin)
 		}
+	})
+
+	t.Run("one new architect process starts after the controller's retry of its issue, and only after its old pod ended", func(t *testing.T) {
+		own.startedOnceAfterItsPodEnded(t, retriedPod, retriedGeneration, launchesBeforeRetry, "after the controller of "+own.name()+" retried its issue "+own.key()+",")
+	})
+
+	agentPod, _ := own.pods.live(own.key())
+	agentGeneration := own.p.rig.d.claim(own.architect).Generation
+	agentEndAfter := time.Now()
+	own.podFailsThreeTimes(true)
+	launchesBeforeAgentRetry := own.launches()
+	t.Run("the ended architect starts nothing before the controller's retry of it", func(t *testing.T) {
+		own.startsNothingWhileEnded(t, agentPod, agentEndAfter, launchesBeforeAgentRetry)
+	})
+
+	t.Run("the controller's retry of its ended architect ends the stop", func(t *testing.T) {
+		retryAgent := own.order("/legion/v1/agents/retry", api.ClaimRequest{GrantID: own.grant, Claim: string(own.architect)})
+		if retryAgent.status < 200 || retryAgent.status >= 300 || own.stopped() {
+			t.Fatalf("the controller of %s restarting the ended architect %s of its stopped issue %s = %d %s with the stop standing %t, want 2xx and no stop",
+				own.name(), own.architect, own.key(), retryAgent.status, retryAgent.body, own.stopped())
+		}
+	})
+
+	t.Run("the ended architect starts again after the controller's retry of it", func(t *testing.T) {
+		if !own.startsAgainWithin(endedArchitectStartsWithin, launchesBeforeAgentRetry) {
+			t.Fatalf("the daemon of %s started no new architect process of %s within %s after its controller retried the ended architect %s",
+				own.name(), own.key(), endedArchitectStartsWithin, own.architect)
+		}
+	})
+
+	t.Run("one new architect process starts after the controller's retry of it, and only after its old pod ended", func(t *testing.T) {
+		own.startedOnceAfterItsPodEnded(t, agentPod, agentGeneration, launchesBeforeAgentRetry, "after the controller of "+own.name()+" retried the architect "+string(own.architect)+",")
 	})
 
 	t.Run("a retry of each stopped issue names none of the other project", func(t *testing.T) {
@@ -395,6 +477,35 @@ func theControllerActsOnlyOnThePodsOfItsOwnProject(t *testing.T, own, other *pod
 		if retryOwnOther.status != http.StatusOK || json.Unmarshal(retryOwnOther.body, &retried) != nil || !slices.Equal(retried.Issues, []string{other.key()}) || other.stopped() {
 			t.Errorf("the controller of %s restarting its stopped issue %s = %d %s with the stop standing %t, want 200 naming %s and no stop",
 				other.name(), other.key(), retryOwnOther.status, retryOwnOther.body, other.stopped(), other.key())
+		}
+	})
+
+	own.podFailsThreeTimes(true)
+	launchesBeforeBacklog := own.launches()
+	t.Run("a person's Backlog move stops the own issue and queues its ended architect", func(t *testing.T) {
+		own.p.rig.setStatus(own.key(), "backlog")
+		queued := string(api.ClaimWordOf(supervise.StateQueued))
+		testwait.Eventually(t, "the daemon of "+own.name()+" to record the person's stop of "+own.key()+" and show its architect "+queued, func() bool {
+			return own.p.rig.record(own.key()).StoppedBy == own.key() && own.p.rig.d.claim(own.architect).State == queued
+		})
+	})
+
+	t.Run("no architect starts after the Backlog move, though the controller retries the issue and the architect", func(t *testing.T) {
+		for _, order := range []struct {
+			path string
+			body any
+		}{
+			{"/legion/v1/issues/retry", api.IssueRetryRequest{GrantID: own.grant, Issue: own.key()}},
+			{"/legion/v1/agents/retry", api.ClaimRequest{GrantID: own.grant, Claim: string(own.architect)}},
+		} {
+			if answer := own.order(order.path, order.body); answer.status >= 500 {
+				t.Errorf("the controller of %s on %s after the person's Backlog move of %s = %d %s, want an answer that is no server failure",
+					own.name(), order.path, own.key(), answer.status, answer.body)
+			}
+		}
+		if testwait.Holds(stoppedArchitectStaysWithin, 50*time.Millisecond, func() bool { return own.launches() != launchesBeforeBacklog }) {
+			t.Errorf("the daemon of %s started %d architect processes of %s after a person moved it to Backlog and its controller retried it, want none within %s",
+				own.name(), own.launches()-launchesBeforeBacklog, own.key(), stoppedArchitectStaysWithin)
 		}
 	})
 }
