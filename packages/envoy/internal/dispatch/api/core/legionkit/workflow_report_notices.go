@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -121,11 +122,12 @@ func reportNoticeBody(ctx context.Context, tx pgx.Tx, key reportNoticeKey, code,
 			if err != nil {
 				return "", err
 			}
-			sight, err := noticeSightOf(ctx, tx, reader, workflow)
+			named := pullsNamedIn(reason)
+			sight, err := noticeSightOf(ctx, tx, reader, workflow, named...)
 			if err != nil {
 				return "", err
 			}
-			if !sight.cut.Empty() {
+			if sight.cut.FindsHidden() || slices.ContainsFunc(named, func(pull workflowstore.PullReference) bool { return !sight.Names(pull) }) {
 				reason = ""
 			}
 		}

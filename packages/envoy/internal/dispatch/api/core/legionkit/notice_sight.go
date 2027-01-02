@@ -3,6 +3,8 @@ package legionkit
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,12 +68,23 @@ func (sight NoticeSight) Revision(commit string) string {
 // Pulls is the addresses of pulls, each an owner/name#number, behind before, and nothing where one of them is hidden.
 func (sight NoticeSight) Pulls(before string, pulls []string) string {
 	for _, address := range pulls {
-		repository, digits, _ := strings.Cut(address, "#")
-		if number, err := strconv.Atoi(digits); err == nil && sight.cut.Hidden(repository, number) {
+		if slices.ContainsFunc(pullsNamedIn(address), func(pull workflowstore.PullReference) bool { return !sight.Names(pull) }) {
 			return ""
 		}
 	}
 	return before + "`" + strings.Join(pulls, "`, `") + "`"
+}
+
+var namedPull = regexp.MustCompile(`(?i)(?:([a-z0-9][a-z0-9_.-]*/[a-z0-9_.-]+))?(?:#|/pull/)([0-9]+)`)
+
+func pullsNamedIn(text string) []workflowstore.PullReference {
+	var pulls []workflowstore.PullReference
+	for _, match := range namedPull.FindAllStringSubmatch(text, -1) {
+		if number, err := strconv.Atoi(match[2]); err == nil {
+			pulls = append(pulls, workflowstore.PullReference{Repository: match[1], Number: number})
+		}
+	}
+	return pulls
 }
 
 // Names reports whether a text may name a pull request.

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -121,11 +123,53 @@ func TestANoticeTellsNothingOfAPullRequestThatAReaderMayNotSee(t *testing.T) {
 			requireNotice(t, w.notices(t), "Tester report `"+w.receipt.ID+"`", test.want)
 		})
 	}
+	for name, hidden := range map[string]int{
+		"a tester waits for a branch of two pull requests":                       0,
+		"a tester waits for a branch of two pull requests, the first is hidden":  apitest.SettlementPull,
+		"a tester waits for a branch of two pull requests, the second is hidden": apitest.SettlementPull + 1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := branchPullFixture(t, "work", "open")
+			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+1, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+			apitest.SeedExec(t, f.Database, "put a second pull request on the branch of work", `update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`,
+				apitest.SettlementRepo, apitest.SettlementPull+1, "legion/"+f.Issue.Key+".work")
+			recordArchitect(t, f.TaskWorkflowRig, f.Worker(t, "session-hidden-choice-architect").Token)
+			reportWithoutPull(t, f)
+			receipt := testAtHead(t, f, 1)
+			if hidden != 0 {
+				linkPull(t, f.TaskWorkflowRig, concealedIssue(t, f.TaskWorkflowRig), fmt.Sprintf("https://github.com/%s/pull/%d", apitest.SettlementRepo, hidden))
+			}
+			var received time.Time
+			if err := f.Database.Pool.QueryRow(t.Context(), `select received_at from workflow_run_reports where issue_key = $1 and id = $2`,
+				f.Issue.Key, receipt).Scan(&received); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := api.NoticeTesterWaitsForTest(testwait.Context(t), *api.ServerDepsForTest(f.Served), received.Add(testerWaitTenMinutes), time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			named := fmt.Sprintf(": `%[1]s#%[2]d`, `%[1]s#%[3]d`", apitest.SettlementRepo, apitest.SettlementPull, apitest.SettlementPull+1)
+			if hidden != 0 {
+				named = ""
+			}
+			notices := strings.Join(systemNotices(t, f.TaskWorkflowRig), "\n")
+			if want := "so Dispatch takes none of them for it" + named + "."; strings.Count(notices, want) != 1 {
+				t.Errorf("the notice lacks %q: %q", want, notices)
+			}
+		})
+	}
 	for name, test := range map[string]struct {
 		hide func(*testing.T, testserver.TaskWorkflowRig)
+		gave string
+		tell bool
 		want func(issue string) string
 	}{
 		"a report on a hidden pull request was refused": {hide: hideSettlementPull, want: func(issue string) string { return " for " + issue + ", attempt " }},
+		"a report was refused for a hidden pull request of other work": {hide: func(t *testing.T, rig testserver.TaskWorkflowRig) {
+			linkPull(t, rig, concealedIssue(t, rig), "https://github.com/acme/other-work/pull/99")
+		}, gave: "The branch is that of acme/other-work#99.", want: func(issue string) string { return " for " + issue + ", attempt " }},
+		"a report was refused for a visible pull request of other work": {hide: func(t *testing.T, rig testserver.TaskWorkflowRig) { concealedIssue(t, rig) },
+			gave: "The branch is that of acme/other-work#99.", tell: true, want: func(issue string) string { return " for " + issue + ", attempt " }},
 		"a report on an issue of a hidden project was refused": {hide: func(t *testing.T, rig testserver.TaskWorkflowRig) {
 			team := testserver.DefaultDependencyIssue(t, rig.RouteTour)
 			recordArchitect(t, team, "session-hidden-refusal-team")
@@ -143,6 +187,10 @@ func TestANoticeTellsNothingOfAPullRequestThatAReaderMayNotSee(t *testing.T) {
 			refused := f.Serve(f.RequestWithRepositoryID(t, uuid.NewString(), repositoryID+1))
 			reason := apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT").Error
 			test.hide(t, f.TaskWorkflowRig)
+			if test.gave != "" {
+				reason = test.gave
+				apitest.SeedExec(t, f.Database, "the refusal names other work", `update workflow_run_report_notices set reason = $2 where issue_key = $1`, f.Issue.Key, reason)
+			}
 			if err := api.ServerSettleOwedDeliveriesForTest(f.Served, t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -155,8 +203,8 @@ func TestANoticeTellsNothingOfAPullRequestThatAReaderMayNotSee(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireNotice(t, notices, "Dispatch refused the saved report"+test.want(f.Issue.Key), "(RUN_REPORT_CONFLICT).")
-			if strings.Contains(strings.Join(notices, "\n"), reason) {
-				t.Errorf("the notice gives a reason that can name the hidden work: %q", notices)
+			if told := strings.Contains(strings.Join(notices, "\n"), reason); told != test.tell {
+				t.Errorf("the notice gives the reason: %t, want %t, since it can name the work: %q", told, test.tell, notices)
 			}
 		})
 	}
