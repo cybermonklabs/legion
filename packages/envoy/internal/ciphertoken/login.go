@@ -56,7 +56,7 @@ func (r *BrokerRefusal) cause() error {
 		return ErrNoLoginRoute
 	case r.Code == "ACCOUNT_NOT_LISTED", r.Code == oauthwire.AccountLacksPower:
 		return ErrNotTheLoginsAccount
-	case r.Code == "HOLD_UNCHECKABLE":
+	case r.Code == "HOLD_UNREADABLE":
 		return oauthwire.ErrHoldUncheckable
 	}
 	return ErrBrokerUnreachable
@@ -91,10 +91,6 @@ func (r *LoginReader) accountWithin(ctx context.Context) (string, error) {
 // "" from a broker that does not name one. It tells the broker what is left until the deadline of ctx once it has
 // the token of its account, and asks nothing where nothing is left.
 func (r *LoginReader) Read(ctx context.Context, token string) (answer Introspection, database string, err error) {
-	account, err := r.accountWithin(ctx)
-	if err != nil {
-		return Introspection{}, "", fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
-	}
 	left := introspectTimeout
 	if deadline, bounded := ctx.Deadline(); bounded {
 		left = deadline.Sub(r.clock.Now())
@@ -102,6 +98,10 @@ func (r *LoginReader) Read(ctx context.Context, token string) (answer Introspect
 	left = min(left-loginTravel, oauthwire.MaxLoginLeft)
 	if left < time.Millisecond {
 		return Introspection{}, "", fmt.Errorf("%w: no time is left to ask it", ErrBrokerUnreachable)
+	}
+	account, err := r.accountWithin(ctx)
+	if err != nil {
+		return Introspection{}, "", fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
 	question, err := r.question(ctx, account, LoginIntrospectPath, url.Values{
 		"token": {token}, oauthwire.FormLeft: {strconv.FormatInt(left.Milliseconds(), 10)},
