@@ -153,6 +153,11 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 				payload := object(t, event, "payload")
 				payload["number"], payload["merge"] = 45, "3333333333333333333333333333333333333333"
 			})},
+		{name: DeployRecordedEventType, eventType: DeployRecordedEventType, want: "DispatchDeployRecorded", pair: deployRecordedPair,
+			fields: []string{"Seq", "Commit"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				object(t, event, "payload")["commit"] = "3333333333333333333333333333333333333333"
+			})},
 		{name: "issue.stopped", eventType: StopReachedEventType, want: "StopReached", pair: stopReachedPair,
 			fields: []string{"By", "BySeq"},
 			diverge: storedWith(func(t *testing.T, event map[string]any) {
@@ -403,6 +408,25 @@ func pullFinalizedPair(t *testing.T) capturedPair {
 		event["payload"] = map[string]any{
 			"repository": "acme/widgets", "number": 44, "state": "merged", "protected": true,
 			"merge": "2222222222222222222222222222222222222222",
+		}
+	})
+	envelope := editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair = pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
+}
+
+func deployRecordedPair(t *testing.T) capturedPair {
+	t.Helper()
+	pair := readBackPair(t, "issue-updated")
+	subject := "notifications.dispatch.issue.ACME-1." + DeployRecordedEventType
+	event := editedJSON(t, pair.event, func(event map[string]any) {
+		event["type"] = DeployRecordedEventType
+		event["payload"] = map[string]any{
+			"repo": "acme/widgets", "program": "widgets-api", "commit": "2222222222222222222222222222222222222222",
+			"deployed_at": "2026-12-20T10:00:00Z", "source": "route",
 		}
 	})
 	envelope := editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {

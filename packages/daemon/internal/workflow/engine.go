@@ -227,6 +227,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return intake.Result{}, e.readDeliveryChecks(ctx, tx, fact.Key, record.OutstandingDeliveryCheckRead{
 			Repository: fact.Repository, PullRequest: fact.PullRequest, MergeCommit: fact.MergeCommit, OnlyWithResult: true,
 		})
+	case intake.DispatchDeployRecorded:
+		return e.deployRecorded(ctx, tx, fact)
 	case intake.RetroReport:
 		return e.retroReported(ctx, tx, fact)
 	case intake.ListenerWake:

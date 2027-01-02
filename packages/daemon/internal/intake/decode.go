@@ -487,7 +487,7 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"check.state_changed",
 	report.Event,
 	"result.recorded", "result.retracted", "result.superseded",
-	PullRequestFinalizedEventType,
+	PullRequestFinalizedEventType, DeployRecordedEventType,
 	StopReachedEventType,
 })
 
@@ -805,6 +805,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		return DispatchPullRequestFinalized{Key: event.IssueKey, Repository: pull.Repository, PullRequest: pull.Number, MergeCommit: pull.Merge}, nil
+	case DeployRecordedEventType:
+		return decodeDeployRecorded(event, unread)
 	case "result.recorded", "result.retracted", "result.superseded":
 		var result struct {
 			ResultID       string `json:"result_id"`
@@ -902,6 +904,24 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 	}
 	fact.Check, fact.State = *payload.Check, *payload.State
 	return fact, nil
+}
+
+func decodeDeployRecorded(event dispatchEvent, unread *[]string) (Fact, error) {
+	var deploy struct {
+		Repo       string    `json:"repo"`
+		Program    string    `json:"program"`
+		Commit     string    `json:"commit"`
+		DeployedAt time.Time `json:"deployed_at"`
+	}
+	if err := json.Unmarshal(event.Payload, &deploy); err != nil {
+		return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
+	}
+	if deploy.Repo == "" || deploy.Program == "" || !commitid.Valid(deploy.Commit) || deploy.DeployedAt.IsZero() {
+		*unread = append(*unread, fmt.Sprintf("%s names no repository, program, deploy time or commit of %s", event.Type, commitid.Words))
+		return nil, nil
+	}
+	return DispatchDeployRecorded{Key: event.IssueKey, Seq: event.Seq, Repo: deploy.Repo, Program: deploy.Program, Commit: deploy.Commit,
+		DeployedAt: deploy.DeployedAt.UTC()}, nil
 }
 
 func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {

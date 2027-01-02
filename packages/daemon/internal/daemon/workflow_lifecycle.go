@@ -96,7 +96,8 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 }
 
 func (w *workflowRuntime) offerIssueWithVerification(ctx context.Context, hint intake.IssueHint, guard func() error, complete func(error)) bool {
-	if (hint.Kind != "result.recorded" && hint.Kind != intake.PullRequestFinalizedEventType) || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
+	if (hint.Kind != "result.recorded" && hint.Kind != intake.PullRequestFinalizedEventType && hint.Kind != intake.DeployRecordedEventType) ||
+		!claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return w.taskIssues.offerIssue(ctx, hint, guard, complete)
 	}
 	return w.taskIssues.offerIssue(ctx, hint, func() error {
@@ -121,7 +122,7 @@ func (w *workflowRuntime) applyVerificationEvent(ctx context.Context, hint intak
 	if err != nil {
 		return err
 	}
-	var source string
+	source, woken := "", record.OutboxKindOutstandingDeliveryCheckRead
 	switch fact := fact.(type) {
 	case intake.DispatchResultChanged:
 		if !fact.DirectVerification {
@@ -130,12 +131,14 @@ func (w *workflowRuntime) applyVerificationEvent(ctx context.Context, hint intak
 		source = "direct-verification-result"
 	case intake.DispatchPullRequestFinalized:
 		source = "verification-pull-finalized"
+	case intake.DispatchDeployRecorded:
+		source, woken = "deploy-recorded", record.OutboxKindNotice
 	default:
 		return nil
 	}
 	_, err = intake.ApplyFact(ctx, w.pool, source, intake.DispatchEventID(hint.Event), fact, w.engine)
 	if err == nil {
-		w.wakeOutbox(hint.Issue, record.OutboxKindOutstandingDeliveryCheckRead)
+		w.wakeOutbox(hint.Issue, woken)
 	}
 	return err
 }

@@ -226,12 +226,15 @@ var validNoticeKinds = []NoticeKind{
 	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice, TreeStalledNotice,
 	HookPromptUndeliveredNotice,
 	ClosedCheckFailedNotice,
-	OwnerStepNotice, VerificationBranchEntryNotice, ProductionVerificationEndedNotice,
+	OwnerStepNotice, VerificationBranchEntryNotice, ProductionVerificationEndedNotice, DeployRecordedNotice,
 }
 
 const RefreshHeldNotice NoticeKind = "refresh-held"
 const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
 const ProductionVerificationEndedNotice NoticeKind = "production-verification-ended"
+
+// DeployRecordedNotice tells an issue's architect of a deploy that Dispatch recorded on the issue.
+const DeployRecordedNotice NoticeKind = "deploy-recorded"
 
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 

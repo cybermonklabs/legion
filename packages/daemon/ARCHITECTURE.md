@@ -390,6 +390,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
+- A `deploy.recorded` event of an issue that the workflow runs queues one `deploy-recorded` notice for the architect that owns the issue, and starts no tester: that architect decides whether a tester runs on the deploy (`Engine.deployRecorded`).
+  The notice is queued once for each deploy, its commit and time, because delivery is at least once and unordered: another event of a deploy that was queued, and a deploy older than the newest one queued for the same program, queue nothing.
+  The engine keeps only the deploys at the newest time queued for each issue, repository and program, so two deploys recorded at one time are each queued once.
+  A deploy notice whose architect will not hold its role again waits for the next architect while the tree runs, as a production verification notice does.
+
 - Each reader of a durable consumer opens one pull at a time, for one message, so the time a message has to be acknowledged starts at its delivery.
   It opens the next pull once it has handled the message or handed it on, so it can have several in hand.
   The Dispatch reader hands its messages to two workers, and a reader that gets a kept role wake hands it to the queue of its issue.
@@ -1453,7 +1458,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The role's claim and recorded step set the scope of its workflow operations.
   The controller gets its own part plus `common.md` and its headless or terminal launch part.
   A repository's `.legion/roles/<role>.md` for a built-in role overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
-  Both architects keep the root goal-check instructions in `architect-operations.md`, even under `mode: replace`.
+  Both architects keep the root goal-check and recorded-deploy instructions in `architect-operations.md`, even under `mode: replace`.
   The task brief or the daemon's refusal supplies the submission or report requirements that the runtime enforces.
   Repository role files cannot remove that text.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails;

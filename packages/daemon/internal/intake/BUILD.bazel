@@ -121,6 +121,7 @@ go_test(
         "decode_node_changed_test.go",
         "decode_result_test.go",
         "decode_stop_reached_test.go",
+        "deploy_recorded_decode_test.go",
         "dispatch_readback_failure_test.go",
         "dispatch_readback_inventory_test.go",
         "dispatch_readback_rig_test.go",

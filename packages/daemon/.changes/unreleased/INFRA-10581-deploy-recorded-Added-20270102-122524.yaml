@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The daemon reads Dispatch's `deploy.recorded` event of an issue (the new fact
+  `intake.DispatchDeployRecorded`) and queues a `deploy-recorded` notice for the architect that
+  owns the issue. The notice names the deploy's repository, program, commit and time. The daemon
+  starts no tester: the notice and the architect's role text say that the architect decides whether
+  one fresh tester runs the issue's live checks on a deploy whose commit holds the issue's last
+  planned merge, at most one for each deploy. The notice is queued once for each deploy: another
+  event of a deploy already queued, and a deploy older than the newest one queued for the same
+  program, queue nothing, and the log line `workflow: a recorded deploy is not told to the
+  architect` gives the reason. When the architect will not hold its role again, the notice waits for
+  the next one while the tree runs. An event whose issue key is not the key of its topic is refused.
+time: 2027-01-02T12:25:24Z
+custom:
+  Issue: INFRA-10581
