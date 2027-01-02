@@ -117,10 +117,9 @@ func TestSamplerProvesTheCapturedProductSettings(t *testing.T) {
 	for _, row := range []struct {
 		name, environment string
 		live, horizon     int64
-		roleDelivery      string
 	}{
-		{"unset", `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":null}`, int64(5 * time.Minute), int64(time.Hour), "listener"},
-		{"overrides", `{"ENVOY_SESSION_LIVE_WINDOW":"30m","ENVOY_SESSION_GONE_HORIZON":"3h","DISPATCH_ROLE_DELIVERY":"service"}`, int64(30 * time.Minute), int64(3 * time.Hour), "service"},
+		{"unset", `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}`, int64(5 * time.Minute), int64(time.Hour)},
+		{"overrides", `{"ENVOY_SESSION_LIVE_WINDOW":"30m","ENVOY_SESSION_GONE_HORIZON":"3h"}`, int64(30 * time.Minute), int64(3 * time.Hour)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -142,13 +141,12 @@ func TestSamplerProvesTheCapturedProductSettings(t *testing.T) {
 					Live    int64 `json:"live_ns"`
 					Horizon int64 `json:"horizon_ns"`
 				} `json:"effective_windows"`
-				EffectiveRoleDelivery string `json:"effective_role_delivery"`
 			}
 			if err := json.Unmarshal(stdout.Bytes(), &proof); err != nil {
 				t.Fatal(err)
 			}
 			if proof.Schema != 1 || proof.API != "outbox.OldestOwed" || proof.Commit != commit || proof.ProductCommit != commit ||
-				proof.EffectiveWindows.Live != row.live || proof.EffectiveWindows.Horizon != row.horizon || proof.EffectiveRoleDelivery != row.roleDelivery {
+				proof.EffectiveWindows.Live != row.live || proof.EffectiveWindows.Horizon != row.horizon {
 				t.Fatalf("configuration proof = %s", stdout.Bytes())
 			}
 			raw, err := json.Marshal(proof.ProductEnvironment)
@@ -175,13 +173,11 @@ func TestSamplerRefusesUnprovedOrInvalidProductSettingsBeforeCredentials(t *test
 	}
 	for _, row := range []struct{ body, refusal string }{
 		{`{}`, "product commit"},
-		{`{"product_commit":"` + strings.Repeat("b", 40) + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":null}}`, "product commit"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"DISPATCH_ROLE_DELIVERY":null}`), "no captured value for ENVOY_SESSION_GONE_HORIZON"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"","ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":null}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"bad","ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":null}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":"0s","DISPATCH_ROLE_DELIVERY":null}`), "duration for ENVOY_SESSION_GONE_HORIZON"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}`), "no captured value for DISPATCH_ROLE_DELIVERY"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":"Service"}`), `DISPATCH_ROLE_DELIVERY="Service" (expected listener, service or unset)`},
+		{`{"product_commit":"` + strings.Repeat("b", 40) + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}}`, "product commit"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null}`), "no captured value for ENVOY_SESSION_GONE_HORIZON"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"","ENVOY_SESSION_GONE_HORIZON":null}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"bad","ENVOY_SESSION_GONE_HORIZON":null}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
+		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":"0s"}`), "duration for ENVOY_SESSION_GONE_HORIZON"},
 	} {
 		path := filepath.Join(t.TempDir(), "outbox-sampler.json")
 		if err := os.WriteFile(path, []byte(row.body), 0o600); err != nil {

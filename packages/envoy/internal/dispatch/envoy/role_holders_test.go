@@ -76,18 +76,23 @@ func TestTheRoleServiceTellsAReaderWhoHoldsARole(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{role: session}, held.Holders)
 	require.Empty(t, held.Unreadable)
-	all, err := reader.ListenerServesAll(t.Context())
-	require.NoError(t, err)
-	require.False(t, all, "the listener serves every role")
 	require.Empty(t, logged.Records())
 
 	roleservicetest.Give(t, roleservicetest.At(url)(t), roleservicetest.ByListener)
-	testwait.Until(t, "the role service to say that the listener serves every role", func() (error, bool) {
-		all, err := reader.ListenerServesAll(t.Context())
-		return err, all
+	testwait.Until(t, "the role service to say that it cannot name the holder of a role that the listener serves", func() (error, bool) {
+		_, err := reader.Holder(t.Context(), role)
+		return err, errors.Is(err, envoy.ErrUnavailable)
 	})
-	_, err = reader.Holder(t.Context(), role)
-	require.ErrorIs(t, err, envoy.ErrUnavailable, "the holder of a role that the listener serves")
+}
+
+func TestAClientWithoutARoleReaderCannotSayWhoHoldsARole(t *testing.T) {
+	t.Parallel()
+	client := envoy.New("http://127.0.0.1:1")
+	_, err := client.Role(t.Context(), "INFRA.reviewer")
+	require.ErrorIs(t, err, envoy.ErrUnavailable)
+	require.ErrorIs(t, err, envoy.ErrUnreachable)
+	_, err = client.Role(t.Context(), "no role")
+	require.ErrorIs(t, err, envoy.ErrNoRoleHolder)
 }
 
 func TestAClientWithARoleReaderNeverAsksTheListenerWhoHoldsARole(t *testing.T) {

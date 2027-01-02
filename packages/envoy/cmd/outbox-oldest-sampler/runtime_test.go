@@ -139,7 +139,7 @@ func TestSamplerAppliesCapturedWindowsToTheActualRead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":`+row.live+`,"ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":null}`)
+			got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":`+row.live+`,"ENVOY_SESSION_GONE_HORIZON":null}`)
 			if got.Error != nil || got.copiesOf("role_forward") != row.roleCopies || got.ReadDuration == nil || got.ReadDuration.Postgres <= 0 {
 				t.Fatalf("sampler's actual reading = %+v, want %d role copies with SQL timing", got, row.roleCopies)
 			}
@@ -147,10 +147,7 @@ func TestSamplerAppliesCapturedWindowsToTheActualRead(t *testing.T) {
 	}
 }
 
-// The mention of a comment is kept for a role, and the session that the issue's route names has held that role
-// since the send. Where the product sends to roles through the role service, that mention comes to the session
-// and its copy of the comment is skipped. Through the listener the copy is still owed.
-func TestSamplerAppliesTheCapturedRoleDeliveryToTheActualRead(t *testing.T) {
+func TestSamplerCountsNoCopyBesideAMentionThatWaitsForItsSessionsRole(t *testing.T) {
 	t.Parallel()
 	const comment = "00000000-0000-0000-0000-000000000001"
 	database := storetest.Open(t)
@@ -170,19 +167,8 @@ func TestSamplerAppliesTheCapturedRoleDeliveryToTheActualRead(t *testing.T) {
 		`update issues set last_seq = 1 where key = 'TT-1'`,
 	)
 	url := startNATSWithReviewer(t, "ses_reader", time.Now())
-	for _, row := range []struct {
-		name, delivery string
-		copies         int
-	}{
-		{"captured unset", "null", 1},
-		{"captured service", `"service"`, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":`+row.delivery+`}`)
-			if got.Error != nil || got.copiesOf("owner_topic") != 1 || got.copiesOf("session") != row.copies {
-				t.Fatalf("sampler's actual reading = %+v, want the owner's topic and %d copies for the session", got, row.copies)
-			}
-		})
+	got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}`)
+	if got.Error != nil || got.copiesOf("owner_topic") != 1 || got.copiesOf("session") != 0 {
+		t.Fatalf("sampler's actual reading = %+v, want the owner's topic and no copy for the session", got)
 	}
 }
