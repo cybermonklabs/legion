@@ -128,6 +128,35 @@ func TestCompareAdmission(t *testing.T) {
 	}
 }
 
+// TestTheSortKeyOfAnAdmissionOrdersAsCompareAdmission holds the byte order of two sort keys to
+// CompareAdmission, over each pair of a set whose boards, times and keys start with one another.
+func TestTheSortKeyOfAnAdmissionOrdersAsCompareAdmission(t *testing.T) {
+	var bases []Base
+	for _, board := range []string{"", "Z", "a", "a0", "aZ"} {
+		for _, key := range []string{"A-1", "A-10", "AB-1"} {
+			first := own(key, board, 0)
+			second := first
+			second.CreatedAt = first.CreatedAt.Add(time.Microsecond).In(time.FixedZone("west", -3600))
+			bases = append(bases, first, second)
+		}
+	}
+	var admissions []Admission
+	for _, standing := range []Standing{{Eligible: true}, {Active: true}, {Active: true, Eligible: true}} {
+		for index, base := range bases {
+			for _, effective := range []Base{base, bases[0], bases[index/2], bases[len(bases)-1-index]} {
+				admissions = append(admissions, Admission{Ranked: Ranked{Own: base, Effective: effective}, Standing: standing})
+			}
+		}
+	}
+	for _, a := range admissions {
+		for _, b := range admissions {
+			if got, want := Order(strings.Compare(a.SortKey(), b.SortKey())), CompareAdmission(a, b); got != want {
+				t.Fatalf("the sort keys %q and %q compare as %v, and the admissions as %v", a.SortKey(), b.SortKey(), got, want)
+			}
+		}
+	}
+}
+
 func TestOneRankHasOneOrderWhateverOrderItsIssuesAreReadIn(t *testing.T) {
 	data := buildTestLoaded(own("CORE-1", "m", 0), own("CORE-2", "m", 1), own("CORE-3", "m", 2))
 	data.standing = map[string]Standing{
