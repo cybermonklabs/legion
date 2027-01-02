@@ -888,24 +888,16 @@ func (f *fold) taskProgress(l line, output toolOutput) {
 		if task.ID == "" || kid == nil && task.Agent == "" {
 			continue
 		}
-<<<<<<< HEAD
-		kid = f.addKid(task.ID, l.at)
+		kid = f.addKid(task.ID, l.came)
 		if !kid.own {
 			kid.name(task.Description, task.Agent)
 			state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
 			if state = cmp.Or(state, "incomplete"); state != kid.state {
-				kid.set(state, l.at)
+				kid.set(state, l.came)
 			}
 		}
 		if i < len(output.Details.Progress) {
 			kid.progress(l.update.ToolCallID, task)
-=======
-		kid = f.addKid(task.ID, l.came)
-		kid.name(task.Description, task.Agent)
-		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
-		if state = cmp.Or(state, "incomplete"); state != kid.state {
-			kid.set(state, l.came)
->>>>>>> 4365eba9d8ac
 		}
 		changed = true
 	}
