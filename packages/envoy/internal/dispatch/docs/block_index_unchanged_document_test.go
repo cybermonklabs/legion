@@ -172,10 +172,12 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 		change   string
 		opened   bool
 		indexed  bool
+		// Excerpts are read from the live document, so they are recorded only where its text is the version's.
+		excerpts bool
 	}{
-		{name: "a field that an older build wrote in another way", stored: older, renderer: 10, indexed: true},
+		{name: "a field that an older build wrote in another way", stored: older, renderer: 10, indexed: true, excerpts: true},
 		{name: "a text of this build that reads back in another way", stored: older, renderer: pmdoc.RendererVersion, indexed: true},
-		{name: "a later update that changed no content", stored: older, renderer: 10, change: laterUpdateAlone, indexed: true},
+		{name: "a later update that changed no content", stored: older, renderer: 10, change: laterUpdateAlone, indexed: true, excerpts: true},
 		{name: "a later update that changed the content", stored: older, renderer: 10, change: laterChangeOfContent, indexed: true},
 		{name: "a document cut back to before its version", stored: older, renderer: 10, indexed: true,
 			change: `update artifact_versions set doc_update_version = doc_update_version + 1 where artifact_id = $1`},
@@ -235,7 +237,7 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 				t.Fatalf("read the document: %v", err)
 			}
 			want := excerptReadMismatch
-			if c.indexed {
+			if c.excerpts {
 				want = excerptRecorded
 			}
 			if recorded, err := service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: version}, nil,
