@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -118,8 +119,9 @@ func (arm firstApprovalArm) prove(t *testing.T) {
 func (s *firstApprovalScenario) boot() {
 	t := s.t
 	s.r, s.client = newObservedAttestationRig(t, func(r *tasksRig) {
-		if s.arm.origin != "producer" {
-			r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
+		r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
+		if s.arm.origin == "producer" {
+			r.cfg.Gates.Design = config.DesignGateOff.Steps()
 		}
 		r.tune = func(o *overrides) {
 			issue, spec := r.key, r.specs[r.key]

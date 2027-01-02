@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -298,8 +300,11 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch, so
 	}
 }
 
+var stagedPlanWrites sync.Once
+
 func uploadPlanAsArchitect(t *testing.T, fixture testserver.TaskWorkflowRig, architect testserver.TourCaller, markdown string) string {
 	t.Helper()
+	stagedPlanWrites.Do(func() { pmdoc.SetCreateStagedForTest(true) })
 	owner := "/api/v1/issues/" + fixture.Issue.Key
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: owner + "/artifacts"}})
 	response := apitest.WantStatus(t, "upload plan.md as the issue's current architect", fixture.Serve(fixture.Request(t, route, testserver.TourRequest{
