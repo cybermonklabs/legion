@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   The list of who follows a direct conversation goes by the same rule as the list of any other
   thread. It left out, for a limited member, an agent of theirs that only a token of theirs names,
-  although the list of an issue's or a document's thread shows that agent. Who gets a reply does not
-  change.
+  although the list of an issue's or a document's thread shows that agent. It also left out an agent
+  that reads the conversation as itself, where its name had since gone to another person's agent. Who
+  gets a reply does not change.
 time: 2027-01-02T13:15:00Z
 custom:
     Issue: INFRA-10513

@@ -59,9 +59,9 @@ var threadFollowStateQuery = `
 	left join lateral (` + recipients.ThreadFollows("$1::uuid::text") + `) f on f.session_id = $2
 `
 
-// ReadThreadFollowState reads the place of a session in the thread of root. Its At is the time of the read, and the time of a
-// command that goes by it. So a command reads it under the lock of the comment's owner: At then comes after each comment,
-// follow and leave that the lock let by.
+// ReadThreadFollowState reads the place of a session in the thread of root. Its At is the time of the read, which a follow
+// and a leave take as their own. So each of them reads the state under the lock of the comment's owner: At then comes after
+// each comment, follow and leave that the lock let by.
 func ReadThreadFollowState(ctx context.Context, q core.Queryer, root, sessionID string) (threadFollowState, error) {
 	var state threadFollowState
 	var follows *bool

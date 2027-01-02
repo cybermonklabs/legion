@@ -32,8 +32,9 @@ type Asks struct {
 }
 
 // Server is what the use cases take from the web server: the bound of its transactions, what
-// the caller may see, and the rules of subjects that have no package of their own yet. A viewer that
-// is nil stands for the caller as the request read them, and a tx that is nil for no transaction.
+// the caller may see, and the rules of subjects that have no package of their own yet.
+// LeaveOutHiddenFollowers takes a nil viewer for the caller as the request read them. It and
+// CompleteReplies take a nil tx for no transaction.
 type Server interface {
 	Begin(ctx context.Context) (store.Tx, error)
 

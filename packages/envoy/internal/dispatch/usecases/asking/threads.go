@@ -59,8 +59,8 @@ type Shown struct {
 // Show reads the asks of a case for reader, in tx, which writes nothing, or outside a transaction
 // where tx is nil: a list is then of one snapshot (asks.Reads.OverSnapshot). However many asks there
 // are, each stage is one round trip: their rows, what hangs on them, which of their followers the
-// reader sees, and what else the replies to them show. The third is for threads alone, and it sends
-// nothing where no row is hidden from the reader or nobody follows.
+// reader sees, and what else the replies to them show. The last two are for threads alone, and the
+// third sends nothing where no row is hidden from the reader or nobody follows.
 func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
 	if tx != nil {
 		return a.show(ctx, a.Reads.InRead(tx), reader, c, show)
