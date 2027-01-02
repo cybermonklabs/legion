@@ -164,7 +164,7 @@ func placeSessionLogin(cfg RoleInitConfig) error {
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 		return fmt.Errorf("the directory of the session store's login %s is no directory: %v", dir, err)
 	}
-	if err := error(nil); err != nil {
+	if err := unix.Mount("tmpfs", dir, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, sessionLoginMemory); err != nil {
 		return fmt.Errorf("give the role a memory filesystem of its own at %s for the session store's login: %w", dir, err)
 	}
 	if err := writeLogin(cfg.DSNFile, body); err != nil {

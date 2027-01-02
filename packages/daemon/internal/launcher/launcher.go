@@ -1505,7 +1505,7 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 
 func (m *manager) checkSessionLogin(start shimwire.LauncherStart) error {
 	switch {
-	case start.SessionDSN == "":
+	case start.SessionDSN == "" || !m.namespaced:
 		return nil
 	case !m.namespaced:
 		return errors.New("the session store's login goes only into the role's own memory filesystem, which role-init mounts, and this launcher starts the role without role-init")
