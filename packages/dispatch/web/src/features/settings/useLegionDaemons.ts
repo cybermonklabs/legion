@@ -2,11 +2,11 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { errorWorthRetry } from "../../api/client";
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
-import type { LegionSetting, Project } from "../../api/types";
+import type { LegionSetting, ProjectV2 } from "../../api/types";
 
 export interface LegionDaemons {
   readonly daemons: readonly LegionSetting[] | undefined;
-  readonly projects: readonly Project[] | undefined;
+  readonly projects: readonly ProjectV2[] | undefined;
   readonly error: unknown;
   readonly isPending: boolean;
   readonly isError: boolean;
