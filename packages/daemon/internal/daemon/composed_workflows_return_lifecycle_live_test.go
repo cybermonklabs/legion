@@ -683,7 +683,7 @@ func testReturnFailedReview(t *testing.T) {
 		returned.Workspace != initial.Workspace || returned.PlaceKey != initial.PlaceKey {
 		t.Fatalf("the original implementer was not returned to the same pull and workspace: %+v then %+v", initial, returned)
 	}
-	r.requirePrompt(fix.start, taskBriefReportPath(r.issue, failure.Run, failure.ID))
+	r.requirePrompt(fix.start, "Report receipt "+failure.ID+" (attempt "+failure.Run)
 
 	nextPull := r.correctPull(pull, 1)
 	corrected := r.workReport(fix, nextPull, "Correct the missing widget case", false)
