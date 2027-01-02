@@ -229,8 +229,8 @@ func TestAnUnsubscribeRequestOfAPullRequestKeepsItsWideFollow(t *testing.T) {
 	d.ask("dispatch-7", time.Now(), pullTopic)
 	p := startRemovalsPod(t, d, map[string]any{"topics": []string{team, pullTopic, pullTopic + ".>"}})
 	steps := d.await(t, "report dispatch-7")
-	require.Equal(t, "subscribe "+team+" "+pullTopic+" "+pullTopic+".>", firstWith(steps, "subscribe "), "%q", steps)
-	require.Empty(t, firstWith(steps, "unsubscribe "), "%q", steps)
+	require.Equal(t, "subscribe "+team+" "+pullTopic+".>", firstWith(steps, "subscribe "), "%q", steps)
+	require.Equal(t, "unsubscribe "+pullTopic, firstWith(steps, "unsubscribe "), "%q", steps)
 	own, _ := p.saved(t)
 	require.Equal(t, []string{team, pullTopic + ".>"}, own.Topics)
 }
@@ -325,7 +325,7 @@ func TestDispatchCanRemoveABaseDerivedFromAPartFollow(t *testing.T) {
 	require.NoError(t, l.register(t.Context()))
 	require.ElementsMatch(t, []string{pullTopic, checksTopic}, sent)
 
-	require.NoError(t, l.removalAsked(removalRequest{Topics: []string{pullTopic + ".>"}}))
+	require.NoError(t, l.removalAsked(removalRequest{Topics: []string{pullTopic}}))
 	restarted, _ := startLink(t, dir, answer)
 	require.NoError(t, restarted.register(t.Context()))
 	require.Equal(t, []string{checksTopic}, sent)
@@ -481,5 +481,29 @@ func TestOnlyTheTopicsOfDispatchAndOfPullRequestsCanBeRemoved(t *testing.T) {
 		"":                                            false,
 	} {
 		require.Equal(t, want, removable(topic), topic)
+	}
+}
+
+func TestDispatchBaseOptOutMatchesTheExactTopic(t *testing.T) {
+	t.Parallel()
+	wildcard := pullTopic + ".>"
+	for _, removed := range []string{pullTopic, wildcard} {
+		t.Run(removed, func(t *testing.T) {
+			dir := t.TempDir()
+			answer := func(string, map[string]any) (int, any) { return http.StatusOK, registeredAnswer() }
+			l, _ := startLink(t, dir, answer)
+			require.NoError(t, l.change(func(a *asked) { a.Topics = []string{wildcard, checksTopic} }))
+			require.NoError(t, l.removalAsked(removalRequest{Topics: []string{removed}}))
+			restarted, _ := startLink(t, dir, answer)
+			asked := restarted.wants()
+			require.Equal(t, removed == pullTopic, asked.baseOptedOut(pullTopic))
+			require.False(t, asked.baseOptedOut(wildcard))
+			require.Contains(t, asked.topicForms(), checksTopic)
+			if removed == pullTopic {
+				require.Contains(t, asked.topicForms(), wildcard)
+			} else {
+				require.Contains(t, asked.topicForms(), pullTopic)
+			}
+		})
 	}
 }

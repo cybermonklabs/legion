@@ -85,6 +85,7 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 ## Wait for CI or a merge
 
 1. **Subscribe for CI before reading the pull request.** Use `notifications.github.<owner>.<repo>.pr.<n>.checks` for continuous integration (CI).
+   The named follow receives every distinct settlement.
    If you need to learn which checks are required, read GitHub once.
 2. **Wait for the head's result.** If checks are pending, end your turn and wait for a `checks` event with the head's `sha`.
    Use the event rather than polling GitHub or running `gh event listen` for CI (GitHub can return HTTP 422).
@@ -92,7 +93,8 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
    Retries can settle the same SHA again. If no CI starts, no settlement may arrive.
    A cut settlement or an oversized-delivery notice can give a result from its run counts, then its check groups, then the GitHub headline.
    With no result in those sources, the card says `unknown`.
-   Match an abbreviated SHA only when it uniquely identifies a known head.
+   The card matches an abbreviated SHA only when it identifies one known commit. It still shows a result when the match is absent or ambiguous.
+   Deduplication of a cut card uses only the result and failing names that it lists.
 
 | Event | What it tells you |
 | --- | --- |

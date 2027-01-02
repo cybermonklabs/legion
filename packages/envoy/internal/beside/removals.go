@@ -109,15 +109,20 @@ func (l *link) removalAsked(r removalRequest) error {
 		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return slices.Contains(named, topic) && !a.followedAfter(topic, r.At) })
 		for _, topic := range named {
 			base, isBase := namedPullRequestBase(topic)
-			if !isBase || slices.Contains(a.OptedOut, base) {
+			if !isBase || slices.ContainsFunc(a.Topics, func(follow string) bool {
+				derived, part := pullRequestBase(follow)
+				return (follow == base || part && derived == base) && a.followedAfter(follow, r.At)
+			}) {
 				continue
 			}
-			if !slices.Contains(a.Topics, base) && !slices.Contains(a.Topics, base+".>") &&
-				!slices.ContainsFunc(a.Topics, func(follow string) bool {
-					derived, part := pullRequestBase(follow)
-					return part && derived == base && a.followedAfter(follow, r.At)
-				}) {
+			if !slices.Contains(a.OptedOut, base) {
 				a.OptedOut = append(a.OptedOut, base)
+			}
+			if !r.At.IsZero() {
+				if a.OptedOutAt == nil {
+					a.OptedOutAt = make(map[string]int64)
+				}
+				a.OptedOutAt[base] = max(a.OptedOutAt[base], r.At.UnixMilli())
 			}
 		}
 		a.forgetClosing(func(follow savedFollow) bool {

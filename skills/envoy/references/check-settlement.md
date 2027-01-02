@@ -5,16 +5,16 @@ For the Legion daemon's check policy, see `CompareAttemptSets`, `ClassifySettlem
 
 ## Session checks cards
 
-- Order the pull request head by GitHub's `updated_at`. An explicit `before` that matches the current head breaks a tie.
-  Skip cards for a head known to have been replaced. A card for an unseen head can still be current.
-- Compare `generation` and envelope `issued_at` for the same commit at the handoff.
-  A lower generation with an earlier envelope time is stale. A later envelope time can follow a publisher reset.
-  The replacement list describes the runs in one settlement. A later settlement can make a run current again.
-- Suppress a repeated message ID across full, short and cut deliveries. A wildcard checks card also shows only changes in the result or failing names.
+- Track each commit's latest GitHub `updated_at` as head and its latest time as `before` in a `synchronize` event.
+  The head is replaced when the replacement time is strictly later. Show the card when those times tie or the commit is unseen.
+- At handoff, skip a wildcard card when its envelope `issued_at` is strictly earlier than a settlement already shown for that commit.
+  A distinct delivery that is waiting or whose handoff failed supplies no ordering evidence. Let an in-flight delivery settle before skipping another on its evidence.
+- Suppress a repeated message ID across full, short and cut deliveries. A wildcard card also shows changes in the result or listed failing names.
+  A named `.checks` follow gets every distinct settlement. Only its message ID is used for deduplication.
 - For a cut settlement, derive the result from run counts, then legacy check groups, then the GitHub headline.
   The listener's oversized-delivery notice carries the GitHub subject, event ID and headline in its payload when they fit.
-  Match an abbreviated SHA only when exactly one known head has that prefix.
-  With no readable result, show `unknown`.
+  Match an abbreviated SHA only when exactly one known commit has that prefix. Show the card if the match is absent or ambiguous.
+  Use the result and failing names that the cut card actually lists for deduplication. With no readable result, show `unknown`.
 
 ## What a settlement carries
 
