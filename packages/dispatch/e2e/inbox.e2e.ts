@@ -1393,6 +1393,23 @@ test("a menu of 1,290 people draws only the choices in sight, and the arrows, a 
     await page.goto("/");
     await expect(page.getByTestId(`ask-${ask.id}`)).toBeVisible();
     await openAssigneeFilter(page);
+    for (let turn = 0; turn < 8; turn += 1) {
+      const took = await assigneeFilter(page).evaluate(async (button) => {
+        const frames = () =>
+          new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const press = async () => {
+          const start = performance.now();
+          (button as HTMLElement).click();
+          const script = performance.now() - start;
+          await frames();
+          return [Math.round(script), Math.round(performance.now() - start)];
+        };
+        const shut = await press();
+        const open = await press();
+        return { open, options: document.querySelectorAll('[role="option"]').length, shut };
+      });
+      console.log(`MENU ${browser.browserType().name()} ${page.viewportSize()?.width} ${turn} ${JSON.stringify(took)}`);
+    }
     const search = page.getByRole("combobox", { name: "Search people" });
     const options = assigneeOptions(page).getByRole("option");
     await expect(options.first(), "how many choices the list says").toHaveAttribute(
