@@ -55,7 +55,7 @@ func TestAPersonsTodoStartsARootParkedAfterACloseThatNeverArrived(t *testing.T) 
 		"a park and the label removed in one edit, the label again":                {{status: "backlog", unlabels: true}, relabelled, todoRoot},
 		"a move to in_progress and the label removed in one edit, the label again": {{status: "in_progress", unlabels: true}, relabelled, todoRoot},
 	} {
-		for _, edit := range []rootEdit{renameOfAFreeRoot, linkEdits[len(linkEdits)-1], renameOfABoundRoot} {
+		for _, edit := range []rootEdit{renameOfAFreeRoot, renameOfALinkedRoot, renameOfABoundRoot} {
 			t.Run(name+"/"+edit.name, func(t *testing.T) {
 				t.Parallel()
 				h := newHistoryRig(t, edit)

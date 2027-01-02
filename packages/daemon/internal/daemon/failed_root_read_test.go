@@ -76,64 +76,37 @@ func (b *readFailingOnce) IssueEvent(ctx context.Context, key string, id int64) 
 	return b.historyBoard.IssueEvent(ctx, key, id)
 }
 
-func TestAFreeRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart1(t *testing.T) {
+func TestAFreeRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOnce(t *testing.T) {
 	t.Parallel()
-	endsAsShownWithAFailedRead(t, renameOfAFreeRoot, 1)
+	endsAsShownWithAFailedRead(t, renameOfAFreeRoot)
 }
 
-func TestAFreeRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart2(t *testing.T) {
+func TestALinkedRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOnce(t *testing.T) {
 	t.Parallel()
-	endsAsShownWithAFailedRead(t, renameOfAFreeRoot, 2)
+	endsAsShownWithAFailedRead(t, renameOfALinkedRoot)
 }
 
-func TestAFreeRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart3(t *testing.T) {
+func TestABoundRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOnce(t *testing.T) {
 	t.Parallel()
-	endsAsShownWithAFailedRead(t, renameOfAFreeRoot, 3)
+	endsAsShownWithAFailedRead(t, renameOfABoundRoot)
 }
 
-func TestALinkedRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart1(t *testing.T) {
-	t.Parallel()
-	endsAsShownWithAFailedRead(t, linkEdits[len(linkEdits)-1], 1)
-}
-
-func TestALinkedRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart2(t *testing.T) {
-	t.Parallel()
-	endsAsShownWithAFailedRead(t, linkEdits[len(linkEdits)-1], 2)
-}
-
-func TestALinkedRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart3(t *testing.T) {
-	t.Parallel()
-	endsAsShownWithAFailedRead(t, linkEdits[len(linkEdits)-1], 3)
-}
-
-func TestABoundRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart1(t *testing.T) {
-	t.Parallel()
-	endsAsShownWithAFailedRead(t, renameOfABoundRoot, 1)
-}
-
-func TestABoundRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart2(t *testing.T) {
-	t.Parallel()
-	endsAsShownWithAFailedRead(t, renameOfABoundRoot, 2)
-}
-
-func TestABoundRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart3(t *testing.T) {
-	t.Parallel()
-	endsAsShownWithAFailedRead(t, renameOfABoundRoot, 3)
-}
-
-const failedReadParts = 3
-
-func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit, part int) {
+func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit) {
 	t.Helper()
-	for i, history := range []rootHistory{
+	var reads []string
+	for _, edit := range []rootEdit{renameOfAFreeRoot, renameOfALinkedRoot, renameOfABoundRoot} {
+		reads = append(reads, edit.name+", a listing", edit.name+", a restart")
+	}
+	ran := false
+	for _, history := range []rootHistory{
 		{name: "known close, todo, a person's close, todo", known: 1, steps: []rootStep{provenClose, todoRoot, otherClose, todoRoot}, ends: "runs"},
 		{name: "known close, todo, a person's close, a session's todo", known: 1, steps: []rootStep{provenClose, todoRoot, otherClose, sessionTodo}, ends: "runs"},
 		{name: "known close, todo, a person's close", known: 1, steps: []rootStep{provenClose, todoRoot, otherClose}, ends: "stopped"},
-		{name: "a close, todo, a person's close, todo", steps: []rootStep{provenClose, todoRoot, otherClose, todoRoot}, ends: "runs"},
+		{name: "a close, todo, a person's close, todo", steps: []rootStep{provenClose, todoRoot, otherClose, todoRoot}, ends: "runs", reads: []string{renameOfALinkedRoot.name + ", a listing"}},
 		{name: "a close", steps: []rootStep{provenClose}, ends: "stopped"},
-		{name: "a person's close, label removed", steps: []rootStep{otherClose, unlabelled}, ends: "stopped"},
-		{name: "a close, label removed", steps: []rootStep{provenClose, unlabelled}, ends: "stopped"},
-		{name: "known park, todo", known: 1, steps: []rootStep{parkRoot, todoRoot}, ends: "runs"},
+		{name: "a person's close, label removed", steps: []rootStep{otherClose, unlabelled}, ends: "stopped", reads: []string{renameOfALinkedRoot.name + ", a listing"}},
+		{name: "a close, label removed", steps: []rootStep{provenClose, unlabelled}, ends: "stopped", reads: []string{renameOfAFreeRoot.name + ", a listing", renameOfALinkedRoot.name + ", a listing"}},
+		{name: "known park, todo", known: 1, steps: []rootStep{parkRoot, todoRoot}, ends: "runs", reads: []string{renameOfABoundRoot.name + ", a listing"}},
 		{name: "park, edit", steps: []rootStep{parkRoot, editRoot}, ends: "stopped", placeHeld: true},
 		{name: "label removed, a person's close", steps: []rootStep{unlabelled, otherClose}, ends: "stopped"},
 		{name: "label removed, a close", steps: []rootStep{unlabelled, provenClose}, ends: "stopped"},
@@ -142,20 +115,21 @@ func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit, part int) {
 		{name: "a close, an asked todo, a person's close", steps: []rootStep{provenClose, askedTodo, otherClose}, ends: "stopped"},
 		{name: "a person's close, todo", steps: []rootStep{otherClose, todoRoot}, ends: "runs"},
 		{name: "a person's close, an asked todo", steps: []rootStep{otherClose, askedTodo}, ends: "runs"},
-		{name: "a stop from above, park", steps: []rootStep{stopFromAbove, parkRoot}, ends: "stopped"},
+		{name: "a stop from above, park", steps: []rootStep{stopFromAbove, parkRoot}, ends: "stopped", reads: []string{renameOfABoundRoot.name + ", a listing"}},
 		{name: "a stop from above, label removed", steps: []rootStep{stopFromAbove, unlabelled}, ends: "stopped"},
 		{name: "a stop from above, a person's close", steps: []rootStep{stopFromAbove, otherClose}, ends: "stopped"},
-		{name: "a stop from above, a close", steps: []rootStep{stopFromAbove, provenClose}, ends: "stopped"},
-		{name: "a stop from above, an asked todo", steps: []rootStep{stopFromAbove, askedTodo}, ends: "runs"},
+		{name: "a stop from above, a close", steps: []rootStep{stopFromAbove, provenClose}, ends: "stopped", reads: []string{renameOfALinkedRoot.name + ", a restart"}},
+		{name: "a stop from above, an asked todo", steps: []rootStep{stopFromAbove, askedTodo}, ends: "runs", reads: []string{renameOfAFreeRoot.name + ", a listing"}},
 		{name: "a stop from above, todo", steps: []rootStep{stopFromAbove, todoRoot}, ends: "runs"},
 		{name: "park, an asked todo", steps: []rootStep{parkRoot, askedTodo}, ends: "runs"},
 		{name: "a session's park, an asked todo", steps: []rootStep{sessionPark, askedTodo}, ends: "runs"},
 		{name: "known close, park", known: 1, steps: []rootStep{provenClose, parkRoot}, ends: "stopped"},
 	} {
-		if i%failedReadParts != part-1 {
-			continue
-		}
 		for _, read := range []string{"a listing", "a restart"} {
+			if !history.readIn(t, edit.name+", "+read, reads) {
+				continue
+			}
+			ran = true
 			t.Run(history.name+", by "+read, func(t *testing.T) {
 				t.Parallel()
 				listedOnce := func(fails int64, shown func(listedEnd) bool) (end listedEnd, reads int64) {
@@ -204,6 +178,9 @@ func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit, part int) {
 				}
 			})
 		}
+	}
+	if !ran {
+		t.Fatalf("no history of %s is read", edit.name)
 	}
 }
 
