@@ -91,7 +91,7 @@ func withID(sum digest, id string) digest { return sha256.Sum256(append(sum[:], 
 
 func idsOf(block *pmdoc.Node) (sum digest) {
 	ids := sha256.New()
-	eachPlaced(block, "", func(node *pmdoc.Node, _ string) {
+	eachPlaced(block, func(node *pmdoc.Node) {
 		if !pmdoc.IsTypedBlock(node.Type) {
 			id := digest(sha256.Sum256([]byte(node.ID())))
 			ids.Write(id[:])

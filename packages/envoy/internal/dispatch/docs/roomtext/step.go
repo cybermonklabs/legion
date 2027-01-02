@@ -5,21 +5,34 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // Text is a finished text of a document and what it was made from. Position is the change of the
-// document that it holds last. Document has no Tree. Blocks stand for the document's blocks at that
-// change. Whole says that Make wrote all of it, and not only what an earlier text lacked. Nothing may
+// document that it holds last. Blocks stand for the document's blocks at that change. Document has no
+// Tree, and a Layout only where each block of the text stands for the document's block with the same
+// number. Whole says that Make wrote all of it, and not only what an earlier text lacked. Nothing may
 // change a Text.
 type Text struct {
 	Position uint64
 	Document *pmdoc.RenderedDocument
 	Blocks   []Block
 	Whole    bool
+
+	saved, same bool
+	layout      *pmdoc.Layout
+	apart       []stretch
+	unnamed     bool
+	entries     []entry
+}
+
+func (t *Text) laidOut() *pmdoc.Layout {
+	if t.layout != nil {
+		return t.layout
+	}
+	return t.Document.Layout
 }
 
 // Step leads from a finished text to the text of the blocks that a document has now.
@@ -27,7 +40,7 @@ type Step struct {
 	from    *Text
 	now     []Block
 	edits   []edit
-	renamed []int
+	renamed []stretch
 }
 
 type edit struct {
@@ -40,18 +53,25 @@ type edit struct {
 // and where it changes and does not say where its blocks stand.
 func Behind(text *Text, now []Block) Step {
 	whole := Step{now: now}
+	if text != nil && text.saved && len(now) > 0 {
+		return Step{from: text, now: now}
+	}
 	if text == nil || !isServed(text) {
 		return whole
 	}
 	step := Step{from: text, now: now}
 	was := 0
-	for _, found := range differing(sumsOf(text.Blocks, -1), sumsOf(now, 1)) {
+	for _, found := range widened(differing(sumsOf(text.Blocks, -1), sumsOf(now, 1)), text.apart) {
 		step.rename(was, found.from, found.now)
-		step.edits = appendEdits(step.edits, text.Blocks, now, found)
+		if holdsApart(text.apart, found) {
+			step.edits = append(step.edits, edit{stretch: found})
+		} else {
+			step.edits = appendEdits(step.edits, text.Blocks, now, found)
+		}
 		was = found.to
 	}
 	step.rename(was, len(text.Blocks), len(now))
-	if !step.Current() && (len(now) == 0 || len(text.Document.Layout.Blocks()) != len(text.Blocks)) {
+	if !step.Current() && (len(now) == 0 || len(text.laidOut().Blocks()) != laidAt(text.apart, len(text.Blocks))) {
 		return whole
 	}
 	return step
@@ -73,11 +93,43 @@ func sumsOf(blocks []Block, side int) []blockKey {
 }
 
 func (s *Step) rename(from, to, now int) {
-	for was := from; was < to; was++ {
-		if place := now - to + was; s.from.Blocks[was].ids != s.now[place].ids {
-			s.renamed = append(s.renamed, place)
+	moved := now - to
+	for was := from; was < to; {
+		until := was + 1
+		for _, held := range s.from.apart {
+			if held.now == was {
+				until = held.until
+			}
+		}
+		other := s.from.unnamed
+		for block := was; block < until; block++ {
+			other = other || s.from.Blocks[block].ids != s.now[block+moved].ids
+		}
+		if other {
+			s.renamed = append(s.renamed, stretch{from: was, to: until, now: was + moved, until: until + moved})
+		}
+		was = until
+	}
+}
+
+func (s *Step) apart() []stretch {
+	var apart []stretch
+	for _, held := range s.from.apart {
+		moved, laid, gone := 0, 0, false
+		for _, edit := range s.edits {
+			if edit.from >= held.until {
+				break
+			}
+			gone = gone || edit.to > held.now
+			written := edit.until - edit.now
+			moved += written - (edit.to - edit.from)
+			laid += written - (laidAt(s.from.apart, edit.to) - laidAt(s.from.apart, edit.from))
+		}
+		if !gone {
+			apart = append(apart, stretch{from: held.from + laid, to: held.to + laid, now: held.now + moved, until: held.until + moved})
 		}
 	}
+	return apart
 }
 
 func appendEdits(edits []edit, was, now []Block, at stretch) []edit {
@@ -135,7 +187,12 @@ func sharingUnits(was, now []Block, at stretch) []pair {
 }
 
 // Current says whether the text shows the blocks as they are. Make then asks the codec for nothing.
-func (s Step) Current() bool { return !s.Whole() && len(s.edits) == 0 && len(s.renamed) == 0 }
+func (s Step) Current() bool {
+	return !s.Whole() && !s.Reads() && len(s.edits) == 0 && len(s.renamed) == 0
+}
+
+// Reads says whether the text is a Saved one, which nobody has read yet.
+func (s Step) Reads() bool { return s.from != nil && s.from.saved }
 
 // Whole says whether the whole text has to be written.
 func (s Step) Whole() bool { return s.from == nil }
@@ -152,6 +209,17 @@ func (s Step) Make(ctx context.Context, codec doctext.Codec, position uint64, bl
 	}
 	made := &Text{Position: position, Blocks: s.now}
 	err := doctext.ErrWriteWhole
+	if s.Reads() {
+		var read *Text
+		switch read, err = s.from.read(ctx, codec, s.now); {
+		case err == nil:
+			s = Behind(read, s.now)
+		case errors.Is(err, doctext.ErrWriteWhole):
+			s = Step{now: s.now}
+		default:
+			return nil, err
+		}
+	}
 	if !s.Whole() {
 		made.Document, err = s.splice(ctx, codec, blocks)
 	}
@@ -164,6 +232,11 @@ func (s Step) Make(ctx context.Context, codec doctext.Codec, position uint64, bl
 	}
 	if made.Whole || len(s.edits) > 0 {
 		made.Document.Writer = codec.Writer()
+	}
+	if !made.Whole {
+		if made.apart = s.apart(); len(made.apart) > 0 {
+			made.layout, made.Document.Layout = made.Document.Layout, nil
+		}
 	}
 	return made, nil
 }
@@ -198,7 +271,7 @@ func written(ctx context.Context, codec doctext.Codec, blocks []*pmdoc.Node) (*p
 
 func (s Step) splice(ctx context.Context, codec doctext.Codec, blocks []*pmdoc.Node) (*pmdoc.RenderedDocument, error) {
 	before := *s.from.Document
-	before.Tree, before.Token = nil, ""
+	before.Tree, before.Token, before.Layout = nil, "", s.from.laidOut()
 	after := &before
 	if len(s.edits) > 0 {
 		read := func(index int) (*pmdoc.Node, error) { return blocks[index], nil }
@@ -218,8 +291,13 @@ func (s Step) splice(ctx context.Context, codec doctext.Codec, blocks []*pmdoc.N
 
 func (s Step) changes(before *pmdoc.RenderedDocument, blocks []*pmdoc.Node, allowed bool) (changes []doctext.Change, parts bool) {
 	for _, edit := range s.edits {
-		if allowed && len(edit.inside) > 0 {
-			if inside, ok := partsOf(before, len(s.from.Blocks[edit.from].parts.units), edit, blocks[edit.now]); ok {
+		units := 0
+		if len(edit.inside) > 0 {
+			units = len(s.from.Blocks[edit.from].parts.units)
+		}
+		edit.from, edit.to = laidAt(s.from.apart, edit.from), laidAt(s.from.apart, edit.to)
+		if allowed && units > 0 {
+			if inside, ok := partsOf(before, units, edit, blocks[edit.now]); ok {
 				changes, parts = append(changes, inside...), true
 				continue
 			}
@@ -266,30 +344,68 @@ func (s Step) nameAgain(ctx context.Context, codec doctext.Codec, document *pmdo
 	if len(s.renamed) == 0 {
 		return nil
 	}
-	laidOut := document.Layout.Blocks()
+	laidOut, apart := document.Layout.Blocks(), s.apart()
 	offsets := map[int][]pmdoc.BlockOffset{}
-	var asked []int
+	var asked, named []int
 	var pieces []doctext.Piece
-	for _, index := range s.renamed {
-		at := laidOut[index]
-		if named, ok := namedInOrder(pmdoc.OffsetsIn(document.Offsets, at.From, at.To), blocks[index]); ok {
-			offsets[index] = named
+	for _, renamed := range s.renamed {
+		was, until := laidAt(s.from.apart, renamed.from), laidAt(s.from.apart, renamed.to)
+		first := laidAt(apart, renamed.now)
+		if until-was != renamed.to-renamed.from {
+			last := laidOut[first+until-was-1]
+			for index := first; index < first+until-was; index++ {
+				offsets[index] = nil
+			}
+			offsets[first] = standIns(blocks[renamed.now:renamed.until], laidOut[first].From, last.To)
 			continue
 		}
-		asked = append(asked, index)
-		pieces = append(pieces, pieceOf(document, index, at))
+		for index := range until - was {
+			place, block := first+index, blocks[renamed.now+index]
+			at := laidOut[place]
+			if found, ok := namedInOrder(pmdoc.OffsetsIn(document.Offsets, at.From, at.To), block); ok {
+				offsets[place] = found
+				continue
+			}
+			if s.from.entries != nil {
+				if entry := s.from.entries[was+index]; entry.text == document.Markdown[at.From:at.To] {
+					offsets[place] = withItsTop(placesIn(entry.source, block, at.From-entry.start, false), block, at)
+					continue
+				}
+			}
+			asked, named = append(asked, place), append(named, renamed.now+index)
+			pieces = append(pieces, pieceOf(document, place, at))
+		}
 	}
 	if len(pieces) > 0 {
 		readings, err := codec.Read(ctx, pieces)
 		if err != nil {
 			return err
 		}
-		for at, reading := range readings {
-			offsets[asked[at]] = placesIn(reading.Source, blocks[asked[at]], laidOut[asked[at]].From)
+		for index, reading := range readings {
+			place, block := asked[index], blocks[named[index]]
+			offsets[place] = withItsTop(placesIn(reading.Source, block, laidOut[place].From, false), block, laidOut[place])
 		}
 	}
 	document.Offsets = replaced(document.Offsets, laidOut, offsets)
 	return nil
+}
+
+func standIns(blocks []*pmdoc.Node, from, to int) []pmdoc.BlockOffset {
+	var offsets []pmdoc.BlockOffset
+	for _, block := range blocks {
+		if id := block.ID(); id != "" {
+			offsets = append(offsets, pmdoc.BlockOffset{ID: id, Type: block.Type, From: from, To: to})
+			from = to
+		}
+	}
+	return offsets
+}
+
+func withItsTop(offsets []pmdoc.BlockOffset, block *pmdoc.Node, at pmdoc.LaidOutBlock) []pmdoc.BlockOffset {
+	if block.ID() == "" || len(offsets) > 0 && offsets[0].ID == block.ID() {
+		return offsets
+	}
+	return append(standIns([]*pmdoc.Node{block}, at.From, at.To), offsets...)
 }
 
 func pieceOf(document *pmdoc.RenderedDocument, index int, at pmdoc.LaidOutBlock) doctext.Piece {
@@ -306,33 +422,13 @@ func pieceOf(document *pmdoc.RenderedDocument, index int, at pmdoc.LaidOutBlock)
 func namedInOrder(offsets []pmdoc.BlockOffset, block *pmdoc.Node) ([]pmdoc.BlockOffset, bool) {
 	named := slices.Clone(offsets)
 	at, fits := 0, true
-	eachPlaced(block, "", func(node *pmdoc.Node, _ string) {
+	eachPlaced(block, func(node *pmdoc.Node) {
 		if fits = fits && at < len(named) && named[at].Type == node.Type && node.ID() != ""; fits {
 			named[at].ID = node.ID()
 			at++
 		}
 	})
 	return named, fits && at == len(named)
-}
-
-func placesIn(source []pmdoc.SourceBlock, block *pmdoc.Node, start int) []pmdoc.BlockOffset {
-	places := make(map[string]pmdoc.SourceBlock, len(source))
-	for _, place := range source {
-		places[place.Path] = place
-	}
-	var offsets []pmdoc.BlockOffset
-	eachPlaced(block, "0", func(node *pmdoc.Node, path string) {
-		place, found := places[path]
-		if !found || place.Type != node.Type || place.From < 0 || node.ID() == "" {
-			return
-		}
-		offset := pmdoc.BlockOffset{ID: node.ID(), Type: node.Type, From: start + place.From, To: start + place.To}
-		if place.Typed != nil {
-			offset.Attributes = place.Typed.Attributes
-		}
-		offsets = append(offsets, offset)
-	})
-	return offsets
 }
 
 func replaced(offsets []pmdoc.BlockOffset, blocks []pmdoc.LaidOutBlock, by map[int][]pmdoc.BlockOffset) []pmdoc.BlockOffset {
@@ -347,19 +443,19 @@ func replaced(offsets []pmdoc.BlockOffset, blocks []pmdoc.LaidOutBlock, by map[i
 	return made
 }
 
-func eachPlaced(node *pmdoc.Node, path string, visit func(node *pmdoc.Node, path string)) {
+func eachPlaced(node *pmdoc.Node, visit func(node *pmdoc.Node)) {
 	switch node.Type {
 	case "table_row":
 		return
 	case "list_item":
 	default:
-		visit(node, path)
+		visit(node)
 	}
 	switch node.Type {
 	case "paragraph", "heading", "code_block", "table":
 		return
 	}
-	for index, child := range node.Children {
-		eachPlaced(child, path+"."+strconv.Itoa(index), visit)
+	for _, child := range node.Children {
+		eachPlaced(child, visit)
 	}
 }

@@ -20,10 +20,10 @@ func (r *Room) Newest() *Text {
 	return nil
 }
 
-// Publish makes text the newest one and says whether it did. A text for the block schema that Dispatch
-// serves goes before one for another schema, and of two others the one with the higher position. At one
-// position, a text that is known to read back as the document goes before one that is not. A closed
-// Room takes none.
+// Publish makes text the newest one and says whether it did. A Saved text gives way to each text that
+// Make made. A text for the block schema that Dispatch serves goes before one for another schema, and
+// of two others the one with the higher position. At one position, a text that is known to read back as
+// the document goes before one that is not. A closed Room takes none.
 func (r *Room) Publish(text *Text) bool {
 	for {
 		held := r.text.Load()
@@ -37,6 +37,9 @@ func (r *Room) Publish(text *Text) bool {
 }
 
 func goesBefore(text, held *Text) bool {
+	if text.saved != held.saved {
+		return held.saved
+	}
 	if served := isServed(text); served != isServed(held) {
 		return served
 	}
