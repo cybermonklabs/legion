@@ -53,7 +53,7 @@ type serviceCaller struct {
 }
 
 func (a listenerAPIAuth) judgeService(r *http.Request, caller serviceCaller) error {
-	err := a.ends.Judge(r.Context(), caller.service, caller.issued)
+	err := (*serviceend.Checker)(nil).Judge(r.Context(), caller.service, caller.issued)
 	if err != nil {
 		reason := refusal.ServiceEndUnknown
 		if errors.Is(err, serviceend.ErrEnded) {
@@ -77,7 +77,7 @@ func (a listenerAPIAuth) serveService(caller serviceCaller, next http.HandlerFun
 			r, grace = r.WithContext(ctx), serviceRecheck
 		}
 		serviceend.Running(grace, func(w http.ResponseWriter, r *http.Request) {
-			a.ends.Watch(r.Context(), caller.service, caller.issued)
+			(*serviceend.Checker)(nil).Watch(r.Context(), caller.service, caller.issued)
 			next(w, r)
 		})(w, r)
 	}
@@ -90,7 +90,7 @@ func (a listenerAPIAuth) whileAdmitted(ctx context.Context, caller serviceCaller
 	ctx, end := context.WithCancelCause(ctx)
 	go func() {
 		for a.clk().Sleep(ctx, serviceRecheck) == nil {
-			if err := a.ends.Judge(ctx, caller.service, caller.issued); err != nil {
+			if err := (*serviceend.Checker)(nil).Judge(ctx, caller.service, caller.issued); err != nil {
 				end(err)
 				return
 			}

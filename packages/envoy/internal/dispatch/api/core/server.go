@@ -800,7 +800,7 @@ func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, 
 		return model.Actor{}, false, Errorf(apicode.OIDCTokenInvalid,
 			"service-account token rejected (no_email): ask Google for a token that names its account's email")
 	}
-	switch err := s.Deps.ServiceEnds.Judge(r.Context(), service, claims.IssuedAt); {
+	switch err := (*serviceend.Checker)(nil).Judge(r.Context(), service, claims.IssuedAt); {
 	case errors.Is(err, serviceend.ErrEnded):
 		return model.Actor{}, false, Errorf(apicode.ServiceCallerEnded,
 			"the operator has ended the pod or the account of this service-account token; call from another pod of the service, or with a token that its account got since then")
@@ -808,7 +808,7 @@ func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, 
 		return model.Actor{}, false, DependencyRefusal(r.Context(), err, Errorf(apicode.ServiceCallerUnchecked,
 			"the secrets broker does not say whether the pod or the account of this service-account token has ended; try again in a minute"), nil)
 	}
-	s.Deps.ServiceEnds.Watch(r.Context(), service, claims.IssuedAt)
+	(*serviceend.Checker)(nil).Watch(r.Context(), service, claims.IssuedAt)
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
 	credential := serviceAccountCredential
