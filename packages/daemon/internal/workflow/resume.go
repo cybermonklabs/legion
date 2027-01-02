@@ -56,6 +56,21 @@ func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.Proj
 	if held.Project != e.cfg.Project || !held.Ended() {
 		return intake.Result{}, fmt.Errorf("pause %d is not an ended pause of %s", fact.Pause, e.cfg.Project)
 	}
+	issues, err := e.store.Issues(ctx, tx)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	for _, issue := range issues {
+		if issue.Project == e.cfg.Project && issue.StoppedBy != "" {
+			if _, err := e.store.ResumeStopped(ctx, tx, issue.Key); err != nil {
+				return intake.Result{}, err
+			}
+			issue.StoppedBy, issue.LingerUntil = "", nil
+			if err := e.WriteIssue(ctx, tx, issue); err != nil {
+				return intake.Result{}, err
+			}
+		}
+	}
 	return intake.Result{}, nil
 }
 
