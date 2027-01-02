@@ -42,6 +42,13 @@ pub trait Plugin {
     fn places(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
+    /// Since when what it answers may come from what it read, on the steady clock and on the system clock. Nobody tells the
+    /// engine whether a plug-in answers from what it read at its start, so it takes that each one may: a program gives the
+    /// start of its process, and a host in the same process the moment before the first read of its load
+    /// ([`Plugin::loaded`]). `None` where it gives neither: then an answer is taken as read at the request.
+    fn reads_from(&self) -> Option<(Instant, SystemTime)> {
+        self.loaded().map(|(then, at, _)| (then, at))
+    }
     /// What it read of the project before the engine asked it anything, and answers from, such as a file that it read beside
     /// its code; with a moment before the first of these reads, on the steady clock and on the system clock. Where a unit of
     /// the run makes one of these anew, the run ends with [`Error::read_too_early`] ([`crate::drive`]). An answer about a
@@ -329,6 +336,7 @@ pub struct Program {
     /// When this process of the program started, and how many processes of it started: its first line has to come within
     /// [`greeting_limit`] of its start.
     launched: Instant,
+    launched_at: SystemTime,
     starts: u32,
     /// Where the thread that reads its lines takes the times of each `ran` line.
     clock: Arc<Mutex<Option<Clock>>>,
@@ -359,7 +367,7 @@ impl Program {
             return Err(Error::new("its command is empty"));
         }
         let clock = Arc::new(Mutex::new(None));
-        let launched = Instant::now();
+        let (launched, launched_at) = (Instant::now(), SystemTime::now());
         let (process, to, from) = spawn(&mut *starter, &command, &root, &clock)?;
         let name = command[0].display().to_string();
         Ok(Self {
@@ -377,6 +385,7 @@ impl Program {
             places: BTreeMap::new(),
             abilities: Vec::new(),
             launched,
+            launched_at,
             starts: 1,
             clock,
         })
@@ -533,6 +542,10 @@ impl Plugin for Program {
         self.abilities.clone()
     }
 
+    fn reads_from(&self) -> Option<(Instant, SystemTime)> {
+        Some((self.launched, self.launched_at))
+    }
+
     fn places(&self) -> BTreeMap<String, String> {
         self.places.clone()
     }
@@ -572,10 +585,10 @@ impl Plugin for Program {
 
     fn restart(&mut self) -> Result<()> {
         self.process.kill();
-        let launched = Instant::now();
+        let (launched, launched_at) = (Instant::now(), SystemTime::now());
         let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root, &self.clock)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
-        (self.launched, self.starts) = (launched, self.starts + 1);
+        (self.launched, self.launched_at, self.starts) = (launched, launched_at, self.starts + 1);
         (self.events, self.open) = (VecDeque::new(), HashMap::new());
         let before = (self.name.clone(), self.version.clone(), self.places.clone());
         self.greet()?;

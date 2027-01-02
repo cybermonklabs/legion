@@ -2274,6 +2274,46 @@ fn a_layer_does_not_pair_what_the_plugin_read_at_its_start_with_a_look_after_an_
     assert_eq!(said["u1"], "ran", "{errors}");
 }
 
+/// How long a planted edit comes before the engine goes on: more than the tick of the clock and the tick that a layer
+/// goes back beside it, so that the edit is surely before each look of the run.
+const PLANTED: Duration = Duration::from_millis(50);
+
+/// The plug-in answers the params of both units from the words that it read at its start, and those answers rest on
+/// `pipeline.txt`. The words of u1 change after the plug-in read them and before the engine looks at anything: the plug-in
+/// reads them before it says which plug-in it is, and the engine waits for that line. The engine may keep u1 in that run,
+/// as for each edit while a run goes on, but no layer may pair the old param with its look at the new words: the next run
+/// gives what a build from nothing gives. Nobody tells the engine whether a plug-in answers from what it read at its start,
+/// so this holds for each.
+#[test]
+fn a_layer_does_not_pair_what_the_plugin_read_before_the_engine_looked_with_a_look_after_an_edit() {
+    let mut case = Case::new("planted", &[("p1", &["q:lazy"]), ("p0", &["q:lazy", "needs:u0"])]);
+    case.kept_on_its_layer();
+    let (said, errors) = case.run_at(&["before-hello"], |case| {
+        case.words(1, "p2", &["q:lazy", "needs:u0"]);
+        std::thread::sleep(PLANTED);
+    });
+    assert_eq!(said["u1"], "kept", "it answered from the old words: {errors}");
+    let (said, errors) = case.run();
+    assert_eq!(case.out(1), case.built_from_nothing(1), "u1 {}: {errors}", said["u1"]);
+    assert_eq!(said["u1"], "ran", "{errors}");
+}
+
+/// The same edit before the plug-in starts costs one run and no more: the run after the one on the new words keeps u1 on
+/// its layer without asking the plug-in.
+#[test]
+fn an_edit_before_the_plugin_starts_costs_one_run() {
+    let mut case = Case::new("before", &[("p1", &["q:lazy"]), ("p0", &["q:lazy", "needs:u0"])]);
+    case.kept_on_its_layer();
+    case.words(1, "p2", &["q:lazy", "needs:u0"]);
+    std::thread::sleep(PLANTED);
+    let (said, errors) = case.run();
+    assert_eq!(said["u1"], "ran", "{errors}");
+    std::thread::sleep(Duration::from_millis(70));
+    let asked = case.asked(1);
+    let (said, errors) = case.run();
+    assert_eq!((said["u1"].as_str(), case.asked(1)), ("kept", asked), "{errors}");
+}
+
 /// `u0` wrote a second output, which `u1` reads, and does not write it any more. The file stays, and from nothing it would not be
 /// there. So `u1` is not kept with it: it runs in each run, which names the file, until somebody deletes it.
 #[test]

@@ -486,6 +486,10 @@ fn main() {
         }
         fs::write("state/greeted", engine).expect("its state");
     }
+    // With `state/hook-before-hello` it reads the project before it says which plug-in it is, and waits there. The engine
+    // waits for that line, so a test can edit what it read before the engine looks at anything.
+    let early = Path::new("state/hook-before-hello").exists().then(Loaded::read);
+    wait_at("before-hello");
     say(&json!({"plugin": {"speaks": 3, "name": "pipeline", "version": "1"}}));
     // Where its engine is gone, a write to it fails, and the plug-in ends with a panic: it lets go of what it keeps first.
     let panicked = std::panic::take_hook();
@@ -495,7 +499,7 @@ fn main() {
     }));
     let found = Path::new("hold.txt").exists().then(hold).map_or("-".to_owned(), |found| found.to_string());
     log("events.log", &format!("start {} {found}", std::process::id()));
-    let loaded = Loaded::read();
+    let loaded = early.unwrap_or_else(Loaded::read);
     wait_at("after-load");
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");

@@ -143,6 +143,8 @@ You can say more than the answer:
   Without `complete` the engine asks you again next time, and what you named counts in this run: where another unit writes there after the asker was decided, the asker is decided again.
   An answer on which others rest must change whenever something changes that can change one of them.
   The digest of its value is enough only if the value holds all of that.
+  Your program may give an answer from what it read at its start, and a host in the same process from what its load read: the engine keeps an answer for the next run only where nothing that it rests on changed since that start, or since the `loaded_since` of a host.
+  So for a host in the same process, an answer that rests on something that changed since its last `loaded_since` is asked again in each run until its next load; nothing runs again for it.
 
 - `"value"`: anything that you want back, or `"file"`: the path of a file that holds it.
   The engine keeps it with the answer.
