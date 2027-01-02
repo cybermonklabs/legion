@@ -514,7 +514,7 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	actor, ok := conversationkit.Of(s.Server).SubscriptionRemover(w, r, core.V2Body[core.ActorInput](r).Actor)
+	actor, ok := conversationkit.Of(s.Server).SubscriptionRemover(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}

@@ -814,7 +814,7 @@ func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	actor, ok := conversationkit.Of(s.Server).SubscriptionRemover(w, r, core.V2Body[core.ActorInput](r).Actor)
+	actor, ok := conversationkit.Of(s.Server).SubscriptionRemover(w, r)
 	if !ok {
 		return
 	}

@@ -83,7 +83,7 @@ func memberOfAnotherKind(t *testing.T, f *testserver.SightFixture) {
 
 func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 	t.Parallel()
-	const bindings, series, replay = "the bindings", "the series", "the replay"
+	const bindings, series, replay, followers = "the bindings", "the series", "the replay", "the followers"
 	const otherKind, otherProject, twoProjects = "the kind", "the project", "two projects"
 	each := "id=" + strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, "&id=")
 	type read struct{ target, change, during string }
@@ -97,7 +97,9 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 		reads = append(reads, read{version + "/agents", otherKind, bindings}, read{version + "/agents/states?" + each, otherKind, bindings},
 			read{version + "/agents/pods?" + each, otherKind, bindings}, read{version + "/agents/pods?" + each, otherKind, series},
 			read{version + "/issues/{key}/subscribers", otherKind, bindings}, read{version + "/issues/{key}/subscribers", twoProjects, bindings},
-			read{version + "/artifacts/{id}/subscribers", otherProject, bindings})
+			read{version + "/artifacts/{id}/subscribers", otherProject, bindings},
+			read{version + "/issues/{key}/subscribers", otherKind, followers}, read{version + "/issues/{key}/subscribers", otherProject, followers},
+			read{version + "/artifacts/{id}/subscribers", otherKind, followers}, read{version + "/artifacts/{id}/subscribers", otherProject, followers})
 	}
 	for _, asked := range reads {
 		t.Run(asked.target+", "+asked.change+", "+asked.during, func(t *testing.T) {
@@ -141,6 +143,9 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 				reader.atSeries = event
 			case replay:
 				source.atReplay = event
+			case followers:
+				reader.BindingsInMemory = true
+				listenTo(f).atFollowers = event
 			}
 			answer := get()
 			if !happened {
@@ -216,10 +221,8 @@ func (*ownerReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndDa
 
 func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 	t.Parallel()
-	for path, more := range map[string]int32{
-		"/api/v1/issues/{key}/subscribers": 1, "/api/v2/issues/{key}/subscribers": 1, "/api/v1/artifacts/{id}/subscribers": 1,
-		"/api/v2/artifacts/{id}/subscribers": 1, readsOfConversations[0]: 2, readsOfConversations[1]: 2,
-	} {
+	for _, path := range append([]string{"/api/v1/issues/{key}/subscribers", "/api/v2/issues/{key}/subscribers",
+		"/api/v1/artifacts/{id}/subscribers", "/api/v2/artifacts/{id}/subscribers"}, readsOfConversations...) {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			reader, reads := &eventfulPodReader{}, &ownerReads{}
@@ -238,9 +241,15 @@ func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 				if once == 0 {
 					once = got
 				}
-				want := once
-				if !from.bindingsInMemory || from.replays && slices.Contains(readsOfConversations, path) {
-					want += more
+				want, readsRunsAgain := once, slices.Contains(readsOfConversations, path)
+				if !from.bindingsInMemory {
+					want++
+				}
+				if from.replays && readsRunsAgain {
+					want++
+				}
+				if want > once && readsRunsAgain {
+					want++
 				}
 				if got == 0 || got != want {
 					t.Errorf("GET %s, bindings from memory %t and a live view to ask %t, asks for its issue or document %d times, want %d", path, from.bindingsInMemory, from.replays, got, want)

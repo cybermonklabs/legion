@@ -80,19 +80,21 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				s.WriteAuthenticationError(w, r, err)
 				return
 			}
-			if s.SightPassesUnread(route, r.PathValue("key"), caller, human, viewer, resolved) {
-				next(w, r)
-				return
+			refusalOf := func(ctx context.Context, viewer model.Viewer) error {
+				if s.SightPassesUnread(route, r.PathValue("key"), caller, human, viewer, resolved) {
+					return nil
+				}
+				refusal, err := SightRowRefusal(ctx, s.Deps.Store.Pool, route, r, caller, viewer)
+				if err == nil {
+					err = refusal
+				}
+				return err
 			}
-			refusal, err := SightRowRefusal(r.Context(), s.Deps.Store.Pool, route, r, caller, viewer)
-			if err == nil {
-				err = refusal
-			}
-			if err != nil {
+			if err := refusalOf(r.Context(), viewer); err != nil {
 				s.WriteMissingMessage(w, r, err)
 				return
 			}
-			next(w, r)
+			next(w, r.WithContext(core.HoldToRow(r.Context(), refusalOf)))
 		}
 	}
 	return next
@@ -124,20 +126,6 @@ func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, p
 		return core.MissingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
 	}
 	return refusal, nil
-}
-
-// RequireSeenRow repeats, for a read that waited, the check that routing.SightPath makes before the handler, and answers as
-// it does. of is the kind of the row that r's path names.
-func (s *Server) RequireSeenRow(w http.ResponseWriter, r *http.Request, of routing.ProjectPath) bool {
-	reads, err := s.ReadsRow(r.Context(), of, r)
-	if err == nil && !reads {
-		code, message := SightNotFound(of, nil)
-		err = core.Errorf(code, "%s", message)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-	}
-	return err == nil
 }
 
 func (s *Server) carryViewer(next http.HandlerFunc) http.HandlerFunc {

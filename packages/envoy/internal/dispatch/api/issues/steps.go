@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
@@ -354,9 +353,6 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	if admitted && core.RouteScopeRefusal(caller.Credential, routing.Scopes{model.ScopePerson}) == nil {
 		after, sessions, err := s.stepConversationSessions(r.Context(), w, key, read.Tasks)
 		if err == nil && after != r.Context() {
-			if !(&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue) {
-				return
-			}
 			read, err = s.ReadIssueSteps(after, key)
 		}
 		if err != nil {
