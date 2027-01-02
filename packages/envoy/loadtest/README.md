@@ -1068,7 +1068,8 @@ The default of 500,000 is for a copy at ten times, so give a small database a sm
 `values-kept` lets the worker do it and waits, so its log says how long a worker takes.
 
 Another later migration links each follow of a comment's thread to its session, and refuses a follow that no event explains or whose last event says the opposite.
-Both programs count these follows before each later build, as long as the database has not had that migration.
+Both programs count these follows before each later build, as long as the database has not had that migration and still has their table.
+Else the log says why nothing was looked at.
 If there is one, the program ends before the build touches the database, and the clone stays as it is for a person to look at.
 A masked copy without any follow ends it too, since such a copy shows nothing about them; a `-trial` goes on.
 

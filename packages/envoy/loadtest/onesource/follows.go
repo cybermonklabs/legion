@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -33,12 +34,20 @@ var ErrUntold = Refuse("some follows of a thread have no event or the opposite o
 // the database has not had the migration. Where some are expected, none at all stops it too.
 func Followed(ctx context.Context, log *Log, config *pgx.ConnConfig, some bool) error {
 	return onDatabase(ctx, config, func(db *pgx.Conn) error {
-		owed, err := column(ctx, db, `select 'yes' where to_regclass('public.comment_thread_follows') is not null`)
-		if err == nil && len(owed) > 0 {
-			owed, err = column(ctx, db, `select 'yes' where not exists (select from public.schema_migrations where version = $1)`, linksFollows)
-		}
-		if err != nil || len(owed) == 0 {
-			return err
+		for _, settled := range []struct {
+			query string
+			why   Word
+		}{
+			{`select 'yes' where to_regclass('public.comment_thread_follows') is null`, "the database no longer has their table"},
+			{fmt.Sprintf(`select 'yes' where exists (select from public.schema_migrations where version = %d)`, linksFollows), "the database has had the migration that looks at them"},
+		} {
+			switch yes, err := column(ctx, db, settled.query); {
+			case err != nil:
+				return err
+			case len(yes) > 0:
+				log.Say("the follows of the threads are not looked at", Name("why", settled.why))
+				return nil
+			}
 		}
 		var all, without, opposite int64
 		if err := db.QueryRow(ctx, followsToldOf).Scan(&all, &without, &opposite); err != nil {

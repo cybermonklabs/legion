@@ -36,7 +36,7 @@ func TestAFollowWithoutItsEventStopsTheRunBeforeTheBuildThatLinksIt(t *testing.T
 	}
 	wants := func(when string, good bool, numbers string) {
 		t.Helper()
-		if said, err := look(); (err == nil) != good || !strings.Contains(said, numbers) || numbers == "" && said != "" {
+		if said, err := look(); (err == nil) != good || !strings.Contains(said, numbers) {
 			t.Errorf("%s: %v, %s; want %s", when, err, said, numbers)
 		}
 	}
@@ -56,7 +56,7 @@ func TestAFollowWithoutItsEventStopsTheRunBeforeTheBuildThatLinksIt(t *testing.T
 	event("silent", "removed", "2026-12-01T11:00:01Z")
 	wants("its last event says the opposite", false, `"follows":3,"without_event":0,"opposite_event":1`)
 	mustExec(t, conn, `insert into schema_migrations (version, name, checksum) values (20270101041500, '20270101041500_comment_thread_follow_links.up.sql', 'a')`)
-	wants("the database has had the migration", true, "")
+	wants("the database has had the migration", true, `"what":"the follows of the threads are not looked at","why":"the database has had the migration that looks at them"`)
 	mustExec(t, conn, `delete from schema_migrations where version = 20270101041500; drop table comment_thread_follows cascade`)
-	wants("the table is gone", true, "")
+	wants("the table is gone", true, `"what":"the follows of the threads are not looked at","why":"the database no longer has their table"`)
 }
