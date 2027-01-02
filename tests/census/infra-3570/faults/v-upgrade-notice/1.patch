@@ -1,5 +1,5 @@
 Fault: the daemon relays a held stale-plugin refresh to the controller again: a refresh-held controller notice is queued beside the issue's own notice
-Expect: held-refresh outbox rows = 2, want only the issue.s notice|NewOutboxRow error = a controller notice does not carry the start of a stale-plugin refresh hold, want "unknown controller notice kind"
+Expect: held refresh reached the controller route:|held-refresh outbox rows = 2, want only the issue.s notice|NewOutboxRow error = a controller notice does not carry the start of a stale-plugin refresh hold, want "unknown controller notice kind"
 diff --git a/packages/daemon/internal/daemon/refresh_held_notice.go b/packages/daemon/internal/daemon/refresh_held_notice.go
 --- a/packages/daemon/internal/daemon/refresh_held_notice.go
 +++ b/packages/daemon/internal/daemon/refresh_held_notice.go
