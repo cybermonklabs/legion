@@ -60,6 +60,8 @@ Each of these runs with `ENGINE=webkit PLAYWRIGHT_BROWSERS_PATH=<dir> bash run.s
 | `acts.mjs` | the columns against the answer; opening an issue and going back; the filters Closed and Labels; the oldest first; 100 rows; the mark of an ended agent on the done issues in `MARKS`, which their own pages must show |
 | `more.mjs` | every plan in the panel of the issues in `PLANS`; Closed and Created by against the answer; `NAMELESS`, issues whose creator has no name; the number on the tab Open; rows whose count gives way, `PAGES` pages |
 | `find38.mjs` | the place of the issue `KEY` in a search in Done for its own key, on the pages in `ON` (`1,2,3` if not given), at 1440 px |
+| `join.sh <label> <dist>`, then `joindiff.py <label>-wk` | row heights, the title's first line and the press area of a build in WebKit, then row by row against the last stored reading |
+| `done-control.sh` | the negative control of c-done at the head that is checked out: each row gets the first issue's facts |
 | `foot.mjs` | whether only the list scrolls, in Done and Open |
 | `asks.mjs` | every read the page makes when Done is ordered by Title |
 | `covered.mjs`, `what.mjs` | what lies over the titles of the issues in `KEYS` in Open; what Done offers to press |
