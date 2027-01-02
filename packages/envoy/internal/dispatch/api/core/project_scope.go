@@ -25,7 +25,7 @@ func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
 	if !ok {
 		return ProjectTie{}, ErrNoAdmittedCaller
 	}
-	return ProjectOfCaller(r, actor), nil
+	return ProjectOfCaller(r.Header, actor), nil
 }
 
 func (s *Server) CallerSession(r *http.Request) (string, bool, error) {

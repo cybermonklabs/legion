@@ -119,6 +119,12 @@ var sweepLeftOut = []struct {
 	},
 	{
 		sweeps: []string{publicSweep, privateSweep},
+		reason: "its body names the issue and its path no object; " +
+			"TestTheOneNodeAddressRefusesWhomTheOwnAddressesRefuse sends it a private project's issue",
+		routes: []string{"POST /api/v2/nodes"},
+	},
+	{
+		sweeps: []string{publicSweep, privateSweep},
 		reason: "it is a test hook, which the sweep's server does not mount",
 		routes: []string{
 			"DELETE /api/v1/artifacts/{id}/_test/compaction-pauses/{point}",

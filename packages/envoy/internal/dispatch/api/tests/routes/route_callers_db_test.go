@@ -134,6 +134,9 @@ func callerMountRouterRefusal(mount callerfixture.CallerMount, reply callerfixtu
 	switch {
 	case reply.Status != http.StatusForbidden:
 	case reply.Code == mount.CodeName(apicode.ProjectScope) || reply.Code == mount.CodeName(apicode.ProjectScopeDeployment):
+		if _, _, listed := callerMountHandlerCheck(mount, reply); listed {
+			return "", false
+		}
 		return "the project check, 403 " + reply.Code, false
 	case reply.Code == mount.CodeName(apicode.RestrictedMember):
 		return "the sight gate, 403 " + reply.Code, false
