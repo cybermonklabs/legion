@@ -288,8 +288,9 @@ func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want
 	}
 }
 
-// Postgres expects few rows of a text that it has no statistics of. Where it reads the rows of the
-// document for each named link, one of these statements handles over a hundred million rows.
+// Postgres expects few rows of a text that it has no statistics of, and one row in all of a table that was analyzed
+// before its rows were committed. Where it reads the rows of the document for each named link, one of these statements
+// handles over a hundred million rows.
 func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 	t.Parallel()
 	const links, rowsForEach = 13107, 20
@@ -301,14 +302,8 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 	}
 	defer setup.Rollback(ctx)
 	createReferenceProject(t, setup, "CORE")
-	createReferenceIssue(t, setup, "CORE-1", "CORE")
 	document, refKey := createReferenceArtifact(t, setup, "", "CORE", "design")
-	comment := createReferenceComment(t, setup, "CORE-1")
 	if err := setup.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	commentTables, err := ItemComment.tables()
-	if err != nil {
 		t.Fatal(err)
 	}
 	position := int64(7)
@@ -318,8 +313,19 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 			blockID: fmt.Sprintf("block-%d", i), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)},
 		}, createdAt: time.Now(), sourceSeq: &position})
 	}
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-		t.Run(mode, func(t *testing.T) {
+	dropping := BlockIndexing{artifactID: document, refKey: refKey, version: 2}
+	for _, link := range indexing.added {
+		dropping.dropped = append(dropping.dropped, link.blockPair)
+	}
+	for _, planned := range []struct {
+		name, mode string
+		analyzed   bool
+	}{
+		{"force_custom_plan", "force_custom_plan", false},
+		{"force_generic_plan", "force_generic_plan", false},
+		{"force_generic_plan, analyzed before the rows were committed", "force_generic_plan", true},
+	} {
+		t.Run(planned.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -333,22 +339,13 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 			`, document, links); err != nil {
 				t.Fatalf("store the links of the whole text and of other blocks: %v", err)
 			}
-			if _, err := tx.Exec(ctx, `
-				insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-				select $1::uuid, 'block-' || i, 'comment/' || $1::uuid::text || '#block-' || i, 'issue', 'CORE-' || i, 'mentions'
-				from generate_series(1, $2::int) as i
-			`, comment, links); err != nil {
-				t.Fatalf("store the links of the comment: %v", err)
-			}
 			if planned.analyzed {
-				analyzeRelations(t, database, "graph_nodes", "block_refs", "comment_block_refs")
+				analyzeRelations(t, database, "text_links")
 			}
 			statements := explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
 				return store.RunWrite(ctx, recorded, func(b *store.WriteBatch) error {
 					indexing.queueBlockRefs(b)
-					rehoming.queueRehomed(b)
 					dropping.queueBlockRefs(b)
-					commentDropping.queueBlockRefs(b)
 					return nil
 				})
 			})
@@ -385,7 +382,7 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 // of a long list it plans that statement again each time, and no plan of the write shows it.
 func TestTheKeysOfALongListAreCheckedUnderTheSettingBeforeIt(t *testing.T) {
 	t.Parallel()
-	const links = 100
+	const blocks = 100
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -394,85 +391,38 @@ func TestTheKeysOfALongListAreCheckedUnderTheSettingBeforeIt(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	createReferenceProject(t, tx, "CORE")
-	createReferenceIssue(t, tx, "CORE-1", "CORE")
 	document, refKey := createReferenceArtifact(t, tx, "", "CORE", "design")
-	comment := createReferenceComment(t, tx, "CORE-1")
-	commentTables, err := ItemComment.tables()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range []string{`
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		select 'block', $2 || '#block-' || i, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
-		from generate_series(1, $3::int) as i where $1::uuid is not null
-	`, `
+	if _, err := tx.Exec(ctx, `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 		select $1::uuid, 'block-' || i, $2 || '#block-' || i, 'paragraph', '', '', 1, now() from generate_series(1, $3::int) as i
-	`, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		select $1::uuid, 'block-' || i, $2 || '#block-' || i, 'issue', 'CORE-' || i, 'mentions', 1 from generate_series(1, $3::int) as i
-	`} {
-		if _, err := tx.Exec(ctx, statement, document, refKey, links); err != nil {
-			t.Fatalf("store the blocks and their links: %v", err)
-		}
+	`, document, refKey, blocks); err != nil {
+		t.Fatalf("store the blocks: %v", err)
 	}
 	for _, statement := range []string{
-		`create temporary table key_checks (written text, mode text)`,
+		`create temporary table key_checks (mode text)`,
 		`create function note_key_check() returns trigger language plpgsql as $$ begin
-			insert into key_checks values (tg_table_name || ' ' || lower(tg_op), current_setting('plan_cache_mode'));
+			insert into key_checks values (current_setting('plan_cache_mode'));
 			return null;
 		end $$`,
+		`create trigger note_key_check after update of node_id, node_kind, node_address on document_blocks for each row execute function note_key_check()`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("note the setting that each key is checked under: %v", err)
 		}
 	}
-	rows, err := tx.Query(ctx, `
-		select format('create trigger note_key_check after insert or update of %s on %s for each row execute function note_key_check()',
-		              string_agg(distinct quote_ident(a.attname), ', '), c.conrelid::regclass)
-		from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any(c.conkey)
-		where c.contype = 'f' and c.conrelid in ('document_blocks'::regclass, 'block_refs'::regclass, 'comment_block_refs'::regclass)
-		group by c.conrelid
-	`)
-	if err != nil {
-		t.Fatal(err)
+	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2,
+		placedParents: make([]*string, blocks), placedPositions: make([]*int32, blocks)}
+	for i := 1; i <= blocks; i++ {
+		indexing.placedIDs = append(indexing.placedIDs, fmt.Sprintf("block-%d", i))
 	}
-	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		indexing.queueBlockParents(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("place the blocks: %v", err)
 	}
-	for _, trigger := range triggers {
-		if _, err := tx.Exec(ctx, trigger); err != nil {
-			t.Fatalf("%s: %v", trigger, err)
-		}
-	}
-
-	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2, namesSurvivingRows: true,
-		placedParents: make([]*string, links), placedPositions: make([]*int32, links)}
-	rehoming := BlockIndexing{artifactID: document, refKey: refKey, version: 2}
-	for i := 1; i <= links; i++ {
-		link := indexedLink{named: true, createdAt: time.Now(), blockPair: blockPair{
-			blockID: fmt.Sprintf("block-%d", i), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)},
-		}}
-		indexing.pairs, indexing.planned = append(indexing.pairs, link.blockPair), append(indexing.planned, link)
-		indexing.placedIDs, rehoming.rehomed = append(indexing.placedIDs, link.blockID), append(rehoming.rehomed, link)
-	}
-	recording := ItemIndexing{kind: ItemComment, tables: commentTables, itemID: comment, at: time.Now(), pairs: indexing.pairs}
-	writePhase(t, tx, "place the blocks", indexing.queueBlockParents)
-	writePhase(t, tx, "name the nodes of the links", indexing.queueBlockRefs)
-	writePhase(t, tx, "move the links", rehoming.queueRehomed)
-	writePhase(t, tx, "record the links of the comment", recording.queueBlockRefs)
-
-	rows, err = tx.Query(ctx, `select format('%s: %s under %s', written, count(*), mode) from key_checks group by written, mode order by 1`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checked, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"block_refs update: 200 under auto", "comment_block_refs insert: 100 under auto", "document_blocks update: 100 under auto"}
-	if !slices.Equal(checked, want) {
-		t.Errorf("the keys of the written rows are checked under %q, want %q", checked, want)
+	checked := linesIn(t, tx, `select count(*) || ' under ' || mode from key_checks group by mode order by 1`)
+	if want := []string{"100 under auto"}; !slices.Equal(checked, want) {
+		t.Errorf("the keys of the placed blocks are checked under %q, want %q", checked, want)
 	}
 }

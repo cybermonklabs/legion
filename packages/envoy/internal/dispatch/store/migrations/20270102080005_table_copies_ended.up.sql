@@ -1,4 +1,4 @@
--- 20270102050005_table_copies_ended.up.sql — a copy of an old table into a new one can end for good.
+-- 20270102080005_table_copies_ended.up.sql — a copy of an old table into a new one can end for good.
 --
 -- The release after this one closes the old tables of links while servers of this one still run. Their job would
 -- then read the old tables as if nobody had saved since, and take away from the new table what was. So the migration

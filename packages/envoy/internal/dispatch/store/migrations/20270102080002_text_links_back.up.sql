@@ -1,4 +1,4 @@
--- 20270102050002_text_links_back.up.sql — the five old tables of links and the facts follow each write of text_links.
+-- 20270102080002_text_links_back.up.sql — the four old tables of links and the facts follow each write of text_links.
 --
 -- From this release on a save writes the links of a text into text_links alone. The release before reads the old
 -- tables and the facts of the graph, beside this one in the roll and alone after a rollback. So text_links_back
@@ -120,7 +120,7 @@ begin
     ) newest
     where newest.asserted;
 
-    foreach of_kind in array array['comment', 'ask', 'message'] loop
+    foreach of_kind in array array['comment', 'ask'] loop
       if strpos(texts, ',' || of_kind || ' ') > 0 then
         execute format('
           delete from public.%1$I r using gone g
@@ -136,8 +136,13 @@ begin
     end loop;
 
     delete from public.refs r using (select distinct g.from_kind, g.from_id, g.to_kind, public.text_link_old_kind(g.to_kind, g.to_id) as old_kind, g.to_id from gone g) g
-    where (r.from_kind, r.from_id, r.to_kind, r.to_id) >= (g.from_kind, g.from_id::text, g.old_kind, g.to_id)
-      and (r.from_kind, r.from_id, r.to_kind, r.to_id) <= (g.from_kind, g.from_id::text, g.old_kind, g.to_id)
+    cross join lateral (
+      select k.ctid as place from public.refs k
+      where (k.from_kind, k.from_id, k.to_kind, k.to_id) >= (g.from_kind, g.from_id::text, g.old_kind, g.to_id)
+        and (k.from_kind, k.from_id, k.to_kind, k.to_id) <= (g.from_kind, g.from_id::text, g.old_kind, g.to_id)
+      order by k.from_kind, k.from_id, k.to_kind, k.to_id limit 1
+    ) k
+    where r.ctid = k.place
       and not exists (
         select from public.text_links t
         where t.to_kind = g.to_kind and t.to_id collate "C" = g.to_id
@@ -198,7 +203,7 @@ begin
     where n.node_kind is not null and n.source_seq is not null
     on conflict do nothing;
 
-    foreach of_kind in array array['comment', 'ask', 'message'] loop
+    foreach of_kind in array array['comment', 'ask'] loop
       if strpos(texts, ',' || of_kind || ' ') > 0 then
         execute format('
           insert into public.%I as held (%I, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)

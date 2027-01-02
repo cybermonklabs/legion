@@ -245,24 +245,11 @@ func oweGoneBlocks(ctx context.Context, tx pgx.Tx, artifactID string) error {
 		select 'artifact', $1::uuid
 		where not `+DocumentRetired(`$1::uuid`)+` and exists (
 			select from block_refs r where r.artifact_id = $1::uuid and not exists (
-				select from document_blocks d where d.artifact_id = r.artifact_id and d.block_id = r.block_id))`
-
-func oweGoneBlocks(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	owe := func(tx pgx.Tx, where string) error {
-		if _, err := tx.Exec(ctx, `
-			insert into refs_forms_owed (kind, id)
-			select 'artifact', $1::uuid
-			where not `+DocumentRetired(`$1::uuid`)+where+`
-			on conflict (kind, id) do nothing`, artifactID); err != nil {
-			return fmt.Errorf("queue the document %s, whose links name a gone block: %w", artifactID, err)
-		}
-		return nil
+				select from document_blocks d where d.artifact_id = r.artifact_id and d.block_id = r.block_id))
+		on conflict (kind, id) do nothing`, artifactID); err != nil {
+		return fmt.Errorf("queue the document %s, whose links name a gone block: %w", artifactID, err)
 	}
-	stopped, err := copyInTime(ctx, tx, textCopyAtMost, func(tx pgx.Tx) error { return owe(tx, namesAGoneBlock) })
-	if err != nil || stopped == "" {
-		return err
-	}
-	return owe(tx, "")
+	return nil
 }
 
 func followTextLinks(ctx context.Context, tx pgx.Tx, texts []linkedText, anySize bool) (more bool, err error) {

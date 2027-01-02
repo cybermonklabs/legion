@@ -1,4 +1,4 @@
--- 20270102050003_text_links_back_decided.up.sql — block_refs follows the facts that say who decided.
+-- 20270102080003_text_links_back_decided.up.sql — block_refs follows the facts that say who decided.
 --
 -- text_links leaves out who decided a decision, since no text says that. This release states it in the graph
 -- alone. The release before reads it from block_refs too, so each such fact writes or deletes its row there.

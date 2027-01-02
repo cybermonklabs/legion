@@ -1,4 +1,4 @@
--- 20270102050001_text_links_walk.up.sql — a text of any size gets into text_links.
+-- 20270102080001_text_links_walk.up.sql — a text of any size gets into text_links.
 --
 -- A document can hold over 200,000 links. text_links_follow read all of them, and looked up the fact of each, before
 -- it wrote its 5,000 rows. For such a document each call ran into the time limit of the job and copied nothing. Now
@@ -34,7 +34,7 @@ set local lock_timeout = '500ms';
 create function public.text_link_kind(old_kind text) returns text language sql immutable parallel safe
 return case when old_kind in ('ask_block', 'comment_block', 'lens_block') then 'block' else old_kind end;
 
--- text_link_old_kind is the name of the same target in the five old tables and in the facts.
+-- text_link_old_kind is the name of the same target in the four old tables and in the facts.
 create function public.text_link_old_kind(kind text, id text) returns text language sql immutable parallel safe
 return case when kind <> 'block' then kind when id like 'ask/%' then 'ask_block' when id like 'comment/%' then 'comment_block'
   when id like 'lens/%' then 'lens_block' else kind end;
@@ -82,17 +82,17 @@ begin
         where p.block_id <> '''' or not exists (%s)
       ),
       differ as materialized (
-        select p.*, h.created_at is not null as stands
+        select p.*, h.spot, h.spot is not null as stands
         from want p left join lateral (
-          select r.created_at, r.created_version, r.source_seq, r.source_event from public.text_links r where %s limit 1
+          select r.ctid as spot, r.created_at, r.created_version, r.source_seq, r.source_event from public.text_links r where %s limit 1
         ) h on true
-        where h.created_at is null or (h.created_at, h.created_version, h.source_seq, h.source_event)
+        where h.spot is null or (h.created_at, h.created_version, h.source_seq, h.source_event)
           is distinct from (p.created_at, p.created_version, p.source_seq, p.source_event)
       ),
       changed as (
         update public.text_links r set
           created_at = p.created_at, created_version = p.created_version, source_seq = p.source_seq, source_event = p.source_event
-        from differ p where p.stands and %s
+        from differ p where r.ctid = p.spot
       ),
       put as (
         insert into public.text_links
@@ -117,17 +117,17 @@ begin
           null::integer as created_version, null::text as node_kind, null::text as node_address,
           row_number() over (order by f.to_kind, f.to_id) as place
         from public.refs f where f.from_kind = $1 and f.from_id = $2::text and (f.to_kind, f.to_id) > ($3[2], $3[3])
-        order by f.to_kind, f.to_id' end, in_a_block, named, named)
+        order by f.to_kind, f.to_id' end, in_a_block, named)
       into last using of_kind, of_id, after, most;
   else
     execute format('
       with part as materialized (
-        select h.block_id, h.kind, h.to_kind, public.text_link_old_kind(h.to_kind, h.to_id) as old_kind, h.to_id, row_number() over (order by h.block_id, h.kind, h.to_kind, h.to_id) as place
+        select h.ctid as spot, h.block_id, h.kind, h.to_kind, public.text_link_old_kind(h.to_kind, h.to_id) as old_kind, h.to_id, row_number() over (order by h.block_id, h.kind, h.to_kind, h.to_id) as place
         from public.text_links h
         where h.from_kind = $1 and h.from_id = $2 and h.block_id %s and (h.block_id, h.kind, h.to_kind, h.to_id) > ($3[1], $3[4], $3[2], $3[3])
         order by h.block_id, h.kind, h.to_kind, h.to_id limit $4),
       gone as materialized (select p.* from part p where p.to_kind <> public.text_link_kind(p.to_kind) or %s),
-      deleted as (delete from public.text_links r using gone p where %s)
+      deleted as (delete from public.text_links r using gone p where r.ctid = p.spot)
       select array[p.block_id, p.to_kind, p.to_id, p.kind] from part p where p.place = $4',
       case when step = 'blocks left over' then '> ''''' else '= ''''' end,
       case when step = 'blocks left over' then format('not exists (select from public.%I o
@@ -137,7 +137,7 @@ begin
       else format('not exists (select from public.refs o
           where (o.from_kind, o.from_id, o.to_kind, o.to_id) >= ($1, $2::text, p.old_kind, p.to_id)
             and (o.from_kind, o.from_id, o.to_kind, o.to_id) <= ($1, $2::text, p.old_kind, p.to_id) offset 0)
-        or exists (%s)', in_a_block) end, named)
+        or exists (%s)', in_a_block) end)
       into last using of_kind, of_id, after, most;
   end if;
   if last is not null then
@@ -186,10 +186,6 @@ begin
       select r.block_id, r.kind, r.to_kind, r.to_id, r.created_at, null, r.source_seq, null, null
       from public.ask_block_refs r
       where of_kind = 'ask' and r.ask_id = of_id and r.kind <> 'decided_by'
-      union all
-      select r.block_id, r.kind, r.to_kind, r.to_id, r.created_at, null, r.source_seq, null, null
-      from public.message_block_refs r
-      where of_kind = 'message' and r.message_id = of_id and r.kind <> 'decided_by'
     ),
     link as (
       select b.block_id, b.kind, public.text_link_kind(b.old_kind) as to_kind, b.old_kind, b.to_id, b.created_at, b.created_version, b.source_seq, b.node_kind, b.node_address

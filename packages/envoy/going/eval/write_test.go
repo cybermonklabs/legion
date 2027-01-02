@@ -112,8 +112,8 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		var held bool
 		query := `select exists (select 1 from issue_links where issue_key = $2 and kind = 'blocked_by' and target_key = $1)`
 		if link.Kind == LinkRelates {
-			query = `select exists (select 1 from refs r join comments c on c.id::text = r.from_id
-			          where r.from_kind = 'comment' and c.issue_key = $1 and r.to_kind = 'issue' and r.to_id = $2)`
+			query = `select exists (select 1 from text_links l join comments c on c.id = l.from_id
+			          where l.from_kind = 'comment' and c.issue_key = $1 and l.to_kind = 'issue' and l.to_id = $2)`
 		}
 		if err := database.Pool.QueryRow(ctx, query, link.From, link.To).Scan(&held); err != nil {
 			t.Fatalf("read the link from %s to %s: %v", link.From, link.To, err)

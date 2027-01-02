@@ -443,7 +443,7 @@ func followTriggersThatPassOver(t *testing.T, s *Store) []string {
 	return idle
 }
 
-// linkTriggersThatPassOver is for the two directions between text_links and the five old tables of links. A follow writes
+// linkTriggersThatPassOver is for the two directions between text_links and the four old tables of links. A follow writes
 // text_links under dispatch.copy_mirrors, and text_links_back_decided names its document in dispatch.text_links_queued, so
 // neither starts the other one.
 func linkTriggersThatPassOver(t *testing.T, s *Store) map[string][]string {
@@ -462,7 +462,7 @@ func linkTriggersThatPassOver(t *testing.T, s *Store) map[string][]string {
 	idle := map[string][]string{
 		"graph_tuples.text_links_back_decided": triggersThatPassOver(t, tx, "block_refs", onInsert|onUpdate|onDelete, `select '`+document+`'::uuid as artifact_id`),
 	}
-	for _, table := range []string{"refs", "block_refs", "comment_block_refs", "ask_block_refs", "message_block_refs"} {
+	for _, table := range []string{"refs", "block_refs", "comment_block_refs", "ask_block_refs"} {
 		for _, event := range []string{"insert", "update", "delete"} {
 			idle[table+".text_links_follow_"+event] = behindAFollow
 		}

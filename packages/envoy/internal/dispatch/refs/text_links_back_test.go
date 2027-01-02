@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -153,41 +154,43 @@ func TestAnUpdateOfTheKeysOfLinksWritesNoOtherTable(t *testing.T) {
 	w.save(t, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
 		select 'artifact', $1, 'b' || n, 'mentions', 'issue', 'KEY-' || n, now(), 1 from generate_series(1, $2::int) n`, document.ID, links)
 	tx := w.begin(t)
+	const writes = `select relname || ' ' || n_tup_ins || ' ' || n_tup_upd || ' ' || n_tup_del from pg_stat_xact_user_tables
+		where n_tup_ins + n_tup_upd + n_tup_del > 0 and relname <> 'text_links' order by 1`
+	before := linesIn(t, tx, writes)
 	for _, set := range []string{`project_key = project_key`, `project_key = null, copied_parties = array['person:alice']`} {
 		if tag, err := tx.Exec(t.Context(), `update text_links set `+set+` where from_id = $1 and to_id like 'KEY-%'`, document.ID); err != nil || tag.RowsAffected() != links {
 			t.Fatalf("set %s: %d rows, %v", set, tag.RowsAffected(), err)
 		}
 	}
-	if written := linesIn(t, tx, `select relname || ' ' || n_tup_ins || ' ' || n_tup_upd || ' ' || n_tup_del from pg_stat_xact_user_tables
-		where n_tup_ins + n_tup_upd + n_tup_del > 0 and relname <> 'text_links'`); len(written) > 0 {
-		t.Errorf("an update of the keys of %d links wrote other tables: %q", links, written)
+	if after := linesIn(t, tx, writes); !slices.Equal(before, after) {
+		t.Errorf("an update of the keys of %d links wrote other tables: %q before it, %q after it", links, before, after)
 	}
 }
 
-// A message on an issue becomes a comment of the same id. The copy writes its links into the old tables of the comment,
-// beside servers of this build and of the build before, and then each of them saves the comment.
+// A build from before #11493 keeps a post on an issue as a message, with its links in the tables of messages. The copy
+// of the messages makes its comment with those links, and then servers of this build and of the build before save the
+// comment.
+//
+// Control: a text_links_follow that takes the rows of refs of a message, or that follows no row that the copy writes,
+// gives text_links other links than these three.
 func TestTheLinksOfAMessageThatBecomesAComment(t *testing.T) {
 	t.Parallel()
 	w := newLinkWorld(t)
 	w.mustRun(t)
-	message := w.texts[6]
-	comment := linkedText{"comment", message.ID}
-	w.save(t, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, source_seq, source_event) values
-		('message', $1, 'b1', 'mentions', 'issue', 'LNK-1', now(), $2, $2), ('message', $1, 'b2', 'mentions', 'artifact', 'LNK/a-md', now(), $2, $2),
-		('message', $1, '', 'mentions', 'person', 'alice', now(), $2, $2)`, message.ID, w.events[0])
+	comment := w.texts[6]
+	w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, source_seq) values
+		($1, 'b1', 'message/' || $1 || '#b1', 'issue', 'LNK-1', $2), ($1, 'b2', 'message/' || $1 || '#b2', 'artifact', 'LNK/a-md', $2)`, comment.ID, w.events[0])
+	w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values
+		('message', $1, 'issue', 'LNK-1', $2), ('message', $1, 'artifact', 'LNK/a-md', $2), ('message', $1, 'person', 'alice', $2)`, comment.ID, w.events[0])
 	tx := w.begin(t)
-	w.exec(t, tx, `insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages where id = $1`, message.ID)
-	w.exec(t, tx, `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
-		select r.message_id, r.block_id, regexp_replace(r.from_node, '^message/', 'comment/'), r.to_kind, r.to_id, r.kind, r.created_at, r.source_seq
-		from message_block_refs r where r.message_id = $1`, message.ID)
-	w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id, created_at, source_seq)
-		select 'comment', r.from_id, r.to_kind, r.to_id, r.created_at, r.source_seq from refs r where r.from_kind = 'message' and r.from_id = $1::text`, message.ID)
+	w.exec(t, tx, `delete from comments where id = $1`, comment.ID)
+	w.exec(t, tx, `select message_comments_make(array[$1::uuid])`, comment.ID)
 	w.commit(t, tx)
 
-	const held = `select block_id || ' ' || to_id || ' ' || coalesce(source_seq::text, '-') || ' ' || coalesce(source_event::text, '-') from text_links where from_kind = $1 and from_id = $2 order by 1`
-	ofMessage, ofComment := linesIn(t, w.database.Pool, held, "message", message.ID), linesIn(t, w.database.Pool, held, "comment", comment.ID)
-	if len(ofMessage) != 3 || !slices.Equal(ofMessage, ofComment) {
-		t.Errorf("the comment holds the links %q, want those of its message %q", ofComment, ofMessage)
+	held := w.lines(t, `select concat_ws(' ', from_kind, block_id, to_id, coalesce(source_seq::text, '-')) from text_links where from_id = $1 order by 1`, comment.ID)
+	event := strconv.FormatInt(w.events[0], 10)
+	if want := []string{"comment  alice " + event, "comment b1 LNK-1 " + event, "comment b2 LNK/a-md " + event}; !slices.Equal(held, want) {
+		t.Errorf("text_links holds %q after the copy, want %q", held, want)
 	}
 	for _, save := range []struct{ name, statement string }{
 		{"this build drops a link", `delete from text_links where from_kind = 'comment' and from_id = $1 and block_id = 'b2'`},
@@ -196,9 +199,7 @@ func TestTheLinksOfAMessageThatBecomesAComment(t *testing.T) {
 		{"the build before deletes the text", `delete from refs where from_kind = 'comment' and from_id = $1::text`},
 	} {
 		w.save(t, save.statement, comment.ID)
-		for _, text := range []linkedText{message, comment} {
-			requireBothAlike(t, w.begin(t), save.name, text.Kind, text.ID)
-		}
+		requireBothAlike(t, w.begin(t), save.name, comment.Kind, comment.ID)
 	}
 	w.requireEqualAfterTheJob(t, "after the message became a comment")
 }

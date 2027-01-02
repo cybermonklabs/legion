@@ -1233,7 +1233,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Triggers on the four tables make the rows of a text right at the commit, by reading the whole text again (`text_links_follow`), so the order of the writes in a transaction does not matter.
   One save can change hundreds of thousands of links of one text, so a trigger queues one call for each text and not one for each row, and its `WHEN` condition decides that while the row is written.
   No trigger stands on `graph_tuples` or `events`, from which a row takes its time and its cause: whoever changes the newest fact or the event of a link writes its row in the old table in the same transaction.
-  A writer of the five tables holds the lock of the text's owner, or the text's own row, before its first write.
+  A writer of the four tables holds the lock of the text's owner, or the text's own row, before its first write.
   Otherwise it can deadlock with a delete or a move of the text, which holds that row while it waits for the links, because a row-security stamp on a table of links locks the same row when a link is added.
   A fault in that function refuses no save: it marks the text in `table_copy_open`, and the copy's job (`store.TableCopyJob`) does the text again.
   A save copies no large text (`text_links_large`), because its commit would wait for every link: it marks the text, and the job copies a part of it in each step.
@@ -1243,7 +1243,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A save also waits for a step of the job that holds its text, so a step writes a fixed number of rows at most and stops a statement that takes too long.
   The comparison (`refs.TextLinks.Compare`) states by itself what a row holds and shares no text with the function, because it has to find the function's mistakes.
 
-- A save writes the links of its text into `text_links` alone, and triggers on that table write the same change into the five old tables and into `graph_tuples` (`text_links_back`).
+- A save writes the links of its text into `text_links` alone, and triggers on that table write the same change into the four old tables and into `graph_tuples` (`text_links_back`).
   So both builds can save the same text in turn during a roll and after a rollback.
   Each row that a save changes is one row in an old table, so the work of a save grows with its change and not with the text.
   A write that such a trigger or the job made runs under the setting `dispatch.copy_mirrors`, under which no trigger of the other direction writes.
@@ -1251,7 +1251,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The fact of a link is written once the link has its position, which the event of the save gives it, because the order of the facts is the order of the events.
 
 - `text_links` and the API call each part of a text and each finding of a lens a `block`, and its address says what it is a part of.
-  The five old tables, the facts and the view `graph_ties` keep the kinds `ask_block`, `comment_block` and `lens_block`.
+  The four old tables, the facts and the view `graph_ties` keep the kinds `ask_block`, `comment_block` and `lens_block`.
   `graphstore.StoredLinkKind` and `graphstore.FactKindSQL` translate between the two, where a statement meets `text_links` and where an answer leaves the server.
 
 - An issue's reference summary and the pages of its mentions (`refs.ClosureSummary`, `refs.ClosureMentions`) decide which nodes the reader sees before they load one, and load only the rows they answer.
