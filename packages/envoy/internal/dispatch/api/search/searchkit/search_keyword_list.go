@@ -569,7 +569,7 @@ func (s *Server) searchReaderIn(ctx context.Context, tx pgx.Tx, parameters Searc
 }
 
 func (s *Server) searchKeywordListReady(ctx context.Context) bool {
-	return s.KeywordListReady.State(asof.WithoutCut(ctx), s.Clock(), s.Deps.Store.KeywordListReady, SearchKeywordListReadyFailedLine) == core.FillDone
+	return s.KeywordListReady.State(asof.WithoutCut(ctx), s.Clock(), s.StoreOf(ctx).KeywordListReady, SearchKeywordListReadyFailedLine) == core.FillDone
 }
 
 func (p SearchParameters) readPathName(path searchBM25Path) string {
