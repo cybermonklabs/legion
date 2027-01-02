@@ -75,8 +75,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		return m.pauseGate(ctx, &wake{joined: m.deps.Clock.Now(), kind: kind, state: m.claim.State, run: run, again: again,
 			pluginMark: m.takePluginRelaunch()}, pause)
 	}
-	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
-	if exempt || !gatePaces(&m.deps, controller) {
+	if exempt || m.deps.WakePace.Pacer == nil {
 		m.wakeRan(kind, false, 0, m.spendKeptPlace(), nil)
 		return run(ctx)
 	}
