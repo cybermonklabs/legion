@@ -993,7 +993,7 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	}
 	r.assertSingleWorkerReport("workspace-receipt-"+changed.ID, changed)
 	r.assertSingleWorkerReport("workspace-receipt-"+unchanged.ID, unchanged)
-	checker := r.nextWorkerDelivery(reviewer)
+	checker := r.restartedWorker(r.home, reviewer, nextPull.head)
 	r.observeStart("review-a", checker.start)
 	r.requireChecker(checker, changed, nextPull)
 	currentReview := report.Facts{Summary: "Review the replacement's reported revision", Verdict: "pass", Commit: nextPull.head, Body: `{}`}
