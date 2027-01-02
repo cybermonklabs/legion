@@ -394,7 +394,7 @@ test("a plan that moved under the approval says so on the screen, not only to a 
     await flush();
     const moved = runView().querySelector("[data-plan-moved]");
     expect(moved?.textContent).toBe(
-      "The plan changed before your approval, and nothing was approved."
+      "The plan changed before your approval, and nothing was approved. Read each row marked \u201cChanged since the plan\u201d, then approve again."
     );
   } finally {
     bar.restore();

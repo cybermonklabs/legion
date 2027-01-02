@@ -973,7 +973,7 @@ test("Approve on a plan whose only change is an issue's claim marks that row cha
     expect(planRowElement(0).textContent).toContain("Changed since the plan");
     expect(planRowElement(1).textContent).not.toContain("Changed since the plan");
     expect(within(runView()).getByRole("status").textContent).toBe(
-      "The plan changed before your approval, and nothing was approved. Plan: 3 changes on 2 issues"
+      "The plan changed before your approval, and nothing was approved. Read each row marked \u201cChanged since the plan\u201d, then approve again. Plan: 3 changes on 2 issues"
     );
   } finally {
     bar.restore();
