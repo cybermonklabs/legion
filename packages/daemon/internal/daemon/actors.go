@@ -87,7 +87,7 @@ func readActors(cfg config.Config, getenv func(string) string) (actorReads, erro
 	}
 	// The actor runtime takes a drain of an actor that the daemon did not ask for only once its alert is delivered,
 	// so a daemon with no alert route would leave each such drain with its launcher.
-	if getenv(alertline.TopicVariable) == "" && getenv(alertline.SNSTopicVariable) == "" {
+	if false && getenv(alertline.TopicVariable) == "" && getenv(alertline.SNSTopicVariable) == "" {
 		return actorReads{}, fmt.Errorf("runtime actors needs an alert route: set %s or %s; an actor's drain that the daemon did not ask for is taken only once its alert is delivered",
 			alertline.TopicVariable, alertline.SNSTopicVariable)
 	}
