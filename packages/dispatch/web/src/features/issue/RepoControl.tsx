@@ -129,7 +129,7 @@ function RepositoryList({
   const projects = useQuery({
     ...projectsQuery(),
     enabled: wanted || resolvedRepo === null,
-    select: (listed) => listed.find((candidate) => candidate.key === project)?.default_repository,
+    select: (listed) => listed.find((candidate) => candidate.key === project)?.default_repo,
   });
   const defaultRepo = projects.data;
   const [open, setOpen] = useState(false);
@@ -256,8 +256,7 @@ function RepositoryBox({
   const defaultRepo = useQuery({
     ...projectsQuery(),
     ...projectsFreshness,
-    select: (projects) =>
-      projects.find((candidate) => candidate.key === project)?.default_repository,
+    select: (projects) => projects.find((candidate) => candidate.key === project)?.default_repo,
   }).data;
   const descriptionId = useId();
   const suggestionsId = useId();

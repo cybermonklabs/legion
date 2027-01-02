@@ -778,22 +778,6 @@ function credentialRequestStateRequest(
   return writeRequest("put", "/api/v2/credential-requests/{id}/state", { id: recordId }, body);
 }
 
-export interface CredentialApproval {
-  readonly code: string;
-  readonly scopes?: readonly string[];
-}
-
-export function credentialApprovalRequest(
-  recordId: string,
-  { code, scopes }: CredentialApproval
-): WriteRequest<RecordResponse> {
-  return credentialRequestStateRequest(recordId, {
-    code,
-    ...(scopes === undefined ? {} : { scopes: [...scopes] }),
-    state: "approved",
-  }) as WriteRequest<RecordResponse>;
-}
-
 export function credentialDenialRequest(
   recordId: string,
   { code }: { readonly code: string }
@@ -1710,10 +1694,7 @@ export class DispatchApiClient {
   }
 
   listProjects() {
-    return everyListRow(
-      (page) => this.read("/api/v2/projects", {}, page),
-      (project) => project.key
-    );
+    return this.read("/api/v1/projects", {});
   }
 
   getProjectAccess(project: string) {
@@ -1728,8 +1709,8 @@ export class DispatchApiClient {
     return this.put("/api/v2/members/{email}", { email }, input, bounds);
   }
 
-  createProject(input: Body<"/api/v2/projects", "post">, bounds: WriteBounds) {
-    return this.post("/api/v2/projects", {}, input, bounds);
+  createProject(input: Body<"/api/v1/projects", "post">, bounds: WriteBounds) {
+    return this.post("/api/v1/projects", {}, input, bounds);
   }
 
   async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
@@ -1751,10 +1732,7 @@ export class DispatchApiClient {
   }
 
   listProjectArchitectureSources(project: string) {
-    return everyListRow(
-      (page) => this.read("/api/v2/projects/{key}/architecture-sources", { key: project }, page),
-      (source) => source.repo
-    );
+    return this.read("/api/v1/projects/{key}/architecture-sources", { key: project });
   }
 
   async putArchitectureSource(
@@ -1863,8 +1841,8 @@ export class DispatchApiClient {
     return this.post("/api/v2/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
-  getTextModelSetting() {
-    return this.read("/api/v2/settings/text-model", {});
+  getGoingCapability() {
+    return this.read("/api/v1/going/capability", {});
   }
 
   createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {
@@ -2762,7 +2740,7 @@ export class DispatchApiClient {
   }
 
   getGitHubAccount() {
-    return this.read("/api/v2/me/github-account", {});
+    return this.read("/api/v1/me/github-account", {});
   }
 
   disconnectGitHubAccount(bounds: WriteBounds) {
@@ -2774,12 +2752,12 @@ export class DispatchApiClient {
   }
 
   getLegionDaemon(project: string) {
-    return this.read("/api/v2/projects/{key}/legion/daemon", { key: project });
+    return this.read("/api/v1/projects/{key}/legion/daemon", { key: project });
   }
 
   putLegionDaemon(project: string, stateUrl: string, bounds: WriteBounds) {
     return this.put(
-      "/api/v2/projects/{key}/legion/daemon",
+      "/api/v1/projects/{key}/legion/daemon",
       { key: project },
       { state_url: stateUrl },
       bounds
@@ -2787,7 +2765,7 @@ export class DispatchApiClient {
   }
 
   async deleteLegionDaemon(project: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v2/projects/{key}/legion/daemon", { key: project }, bounds);
+    await this.remove("/api/v1/projects/{key}/legion/daemon", { key: project }, bounds);
   }
 
   getIssueSubscribers(key: string) {
@@ -2877,10 +2855,10 @@ export class DispatchApiClient {
 
   approveCredentialRecord(
     recordId: string,
-    typed: CredentialApproval,
+    body: Body<"/api/v1/credential-requests/{id}/approve", "post">,
     bounds: WriteBounds
-  ): Promise<RecordResponse> {
-    return this.send(credentialApprovalRequest(recordId, typed), bounds);
+  ) {
+    return this.post("/api/v1/credential-requests/{id}/approve", { id: recordId }, body, bounds);
   }
 
   denyCredentialRecord(
