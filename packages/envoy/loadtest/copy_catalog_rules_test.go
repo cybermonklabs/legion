@@ -51,7 +51,8 @@ func TestCopyRulesCoverTheCurrentCatalog(t *testing.T) {
 
 // TestTheSeedsRulesAreCheckedOnlyOnTheServersNewestSchema gives the campaign's check a seed database. An
 // empty one has no table without a rule, and one that an earlier build migrated lacks the newest tables,
-// so either would pass while the paid restore still brings a table that no rule covers.
+// so either would pass while the paid restore still brings a table that no rule covers. On the newest schema
+// a table of copyNewTables passes, and one that no rule names is refused.
 func TestTheSeedsRulesAreCheckedOnlyOnTheServersNewestSchema(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -90,6 +91,16 @@ func TestTheSeedsRulesAreCheckedOnlyOnTheServersNewestSchema(t *testing.T) {
 	}
 	if unruled, err := check(repository(newest-1, newest)); err != nil || len(unruled) != 0 {
 		t.Errorf("the seed with the server's newest migration %d gave %v and %v, want every table ruled", newest, unruled, err)
+	}
+	openWordChanges(t, database)
+	if unruled, err := check(repository(newest)); err != nil || len(unruled) != 0 {
+		t.Errorf("the seed with the table search_word_changes gave %v and %v, want every table ruled", unruled, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `create table seed_unruled_widgets (id bigint primary key)`); err != nil {
+		t.Fatal(err)
+	}
+	if unruled, err := check(repository(newest)); err != nil || len(unruled) != 1 || !strings.Contains(unruled[0], "seed_unruled_widgets") {
+		t.Errorf("the seed with a table of no rule gave %v and %v, want that table alone", unruled, err)
 	}
 	if _, err := check(repository(newest, newest+1)); err == nil || !strings.Contains(err.Error(), fmt.Sprint(newest+1)) {
 		t.Errorf("the seed without the server's newest migration %d ended with %v, want its refusal by name", newest+1, err)

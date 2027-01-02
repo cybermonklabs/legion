@@ -29,6 +29,7 @@ func (t loadedCopyTarget) existingStore() *store.Store { return nil }
 func TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused(t *testing.T) {
 	t.Parallel()
 	c := copyCase{t, storetest.Open(t), copyOptions{CopyID: "new-table"}}
+	openWordChanges(t, c.database)
 	now := time.Now().UTC()
 	target := loadedCopyTarget{storeTestCopyTarget{database: c.database}, c.database.Pool.Config().ConnString()}
 	refused := func() error { return refuseNewTables(t.Context(), c.database.Pool, target) }
@@ -57,7 +58,7 @@ func TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused(t *testing.T) {
 				CopyID: c.opts.CopyID, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: now,
 				ImageMigrated: image, ScrubOnly: multiple == 0, Multiple: multiple,
 			})
-			if err == nil || !strings.Contains(err.Error(), "document_scope_questions, search_items_unwritten") || !strings.Contains(err.Error(), "load the seed with loadgen restore") {
+			if err == nil || !strings.Contains(err.Error(), "document_scope_questions, search_items_unwritten, search_word_changes") || !strings.Contains(err.Error(), "load the seed with loadgen restore") {
 				t.Errorf("a copy with the multiple %d of a source with the tables, image-migrated %t, ended with %v, want a refusal that names them and the way for a seed", multiple, image, err)
 			}
 		}
@@ -93,11 +94,13 @@ func TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused(t *testing.T) {
 func TestTheScrubOfASeedEmptiesTheTablesThatNoScrubHasSeen(t *testing.T) {
 	t.Parallel()
 	c := copyCase{t, storetest.Open(t), copyOptions{CopyID: "new-table-seed"}}
+	openWordChanges(t, c.database)
 	writeSmallCopySource(t, c.database, "NEW", 1)
 	c.exec(`insert into document_scope_questions (artifact_id, version, questions) select id, 1, '{"b1": "a question"}' from artifacts order by id limit 1`)
-	const rows = `select concat_ws(' ', (select count(*) from document_scope_questions), (select count(*) from search_items_unwritten))`
+	c.exec(`insert into search_word_changes (project_key, items, removed, words, changes) values ('NEW', 1, 0, '{"word"}', '{1}')`)
+	const rows = `select concat_ws(' ', (select count(*) from document_scope_questions), (select count(*) from search_items_unwritten), (select count(*) from search_word_changes))`
 	if held := strings.Fields(c.read(rows)); slices.Contains(held, "0") {
-		t.Fatalf("premise: the seed's two tables hold %v rows, want some in each", held)
+		t.Fatalf("premise: the seed's new tables hold %v rows, want some in each", held)
 	}
 	now := time.Now().UTC()
 	if err := writeRestoreSource(t.Context(), c.database.Pool, copySource{Kind: copySourceSeed, SnapshotTime: now, BuildStartedAt: now}); err != nil {
@@ -110,8 +113,8 @@ func TestTheScrubOfASeedEmptiesTheTablesThatNoScrubHasSeen(t *testing.T) {
 	if err != nil && !strings.Contains(err.Error(), "the scrub is done") {
 		t.Fatal(err)
 	}
-	if held := c.read(rows); held != "0 0" {
-		t.Errorf("after the scrub the seed's two tables hold %s rows, want none", held)
+	if held := c.read(rows); held != "0 0 0" {
+		t.Errorf("after the scrub the seed's new tables hold %s rows, want none", held)
 	}
 }
 
@@ -120,6 +123,7 @@ func TestTheScrubOfASeedEmptiesTheTablesThatNoScrubHasSeen(t *testing.T) {
 func TestANewTableFitsItsRule(t *testing.T) {
 	t.Parallel()
 	c := copyCase{t, storetest.Open(t), copyOptions{}}
+	openWordChanges(t, c.database)
 	named := func() []string {
 		t.Helper()
 		failures, err := copyCatalogRuleFailures(t.Context(), c.database.Pool, true)
@@ -134,11 +138,11 @@ func TestANewTableFitsItsRule(t *testing.T) {
 		t.Errorf("with the tables the rules fail: %v", failures)
 	}
 	for _, table := range slices.Sorted(maps.Keys(copyNewTables)) {
-		c.exec(`alter table ` + table + ` add column words text`)
-		if failures := named(); len(failures) != 1 || !strings.Contains(failures[0], table) || !strings.Contains(failures[0], `"words"`) {
+		c.exec(`alter table ` + table + ` add column prose text`)
+		if failures := named(); len(failures) != 1 || !strings.Contains(failures[0], table) || !strings.Contains(failures[0], `"prose"`) {
 			t.Errorf("with a text column of %s that its entry does not name the rules fail with %v, want one failure that names the column", table, failures)
 		}
-		c.exec(`alter table ` + table + ` drop column words`)
+		c.exec(`alter table ` + table + ` drop column prose`)
 	}
 	for table := range copyNewTables {
 		c.exec(`drop table ` + table)
