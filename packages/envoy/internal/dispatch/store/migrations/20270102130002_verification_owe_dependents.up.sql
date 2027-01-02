@@ -16,6 +16,6 @@ set local lock_timeout = '3s';
 
 create trigger verification_owe_dependents_insert after insert on verification_owed
   for each row execute function verification_owe_dependents();
-create trigger verification_owe_dependents_update after update of issue_key, gen on verification_owed
-  for each row when (old.issue_key is distinct from new.issue_key or old.gen is distinct from new.gen)
+create trigger verification_owe_dependents_update after update of issue_key on verification_owed
+  for each row when (old.issue_key is distinct from new.issue_key)
   execute function verification_owe_dependents();
