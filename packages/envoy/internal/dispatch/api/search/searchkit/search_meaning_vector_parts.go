@@ -160,7 +160,7 @@ func MeaningVectorArmsAsked(header http.Header) core.MeaningVectorArms {
 }
 
 func (s *Server) meaningVectorArms(asked core.MeaningVectorArms) core.MeaningVectorArms {
-	return max(s.Deps.MeaningVectorArms, asked)
+	return max(s.Deps.MeaningVectorArms, asked, core.MeaningVectorArmsOff)
 }
 
 func (s *Server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, asked core.MeaningVectorArms) core.FillState {

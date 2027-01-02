@@ -17,6 +17,9 @@ import (
 )
 
 func searchTestInput(options apitest.SearchTestOptions) search.SearchDepsInput {
+	if options.MeaningVectorArms == 0 {
+		options.MeaningVectorArms = core.MeaningVectorArmsOn
+	}
 	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchReranking: options.Reranking, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted, SearchLiveMean: options.SearchLiveMean}
 }
 
