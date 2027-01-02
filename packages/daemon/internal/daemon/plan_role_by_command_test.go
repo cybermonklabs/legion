@@ -242,6 +242,27 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 	}
 }
 
+func TestAnAcceptanceByAnArchitectByCommandSavesItsText(t *testing.T) {
+	t.Parallel()
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "acceptance", BlockID: "acceptance", Role: "acceptance", Agent: "owner",
+		Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, func(s *dispatch.WorkflowSnapshot) {
+		s.PullRequests = openPullAt(pacedLaunchHead)
+		grantOwnTeamPlan(s)
+	})
+	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
+	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RoleArchitect})
+	p.w.dispatch, p.w.agentProgramRole = board, func(role claim.Role) bool { return role == claim.RoleArchitect }
+	p.deliverSettled()
+	calls := p.rt.CallsOf("Spawn")
+	if len(calls) != 1 || calls[0].Spec.Role != claim.RoleArchitect || calls[0].Spec.AgentProgram != shimwire.AgentProgramClaudeCode {
+		t.Fatalf("the acceptance started %+v, want one architect by command\n%s", calls, p.logs.String())
+	}
+	texts := board.texts()
+	if len(texts) != 1 || !strings.Contains(texts[0], "### Report your result") || !strings.Contains(texts[0], `"verdict"`) {
+		t.Fatalf("the start saved the texts %q, want one that asks for a verdict\n%s", texts, p.logs.String())
+	}
+}
+
 func TestATaskOfAPlansRoleFollowsWhatTheLauncherOfItsPodCanRun(t *testing.T) {
 	t.Parallel()
 	task := ofPlan("checker", stepplan.TypeReview)
