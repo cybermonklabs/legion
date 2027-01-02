@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An access token that the broker issues lasts 540 seconds by default, in place of 900, so a right that was taken
+  away ends within ten minutes. The grant that a CI run writes its results with, and the one that a person approves
+  with, end with it: they last the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes. Callers ask for a new
+  token about two thirds more often. A deployment that sets `BROKER_ACCESS_TOKEN_SECONDS` keeps its own value.
+time: 2026-12-31T00:00:00Z
+custom:
+  Issue: INFRA-8535
