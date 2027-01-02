@@ -908,7 +908,7 @@ for (const [width, height] of [
   [390, 36],
 ] as const) {
   // SLOW(>=2s): a plan with an older task's run and an issue with no plan, folds read on four pages.
-  test(`by touch at ${width} px each fold of a plan's runs and of an issue's references is ${height} px high with its triangle first, and takes a press of 44 px over nothing`, async ({
+  test(`by touch at ${width} px each fold of a plan's runs, of an issue's references and of what links to it is ${height} px high with its triangle first, and takes a press of 44 px over nothing`, async ({
     browser,
   }) => {
     const { issue, run } = await historicalTask();
@@ -940,15 +940,17 @@ for (const [width, height] of [
         "Steps and runs · Read the issue's open asks and draw them.",
         "Steps and runs · Sort the drawn asks by urgency, then drop the answered ones.",
       ];
+      const ofTask = ["Referenced by", "Steps and runs"];
+      const foot = /^Referenced by( \(\d+\))?$/;
       for (const [path, words] of [
-        [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Other task runs"]],
-        [`/issues/${issue.key}/plan?issue_page=new`, [...ofTasks, "Other task runs"]],
+        [`/issues/${issue.key}/plan`, [...ofTask, ...ofTask, "Other task runs", foot]],
+        [`/issues/${issue.key}/plan?issue_page=new`, [...ofTasks, "Other task runs", foot]],
         [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
       ] as const) {
         await page.goto(path);
         if (path.endsWith("=new")) await page.locator('[data-plan-view="steps"]').tap();
         const folds = page.getByTestId("main-content").getByRole("button", {
-          name: /^(Steps and runs|Other task runs|References \(|Referenced by \()/,
+          name: /^(Steps and runs|Other task runs|References \(|Referenced by)/,
         });
         for (const turn of ["none", "90deg"]) {
           await expect(folds, `the folds of ${path}`).toHaveText([...words]);
