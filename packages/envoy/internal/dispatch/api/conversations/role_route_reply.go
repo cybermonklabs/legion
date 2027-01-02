@@ -163,7 +163,7 @@ func (s *Server) answerForRole(ctx context.Context, actor model.Actor, by roleRe
 	case errors.Is(err, dispatchenvoy.ErrNoRoleHolder):
 	case err != nil:
 		return s.roleHolderUnread(ctx, route, err)
-	case holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive:
+	case holder.SessionID == actor.ID && holder.State == "never":
 		if answer(roleReplier{
 			reply: RoleHolderReply{route: route, named: true, epoch: holder.HolderEpoch},
 			kept:  KeptRoleReplier{target: route, holder: actor.ID, epoch: holder.HolderEpoch},
