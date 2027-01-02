@@ -32,7 +32,7 @@ type approvalRuns struct {
 	step    record.DesignStep
 	notices *noticesDuring
 	first   outboxPublish
-	turns   int
+	told    int
 }
 
 type noticesDuring struct {
@@ -140,7 +140,14 @@ func (r *approvalRuns) admitAgain() {
 	if root == nil || root.Generation != run || root.TreeRun() != run {
 		r.t.Fatalf("the root is %+v after its todo, want it admitted again in run %d", root, run)
 	}
-	r.root, r.turns = *root, 0
+	r.root, r.told = *root, 0
+}
+
+func (r *approvalRuns) tell(start int64) {
+	r.t.Helper()
+	if strings.Contains(r.runRow(start), keptApprovalSaid) {
+		r.told++
+	}
 }
 
 func (r *approvalRuns) startTheArchitect() {
@@ -150,16 +157,16 @@ func (r *approvalRuns) startTheArchitect() {
 		order by id desc limit 1`, heldTaskRoot, string(claim.RoleArchitect)).Scan(&id); err != nil {
 		r.t.Fatalf("read the start that the admission queued: %v", err)
 	}
-	r.runRow(id)
+	r.tell(id)
 }
 
-func (r *approvalRuns) replaceTheUnconfirmedStart(gates func(*approvalRuns)) {
+func (r *approvalRuns) startAThirdRun(gates func(*approvalRuns)) {
 	r.t.Helper()
 	r.relaunchArchitect(r.architect(), func() {
 		gates(r)
 		r.admitAgain()
-		r.startTheArchitect()
 	})
+	r.startTheArchitect()
 	r.ready()
 }
 
@@ -192,9 +199,9 @@ func (r *approvalRuns) wantReadsOfTheLastRun(want int) {
 	r.readWhatIsSent()
 	r.relaunchArchitect(r.architect())
 	r.ready()
-	r.runRow(r.enqueueStart())
+	r.tell(r.enqueueStart())
 	r.readWhatIsSent()
-	reads := r.turns
+	reads := r.told
 	for _, sent := range r.notices.publishes() {
 		text, err := json.Marshal(sent.payload)
 		if err != nil {
@@ -300,7 +307,7 @@ func readAKeptApprovalWhoseStartIsReplaced(t *testing.T) {
 					if end.early {
 						r.endTheFirstRunsCatchUp(end.reason)
 					}
-					r.replaceTheUnconfirmedStart(tc.second)
+					r.startAThirdRun(tc.second)
 					if end.reason != "" && !end.early {
 						r.endTheFirstRunsCatchUp(end.reason)
 					}
