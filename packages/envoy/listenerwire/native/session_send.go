@@ -1,8 +1,10 @@
 package native
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -56,13 +58,19 @@ type SessionSendText struct {
 // with the message for every try: the stream drops a second message with it for 72 hours, and nobody else
 // can know it before the first is stored. Key is the sender's own name for the message; nil stands for ID.
 // At is the time in milliseconds.
+//
+// A key alone makes no repeat of a message to an agent or a team: under another ID the stream stores it once
+// more. So a program that is given a key for the second time sends with the ID of the first time. The role
+// service goes by the key alone.
 type SessionSendNames struct {
 	ID  string
 	Key *string
 	At  int64
 }
 
-// SessionSend is one message as it goes out, the same bytes at every try.
+// SessionSend is one message as it goes out, the same bytes at every try. The subject and the body of a
+// message to a role name the session's rights, so when those change, the program forms the message anew with
+// RoleSend, from the same text and the same names, and sends that.
 type SessionSend struct {
 	ID            string
 	PublicationID string
@@ -212,8 +220,13 @@ func (s SessionSender) envelope(said SessionSendText, names SessionSendNames, to
 	return body, nil
 }
 
+func sessionSendSubjectMaxBytes(session string) int {
+	reply := len(SessionInboxPrefix) + len(session) + len(".") + digestHexLength + NativeReplySuffixMaxBytes
+	return min(SubjectMaxBytes, NatsMaxControlLineBytes-len("HPUB    \r\n")-reply-2*NatsSizeFieldMaxDigits)
+}
+
 func (s SessionSender) stored(said SessionSendText, names SessionSendNames, project, subject, dedupeKey string) (SessionSend, error) {
-	if _, err := bounded(subject); err != nil {
+	if len(subject) > sessionSendSubjectMaxBytes(s.Session) {
 		return SessionSend{}, refuseSend(SessionSendRefusalTarget, "the address is too long")
 	}
 	body, err := s.envelope(said, names, subject, dedupeKey, s.stamp(project))
@@ -233,7 +246,10 @@ func (s SessionSender) stored(said SessionSendText, names SessionSendNames, proj
 // AgentSend is a message to an agent, which the session stores in the log itself.
 //
 // It refuses a message whose reader could not be handed it whole: what counts is its text as the one JSON
-// string of a mailbox copy, at most CopyTextMaxBytes.
+// string of a mailbox copy, at most CopyTextMaxBytes. It refuses a text with a delivery mode that DeliveryMode
+// cannot read, since the reader drops that message and tells nobody, and any mode to or from a subagent, as the
+// listener does. It cannot know whether the agent takes a mode that can be read. An agent that does not drops
+// the message too, and the sender hears nothing of it.
 func AgentSend(sender SessionSender, to AgentSendTarget, said SessionSendText, names SessionSendNames) (SessionSend, error) {
 	if err := sender.check(); err != nil {
 		return SessionSend{}, err
@@ -246,9 +262,19 @@ func AgentSend(sender SessionSender, to AgentSendTarget, said SessionSendText, n
 	if err != nil {
 		return SessionSend{}, err
 	}
-	_, ofSubagent := TaskSubagentOwner(to.Session)
-	if !ValidSubjectToken(to.Session) || to.Session == takeoverTarget || strings.HasPrefix(to.Session, TaskSubagentPrefix) && !ofSubagent {
+	owner, _ := TaskSubagentOwner(to.Session)
+	toSubagent := strings.HasPrefix(to.Session, TaskSubagentPrefix)
+	if !ValidSubjectToken(to.Session) || to.Session == takeoverTarget || toSubagent && !ValidSubjectToken(owner) {
 		return SessionSend{}, refuseSend(SessionSendRefusalTarget, "the target is no address of an agent")
+	}
+	if OneLineSummary(said.Text) != said.Text {
+		mode, err := DeliveryMode(said.Text)
+		if err != nil {
+			return SessionSend{}, refuseSend(SessionSendRefusalMessage, "its delivery mode cannot be read")
+		}
+		if mode != "" && (toSubagent || sender.Subagent != "") {
+			return SessionSend{}, refuseSend(SessionSendRefusalMessage, "a message to or from a subagent asks for no delivery mode")
+		}
 	}
 	return sender.stored(said, names, project, agentTopicPrefix+project+"."+to.Session, "agent."+to.Session+"."+key)
 }
@@ -268,11 +294,14 @@ func (a TokenAnswer) MaySendToTeams() bool {
 }
 
 // TeamSend is a message to all who follow topic, which the session stores in the log itself. The topic is a
-// team's, notifications.team.<name> with more parts behind it where the team has them. AgentSendOutcome
-// reads the answer, and the size is bound as in AgentSend.
+// team's, notifications.team.<name> with more parts behind it where the team has them. A subagent sends to
+// none. AgentSendOutcome reads the answer, and the size is bound as in AgentSend.
 func TeamSend(sender SessionSender, topic string, said SessionSendText, names SessionSendNames) (SessionSend, error) {
 	if err := sender.check(); err != nil {
 		return SessionSend{}, err
+	}
+	if sender.Subagent != "" {
+		return SessionSend{}, refuseSend(SessionSendRefusalSender, "a subagent sends to no team")
 	}
 	if !sender.Rights.MaySendToTeams() {
 		return SessionSend{}, refuseSend(SessionSendRefusalNotAllowed, "the token gives no right to send to a team's topic")
@@ -352,10 +381,13 @@ type SessionSendState string
 const (
 	// SessionSendStored is a message that the log holds. The program forgets it.
 	SessionSendStored SessionSendState = "stored"
-	// SessionSendRefusedForGood is a message that will never be stored. The program forgets it and tells
-	// the agent. The hub tells SessionSendRefusalOutsideGrant as an error of the connection, never as an
-	// answer, so the program finds the message by its subject. It happens to a message that was kept while
-	// the session's rights became fewer.
+	// SessionSendRefusedForGood is a try that stored nothing, and no later one will. The program forgets
+	// the message and tells the agent. Where an earlier try of it had no answer, that one can have stored
+	// it, so the agent hears that the message may be stored; else it hears that it is not.
+	//
+	// The hub tells SessionSendRefusalOutsideGrant as an error of the connection, never as an answer, so
+	// the program finds the message by its subject. It happens to a message that was kept while the
+	// session's rights became fewer.
 	SessionSendRefusedForGood SessionSendState = "refused"
 	// SessionSendAgain is a try that says nothing of the message. The program keeps the message and sends
 	// the same bytes again.
@@ -409,6 +441,14 @@ func PublishErrorReason(code int, description string) (reason string, refused bo
 	return SessionSendWaitStreamError, false
 }
 
+func jsWholeNumber(raw json.RawMessage) (uint64, bool) {
+	number, ok := jsNumber(raw)
+	if !ok || number != math.Trunc(number) || number < 0 || number > JSONSequenceMax {
+		return 0, false
+	}
+	return uint64(number), true
+}
+
 // AgentSendOutcome reads the stream's answer to AgentSend or TeamSend. An answer that is not the stream's
 // says nothing of the message.
 func AgentSendOutcome(reply SessionSendReply) SessionSendOutcome {
@@ -421,7 +461,7 @@ func AgentSendOutcome(reply SessionSendReply) SessionSendOutcome {
 	answer, _ := jsObjectMembers(reply.Body)
 	if stated, ok := answer["error"]; ok {
 		fault, _ := jsObjectMembers(stated.value)
-		code, _ := jsNumber(fault["err_code"].value)
+		code, _ := jsWholeNumber(fault["err_code"].value)
 		var description string
 		_ = json.Unmarshal(fault["description"].value, &description)
 		if reason, refused := PublishErrorReason(int(code), description); refused {
@@ -431,7 +471,7 @@ func AgentSendOutcome(reply SessionSendReply) SessionSendOutcome {
 		}
 	}
 	var stream string
-	sequence, whole := wholeNumber(answer["seq"].value, JSONSequenceMax)
+	sequence, whole := jsWholeNumber(answer["seq"].value)
 	if json.Unmarshal(answer["stream"].value, &stream) != nil || stream != SessionSendStream || !whole || sequence == 0 {
 		return sendAgain(SessionSendWaitNoAcknowledgement)
 	}
@@ -456,17 +496,15 @@ func RoleSendOutcome(publicationID string, reply SessionSendReply) SessionSendOu
 	if err != nil || answer.PublicationID != publicationID {
 		return sendAgain(SessionSendWaitNoAcknowledgement)
 	}
-	outcome := SessionSendOutcome{State: SessionSendStored, EventID: answer.EventID, Holder: answer.Holder}
 	switch answer.Outcome {
-	case RoleSendOutcomeUnavailable:
-		outcome.State, outcome.Reason, outcome.AfterMs = SessionSendAgain, answer.Reason, answer.RetryAfterMS
-		if answer.Reason == "" {
-			outcome.Reason = SessionSendWaitUnavailable
-		}
+	case RoleSendOutcomeDelivered, RoleSendOutcomeStored:
+		return SessionSendOutcome{State: SessionSendStored, EventID: answer.EventID, Holder: answer.Holder}
 	case RoleSendOutcomeRefused, RoleSendOutcomeEnded:
-		outcome.State, outcome.Reason = SessionSendRefusedForGood, answer.Reason
+		return SessionSendOutcome{State: SessionSendRefusedForGood, Reason: answer.Reason, Holder: answer.Holder}
+	case RoleSendOutcomeUnavailable:
+		return SessionSendOutcome{State: SessionSendAgain, Reason: cmp.Or(answer.Reason, SessionSendWaitUnavailable), AfterMs: answer.RetryAfterMS}
 	}
-	return outcome
+	return sendAgain(SessionSendWaitNoAcknowledgement)
 }
 
 // SessionSendPause is the pause before the next try, after tries tries without a word and an answer that
@@ -479,7 +517,8 @@ func SessionSendPause(tries int, afterMs uint64) time.Duration {
 			break
 		}
 	}
-	return max(min(pause, most), time.Duration(afterMs)*time.Millisecond)
+	asked := time.Duration(min(afterMs, uint64(math.MaxInt64/time.Millisecond))) * time.Millisecond
+	return max(min(pause, most), asked)
 }
 
 // SessionSendFits reports whether a program that has kept messages of keptBytes bytes in all has room for

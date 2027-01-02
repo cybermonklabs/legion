@@ -1,10 +1,12 @@
 import { decodeEnvelope, type Envelope } from "./envelope";
 import { COPY_TEXT_MAX_BYTES } from "./envoy-native-copy";
+import { frameDeliveryMode } from "./envoy-native-delivery-mode";
 import { NATS_MSG_ID_HEADER, type NativeHeaders } from "./envoy-native-frames";
 import {
   type CanonicalScope,
   decodeRoleSendAnswer,
   encodeRoleSendRequest,
+  ROLE_PASS_WAIT_MS,
   ROLE_SERVICE_REQUEST_MAX_BYTES,
   type RoleDeliveryMode,
   type RoleSendAnswer,
@@ -13,20 +15,25 @@ import {
   roleSendRequestBytes,
   roleSendSubject,
 } from "./envoy-native-role-service";
-import { isNativeSessionId, isSubjectToken, roleMailboxSubject } from "./envoy-native-subjects";
+import {
+  isNativeSessionId,
+  isSubjectToken,
+  roleMailboxSubject,
+  sessionSendSubjectMaxBytes,
+} from "./envoy-native-subjects";
 import { isTaskSubagentAddress, taskSubagentOwner } from "./envoy-native-task-subagent";
 import { isRandomId, isWellFormedText, objectText, quoted, textBytes } from "./envoy-native-text";
 import { tokenAnswerContextId } from "./envoy-native-token";
 import { goTrimSpace } from "./go-blank";
 import { PROGRAM_TOPIC_PREFIX } from "./publisher-source";
-import { agentSubject, NO_PROJECT, roleSubject, SUBJECT_MAX_BYTES } from "./subject";
+import { agentSubject, NO_PROJECT, roleSubject } from "./subject";
 
 export const SESSION_SEND_STREAM = "ENVOY_NOTIFICATIONS";
 export const NATS_EXPECTED_STREAM_HEADER = "Nats-Expected-Stream";
 
 export const TEAM_TOPIC_PREFIX = "notifications.team.";
 
-export const SESSION_SEND_ANSWER_WAIT_MS = 10_000;
+export const SESSION_SEND_ANSWER_WAIT_MS = ROLE_PASS_WAIT_MS + 1_000;
 export const SESSION_SEND_PAUSE_FIRST_MS = 1_000;
 export const SESSION_SEND_PAUSE_MAX_MS = 30_000;
 export const SESSION_SEND_CLOSE_WAIT_MS = 660_000;
@@ -53,7 +60,6 @@ export type SessionSendRefusal = (typeof SESSION_SEND_REFUSALS)[number];
 export const SESSION_SEND_WAITS = [
   "unavailable",
   "stream_full",
-  "no_leader",
   "unconfirmed",
   "in_process",
   "stream_error",
@@ -228,6 +234,19 @@ function envelopeText(
   return text;
 }
 
+function checkDeliveryMode(text: string, withSubagent: boolean): void {
+  if (oneLineSummary(text) === text) return;
+  let mode = "";
+  try {
+    mode = frameDeliveryMode(text);
+  } catch {
+    refused("message", "its delivery mode cannot be read");
+  }
+  if (mode !== "" && withSubagent) {
+    refused("message", "a message to or from a subagent asks for no delivery mode");
+  }
+}
+
 function storedSend(
   sender: SessionSender,
   said: SessionSendText,
@@ -236,7 +255,9 @@ function storedSend(
   subject: string,
   dedupeKey: string
 ): SessionSend {
-  if (textBytes(subject).length > SUBJECT_MAX_BYTES) refused("target", "the address is too long");
+  if (textBytes(subject).length > sessionSendSubjectMaxBytes(sender.session)) {
+    refused("target", "the address is too long");
+  }
   const body = envelopeText(sender, said, names, subject, dedupeKey, stampOf(sender, project));
   const bytes = textBytes(quoted(body)).length;
   if (bytes > COPY_TEXT_MAX_BYTES) {
@@ -265,13 +286,15 @@ export function agentSend(
   const key = keyOf(names);
   const project = projectOf(sender.rights, to.project);
   const target = to.session;
+  const toSubagent = isTaskSubagentAddress(target);
   if (
     !isSubjectToken(target) ||
     target === TAKEOVER_TARGET ||
-    (isTaskSubagentAddress(target) && taskSubagentOwner(target) === undefined)
+    (toSubagent && !isSubjectToken(taskSubagentOwner(target) ?? ""))
   ) {
     refused("target", "the target is no address of an agent");
   }
+  checkDeliveryMode(said.text, toSubagent || sender.subagent !== undefined);
   const subject = agentSubject(project, target);
   return storedSend(sender, said, names, project, subject, `agent.${target}.${key}`);
 }
@@ -295,6 +318,7 @@ export function teamSend(
   names: SessionSendNames
 ): SessionSend {
   checkSender(sender);
+  if (sender.subagent !== undefined) refused("sender", "a subagent sends to no team");
   if (!maySendToTeams(sender.rights)) {
     refused("not_allowed", "the token gives no right to send to a team's topic");
   }
@@ -436,7 +460,7 @@ export function roleSendOutcome(
   publicationId: string,
   reply: SessionSendReply
 ): SessionSendOutcome {
-  if (reply.error_code !== undefined) {
+  if (reply.error_code) {
     return REFUSED_REQUEST.includes(reply.error_code)
       ? { outcome: "refused", reason: "role_service" }
       : again("service_error");
