@@ -24,7 +24,7 @@ func (m muxWithout) Handle(pattern string, handler http.Handler) {
 
 func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 	t.Parallel()
-	gone := []string{"GET /api/v1/issues/resolve", "GET /api/v1/issues/{key}", "GET /api/v1/asks/open", "GET /api/v1/asks/{id}", "GET /api/v1/projects"}
+	gone := []string{"GET /api/v1/issues/resolve", "GET /api/v1/issues/{key}", "GET /api/v1/issues/{key}/summary", "GET /api/v1/asks/open", "GET /api/v1/asks/{id}", "GET /api/v1/projects"}
 	handler, ctx := newTestRouterOn(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
 		return api.Register(muxWithout{RouteMux: mux, gone: gone}, lifetime, deps)
 	}, func(*AppContextOptions) {})
@@ -56,7 +56,9 @@ func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 		{"a route on its way out that programs alone call", http.MethodGet, "/projects", list},
 		{"a route on its way out with no successor", http.MethodGet, "/projects/CORE/legion/anything", list},
 		{"a word in place of an issue's key", http.MethodGet, "/issues/search", list},
-		{"a word of an old route in place of an issue's key", http.MethodGet, "/issues/resolve", list},
+		{"a route whose successor has another path", http.MethodGet, "/issues/resolve?ref=owner%2Frepo%2312", "GET /api/v2/issues?ref={ref} in its place. "},
+		{"a route of one issue whose successor has another path", http.MethodGet, "/issues/CORE-1/summary", "GET /api/v2/issues/{key} in its place. "},
+		{"another method at the address of a route that moved", http.MethodPost, "/issues/resolve", list},
 		{"a word in place of an ask's id", http.MethodGet, "/asks/open", list},
 	} {
 		body := requireCodedRefusal(t, tc.what, serveAt(handler, tc.method, "/api/v1"+tc.sent), http.StatusGone, "API_V1_ENDED")
