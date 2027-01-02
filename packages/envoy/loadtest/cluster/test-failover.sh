@@ -175,6 +175,44 @@ FAKE_SCRATCH_AVAILABILITY=REGIONAL run_cluster "${args[@]}" --earlier-instance "
 pass "failover takes a standing instance as its control in place of a clone, starts it and never deletes it; it refuses the clone's flags beside it, its own instance and a name off the scratch prefix"
 }
 
+part_failover_named_flags() {
+
+local run_inst bad why=parallel
+local -a failover_args flags named=(--flag max_locks_per_transaction=256 --flag max_worker_processes=32 --flag max_parallel_workers=16)
+local -a differs=(--flag-differs "max_locks_per_transaction=$why" --flag-differs "max_worker_processes=$why" --flag-differs "max_parallel_workers=$why" --production-flags "$prod_flags")
+failover_setup failover-named-flags
+for bad in "${named[*]}|failover: --flag needs --production-flags FILE" "--tier db-custom-32-212992|failover: takes no --tier" "--zonal|failover: takes no --zonal" \
+  "--flag shared_buffers=1 --production-flags $prod_flags|failover: --flag shared_buffers=1: "; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster "${failover_args[@]}" "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "failover took '${bad%%|*}': $(tail -n 20 "$tmp/out")"
+done
+[ ! -s "$fake/scratch-sql-calls" ] || fail "a refused failover ran the tool: $(cat "$fake/scratch-sql-calls")"
+
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_SCRATCH_FLAGS='{"max_worker_processes": "32"}' run_cluster "${failover_args[@]}" "${named[@]}" "${differs[@]}"
+((RC == 0)) || fail "failover with named flags exited $RC: $(tail -n 40 "$tmp/out")"
+[ "$(scratch_verbs | paste -sd'|')" = "start $run_inst|set $run_inst ${named[*]} --insights|clone $run_inst $part $da|failover $run_inst|delete $inst" ] ||
+  fail "failover did not set the flags that it names in its one set, before the clone: $(scratch_verbs)"
+[ -n "$(kline '-max-worker-processes 32')" ] || fail "failover did not hold its server to the max_worker_processes that it names: $(tail -n 20 "$tmp/out")"
+
+failover_setup failover-named-workers
+FAKE_WORKERS_STUCK=32 run_cluster "${failover_args[@]}" --make-regional "${named[@]}" "${differs[@]}"
+((RC == 1)) && grep -qF "the target guard of $run_inst with max_worker_processes 32 refused it" "$tmp/out" && ! grep -q '^replay-mix-failover ' "$fake/runner-starts" ||
+  fail "failover drove a server without the max_worker_processes that it names, or did not name it: exit $RC: $(tail -n 20 "$tmp/out")"
+[ "$(scratch_verbs | head -n1)" = "set $run_inst --regional ${named[*]} --insights" ] || fail "failover did not set the flags with the second zone: $(scratch_verbs)"
+
+failover_setup failover-named-value
+FAKE_SCRATCH_AVAILABILITY=REGIONAL run_cluster "${failover_args[@]}" --flag max_wal_size=4096 --flag-differs "max_wal_size=$why" --production-flags "$prod_flags"
+((RC == 1)) && grep -qF "the database of $run_inst does not run with the flags that the tool answers for it: max_wal_size (the flag 4096, the database 16384)" "$tmp/out" &&
+  ! grep -q '^replay-mix-failover ' "$fake/runner-starts" || fail "failover drove a server that runs with another value than the one named: exit $RC: $(tail -n 20 "$tmp/out")"
+
+failover_setup failover-named-log
+FAKE_SCRATCH_AVAILABILITY=REGIONAL run_cluster "${failover_args[@]}" --flag log_statement=all --flag-differs "log_statement=$why" --production-flags "$prod_flags"
+((RC == 1)) && grep -qF "nothing connects to $run_inst" "$tmp/out" && grep -qF 'log_statement all, not none' "$tmp/out" && [ "$(scratch_verbs | tail -n1)" = "set $run_inst --flag log_statement=all --insights" ] ||
+  fail "failover went on with a named flag that lets the log hold statements: exit $RC, $(scratch_verbs): $(tail -n 20 "$tmp/out")"
+pass "failover sets the database flags that --flag names with the set that it makes anyway, before the clone and the servers, and drives no load on a server that runs with another value; it takes --flag only with --production-flags, and no other change of the instance"
+}
+
 part_failover_schedule() {
 
 local run_inst started own load path=/work/steps/failover/schedule/${replay_schedule_file##*/}
