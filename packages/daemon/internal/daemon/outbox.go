@@ -2960,7 +2960,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		stopped = true
 	}
-	if stopped {
+	if stopped && payload.GitHubReview == nil {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
