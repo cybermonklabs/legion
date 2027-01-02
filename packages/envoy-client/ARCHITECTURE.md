@@ -547,7 +547,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Of two live processes each asks once, and Envoy's list holds the topic once, since a call names topics to add and no ids.
   This is about follows only: an unfollow that a process saved and did not send is given to Envoy by the next start.
 
-- A topic that was left after a follow of it was asked for stays ended, also where Envoy still gets that follow (`leftSinceAsked` in `savedFollows`).
+- A topic that was left after a follow of it was asked for stays ended, also where Envoy gets that follow only then (`leftSinceAsked` in `savedFollows`).
   The follow can wait in the library of a process that hears nothing of the end in another one, and that library still sends it.
   Only a saved end that is later than the follow counts, and only an unfollow of the session on either path or a person's unsubscribe request.
   An end that comes in Envoy's own news does not count, since Envoy's next answer can have the topic again.
@@ -564,6 +564,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A follow that the listener's answer has closed counts only with Envoy's own answer to it, so a list that another process hears before that answer brings the topic back.
   That answer does not count either where the topic was followed on the relay and left once more after the follow, or where the library made the follow itself, since `savedFollows` has no id of the follow then.
   A topic that a person takes off Envoy's list directly comes back where Envoy gets an older follow after that, since the saved line does not tell such an end from any other end of Envoy.
+  Three more orders need a second process that acts in the same moments:
+  Two processes have the same open follow, Envoy has answered one of them and then the unfollow, and the other one gives Envoy its copy after that.
+  A process registers by a read of the record from before another process followed the topic and left it.
+  A process saves a change once more after another one had Envoy's answer to it and left the topic, and the session then starts again.
 
 - Envoy's answer to the newest ask of a topic is its word on that ask, where its newest list lacks the topic (`isAskOver` in `stepOfNews`).
   The topic ends, also where it had been left and followed again before, and where the listener's answer had closed the ask.
@@ -575,6 +579,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The topic was followed on the relay since, and an older open follow would keep it against a person who takes it off.
   An open unfollow does not count either where a later open change of the topic is a follow, also where the same news answers that follow.
   That unfollow can still reach Envoy afterwards, and Envoy's next list without the topic then makes a new follow of it.
+  Another process can hear of that end first, as changed elsewhere: the topic stays there too, and Envoy is asked for it again (`isAskedAgain`).
+  Any other reason of Envoy ends it there, and the agent is told, since the open unfollow is not the cause.
 
 - The place of Envoy's list (`at` in `native.list`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
   Only a `bigint` needs one, since JSON has none: `listSeq` and `cameBy` are saved as digits (`session-mail-news.ts`).

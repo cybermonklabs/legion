@@ -225,9 +225,11 @@ function noticesOf(
       add(refusedWords(refusal), about);
   }
   const newest = newestChanges(view);
+  const isFollowed = normalized(saved?.topics ?? []);
   for (const removal of news.takenOff) {
     const { topic, reason } = removal;
-    const isOwnEnd = newest.get(topic)?.kind === "unfollow";
+    const isOwnEnd =
+      newest.get(topic)?.kind === "unfollow" && !isFollowed.has(normalizeSubscriptionTopic(topic));
     if (!isOwnEnd && (reason === "changed_elsewhere" || !staysFollowed(topic)))
       add(refusedWords(removal), aboutTopic(topic) + newId());
   }
@@ -357,9 +359,10 @@ export function stepOfNews(
       mayBeListed.every((topics) => topics?.has(normalizeSubscriptionTopic(topic)) === false)
     );
   };
+  const newest = newestChanges(view);
   const isAskedAgain = (topic: string): boolean =>
     !isAskOver(topic) &&
-    savedBefore.leftSinceListed.has(topic) &&
+    (savedBefore.leftSinceListed.has(topic) || newest.get(topic)?.kind === "unfollow") &&
     topicForms(normalizeSubscriptionTopic(topic)).some((form) => isFollowed.has(form));
   const news: SessionNews = {
     ...heard,
@@ -378,7 +381,6 @@ export function stepOfNews(
   for (const { id, topic, wasFollowed } of native.changes.values())
     if (wasFollowed === true && isNamedIn(closed, topic)) answered.add(id);
   const byLibrary = news.changes ?? [];
-  const newest = newestChanges(view);
   const { leftSinceAsked } = savedBefore;
   const isLeft = (topic: string): boolean => isLeftSinceAsked(view, savedBefore, topic);
   const open = [...native.changes.values()];
