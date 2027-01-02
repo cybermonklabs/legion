@@ -142,6 +142,10 @@ func (*SessionConsumers) aroundResumeRecordForTest(_ string, publish func() (Sto
 	return publish
 }
 
+func (*SessionConsumers) aroundRecordReadForTest(_ string, last lastStoredRead) lastStoredRead {
+	return last
+}
+
 func (*SessionConsumers) afterBarrierQueuedForTest() {}
 
 func (*SessionConsumers) afterStreamReadForTest(state sessionStreamState) sessionStreamState {

@@ -462,6 +462,7 @@ type sessionTestHooks struct {
 	deleteSendFault   func(consumer string) error
 	infoFault         func(consumer string) error
 	recordFault       func(sessionID string) error
+	recordReadFault   func(sessionID string) error
 	flushEnded        func(SessionPullFlushEnd)
 	drainBegun        func()
 	readWaiting       func()
@@ -573,6 +574,15 @@ func (s *SessionConsumers) aroundResumeRecordForTest(sessionID string, publish f
 			return StoredAck{}, err
 		}
 		return publish()
+	}
+}
+
+func (s *SessionConsumers) aroundRecordReadForTest(sessionID string, last lastStoredRead) lastStoredRead {
+	return func(ctx context.Context, subject string) (StoredMessage, error) {
+		if err := s.faultForTest(&s.recordReadFault, sessionID); err != nil {
+			return StoredMessage{}, err
+		}
+		return last(ctx, subject)
 	}
 }
 

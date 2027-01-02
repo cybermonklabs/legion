@@ -1790,9 +1790,13 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
 // restart loses the session's position. A create that was lost leaves its start pending as well
 // (bus.SessionConsumers.CreateUnderWay). A restart whose create landed and that gives the relay no
-// start leaves that create with the relay (relayLooks), for its next start. A consumer missing with
-// no start pending was never created, was removed after its inactive threshold, or was deleted by
-// another listener's restart, which creates it again: the relay looks again (lookAgain) and pauses
+// start leaves that create with the relay (relayLooks), for its next start. A restart that a stop
+// or the end of its term cut off between its resume record and its create leaves that record
+// marked, and the restart of the pod that holds the lease next, which has no start pending,
+// creates the missing consumer from any marked record of this stream at once rather than waiting
+// for the session's next registration. A consumer missing with neither was never created, was
+// removed after its inactive threshold, was deleted with its session, or was deleted by an older
+// build's restart, which creates it again: the relay looks again (lookAgain) and pauses
 // until the next registration only once the consumer has been missing for relayMissingBound. While a
 // create of it is unanswered (bus.SessionConsumers.CreateUnderWay), the relay looks without that
 // bound, and a consumer that it finds is used only where it starts no later than that create.
@@ -2023,6 +2027,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	newLoss = m.looked(ctx, run, start, err)
+	if newLoss && !run.missingUntil.IsZero() {
+		run.missingUntil, run.missingWait = m.clk().Now().Add(relayMissingBound), relayRetryFirst
+	}
 	m.delivery.noteLostTopics(locked, sessionID, start.Steps, filter, filter)
 	if err == nil && !serves {
 		unlock()
