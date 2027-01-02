@@ -17,18 +17,15 @@ var (
 
 func checkRun(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	flags := x.Command().Flags()
-	root, _ := flags.GetBool("root")
 	terms, _ := flags.GetBool("terms")
-	if root && terms {
-		return clikit.Usage("--root lists the documents under a root, and --terms lists the terms of one root: give one of them.")
+	if flags.Changed("root") {
+		root, _ := flags.GetString("root")
+		return checkRootRun(ctx, x, args, root, terms)
 	}
 	var given string
-	switch {
-	case len(args) == 1:
+	if len(args) == 1 {
 		given = args[0]
-	case root:
-		return clikit.Usage("--root needs the issue KEY of the root as REF: dispatch artifact check KEY --root.")
-	default:
+	} else {
 		var err error
 		if given, err = checkLegionIssue(ctx, x); err != nil {
 			return err
@@ -42,16 +39,11 @@ func checkRun(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	switch {
 	case ref.Kind == docref.AgentFile:
 		return clikit.Usage(fmt.Sprintf("%q names a file of an agent, which no root of The Spec covers. Give a document of an issue or a project.", given))
-	case root && !issue:
-		return clikit.Usage(fmt.Sprintf("--root walks every issue under the root that REF names, so REF is an issue KEY, not %q.", given))
 	case issue && ref.Version != nil:
 		return clikit.Usage(fmt.Sprintf("A version number belongs to one document, and an issue has several: name the document, as in %s/spec@v%d.", ref.Issue, *ref.Version))
 	}
 	if x.DryRun() {
 		fields := []checkField{{"ref", given}}
-		if root {
-			fields = append(fields, checkField{"root", true})
-		}
 		if terms {
 			fields = append(fields, checkField{"terms", true})
 		}
@@ -64,13 +56,34 @@ func checkRun(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case root:
-		return checkRoot(ctx, x, key)
-	case terms:
+	if terms {
 		return checkIssueTerms(ctx, x, key)
 	}
 	return checkIssue(ctx, x, key)
+}
+
+func checkRootRun(ctx context.Context, x dispatchcli.Exec, args []string, root string, terms bool) error {
+	const form = "dispatch artifact check --root KEY"
+	switch {
+	case terms:
+		return clikit.Usage("--root walks every issue under one root, and --terms lists the terms of one document: give one of them, as in " + form + ".")
+	case len(args) == 1:
+		return clikit.Usage(fmt.Sprintf("--root walks every issue under the root that it names, so it takes no REF %q: %s.", args[0], form))
+	case root == "":
+		return clikit.Usage("--root needs the issue KEY of the root: " + form + ".")
+	}
+	ref, err := docref.Parse(root)
+	if err != nil || ref.Kind != docref.Issue || ref.Version != nil {
+		return clikit.Usage(fmt.Sprintf("--root takes the issue KEY of the root, not %q: %s.", root, form))
+	}
+	if x.DryRun() {
+		return checkDryRun(x, checkField{"root", root})
+	}
+	key, err := docref.ResolveIssue(ctx, x, ref, "", "resolve-issue")
+	if err != nil {
+		return err
+	}
+	return checkRoot(ctx, x, key)
 }
 
 func checkLegionIssue(ctx context.Context, x dispatchcli.Exec) (string, error) {
