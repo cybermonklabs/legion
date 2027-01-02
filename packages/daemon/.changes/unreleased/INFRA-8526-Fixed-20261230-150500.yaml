@@ -18,8 +18,8 @@ body: |-
   A session's `todo` no longer reopens a root with a parent once the daemon has taken its verified close, also where only a listing showed that close; a person's `todo` does. Before, it started such a root.
   A listing that shows an edit of a root closed on its checks keeps the record of those checks. Before, that record was lost, and a check that failed after the close was missing from the root's next change.
   A session's `todo` that ends its own park of a root which a parent task binds is taken also when its event never arrives. Before, the root stayed stopped.
-  A listing no longer starts a waiting root over a stop that the daemon has not taken yet. Before, the listing moved the record past the stop, and the root started although an issue above it was parked.
-  A root at work stops too when only a listing shows that someone parked it, or removed its label, and then an agent set it to `todo`. Before, it kept running.
+  A listing no longer starts a waiting root over a stop from above that the daemon has not taken yet, nor over the root's own park or removed label where no issue stands beneath it. Before, the listing moved the record past the stop, and the root started although an issue above it was parked.
+  A root at work with no issue beneath it stops too when only a listing shows that someone parked it, or removed its label, and then an agent set it to `todo`. Before, it kept running. One with an issue beneath it still does, so that a newer `todo` of that issue is not lost.
   A park that follows a `todo` which the daemon wrote for a person stops the root whole. Before, the run ended and the root kept its slot.
   A person's stop of a root that an issue above it already stopped counts also when the daemon reads an older `todo` later. Before, that `todo` started the root.
   A park, a removed label and a close stop a root also where Dispatch refuses the root's event log. Before, a root with a parent could run on. A stop that follows a status which the daemon wrote and has not read back still waits for that log or for its own event.

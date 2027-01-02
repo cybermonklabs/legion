@@ -601,6 +601,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
   A listing newer than the record of a root that waits or runs at `todo` offers each stop in the log between them to the issue worker and leaves the record where it stands, so the root neither starts nor runs on over that stop (`listingPassesStopOfRoot` in `internal/daemon/listed_writes.go`).
+  Where the daemon records an issue beneath the root, the listing offers the root's own park or removed label only together with a stop from above.
+  Taken that late it would also stop an issue beneath that a person has set to `todo` since, whose record is already past that `todo`; so the root goes on without it.
+  The listing leaves a missed close on passed checks of a root with a parent for the same reason, where such a park or removed label was missed with it, since the issue worker would take both (`ownStopReachesBeneath` in the same file).
   It reads that log once for each newer revision (`rootLogReadOnce`), because a queue can hold many roots and each comment raises a revision.
   Of a running root it reads the log only at `todo`, so a park that another actor moves on to `in_progress` before the daemon reads either stops nothing.
   A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
