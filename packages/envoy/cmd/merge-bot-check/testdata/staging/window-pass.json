@@ -570,7 +570,19 @@
           "reason": "first",
           "intended_at": "2026-12-20T02:01:00Z",
           "sent_at": "2026-12-20T02:01:05Z",
-          "run": 9002
+          "run": 9002,
+          "completed_at": "2026-12-20T02:04:00Z",
+          "cancel": {
+            "reason": "outside_cancel",
+            "named": null,
+            "works": [
+              {
+                "work": "ci",
+                "run": 9002,
+                "observed_at": "2026-12-20T02:09:59Z"
+              }
+            ]
+          }
         },
         {
           "n": 2,

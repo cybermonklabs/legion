@@ -381,8 +381,8 @@ func TestStagingWindowFromFile(t *testing.T) {
 			}
 			code, text := runStagingWindow(t, w)
 			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
-			// Each re-pushed push gives its UNKNOWN beside the outcome (windowRepushLine), which is
-			// no finding of the case.
+			// A case that gives a staging a later push gives the earlier push's line beside the outcome
+			// (windowRepushLine), which is no finding of the case.
 			if fails, unknowns, _ := windowFindings(text); tc.code != 0 && len(fails)+len(unknowns) != 1 && !slices.Contains(severalFindings, tc.name) {
 				t.Errorf("%s gives %d findings, want its one fault alone: %s", tc.name, len(fails)+len(unknowns), text)
 			}
@@ -912,6 +912,46 @@ func TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone(t *testing.T) {
 			}
 			if recorded.SharedCache != tc.recorded {
 				t.Errorf("record names shared cache %q, want %q", recorded.SharedCache, tc.recorded)
+			}
+		})
+	}
+}
+
+// TestStagingWindowLiveRecordsItsCheckWait: a live window takes the deployment's wait for a listed
+// check from --check-wait, the bot's 10 minutes by default, and records it, so that its replay
+// judges each push that another push of its staging followed by the same wait.
+func TestStagingWindowLiveRecordsItsCheckWait(t *testing.T) {
+	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+	addWindowPackageJobs(windowRunOf(t, &fixture, 9001))
+	for _, tc := range []struct {
+		name, want string
+		flags      []string
+	}{
+		{"the bot's default", "10m0s", nil},
+		{"the deployment's wait", "12m0s", []string{"--check-wait", "12m"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer((&windowStandIn{}).handler(t, fixture))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "window.json")
+			args := append([]string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, legionBotFlags()...)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, tc.flags...), &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, 0, "PASS: staging"}, code, stdout.String()+stderr.String())
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded struct {
+				CheckWait string `json:"check_wait"`
+			}
+			if err := json.Unmarshal(data, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			if recorded.CheckWait != tc.want {
+				t.Errorf("record names check wait %q, want %q", recorded.CheckWait, tc.want)
 			}
 		})
 	}
