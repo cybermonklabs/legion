@@ -82,6 +82,17 @@ mkdir -p "$evidence" "$work/storage" "$work/github"
 database=kind-case-pg-$$
 children=()
 
+claude_logs() {
+  [ "$program" = claude-code ] || return 0
+  sudo -n find "$work/storage" -path '*/claude/*' -printf '%TT %M %s %P\n' 2>/dev/null | sort >"$work/claude.txt" || true
+  [ -s "$work/claude.txt" ] || return 0
+  sudo -n find "$work/storage" -type f \( -path '*/claude/debug/*' -o -path '*/claude/projects/*' -o -path '*/claude/envoy-*' \) -print0 2>/dev/null |
+    sudo -n tar -C "$work/storage" --null --ignore-failed-read --warning=no-file-changed --transform "s|^${work#/}/storage/||" -czf - -T - >"$work/claude.tgz" 2>"$work/claude.err" || true
+  tar -tzf "$work/claude.tgz" >/dev/null 2>&1 || { sed 1q "$work/claude.err" >&2; return 0; }
+  mv "$work/claude.tgz" "$evidence/claude.tgz"
+  mv "$work/claude.txt" "$evidence/claude.txt"
+}
+
 collect() {
   local pod
   {
@@ -104,12 +115,7 @@ collect() {
   docker exec "$database" psql -XAtq -U postgres -d legion -c "select event_id, processed_at from processed_events
     where source = 'supervise' and event_id like 'launch-started:%' order by processed_at" \
     >"$evidence/launch-started.txt" 2>/dev/null || true
-  if [ "$program" = claude-code ]; then
-    for pod in $(kind_k_within 60 -n legion get pods -l legion.dev/project -o name); do
-      # shellcheck disable=SC2016
-      kind_k_within 120 -n legion exec "$pod" -- sh -c 'find /legion /home/legion /tmp -type f \( -path "*/mcp-logs-*" -o -path "*/claude/debug/*" -o -path "*/.claude/debug/*" -o -path "*/claude/projects/*" \) 2>/dev/null | tar -czf - -T - 2>/dev/null' >"$evidence/claude-${pod##*/}.tgz" 2>>"$evidence/claude-logs.err" || true
-    done
-  fi
+  claude_logs
   # The launcher's record of each agent's turns, which says what an agent started anew was to be told.
   for pod in $(kind_k_within 60 -n legion get pods -l legion.dev/project -o name); do
     kind_k_within 120 -n legion exec "$pod" -- sh -c 'find /legion -type f -path "*journal*" -size -2048k 2>/dev/null | tar -czf - -T - 2>/dev/null' \
@@ -354,6 +360,10 @@ kind_k_within 620 -n legion rollout status deployment/legion-daemon --timeout=60
   fail "the daemon did not become ready within 600s"
 }
 note "the daemon is ready"
+if [ "$program" = claude-code ]; then
+  (while sleep 20; do claude_logs; done) >"$evidence/claude-logs.err" 2>&1 &
+  children+=("$!")
+fi
 
 export KUBECONFIG=$kind_kubeconfig
 export AGENT_STAGING=$root/scripts/e2e/agent-staging.ts AGENT_STAGING_CONTEXT=$kind_context AGENT_STAGING_NAMESPACE=legion \
