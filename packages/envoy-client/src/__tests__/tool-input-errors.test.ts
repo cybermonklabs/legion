@@ -31,7 +31,7 @@ describe("ToolInputError", () => {
       [
         "dispatch comment was not called: 1 problem",
         "- --body is required (string)",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --note, --no-note, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'",
       ].join("\n")
     );
