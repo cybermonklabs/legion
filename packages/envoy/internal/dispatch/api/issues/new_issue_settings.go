@@ -87,9 +87,6 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, q store.Queryer, v
 	if err != nil {
 		return core.NewIssueSettings{}, fmt.Errorf("read whether the caller sees the new-issue session: %w", err)
 	}
-	if !seen {
-		set.Session = ""
-	}
 	return set, nil
 }
 
