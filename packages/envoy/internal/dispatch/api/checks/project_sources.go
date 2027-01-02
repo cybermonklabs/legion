@@ -108,10 +108,7 @@ func (s *Server) SetProjectSource(ctx context.Context, actor model.Actor, key, o
 	if wanted, err = wanted.trimmed(); err != nil {
 		return ProjectSource{}, err
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return ProjectSource{}, err
-	}
+	pool := s.StoreOf(ctx).Pool
 	if _, err := s.LoadProject(ctx, pool, key); err != nil {
 		return ProjectSource{}, err
 	}
