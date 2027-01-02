@@ -89,7 +89,7 @@ func TestTheListenersWayNamesTheHolderOfARoleOnlyWithALoginThatNamesTheProject(t
 			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{roleHolder: row.holder}, map[string]string{servedRole: roleHolder})
 			broker := ciphertokentest.NewStubBroker(t)
 			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) {
-				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.url, nil, false
+				input.EnvoyURL, input.RoleSender, input.RolesAtService, input.RoleHolders = listener.url, nil, false, nil
 				input.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 			})
 			holder, token := testserver.NewBrokerCaller(t), "the-token-of-"+roleHolder

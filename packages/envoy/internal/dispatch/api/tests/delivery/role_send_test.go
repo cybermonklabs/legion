@@ -386,7 +386,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
 				roleHolder: {title: "Holder", capabilities: []string{capability}},
 			}, map[string]string{servedRole: roleHolder})
 			return newRoleSendRig(t, func(input *testserver.TestServerOptions) {
-				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.url, nil, false
+				input.EnvoyURL, input.RoleSender, input.RolesAtService, input.RoleHolders = listener.url, nil, false, nil
 			})
 		}
 	}
