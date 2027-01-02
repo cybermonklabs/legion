@@ -57,6 +57,18 @@ func (w *lateQuestionWorld) addQuestion(t *testing.T, writer *dispatchProcess) {
 	waitForSettlementOwed(t, w.builds.database, w.spec, false)
 }
 
+func (w *lateQuestionWorld) addQuestionThatThePreviousBuildReadsFirst(t *testing.T, writer, current *dispatchProcess) {
+	t.Helper()
+	release := holdWorkerLeases(t, "before the question of "+w.issue+" is written", w.builds.database, []string{docs.RefsFormsLease}, current)
+	w.addQuestion(t, writer)
+	wakeTwoBuildBlockIndexUntil(t, w.builds.database, fmt.Sprintf("the previous build to read the texts of %s before this build does (what waits in its queue)", w.issue), func() (string, bool) {
+		waiting := queryRows(t, w.builds, "read the document's scope in the previous build's queue",
+			`select kind from refs_grammar_owed where kind = 'scope' and id = $1::uuid`, w.spec)
+		return fmt.Sprint(waiting), len(waiting) == 0
+	})
+	release()
+}
+
 func (w *lateQuestionWorld) nameTheTargetInTheDocument(t *testing.T, writer *dispatchProcess) {
 	t.Helper()
 	appendParagraph(t, writer, w.spec, "See dispatch://"+w.target+".")
@@ -99,6 +111,10 @@ func (w *lateQuestionWorld) requireLinked(t *testing.T, when string, reader *dis
 	})
 }
 
+// TestTextsThatNameAQuestionWrittenLaterKeepTheirLinksAcrossBuilds lets the previous build read the
+// texts first where one of them is a message. Only that order promises the message's link after a
+// return to that build: both builds record in document_scope_questions which questions a document's
+// texts were read against, and this build reads the message's comment and writes no link of the message.
 func TestTextsThatNameAQuestionWrittenLaterKeepTheirLinksAcrossBuilds(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuildsOnThePreviousSchema(t)
@@ -112,7 +128,7 @@ func TestTextsThatNameAQuestionWrittenLaterKeepTheirLinksAcrossBuilds(t *testing
 
 	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, env)
-	before.addQuestion(t, previous)
+	before.addQuestionThatThePreviousBuildReadsFirst(t, previous, current)
 	before.requireLinked(t, "written by the previous build before this build started", current)
 
 	worlds := []*lateQuestionWorld{before}
@@ -122,7 +138,11 @@ func TestTextsThatNameAQuestionWrittenLaterKeepTheirLinksAcrossBuilds(t *testing
 			reader = previous
 		}
 		w := newLateQuestionWorld(t, builds, writer, project, target)
-		w.addQuestion(t, writer)
+		if writer == previous {
+			w.addQuestionThatThePreviousBuildReadsFirst(t, writer, current)
+		} else {
+			w.addQuestion(t, writer)
+		}
 		w.nameTheTargetInTheDocument(t, writer)
 		w.requireLinked(t, "written by the "+builds.buildName(writer)+" beside the other", reader)
 		worlds = append(worlds, w)

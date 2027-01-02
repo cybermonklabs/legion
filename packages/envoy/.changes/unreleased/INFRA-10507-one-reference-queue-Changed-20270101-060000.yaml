@@ -10,8 +10,11 @@ body: |-
     the documents whose changed questions made it read other texts again.
   - The log line `dispatch: block index` has no `items`, `texts`, `owed_items` and `owed_texts` any more.
   - After a rollback to the release before, that release logs `skipped a row of a kind it does not
-    drain` for each row of the kind `scope`. Nothing is lost, because it finds the same row in its own
-    queue. The down file of migration `20270101050001` removes these rows.
+    drain` for each row of the kind `scope`. It finds the same documents in its own queue. The down
+    file of migration `20270101050001` removes these rows.
+  - After a rollback to a release that still keeps messages apart from comments, such as v102.3.0, a
+    message can lack its link to a question that was written while this release ran. The text stays.
+    Once only the older release runs, its `rebuild-refs` makes the link again.
 time: 2027-01-01T06:00:00Z
 custom:
   Issue: INFRA-10507
