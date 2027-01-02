@@ -1456,6 +1456,7 @@ go_test(
     },  # keep
     services = ["postgres_dispatch"],
     shard_count = 4,
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
@@ -1533,7 +1534,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    tags = ["cpu:4"],
 )
 
 # keep
@@ -1911,6 +1911,7 @@ go_test(
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/asof",
@@ -1919,7 +1920,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_census_test.go
@@ -2826,6 +2826,7 @@ go_test(
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/access",
@@ -2835,7 +2836,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_catalog_rules_test.go
@@ -3294,6 +3294,7 @@ go_test(
     data = ["testdata/fillcompat/f860341/database.sql.gz"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/asof",
@@ -3303,7 +3304,6 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_replica_fixture_test.go
@@ -3350,6 +3350,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/asof",
@@ -3358,7 +3359,6 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_typed_json_test.go
@@ -3375,6 +3375,7 @@ go_test(
     data = ["testdata/fillcompat/f860341/database.sql.gz"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/asof",
@@ -3383,7 +3384,6 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_event_ids_test.go
@@ -3418,6 +3418,7 @@ go_test(
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
@@ -3438,7 +3439,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_stored_times_test.go
@@ -3456,6 +3456,7 @@ go_test(
     data = ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
@@ -3470,7 +3471,6 @@ go_test(
         "//packages/envoy/internal/gosource",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_index_sessions_test.go
@@ -4270,6 +4270,7 @@ go_test(
     embed = [":loadtest_lib"],
     env = {},
     services = ["postgres"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
@@ -4330,7 +4331,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    tags = ["cpu:4"],
 )
 
 # keep

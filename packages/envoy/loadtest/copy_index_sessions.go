@@ -43,8 +43,7 @@ func (mp *copyMultiplier) buildIndex(ctx context.Context, logger *log.Logger, bu
 		if build.set.sessions > 1 {
 			defer mp.countIndexWorkers(ctx, logger, build, tx.Conn().PgConn().PID())()
 		}
-		_, err = tx.Exec(ctx, build.definition)
-		return err
+		return mp.runIndexBuild(ctx, logger, tx, build)
 	}); err != nil {
 		return 0, fmt.Errorf("build the index %s of %s: %w", build.name, build.set.table, err)
 	}

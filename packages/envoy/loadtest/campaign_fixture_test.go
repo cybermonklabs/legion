@@ -2080,6 +2080,19 @@ func testRehearsalReport(t *testing.T, dir string) string {
 	return file
 }
 
+func testShapesNamed(t *testing.T, names ...string) []string {
+	t.Helper()
+	table := testShapeTable()
+	table["shapes"] = slices.DeleteFunc(table["shapes"].([]any), func(s any) bool { return !slices.Contains(names, s.(map[string]any)["name"].(string)) })
+	ladders := map[string]any{}
+	for _, s := range table["shapes"].([]any) {
+		ladders[s.(map[string]any)["case"].(string)] = []any{}
+	}
+	table["ladders"] = ladders
+	delete(table, "ladder_disk_limits")
+	return []string{"-table", writeShapeTable(t, t.TempDir(), table), "-first-wave-waits", names[0]}
+}
+
 func testDryRunStart(start []string) []string {
 	return append(dropFlags(start, "-hub-growth", "-prepare-stop-first", "-prepare-hours", "-first-runs-by", "-recall-dry-run", "-dry-run-steps", "-dry-run-shared",
 		"-sql-proxy-image", "-sql-proxy-service-account", "-sql-proxy-admin-address", "-sql-proxy-version"), "-dry-run")
