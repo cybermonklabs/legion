@@ -158,6 +158,34 @@ func (d ValidDocument) near(r Range) treeWalk {
 	}
 }
 
+// ChangedTextblock is the ContainingTextblock of next, which an edit made of d, among the blocks that
+// the edit changed.
+func (d ValidDocument) ChangedTextblock(next *Node, position int) (TextblockAt, bool) {
+	return containingTextblock(next, position, func(visit func(n *Node, path []int, pos, end int) bool) {
+		reads, near := d.NodeReads(), Range{From: position, To: position}
+		first, end := ChangedBlocks(d.doc.Children, next.Children)
+		start := d.blockStarts()[first]
+		for index := first; index < end && start <= position; index++ {
+			after := start + reads.size(next.Children[index])
+			if after >= position && !reads.walkNear(next.Children[index], []int{index}, start, near, visit) {
+				return
+			}
+			start = after
+		}
+	})
+}
+
+// Growth is how much longer than d, in positions, next is, which an edit made of d.
+func (d ValidDocument) Growth(next *Node) int {
+	reads, starts := d.NodeReads(), d.blockStarts()
+	first, end := ChangedBlocks(d.doc.Children, next.Children)
+	size := starts[first] - starts[len(starts)-1-(len(next.Children)-end)]
+	for _, block := range next.Children[first:end] {
+		size += reads.size(block)
+	}
+	return size
+}
+
 type textPlace struct {
 	doc        *Node
 	text       flattenedText

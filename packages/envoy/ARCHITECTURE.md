@@ -947,7 +947,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It forgets the nodes that have left the document, so what it keeps does not grow with the number of its operations.
   A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
   The last steps of a `replace` by blocks (`settleBlockReplacement` in `docs/edits.go`) alone are given a tree that shares blocks with the one before it.
-  They write only into blocks that the replacement made anew, whose kept answers they drop, and into copies of the blocks that hold an id which they look up, since a document can hold an id twice.
+  They write only into blocks that the replacement made anew, whose kept answers they drop, and look in the other blocks only whether one still holds the id of the replaced one.
 
 - `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
