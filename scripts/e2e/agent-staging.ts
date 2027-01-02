@@ -837,9 +837,8 @@ async function copySaved(issue: string, who: string, role: string) {
   const copy = (pem: string) => copyBy(url, report.key, report.launch, pem);
   if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(""));
   if (who !== "agent") throw new Error(`nobody is called ${who}`);
-  const keys = agentsIn(await workOf(issue), role);
   const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-  const running = programsIn(processes).find((each) => keys.includes(each.agent));
+  const [running] = runningAs(role, processes);
   if (!running) throw new Error(`no agent of the ${role} runs`);
   return inPod(pod, "bun", "-e", copy(`${brokerKeys}/${running.agent}/key.pem`));
 }
@@ -954,6 +953,10 @@ function programsIn(processes: Process[]) {
 }
 
 const adapter = "/claude-agent-acp/dist/index.js";
+function runningAs(who: string, processes: Process[]) {
+  return programsIn(processes).filter((each) => each.role === who || each.agent === who);
+}
+
 type Program = {
   agent: string;
   role: string;
@@ -1053,11 +1056,24 @@ function claimedBy(claims: Claim[], issue: string, role: string): string[] {
     .flatMap(({ session }) => session || []);
 }
 
+type Start = Pick<Program, "agent" | "generation">;
+function claimOfStart(claims: Claim[], issue: string, { agent, generation }: Start): Claim {
+  const claim = claims.find((each) => slotOf(each, issue) === agent);
+  if (!claim || claim.generation !== generation)
+    throw new Error(`the daemon does not have start ${generation} of ${agent}`);
+  return claim;
+}
+
+function conversationOf(work: Workflow, claims: Claim[] | Error, issue: string, start: Start) {
+  const named = sessionOf(work, start.agent);
+  if (named) return named;
+  if (claims instanceof Error) throw claims;
+  return claimOfStart(claims, issue, start).session || null;
+}
+
 function startsIn(pod: string, issue: string, claims: Claim[], programs: Program[]) {
   const starts = programs.map((program) => {
-    const claim = claims.find((each) => slotOf(each, issue) === program.agent);
-    if (!claim || claim.generation !== program.generation)
-      throw new Error(`the daemon does not have start ${program.generation} of ${program.agent}`);
+    const claim = claimOfStart(claims, issue, program);
     const { token, role, generation, inTurn } = claim;
     const start = { agent: token, role, generation, way: program.way, turn: inTurn };
     return { start, claim, program };
@@ -1366,14 +1382,27 @@ function recordsIn(files: [string, string][]) {
     launcher: textOf("journal of the launcher", /\/agent\/journal\/state\.json$/),
   };
 }
+const savedLines = "claude/projects/*/*.jsonl";
+function findConversation(agents: string[], sessions: string[]): string {
+  if (sessions.some((session) => !/^[A-Za-z0-9-]+$/.test(session)))
+    throw new Error("a session has an id that is no name");
+  const paths = [
+    ...agents.map((agent) => `./${agent}/${savedLines}`),
+    ...sessions.map((session) => `./*/claude/projects/*/${session}.jsonl`),
+  ].map((path) => `-path '${path}'`);
+  return `find . \\( ${paths.join(" -o ")} \\) -type f`;
+}
+function findRecords(slot: string): string {
+  const named = [`-path '*/${savedLines}'`, "-name 'envoy-host-records-*.ndjson'"];
+  const where = `'./${slot}/claude' './${slot}/agent/journal'`;
+  return `find ${where} -type f \\( ${named.join(" -o ")} -o -name state.json \\)`;
+}
+
 async function recordsOf(issue: string, token: string) {
   const claim = (await claimsOf("--issue", issue)).find((each) => each.token === token);
   const slot = claim && slotOf(claim, issue);
   if (!slot) throw new Error(`${issue} has no agent ${token}`);
-  const where = `'./${slot}/claude' './${slot}/agent/journal'`;
-  const named = ["-path '*/projects/*.jsonl'", "-name 'envoy-host-records-*.ndjson'"];
-  const find = `find ${where} -type f \\( ${named.join(" -o ")} -o -name state.json \\)`;
-  return recordsIn(await filesOf(await needPod(issue), find));
+  return recordsIn(await filesOf(await needPod(issue), findRecords(slot)));
 }
 
 function searchOf(sha: string, places: string[]): string {
@@ -1797,7 +1826,11 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       });
     }
     case "agents": {
-      const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
+      const [pod, work, claims] = await Promise.all([
+        podOf(issue),
+        workOf(issue),
+        claimsOf("--issue", issue).catch((error: Error) => error),
+      ]);
       if (!pod) return [];
       const processes = processesIn(await inPod(pod, "bun", "-e", listing));
       const hidden = processes.find((each) => each.hidden);
@@ -1805,14 +1838,12 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
         throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
       return programsIn(processes).map((each) => ({
         ...each,
-        conversation: sessionOf(work, each.agent),
+        conversation: conversationOf(work, claims, issue, each),
       }));
     }
     case "conversation": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
       const agents = agentsIn(work, role);
-      const paths = agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`);
-      const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
       const { all, runs } = sessionsOf(work, agents);
       const claimed = runs
         ? []
@@ -1823,7 +1854,9 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
               return [];
             }
           );
-      const missing = [...new Set([...all, ...claimed])].filter(
+      const sessions = [...new Set([...all, ...claimed])];
+      const files = await filesOf(pod, findConversation(agents, sessions));
+      const missing = sessions.filter(
         (session) => !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
       );
       const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(missing)})`;
@@ -1895,10 +1928,7 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
   let signal = "KILL";
   let pids: number[] = [];
   if (who === "agent") {
-    const keys = agentsIn(await workOf(issue), role);
-    pids = programsIn(processes)
-      .filter((each) => keys.includes(each.agent))
-      .flatMap((each) => each.pids);
+    pids = runningAs(role, processes).flatMap((each) => each.pids);
   } else if (who === "envoy-agent") {
     pids = processes.filter(({ name }) => name === "envoy-agent").map(({ pid }) => pid);
     if (pids.length > 1)
@@ -2767,6 +2797,15 @@ async function selfTest() {
     ],
     [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
   );
+  const inPlaces = [
+    tree(5, 1, "claude", { agent: "place-1" }),
+    tree(6, 1, "claude", { agent: "place-2", role: "tester" }),
+  ];
+  same(
+    "the programs of a role, and of an agent by its place",
+    ["implementer", "place-2"].map((who) => runningAs(who, inPlaces).map(({ pids }) => pids)),
+    [[[5]], [[6]]]
+  );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
     attempts: [{ definition: { role: "implementer" }, launches }],
@@ -3020,21 +3059,7 @@ async function selfTest() {
   const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
   same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
   const claimOf = (slot: string, role: string, session?: string) =>
-    ({ token: `legion-p-x-1-${slot}`, role, session }) as Claim;
-  same(
-    "the sessions of the claims",
-    claimedBy(
-      [
-        claimOf("architect", "architect", "s4"),
-        claimOf("task-1f", "implementer", "s5"),
-        claimOf("task-2f", "implementer"),
-      ],
-      "X-1",
-      "task-1f"
-    ),
-    ["s5"]
-  );
-
+    ({ token: `legion-p-x-1-${slot}`, role, session, generation: 2 }) as Claim;
   same("a conversation", conversationIn(files), [
     { at: 9.5, id: "1", kind: "message", name: "", text: "do it" },
     { at: 9.5, id: "3", kind: "answer", name: "", text: "I do." },
@@ -3185,6 +3210,58 @@ async function selfTest() {
   });
   for (const [path] of disk)
     refused(`the records without ${path}`, () => recordsIn(disk.filter(([one]) => one !== path)));
+  const claimed = [
+    claimOf("architect", "architect", "s4"),
+    claimOf("task-1f", "implementer", "s5"),
+    claimOf("place-2", "implementer", "s6"),
+    claimOf("place-3", "implementer"),
+  ];
+  same(
+    "the sessions of the claims of an agent, and of a role",
+    ["task-1f", "implementer"].map((who) => claimedBy(claimed, "X-1", who)),
+    [["s5"], ["s5", "s6"]]
+  );
+  const work = launched({ agent_key: "task-1f", session: "s1" });
+  const talkOf = (agent: string, generation = 2, said: Claim[] | Error = claimed) =>
+    conversationOf(work, said, "X-1", { agent, generation });
+  same(
+    "the conversation of an agent that the work names, of one the claim names, and of one without any",
+    ["task-1f", "place-2", "place-3"].map((agent) => talkOf(agent)),
+    ["s1", "s6", null]
+  );
+  const noClaims = new Error("nobody read the claims");
+  same("a conversation that needs no claim", talkOf("task-1f", 2, noClaims), "s1");
+  refused("a conversation that only the claims name, unread", () => talkOf("place-2", 2, noClaims));
+  refused("a conversation of the start before", () => talkOf("place-2", 3));
+
+  const podFiles = mkdtempSync(join(tmpdir(), "agent-staging-"));
+  const found = (find: string) => {
+    const { exitCode, stdout } = Bun.spawnSync(["sh", "-c", find], { cwd: podFiles });
+    if (exitCode !== 0) throw new Error(`no answer of ${find}`);
+    return stdout.toString().split("\n").filter(Boolean).sort();
+  };
+  const oldOfTask = "./task-1f/claude/projects/p/s0.jsonl";
+  const ofTask = "./task-1f/claude/projects/p/s1.jsonl";
+  const ofPlace = "./place-2/claude/projects/p/s6.jsonl";
+  const others = ["./place-2/claude/projects/p/s2.jsonl", "./tester/claude/projects/p/s3.jsonl"];
+  const pluginRows = ["task-1f", "place-2"].map((agent) => `./${agent}/claude/projects/.p.s.jsonl`);
+  const ofRecords = disk.slice(1).map(([path]) => path);
+  for (const path of [oldOfTask, ofTask, ofPlace, ...others, ...pluginRows, ...ofRecords]) {
+    mkdirSync(join(podFiles, path, ".."), { recursive: true });
+    writeFileSync(join(podFiles, path), "");
+  }
+  same(
+    "the files of a role: each of its agents' directories, and those of its sessions in any place",
+    found(findConversation(["implementer", "task-1f"], ["s1", "s6"])),
+    [ofPlace, oldOfTask, ofTask]
+  );
+  same(
+    "the records on the disk",
+    found(findRecords("task-1f")),
+    [...ofRecords, oldOfTask, ofTask].sort()
+  );
+  refused("a session that is no name", () => findConversation(["a"], ["s' -o -name '*"]));
+  rmSync(podFiles, { recursive: true });
 
   const boot = { msg: "legion workflow boot stage", stage: "config" };
   const booted = { msg: "legion daemon started" };

@@ -142,8 +142,8 @@ Times are in Unix seconds.
 - `barred`: each program that `bar` ended for the role, as the time `at`, the number `start` of its start and its name `program` (`claude`, `omp` or `codex`).
 
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
-  `conversation` is its session in Envoy as Dispatch has it, or null.
-  The reading fails when the owner of one process is hidden from it.
+  `conversation` is its session in Envoy as the workflow in Dispatch names it, else as the daemon's claim of the same start does, or null where that claim names none.
+  The reading fails when the owner of one process is hidden from it, and when an agent that the workflow does not name has no claim of its start that could be read.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
@@ -151,7 +151,8 @@ Times are in Unix seconds.
   In place of the role it takes the name of one agent, and gives the lines of that agent alone; a name that is also a role means the role.
   Claude Code's conversation is a file on the disk of the pod.
   Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
-  The workflow names the sessions, and for an agent that has no task, such as the architect, the daemon does.
+  The workflow names the sessions, and where no session that it names runs, the daemon's claims name more, such as the architect's.
+  The reading takes the files of these sessions from the directory of any agent, since an agent can work in a free place of the pod, and every file from the directories that are named after the role and its agents.
   Where an agent had several sessions of Oh My Pi, their lines stand in the order of their times.
   Oh My Pi can write a row again as a copy of an earlier one, and each row counts once, also when only its copy is there.
   The `name` of a message is empty when it came from outside, and for Oh My Pi it says what else the message is: `agent`, `developer` or the type of an extension's message.
