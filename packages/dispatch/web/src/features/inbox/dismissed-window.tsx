@@ -18,7 +18,9 @@ import {
 } from "../../components/list/ListFrame";
 import { WINDOW_OVERSCAN } from "../../components/list/overscan";
 import type { RowWindow as ListRowWindow } from "../../components/list-pane/list-types";
+import { READER_ACTS } from "../../components/reader-acts";
 import { whereTheReaderIs } from "../../lib/readers-place";
+import { whichWayTheKeyScrolls } from "../../lib/readers-scroll";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 
@@ -97,6 +99,12 @@ function DismissedBoxWindow(
   return <DismissedRows {...props} onMargin={setMargin} virtualizer={virtualizer} />;
 }
 
+function roomForTheKey(box: HTMLElement, key: KeyboardEvent): boolean {
+  const way = whichWayTheKeyScrolls(key);
+  if (way === "up") return box.scrollTop >= 1;
+  return way === "down" && box.scrollHeight - box.clientHeight - box.scrollTop >= 1;
+}
+
 function DismissedRows({
   box,
   children,
@@ -119,6 +127,7 @@ function DismissedRows({
   } | null>(null);
   const askedCursor = useRef<string | undefined>(undefined);
   const focusedIn = useRef<RowFocus | null>(null);
+  const keyedScroll = useRef<KeyboardEvent | null>(null);
   const drawnRow = (id: string) =>
     list.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`) ?? null;
   const ownsFocus = ({ id, origin, originId }: PendingFocus): boolean =>
@@ -211,6 +220,32 @@ function DismissedRows({
   }, []);
 
   useLayoutEffect(() => {
+    const ended = new AbortController();
+    const note = (event: Event) => {
+      const scroller = box?.current ?? null;
+      keyedScroll.current =
+        event instanceof KeyboardEvent &&
+        scroller !== null &&
+        event.target instanceof Node &&
+        list.current?.contains(event.target) === true &&
+        roomForTheKey(scroller, event)
+          ? event
+          : null;
+    };
+    for (const type of READER_ACTS) {
+      document.addEventListener(type, note, { capture: true, passive: true, signal: ended.signal });
+    }
+    document.addEventListener(
+      "scrollend",
+      (event) => {
+        if (event.target === box?.current) keyedScroll.current = null;
+      },
+      { capture: true, passive: true, signal: ended.signal }
+    );
+    return () => ended.abort();
+  }, [box]);
+
+  useLayoutEffect(() => {
     const pending = pendingFocus.current;
     if (pending === null) return;
     if (!ownsFocus(pending)) {
@@ -258,10 +293,14 @@ function DismissedRows({
     focusedIn.current = null;
     if (!focusLost() || drawnRow(noted.id) !== null || !rows.some((row) => rowId(row) === noted.id))
       return;
-    const modal = list.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ?? null;
-    if (modal !== null) focusOwnStop(modal);
-    if (modal === null || document.activeElement === modal) {
-      focusedIn.current = { fallback: modal, id: noted.id };
+    const key = keyedScroll.current;
+    const keyScrolls = key !== null && key.eventPhase === Event.NONE && !key.defaultPrevented;
+    const stop =
+      list.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ??
+      (keyScrolls ? (box?.current ?? null) : null);
+    if (stop !== null) focusOwnStop(stop);
+    if (stop === null || document.activeElement === stop) {
+      focusedIn.current = { fallback: stop, id: noted.id };
     }
   });
 
