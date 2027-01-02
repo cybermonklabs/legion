@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -90,10 +89,7 @@ func labelsOfExample(name string) []string {
 // thread. The first example is the newest of each.
 func seedLabeledHistory(t *testing.T) labeledHistory {
 	t.Helper()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	history := labeledHistory{handler: handler, database: database, names: map[string]string{}}
 	apitest.CreateTestProject(t, handler, "TEST")

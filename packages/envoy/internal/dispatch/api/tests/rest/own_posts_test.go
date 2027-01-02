@@ -231,14 +231,11 @@ func TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead(t *testing.T) 
 	if messages := apitest.CountRows(t, rig.Database, `select count(*) from messages where id = $1::uuid`, question); messages != 0 {
 		t.Errorf("%d message rows hold the side question, want none", messages)
 	}
-	rig.Listener.Mu.Lock()
-	sends := slices.Clone(rig.Listener.Sends)
-	rig.Listener.Mu.Unlock()
+	sends := rig.Listener.Sends()
 	if len(sends) != 1 {
-		t.Fatalf("the listener was sent %d frames, want the side question's", len(sends))
+		t.Fatalf("Envoy took %d frames, want the side question's", len(sends))
 	}
-	payload, _ := sends[0]["payload"].(string)
-	frame := apitest.DecodeFramedPost(t, []byte(payload))
+	frame := apitest.DecodeFramedPost(t, []byte(sends[0].Payload))
 	if frame.Event.Type != "comment.created" || frame.Text(frame.Delivery["mode"]) != "btw" {
 		t.Errorf("the side question's frame is a %s in mode %s, want a comment.created sent btw", frame.Event.Type, frame.Delivery["mode"])
 	}
@@ -301,11 +298,9 @@ func TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer(t *testing.
 			eventsBefore := apitest.CountRows(t, rig.Database, `select coalesce(max(id), 0) from events`)
 			defined := rig.Define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
 			raw := testwait.Until(t, "the side question of definition "+defined.ID, func() (string, bool) {
-				rig.Listener.Mu.Lock()
-				defer rig.Listener.Mu.Unlock()
-				for _, send := range rig.Listener.Sends {
-					if payload, _ := send["payload"].(string); strings.Contains(payload, defined.ID) {
-						return payload, true
+				for _, send := range rig.Listener.Sends() {
+					if strings.Contains(send.Payload, defined.ID) {
+						return send.Payload, true
 					}
 				}
 				return "", false

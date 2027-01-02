@@ -4,10 +4,8 @@ package conversations_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -18,26 +16,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func requireSentProject(t *testing.T, sent []map[string]any, form subjectnames.SessionCopyForm, want string) {
+func requireSentProject(t *testing.T, sent []envoytest.Send, want string) {
 	t.Helper()
 	if len(sent) != 1 {
-		t.Fatalf("the listener took %v, want one send", sent)
+		t.Fatalf("Envoy took %v, want one send", sent)
 	}
-	project, named := sent[0]["project"]
-	if form && project != want {
-		t.Errorf("the send names the project %v, want %s", project, want)
-	}
-	if named && !bool(form) {
-		t.Errorf("the send names the project %v, want no project while the form is off", project)
+	if subject := "notifications.dispatch.agent." + want + ".s1"; sent[0].Subject != subject {
+		t.Errorf("the copy is on %s, want %s", sent[0].Subject, subject)
 	}
 }
 
@@ -80,9 +72,8 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			listener, sends := apitest.PartyListener(t)
-			testcleanup.Add(t, listener.Close)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, SessionCopyForm: true})
+			listener := apitest.PartyListener(t)
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 			id := tc.post(t, handler)
 			if tc.onMessage {
 				if attempt := testserver.SettledMessageDelivery(t, database, id, 1); attempt.State != model.DeliveryStateSent {
@@ -91,13 +82,13 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 			} else if attempts := testserver.SettledCommentDeliveries(t, database, id); len(attempts) != 1 || attempts[0].State != model.DeliveryStateSent {
 				t.Fatalf("the mention's attempts settled %#v, want one sent", attempts)
 			}
-			requireSentProject(t, sends(), true, tc.want)
+			requireSentProject(t, listener.Sends(), tc.want)
 		})
 	}
 }
 
 // TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy retries a post whose every whole
-// copy the listener refuses for its size.
+// copy Envoy refuses for its size.
 func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("a", 2*model.StandInFieldBytes)
@@ -138,33 +129,19 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			posts := make(chan listenerwire.SendRequest, 8)
-			const session = `{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}`
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-					_, _ = w.Write([]byte(session))
-				case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-					_, _ = w.Write([]byte("[" + session + "]"))
-				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-					var body listenerwire.SendRequest
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Payload == nil {
-						t.Errorf("the listener took a send it cannot read: %+v (%v)", body, err)
-						return
-					}
-					posts <- body
-					if !strings.Contains(*body.Payload, `"payload_omitted":true`) {
-						w.WriteHeader(http.StatusRequestEntityTooLarge)
-						_, _ = w.Write([]byte(`{"error":"the message is too large"}`))
-						return
-					}
-					_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
-				default:
-					w.WriteHeader(http.StatusNotFound)
+			posts := make(chan envoytest.Send, 8)
+			listener := envoytest.New(t, envoytest.Live("s1", "planner", "aside", "btw", "steer"))
+			listener.Before(func(_ context.Context, call envoytest.Call) error {
+				if call.Ask != envoytest.AskResolve {
+					return nil
 				}
-			}))
-			testcleanup.Add(t, listener.Close)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, SessionCopyForm: true})
+				posts <- *call.Send
+				if !strings.Contains(call.Send.Payload, `"payload_omitted":true`) {
+					return envoytest.BadRequest("the message is too large")
+				}
+				return nil
+			})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 			id, retries := tc.post(t, handler, apitest.CreateInteractionIssue(t, handler, "TEST", "A retry", "before").Key)
 			for attempt, key := range tc.keys(id) {
 				if attempt > 0 {
@@ -174,15 +151,15 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 				}
 				whole := testwait.Receive(t, "the attempt's whole copy", posts)
 				small := testwait.Receive(t, "the attempt's small copy", posts)
-				for _, sent := range []listenerwire.SendRequest{whole, small} {
-					if sent.IdempotencyKey != key || sent.Project != "TEST" {
-						t.Errorf("a copy of attempt %d went out under the key %q for the project %q, want %q for TEST", attempt+1, sent.IdempotencyKey, sent.Project, key)
+				for _, sent := range []envoytest.Send{whole, small} {
+					if sent.Key != key || sent.Subject != "notifications.dispatch.agent.TEST.s1" {
+						t.Errorf("a copy of attempt %d went out under the key %q on %s, want %q on the subject of TEST", attempt+1, sent.Key, sent.Subject, key)
 					}
 				}
-				if *small.Payload != model.StandInFrame(*whole.Payload) {
-					t.Errorf("the small copy of attempt %d is %s, want the whole one with its payload left out", attempt+1, *small.Payload)
+				if small.Payload != model.StandInFrame(whole.Payload) {
+					t.Errorf("the small copy of attempt %d is %s, want the whole one with its payload left out", attempt+1, small.Payload)
 				}
-				if frame := decodeDeliveryFrame(t, map[string]any{"payload": *small.Payload}); frame.Delivery.Attempt != attempt+1 {
+				if frame := decodeDeliveryFrame(t, small.Payload); frame.Delivery.Attempt != attempt+1 {
 					t.Errorf("the copy of attempt %d says that it is attempt %d", attempt+1, frame.Delivery.Attempt)
 				}
 				if state := tc.state(t, database, id, attempt+1); state != model.DeliveryStateSent {
@@ -190,7 +167,7 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 				}
 			}
 			if len(posts) != 0 {
-				t.Errorf("the listener took %d sends more than the two of each attempt", len(posts))
+				t.Errorf("Envoy was asked of %d sends more than the two of each attempt", len(posts))
 			}
 		})
 	}
@@ -198,20 +175,12 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 
 func TestADefinitionsQuestionIsSentForItsProject(t *testing.T) {
 	t.Parallel()
-	for _, form := range []subjectnames.SessionCopyForm{false, true} {
-		t.Run(fmt.Sprintf("the form %t", form), func(t *testing.T) {
-			t.Parallel()
-			listener, sends := apitest.PartyListener(t)
-			testcleanup.Add(t, listener.Close)
-			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{
-				Envoy: envoy.New(listener.URL, envoy.WithSessionCopyForm(form), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL))),
-			}})
-			if err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?", "TEST")); err != nil {
-				t.Fatalf("send the question: %v", err)
-			}
-			requireSentProject(t, sends(), form, "TEST")
-		})
+	listener := apitest.PartyListener(t)
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Direct()}})
+	if err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?", "TEST")); err != nil {
+		t.Fatalf("send the question: %v", err)
 	}
+	requireSentProject(t, listener.Sends(), "TEST")
 }
 
 func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
@@ -235,7 +204,7 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 				t.Parallel()
 				recorder := conversations.NewAgentPublishRecorder()
 				handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
-					EnvoyURL: apitest.StoppedAndLive(t).Url, Relay: true, AgentPublisher: recorder, SessionCopyForm: form,
+					EnvoyURL: apitest.StoppedAndLive(t).URL, Relay: true, AgentPublisher: recorder, SessionCopyForm: form,
 				})
 				message := tc.post(t, handler)
 				if attempt := testserver.QueuedAttempt(t, database, message.ID); attempt.State != model.DeliveryStateQueued {

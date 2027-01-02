@@ -4,17 +4,15 @@ package conversations_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -38,8 +36,8 @@ type mentionFrame struct {
 // relay sends from the event it appended, and the three that read that event back from the log
 // (loadCommentCreatedEvent) - a keyed repeat of the create that finds the mention's one attempt
 // left pending, a retry, and the relay's adoption of an attempt an older build left with no
-// intent of its own (dispatch://INFRA-7343, W6). The event has no issue, so its project is all a
-// reader of the frame has to tell whose document it is, and a listener that hands an outside
+// intent of its own. The event has no issue, so its project is all a
+// reader of the frame has to tell whose document it is, and an Envoy that hands an outside
 // session only the frames of the projects its token lists withholds a frame that names none. A
 // mention in an issue's comment names the issue's project the same way.
 //
@@ -49,35 +47,7 @@ type mentionFrame struct {
 // before the first outbox runs: an outbox adopts when it takes its hold, and then once a minute.
 func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	t.Parallel()
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
-	var mu sync.Mutex
-	frames := []mentionFrame{}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				Payload string `json:"payload"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode mention send: %v", err)
-			}
-			var frame mentionFrame
-			if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
-				t.Errorf("decode mention delivery frame %s: %v", request.Payload, err)
-			}
-			mu.Lock()
-			frames = append(frames, frame)
-			mu.Unlock()
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
+	listener := envoytest.New(t, envoytest.Live("s1", "planner", "steer"))
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	apitest.CreateTestProject(t, handler, "OWN", "OTHER")
 	strand := func(t *testing.T, what, statement, commentID string) {
@@ -105,10 +75,8 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	}
 	requireFrames := func(t *testing.T, comment string, row mentionRow, roads []string, want []int) {
 		t.Helper()
-		mu.Lock()
-		defer mu.Unlock()
 		attempts := []int{}
-		for _, frame := range frames {
+		for _, frame := range envoytest.Frames[mentionFrame](t, listener.Sends()) {
 			if frame.Delivery.CommentID != comment {
 				continue
 			}

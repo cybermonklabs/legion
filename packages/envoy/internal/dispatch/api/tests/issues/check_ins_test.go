@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -340,15 +341,7 @@ func TestNoCheckInRunsUntilAPersonTurnsOneOn(t *testing.T) {
 
 func TestATakeoverMovesTheCheckInAndItsSilence(t *testing.T) {
 	t.Parallel()
-	var gone atomic.Bool
-	f := newCheckInFixtureOn(t, checkInStart, nil, func(w http.ResponseWriter, r *http.Request) bool {
-		if !gone.Load() || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+apitest.AnswersSession {
-			return false
-		}
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"no live session ` + apitest.AnswersSession + `"}`))
-		return true
-	})
+	f := newCheckInFixture(t)
 	f.claim(t, f.Issue, apitest.AnswersSession)
 	thread := f.thread(t, "Report here every two hours.")
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
@@ -359,7 +352,7 @@ func TestATakeoverMovesTheCheckInAndItsSilence(t *testing.T) {
 		t.Fatalf("after a reminder with no post the check-in reads %+v, want silent since %s", got, first.Reminder.RecordedAt)
 	}
 
-	gone.Store(true)
+	f.Listener.Forget(apitest.AnswersSession)
 	claimed := f.claim(t, f.Issue, apitest.AnswersOther)
 	var lastSeq int
 	var updatedAt time.Time
@@ -402,17 +395,7 @@ func TestAnAgentChangeBackBringsNoFormerSilence(t *testing.T) {
 	for _, by := range []string{"the owner", "takeovers"} {
 		t.Run("by "+by, func(t *testing.T) {
 			t.Parallel()
-			var gone atomic.Value
-			gone.Store("")
-			f := newCheckInFixtureOn(t, checkInStart, nil, func(w http.ResponseWriter, r *http.Request) bool {
-				session := gone.Load().(string)
-				if session == "" || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+session {
-					return false
-				}
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no live session ` + session + `"}`))
-				return true
-			})
+			f := newCheckInFixture(t)
 			f.claim(t, f.Issue, apitest.AnswersSession)
 			thread := f.thread(t, "Report here every two hours.")
 			view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
@@ -423,7 +406,8 @@ func TestAnAgentChangeBackBringsNoFormerSilence(t *testing.T) {
 					requireStatus(t, "bob moves the check-in to "+to, f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"session_id": to}), "bob"), http.StatusOK, "")
 					return
 				}
-				gone.Store(from)
+				f.Listener.Set(envoytest.Live(to, "The next agent"))
+				f.Listener.Forget(from)
 				f.claim(t, f.Issue, to)
 				if last := f.lastChange(t, "the takeover by "+to); last.Change != model.CheckInChangeClaimTakeover || last.SessionID != to || last.PreviousSessionID != from {
 					t.Fatalf("the takeover by %s wrote %+v, want claim_takeover from %s", to, last, from)
@@ -467,7 +451,7 @@ type listenerSend struct {
 	eventID int64
 }
 
-func newCheckInBus(t *testing.T) (client *bus.Client, copies *agentCopies, intercept func(http.ResponseWriter, *http.Request) bool) {
+func newCheckInBus(t *testing.T) (client *bus.Client, copies *agentCopies, record func(*envoytest.Envoy)) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	conn, err := natsgo.Connect(url)
@@ -491,36 +475,25 @@ func newCheckInBus(t *testing.T) (client *bus.Client, copies *agentCopies, inter
 		t.Fatalf("connect the outbox's publisher: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
-	return client, copies, copies.recordSend(t)
+	return client, copies, func(listener *envoytest.Envoy) { listener.Before(copies.recordSend) }
 }
 
-func (c *agentCopies) recordSend(t *testing.T) func(http.ResponseWriter, *http.Request) bool {
-	return func(_ http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			return false
-		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read a send to the listener: %v", err)
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		var send struct {
-			Target  string `json:"target_session"`
-			Payload string `json:"payload"`
-		}
-		var carried struct {
-			Event struct {
-				ID int64 `json:"id"`
-			} `json:"event"`
-		}
-		if err := json.Unmarshal(body, &send); err != nil || json.Unmarshal([]byte(send.Payload), &carried) != nil {
-			t.Errorf("decode a send to the listener: %s", body)
-		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.sends = append(c.sends, listenerSend{target: send.Target, eventID: carried.Event.ID})
-		return false
+func (c *agentCopies) recordSend(_ context.Context, call envoytest.Call) error {
+	if call.Ask != envoytest.AskResolve {
+		return nil
 	}
+	var carried struct {
+		Event struct {
+			ID int64 `json:"id"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(call.Send.Payload), &carried); err != nil {
+		return fmt.Errorf("decode a send to Envoy: %w: %s", err, call.Send.Payload)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sends = append(c.sends, listenerSend{target: call.Send.Session, eventID: carried.Event.ID})
+	return nil
 }
 
 func (c *agentCopies) about(t *testing.T, eventID int64) map[string]int {
@@ -640,8 +613,8 @@ func TestACheckInChangeAndRemovalReachTheSameSessionsWithRecipientsAtCommit(t *t
 
 func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 	t.Parallel()
-	client, copies, intercept := newCheckInBus(t)
-	f := newCheckInFixtureOn(t, checkInStart, client, intercept)
+	client, copies, record := newCheckInBus(t)
+	f := newCheckInFixtureOn(t, checkInStart, client, record)
 	thread, prompt := promptThread(t, f)
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
 	requireStatus(t, "bob sets the prompt", f.send(t, http.MethodPatch, checkInTarget(f.Issue), checkInBody(map[string]any{"prompt": prompt, "interval_hours": 2}), "bob"), http.StatusOK, "")
@@ -693,8 +666,8 @@ func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 // for the reminder can find them.
 func TestAnOwnerCommentWithThePromptReachesBoth(t *testing.T) {
 	t.Parallel()
-	client, copies, intercept := newCheckInBus(t)
-	f := newCheckInFixtureOn(t, checkInStart, client, intercept)
+	client, copies, record := newCheckInBus(t)
+	f := newCheckInFixtureOn(t, checkInStart, client, record)
 	thread, prompt := promptThread(t, f)
 	f.turnOn(t, thread, apitest.AnswersSession, "bob")
 

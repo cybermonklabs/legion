@@ -30,10 +30,10 @@ import (
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -206,17 +206,13 @@ func TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt(t *testing.T) 
 		})
 		t.Run("both calls of a keyed "+route.name+" whose body names another session than its path", func(t *testing.T) {
 			rig := newSharesRig(t)
-			var listener *apitest.FakeListener
+			listener := envoytest.New(t)
 			if route.listener {
-				rig.options.EnvoyURL, listener = testserver.NewFakeListener(t, nil, nil)
+				rig.options.EnvoyURL = listener.URL
 			}
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+route.name+" acts as its body's session", "A spec")
-			if listener != nil {
-				listener.Mu.Lock()
-				listener.Interests[pathSession] = []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")}
-				listener.Mu.Unlock()
-			}
+			listener.Follow(pathSession, contracts.LegacyDispatchIssueSubject(issue.Key, ">"))
 			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 			askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 			target := route.target(issue.Key, askID)

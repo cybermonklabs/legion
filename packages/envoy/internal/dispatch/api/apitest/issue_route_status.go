@@ -3,33 +3,79 @@
 package apitest
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
+// FakeRoster is the live sessions, each with the roles that it holds, of the Envoy that On makes. Lookups counts
+// the lists of sessions.
 type FakeRoster struct {
-	Mu        sync.Mutex
-	Sessions  map[string][]string
+	mu        sync.Mutex
+	envoy     *envoytest.Envoy
+	sessions  map[string][]string
 	Lookups   atomic.Int32
 	Down      atomic.Bool
 	Refilling atomic.Bool
 }
 
+func rosterSession(id string, roles []string) envoytest.Session {
+	session := envoytest.Live(id, "worker "+id)
+	session.Roles = roles
+	return session
+}
+
 func (r *FakeRoster) Set(sessionID string, roles ...string) {
-	r.Mu.Lock()
-	defer r.Mu.Unlock()
-	if r.Sessions == nil {
-		r.Sessions = map[string][]string{}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sessions == nil {
+		r.sessions = map[string][]string{}
 	}
-	r.Sessions[sessionID] = append([]string{}, roles...)
+	r.sessions[sessionID] = roles
+	if r.envoy != nil {
+		r.envoy.Set(rosterSession(sessionID, roles))
+	}
 }
 
 func (r *FakeRoster) End(sessionID string) {
-	r.Mu.Lock()
-	defer r.Mu.Unlock()
-	delete(r.Sessions, sessionID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.sessions, sessionID)
+	if r.envoy != nil {
+		r.envoy.Forget(sessionID)
+	}
+}
+
+// On is the Envoy that the roster's sessions are on.
+func (r *FakeRoster) On(t *testing.T) *envoytest.Envoy {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.envoy != nil {
+		return r.envoy
+	}
+	r.envoy = envoytest.New(t)
+	for id, roles := range r.sessions {
+		r.envoy.Set(rosterSession(id, roles))
+	}
+	r.envoy.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask == envoytest.AskEverySession {
+			r.Lookups.Add(1)
+		}
+		switch {
+		case r.Down.Load():
+			return envoytest.Unavailable("the listener is restarting")
+		case r.Refilling.Load():
+			return envoytest.Refilling(7 * time.Second)
+		}
+		return nil
+	})
+	return r.envoy
 }
 
 type RoutedIssue struct {

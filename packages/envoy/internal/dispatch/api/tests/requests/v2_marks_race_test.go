@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -167,10 +166,7 @@ func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothi
 
 func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWritesNothing(t *testing.T) {
 	t.Parallel()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	trace := &apitest.StatementTrace{}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun, EnvoyURL: listener.URL, Tracer: trace})
 	left := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key

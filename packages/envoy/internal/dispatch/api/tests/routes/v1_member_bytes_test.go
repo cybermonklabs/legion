@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -36,7 +37,10 @@ const (
 	v1MemberSession     = "v1-member-session"
 )
 
-var v1MemberSearchDuration = regexp.MustCompile(`"took_ms":[0-9]+`)
+var (
+	v1MemberSearchDuration = regexp.MustCompile(`"took_ms":[0-9]+`)
+	v1MemberEnvelope       = regexp.MustCompile(`"envelope_id":"[0-9a-f]{32}"`)
+)
 
 type v1MemberCut struct{ start, end int }
 
@@ -518,9 +522,7 @@ func (f *v1MemberFixture) Write(t *testing.T, operation, name, method, target st
 
 func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	t.Helper()
-	listener, _ := apitest.NewBroadcastListener(t, `[
-		{"session_id":"v1-member-session","title":"V1 member session","capabilities":["aside","btw","steer"],"last_seen":100}
-	]`)
+	listener := envoytest.New(t, envoytest.Live("v1-member-session", "V1 member session", "aside", "btw", "steer"))
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Settle: time.Hour})
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
@@ -907,6 +909,7 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 		} else {
 			body = norm.normalize(body)
 		}
+		body = v1MemberEnvelope.ReplaceAll(body, []byte(`"envelope_id":"<ENVELOPE>"`))
 		if captured.operation == "GET /api/v1/search" || captured.operation == "GET /api/v1/search/results" {
 			body = v1MemberSearchDuration.ReplaceAll(body, []byte(`"took_ms":<ELAPSED_MS>`))
 		}

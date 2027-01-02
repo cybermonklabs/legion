@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -47,25 +46,15 @@ var (
 	}
 )
 
-func newRoundTripListener(t *testing.T, onList func()) *httptest.Server {
+func newRoundTripListener(t *testing.T, onList func()) *envoytest.Envoy {
 	t.Helper()
-	const session = `{"session_id":"s1","title":"round-trip listener","state":"live","capabilities":["steer","btw","aside"]}`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/sessions":
-			if onList != nil {
-				onList()
-			}
-			_, _ = w.Write([]byte("[" + session + "]"))
-		case "/v1/registry/s1":
-			apitest.WriteSessionRecord(t, w, "["+session+"]", "s1")
-		case "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"round-trip-delivery","recipient":"s1"}`))
-		default:
-			http.NotFound(w, r)
+	listener := envoytest.New(t, envoytest.Live("s1", "round-trip listener", "steer", "btw", "aside"))
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask == envoytest.AskEverySession && onList != nil {
+			onList()
 		}
-	}))
-	testcleanup.Add(t, listener.Close)
+		return nil
+	})
 	return listener
 }
 

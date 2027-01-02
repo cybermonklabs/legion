@@ -230,9 +230,9 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 		}
 		apitest.AwaitPublished(t, rig.Database, post)
 		var woken []string
-		for _, request := range rig.Listened.Since(0) {
-			if request.Path == "/v1/messages/send" && strings.HasPrefix(request.IdempotencyKey, post) {
-				woken = append(woken, "session:"+request.Session)
+		for _, call := range rig.Listened.Since(0) {
+			if call.Sends() && strings.HasPrefix(call.Send.Key, post) {
+				woken = append(woken, "session:"+call.Send.Session)
 			}
 		}
 		for _, topic := range rig.Published.TopicsAbout(t, post) {

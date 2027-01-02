@@ -104,14 +104,14 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	}
 	t.Run(expertPressSendName, func(t *testing.T) {
 		got := rig.Send(t, expertPressSession).Body.Bytes()
-		var postID, attemptPostID string
+		var postID, attemptPostID, envelopeID string
 		var postCreated, attemptCreated time.Time
 		if err := database.Pool.QueryRow(t.Context(), `
-			select c.id::text, c.created_at, d.comment_id::text, d.created_at
+			select c.id::text, c.created_at, d.comment_id::text, d.created_at, d.envelope_id
 			from comments c join comment_deliveries d on d.comment_id = c.id and d.attempt = 1
 			where c.direct_session_id = $1 and c.body = $2 and c.author->>'id' = $3
 		`, expertPressSession, expertPressSendBody, apitest.SignedInLogin).
-			Scan(&postID, &postCreated, &attemptPostID, &attemptCreated); err != nil {
+			Scan(&postID, &postCreated, &attemptPostID, &attemptCreated, &envelopeID); err != nil {
 			t.Fatalf("read the committed Send's direct post and its first attempt: %v", err)
 		}
 		if !attemptCreated.Equal(postCreated) {
@@ -121,6 +121,7 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 			expertPressUUID(t, "id", postID),
 			expertPressTime(t, "created_at", postCreated),
 			expertPressUUID(t, "deliveries.0.message_id", attemptPostID),
+			expertPressGenerated{"deliveries.0.envelope_id", envelopeID},
 			expertPressTime(t, "deliveries.0.created_at", attemptCreated),
 		)
 	})

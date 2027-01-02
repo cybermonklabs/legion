@@ -3,10 +3,8 @@
 package apitest
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
-	"io"
-	"net/http"
 	"net/http/httptest"
 	"slices"
 	"sync"
@@ -14,141 +12,153 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type TakeOverRoute string
+// TakeOverStep is a step of a delivery that a listener being replaced can fail.
+type TakeOverStep string
 
 const (
-	TakeOverRegistry TakeOverRoute = "registry"
-	TakeOverSend     TakeOverRoute = "send"
-	TakeOverAny      TakeOverRoute = "any"
+	TakeOverRead TakeOverStep = "read"
+	TakeOverSend TakeOverStep = "send"
+	TakeOverAny  TakeOverStep = "any"
 )
 
+// TakeOverAnswer is how Envoy meets the next Step. The step fails with the error of Answer.
 type TakeOverAnswer struct {
-	Route  TakeOverRoute
-	Answer func(l *TakeOverListener, w http.ResponseWriter, r *http.Request, send ResumeSend)
+	Step   TakeOverStep
+	Answer func(ctx context.Context, l *TakeOverListener) error
 }
 
+// TakeOverListener is an Envoy with the session s1, which answers each step of a delivery as its script says.
 type TakeOverListener struct {
-	Server *httptest.Server
+	*envoytest.Envoy
 
 	Calls ListenerCalls
 
-	Mu       sync.Mutex
+	mu       sync.Mutex
 	script   []TakeOverAnswer
 	refusing bool
-	requests map[TakeOverRoute]int
-	Sends    []ResumeSend
-	Observe  func()
+	late     bool
+	steps    map[TakeOverStep]int
+	from     int
+	observe  func()
 }
 
 func StartTakeOverListener(t *testing.T) *TakeOverListener {
 	t.Helper()
-	listener := &TakeOverListener{requests: map[TakeOverRoute]int{}}
-	listener.Server = httptest.NewServer(http.HandlerFunc(listener.Serve))
-	testcleanup.Add(t, listener.Server.Close)
-	return listener
+	l := &TakeOverListener{Envoy: envoytest.New(t, takeOverSession), steps: map[TakeOverStep]int{}}
+	l.Around(l.Calls.Took)
+	l.Before(l.step)
+	l.Landed(func(ctx context.Context, _ envoytest.Send) error {
+		l.mu.Lock()
+		late := l.late
+		l.late = false
+		l.mu.Unlock()
+		if !late {
+			return nil
+		}
+		defer l.Calls.Holding()()
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	return l
 }
 
-const takeOverSession = `{"session_id":"s1","title":"planner","roles":[],"capabilities":["btw","aside","steer"]}`
+var takeOverSession = envoytest.Live("s1", "planner", "btw", "aside", "steer")
 
-func (l *TakeOverListener) Serve(w http.ResponseWriter, r *http.Request) {
-	defer l.Calls.Took()()
-	body, _ := io.ReadAll(r.Body)
-	route := TakeOverRoute("")
-	var send ResumeSend
-	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-		route = TakeOverRegistry
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-		route = TakeOverSend
-		var request struct {
-			TargetSession  string `json:"target_session"`
-			IdempotencyKey string `json:"idempotency_key"`
-		}
-		_ = json.Unmarshal(body, &request)
-		send = ResumeSend{Key: request.IdempotencyKey, Target: request.TargetSession}
+func (l *TakeOverListener) step(ctx context.Context, call envoytest.Call) error {
+	var step TakeOverStep
+	switch call.Ask {
+	case envoytest.AskRead:
+		step = TakeOverRead
+	case envoytest.AskResolve:
+		step = TakeOverSend
+	default:
+		return nil
 	}
-	l.Mu.Lock()
-	observe := l.Observe
-	l.requests[route]++
-	var scripted *TakeOverAnswer
+	l.mu.Lock()
+	observe := l.observe
+	l.steps[step]++
+	var scripted func(context.Context, *TakeOverListener) error
 	switch {
 	case l.refusing:
-		scripted = &TakeOverAnswer{Answer: RefuseConnection}
-	case len(l.script) > 0 && (l.script[0].Route == TakeOverAny || l.script[0].Route == route):
-		scripted = &l.script[0]
+		scripted = Unreachable
+	case len(l.script) > 0 && (l.script[0].Step == TakeOverAny || l.script[0].Step == step):
+		scripted = l.script[0].Answer
 		l.script = l.script[1:]
 	}
-	l.Mu.Unlock()
+	l.mu.Unlock()
 	if observe != nil {
 		observe()
 	}
+	if step == TakeOverRead {
+		l.Set(takeOverSession)
+	}
 	if scripted != nil {
-		scripted.Answer(l, w, r, send)
-		return
+		return scripted(ctx, l)
 	}
-	switch route {
-	case TakeOverRegistry:
-		_, _ = w.Write([]byte(takeOverSession))
-	case TakeOverSend:
-		l.Publish(w, send)
-	default:
-		w.WriteHeader(http.StatusNotFound)
-	}
+	return nil
 }
 
-func (l *TakeOverListener) Publish(w http.ResponseWriter, send ResumeSend) {
-	l.Mu.Lock()
-	duplicate := slices.Contains(l.Sends, send)
-	l.Sends = append(l.Sends, send)
-	l.Mu.Unlock()
-	_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "takeover-envelope", "recipient": send.Target, "duplicate": duplicate})
+// Unreachable fails the step as an Envoy does that gives no answer.
+func Unreachable(context.Context, *TakeOverListener) error {
+	return envoytest.Unavailable("no listener answers")
 }
 
-// refuseConnection drops the connection without an answer, which the client meets as a
-func RefuseConnection(_ *TakeOverListener, w http.ResponseWriter, _ *http.Request, _ ResumeSend) {
-	connection, _, err := http.NewResponseController(w).Hijack()
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	_ = connection.Close()
+// Forgotten has the read find no session s1.
+func Forgotten(_ context.Context, l *TakeOverListener) error {
+	l.Forget(takeOverSession.ID)
+	return nil
 }
 
-func AnswerJSON(status int, body string) func(*TakeOverListener, http.ResponseWriter, *http.Request, ResumeSend) {
-	return func(_ *TakeOverListener, w http.ResponseWriter, _ *http.Request, _ ResumeSend) {
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body))
-	}
+// Failing fails the step with err.
+func Failing(err error) func(context.Context, *TakeOverListener) error {
+	return func(context.Context, *TakeOverListener) error { return err }
 }
 
+// LateReceipt has the stream take the message and its receipt never come.
+func LateReceipt(_ context.Context, l *TakeOverListener) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.late = true
+	return nil
+}
+
+// Play sets the script, and counts the steps and the sends from here on.
 func (l *TakeOverListener) Play(script ...TakeOverAnswer) {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	l.script = script
-	l.requests = map[TakeOverRoute]int{}
-	l.Sends = nil
+	sent := len(l.Sends())
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.script, l.steps, l.from = script, map[TakeOverStep]int{}, sent
 }
 
 func (l *TakeOverListener) Refuse(refusing bool) {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.refusing = refusing
 }
 
-func (l *TakeOverListener) RequestsTo(route TakeOverRoute) int {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	return l.requests[route]
+// Observe has observe run at each step.
+func (l *TakeOverListener) Observe(observe func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.observe = observe
 }
 
-func (l *TakeOverListener) Published() []ResumeSend {
-	l.Mu.Lock()
-	defer l.Mu.Unlock()
-	return slices.Clone(l.Sends)
+func (l *TakeOverListener) StepsTaken(step TakeOverStep) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.steps[step]
+}
+
+// Published is the messages that the stream took since Play.
+func (l *TakeOverListener) Published() []envoytest.Send {
+	sends := l.Sends()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return sends[l.from:]
 }
 
 type ListenerCalls struct {

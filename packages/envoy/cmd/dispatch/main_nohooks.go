@@ -24,6 +24,8 @@ func testHookAgentStream() agentstream.Source { return nil }
 
 func testHookAgentPublisher() core.AgentPublisher { return nil }
 
+func testHookSessions(*startupState) {}
+
 func applyStagedSetting(bootConfig) {}
 
 func applyCoverageSettings(bootConfig) {}

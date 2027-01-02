@@ -152,7 +152,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 
 	{
 		const name = "a role mention answered 404 role_not_kept past the role holder wait"
-		release := listener.HoldLookups(t, apitest.ListenerLookupPath("role:mention-unkept"))
+		release := listener.HoldLookups(t, "role:mention-unkept")
 		id, _ := rig.Mention(t, name, "role:mention-unkept")
 		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.Database, "comment_deliveries", "comment_id", id)
 		release()
@@ -160,7 +160,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 	{
 		const name = "a mention whose comment was deleted before its send"
-		release := listener.HoldLookups(t, apitest.ListenerLookupPath("session:s-comment-deleted"))
+		release := listener.HoldLookups(t, "session:s-comment-deleted")
 		id, _ := rig.Mention(t, name, "session:s-comment-deleted")
 		rig.DeleteAs(t, "/api/v1/comments/"+id)
 		release()
@@ -202,7 +202,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 
 	{
 		const name = "a role message answered 404 role_not_kept past the role holder wait"
-		release := listener.HoldLookups(t, apitest.ListenerLookupPath("role:message-unkept"))
+		release := listener.HoldLookups(t, "role:message-unkept")
 		answered := rig.IssueMessageInBackground(t, name, "role:message-unkept")
 		id := rig.MessageWithFirstAttempt(t, name, false)
 		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.Database, "comment_deliveries", "comment_id", id)
@@ -212,7 +212,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 	{
 		const name = "an issue message deleted before its send"
-		release := listener.HoldLookups(t, apitest.ListenerLookupPath("session:s-message-deleted"))
+		release := listener.HoldLookups(t, "session:s-message-deleted")
 		answered := rig.IssueMessageInBackground(t, name, "session:s-message-deleted")
 		id := rig.MessageWithFirstAttempt(t, name, false)
 		rig.DeleteAs(t, "/api/v1/messages/"+id)
@@ -638,7 +638,7 @@ func newReadAsBeforeRig(t *testing.T, project string, listener *apitest.ReadAsBe
 	t.Helper()
 	options := testserver.TestServerOptions{}
 	if listener != nil {
-		options.EnvoyURL = listener.Url
+		options.EnvoyURL = listener.URL
 		if fake == nil {
 			options.EnvoyTimeout = apitest.PastAnyRun
 		} else {

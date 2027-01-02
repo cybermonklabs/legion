@@ -144,11 +144,9 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		state.natsAccess = append(state.natsAccess,
 			natsAccess{name: sessionEndpointReplies, right: sessions},
 			natsAccess{name: sessionPresence, right: presenceRight{sessions}, check: sessions.CheckPresence})
-		state.envoyDirectory = dispatchenvoy.NewDirect(sessions, sends, state.roleHolders, clk, logger)
-		state.privateCopyRefusal = func(ctx context.Context, session, project string) (string, error) {
-			return dispatchenvoy.PrivateCopyRefusal(ctx, sessions, session, project)
-		}
+		state.reachSessions(sessions, sends, clk, logger)
 	}
+	testHookSessions(state)
 	if access := state.natsAccess; len(access) > 0 {
 		access.awaitStart(state.ctx, clk)
 		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
@@ -170,6 +168,15 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeNATS
+}
+
+func (state *startupState) reachSessions(
+	sessions dispatchenvoy.SessionsClient, sends dispatchenvoy.PublisherClient, clk clock.Clock, logger *slog.Logger,
+) {
+	state.envoyDirectory = dispatchenvoy.NewDirect(sessions, sends, state.roleHolders, clk, logger)
+	state.privateCopyRefusal = func(ctx context.Context, session, project string) (string, error) {
+		return dispatchenvoy.PrivateCopyRefusal(ctx, sessions, session, project)
+	}
 }
 
 func (state *startupState) openAgentStream(publisher *bus.Client) (source agentstream.Source, closeConnections func(), up []func() bool, err error) {

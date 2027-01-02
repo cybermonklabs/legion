@@ -20,13 +20,12 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -262,7 +261,7 @@ func repeatACommittedStop(t *testing.T, state string, prepare func(*store.Store)
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 		apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}},
 	})
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: listener.Url})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: listener.URL})
 	prepare(database)
 	message = testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message)
@@ -314,7 +313,7 @@ func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 		apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}},
 	})
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentSecretsURL: broker.URL, AgentStream: stream, EnvoyURL: listener.Url})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentSecretsURL: broker.URL, AgentStream: stream, EnvoyURL: listener.URL})
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
 	apitest.SeedExec(t, database, "lose the events of withdrawals", `
 		create function lose_event() returns trigger language plpgsql as 'begin return null; end';

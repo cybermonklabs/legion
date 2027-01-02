@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -193,20 +195,16 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	database := storetest.Open(t)
 	_, url := testnats.Start(t)
 	conn, js := streamCheckBus(t, url)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method + " " + r.URL.Path {
-		case "GET /v1/interests/planner":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, `{"session_id":"planner","topics":["notifications.dispatch.issue.STOP-1.>"]}`)
-		case "POST /v1/interests/unsubscribe":
-			http.Error(w, "the session's interest is still present", http.StatusInternalServerError)
-		default:
-			http.NotFound(w, r)
+	listener := serveBusEnvoy(t, url)
+	listener.Follow("planner", "notifications.dispatch.issue.STOP-1.>")
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask == envoytest.AskUnfollow {
+			return envoytest.Unavailable("the session's interest is still present")
 		}
-	}))
-	t.Cleanup(listener.Close)
+		return nil
+	})
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
-		NATSURL: url, Env: map[string]string{"ENVOY_URL": listener.URL},
+		NATSURL: url, Env: listener.env(),
 	})
 	p.waitHealthy(t)
 	if status, health := p.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || len(*health.MissingStreams) != 0 {

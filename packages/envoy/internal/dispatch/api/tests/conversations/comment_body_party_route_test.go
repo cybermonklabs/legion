@@ -13,8 +13,7 @@ import (
 
 func TestCommentBodyTargetOfNoRouteFormIsRefused(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
+	listener := apitest.PartyListener(t)
 	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Body target refusal", "before")
 
@@ -57,7 +56,7 @@ func TestCommentBodyTargetOfNoRouteFormIsRefused(t *testing.T) {
 		t.Fatalf("the address in a code span = %q / %#v / %#v, want it stored as written, naming nobody",
 			created.Body, created.Mentions, created.Deliveries)
 	}
-	if len(sends()) != 0 {
-		t.Fatalf("sends = %#v, want none", sends())
+	if len(listener.Sends()) != 0 {
+		t.Fatalf("sends = %#v, want none", listener.Sends())
 	}
 }

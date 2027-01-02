@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -218,7 +219,7 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 			t.Run(post.name+", "+session.name, func(t *testing.T) {
 				t.Parallel()
 				listener := apitest.StoppedAndLive(t)
-				handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
+				handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 				issue := testserver.CreateTestIssue(t, handler, "TEST", "Rebuild the quay")
 				login := func(named string) {
 					t.Helper()
@@ -238,9 +239,8 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 					t.Helper()
 					testserver.RelayOutOfItsRetries(t, database, id)
 					testserver.AwaitIntentsSettled(t, database, id)
-					for _, sent := range listener.SentTo(post.to) {
-						payload, _ := sent["payload"].(string)
-						copies = append(copies, payload)
+					for _, sent := range listener.SendsTo(post.to) {
+						copies = append(copies, sent.Payload)
 					}
 					for _, queued := range publishedBy(t, deps) {
 						copies = append(copies, queued.Payload)
@@ -341,10 +341,10 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 			outside := sessions[1-at]
 			t.Run(way.name+", and "+inside+" works in the project", func(t *testing.T) {
 				t.Parallel()
-				envoy, listener := apitest.NewMentionListener(t)
+				listener := apitest.NewMentionListener(t)
 				published := &apitest.RecordingOutboxPublisher{}
 				rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-					EnvoyURL: envoy.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: published, Relay: true,
+					EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: published, Relay: true,
 				})
 				issue := apitest.CreateInteractionIssue(t, rig.Handler, project, "Rebuild the quay", "before").Key
 				machine := apitest.MintPersonalToken(t, rig.Handler, "alice", "alice's machine", []string{}).Token
@@ -412,10 +412,10 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 				}
 				awaitAllSent(t, rig.Database, "every event and every delivery to leave")
 
-				left := listener.Sent()
+				left := listener.Sends()
 				published.Mu.Lock()
 				for _, item := range published.Items {
-					sent := apitest.MentionListenerSend{Role: item.Topic, Payload: item.Payload}
+					sent := envoytest.Send{Role: item.Topic, Payload: item.Payload}
 					if session, direct := strings.CutPrefix(item.Topic, contracts.LegacyAgentSubject("")); direct {
 						sent.Session, sent.Role = session, ""
 					}
@@ -423,12 +423,12 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 				}
 				published.Mu.Unlock()
 				for _, queued := range publishedBy(t, rig.Deps) {
-					left = append(left, apitest.MentionListenerSend{Session: strings.TrimPrefix(queued.Topic, contracts.LegacyAgentSubject("")), Payload: queued.Payload})
+					left = append(left, envoytest.Send{Session: strings.TrimPrefix(queued.Topic, contracts.LegacyAgentSubject("")), Payload: queued.Payload})
 				}
 				for words, session := range addressed {
 					reached := false
 					for _, sent := range left {
-						if !strings.Contains(sent.Body+sent.Payload, words) {
+						if !strings.Contains(sent.Text+sent.Payload, words) {
 							continue
 						}
 						if !strings.Contains(sent.Payload, `"protected_projects":["login:`+project+`"]`) {
@@ -450,7 +450,7 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 
 func TestTheHolderOfARoleGetsALimitedMembersMentionOnce(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Rebuild the quay", "before").Key
 	apitest.WantStatus(t, "route the issue to the role's holder", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
@@ -475,7 +475,7 @@ func TestTheHolderOfARoleGetsALimitedMembersMentionOnce(t *testing.T) {
 
 func TestALimitedMemberSeesSomebodyElsesAgentByItsIdAlone(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Rebuild the quay", "before").Key
 	testserver.SeedMember(t, database, deps, "bob@example.com", "restricted", "TEST")
@@ -562,7 +562,7 @@ func TestALimitedMemberWritesToAnAgentOfTheirProjectAndReadsItsAnswer(t *testing
 
 func limitedMemberWritesToAnAgent(t *testing.T, address directAddress) {
 	const bob = "bob@example.com"
-	listener, _ := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	quay := apitest.CreateInteractionIssue(t, handler, "TEST", "Rebuild the quay", "before")
 	apitest.CreateInteractionIssue(t, handler, "OTHER", "Dredge the basin", "before")
@@ -693,7 +693,7 @@ func TestALimitedMemberReadsNoDirectPostOfAProjectTheyDoNotSee(t *testing.T) {
 	t.Parallel()
 	const bob, question, her, last = "bob@example.com", "Is the quay dry?", "Her agent asks about the crane.", "The last word on the quay."
 	hidden := []string{"The basin is closed.", "The basin is why."}
-	listener, _ := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	quay := apitest.CreateInteractionIssue(t, handler, "TEST", "Rebuild the quay", "before")
 	apitest.CreateInteractionIssue(t, handler, "OTHER", "Dredge the basin", "before")
@@ -807,14 +807,12 @@ func TestALimitedMemberCannotTellAnAgentElsewhereFromNoAgent(t *testing.T) {
 	for _, way := range waysALimitedMemberWrites(guest, project) {
 		t.Run(way.name, func(t *testing.T) {
 			t.Parallel()
-			envoy, listener := apitest.NewMentionListener(t)
+			listener := apitest.NewMentionListener(t)
 			lookups := func() int {
-				listener.Mu.Lock()
-				defer listener.Mu.Unlock()
-				return listener.LookupsAnswered
+				return listener.Calls(envoytest.AskPresent, "") + listener.Calls(envoytest.AskRead, "")
 			}
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-				EnvoyURL: envoy.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true,
+				EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true,
 			})
 			machine := apitest.MintPersonalToken(t, rig.Handler, "alice", "alice's machine", []string{}).Token
 			other := apitest.CreateInteractionIssue(t, rig.Handler, "OTHER", "Paint the boat", "before").Key
@@ -887,10 +885,10 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 	for _, way := range waysALimitedMemberWrites(guest, project) {
 		t.Run(way.name, func(t *testing.T) {
 			t.Parallel()
-			envoy, _ := apitest.NewMentionListener(t)
+			listener := apitest.NewMentionListener(t)
 			published := &apitest.RecordingOutboxPublisher{}
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-				EnvoyURL: envoy.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: published, Relay: true,
+				EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: published, Relay: true,
 			})
 			alice := func(method, path string, body map[string]any) *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice")

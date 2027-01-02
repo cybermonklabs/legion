@@ -185,19 +185,16 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
 
 type TestServerOptions struct {
-	// Register is nil for the server that a deployment mounts, app.MountForTest. A test that serves
-	// other routes gives a mount of its own.
-	Register            RegisterServer
-	TestHooks           bool
-	TestHookProcessID   func() string
-	ServedOrigins       []string
-	FormerOrigins       []string
-	PushPublicKey       string
-	PushEndpointOrigins []string
-	Store               *store.Store
-	Telemetry           *telemetry.Reader
-	Settle              time.Duration
-	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
+	Register               RegisterServer
+	TestHooks              bool
+	TestHookProcessID      func() string
+	ServedOrigins          []string
+	FormerOrigins          []string
+	PushPublicKey          string
+	PushEndpointOrigins    []string
+	Store                  *store.Store
+	Telemetry              *telemetry.Reader
+	Settle                 time.Duration
 	RecipientsByLookup     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
@@ -205,6 +202,7 @@ type TestServerOptions struct {
 	IdentityCacheOff       bool
 	EnvoyURL               string
 	EnvoyDirectory         func(*envoy.Client) envoy.Directory
+	SessionsAtListener     bool
 	EnvoyTimeout           time.Duration
 	Logger                 *slog.Logger
 	Files                  files.Store
@@ -407,7 +405,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
-		EnvoyDirectory:         options.EnvoyDirectory,
+		EnvoyDirectory:         directoryOf(t, options, serverClock),
 		EnvoyTimeout:           options.EnvoyTimeout,
 		EnvoyAccountTokenFile:  apitest.TestEnvoyAccountTokenFile(t, options.EnvoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.TakeoverWindow, apitest.TestTakeoverWindow),

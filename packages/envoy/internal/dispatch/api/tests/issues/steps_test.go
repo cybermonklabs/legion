@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -129,12 +130,7 @@ func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
 	const firstSession = "first-worker-conversation"
 	const secondSession = "second-worker-conversation"
 
-	tour.Listener.Mu.Lock()
-	tour.Listener.Sessions = []map[string]any{
-		{"session_id": rosterOnly, "title": agent, "roles": []string{}, "state": "live"},
-		{"session_id": liveSession, "title": agent, "roles": []string{}, "state": "live"},
-	}
-	tour.Listener.Mu.Unlock()
+	tour.Listener.Set(envoytest.Live(rosterOnly, agent), envoytest.Live(liveSession, agent))
 	tour.AgentStream.SetResponder(rosterOnly, false)
 	tour.AgentStream.SetReplay(liveSession, []byte(`{"v":1,"type":"replay","frames":[]}`))
 	tour.AgentStream.SetHistory(liveSession, contracts.AgentStreamHistoryProbe,

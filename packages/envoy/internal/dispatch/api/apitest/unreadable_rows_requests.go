@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const UnreadableRowSession = "session-fedcba9876543210"
@@ -62,13 +60,4 @@ func UnreadableStateAtABrowser(login string) func(*testing.T, string, string, an
 	return func(t *testing.T, method, path string, body any) *http.Request {
 		return WithPerson(BrokerRequest(t, method, path, body, "", ""), login)
 	}
-}
-
-func LiveSessionListener(t *testing.T) *httptest.Server {
-	t.Helper()
-	live := true
-	sent := []map[string]any{}
-	listener := SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
-	return listener
 }

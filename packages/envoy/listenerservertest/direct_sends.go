@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -62,20 +61,6 @@ func (d *DirectSends) StreamID() string { return d.streamID }
 
 // Publisher publishes to the store's stream as Dispatch's bus client does.
 func (d *DirectSends) Publisher() *Publisher { return &Publisher{client: d.client} }
-
-// Publish stores item on its own topic, as the listener stores the direct Send send under epoch where
-// the send names no project, and answers its sequence and whether the stream already held it.
-func (d *DirectSends) Publish(ctx context.Context, item listenerwire.Envelope, send listenerwire.DirectSend, epoch string) (sequence uint64, duplicate bool, err error) {
-	ack, err := d.client.PublishEnrolledDirectSend(ctx, item.Topic, item, bus.KeyedMsgID(item, item.Topic), send, epoch)
-	return ack.Sequence, ack.Duplicate, err
-}
-
-// RecordOrigin records where the stream stored sent, as the listener records a direct Send's
-// origin once it is stored.
-func (d *DirectSends) RecordOrigin(ctx context.Context, sent DirectSend) error {
-	attempt, publication := sent.records()
-	return d.client.RecordDirectSendOrigin(ctx, attempt, publication)
-}
 
 // RecordHandling records the session's first handling of sent at at, under the request key and
 // the handling token the session's accept names.

@@ -9,15 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func acceptedSendAnswered(t *testing.T, body, reply, outcome string) (http.Handler, string) {
 	t.Helper()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
+	listener := apitest.SessionListener(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": body, "delivery": "steer"}, "alice")
 	if created.Code != http.StatusCreated {

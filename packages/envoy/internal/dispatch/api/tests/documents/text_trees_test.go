@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -179,7 +180,7 @@ func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	t.Parallel()
 	const body = "Status, please: the **deploy** is held."
-	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	listener := envoytest.New(t, apitest.BroadcastSessions...)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	sent := apitest.PostBroadcast(t, handler, map[string]any{
 		"body": body, "delivery": "steer", "session_ids": []string{"planner", "tester"},

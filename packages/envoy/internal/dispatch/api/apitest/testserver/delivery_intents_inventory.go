@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -107,7 +108,7 @@ func (c *DeliveryCommits) Read(ctx context.Context, tx pgx.Tx, write core.Delive
 	return held
 }
 
-func (rig *InventoryRig) during(rollback bool, send func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, []heldDeliveryWrite, []apitest.ListenerRequest) {
+func (rig *InventoryRig) during(rollback bool, send func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, []heldDeliveryWrite, []envoytest.Call) {
 	c := rig.Commits
 	c.mu.Lock()
 	c.reading, c.rollback = true, rollback
@@ -496,7 +497,7 @@ func (rig *InventoryRig) CheckRepeat(t *testing.T, row apitest.KeyedRepeatRow) {
 		}
 	}
 	if len(heard) > 0 {
-		t.Errorf("the repeat under the key called the listener: %q, want nothing sent and nothing resolved (dispatch://INFRA-7343, R1)", heard)
+		t.Errorf("the repeat under the key called Envoy: %q, want nothing sent and nothing resolved (dispatch://INFRA-7343, R1)", heard)
 	}
 	if after := IntentsOf(t, rig.Database, posts...); !reflect.DeepEqual(after, intents) {
 		t.Errorf("the repeat under the key left the intents\n  %+v\nwhere the first run committed\n  %+v", after, intents)

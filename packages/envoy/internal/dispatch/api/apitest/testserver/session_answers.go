@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,7 +30,7 @@ type AnswersFixture struct {
 	Database *store.Store
 	Deps     core.Deps
 	Served   *api.ServerForTest
-	Listener *apitest.BroadcastListener
+	Listener *envoytest.Envoy
 	Issue    string
 	Title    string
 }
@@ -44,22 +45,23 @@ func NewAnswersFixtureThrough(t *testing.T, publisher outbox.Publisher) *Answers
 	return NewAnswersFixtureWith(t, nil, publisher)
 }
 
-func NewAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publisher, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
+func NewAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publisher, prepare ...func(*envoytest.Envoy)) *AnswersFixture {
 	t.Helper()
-	return NewAnswersFixtureServing(t, TestServerOptions{Clock: c, OutboxPublisher: publisher}, intercepts...)
+	return NewAnswersFixtureServing(t, TestServerOptions{Clock: c, OutboxPublisher: publisher}, prepare...)
 }
 
-func NewAnswersFixtureServing(t *testing.T, options TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
+func NewAnswersFixtureServing(t *testing.T, options TestServerOptions, prepare ...func(*envoytest.Envoy)) *AnswersFixture {
 	t.Helper()
-	listener, sends := apitest.NewBroadcastListener(t, `[
-		{"session_id":"`+apitest.AnswersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200},
-		{"session_id":"`+apitest.AnswersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
-	]`, intercepts...)
+	listener := envoytest.New(t, envoytest.Live(apitest.AnswersSession, "Answers", "aside", "btw", "steer"),
+		envoytest.Live(apitest.AnswersOther, "Other", "aside", "btw", "steer"))
+	for _, prepare := range prepare {
+		prepare(listener)
+	}
 	options.EnvoyURL, options.Relay = listener.URL, true
 	handler, database, deps, served := NewRegisteredTestServer(t, options)
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
-	return &AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Listener: sends, Issue: issue.Key, Title: title}
+	return &AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Listener: listener, Issue: issue.Key, Title: title}
 }
 
 func (f *AnswersFixture) Request(t *testing.T, method, target string, body map[string]any, actor string) *httptest.ResponseRecorder {

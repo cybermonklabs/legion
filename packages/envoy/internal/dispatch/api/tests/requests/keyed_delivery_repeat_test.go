@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,7 +24,7 @@ import (
 // KEY_COMMITTED: it sends what is owed, once, and answers the message with its deliveries.
 func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := testserver.CreateTestIssue(t, handler, "KEYD", "Keyed issue messages")
 	const body = "Status before the deploy?"
@@ -62,7 +62,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 		settled.SessionID != "s1" {
 		t.Fatalf("the repeat's attempt settled %#v, want it sent to s1", settled)
 	}
-	if keys := apitest.KeysOf(sends); !apitest.EqualStrings(keys, []string{messageID + ":steer"}) {
+	if keys := apitest.KeysOf(listener); !apitest.EqualStrings(keys, []string{messageID + ":steer"}) {
 		t.Fatalf("listener sends = %v, want the message once, in its own mode", keys)
 	}
 	if messages := apitest.CountMessages(t, database); messages != 1 {
@@ -71,7 +71,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	if again := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", input, "alice", "press-1"); again.Code != http.StatusCreated {
 		t.Fatalf("a later repeat: status=%d body=%s", again.Code, again.Body.String())
 	}
-	if got := sends.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
+	if got := listener.Targets(); !apitest.EqualStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want one frame", got)
 	}
 
@@ -96,7 +96,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 // its mentions and deliveries; it opens no second attempt and writes no second comment.
 func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := testserver.CreateTestIssue(t, handler, "KEYD", "Keyed comments")
 	input := map[string]any{
@@ -137,7 +137,7 @@ func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 		t.Fatalf("the attempt after the repeat = %#v, want it sent", settled)
 	}
 	key := comment.ID + ":session:s1:steer"
-	if keys := apitest.KeysOf(sends); !apitest.EqualStrings(keys, []string{key, key}) {
+	if keys := apitest.KeysOf(listener); !apitest.EqualStrings(keys, []string{key, key}) {
 		t.Fatalf("listener sends = %v, want the one attempt's key twice", keys)
 	}
 	var comments, attempts int
@@ -157,7 +157,7 @@ func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 // without a listener call.
 func TestARepeatOfADeliveredCommentSendsNothingMore(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := testserver.CreateTestIssue(t, handler, "KEYD", "Keyed comments")
 	for name, test := range map[string]struct {
@@ -171,7 +171,7 @@ func TestARepeatOfADeliveredCommentSendsNothingMore(t *testing.T) {
 		"no mention": {"plain", map[string]any{"body": "no one in particular"}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			before := len(sends.Targets())
+			before := len(listener.Targets())
 			post := func() *httptest.ResponseRecorder {
 				t.Helper()
 				return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", test.input, "alice", test.key)
@@ -191,7 +191,7 @@ func TestARepeatOfADeliveredCommentSendsNothingMore(t *testing.T) {
 			if apitest.DecodeBody[model.Comment](t, again).ID != comment.ID {
 				t.Fatalf("the repeat answered another comment: %s", again.Body.String())
 			}
-			if sent := len(sends.Targets()) - before; sent != test.sends {
+			if sent := len(listener.Targets()) - before; sent != test.sends {
 				t.Fatalf("%d sends, want %d: a repeat owes nothing", sent, test.sends)
 			}
 		})

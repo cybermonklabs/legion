@@ -9,13 +9,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
@@ -50,16 +52,18 @@ const v1ConditionalProject = "CONDVONE"
 type v1ConditionalRig struct {
 	handler  http.Handler
 	database *store.Store
-	listener *apitest.FakeListener
+	listener *envoytest.Envoy
+	seen     time.Time
 	broker   *apitest.TourSecretsBroker
 	issue    string
 }
 
 func newV1ConditionalRig(t *testing.T, withBroker bool) *v1ConditionalRig {
 	t.Helper()
-	listenerURL, listener := testserver.NewFakeListener(t, nil, []map[string]any{apitest.StatesSession("session-condvone-first", apitest.StatesSeen)})
-	rig := &v1ConditionalRig{listener: listener}
-	options := testserver.TestServerOptions{EnvoyURL: listenerURL, ListenerRosterUncached: true}
+	seen := time.Now().Add(-time.Minute)
+	listener := envoytest.New(t, apitest.StatesSession("session-condvone-first").SeenAt(seen))
+	rig := &v1ConditionalRig{listener: listener, seen: seen}
+	options := testserver.TestServerOptions{EnvoyURL: listener.URL, ListenerRosterUncached: true}
 	if withBroker {
 		rig.broker = apitest.NewTourSecretsBroker(t)
 		rig.broker.Answer(http.MethodGet, "/v1/pending", http.StatusOK, map[string]any{"pending": []any{}})
@@ -70,12 +74,6 @@ func newV1ConditionalRig(t *testing.T, withBroker bool) *v1ConditionalRig {
 	rig.issue = testserver.CreateTestIssue(t, handler, v1ConditionalProject, "An issue of alice's")
 	testserver.AwaitSettledDocuments(t, database)
 	return rig
-}
-
-func (rig *v1ConditionalRig) changeSessions(change func([]map[string]any) []map[string]any) {
-	rig.listener.Mu.Lock()
-	defer rig.listener.Mu.Unlock()
-	rig.listener.Sessions = change(rig.listener.Sessions)
 }
 
 func (rig *v1ConditionalRig) openAskForAlice(t *testing.T, question string) {
@@ -106,7 +104,7 @@ func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []core.ApiRou
 	openAnAsk := func(t *testing.T, rig *v1ConditionalRig) { rig.openAskForAlice(t, "Which way first?") }
 	openAnotherAsk := func(t *testing.T, rig *v1ConditionalRig) { rig.openAskForAlice(t, "Which way next?") }
 	registerSecond := func(_ *testing.T, rig *v1ConditionalRig) {
-		rig.changeSessions(apitest.SessionsWith(apitest.StatesSession("session-condvone-second", apitest.StatesSeen)))
+		rig.listener.Set(apitest.StatesSession("session-condvone-second").SeenAt(rig.seen))
 	}
 	rows := []v1ConditionalReadRow{{
 		name: "agents, a session registers", route: "GET /api/v1/agents", target: "/api/v1/agents",
@@ -117,7 +115,9 @@ func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []core.ApiRou
 		target: "/api/v1/agents/states?id=session-condvone-first&id=session-condvone-second",
 		seed:   registerSecond,
 		change: func(_ *testing.T, rig *v1ConditionalRig) {
-			rig.changeSessions(apitest.SessionSet("session-condvone-first", "state", envoy.StateUnresponsive))
+			silent := apitest.StatesSession("session-condvone-first").SeenAt(rig.seen.Add(-10 * time.Minute))
+			silent.Probe = listenerwire.ResolvedUnresponsive
+			rig.listener.Set(silent)
 		},
 	}, {
 		name: "inbox, an ask opens", route: "GET /api/v1/inbox", target: "/api/v1/inbox",

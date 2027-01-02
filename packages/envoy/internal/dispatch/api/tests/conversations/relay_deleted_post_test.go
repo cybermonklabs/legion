@@ -4,43 +4,41 @@ package conversations_test
 
 import (
 	"context"
-	"net/http"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAPostDeletedWhileTheRelayResolvesItIsNotSent: a delete that a build before release 1 commits
-// while release 1's relay waits on the listener's resolution of a mention, which sets the post's
+// while release 1's relay waits on Envoy's resolution of a mention, which sets the post's
 // deleted_at and leaves the attempt pending under the relay's claim as that build's guarded delete
-// leaves it, is read by the claim that records the resolution. That claim takes no attempt, so the
-// listener is sent nothing and stores no frame of the post, and the attempt ends failed with the
+// leaves it, is read by the claim that records the resolution. That claim takes no attempt, so
+// Envoy is asked for no send and stores no frame of the post, and the attempt ends failed with the
 // deleted post's error. Production change that fails it: the resolution claim taking the attempt
 // whatever its post's deletion, and the frame is stored.
 func TestAPostDeletedWhileTheRelayResolvesItIsNotSent(t *testing.T) {
 	t.Parallel()
 	var hold sync.Once
 	resolving, resolved := make(chan struct{}), make(chan struct{})
-	var sends atomic.Int32
-	listener, _ := apitest.NewBroadcastListener(t, `[{"session_id":"s1","title":"S1","capabilities":["btw","steer"],"last_seen":300}]`, func(_ http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/v1/registry/") || r.URL.Path == "/v1/sessions") {
+	listener := envoytest.New(t, envoytest.Live("s1", "S1", "btw", "steer"))
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.LooksUp("") || call.Ask == envoytest.AskEverySession {
 			hold.Do(func() {
 				close(resolving)
-				<-resolved
+				select {
+				case <-resolved:
+				case <-ctx.Done():
+				}
 			})
 		}
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
-			sends.Add(1)
-		}
-		return false
+		return ctx.Err()
 	})
 	handler, database, _, s := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, handler, "DEL", "A mention deleted while it resolves", "before")
@@ -61,7 +59,7 @@ func TestAPostDeletedWhileTheRelayResolvesItIsNotSent(t *testing.T) {
 		_, err := api.ServerBackgroundForTest(s).RelayIntent(ctx, intent, nil, model.Fence{})
 		relayed <- err
 	}()
-	testwait.Until(t, "the relay's resolution of the mention at the listener", func() (struct{}, bool) {
+	testwait.Until(t, "the relay's resolution of the mention at Envoy", func() (struct{}, bool) {
 		select {
 		case <-resolving:
 			return struct{}{}, true
@@ -75,8 +73,8 @@ func TestAPostDeletedWhileTheRelayResolvesItIsNotSent(t *testing.T) {
 	if err := <-relayed; err != nil {
 		t.Fatalf("relay the mention: %v", err)
 	}
-	if sent := sends.Load(); sent != 0 {
-		t.Errorf("the listener was sent the deleted post %d times, want none", sent)
+	if asked, stored := listener.Calls(envoytest.AskResolve, ""), len(listener.Sends()); asked != 0 || stored != 0 {
+		t.Errorf("Envoy was asked for %d sends of the deleted post and stored %d, want none", asked, stored)
 	}
 	var state string
 	var failure *string

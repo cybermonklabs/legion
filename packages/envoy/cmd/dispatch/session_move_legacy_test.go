@@ -12,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -43,44 +45,51 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	issuers := "central=" + central.URL() + ",other=" + other.URL()
 	verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: central.URL()}, {Name: "other", URL: other.URL()}}, audience)
 	database := storetest.Open(t)
+	envoy := envoytest.New(t)
+	var stoppedReads atomic.Int32
+	var away atomic.Bool
+	var duringRead atomic.Pointer[func(context.Context)]
+	envoy.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Read != listenerwire.ResolveReadStoppedMoveRegistration {
+			return nil
+		}
+		stoppedReads.Add(1)
+		if meanwhile := duringRead.Load(); meanwhile != nil {
+			(*meanwhile)(ctx)
+		}
+		if away.Load() {
+			return envoytest.Unavailable("service starting")
+		}
+		return nil
+	})
 	type registryResponse struct {
 		status int
 		id     string
 		body   string
-		before func(context.Context)
 	}
-	var stopped atomic.Pointer[registryResponse]
-	var stoppedReads atomic.Int32
+	var listenerAnswer atomic.Pointer[registryResponse]
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test-dispatch-listener" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if r.URL.Query().Get("view") != "stopped-move-registration" {
+		answer := listenerAnswer.Load()
+		if r.URL.Query().Get("view") != "stopped-move-registration" || r.URL.Path != "/v1/registry/"+answer.id {
 			http.NotFound(w, r)
 			return
-		}
-		stoppedReads.Add(1)
-		answer := stopped.Load()
-		if answer.id != "" && r.URL.Path != "/v1/registry/"+answer.id {
-			http.NotFound(w, r)
-			return
-		}
-		if answer.before != nil {
-			answer.before(r.Context())
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(answer.status)
 		_, _ = io.WriteString(w, answer.body)
 	}))
 	t.Cleanup(listener.Close)
-	config := func(enabled bool) bootConfig {
+	config := func(enabled bool, envoyURL string) bootConfig {
 		t.Helper()
 		settings := map[string]string{
 			"DISPATCH_OIDC_ISSUER":            issuers,
 			"DISPATCH_OIDC_AUDIENCE":          audience,
 			"DISPATCH_SESSION_MOVE_CONSUMERS": testLegacyWatch + "=central " + testLegacyWatch + "=other " + testAlternateWatch + "=central",
-			"ENVOY_URL":                       listener.URL,
+			"ENVOY_URL":                       envoyURL,
 			"ENVOY_TOKEN":                     "test-dispatch-listener",
 		}
 		if enabled {
@@ -88,8 +97,9 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 		}
 		return resolveWith(t, settings)
 	}
-	options := routes.AppContextOptions{Store: database, OIDC: verifier}
-	handler := routerFor(t, config(true), options)
+	options := routes.AppContextOptions{Store: database, OIDC: verifier, EnvoyDirectory: envoy.Directory(nil)}
+	handler := routerFor(t, config(true, envoy.URL), options)
+	handlerAtListener := routerFor(t, config(true, listener.URL), routes.AppContextOptions{Store: database, OIDC: verifier})
 	assign := func(t *testing.T, handler http.Handler, body map[string]string, token string) *httptest.ResponseRecorder {
 		t.Helper()
 		encoded, err := json.Marshal(body)
@@ -112,9 +122,13 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 			"legacy_source_sandbox_uid": testLegacySource, "generation": testLegacyGeneration,
 		}
 	}
-	registration := func(id, principal, key string) *registryResponse {
-		return &registryResponse{status: http.StatusOK, id: id,
-			body: fmt.Sprintf(`{"session_id":%q,"principal":%q,"key_thumbprint":%q}`, id, principal, key)}
+	stopped := func(id, principal, key string) envoytest.Session {
+		return envoytest.Session{ID: id, Unrecorded: true, StoppedRegistration: &listenerwire.StoppedMoveRegistration{
+			SessionID: id, Principal: principal, KeyThumbprint: key,
+		}}
+	}
+	stillRegistered := func(id string) envoytest.Session {
+		return envoytest.Session{ID: id, LiveMove: &listenerwire.LiveMoveRegistration{SessionID: id}}
 	}
 	assertResponse := func(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
 		t.Helper()
@@ -185,36 +199,43 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 					body["legacy_source_sandbox_uid"] = target
 				}
 			}
-			answer := registration(id, tc.principal, tc.key)
+			source := stopped(id, tc.principal, tc.key)
+			var atListener *registryResponse
 			switch tc.registryProblem {
 			case "session":
-				answer.body = fmt.Sprintf(`{"session_id":%q,"principal":"","key_thumbprint":""}`, uids(95))
+				source.StoppedRegistration.SessionID = uids(95)
 			case "missing":
-				answer = &registryResponse{status: 404}
+				source.StoppedRegistration = nil
 			case "unavailable":
-				answer = &registryResponse{status: 503}
-			case "old":
-				answer.body = fmt.Sprintf(`{"session_id":%q,"person":%q}`, id, testLegacyPerson)
-			case "principal":
-				answer.body = fmt.Sprintf(`{"session_id":%q,"key_thumbprint":""}`, id)
-			case "key":
-				answer.body = fmt.Sprintf(`{"session_id":%q,"principal":""}`, id)
-			case "null":
-				answer.body = fmt.Sprintf(`{"session_id":%q,"principal":"","key_thumbprint":null}`, id)
+				away.Store(true)
+				defer away.Store(false)
 			case "registered":
-				answer = &registryResponse{status: http.StatusConflict, body: `{"code":"still_registered","error":"the session still has a registration"}`}
+				source = stillRegistered(id)
+			case "old":
+				atListener = &registryResponse{200, id, fmt.Sprintf(`{"session_id":%q,"person":%q}`, id, testLegacyPerson)}
+			case "principal":
+				atListener = &registryResponse{200, id, fmt.Sprintf(`{"session_id":%q,"key_thumbprint":""}`, id)}
+			case "key":
+				atListener = &registryResponse{200, id, fmt.Sprintf(`{"session_id":%q,"principal":""}`, id)}
+			case "null":
+				atListener = &registryResponse{200, id, fmt.Sprintf(`{"session_id":%q,"principal":"","key_thumbprint":null}`, id)}
 			case "uncoded conflict":
-				answer = &registryResponse{status: http.StatusConflict, body: `{"error":"the session still has a registration"}`}
+				atListener = &registryResponse{409, id, `{"error":"the session still has a registration"}`}
 			case "earlier registered":
-				answer = &registryResponse{status: http.StatusNotFound, body: `{"error":"the session still has a registration"}`}
+				atListener = &registryResponse{404, id, `{"error":"the session still has a registration"}`}
 			}
-			stopped.Store(answer)
+			envoy.Set(source)
+			asked := handler
+			if atListener != nil {
+				listenerAnswer.Store(atListener)
+				asked = handlerAtListener
+			}
 			if tc.wrongWatch == "issuer" {
 				token = wrongIssuer
 			} else if tc.wrongWatch == "subject" {
 				token = wrongSubject
 			}
-			assertResponse(t, assign(t, handler, body, token), tc.status, tc.code)
+			assertResponse(t, assign(t, asked, body, token), tc.status, tc.code)
 			assertAbsent(t, target)
 		})
 	}
@@ -229,7 +250,7 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 			id, target := uids(50+i*2), uids(51+i*2)
 			body := input(id, target)
 			body["generation"] = "2026-12-21T14:25:00.123456789+00:00"
-			stopped.Store(registration(id, tc.principal, tc.key))
+			envoy.Set(stopped(id, tc.principal, tc.key))
 			before := stoppedReads.Load()
 			first := assign(t, handler, body, centralWatch)
 			assertResponse(t, first, 200, "")
@@ -257,19 +278,19 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 			if len(receipt) != 5+extra || stoppedReads.Load() != before+1 {
 				t.Fatalf("receipt %s after %d leader reads, want %d fields and one read", first.Body.String(), stoppedReads.Load()-before, 5+extra)
 			}
-			restarted := routerFor(t, config(true), options)
+			restarted := routerFor(t, config(true, envoy.URL), options)
 			body["generation"] = testLegacyGeneration
-			for _, answer := range []*registryResponse{
-				registration(id, "person:"+testLegacyPerson, testLegacyThumbprint),
-				{status: 503},
-			} {
-				stopped.Store(answer)
+			envoy.Set(stopped(id, "person:"+testLegacyPerson, testLegacyThumbprint))
+			defer away.Store(false)
+			for _, unreachable := range []bool{false, true} {
+				away.Store(unreachable)
 				retry := assign(t, restarted, body, centralWatch)
 				assertResponse(t, retry, 200, "")
 				if retry.Body.String() != first.Body.String() || stoppedReads.Load() != before+1 {
 					t.Fatalf("repeat returned %s after %d leader reads, want persisted %s after one read", retry.Body.String(), stoppedReads.Load()-before, first.Body.String())
 				}
 			}
+			away.Store(false)
 			for _, mismatch := range []struct {
 				field, value, code string
 				status             int
@@ -309,8 +330,8 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 
 	t.Run("disabled legacy mode", func(t *testing.T) {
 		id, target := uids(56), uids(57)
-		stopped.Store(registration(id, "", ""))
-		disabled := routerFor(t, config(false), options)
+		envoy.Set(stopped(id, "", ""))
+		disabled := routerFor(t, config(false, envoy.URL), options)
 		assertResponse(t, assign(t, disabled, input(id, target), centralWatch), 403, "SESSION_MOVE_CONSUMER_REQUIRED")
 		assertAbsent(t, target)
 	})
@@ -321,13 +342,13 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 		delete(body, "legacy_source_sandbox_uid")
 		assertResponse(t, assign(t, handler, body, wrongSubject), 200, "")
 		body["legacy_source_sandbox_uid"] = source
-		stopped.Store(registration(id, "", ""))
+		envoy.Set(stopped(id, "", ""))
 		assertResponse(t, assign(t, handler, body, centralWatch), 409, "ALREADY_ACTIONED")
 	})
 	t.Run("source must match the current assignment", func(t *testing.T) {
 		id, source, target := uids(61), uids(62), uids(63)
 		seedMove(t, source, id, testLegacyPerson, true)
-		stopped.Store(registration(id, "", ""))
+		envoy.Set(stopped(id, "", ""))
 		body := input(id, target)
 		assertResponse(t, assign(t, handler, body, centralWatch), 409, "ALREADY_ACTIONED")
 		assertAbsent(t, target)
@@ -341,7 +362,7 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	t.Run("legacy owner must match the current assignment", func(t *testing.T) {
 		id, source, target := uids(64), uids(65), uids(66)
 		seedMove(t, source, id, "bob@example.com", true)
-		stopped.Store(registration(id, "", ""))
+		envoy.Set(stopped(id, "", ""))
 		body := input(id, target)
 		body["legacy_source_sandbox_uid"] = source
 		assertResponse(t, assign(t, handler, body, centralWatch), 403, "NOT_AUTHOR")
@@ -350,7 +371,7 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	t.Run("destination held by another session's box reservation", func(t *testing.T) {
 		id, target, reserved := uids(67), uids(68), uids(69)
 		seedMove(t, target, reserved, testLegacyPerson, false)
-		stopped.Store(registration(id, "", ""))
+		envoy.Set(stopped(id, "", ""))
 		assertResponse(t, assign(t, handler, input(id, target), centralWatch), 409, "ALREADY_ACTIONED")
 		var holder string
 		if err := database.Pool.QueryRow(t.Context(), `select session_id from session_moves where sandbox_uid = $1 and consumed_at is null`, target).Scan(&holder); err != nil || holder != reserved {
@@ -360,26 +381,26 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	t.Run("a box reservation is not evidence of a stopped legacy registration", func(t *testing.T) {
 		id, reserved, target := uids(70), uids(71), uids(72)
 		seedMove(t, reserved, id, testLegacyPerson, false)
-		stopped.Store(&registryResponse{status: 404})
+		envoy.Forget(id)
 		assertResponse(t, assign(t, handler, input(id, target), centralWatch), 503, "ENVOY_UNAVAILABLE")
 		assertAbsent(t, target)
-		stopped.Store(registration(id, "", ""))
+		envoy.Set(stopped(id, "", ""))
 		assertResponse(t, assign(t, handler, input(id, target), centralWatch), 409, "ALREADY_ACTIONED")
 		assertAbsent(t, target)
 	})
 	t.Run("a source that still has a registration is refused until it stops", func(t *testing.T) {
 		id, target := uids(76), uids(77)
-		stopped.Store(&registryResponse{status: http.StatusConflict, body: `{"code":"still_registered","error":"the session still has a registration"}`})
+		envoy.Set(stillRegistered(id))
 		refused := assign(t, handler, input(id, target), centralWatch)
 		assertResponse(t, refused, 409, "SESSION_MOVE_SOURCE_REGISTERED")
 		assertAbsent(t, target)
-		stopped.Store(registration(id, "", ""))
+		envoy.Set(stopped(id, "", ""))
 		assertResponse(t, assign(t, handler, input(id, target), centralWatch), 200, "")
 	})
 	t.Run("a new current assignment wins during the registry read", func(t *testing.T) {
 		id, target, otherTarget := uids(73), uids(74), uids(75)
-		answer := registration(id, "", "")
-		answer.before = func(ctx context.Context) {
+		envoy.Set(stopped(id, "", ""))
+		compete := func(ctx context.Context) {
 			var applied bool
 			err := database.Pool.QueryRow(ctx, `
 				with move_lock as materialized (
@@ -394,7 +415,8 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 				t.Errorf("registry read must not hold the move lock: competing assignment applied=%t (%v)", applied, err)
 			}
 		}
-		stopped.Store(answer)
+		duringRead.Store(&compete)
+		defer duringRead.Store(nil)
 		assertResponse(t, assign(t, handler, input(id, target), centralWatch), 409, "ALREADY_ACTIONED")
 		assertAbsent(t, target)
 	})

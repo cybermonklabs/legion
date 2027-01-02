@@ -19,7 +19,7 @@ func WithdrawalListenerURL(t *testing.T) string {
 	return NewQueueingListener(t, map[string]FakeSession{
 		InterruptTestSession:      {Title: "stop target", Capabilities: []string{"steer"}},
 		OtherInterruptTestSession: {Title: "other session", Capabilities: []string{"steer"}},
-	}).Url
+	}).URL
 }
 
 // RefuseKeptWithdrawals makes the database refuse each save of a Stop's withdrawals on its

@@ -16,10 +16,7 @@ import (
 
 func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T) {
 	t.Parallel()
-	live := true
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	defer listener.Close()
+	listener := apitest.SessionListener(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	apitest.CreateInteractionIssue(t, handler, "TEST", "The project's first issue", "before")
 	comment := func(t *testing.T, issue string, input map[string]any) (model.Comment, func()) {

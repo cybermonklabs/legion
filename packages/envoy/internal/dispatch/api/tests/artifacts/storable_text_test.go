@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -117,10 +118,9 @@ func newNulFixture(t *testing.T, handler http.Handler) nulFixture {
 	return fixture
 }
 
-func nulListener(t *testing.T) *httptest.Server {
+func nulListener(t *testing.T) *envoytest.Envoy {
 	t.Helper()
-	listener, _ := apitest.NewBroadcastListener(t, `[{"session_id":"s1","title":"planner","capabilities":["btw","aside","steer"],"last_seen":1}]`)
-	return listener
+	return envoytest.New(t, envoytest.Live("s1", "planner", "btw", "aside", "steer"))
 }
 
 // Every route that stores caller text refuses a U+0000 in any text field it takes, before it

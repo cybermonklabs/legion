@@ -11,13 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -135,8 +135,10 @@ func TestALimitedMemberReadsTheirOwnAgentUntilSomebodyElseUsesIt(t *testing.T) {
 func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *testing.T) {
 	t.Parallel()
 	const running, nobodys, used, another = "01a0e090-4848-7473-acc5-0000000000f1", "01a0e090-4848-7473-acc5-0000000000f2", "01a0e090-4848-7473-acc5-0000000000f3", "01a0e090-4848-7473-acc5-0000000000f4"
-	listenerURL, listener := testserver.NewFakeListener(t, nil, []map[string]any{{"session_id": running, "title": "Veiled work", "dir": "/srv/veiled", "machine_id": "m1", "last_seen": time.Now().UnixMilli()}})
-	rig := newPublicRigWith(t, nil, false, testserver.TestServerOptions{EnvoyURL: listenerURL})
+	atWork := envoytest.Live(running, "Veiled work")
+	atWork.Dir, atWork.MachineID = "/srv/veiled", "m1"
+	listener := envoytest.New(t, atWork)
+	rig := newPublicRigWith(t, nil, false, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
 	token := apitest.MintListingToken(t, rig.Handler, dave, "dave's", []string{"OPEN"})
 	claim := func(issue, agent string) *httptest.ResponseRecorder {
@@ -150,9 +152,7 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 		t.Helper()
 		issue := apitest.CreatedIssue(t, "file an issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues",
 			map[string]any{"project": "OPEN", "title": "Issue", "force": true}, bob)).Key
-		listener.Mu.Lock()
-		listener.Interests[running] = []string{"notifications.dispatch.issue." + issue + ".>"}
-		listener.Mu.Unlock()
+		listener.Follow(running, "notifications.dispatch.issue."+issue+".>")
 		apitest.WantStatus(t, "the limited member's token claims the issue as the agent", claim(issue, agent), http.StatusOK)
 		apitest.WantStatus(t, "the issue goes to the agent", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"route": "session:" + agent}, bob), http.StatusOK)
 		answers, claims = map[string][]string{}, map[string]claimed{}

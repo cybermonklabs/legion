@@ -6,11 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,12 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/listenerservertest"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledgement(t *testing.T) {
@@ -56,7 +51,6 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 		t.Fatalf("the parked source still holds %d architects", got)
 	}
 
-	listener := listenerservertest.Start(t)
 	former := executing.Worker(t, "ses_held_refusal_former_architect")
 	architect := executing.Worker(t, "ses_held_refusal_executing_architect")
 	controller := executing.Worker(t, "ses_held_refusal_controller")
@@ -68,50 +62,29 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 			}}), http.StatusOK)
 	}
 	setArchitect(former)
-	currentInbox := listener.Register(t, architect.Token, "The executing architect", "aside", "btw", "steer")
-	otherInboxes := []*listenerservertest.Session{
-		listener.Register(t, former.Token, "The former executing architect", "aside", "btw", "steer"),
-		listener.Register(t, controller.Token, "The project controller", "aside", "btw", "steer"),
-		listener.Register(t, worker.Token, "The reporting worker", "aside", "btw", "steer"),
+	var inboxes []envoytest.Session
+	for session, title := range map[string]string{
+		architect.Token: "The executing architect", former.Token: "The former executing architect",
+		controller.Token: "The project controller", worker.Token: "The reporting worker",
+	} {
+		inboxes = append(inboxes, envoytest.Live(session, title, "aside", "btw", "steer"))
 	}
-
-	upstream, err := url.Parse(listener.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	bus := envoytest.New(t, inboxes...)
 	var dropped atomic.Bool
-	acknowledgements := make(chan listenerwire.SendResponse, 1)
-	proxy.ModifyResponse = func(response *http.Response) error {
-		if response.Request.URL.Path != "/v1/messages/send" || response.StatusCode/100 != 2 || !dropped.CompareAndSwap(false, true) {
-			return nil
+	bus.Landed(func(context.Context, envoytest.Send) error {
+		if dropped.CompareAndSwap(false, true) {
+			return envoytest.Unacknowledged()
 		}
-		var answer listenerwire.SendResponse
-		if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-			t.Errorf("decode the successful listener acknowledgement: %v", err)
-		} else {
-			acknowledgements <- answer
-		}
-		return errors.New("lose the acknowledgement of the first stored notice")
-	}
-	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
-		connection, _, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			t.Errorf("cut the returned listener acknowledgement: %v", err)
-			return
-		}
-		connection.Close()
-	}
-	front := httptest.NewServer(proxy)
-	t.Cleanup(front.Close)
+		return nil
+	})
 
 	deps := *api.ServerDepsForTest(source.Served)
-	boot := func(listenerURL string) (*http.ServeMux, *api.ServerForTest, func()) {
+	boot := func() (*http.ServeMux, *api.ServerForTest, func()) {
 		ctx, stop := context.WithCancel(t.Context())
 		mux := http.NewServeMux()
 		running := deps
 		running.Events = events.NewBroker()
-		running.Envoy = dispatchenvoy.New(listenerURL, dispatchenvoy.WithAccountTokenFile(listener.AccountTokenFile(t)))
+		running.Envoy = bus.Direct()
 		served := api.RegisterForTest(mux, ctx, running)
 		close := sync.OnceFunc(func() {
 			stop()
@@ -134,7 +107,7 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 		handler.ServeHTTP(answer, request(replacementKey))
 		apitest.RequireRefused(t, answer, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
 	}
-	firstMux, firstServer, stop := boot(front.URL)
+	firstMux, firstServer, stop := boot()
 	refuseReplacementKey(firstMux)
 	if got := apitest.CountRows(t, source.Database, `select count(*) from request_keys where idempotency_key = $1`, key); got != 0 {
 		t.Fatalf("the replacement process key took %d request keys before the original key reported", got)
@@ -161,8 +134,8 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 	if len(firstOwed) != 1 || firstOwed[0].State != model.IntentPending || firstOwed[0].AttemptCount != 0 {
 		t.Fatalf("the first server owed %+v, want one untried delivery", firstOwed)
 	}
-	if count := listener.StoredForSession(t, architect.Token, messageID); count != 0 {
-		t.Fatalf("listener stored %d notices before the first send", count)
+	if sent := bus.Sends(); len(sent) != 0 {
+		t.Fatalf("Envoy stored %+v before the first send", sent)
 	}
 	setArchitect(former)
 	if err := api.ServerSettleOwedDeliveriesForTest(firstServer, t.Context()); err != nil {
@@ -176,21 +149,13 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 	if err != nil || outcome.Settled || !outcome.Retry || !dropped.Load() {
 		t.Fatalf("the first relay after the lost acknowledgement = %+v (%v), dropped=%v", outcome, err, dropped.Load())
 	}
-	var firstAcknowledgement listenerwire.SendResponse
-	select {
-	case firstAcknowledgement = <-acknowledgements:
-	default:
-		t.Fatal("the fault did not intercept the first listener acknowledgement")
-	}
-	if firstAcknowledgement.EventID == "" || firstAcknowledgement.Recipient != architect.Token || firstAcknowledgement.Duplicate {
-		t.Fatalf("first listener acknowledgement = %+v, want a new envelope for %s", firstAcknowledgement, architect.Token)
-	}
-	if count := listener.StoredForSession(t, architect.Token, messageID); count != 1 {
-		t.Fatalf("listener stored %d notices before Dispatch saw its acknowledgement, want one", count)
+	stored := bus.Sends()
+	if len(stored) != 1 || stored[0].Session != architect.Token || stored[0].Duplicate {
+		t.Fatalf("Envoy stored %+v before the acknowledgement was lost, want one new message for %s", stored, architect.Token)
 	}
 	stop()
 
-	secondMux, secondServer, _ := boot(listener.URL)
+	secondMux, secondServer, _ := boot()
 	replay := httptest.NewRecorder()
 	refuseReplacementKey(secondMux)
 	secondMux.ServeHTTP(replay, request(worker))
@@ -209,29 +174,20 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 		t.Fatalf("relay the original intent on the replacement server: %+v (%v)", outcome, err)
 	}
 	sent := testserver.ReadMessageDelivery(t, source.Database, messageID, 1)
-	frames := currentInbox.Heard(t, []string{messageID})[messageID]
+	stored = bus.Sends()
 	if sent.State != model.DeliveryStateSent || sent.SessionID != architect.Token || !sent.Duplicate ||
-		sent.EnvelopeID != nil && *sent.EnvelopeID != firstAcknowledgement.EventID ||
-		len(frames) != 1 || frames[0].Envelope.EventID != firstAcknowledgement.EventID || frames[0].Envelope.Source != "dispatch" {
-		t.Fatalf("the executing architect must take one frame from the first send: acknowledgement=%+v delivery=%+v frames=%+v",
-			firstAcknowledgement, sent, frames)
+		sent.EnvelopeID != nil && *sent.EnvelopeID != stored[0].EventID ||
+		len(stored) != 2 || stored[1].Session != architect.Token || !stored[1].Duplicate || stored[0].Source != "dispatch" {
+		t.Fatalf("the executing architect must take the first send alone: delivery=%+v sends=%+v", sent, stored)
 	}
 	var received struct {
 		Event struct {
 			Payload model.Message `json:"payload"`
 		} `json:"event"`
 	}
-	if err := json.Unmarshal([]byte(frames[0].Envelope.Payload), &received); err != nil ||
+	if err := json.Unmarshal([]byte(stored[0].Payload), &received); err != nil ||
 		received.Event.Payload.ID != messageID || received.Event.Payload.Body != body {
 		t.Fatalf("the executing architect did not receive the exact message with the refusal reason: %+v (%v)", received, err)
-	}
-	for _, inbox := range otherInboxes {
-		if got := inbox.Heard(t, nil, messageID)[messageID]; len(got) != 0 {
-			t.Errorf("the listener sent the refusal to %s: %+v", inbox.ID, got)
-		}
-	}
-	if count := listener.StoredForSession(t, architect.Token, messageID); count != 1 {
-		t.Fatalf("listener retained %d copies after the successful retry, want one", count)
 	}
 	if got := apitest.CountRows(t, source.Database, `select count(*) from comments where strpos(body, $1) > 0 and strpos(body, $2) > 0`, grant.Attempt, reason); got != 1 {
 		t.Errorf("Dispatch wrote %d copies of the final-refusal notice", got)
@@ -240,6 +196,6 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 		where issue_key = $1 and run_id = $2::uuid and request_key = $3`, source.Issue.Key, grant.Attempt, key); got != 1 {
 		t.Errorf("the original task holds %d refusals under the worker's original key", got)
 	}
-	t.Logf("held refusal %s retained under %s, one message %s and envelope %s reached %s across a lost listener acknowledgement",
-		key, source.Issue.Key, messageID, firstAcknowledgement.EventID, architect.Token)
+	t.Logf("held refusal %s retained under %s, one message %s and envelope %s reached %s across a lost acknowledgement",
+		key, source.Issue.Key, messageID, stored[0].EventID, architect.Token)
 }

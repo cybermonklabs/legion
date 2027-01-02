@@ -21,7 +21,7 @@ import (
 //
 // Production change that fails it: judge an answer by the attempt's recorded session alone, and S
 // is refused; or send an attempt whose intent is still pending whatever the attempt's state, and
-// the listener is given the answered post.
+// Envoy is given the answered post.
 func TestASessionAnswersAnAttemptBeforeItsFirstTry(t *testing.T) {
 	t.Parallel()
 	target := "session:" + apitest.DirectSession
@@ -98,9 +98,9 @@ func TestASessionAnswersAnAttemptBeforeItsFirstTry(t *testing.T) {
 			}
 			mark := rig.Listened.Mark()
 			testserver.AwaitIntentsSettled(t, rig.Database, id)
-			for _, request := range rig.Listened.Since(mark) {
-				if request.Path == "/v1/messages/send" {
-					t.Errorf("the relay sent %s after the session had answered %s", request, post.name)
+			for _, call := range rig.Listened.Since(mark) {
+				if call.Sends() {
+					t.Errorf("the relay sent %+v after the session had answered %s", *call.Send, post.name)
 				}
 			}
 			if after := attempt(); after.State != answered.State || after.ReplyID == nil || *after.ReplyID != reply.ID {

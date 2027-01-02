@@ -40,21 +40,33 @@ func AnswersGoldenAttempt(t *testing.T, entry []byte, attempt int, session strin
 	if err := json.Unmarshal(entry, &held); err != nil || len(held.V1) != 1 {
 		t.Fatalf("the golden entry %s holds no one attempt (%v)", entry, err)
 	}
-	element := held.V1[0]
+	element := bytes.Replace(held.V1[0], []byte(`"envelope-`+session+`-1"`), fmt.Appendf(nil, `"%032x"`, attempt), 1)
 	if attempt != 1 {
 		element = bytes.Replace(element, []byte(`"attempt": 1,`), fmt.Appendf(nil, `"attempt": %d,`, attempt), 1)
-		element = bytes.Replace(element, []byte(`"envelope-`+session+`-1"`), fmt.Appendf(nil, `"envelope-%s-%d"`, session, attempt), 1)
 	}
-	return EncodeReadAsBefore(t, element)
+	return EncodeReadAsBefore(t, json.RawMessage(element))
 }
 
-func AnswersGoldenAnswer(t *testing.T, entry []byte) []byte {
+var AnswersFirstEnvelope = fmt.Appendf(nil, `"%032x"`, 1)
+
+func AnswersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int, repeats bool) []byte {
 	t.Helper()
 	var held ReadAsBeforeShape
 	if err := json.Unmarshal(entry, &held); err != nil || len(held.Body) == 0 {
 		t.Fatalf("the golden entry %s holds no answer (%v)", entry, err)
 	}
-	return EncodeReadAsBefore(t, held.Body)
+	answer := bytes.Replace(held.Body, fmt.Appendf(nil, `"envelope-%s-%d"`, session, attempt), AnswersFirstEnvelope, 1)
+	if repeats {
+		answer = AnswersRepeat(answer, AnswersFirstEnvelope)
+	}
+	return EncodeReadAsBefore(t, json.RawMessage(answer))
+}
+
+func AnswersRepeat(answer, envelope []byte) []byte {
+	if !bytes.Contains(answer, envelope) && !bytes.Contains(answer, []byte(`"state": "queued"`)) {
+		return answer
+	}
+	return bytes.Replace(bytes.Replace(answer, envelope, []byte("null"), 1), []byte(`"duplicate": false`), []byte(`"duplicate": true`), 1)
 }
 
 const relaySettleNoticeChannel = "dispatch_delivery_settled"

@@ -14,11 +14,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -123,13 +122,13 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 	share := pacer.Join(modelpace.Share{Deployment: modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: "reviewer"}})
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: burstReply(t)}})
 	held := newHeldModel(t, stand.URL, fake.Now)
-	listenerURL, listener := testserver.NewRewriteListener(t)
+	listener := testserver.NewRewriteListener(t)
 	group := apitest.StandInModel(held.url)
 	group.Pace = share
 	group.Timeout = 10 * time.Minute
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
-		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second,
+		EnvoyURL:      listener.URL, EnvoyTimeout: 2 * time.Second,
 	})
 	rig := &testserver.RewriteRig{T: t, Handler: handler, Database: database, Served: served, Stand: stand, Listener: listener}
 	rig.Issue = apitest.CreateInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key

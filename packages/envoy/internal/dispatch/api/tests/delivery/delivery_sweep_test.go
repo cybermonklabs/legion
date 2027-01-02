@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -91,56 +91,43 @@ func (r *restampAtFirstRead) requireRestamped(t *testing.T, what string, want in
 }
 
 type holdingListener struct {
-	*apitest.BroadcastListener
-	url     string
+	*envoytest.Envoy
 	started chan string
 	release func()
 	mu      sync.Mutex
-	held    map[string]int
+	held    map[string]bool
 }
 
 func newHoldingListener(t *testing.T) *holdingListener {
 	t.Helper()
 	release, releaseOnce := apitest.HeldUntilReleased(t)
-	listener := &holdingListener{started: make(chan string, 16), release: releaseOnce, held: map[string]int{}}
-	server, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			return false
-		}
-		data, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read a send: %v", err)
-		}
-		r.Body = io.NopCloser(bytes.NewReader(data))
-		var request struct {
-			IdempotencyKey string `json:"idempotency_key"`
-		}
-		if err := json.Unmarshal(data, &request); err != nil {
-			t.Errorf("decode a send: %v", err)
+	listener := &holdingListener{Envoy: envoytest.New(t, apitest.AgentSessions...), started: make(chan string, 16), release: releaseOnce, held: map[string]bool{}}
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if !call.Sends() {
+			return nil
 		}
 		listener.mu.Lock()
-		first := listener.held[request.IdempotencyKey] == 0
-		listener.held[request.IdempotencyKey]++
+		again := listener.held[call.Send.Key]
+		listener.held[call.Send.Key] = true
 		listener.mu.Unlock()
-		if !first {
-			return false
+		if again {
+			return nil
 		}
-		listener.started <- request.IdempotencyKey
+		listener.started <- call.Send.Key
 		select {
 		case <-release:
-		case <-r.Context().Done():
+			return envoytest.Unavailable("no responders")
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return true
 	})
-	listener.BroadcastListener, listener.url = sends, server.URL
 	return listener
 }
 
 func (l *holdingListener) Answered(key string) int {
 	count := 0
-	for _, sent := range apitest.KeysOf(l.BroadcastListener) {
-		if sent == key {
+	for _, sent := range l.Sends() {
+		if sent.Key == key {
 			count++
 		}
 	}
@@ -208,7 +195,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			start := clock.Now()
 			fresh := newRestampAtFirstRead("comment_deliveries")
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-				EnvoyURL: listener.url, Clock: clock, Tracer: fresh, Relay: true,
+				EnvoyURL: listener.URL, Clock: clock, Tracer: fresh, Relay: true,
 			})
 			(*api.ServerBroadcastResolveBudgetForTest(served)) = apitest.PastTheRun
 			issue := testserver.CreateTestIssue(t, handler, "SWEEP", "Swept deliveries")
@@ -295,7 +282,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 					t.Fatalf("sweep pass %d: %v", pass+1, err)
 				}
 				if sent := listener.Answered(key); sent != 0 {
-					t.Fatalf("after sweep pass %d the listener answered %d sends under %s, want none: this build's "+
+					t.Fatalf("after sweep pass %d Envoy answered %d sends under %s, want none: this build's "+
 						"sweep sends nothing", pass+1, sent, key)
 				}
 			}
@@ -320,7 +307,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 						attempts == 1 && state == "sent" && receipts == 1
 				})
 			if sent := listener.Answered(key); sent != 1 {
-				t.Fatalf("the listener answered %d sends under %s, want the relay's one next try (%s)", sent, key, settledRow)
+				t.Fatalf("Envoy answered %d sends under %s, want the relay's one next try (%s)", sent, key, settledRow)
 			}
 		})
 	}
@@ -329,7 +316,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 // A comment's mentions are sent after the comment's response, on the server's lifetime rather
 // than on the request (the outbox's relay, relay_intent.go): a client that is answered and drops its
 // connection while a mention is still being sent leaves that send to finish, and its attempt
-// settles as what the listener answered rather than as cut off or pending.
+// settles as what Envoy answered rather than as cut off or pending.
 func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 	t.Parallel()
 	for name, path := range map[string]func(issue, document string) string{
@@ -341,14 +328,15 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 			sending, proceed := make(chan struct{}), make(chan struct{})
 			letProceed := sync.OnceFunc(func() { close(proceed) })
 			var once sync.Once
-			listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-				if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+			listener := envoytest.New(t, apitest.AgentSessions...)
+			listener.Before(func(_ context.Context, call envoytest.Call) error {
+				if call.Sends() {
 					once.Do(func() {
 						close(sending)
 						<-proceed
 					})
 				}
-				return false
+				return nil
 			})
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: clocktest.Held(), Relay: true,
@@ -395,8 +383,8 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 			})
 			testwait.Returns(t, "the test server's requests to end once the mention's attempt settled", server.Close)
 			testwait.Returns(t, "the server's detached work to end once the mention's attempt settled", api.ServerDetachedForTest(served).Wait)
-			if state != "sent" || len(apitest.KeysOf(sends)) != 1 {
-				t.Fatalf("the mention's attempt is %q after %d sends, want it sent once though the client gave up", state, len(apitest.KeysOf(sends)))
+			if state != "sent" || len(apitest.KeysOf(listener)) != 1 {
+				t.Fatalf("the mention's attempt is %q after %d sends, want it sent once though the client gave up", state, len(apitest.KeysOf(listener)))
 			}
 		})
 	}
@@ -418,7 +406,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 // would have lapsed too.
 func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	at := newRestampAtFirstRead("comment_deliveries")
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: at})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
@@ -486,7 +474,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	testserver.RelayBesideOnce(t, database)
 	want := []string{owed + ":steer"}
 	keys := testwait.Until(t, "the relay to send the one attempt a dead process owed", func() ([]string, bool) {
-		sent := apitest.KeysOf(sends)
+		sent := apitest.KeysOf(listener)
 		return sent, len(sent) > 0
 	})
 	at.requireRestamped(t, "the sweep and the relay's intent pass", 3)
@@ -501,7 +489,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 // sends no delivery attempt: the outbox's relay sends those (dispatch://INFRA-7343).
 func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 	testserver.CreateTestIssue(t, handler, "LOOP", "An owed side question")
 	document := testserver.CreateProjectDocument(t, handler, "LOOP", "Glossary", "# Glossary\n\nA word.\n").ID
@@ -518,14 +506,14 @@ func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 	first := start.Add(usecases.MaintenanceSweepInterval)
 	ticks.AwaitArmedAt(t, "the delivery resume loop's first tick", first)
 	ticks.Set(first)
-	testwait.Until(t, "the delivery resume loop's send of the owed side question (the keys the listener was sent)", func() ([]string, bool) {
-		keys := apitest.KeysOf(sends)
+	testwait.Until(t, "the delivery resume loop's send of the owed side question (the keys Envoy was sent)", func() ([]string, bool) {
+		keys := apitest.KeysOf(listener)
 		return keys, len(keys) > 0
 	})
 	stop()
 	testwait.Receive(t, "the delivery resume loop's return once its context ended", done)
 	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the delivery resume loop stopped", api.ServerDetachedForTest(served).Wait)
-	if keys := apitest.KeysOf(sends); !apitest.EqualStrings(keys, []string{"definition:" + id}) {
+	if keys := apitest.KeysOf(listener); !apitest.EqualStrings(keys, []string{"definition:" + id}) {
 		t.Fatalf("the loop sent %v, want the owed side question of %s", keys, id)
 	}
 }
@@ -547,7 +535,7 @@ func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 // its own - and the sends are waited for rather than read off the pass.
 func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(),
 	})
@@ -631,15 +619,15 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 		}
 		reading := testwait.Until(t, "the relay to send the attempts the dead process owed on the closed issue",
 			func() (string, bool) {
-				sent := apitest.KeysOf(sends)
+				sent := apitest.KeysOf(listener)
 				slices.Sort(sent)
 				return fmt.Sprintf("sent %v; the closed issue's delivery intents %v", sent,
 					intentShapes(t, database, closedMessage, closedMention)), slices.Equal(sent, want)
 			})
-		keys := apitest.KeysOf(sends)
+		keys := apitest.KeysOf(listener)
 		slices.Sort(keys)
 		if !slices.Equal(keys, want) {
-			t.Fatalf("after sweep pass %d the listener was sent %v, want the comment's first send and the closed issue's two attempts %v (%s)",
+			t.Fatalf("after sweep pass %d Envoy was sent %v, want the comment's first send and the closed issue's two attempts %v (%s)",
 				pass+1, keys, want, reading)
 		}
 		// A recorded send does not mean the relay's settlement has committed.
@@ -808,7 +796,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 // every attempt of this build is (dispatch://INFRA-7343).
 func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 	t.Parallel()
-	listener, state := apitest.NewMentionListener(t)
+	listener := apitest.NewMentionListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL,
 	})
@@ -848,8 +836,8 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		t.Fatalf("the comment.delivery receipts of the attempt the sweep superseded = %q, want the one receipt %q its settle appended",
 			receipts, row)
 	}
-	if sends := state.BodiesTo("s1"); len(sends) != 1 {
-		t.Fatalf("the listener took %v of the comment, want the Retry's send alone: a superseded attempt "+
+	if sends := listener.TextsTo("s1"); len(sends) != 1 {
+		t.Fatalf("Envoy took %v of the comment, want the Retry's send alone: a superseded attempt "+
 			"is settled, never sent", sends)
 	}
 }
@@ -888,7 +876,7 @@ func strandedSideQuestionsOn(t *testing.T, handler http.Handler, rig testserver.
 
 func TestTheDeliveryResumeRunsUnderALeaseOfItsOwn(t *testing.T) {
 	t.Parallel()
-	listener, _, started, release := stallingSweepListener(t)
+	listener, started, release := stallingSweepListener(t)
 	defer release()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(),
@@ -970,7 +958,7 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 					}
 				},
 			}
-			listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
 			})
@@ -997,14 +985,14 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 			if pending := rig.Count(`select count(*) from comment_deliveries where state = 'pending'`); pending != test.mentions-test.settled {
 				t.Errorf("pending mention attempts: %d, want %d", pending, test.mentions-test.settled)
 			}
-			if keys := apitest.KeysOf(sends); len(keys) != 0 {
-				t.Errorf("listener received %v, want no sends", keys)
+			if keys := apitest.KeysOf(listener); len(keys) != 0 {
+				t.Errorf("Envoy took %v, want no sends", keys)
 			}
 		})
 	}
 	t.Run("in the feed loop", func(t *testing.T) {
 		t.Parallel()
-		listener, sends, started, release := stallingSweepListener(t)
+		listener, started, release := stallingSweepListener(t)
 		defer release()
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 			EnvoyURL: listener.URL, Clock: clocktest.Held(),
@@ -1021,8 +1009,8 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 		if err := testwait.Receive(t, "the pass to finish its started sends", done); err != nil {
 			t.Fatal(err)
 		}
-		if keys := apitest.KeysOf(sends); len(keys) != graph.DeliverySweepWorkersForTest {
-			t.Errorf("listener received %d sends, want %d", len(keys), graph.DeliverySweepWorkersForTest)
+		if keys := apitest.KeysOf(listener); len(keys) != graph.DeliverySweepWorkersForTest {
+			t.Errorf("Envoy took %d sends, want %d", len(keys), graph.DeliverySweepWorkersForTest)
 		}
 	})
 	t.Run("in the resume of stopped Defines", func(t *testing.T) {
@@ -1052,7 +1040,7 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 						}
 					},
 				}
-				listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+				listener := envoytest.New(t, apitest.AgentSessions...)
 				handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 					EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
 					RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
@@ -1147,7 +1135,7 @@ func TestAResumePassNamesEachSweepThatItsEndCutsOff(t *testing.T) {
 					}
 				},
 			}
-			listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
 				RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
@@ -1212,7 +1200,7 @@ func TestASettlementWaitingOnItsAttemptsRowAcrossTheCutoffRollsBack(t *testing.T
 			wall := clock.Real()
 			lockResult := make(chan error, 1)
 			trace := &settlementLockTrace{t: t, wall: wall, result: lockResult}
-			listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
 			})
@@ -1298,7 +1286,7 @@ func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 			rig := testserver.SweepRig{T: t, Database: database}
 			issue := testserver.CreateTestIssue(t, handler, "TURN", "Owner held at the cutoff")
@@ -1343,7 +1331,7 @@ func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
 
 func TestTheTwoSettlementsOfASweepLetTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
-	listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 	rig := testserver.SweepRig{T: t, Database: database}
 	unsendable := testserver.CreateTestIssue(t, handler, "CANNOT", "A busy issue with attempts that nothing can send")
@@ -1373,7 +1361,7 @@ func TestASettlementOfTheSweepWaitsForItsTurnWithoutAConnection(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 			rig := testserver.SweepRig{T: t, Database: database}
 			issue := testserver.CreateTestIssue(t, handler, "TURN", "A busy issue with an attempt to settle")
@@ -1403,26 +1391,27 @@ func TestASettlementOfTheSweepWaitsForItsTurnWithoutAConnection(t *testing.T) {
 	}
 }
 
-func stallingSweepListener(t *testing.T) (*httptest.Server, *apitest.BroadcastListener, <-chan struct{}, func()) {
+func stallingSweepListener(t *testing.T) (*envoytest.Envoy, <-chan struct{}, func()) {
 	t.Helper()
 	release, letGo := apitest.HeldUntilReleased(t)
 	started := make(chan struct{}, graph.DeliverySweepWorkersForTest)
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+	listener := envoytest.New(t, apitest.AgentSessions...)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Sends() {
 			select {
 			case started <- struct{}{}:
 			default:
 			}
 			<-release
 		}
-		return false
+		return nil
 	})
-	return listener, sends, started, letGo
+	return listener, started, letGo
 }
 
 func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 	t.Parallel()
-	listener, sends, started, release := stallingSweepListener(t)
+	listener, started, release := stallingSweepListener(t)
 	defer release()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(),
@@ -1476,8 +1465,8 @@ func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 		want[i] = "definition:" + id
 	}
 	slices.Sort(want)
-	if keys := apitest.KeysOf(sends); !slices.Equal(keys, want) {
-		t.Errorf("listener receipt keys: %v, want each side question once: %v", keys, want)
+	if keys := apitest.KeysOf(listener); !slices.Equal(keys, want) {
+		t.Errorf("the keys of the sends: %v, want each side question once: %v", keys, want)
 	}
 	if failed := rig.Count(`select count(*) from comment_deliveries where state = 'failed' and comment_id = any($1::uuid[])`, unsendable); failed != len(unsendable) {
 		t.Errorf("failed unsendable attempts: %d, want %d", failed, len(unsendable))
@@ -1504,7 +1493,7 @@ func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T
 			}
 		},
 	}
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	listener := envoytest.New(t, apitest.AgentSessions...)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
@@ -1532,8 +1521,8 @@ func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T
 		where id = $1::uuid and not question_owed and writer is null and agent_question is null`, lapsed); cleared != 1 {
 		t.Errorf("the side question whose wait ended is cleared: %d, want 1", cleared)
 	}
-	if keys := apitest.KeysOf(sends); !slices.Equal(keys, []string{"definition:" + owed}) {
-		t.Errorf("listener receipt keys: %v, want the owed side question's alone: definition:%s", keys, owed)
+	if keys := apitest.KeysOf(listener); !slices.Equal(keys, []string{"definition:" + owed}) {
+		t.Errorf("the keys of the sends: %v, want the owed side question's alone: definition:%s", keys, owed)
 	}
 	if failed := rig.Count(`select count(*) from comment_deliveries where state = 'failed' and comment_id = $1::uuid`, unsendable); failed != 1 {
 		t.Errorf("failed unsendable attempts: %d, want 1", failed)
@@ -1542,7 +1531,7 @@ func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T
 
 func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T) {
 	t.Parallel()
-	listener, sends, started, release := stallingSweepListener(t)
+	listener, started, release := stallingSweepListener(t)
 	defer release()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(),
@@ -1567,8 +1556,8 @@ func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T)
 	if err := testwait.Receive(t, "the pass to return once the send settles", done); err != nil {
 		t.Fatal(err)
 	}
-	if keys := apitest.KeysOf(sends); len(keys) != graph.DeliverySweepWorkersForTest {
-		t.Errorf("listener receipt keys: %v, want one for each of the %d sends started before cutoff", keys, graph.DeliverySweepWorkersForTest)
+	if keys := apitest.KeysOf(listener); len(keys) != graph.DeliverySweepWorkersForTest {
+		t.Errorf("the keys of the sends: %v, want one for each of the %d sends started before cutoff", keys, graph.DeliverySweepWorkersForTest)
 	}
 	if sent := rig.Count(`select count(*) from definitions where not question_owed`); sent != graph.DeliverySweepWorkersForTest {
 		t.Errorf("the pass returned with %d side questions settled sent, want %d", sent, graph.DeliverySweepWorkersForTest)
@@ -1577,7 +1566,7 @@ func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T)
 
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestASentSideQuestionWhoseRecordFailsAfterItsPassEndedIsLogged(t *testing.T) {
-	listener, sends, started, release := stallingSweepListener(t)
+	listener, started, release := stallingSweepListener(t)
 	defer release()
 	handler, database, _, registered := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(),
@@ -1597,8 +1586,8 @@ func TestASentSideQuestionWhoseRecordFailsAfterItsPassEndedIsLogged(t *testing.T
 	if err := testwait.Receive(t, "the pass to end", done); err != nil {
 		t.Fatal(err)
 	}
-	if keys, claimed := apitest.KeysOf(sends), rig.Count(`select count(*) from definitions where side_question_claimed_at is not null`); len(keys) != 1 || claimed != 1 {
-		t.Fatalf("the listener received %v and %d claims stay, want one side question sent and its record failed", keys, claimed)
+	if keys, claimed := apitest.KeysOf(listener), rig.Count(`select count(*) from definitions where side_question_claimed_at is not null`); len(keys) != 1 || claimed != 1 {
+		t.Fatalf("Envoy took %v and %d claims stay, want one side question sent and its record failed", keys, claimed)
 	}
 	if !strings.Contains(logged.String(), "dispatch: resume an owed side question") {
 		t.Errorf("no line says that the record of the sent side question failed:\n%s", logged)
@@ -1607,7 +1596,7 @@ func TestASentSideQuestionWhoseRecordFailsAfterItsPassEndedIsLogged(t *testing.T
 
 func TestOwedSideQuestionsAStoppedResumePassLeavesAreSentOnceByTheNext(t *testing.T) {
 	t.Parallel()
-	listener, sends, started, release := stallingSweepListener(t)
+	listener, started, release := stallingSweepListener(t)
 	defer release()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(),
@@ -1637,8 +1626,8 @@ func TestOwedSideQuestionsAStoppedResumePassLeavesAreSentOnceByTheNext(t *testin
 		want[i] = "definition:" + id
 	}
 	slices.Sort(want)
-	if keys := apitest.KeysOf(sends); !slices.Equal(keys, want) {
-		t.Errorf("listener receipt keys: %v, want each key once: %v", keys, want)
+	if keys := apitest.KeysOf(listener); !slices.Equal(keys, want) {
+		t.Errorf("the keys of the sends: %v, want each key once: %v", keys, want)
 	}
 	if owed := rig.Count(`select count(*) from definitions where question_owed`); owed != 0 {
 		t.Errorf("side questions still owed across both passes: %d, want 0", owed)
@@ -1691,7 +1680,7 @@ func TestAnOwedSideQuestionWhosePassEndsBeforeItsSendIsSentOnceByTheNext(t *test
 					}
 				},
 			}
-			listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+			listener := envoytest.New(t, apitest.AgentSessions...)
 			handler, database, _, registered := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Clock: clocktest.Held(),
 			})
@@ -1726,8 +1715,8 @@ func TestAnOwedSideQuestionWhosePassEndsBeforeItsSendIsSentOnceByTheNext(t *test
 			if err := testwait.Receive(t, "the pass to end", done); err != nil {
 				t.Fatal(err)
 			}
-			if keys := apitest.KeysOf(sends); !crossed.Load() || len(keys) != 0 {
-				t.Errorf("cutoff crossed=%t; the listener received %v after it, want no send", crossed.Load(), keys)
+			if keys := apitest.KeysOf(listener); !crossed.Load() || len(keys) != 0 {
+				t.Errorf("cutoff crossed=%t; Envoy took %v after it, want no send", crossed.Load(), keys)
 			}
 			if owed, claimed := rig.Count(`select count(*) from definitions where question_owed`),
 				rig.Count(`select count(*) from definitions where side_question_claimed_at is not null`); owed != len(ids)-test.claimed || claimed != test.claimed {
@@ -1750,8 +1739,8 @@ func TestAnOwedSideQuestionWhosePassEndsBeforeItsSendIsSentOnceByTheNext(t *test
 				want[i] = "definition:" + id
 			}
 			slices.Sort(want)
-			if keys := apitest.KeysOf(sends); !slices.Equal(keys, want) {
-				t.Errorf("the listener received %v from the next pass, want each side question once: %v", keys, want)
+			if keys := apitest.KeysOf(listener); !slices.Equal(keys, want) {
+				t.Errorf("Envoy took %v from the next pass, want each side question once: %v", keys, want)
 			}
 		})
 	}

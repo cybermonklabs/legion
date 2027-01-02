@@ -4,7 +4,6 @@ package routes_test
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
@@ -14,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func firstCommitsBesideTheTour() map[string]prepareFirstCommit {
@@ -90,15 +89,11 @@ type sessionMoveRig struct {
 func newSessionMoveRig(t *testing.T) sessionMoveRig {
 	t.Helper()
 	box := testserver.NewBrokerCaller(t)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession || r.URL.Query().Get("view") != "live-move-registration" {
-			http.NotFound(w, r)
-			return
-		}
-		routing.WriteJSON(w, http.StatusOK, map[string]string{"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson,
-			"proof_hash": apitest.MoveProofHash(movedRegistrationProof), "key_thumbprint": box.Jkt})
-	}))
-	testcleanup.Add(t, listener.Close)
+	listener := envoytest.New(t)
+	listener.SetLiveMove(apitest.BrokerTestSession, listenerwire.LiveMoveRegistration{
+		SessionID: apitest.BrokerTestSession, RegistrationPrincipal: "person:" + apitest.BrokerTestPerson,
+		ProofHash: apitest.MoveProofHash(movedRegistrationProof), KeyThumbprint: box.Jkt,
+	})
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true,
 		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},

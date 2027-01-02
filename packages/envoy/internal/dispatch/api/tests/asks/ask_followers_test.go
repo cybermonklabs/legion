@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -34,8 +35,8 @@ import (
 
 func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T) {
 	t.Parallel()
-	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	listener := envoytest.New(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, apitest.BrokerTestProject, "Follower caller boundary", "# Spec")
 	askID := testserver.OpenAskAs(t, rig.Handler, issue.Key, "session-asker", "Ship it?")
 	comment := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -71,12 +72,9 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 		{"document-v2-unsubscribe", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 	} {
 		t.Run(route.name, func(t *testing.T) {
-			listener.Mu.Lock()
-			listener.Interests[sessionB] = []string{
+			listener.Follow(sessionB,
 				contracts.LegacyDispatchIssueSubject(issue.Key, ">"),
-				contracts.DispatchDocumentSubject(document.Project, document.Slug, ">"),
-			}
-			listener.Mu.Unlock()
+				contracts.DispatchDocumentSubject(document.Project, document.Slug, ">"))
 			keyed := strings.HasPrefix(route.target, "/api/v2/")
 			var declared core.ApiRouteForTest
 			if keyed {

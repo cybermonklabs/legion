@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -95,7 +96,7 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 		{name: "the largest project", query: project, where: "project_key = $1", arguments: []any{corpus.LargestProject}},
 		{name: "the largest project, status=todo", query: project + "&status=todo", where: "project_key = $1 and status = 'todo'", arguments: []any{corpus.LargestProject}},
 		{name: "a label", query: v1Query("label", label), where: "$1 = any(labels)", arguments: []any{label}},
-		{name: "route_status=live", query: "route_status=live", where: "route = any($1) and closed_at is null", arguments: []any{liveRoutes(t, roster)}},
+		{name: "route_status=live", query: "route_status=live", where: "route = any($1) and closed_at is null", arguments: []any{liveRoutes(roster)}},
 		{name: "route_status=unknown", query: "route_status=unknown", where: "route is not null and closed_at is null", listenerDown: true},
 	}
 	report := newV1Report(t, database)
@@ -368,8 +369,8 @@ func (proxy v1Proxy) roundTrips(t *testing.T) float64 {
 
 func startV1ListServer(t *testing.T, databaseURL string, build dispatchOptions, roster *v1Roster) *dispatchProcess {
 	t.Helper()
-	build.SigningKey, build.Env = v1CompareSigningKey, map[string]string{"ENVOY_URL": roster.server.URL}
-	server := startDispatchProcessWith(t, databaseURL, build)
+	build.SigningKey = v1CompareSigningKey
+	server := startDispatchProcessWith(t, databaseURL, roster.reached(build))
 	server.waitHealthy(t)
 	return server
 }
@@ -399,19 +400,10 @@ func mostCarriedLabel(t *testing.T, database *store.Store) string {
 	return label
 }
 
-func liveRoutes(t *testing.T, roster *v1Roster) []string {
-	t.Helper()
-	var sessions []struct {
-		ID    string   `json:"session_id"`
-		Roles []string `json:"roles"`
-		State string   `json:"state"`
-	}
-	if err := json.Unmarshal(roster.sessions, &sessions); err != nil {
-		t.Fatalf("decode the roster: %v", err)
-	}
+func liveRoutes(roster *v1Roster) []string {
 	var routes []string
-	for _, session := range sessions {
-		if session.State != "live" {
+	for _, session := range roster.sessions {
+		if session.Probe != listenerwire.ResolvedLive {
 			continue
 		}
 		routes = append(routes, "session:"+session.ID)

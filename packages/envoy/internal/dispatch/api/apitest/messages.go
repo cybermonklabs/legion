@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -37,41 +38,12 @@ func BearerRequest(t *testing.T, handler http.Handler, method, path string, body
 	return recorder
 }
 
-func SessionListener(t *testing.T, live *bool, sent *[]map[string]any) *httptest.Server {
+// SessionListener is an Envoy with the one session s1.
+func SessionListener(t *testing.T) *envoytest.Envoy {
 	t.Helper()
-	return httptest.NewServer(SessionListenerHandler(t, live, sent))
-}
-
-func SessionListenerHandler(t *testing.T, live *bool, sent *[]map[string]any) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			if !*live {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			if !*live {
-				_, _ = w.Write([]byte(`[]`))
-				return
-			}
-			_, _ = w.Write([]byte(`[{"session_id":"s1","title":"planner","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode listener send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			*sent = append(*sent, request)
-			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"not found"}`))
-		}
-	}
+	planner := envoytest.Live("s1", "planner", "aside", "btw", "steer")
+	planner.Dir, planner.MachineID = "/w/legion", "m1"
+	return envoytest.New(t, planner)
 }
 
 type DeliveryReceipt struct {

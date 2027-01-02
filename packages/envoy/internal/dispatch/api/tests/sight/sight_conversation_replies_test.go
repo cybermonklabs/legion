@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -179,7 +179,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
 	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Register: apptest.RegisterModules, EnvoyURL: listener.Server.URL, Relay: true,
+		Register: apptest.RegisterModules, EnvoyURL: listener.URL, Relay: true,
 	}), nil)
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	outsider := &conversationOwner{login: apitest.SightOutsider, session: "session-that-the-outsider-asks"}
@@ -682,7 +682,7 @@ func TestNoAttemptNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
 	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Register: apptest.RegisterModules, EnvoyURL: listener.Server.URL, Relay: true,
+		Register: apptest.RegisterModules, EnvoyURL: listener.URL, Relay: true,
 	}), nil)
 	const asked = "session-that-a-hidden-one-replaces"
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, asked, apitest.SightSeen)
@@ -770,7 +770,7 @@ func TestNoAttemptNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 }
 
 // TestNoDeliveryEventNamesAReplyThatItsReaderMayNotRead: an agent of HIDDEN replaces a visible agent
-// and answers an attempt while the listener holds its send, so the relay records the event of an
+// and answers an attempt while Envoy holds its send, so the relay records the event of an
 // attempt that is answered already. The event of a direct post names no reply, for a person off the
 // project's list and for one on it, and nothing in the log that the first one reads holds the reply's
 // id. The control is the event of an issue's comment answered in the same way: it names its reply.
@@ -778,25 +778,24 @@ func TestNoDeliveryEventNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	const asked = "session-that-a-hidden-one-replaces"
 	listener := apitest.NewRoleRouteListener(t)
-	var f *routedrives.SightFixture
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
-			var post string
-			if err := f.Rig.Database.Pool.QueryRow(r.Context(),
-				`select comment_id::text from comment_deliveries where session_id = $1 and state = 'pending'`, asked).Scan(&post); err != nil {
-				t.Errorf("read the post whose attempt is being sent: %v", err)
-			} else {
-				answered <- apitest.BearerRequest(t, f.Rig.Handler, http.MethodPost, "/api/v2/comments/"+post+"/replies", map[string]any{
-					"actor": apitest.SessionActorOf(f.HiddenSession), "attempt": 1, "target": "session:" + asked, "body": "It is this one."})
-			}
-		}
-		listener.Serve(w, r)
-	}))
-	testcleanup.Add(t, front.Close)
-	f = routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Register: apptest.RegisterModules, EnvoyURL: front.URL, EnvoyTimeout: apitest.PastAnyRun, Relay: true,
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		Register: apptest.RegisterModules, EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, Relay: true,
 	}), nil)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if !call.Sends() {
+			return nil
+		}
+		var post string
+		if err := f.Rig.Database.Pool.QueryRow(ctx,
+			`select comment_id::text from comment_deliveries where session_id = $1 and state = 'pending'`, asked).Scan(&post); err != nil {
+			t.Errorf("read the post whose attempt is being sent: %v", err)
+			return nil
+		}
+		answered <- apitest.BearerRequest(t, f.Rig.Handler, http.MethodPost, "/api/v2/comments/"+post+"/replies", map[string]any{
+			"actor": apitest.SessionActorOf(f.HiddenSession), "attempt": 1, "target": "session:" + asked, "body": "It is this one."})
+		return nil
+	})
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, asked, apitest.SightSeen)
 	listener.Replace(asked, f.HiddenSession)
 

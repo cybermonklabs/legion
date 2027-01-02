@@ -3,15 +3,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -25,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -39,8 +37,8 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		t.Fatalf("pause the key fill, whose batches read comment_deliveries too: %v", err)
 	}
 	recordClaimsOfHeldSideQuestions(t, pair.database)
-	listener := startFakeListener(t, resumeSession)
-	held := listener.hold(listenerSend)
+	listener := startFakeListener(t, pair.nats, resumeSession)
+	held := listener.hold(envoytest.AskResolve)
 	type listenerArrival struct {
 		key string
 		at  time.Time
@@ -48,32 +46,16 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	var arrivalsMu sync.Mutex
 	var arrivals []listenerArrival
 	firstArrival := make(map[string]time.Time)
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
-			at := time.Now()
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Errorf("read the listener send: %v", err)
-				return
-			}
-			var send struct {
-				Key string `json:"idempotency_key"`
-			}
-			if err := json.Unmarshal(body, &send); err != nil || send.Key == "" {
-				t.Errorf("read the listener send's key: %v, payload %s", err, body)
-				return
-			}
-			arrivalsMu.Lock()
-			if firstArrival[send.Key].IsZero() {
-				firstArrival[send.Key] = at
-			}
-			arrivals = append(arrivals, listenerArrival{key: send.Key, at: at})
-			arrivalsMu.Unlock()
-			r.Body = io.NopCloser(bytes.NewReader(body))
+	listener.sending = func(key string) func() {
+		arrivalsMu.Lock()
+		defer arrivalsMu.Unlock()
+		at := time.Now()
+		if firstArrival[key].IsZero() {
+			firstArrival[key] = at
 		}
-		listener.serve(w, r)
-	}))
-	t.Cleanup(front.Close)
+		arrivals = append(arrivals, listenerArrival{key: key, at: at})
+		return func() {}
+	}
 	t.Cleanup(held.Release)
 
 	const tagC, tagD = "resume-c", "resume-d"
@@ -91,7 +73,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	a := startTaggedRole(t, pair.database, "resume-a", "api,rooms", options)
 	workers := options
 	workers.Env = listener.quickSweepEnv()
-	workers.Env["ENVOY_URL"] = front.URL
 	workers.OwnProcessGroup = true
 	resumeGate, err := pgx.Connect(ctx, pair.databaseURL(t))
 	if err != nil {
@@ -122,7 +103,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
 			select id, 'session:' || $2, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes'
 			from made
-		`, issue, resumeSession.SessionID, from, n); err != nil {
+		`, issue, resumeSession.ID, from, n); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `set local session_replication_role = origin`)
@@ -141,7 +122,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		select $1, `+workerAloneActor+`, 'Owed delivery ' || n, 'session:' || $2
 		from generate_series(1, $3) as n
 		returning id::text
-	`, issue, resumeSession.SessionID, attempts)
+	`, issue, resumeSession.ID, attempts)
 	if err != nil {
 		t.Fatalf("plant the messages of the owed attempts: %v", err)
 	}
@@ -160,7 +141,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		select $3, message_id, 'session:' || $2, 1, $2, $4, 'steer', message_id::text || ':steer',
 		       now() - interval '10 minutes', now() - interval '10 minutes'
 		from attempts
-	`, ids, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect)
+	`, ids, resumeSession.ID, model.IntentPostMessage, model.IntentReasonDirect)
 	if err != nil || owed.RowsAffected() != attempts {
 		t.Fatalf("planted %d owed attempts, want %d: %v", owed.RowsAffected(), attempts, err)
 	}
@@ -169,7 +150,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		select gen_random_uuid(), $1, $2::uuid, array['word ' || n], $3, 'What is word ' || n || '?', true, now() - interval '6 seconds'
 		from generate_series(1, $4) as n
 		returning id::text
-	`, dispatchTestLogin, spec, resumeSession.SessionID, owedQuestions)
+	`, dispatchTestLogin, spec, resumeSession.ID, owedQuestions)
 	if err != nil {
 		t.Fatalf("plant the owed side questions: %v", err)
 	}
@@ -182,7 +163,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
 		values (gen_random_uuid(), $1, $2::uuid, array['lapsed'], $3, 'What did lapsed mean?', true, now() - interval '61 seconds')
 		returning id::text
-	`, dispatchTestLogin, spec, resumeSession.SessionID).Scan(&lapsed); err != nil {
+	`, dispatchTestLogin, spec, resumeSession.ID).Scan(&lapsed); err != nil {
 		t.Fatalf("plant the lapsed side question: %v", err)
 	}
 	if err := plant.Commit(ctx); err != nil {
@@ -300,10 +281,10 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	go func() {
 		for {
 			select {
-			case send := <-held.arrived:
-				if isQuestion(send.subject) {
+			case key := <-held.arrived:
+				if isQuestion(key) {
 					heldMu.Lock()
-					heldQuestions[send.subject] = true
+					heldQuestions[key] = true
 					heldMu.Unlock()
 				}
 			case <-ctx.Done():
@@ -585,8 +566,8 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		fresh := 0
 		for _, send := range listener.sendsUnder(delivery.key) {
 			switch {
-			case send.Recipient != resumeSession.SessionID:
-				t.Errorf("%s: the listener sent to %s under %s, want %s", delivery.what, send.Recipient, delivery.key, resumeSession.SessionID)
+			case send.Session != resumeSession.ID:
+				t.Errorf("%s: the listener sent to %s under %s, want %s", delivery.what, send.Session, delivery.key, resumeSession.ID)
 			case send.Duplicate:
 				repeats++
 			default:

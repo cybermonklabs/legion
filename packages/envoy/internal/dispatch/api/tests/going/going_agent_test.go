@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
@@ -930,27 +931,19 @@ func assertAgentClaimEnded(t *testing.T, listener *going.AgentListener, run, ins
 
 func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	t.Parallel()
-	var roster atomic.Value
-	const first = `{"session_id":"ses-first","title":"First fixture","last_seen":100}`
-	const second = `{"session_id":"ses-second","title":"Second fixture","last_seen":99}`
-	roster.Store("[" + first + "," + second + "]")
-	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(roster.Load().(string)))
-	}))
-	testcleanup.Add(t, envoy.Close)
-	mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoy.URL})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	seen := time.Now().Add(-time.Minute).Truncate(time.Millisecond)
+	first := envoytest.Live("ses-first", "First fixture").SeenAt(seen)
+	second := envoytest.Live("ses-second", "Second fixture").SeenAt(seen.Add(-time.Second))
+	listener := envoytest.New(t, first, second)
+	mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	socket, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { socket.Close(clock.Real(), time.Now().Add(time.Second)) })
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	client := agentwire.Client{Path: socket.Path(), Secret: socket.Secret()}
 	issue := apitest.CreateInteractionIssue(t, mux, "RSTR", "Fixture claim", "Fixture spec").Key
 	apitest.CreateReferenceAPIProject(t, mux, "ROST")
 	apitest.CreateReferenceAPIProject(t, mux, "RSALT")
@@ -1006,16 +999,16 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	}
 	t.Run("unchanged", wantCount)
 
-	newSecond := strings.Replace(second, `"last_seen":99`, `"last_seen":101`, 1)
-	roster.Store("[" + first + "," + newSecond + "]")
+	newSecond := second.SeenAt(seen.Add(time.Second))
+	listener.Set(newSecond)
 	testserver.ExpireStoredRoster(t, served)
-	if current := read(t); !strings.Contains(current, `"last_seen":101`) || strings.Index(current, "Second fixture") > strings.Index(current, "First fixture") {
+	if current := read(t); !strings.Contains(current, fmt.Sprintf(`"last_seen":%d`, newSecond.StoredAt.UnixMilli())) || strings.Index(current, "Second fixture") > strings.Index(current, "First fixture") {
 		t.Fatalf("listener heartbeat did not reorder the current roster: %s", current)
 	}
 	t.Run("heartbeat-only-block", wantCount)
 
 	t.Run("removed-session", func(t *testing.T) {
-		roster.Store("[" + first + "]")
+		listener.Forget("ses-second")
 		testserver.ExpireStoredRoster(t, served)
 		if current := read(t); strings.Contains(current, "Second fixture") || !strings.Contains(current, issue) {
 			t.Fatalf("current roster must omit the removed session but keep the claim: %s", current)
@@ -1023,7 +1016,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		_, err := block()
 		apitest.RequireAgentCode(t, err, apicode.AgentCallRefused.FrameName())
 	})
-	roster.Store("[" + first + "," + newSecond + "]")
+	listener.Set(newSecond)
 	testserver.ExpireStoredRoster(t, served)
 	t.Run("removed-private-claim", func(t *testing.T) {
 		if _, err := db.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = 'RSTR'`); err != nil {
@@ -1063,16 +1056,15 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	})
 
 	t.Run("heartbeat-at-cap", func(t *testing.T) {
-		rows := []string{first, second}
+		listener.Set(second)
 		for i := range 49 {
-			rows = append(rows, fmt.Sprintf(`{"session_id":"ses-filler-%02d","last_seen":200}`, i))
+			listener.Set(envoytest.Live(fmt.Sprintf("ses-filler-%02d", i), "").SeenAt(seen.Add(2 * time.Second)))
 		}
 		if _, err := db.Pool.Exec(ctx, `
 			insert into session_projects (session_id, project_key)
 			select 'ses-filler-' || lpad(n::text, 2, '0'), 'ROST' from generate_series(0, 48) as n`); err != nil {
 			t.Fatal(err)
 		}
-		roster.Store("[" + strings.Join(rows, ",") + "]")
 		testserver.ExpireStoredRoster(t, served)
 		snapshot := read(t)
 		var initial going.GoingRosterForTest
@@ -1091,8 +1083,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 			Kind: agentwire.StepTool, Body: saved}); err != nil {
 			t.Fatal(err)
 		}
-		rows[1] = newSecond
-		roster.Store("[" + strings.Join(rows, ",") + "]")
+		listener.Set(newSecond)
 		testserver.ExpireStoredRoster(t, served)
 		live := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/agents?limit=200&sort=-last_seen", nil, "alice")
 		var public core.PageForTest[core.AgentResponseForTest]
@@ -1149,20 +1140,17 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			const last = "ses-000-last"
-			listed := func(ended, lastSeen int) string {
-				rows := []string{fmt.Sprintf(`{"session_id":%q,"title":"Last fixture","state":"live","last_seen":%d}`, last, lastSeen)}
-				for n := ended; n < tc.fillers; n++ {
-					rows = append(rows, fmt.Sprintf(`{"session_id":"ses-filler-%03d","state":"live","last_seen":200}`, n))
-				}
-				return "[" + strings.Join(rows, ",") + "]"
+			seen := time.Now().Add(-time.Minute)
+			lastAt := func(lastSeen int) envoytest.Session {
+				return envoytest.Live(last, "Last fixture").SeenAt(seen.Add(time.Duration(lastSeen) * time.Millisecond))
 			}
-			var roster atomic.Value
-			roster.Store(listed(0, 100))
-			envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(roster.Load().(string)))
-			}))
-			testcleanup.Add(t, envoy.Close)
-			mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoy.URL})
+			fillers := make([]string, tc.fillers)
+			listener := envoytest.New(t, lastAt(100))
+			for n := range fillers {
+				fillers[n] = fmt.Sprintf("ses-filler-%03d", n)
+				listener.Set(envoytest.Live(fillers[n], "").SeenAt(seen.Add(200 * time.Millisecond)))
+			}
+			mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 			issue := testserver.CreateTestIssue(t, mux, "RSTR", "Fixture claim")
 			apitest.SeedExec(t, db, "the last session's claim", `update issues
 				set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, last)
@@ -1174,16 +1162,17 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 				}
 				routes.ServeHTTP(w, r)
 				if reads.Add(1) == 1 {
-					roster.Store(listed(tc.ended, tc.lastSeen))
+					listener.Set(lastAt(tc.lastSeen))
+					listener.Forget(fillers[:tc.ended]...)
 					testserver.ExpireStoredRoster(t, served)
 				}
 			})
-			listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+			socket, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
-			client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+			testcleanup.Add(t, func() { socket.Close(clock.Real(), time.Now().Add(time.Second)) })
+			client := agentwire.Client{Path: socket.Path(), Secret: socket.Secret()}
 			run := apitest.StartCommandBarRun(t, mux, "alice")
 			claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "every-page"})
 			if err != nil || claim.Run == nil {
@@ -1209,10 +1198,10 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 
 func TestTheCommandBarReadsNoPodAndNoAskCountInTheListOfAgents(t *testing.T) {
 	t.Parallel()
-	listenerURL, _ := testserver.NewFakeListener(t, nil, []map[string]any{
-		apitest.StatesSession("ses-a-older", apitest.StatesSeen), apitest.StatesSession("ses-b-newer", apitest.StatesSeen+1)})
+	seen := time.Now().Add(-time.Minute)
+	envoyURL := envoytest.New(t, apitest.StatesSession("ses-a-older").SeenAt(seen), apitest.StatesSession("ses-b-newer").SeenAt(seen.Add(time.Second))).URL
 	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-a-older": {Pod: "example-pod-a"}}}
-	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL, PodView: reader})
+	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: envoyURL, PodView: reader})
 	get := func(handler http.Handler, query string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+query, nil, "alice")
 	}

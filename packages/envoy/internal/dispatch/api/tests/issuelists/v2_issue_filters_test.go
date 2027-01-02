@@ -283,30 +283,7 @@ func oracleHasLabel(labels []string, want string) bool {
 
 func newFakeListenerServer(t *testing.T, roster *apitest.FakeRoster) string {
 	t.Helper()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		roster.Lookups.Add(1)
-		if roster.Down.Load() {
-			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
-			return
-		}
-		if roster.Refilling.Load() {
-			testserver.AnswerListRefilling(w, "7")
-			return
-		}
-		roster.Mu.Lock()
-		rows := make([]map[string]any, 0, len(roster.Sessions))
-		for id, roles := range roster.Sessions {
-			rows = append(rows, map[string]any{"session_id": id, "title": "worker " + id, "roles": roles})
-		}
-		roster.Mu.Unlock()
-		_ = json.NewEncoder(w).Encode(rows)
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener.URL
+	return roster.On(t).URL
 }
 
 // TestTheAncestorFilterAnswersAMemberEveryIssueItMayReadBelowTheAnchor verifies `ancestor=` on

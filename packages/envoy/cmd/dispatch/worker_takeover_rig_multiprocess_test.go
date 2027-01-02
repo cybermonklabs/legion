@@ -524,7 +524,7 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 		returning id
 	)
 	insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
-	select id, 'session:' || $1, 1, 'steer', $1, 'pending', now() - interval '10 minutes', now() - interval '10 minutes' from comment`, resumeSession.SessionID)
+	select id, 'session:' || $1, 1, 'steer', $1, 'pending', now() - interval '10 minutes', now() - interval '10 minutes' from comment`, resumeSession.ID)
 	appendUpdates := func(docQuery string, texts ...string) int64 {
 		r.t.Helper()
 		ctx := poolguard.WithTransactionTracking(testwait.Context(r.t))

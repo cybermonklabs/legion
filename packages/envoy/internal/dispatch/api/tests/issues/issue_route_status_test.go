@@ -4,9 +4,7 @@ package issues_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sort"
 	"strings"
@@ -25,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -304,27 +303,11 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 	}
 }
 
-func stateRosterServer(t *testing.T, rows []map[string]any) *api.ServerForTest {
+func stateRosterServer(t *testing.T, now time.Time, sessions ...envoytest.Session) *api.ServerForTest {
 	t.Helper()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
-		}
-		answer := rows
-		if r.URL.Query().Get("include") != "unresponsive" {
-			answer = []map[string]any{}
-			for _, row := range rows {
-				if row["state"] == "live" {
-					answer = append(answer, row)
-				}
-			}
-		}
-		_ = json.NewEncoder(w).Encode(answer)
-	}))
-	testcleanup.Add(t, listener.Close)
-	held := clocktest.Held()
-	return api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithClock(held)), Clock: held}, Lifetime: context.Background()})
+	listener, held := envoytest.New(t, sessions...), clocktest.New(now)
+	directory := listener.Directory(held)(envoy.New(listener.URL, envoy.WithClock(held)))
+	return api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: directory, Clock: held}, Lifetime: context.Background()})
 }
 
 func listedRoster(t *testing.T, served *api.ServerForTest) core.RouteRosterForTest {
@@ -343,10 +326,10 @@ func listedRoster(t *testing.T, served *api.ServerForTest) core.RouteRosterForTe
 // else). Both kinds of route answer the same way, since both reach one session.
 func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 	t.Parallel()
-	served := stateRosterServer(t, []map[string]any{
-		{"session_id": "ses-live", "state": "live", "last_seen": 1700000000000, "roles": []string{"legion-merger"}},
-		{"session_id": "ses-stalled", "state": "unresponsive", "last_seen": 1699999000000, "roles": []string{"legion-planner"}},
-	})
+	now := time.UnixMilli(1700000000000)
+	stalled := envoytest.Away("ses-stalled", "", now.Add(-10*time.Minute))
+	stalled.Roles = []string{"legion-planner"}
+	served := stateRosterServer(t, now, apitest.StatesSession("ses-live", "legion-merger"), stalled)
 	roster := listedRoster(t, served)
 	if !core.RouteRosterAnsweredForTest(&roster) {
 		t.Fatalf("the roster did not answer: %v", core.RouteRosterErrForTest(&roster))
@@ -392,13 +375,11 @@ func TestRouteStatusFilterTakesHolderUnresponsive(t *testing.T) {
 // person, which is only ever answered for a holder that will come free.
 func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T) {
 	t.Parallel()
-	const lastSeen = 1700000000000
-	served := stateRosterServer(t, []map[string]any{
-		{"session_id": "ses-live", "state": "live", "last_seen": lastSeen},
-		{"session_id": "ses-stalled", "state": "unresponsive", "last_seen": lastSeen},
-	})
+	lastSeen := time.UnixMilli(1700000000000).UTC()
+	now := lastSeen.Add(7 * time.Minute)
+	liveSeen := now.Add(-time.Minute)
+	served := stateRosterServer(t, now, envoytest.Live("ses-live", "").SeenAt(liveSeen), envoytest.Away("ses-stalled", "", lastSeen))
 	roster := listedRoster(t, served)
-	now := time.UnixMilli(lastSeen).Add(7 * time.Minute).UTC()
 	claim := func(kind, id string) *model.IssueClaim {
 		return &model.IssueClaim{Actor: model.Actor{Kind: kind, ID: id}, At: now}
 	}
@@ -415,15 +396,14 @@ func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T)
 		}
 		return state + " " + part(liveness.LastSeen) + " " + part(liveness.TakeableAt)
 	}
-	seen := time.UnixMilli(lastSeen).UTC().Format(time.RFC3339)
 	for _, tc := range []struct {
 		name  string
 		claim *model.IssueClaim
 		want  string
 	}{
-		{name: "a live holder", claim: claim("session", "ses-live"), want: "live " + seen + " null"},
+		{name: "a live holder", claim: claim("session", "ses-live"), want: "live " + liveSeen.Format(time.RFC3339) + " null"},
 		{name: "an unresponsive holder", claim: claim("session", "ses-stalled"),
-			want: "unresponsive " + seen + " " + time.UnixMilli(lastSeen).Add(20*time.Minute).UTC().Format(time.RFC3339)},
+			want: "unresponsive " + lastSeen.Format(time.RFC3339) + " " + lastSeen.Add(20*time.Minute).Format(time.RFC3339)},
 		{name: "a holder the registry has no record of", claim: claim("session", "ses-ended"),
 			want: "gone null " + now.Format(time.RFC3339)},
 		{name: "a human holder", claim: claim("user", "alice@example.com"), want: "null null null"},
@@ -707,21 +687,21 @@ func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
 	gate := make(chan struct{})
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/sessions" {
-			http.NotFound(w, r)
-			return
+	listener := envoytest.New(t)
+	listener.EachList(func(ctx context.Context, list int) ([]envoytest.Session, error) {
+		calls.Add(1)
+		if list > 1 {
+			return sreWorker("ses-sre"), nil
 		}
-		if calls.Add(1) == 1 {
-			<-gate
-			_, _ = w.Write([]byte(`[]`))
-			return
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
-	}))
+		return nil, nil
+	})
 	var once sync.Once
 	release := func() { once.Do(func() { close(gate) }) }
-	testcleanup.Add(t, listener.Close)
 	testcleanup.Add(t, release)
 	_, _, _, first := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(first))) = apitest.PastTheRun

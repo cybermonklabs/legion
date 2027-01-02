@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -12,14 +11,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -28,55 +26,13 @@ const retriedSession = "mention-retry"
 const retrySweepInterval = time.Second
 
 type storingListener struct {
-	url string
-	js  natsgo.JetStreamContext
-}
-
-func startStoringListener(t *testing.T, js natsgo.JetStreamContext) *storingListener {
-	t.Helper()
-	l := &storingListener{js: js}
-	server := httptest.NewServer(http.HandlerFunc(l.serve))
-	t.Cleanup(server.Close)
-	l.url = server.URL
-	return l
-}
-
-func (l *storingListener) serve(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	switch {
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-		_, _ = fmt.Fprintf(w, `{"session_id":%q,"title":"worker","state":"live","roles":[],"capabilities":["steer","aside","btw"]}`,
-			strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-		var send listenerwire.SendRequest
-		if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
-			Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
-		})
-		data, err := json.Marshal(item)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		stored, err := l.js.Publish(item.Topic, data, natsgo.MsgId(envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"event_id": item.EventID, "recipient": send.TargetSession, "state": "connected", "duplicate": stored.Duplicate,
-		})
-	default:
-		w.WriteHeader(http.StatusNotFound)
-	}
+	*busEnvoy
+	js natsgo.JetStreamContext
 }
 
 func (l *storingListener) handed(t *testing.T, session string) []string {
 	t.Helper()
-	subject := contracts.LegacyAgentSubject(session)
+	subject := native.DispatchAgentPrefix + "*." + session
 	info, err := l.js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
 		t.Fatalf("read how many frames %s holds: %v", subject, err)
@@ -87,7 +43,11 @@ func (l *storingListener) handed(t *testing.T, session string) []string {
 	}
 	defer func() { _ = frames.Unsubscribe() }()
 	handed := []string{}
-	for range info.State.Subjects[subject] {
+	held := uint64(0)
+	for _, count := range info.State.Subjects {
+		held += count
+	}
+	for range held {
 		frame, err := frames.NextMsgWithContext(testwait.Context(t))
 		if err != nil {
 			t.Fatalf("read a frame of %s: %v", subject, err)
@@ -128,13 +88,13 @@ func startMentionRetryRig(t *testing.T) *mentionRetryRig {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	rig := &mentionRetryRig{database: storetest.Open(t), listener: startStoringListener(t, js)}
+	listener := &storingListener{serveBusEnvoy(t, natsURL, envoytest.Live(retriedSession, "worker", "steer", "aside", "btw")), js}
+	rig := &mentionRetryRig{database: storetest.Open(t), listener: listener}
+	env := listener.env()
+	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = retrySweepInterval.String()
 	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL,
-		Env: map[string]string{
-			"ENVOY_URL": rig.listener.url,
-			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": retrySweepInterval.String(),
-		},
+		Env:     env,
 	})
 	t.Cleanup(func() {
 		if t.Failed() {
