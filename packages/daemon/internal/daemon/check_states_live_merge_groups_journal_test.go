@@ -92,7 +92,7 @@ func (g *statesGroupRun) journal() {
 	g.w.github.armLostCreate(gj2)
 	g.w.github.setQueue(statesQueueEntry(1, j1, gj1), statesQueueEntry(2, j2, gj2))
 	for _, m := range []*statesGroupMember{j1, j2} {
-		g.appPullEvent("enqueued", m.p, false)
+		g.pullEvent("enqueued", m)
 	}
 	g.mergeGroupEvent("checks_requested", gj1, j1.number(), "")
 	g.mergeGroupEvent("checks_requested", gj2, j2.number(), "")

@@ -130,7 +130,7 @@ func (g *statesGroupRun) member(label, checks string, verdicts map[string]string
 	g.w.github.put(rankWindowPull{Number: number, Head: head, HeadRef: branch, BaseRef: "main", Title: pull.title, Body: pull.body, ApprovedAt: pull.updatedAt})
 	g.github.pull(pull)
 	m := &statesGroupMember{label: label, issue: issue, p: &statesApplicablePull{repo: statesGroupRepo, pull: pull}, file: file}
-	g.appPullEvent("opened", m.p, false)
+	g.pullEvent("opened", m)
 	g.appWait("member-head", func() (bool, string) {
 		var state, stored, key string
 		err := g.dispatchDB.QueryRow(context.Background(), `select state, head_sha, coalesce(issue_key, '')
@@ -159,6 +159,29 @@ func statesVerdictWords(checks []string, verdicts map[string]string) string {
 		words = append(words, check+" "+verdicts[check])
 	}
 	return strings.Join(append(words, "accepted by the assignee"), ", ")
+}
+
+// repository is acme/legion's repository object in a delivery, with the id its stand-in answers
+// GET /repos/acme/legion with. Dispatch records that id for the project's repository, and credits a
+// pull request to an issue only for a repository id a project recorded, so a delivery that names
+// the fixture's shared id (statesRepository) attributes no member to its issue.
+func (g *statesGroupRun) repository() map[string]any {
+	repository := statesRepository(statesGroupRepo)
+	g.w.github.mu.Lock()
+	repository["id"] = g.w.github.repoID
+	g.w.github.mu.Unlock()
+	return repository
+}
+
+// pullEvent posts a signed pull_request delivery of the member with action, in GitHub's envelope.
+func (g *statesGroupRun) pullEvent(action string, m *statesGroupMember) {
+	repository := g.repository()
+	pull := statesPullObject(m.p.pull)
+	pull["updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	pull["base"] = map[string]any{"ref": "main", "repo": repository}
+	pull["head"] = map[string]any{"ref": m.p.pull.branch, "sha": m.head(), "repo": repository}
+	g.listener.post("pull_request", map[string]any{"action": action, "number": m.number(), "pull_request": pull,
+		"repository": repository, "sender": map[string]any{"login": "check-states-author", "type": "User"}})
 }
 
 func (g *statesGroupRun) require(label string) *statesGroupMember {
@@ -296,7 +319,7 @@ func (g *statesGroupRun) mergeGroupEvent(action, group string, number int, reaso
 	body := map[string]any{"action": action, "merge_group": map[string]any{
 		"head_sha": group, "head_ref": ref, "base_sha": g.w.base, "base_ref": "refs/heads/main",
 		"head_commit": g.commitObject(group, fmt.Sprintf("Merge pull request #%d", number)),
-	}, "repository": statesRepository(statesGroupRepo), "sender": map[string]any{"login": "github-merge-queue[bot]", "type": "Bot"}}
+	}, "repository": g.repository(), "sender": map[string]any{"login": "github-merge-queue[bot]", "type": "Bot"}}
 	if reason != "" {
 		body["reason"] = reason
 	}
@@ -310,7 +333,7 @@ func (g *statesGroupRun) groupCI(head, branch, conclusion string) statesRun {
 	g.ciRuns++
 	now := time.Now()
 	run := statesRun{id: g.ciRuns, name: statesWindowCIJob, status: "completed", conclusion: conclusion, startedAt: now, completedAt: now}
-	repository := statesRepository(statesGroupRepo)
+	repository := g.repository()
 	sender := map[string]any{"login": "github-actions[bot]", "type": "Bot"}
 	check := statesRunObject(head, run)
 	job := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", statesGroupRepo, run.workflowRunID(), run.id)
@@ -415,7 +438,7 @@ func (g *statesGroupRun) queueRepository() {
 	g1, g2, g3 := g.groupCommit("1", a), g.groupCommit("2", a, b), g.groupCommit("3", a, b, d)
 	g.w.github.setQueue(statesQueueEntry(1, a, g1), statesQueueEntry(2, b, g2), statesQueueEntry(3, d, g3))
 	for _, m := range []*statesGroupMember{a, b, d} {
-		g.appPullEvent("enqueued", m.p, false)
+		g.pullEvent("enqueued", m)
 	}
 	refs := map[string]string{}
 	for _, group := range []struct {
@@ -437,11 +460,11 @@ func (g *statesGroupRun) queueRepository() {
 	g.requireRun("group-failure", run, g3, "failure", fmt.Sprintf("#%d of this merge group does not pass", d.number()))
 	g.note("read back: GitHub shows run %d at %.12s: failure %q", run.ID, g3, run.Title)
 
-	g.appPullEvent("dequeued", d.p, false)
+	g.pullEvent("dequeued", d)
 	g.mergeGroupEvent("destroyed", g3, d.number(), "dequeued")
 	g8 := g.groupCommit("8", a, b, e)
 	g.w.github.setQueue(statesQueueEntry(1, a, g1), statesQueueEntry(2, b, g2), statesQueueEntry(3, e, g8))
-	g.appPullEvent("enqueued", e.p, false)
+	g.pullEvent("enqueued", e)
 	ref := g.mergeGroupEvent("checks_requested", g8, e.number(), "")
 	ci := g.groupCI(g8, strings.TrimPrefix(ref, "refs/heads/"), "success")
 	g.note("dequeued #%d and destroyed %.12s; queued #%d after #%d with the group commit %.12s, whose merge_group run %d of %s succeeded; no producer for merge groups is configured",
@@ -466,7 +489,7 @@ func (g *statesGroupRun) destroyed() {
 	g.note("posted checks_requested and destroyed for %.12s; read back: %s", g4, g.groupWords(g4))
 	g.w.github.setQueue(statesQueueEntry(1, a, g4), statesQueueEntry(2, b, g5))
 	g.mergeGroupEvent("checks_requested", g5, b.number(), "")
-	g.appPullEvent("enqueued", b.p, false)
+	g.pullEvent("enqueued", b)
 	g.note("the queue lists #%d in %.12s and #%d in %.12s; posted checks_requested for %.12s and #%d's enqueued delivery", a.number(), g4, b.number(), g5, g5, b.number())
 	run := g.awaitGroupRun("witness-group-run", g5, statesWait)
 	g.requireRun("witness-group-run", run, g5, "success", "")
@@ -488,7 +511,7 @@ func (g *statesGroupRun) forgedQueueBranch() {
 		"ref": "refs/heads/" + branch, "before": strings.Repeat("0", 40), "after": forged,
 		"created": true, "deleted": false, "forced": false, "base_ref": nil, "commits": []any{},
 		"head_commit": g.commitObject(forged, fmt.Sprintf("Merge pull request #%d", a.number())),
-		"repository":  statesRepository(statesGroupRepo), "pusher": map[string]any{"name": "check-states-author"},
+		"repository":  g.repository(), "pusher": map[string]any{"name": "check-states-author"},
 		"sender": map[string]any{"login": "check-states-author", "type": "User"},
 	})
 	ci := g.groupCI(forged, branch, "success")
@@ -498,7 +521,7 @@ func (g *statesGroupRun) forgedQueueBranch() {
 	g.w.github.setQueue(statesQueueEntry(1, a, g9), statesQueueEntry(2, b, g10))
 	g.mergeGroupEvent("checks_requested", g9, a.number(), "")
 	g.mergeGroupEvent("checks_requested", g10, b.number(), "")
-	g.appPullEvent("enqueued", b.p, false)
+	g.pullEvent("enqueued", b)
 	run := g.awaitGroupRun("witness-group-run", g10, statesWait)
 	g.requireRun("witness-group-run", run, g10, "success", "")
 	time.Sleep(statesHold)
