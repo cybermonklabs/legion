@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  The broker's model judge no longer writes a credential that the model quoted, or a piece of
+  one. It finds each credential in each text it writes before it replaces any or cleans and cuts
+  the text: the model's answer when the judge cannot read it, its verdict and its reason, each
+  error the judge met, each failed check's detail and why it wrote no decision. It reads each text
+  as given, with the runes the broker deletes gone, and with up to three levels of escapes read (an
+  error quotes an answer it could not parse with `\n` for a line break and `\u200b` for an
+  invisible character, and an answer of JSON escapes its own strings). Then it reads the cleaned
+  text as the grant log does. Deleting a line break had joined a key on its own line to the word
+  before it (`DENY` and then `sk_live_…`), where a rule that starts at a word boundary no longer
+  found it; an invisible character inside a key had left the rest of it after the piece before the
+  character was replaced; and a verdict was cut to 20 characters before it was read. The judge's
+  log lines now hold each error as its row holds it, also an error met while the judge applied
+  its decision, wrote its refusal or wrote its row, and the same redacted check detail and state
+  error. The grant log (GET /v1/grant-log) also reads each stored text for such a joined or
+  escaped credential, for an `Authorization` or `Cookie` header joined to a word, and for a curl
+  option whose tab or line break was deleted before it or before its value (`curl--user name:…`,
+  `\-u name:…` for a command continued on the next line), so rows written before this change
+  answer none either. The judge's verdict does not change, and its refusal keeps the name of a
+  secret before the model's reason for it readable (`SHORT_JUDGE_KEY: the reason …`).
+time: 2027-01-02T09:51:56Z
+custom:
+  Issue: INFRA-7964

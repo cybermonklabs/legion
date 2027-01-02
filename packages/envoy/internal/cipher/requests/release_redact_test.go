@@ -576,6 +576,59 @@ func TestAGrantLogEventIsReadThroughTheDetector(t *testing.T) {
 	}
 }
 
+// TestTheGrantLogHidesACurlLoginADeletedBlankJoined: an earlier writer stored a request's reason
+// with its tabs and line breaks deleted, which joins a curl option to the word before it or to its
+// value. The grant log (RedactedGrantLogEvent) answers each such stored reason with the login
+// hidden and redacted true: a tab deleted between curl and --user, or between curl and -u; a \, a
+// line break, then -u or --user, with no indent; a tab deleted between POST and -u, between
+// --proxy-user and its value, and on both sides of -u after -s or after POST. The forms the writer left
+// with a blank, after a \ and an indent and a value joined to -u, stay hidden. The controls are
+// stored reasons with curl's options that take no credential, addresses with -u, -b or a port in
+// them, and headers whose : has a blank after it, each answered as stored with redacted false. The
+// rows are synthetic. (The values are fixtures.)
+func TestTheGrantLogHidesACurlLoginADeletedBlankJoined(t *testing.T) {
+	t.Parallel()
+	login := shaped("deploy:", "Vq8mZt2", "Lk5")
+	read := func(reason string) store.GrantLogEvent {
+		return RedactedGrantLogEvent(store.GrantLogEvent{ID: 11, Kind: "request.created", RequestID: "request-4", Approver: "ada", Reason: reason})
+	}
+	for _, c := range []struct{ name, reason string }{
+		{"a tab deleted between curl and --user", "rotate it with curl--user " + login + " https://x.test/a"},
+		{"a tab deleted between curl and -u", "rotate it with curl-u " + login + " https://x.test/a"},
+		{"a \\ and a line break before -u, with no indent", `rotate it with curl https://x.test/a \-u ` + login},
+		{"a \\ and a line break before --user, with no indent", `rotate it with curl https://x.test/a \--user ` + login},
+		{"a tab deleted between POST and -u", "rotate it with curl -X POST-u " + login + " https://x.test/a"},
+		{"a tab deleted between --proxy-user and its value", "rotate it with curl --proxy-user" + login + " https://x.test/a"},
+		{"tabs deleted on both sides of -u after -s", "rotate it with curl -s-u" + login + " https://x.test/a"},
+		{"tabs deleted on both sides of -u after POST", "rotate it with curl -X POST-u" + login + " https://x.test/a"},
+		{"a tab deleted after an address", "rotate it with curl https://x.test/a-u " + login},
+		{"a \\, a line break and an indent before -u", `rotate it with curl https://x.test/a \  -u ` + login},
+		{"a value joined to -u", "rotate it with curl -u" + login + " https://x.test/a"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := read(c.reason)
+			if piece := pieceOf(got.Reason, login, 8); piece != "" || !got.Redacted || !strings.Contains(got.Reason, credentialform.Mark) {
+				t.Errorf("the grant log answers the reason %q as %q, redacted %v; want the login hidden, redacted true", c.reason, got.Reason, got.Redacted)
+			}
+		})
+	}
+	for _, c := range []struct{ name, reason string }{
+		{"an address with -u in it", "fetch it with curl-sS https://x.test/my-url"},
+		{"an address with a port", "fetch it with curl https://app-us1.example:8443/x"},
+		{"an address with -b in it, before an option", "fetch it with curl -sS https://x.test/sub-b -o page.html"},
+		{"options that take no credential", "fetch it with curl --user-agent ua/1 --cookie-jar /tmp/j --cert-type pem --proxy-header X-Trace:1 https://x.test/sub-bucket?x=1"},
+		{"headers whose : has a blank after it", `fetch it with curl -H "X-Request-Id: 7" -H "Accept-Encoding: gzip" -H "X-GitHub-Api-Version: 2022" https://x.test/a`},
+	} {
+		t.Run("control: "+c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := read(c.reason); got.Reason != c.reason || got.Redacted {
+				t.Errorf("the grant log answers the reason %q as %q, redacted %v; want it as stored, redacted false", c.reason, got.Reason, got.Redacted)
+			}
+		})
+	}
+}
+
 // TestTheGrantLogReadsBothCopiesOfADecisionsDetail: a decision writes its detail twice, in the
 // request's decision_detail, which the grant log answers as detail, and in its request.denied row's
 // own detail, which it answers under raw. The judge's refusal of a request whose reason quotes a

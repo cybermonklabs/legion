@@ -388,6 +388,171 @@ func TestSpansFindsNothingInReadableText(t *testing.T) {
 	}
 }
 
+// TestJoinedSpansFindsATokenAWordRunsInto: a writer that deletes line breaks (the broker's
+// record.Sanitize) joins a token on its own line to the word before it, so DENY, a line break,
+// then a token is stored as DENY and the token with nothing between. For each shape of
+// credentialstest whose one secret starts with a letter or a digit and is found standing alone
+// (Spans of the secret covers it, so no words before it are needed), Spans and JoinedSpans
+// together find the secret whole after DENY. The controls: Spans alone misses a Stripe live key
+// and an OpenAI project key after DENY, as their rules start at a word boundary, so the test can
+// fail; and JoinedSpans finds nothing in the texts of credentialstest.Readable.
+func TestJoinedSpansFindsATokenAWordRunsInto(t *testing.T) {
+	t.Parallel()
+	const word = "DENY"
+	read := 0
+	for _, shape := range credentialstest.Shapes() {
+		if len(shape.Secrets) != 1 {
+			continue
+		}
+		secret := shape.Secrets[0]
+		if !isLetterOrDigit(secret[0]) || !spansCover(Spans(secret), 0, len(secret)) {
+			continue
+		}
+		read++
+		joined := word + secret
+		if found := append(Spans(joined), JoinedSpans(joined)...); !spansCover(found, len(word), len(joined)) {
+			t.Errorf("Spans and JoinedSpans = %v in %s after %s, want the secret whole", found, shape.Name, word)
+		}
+	}
+	if read < 10 {
+		t.Fatalf("%d shapes of credentialstest have a token found standing alone; the test reads too few", read)
+	}
+	for _, name := range []string{"a Stripe live key", "an OpenAI project key"} {
+		joined := word + credentialstest.SecretOf(name)
+		if spansCover(Spans(joined), len(word), len(joined)) {
+			t.Errorf("the control: Spans finds %s after %s, so the test cannot fail for it", name, word)
+		}
+		if got := JoinedSpans(joined); !spansCover(got, len(word), len(joined)) {
+			t.Errorf("JoinedSpans = %v in %s after %s, want the key whole", got, name, word)
+		}
+	}
+	for _, text := range credentialstest.Readable() {
+		if got := JoinedSpans(text); got != nil {
+			t.Errorf("JoinedSpans = %v in %q, want none", got, text)
+		}
+	}
+}
+
+// TestJoinedSpansFindsANamedSecretAWordRunsInto: the same deletion joins a whole line that names
+// its secret, such as a header (Authorization: Bearer …, Cookie: …) or an assignment, to the word
+// before it, where a rule that starts the name at a word boundary of its own no longer finds it.
+// For each shape of credentialstest whose text starts with a letter or a digit and whose secrets
+// Spans finds in that text, Spans and JoinedSpans together find each secret whole after DENY, so a
+// rule that starts its match another way fails here with the shape named. The control: Spans
+// alone misses the token of a Bearer Authorization header after DENY, as the header's rule starts
+// its name at a word boundary, so the test can fail.
+func TestJoinedSpansFindsANamedSecretAWordRunsInto(t *testing.T) {
+	t.Parallel()
+	const word = "DENY"
+	coversEach := func(spans [][]int, text string, secrets []string) bool {
+		for _, secret := range secrets {
+			at := strings.Index(text, secret)
+			if at < 0 || !spansCover(spans, at, at+len(secret)) {
+				return false
+			}
+		}
+		return true
+	}
+	read := 0
+	for _, shape := range credentialstest.Shapes() {
+		if !isLetterOrDigit(shape.Text[0]) || !coversEach(Spans(shape.Text), shape.Text, shape.Secrets) {
+			continue
+		}
+		read++
+		joined := word + shape.Text
+		if found := append(Spans(joined), JoinedSpans(joined)...); !coversEach(found, joined, shape.Secrets) {
+			t.Errorf("Spans and JoinedSpans = %v in %s after %s (%q), want each secret whole", found, shape.Name, word, joined)
+		}
+	}
+	if read < 20 {
+		t.Fatalf("%d shapes of credentialstest have a text that starts with a letter or a digit and whose secrets Spans finds; the test reads too few", read)
+	}
+	bearer := credentialstest.SecretOf("a Bearer Authorization header")
+	joined := word + "Authorization: Bearer " + bearer
+	if spansCover(Spans(joined), len(joined)-len(bearer), len(joined)) {
+		t.Errorf("the control: Spans finds the token of a Bearer Authorization header after %s, so the test cannot fail for it", word)
+	}
+}
+
+// TestJoinedSpansFindsACurlOptionADeletedBlankJoined: a writer that deletes tabs and line breaks
+// (the broker's record.Sanitize) joins a curl option to the word before it or to its value, and
+// JoinedSpans hides the value in each such form: after a shell's \ whose line break the writer
+// deleted, for a short and a long option; after the word curl, another option or its value, or an
+// address, where a tab stood; and a long option's value (--proxy-user; gitleaks' curl-auth-user
+// reads -u and --user with no blank before their value), or a short option's value after another
+// option, where a tab stood between them. Spans alone misses these forms. The forms the writer
+// left readable to Spans stay hidden: after a \ and the blanks that indented the next line, and a
+// short option's value joined to it after a blank. The controls, where JoinedSpans finds nothing:
+// curl's options that take no credential and whose names start with the name of one that does,
+// addresses with -u, -b or a port in them, headers whose : has a blank after it, and
+// credentialstest.Readable. (The values are fixtures.)
+func TestJoinedSpansFindsACurlOptionADeletedBlankJoined(t *testing.T) {
+	t.Parallel()
+	login := strings.Join([]string{"name:", "Vq8mZt2", "Lk5"}, "")
+	cookie := strings.Join([]string{"sid=", "Rw4nXc7", "Pq2"}, "")
+	covers := func(found [][]int, text, value string) bool {
+		at := strings.Index(text, value)
+		return at >= 0 && spansCover(found, at, at+len(value))
+	}
+	for _, c := range []struct {
+		name, text, value string
+		spans             string
+	}{
+		{"a short option after a \\ whose line break was deleted", `curl https://x.test/a \-u ` + login, login, "misses"},
+		{"a long option after a \\ whose line break was deleted", `curl https://x.test/a \--user ` + login, login, "misses"},
+		{"a long option after the word curl", "curl--user " + login + " https://x.test/a", login, "misses"},
+		{"a short option after the word curl", "curl-u " + login + " https://x.test/a", login, "misses"},
+		{"a short option after another option's value", "curl -X POST-u " + login + " https://x.test/a", login, "misses"},
+		{"a long option after another option", "curl -s--user " + login + " https://x.test/a", login, "misses"},
+		{"a short option after an address", "curl https://x.test/a-u " + login, login, "misses"},
+		{"a cookie after the word curl", "curl-b " + cookie + " https://x.test/a", cookie, ""},
+		{"a long option's value", "curl --proxy-user" + login + " https://x.test/a", login, "misses"},
+		{"a short option's value after another option", "curl -s-u" + login + " https://x.test/a", login, "misses"},
+		{"a short option's value after another option's value", "curl -X POST-u" + login + " https://x.test/a", login, "misses"},
+		{"a short option after a \\ and the blanks that indented its line", `curl https://x.test/a \  -u ` + login, login, "hides"},
+		{"a short option's value after a blank", "curl -u" + login + " https://x.test/a", login, "hides"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if found := JoinedSpans(c.text); !covers(found, c.text, c.value) {
+				t.Errorf("JoinedSpans = %v in %q, want the value whole", found, c.text)
+			}
+			switch found := Spans(c.text); {
+			case c.spans == "misses" && covers(found, c.text, c.value):
+				t.Errorf("the control: Spans = %v finds the value in %q, so this form tests nothing of JoinedSpans", found, c.text)
+			case c.spans == "hides" && !covers(found, c.text, c.value):
+				t.Errorf("Spans = %v in %q, want the value whole, as before", found, c.text)
+			}
+		})
+	}
+	for _, text := range append([]string{
+		"curl-sS https://x.test/my-url",
+		"curl https://app-us1.example:8443/x",
+		"curl -sS https://x.test/sub-b -o page.html",
+		"curl --user-agent ua/1 --cookie-jar /tmp/j --cert-type pem --proxy-header X-Trace:1 https://x.test/sub-bucket?x=1",
+		`curl -H "X-Request-Id: 7" -H "Accept-Encoding: gzip" -H "X-GitHub-Api-Version: 2022" https://x.test/a`,
+	}, credentialstest.Readable()...) {
+		if found := JoinedSpans(text); found != nil {
+			t.Errorf("the control: JoinedSpans = %v in %q, want none", found, text)
+		}
+	}
+}
+
+func isLetterOrDigit(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+// spansCover reports whether spans, together, cover text[from:to].
+func spansCover(spans [][]int, from, to int) bool {
+	sorted := slices.Clone(spans)
+	slices.SortFunc(sorted, func(a, b []int) int { return a[0] - b[0] })
+	for _, span := range sorted {
+		if span[0] <= from && span[1] > from {
+			from = span[1]
+		}
+	}
+	return from >= to
+}
+
 func missed(t *testing.T, extra string) []string {
 	t.Helper()
 	d, err := newDetector(extra)
