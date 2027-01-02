@@ -104,6 +104,14 @@
                   "value": "true"
                 },
                 {
+                  "name": "BROKER_K8S_OIDC_AUDIENCE",
+                  "value": "example-login"
+                },
+                {
+                  "name": "BROKER_K8S_OIDC_ISSUER",
+                  "value": "https://cluster.example.invalid"
+                },
+                {
                   "name": "BROKER_NATS_LEGION_PROJECTS",
                   "value": "EXAMPLE"
                 },
@@ -150,12 +158,12 @@
               },
               "resources": {
                 "limits": {
-                  "cpu": "700m",
-                  "memory": "1Gi"
+                  "cpu": "2",
+                  "memory": "2Gi"
                 },
                 "requests": {
-                  "cpu": "700m",
-                  "memory": "1Gi"
+                  "cpu": "2",
+                  "memory": "2Gi"
                 }
               },
               "securityContext": {
@@ -202,12 +210,12 @@
               "name": "migrate",
               "resources": {
                 "limits": {
-                  "cpu": "700m",
-                  "memory": "1Gi"
+                  "cpu": "2",
+                  "memory": "2Gi"
                 },
                 "requests": {
-                  "cpu": "700m",
-                  "memory": "1Gi"
+                  "cpu": "2",
+                  "memory": "2Gi"
                 }
               },
               "securityContext": {

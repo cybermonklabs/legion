@@ -3,11 +3,11 @@
 # must fail: TestALoginSetupRefusesAWrongSettingByItsName
 --- a/packages/envoy/infra/core/envoy_login.go
 +++ b/packages/envoy/infra/core/envoy_login.go
-@@ -251,7 +251,6 @@
+@@ -258,7 +258,6 @@
  		case written:
  			return InputErrorf("settings", "settings.%s: the component writes this setting from %s", name, input)
  		case !slices.Contains(known, name):
 -			return InputErrorf("settings", "settings.%s is no setting of %s", name, envoyLoginProgram)
  		}
  	}
- 	for _, name := range []string{envoyLoginProjects, envoyLoginListeners} {
+ 	for _, needed := range envoyLoginRequired {

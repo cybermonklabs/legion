@@ -3,7 +3,7 @@
 # must fail: TestOnlyASetupWithoutCipherMakesItsTables
 --- a/packages/envoy/infra/core/envoy_login.go
 +++ b/packages/envoy/infra/core/envoy_login.go
-@@ -156,9 +156,6 @@
+@@ -166,9 +166,6 @@
  // Migration is the command that makes the tables of the login's database before a copy starts, with its
  // settings. It is empty beside Cipher, which makes them itself.
  func (w EnvoyLoginWorkload) Migration() (command []string, env []EnvoyLoginSetting) {

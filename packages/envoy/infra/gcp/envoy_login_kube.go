@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -13,6 +14,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -20,6 +22,8 @@ const (
 	envoyLoginHealthPortName = "health"
 	envoyLoginSeedDir        = "/var/run/secrets/envoy-login"
 	envoyLoginSeedMode       = 0o440
+	envoyLoginRecordsDir     = "/etc/envoy-login"
+	envoyLoginRecordsFile    = "program-records.json"
 )
 
 func (s envoyLoginSettings) selector() map[string]string {
@@ -47,12 +51,53 @@ func envoyLoginEnv(name string, args *EnvoyLoginArgs, s envoyLoginSettings) core
 		natsURLs, _ := values[0].([]string)
 		nativeURLs, _ := values[1].([]string)
 		settings, _ := values[2].(map[string]string)
-		env, err := s.Env(natsURLs, nativeURLs, settings, core.EnvoyLoginFiles{SeedDir: envoyLoginSeedDir, TokenDir: natsCredentialDir})
+		files := core.EnvoyLoginFiles{
+			SeedDir:   envoyLoginSeedDir,
+			TokenPath: func(token core.EnvoyLoginToken) string { return natsCredentialDir + "/" + token.File },
+		}
+		if s.programRecords != nil {
+			files.ProgramRecords = envoyLoginRecordsDir + "/" + envoyLoginRecordsFile
+		}
+		env, err := s.Env(natsURLs, nativeURLs, settings, files)
+		if err == nil {
+			err = s.checkOwnCut(settings["BROKER_NATS_SERVICES"])
+		}
+		if err == nil {
+			err = refuseEnvExpansion(env)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", envoyLoginType, name, err)
 		}
 		return s.envVars(env), nil
 	}).(corev1.EnvVarArrayOutput)
+}
+
+func (s envoyLoginSettings) checkOwnCut(services string) error {
+	var other string
+	for _, entry := range strings.Fields(services) {
+		if !strings.HasPrefix(entry, natsgrant.KindConnectionCut+"/") {
+			continue
+		}
+		_, named, _ := strings.Cut(entry, "=")
+		account, _, _ := strings.Cut(named, "=")
+		if account == s.account() {
+			return nil
+		}
+		other = entry
+	}
+	if other == "" {
+		return nil
+	}
+	return core.InputErrorf("settings", "settings.BROKER_NATS_SERVICES has the entry %q and none for %s: the login ends connections with this account, and only such an entry gives it that right", other, s.account())
+}
+
+func refuseEnvExpansion(env []core.EnvoyLoginSetting) error {
+	for _, setting := range env {
+		if strings.Contains(setting.Value, "$(") || strings.Contains(setting.Value, "$$") {
+			return core.InputErrorf("settings", "the value of %s holds $( or $$ (not echoed), which Kubernetes replaces in the settings of a pod", setting.Name)
+		}
+	}
+	return nil
 }
 
 func (s envoyLoginSettings) envVars(settings []core.EnvoyLoginSetting) []corev1.EnvVar {
@@ -82,12 +127,30 @@ func (s envoyLoginSettings) volumes() corev1.VolumeArray {
 	for _, entry := range core.EnvoyLoginSeedFiles() {
 		seeds = append(seeds, corev1.KeyToPathArgs{Key: pulumi.String(entry), Path: pulumi.String(entry)})
 	}
-	return corev1.VolumeArray{
+	volumes := corev1.VolumeArray{
 		corev1.VolumeArgs{Name: pulumi.String("tokens"), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: tokens}},
 		corev1.VolumeArgs{Name: pulumi.String("seeds"), Secret: &corev1.SecretVolumeSourceArgs{
 			SecretName: pulumi.String(s.secretName), DefaultMode: pulumi.Int(envoyLoginSeedMode), Items: seeds,
 		}},
 	}
+	if r := s.programRecords; r != nil {
+		volumes = append(volumes, corev1.VolumeArgs{Name: pulumi.String("program-records"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{
+			Name:  pulumi.String(r.ConfigMapName),
+			Items: corev1.KeyToPathArray{corev1.KeyToPathArgs{Key: pulumi.String(r.Key), Path: pulumi.String(envoyLoginRecordsFile)}},
+		}})
+	}
+	return volumes
+}
+
+func (s envoyLoginSettings) volumeMounts() corev1.VolumeMountArray {
+	mounts := corev1.VolumeMountArray{
+		corev1.VolumeMountArgs{Name: pulumi.String("tokens"), MountPath: pulumi.String(natsCredentialDir), ReadOnly: pulumi.Bool(true)},
+		corev1.VolumeMountArgs{Name: pulumi.String("seeds"), MountPath: pulumi.String(envoyLoginSeedDir), ReadOnly: pulumi.Bool(true)},
+	}
+	if s.programRecords != nil {
+		mounts = append(mounts, corev1.VolumeMountArgs{Name: pulumi.String("program-records"), MountPath: pulumi.String(envoyLoginRecordsDir), ReadOnly: pulumi.Bool(true)})
+	}
+	return mounts
 }
 
 func envoyLoginPod(s envoyLoginSettings, env corev1.EnvVarArrayOutput) corev1.PodSpecArgs {
@@ -107,11 +170,8 @@ func envoyLoginPod(s envoyLoginSettings, env corev1.EnvVarArrayOutput) corev1.Po
 				corev1.ContainerPortArgs{Name: pulumi.String(envoyLoginRoutesPortName), ContainerPort: pulumi.Int(s.RoutesPort)},
 				corev1.ContainerPortArgs{Name: pulumi.String(envoyLoginHealthPortName), ContainerPort: pulumi.Int(s.HealthPort)},
 			},
-			Resources: resources(s.CPU, s.Memory),
-			VolumeMounts: corev1.VolumeMountArray{
-				corev1.VolumeMountArgs{Name: pulumi.String("tokens"), MountPath: pulumi.String(natsCredentialDir), ReadOnly: pulumi.Bool(true)},
-				corev1.VolumeMountArgs{Name: pulumi.String("seeds"), MountPath: pulumi.String(envoyLoginSeedDir), ReadOnly: pulumi.Bool(true)},
-			},
+			Resources:       resources(s.CPU, s.Memory),
+			VolumeMounts:    s.volumeMounts(),
 			LivenessProbe:   dispatchHTTPProbe(s.HealthPort, "/livez", 10, 6, 6),
 			ReadinessProbe:  dispatchHTTPProbe(s.HealthPort, "/readyz", 5, 6, 2),
 			SecurityContext: restrictedContainerSecurity(),

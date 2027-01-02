@@ -84,6 +84,10 @@
                   }
                 },
                 {
+                  "name": "BROKER_NATS_PROGRAM_RECORDS_FILE",
+                  "value": "/etc/envoy-login/program-records.json"
+                },
+                {
                   "name": "NATS_SERVICE_TOKEN_FILE",
                   "value": "/var/run/secrets/envoy/nats-token"
                 },
@@ -112,6 +116,14 @@
                   "value": "0f5e3c52-6a0b-4e0e-9a5e-2f1c6f0f7a11"
                 },
                 {
+                  "name": "BROKER_K8S_OIDC_AUDIENCE",
+                  "value": "example-login"
+                },
+                {
+                  "name": "BROKER_K8S_OIDC_ISSUER",
+                  "value": "https://cluster.example.invalid"
+                },
+                {
                   "name": "BROKER_NATS_LEGION_PROJECTS",
                   "value": "EXAMPLE"
                 },
@@ -122,6 +134,10 @@
                 {
                   "name": "BROKER_NATS_SERVER_NAMES",
                   "value": "example-nats-0"
+                },
+                {
+                  "name": "BROKER_NATS_SERVICES",
+                  "value": "connection-cut/-/*=system:serviceaccount:envoy:example-login"
                 }
               ],
               "image": "example.invalid/envoy@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
@@ -162,12 +178,12 @@
               },
               "resources": {
                 "limits": {
-                  "cpu": "700m",
-                  "memory": "1Gi"
+                  "cpu": "2",
+                  "memory": "2Gi"
                 },
                 "requests": {
-                  "cpu": "700m",
-                  "memory": "1Gi"
+                  "cpu": "2",
+                  "memory": "2Gi"
                 }
               },
               "securityContext": {
@@ -187,6 +203,11 @@
                 {
                   "mountPath": "/var/run/secrets/envoy-login",
                   "name": "seeds",
+                  "readOnly": true
+                },
+                {
+                  "mountPath": "/etc/envoy-login",
+                  "name": "program-records",
                   "readOnly": true
                 }
               ]
@@ -280,6 +301,18 @@
                 ],
                 "secretName": "example-login-keys"
               }
+            },
+            {
+              "configMap": {
+                "items": [
+                  {
+                    "key": "records.json",
+                    "path": "program-records.json"
+                  }
+                ],
+                "name": "example-program-records"
+              },
+              "name": "program-records"
             }
           ]
         }

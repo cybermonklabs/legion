@@ -17,13 +17,20 @@ const envoyLoginType = "envoy-infra:gcp:EnvoyLogin"
 
 const maxEnvoyLoginNameBytes = 52 - len(core.EnvoyLoginSuffix)
 
+const (
+	envoyLoginCPU    = "2"
+	envoyLoginMemory = "2Gi"
+)
+
 // EnvoyLoginArgs are the inputs of gcp:EnvoyLogin. Kubeconfig or GkeCluster names the cluster, as on
 // gcp:ClusteredNatsHub, and NativeNatsUrls is empty where the hub has one set of servers.
 //
 // AuthCallout is the hub's own input of that name, and LoginUser the entry of the hub's users that its
 // serviceUser names: give both the same values as the hub. Exactly one of Cipher and SignInService is set.
 // SecretName is a Secret that the operator makes, and the component never reads what is in it. Settings
-// are the program's settings that no other input gives, each by its name.
+// are the program's settings that no other input gives, each by its name. They have to hold the projects, the
+// listeners, and the issuer and the audience by which the program checks the tokens of the cluster's accounts.
+// ProgramRecords is required where they let in Dispatch.
 type EnvoyLoginArgs struct {
 	Kubeconfig        pulumi.StringInput            `pulumi:"kubeconfig,optional" provider:"secret"`
 	GkeCluster        *ClusteredHubGkeClusterArgs   `pulumi:"gkeCluster,optional"`
@@ -40,6 +47,7 @@ type EnvoyLoginArgs struct {
 	DatabaseId        string                        `pulumi:"databaseId,optional"`
 	SecretName        string                        `pulumi:"secretName"`
 	Settings          map[string]pulumi.StringInput `pulumi:"settings"`
+	ProgramRecords    *EnvoyLoginProgramRecordsArgs `pulumi:"programRecords,optional"`
 	RoutesNamespaces  []string                      `pulumi:"routesNamespaces,optional"`
 	Replicas          *int                          `pulumi:"replicas,optional"`
 	Cpu               *string                       `pulumi:"cpu,optional"`
@@ -70,6 +78,21 @@ func (s *EnvoyLoginSignInServiceArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "EnvoyLoginSignInService")
 }
 
+// EnvoyLoginProgramRecordsArgs is the entry Key of a ConfigMap in the component's namespace. Its text is the
+// file of the program records, which say what Dispatch and other programs may do at the hub.
+//
+// The component mounts it as a directory and not by subPath: the program reads a change of the records while it
+// runs, and Kubernetes never renews a file that is mounted by subPath.
+type EnvoyLoginProgramRecordsArgs struct {
+	ConfigMapName string `pulumi:"configMapName"`
+	Key           string `pulumi:"key"`
+}
+
+// Annotate names the type in the schema.
+func (r *EnvoyLoginProgramRecordsArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "EnvoyLoginProgramRecords")
+}
+
 // EnvoyLogin is the login of the NATS hub, envoy-login, on GKE. ServiceAccount is the account with which
 // it signs in at the hub and asks about tokens, and it follows from Namespace and Name alone.
 type EnvoyLogin struct {
@@ -81,15 +104,26 @@ type envoyLoginSettings struct {
 	core.EnvoyLoginWorkload
 	release, namespace, secretName      string
 	routesNamespaces, metricsNamespaces []string
+	programRecords                      *EnvoyLoginProgramRecordsArgs
+}
+
+func (s envoyLoginSettings) account() string {
+	return "system:serviceaccount:" + s.namespace + ":" + s.Name
 }
 
 func envoyLoginConfig(args *EnvoyLoginArgs) core.EnvoyLoginConfig {
 	c := core.EnvoyLoginConfig{
-		Name: args.Name, Image: args.Image, Replicas: args.Replicas, CPU: args.Cpu, Memory: args.Memory,
+		Name: args.Name, Image: args.Image, Replicas: args.Replicas, CPU: envoyLoginCPU, Memory: envoyLoginMemory,
 		HubTokens:   core.EnvoyLoginHubTokens{Kubernetes: &core.EnvoyLoginKubernetesTokens{Audience: args.NatsAudience}},
 		AuthCallout: *args.AuthCallout.Core(),
 		LoginUser:   core.User{Name: args.LoginUser.Name, NKey: args.LoginUser.NKey},
-		DatabaseID:  args.DatabaseId, RoutesNamespaces: args.RoutesNamespaces,
+		DatabaseID:  args.DatabaseId,
+	}
+	if args.Cpu != nil {
+		c.CPU = *args.Cpu
+	}
+	if args.Memory != nil {
+		c.Memory = *args.Memory
 	}
 	if s := args.Cipher; s != nil {
 		c.Cipher = &core.EnvoyLoginCipher{URL: s.Url, PublicURL: s.PublicUrl, Audience: s.Audience, ExchangeAudience: s.ExchangeAudience, Accounts: s.Accounts}
@@ -103,6 +137,12 @@ func envoyLoginConfig(args *EnvoyLoginArgs) core.EnvoyLoginConfig {
 func envoyLoginSeededInput(args *EnvoyLoginArgs) (string, bool) {
 	type field struct{ path, value string }
 	fields := []field{{"namespace", args.Namespace}, {"secretName", args.SecretName}}
+	if r := args.ProgramRecords; r != nil {
+		fields = append(fields, field{"programRecords.configMapName", r.ConfigMapName}, field{"programRecords.key", r.Key})
+	}
+	for i, namespace := range args.RoutesNamespaces {
+		fields = append(fields, field{fmt.Sprintf("routesNamespaces[%d]", i), namespace})
+	}
 	for i, namespace := range args.MetricsNamespaces {
 		fields = append(fields, field{fmt.Sprintf("metricsNamespaces[%d]", i), namespace})
 	}
@@ -144,14 +184,25 @@ func newEnvoyLoginSettings(args *EnvoyLoginArgs) (envoyLoginSettings, error) {
 	if !dnsSubdomain(args.SecretName) {
 		return envoyLoginSettings{}, core.InputErrorf("secretName", "secretName %q must be the name of a Secret in the component's namespace", args.SecretName)
 	}
+	if r := args.ProgramRecords; r != nil {
+		if !dnsSubdomain(r.ConfigMapName) {
+			return envoyLoginSettings{}, core.InputErrorf("programRecords.configMapName", "programRecords.configMapName %q must be the name of a ConfigMap in the component's namespace", r.ConfigMapName)
+		}
+		if !isSecretKey(r.Key) {
+			return envoyLoginSettings{}, core.InputErrorf("programRecords.key", "programRecords.key %q must be the name of an entry of a ConfigMap: letters, digits, \"-\", \"_\" and \".\"", r.Key)
+		}
+	}
 	if _, _, err := autopilotPodSize(autopilotPod{
 		name:     "a copy",
 		cpuInput: "cpu", memoryInput: "memory",
 		cpu: args.Cpu, memory: args.Memory,
-		defaultCPU: core.EnvoyLoginCPU, defaultMemory: core.EnvoyLoginMemory,
+		defaultCPU: envoyLoginCPU, defaultMemory: envoyLoginMemory,
 		memoryExamples: "1Gi or 1024Mi",
 	}); err != nil {
 		return envoyLoginSettings{}, err
+	}
+	if args.Cipher != nil && len(args.RoutesNamespaces) == 0 {
+		return envoyLoginSettings{}, core.InputErrorf("routesNamespaces", "routesNamespaces is required with cipher: without its namespace Cipher cannot ask for the path of a session")
 	}
 	if err := checkNamespaces("routesNamespaces", args.RoutesNamespaces); err != nil {
 		return envoyLoginSettings{}, err
@@ -159,6 +210,7 @@ func newEnvoyLoginSettings(args *EnvoyLoginArgs) (envoyLoginSettings, error) {
 	s := envoyLoginSettings{
 		EnvoyLoginWorkload: workload, release: args.Name, namespace: args.Namespace, secretName: args.SecretName,
 		routesNamespaces: args.RoutesNamespaces, metricsNamespaces: defaultClusteredHubMetricsNamespaces(),
+		programRecords: args.ProgramRecords,
 	}
 	if len(args.MetricsNamespaces) > 0 {
 		s.metricsNamespaces = args.MetricsNamespaces
@@ -179,6 +231,11 @@ func NewEnvoyLogin(ctx *pulumi.Context, name string, args *EnvoyLoginArgs, opts 
 	if err := ctx.RegisterComponentResource(envoyLoginType, name, comp, opts...); err != nil {
 		return nil, err
 	}
-	comp.ServiceAccount = pulumi.String("system:serviceaccount:" + s.namespace + ":" + s.Name).ToStringOutput()
+	if warning := s.CutWarning(slices.Collect(maps.Keys(args.Settings))); warning != "" {
+		if err := ctx.Log.Warn(warning, &pulumi.LogArgs{Resource: comp}); err != nil {
+			return nil, err
+		}
+	}
+	comp.ServiceAccount = pulumi.String(s.account()).ToStringOutput()
 	return comp, newEnvoyLoginKubernetes(ctx, comp, name, args, s)
 }
