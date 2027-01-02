@@ -370,6 +370,38 @@ issues.noticeCommentInput reply_to_block none refused with 400 INVALID_COMMENT w
 issues.noticeCommentInput suggestion none refused with 400 INVALID_COMMENT whenever present, before it is read
 issues.noticeCommentInput turn none refused with 400 INVALID_COMMENT whenever present, before it is read
 issues.noticeCommentInput visibility none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput actor.act.agent none
+legion.NoticeCommentInput actor.act.run none
+legion.NoticeCommentInput actor.act.scopes[] none
+legion.NoticeCommentInput actor.act.session none
+legion.NoticeCommentInput actor.act.session_proven none
+legion.NoticeCommentInput actor.act.token_id none
+legion.NoticeCommentInput actor.act.token_name none
+legion.NoticeCommentInput actor.id none
+legion.NoticeCommentInput actor.kind none
+legion.NoticeCommentInput actor.origin.cwd none
+legion.NoticeCommentInput actor.origin.host none
+legion.NoticeCommentInput actor.origin.machine none
+legion.NoticeCommentInput actor.origin.pane none
+legion.NoticeCommentInput actor.origin.session_title none
+legion.NoticeCommentInput actor.origin.tmux none
+legion.NoticeCommentInput actor.owner none
+legion.NoticeCommentInput actor.project none
+legion.NoticeCommentInput actor.proven none
+legion.NoticeCommentInput actor.service none
+legion.NoticeCommentInput anchor none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput artifact_refusal none decoded strictly as an integer status and a code of [A-Z0-9_], which holds no hyphen and so no issue key
+legion.NoticeCommentInput ask_id none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput body none
+legion.NoticeCommentInput delivery none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput mentions none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput occurrence none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput quote none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput reply_to none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput reply_to_block none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput suggestion none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput turn none refused with 400 INVALID_COMMENT whenever present, before it is read
+legion.NoticeCommentInput visibility none refused with 400 INVALID_COMMENT whenever present, before it is read
 conversations.ResolveCommentStateInput actor.act.agent none
 conversations.ResolveCommentStateInput actor.act.run none
 conversations.ResolveCommentStateInput actor.act.scopes[] none
