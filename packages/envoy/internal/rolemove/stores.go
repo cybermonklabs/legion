@@ -293,8 +293,8 @@ type Sent struct {
 
 // ReadRequest asks for a side. Small is the list of the small group's roles, which says what belongs to either group.
 // Place lets the listener's side leave out the messages that are done by it. The reading comes from a point of each store
-// that already holds the cutoffs After. Sent are the messages that the mover asks about, each under its name, and under the
-// StoredID of this mover's copy where it can have one.
+// that already holds the cutoffs After. Sent are the messages that the mover asks about, each under every id by which the
+// side can know it: its name, and the StoredID of a copy.
 type ReadRequest struct {
 	Small []string
 	Place rolelease.Place

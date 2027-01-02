@@ -288,5 +288,8 @@ No setting of the searches has it: there a loss of a message's cutoff leaves no 
 - **A leader that has lost messages,** and one that lists a copy and cannot delete it.
   Each leader here has all that was stored. The tests of `internal/rolemove` have both.
 
+- **A copy or a deletion of the mover without an answer.**
+  Each one here lands in its step or never. The tests of `internal/rolemove` have those that land after the move.
+
 - **Texts, projects, principals, ids and sizes.**
   None of them can break one of these properties.

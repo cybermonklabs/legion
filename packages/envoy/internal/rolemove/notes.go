@@ -99,11 +99,13 @@ func (m *mover) start() Decision {
 
 // leftBehind says what senders stored on the side that the group has left, and that waits there unread. That happens after
 // two records that contradicted each other, or if the store went that alone said who serves, and no move has opened a
-// side since. A message that came late and that no server can read stays there too.
+// side since. A message that came late and that no server can read stays there too. One that this mover has carried over does
+// not count, also where the place does not cover it.
 func (m *mover) leftBehind() string {
 	side, count := m.Leaving, 0
 	for _, e := range m.side(side).Messages {
-		if e.Record.Move == 0 && e.End == nil && !outcomeEnds(e) && !(side == rolelease.SideListener && m.Own.Place.Done(e.Sequence, e.At, e.StoredID)) {
+		isDone := side == rolelease.SideListener && m.Own.Place.Done(e.Sequence, e.At, e.StoredID) || slices.Contains(m.Late, nameOf(e))
+		if e.Record.Move == 0 && e.End == nil && !outcomeEnds(e) && !isDone {
 			count++
 		}
 	}
@@ -237,7 +239,7 @@ func (m *mover) begin(g roles.Group) Decision {
 func (m *mover) forget() {
 	m.Cuts, m.Empty, m.Unsure, m.Told, m.Late, m.LateAt = nil, nil, nil, nil, nil, Position{}
 	m.Refused, m.Partial, m.CheckedAt = "", false, time.Time{}
-	m.Asked, m.Former = nil, nil
+	m.Asked, m.Former, m.Open = nil, nil, nil
 }
 
 func (m *mover) now() time.Time { return m.in.Now.UTC().Truncate(time.Millisecond) }
