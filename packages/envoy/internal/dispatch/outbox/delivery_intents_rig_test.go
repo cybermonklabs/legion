@@ -845,7 +845,7 @@ func (l *standInListener) before(ctx context.Context, call envoytest.Call) error
 	if call.Ask != envoytest.AskResolve && call.Ask != envoytest.AskStore {
 		return nil
 	}
-	taken := standInSend{session: call.Send.Session, key: call.Send.Key, attempt: attemptOfFrame(call.Send.Payload)}
+	taken := standInSend{session: call.Send.Session, key: call.Send.Key, attempt: attemptOfFrame(call.Send.Payload), frame: call.Send.Payload}
 	if call.Ask == envoytest.AskStore {
 		if l.answerOf(taken.session) == answersMaybeStored {
 			taken.answered = sendMaybeStored
@@ -882,7 +882,7 @@ func (l *standInListener) landed(_ context.Context, send envoytest.Send) error {
 	if send.Role != "" {
 		return nil
 	}
-	taken := standInSend{session: send.Session, key: send.Key, attempt: attemptOfFrame(send.Payload), answered: sendStored}
+	taken := standInSend{session: send.Session, key: send.Key, attempt: attemptOfFrame(send.Payload), frame: send.Payload, answered: sendStored}
 	if l.lanes.store(send.Session, contracts.AgentSendDedupeKey(send.Session, send.Key), sendOf(send.Key), "") {
 		taken.answered = sendDuplicate
 	}
