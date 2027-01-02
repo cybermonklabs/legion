@@ -427,14 +427,21 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 	if err != nil {
 		return err
 	}
+	var team dispatch.WorkflowSnapshot
 	if local.Tree == "" {
 		if !source.Open || attempt.Report != nil || len(attempt.Launches) != 0 {
 			return nil
 		}
-		return w.giveBackOutsideTask(ctx, client, source, slot, attempt, outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot))
-	}
-	team, err := snapshots.WorkflowSnapshot(ctx, attempt.TeamIssue)
-	if err != nil {
+		if team, err = snapshots.WorkflowSnapshot(ctx, attempt.TeamIssue); err != nil {
+			return err
+		}
+		if local, err = w.adoptOutsideTeamRun(ctx, team, attempt); err != nil {
+			return err
+		}
+		if local.Tree == "" {
+			return w.giveBackOutsideTask(ctx, client, source, slot, attempt, outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot))
+		}
+	} else if team, err = snapshots.WorkflowSnapshot(ctx, attempt.TeamIssue); err != nil {
 		return err
 	}
 	definition := attempt.Definition
@@ -521,6 +528,17 @@ func (w *workflowRuntime) receiveOutsideTask(ctx context.Context, client dispatc
 		}
 	}
 	return false, w.giveBackOutsideTask(ctx, client, source, slot, attempt, id)
+}
+
+func (w *workflowRuntime) adoptOutsideTeamRun(ctx context.Context, team dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) (store.TaskTeam, error) {
+	if !ownPlanStands(team, w.dispatchProject, attempt.TeamRun) {
+		return store.TaskTeam{}, nil
+	}
+	adopted, err := w.bootStore.AdoptTaskTeamRun(ctx, w.dispatchProject, attempt.TeamIssue, attempt.TeamRun)
+	if err != nil || !adopted {
+		return store.TaskTeam{}, err
+	}
+	return store.ReadTaskTeam(ctx, w.pool, w.dispatchProject, attempt.TeamIssue, attempt.TeamRun)
 }
 
 func (w *workflowRuntime) outsideTaskGivenBack(ctx context.Context, grant store.OutsideTaskGrant, id string) (bool, error) {
