@@ -767,6 +767,39 @@ func TestTheLauncherOfAPaneSendsAgainAWaitThatDispatchCannotTakeYet(t *testing.T
 	}
 }
 
+func TestThePaneOfANewRunStartsWhenTheBrokerRefusesTheLoginOfTheRunBefore(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		refused *cipherclient.RefusedError
+		holds   bool
+	}{
+		"a released registration": {refused: &cipherclient.RefusedError{Status: http.StatusBadRequest, Code: "invalid_grant"}},
+		"the broker is down":      {refused: &cipherclient.RefusedError{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}, holds: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			board := newReportBoard(t)
+			m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func(string) (*dispatch.HTTPClient, error) {
+				return dispatch.New(board.URL, 1, refusingTransport{tc.refused}), nil
+			}})
+			ctx, done := context.WithTimeout(t.Context(), 3*time.Second)
+			defer done()
+			why := m.waitForReports(ctx, startMark{})
+			m.takeReports(nil)
+			if held := why != ""; held != tc.holds {
+				t.Errorf("the next start waits: %t (%q), want %t", held, why, tc.holds)
+			}
+			if got := board.reports(); len(got) != 0 {
+				t.Errorf("Dispatch received %q, want nothing: the broker refused the login", got)
+			}
+		})
+	}
+}
+
+type refusingTransport struct{ err error }
+
+func (r refusingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, r.err }
+
 func TestAStartWaitsTwentySecondsForAReportThatNobodyAnswers(t *testing.T) {
 	t.Parallel()
 	gone := newReportBoard(t)

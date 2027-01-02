@@ -196,9 +196,6 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 	return cmd
 }
 
-// paneDispatch is Dispatch with the login of a tmux pane for one session of its agent: where the daemon registered
-// that session for the pane at the secrets broker (AGENT_SECRETS_MACHINE_IDENTITY=pane), a token of that session traded
-// with the pane's key, as a pod's launcher trades one; else the shared token of DISPATCH_TOKEN_FILE.
 func paneDispatch(session string) (*dispatch.HTTPClient, error) {
 	if strings.TrimSpace(os.Getenv(cipherclient.IdentityVar)) == cipherclient.IdentityPane {
 		client, err := cipherclient.NewMachineClient(os.Getenv, session)

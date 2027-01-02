@@ -194,10 +194,6 @@ func (r *Runtime) codexPaneBrokerPairs(token claim.Token, generation uint64) ([]
 	return append(r.paneBroker.pairs("", codexPaneKeyDir(dir, generation)), codexPaneReceiptVar+"="+filepath.Join(dir, paneRegistrationFile)), nil
 }
 
-// paneRegistrar is the machine under which the secrets broker keeps this daemon's pane registrations, which the agent
-// of a launcher pane names when it trades (AGENT_SECRETS_PANE_REGISTRAR). Such a pane opens before its agent chose
-// its conversation, so the daemon learns the registrar once, from a registration of a session and a key made for that
-// alone, which it releases at once.
 func (r *Runtime) paneRegistrar(ctx context.Context, token claim.Token) (string, error) {
 	b := r.paneBroker
 	b.registrarMu.Lock()
@@ -227,9 +223,6 @@ func launchKeyDir(dir string, generation uint64) string {
 	return filepath.Join(dir, "launch-"+strconv.FormatUint(generation, 10))
 }
 
-// writeLaunchKey makes the key of one launch of a launcher pane in a directory of that launch, and removes the keys
-// of the claim's earlier launches. The agent and its launcher trade with it once the daemon has registered the agent's
-// conversation under it (launcherPaneAdoption).
 func (r *Runtime) writeLaunchKey(token claim.Token, generation uint64) (string, error) {
 	if generation == 0 || generation > math.MaxInt64 {
 		return "", errors.New("a launcher pane under dispatch_token_broker requires a positive broker registration generation")
@@ -259,9 +252,6 @@ func (r *Runtime) writeLaunchKey(token claim.Token, generation uint64) (string, 
 	return keyDir, nil
 }
 
-// launcherPaneAdoption answers the broker write for the conversation that the agent of a launcher pane registers: that
-// conversation, under the key of the pane's launch (writeLaunchKey), at the launch's generation. It answers false for
-// every other pane, and for a launcher pane that opened with no key of its own and so holds dispatch_token_file.
 func (r *Runtime) launcherPaneAdoption(adoption runtime.SessionAdoption) (bool, func(context.Context) error, error) {
 	loc := adoption.Locator
 	if r.paneBroker == nil || loc.Runtime != runtime.RuntimeTmux || loc.Tmux == nil || loc.Tmux.Generation == 0 {
