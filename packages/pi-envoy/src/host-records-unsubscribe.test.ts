@@ -1226,14 +1226,15 @@ describe("a person's unsubscribe on the native path", () => {
 
     const keptIn = (host: Host): readonly string[] =>
       FORMS.filter((topic) => followsIn(host.journal().rows)?.topics.includes(topic));
-    const restarted = async (
+    const restartedHost = async (
       label: string,
       first: Host,
       route: (typeof ROUTES)[number],
-      askedAt: number
-    ): Promise<readonly string[]> => {
+      askedAt: number,
+      later = 10 * MINUTE
+    ): Promise<Host> => {
       const kept = await killed(first);
-      setSystemTime(new Date(Date.now() + 10 * MINUTE));
+      setSystemTime(new Date(Date.now() + later));
       const { dispatch, open, reports } = requestingDispatch();
       if (route === "in Dispatch's list")
         open.push({ ...requestNow(), requested_at: new Date(askedAt).toISOString() });
@@ -1252,8 +1253,11 @@ describe("a person's unsubscribe on the native path", () => {
           rowProbe(() => reports.length + library.changes.length > 0)
         );
       await settle();
-      return keptIn(host);
+      return host;
     };
+    const restarted = async (
+      ...restart: Parameters<typeof restartedHost>
+    ): Promise<readonly string[]> => keptIn(await restartedHost(...restart));
 
     test.each(ROUTES)(
       "leaves what the agent followed after it, %s",
@@ -1300,6 +1304,33 @@ describe("a person's unsubscribe on the native path", () => {
           const { host } = await followingOnNative("followed-before", {});
           const askedAt = Date.now() + MINUTE;
           expect(await restarted("followed-before", host, route, askedAt)).toEqual([]);
+        })()
+    );
+
+    test.each([
+      { hours: 73, told: 1 },
+      { hours: 1, told: 0 },
+    ])(
+      "ends what Dispatch's list asks for after $hours hours, and tells the agent $told times",
+      async ({ hours, told }) =>
+        await inRow(async () => {
+          const { host } = await followingOnNative("old-request", {});
+          const askedAt = Date.now() + MINUTE;
+          const back = await restartedHost(
+            "old-request",
+            host,
+            "in Dispatch's list",
+            askedAt,
+            hours * 60 * MINUTE
+          );
+          const words = (): number => back.shown("A person asked to end").length;
+          if (told > 0)
+            await until(
+              "the words about the request",
+              rowProbe(() => words() > 0)
+            );
+          await settle();
+          expect({ kept: keptIn(back), told: words() }).toEqual({ kept: [], told });
         })()
     );
 

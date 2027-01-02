@@ -516,7 +516,13 @@ import {
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 import { FollowSaves } from "../src/follow-saves";
-import { cardIdentity, type HandledOutcome, isCardTag, newCardTag } from "../src/host-records";
+import {
+  cardIdentity,
+  type HandledOutcome,
+  isCardTag,
+  isUnreadRow,
+  newCardTag,
+} from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
   type ControllerWord,
@@ -2580,8 +2586,10 @@ function installCards(
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => {
+      const session = hostSessionID();
+      const isLeft = (): boolean => vars.shuttingDown || hostSessionID() !== session;
       void admission
-        .admit(() => (vars.shuttingDown ? undefined : pi.sendMessage(message, options)))
+        .admit(() => (isLeft() ? undefined : pi.sendMessage(message, options)))
         .catch((error: unknown) =>
           logger.warn("envoy: Oh My Pi refused the wake for unread Envoy messages", {
             error: messageFor(error),
@@ -9538,6 +9546,11 @@ function installMailHarness(
       requireHere() {
         if (!later.sessionOpen(session)) throw withoutPath(vars);
       },
+      isUnread(row) {
+        const context = vars.activeSessionContext;
+        if (!later.sessionOpen(session) || context?.isIdle?.() !== true) return false;
+        return isUnreadRow(context.sessionManager.getBranch?.() ?? [], row);
+      },
       handOn(message) {
         const mail = native();
         if (mail === undefined) throw withoutPath(vars);
@@ -10895,7 +10908,10 @@ function installReconcile(
       }
     }
     handle.check();
-    if (registrationState.inboundOpenVisit() === visit) vars.relay?.followsBack.resolve();
+    if (registrationState.inboundOpenVisit() === visit) {
+      vars.relay?.followsBack.resolve();
+      vars.way?.followsBack.resolve();
+    }
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =
