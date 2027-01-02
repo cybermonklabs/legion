@@ -71,7 +71,6 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	want := &Actors{
 		APIAddress:         "https://substrate.internal.example:8443",
 		APITokenFile:       "/var/run/secrets/substrate-api/token",
-		APIServerName:      "substrate.internal.example",
 		IssueTemplate:      "legion-issue",
 		ControllerTemplate: "legion-controller",
 		WorkerStreamHost:   "stream.demo.legion.internal",
@@ -114,20 +113,12 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 		t.Errorf("Warnings = %q, want none: the daemon runs the block", cfg.Warnings)
 	}
 
-	withTLS, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "    issue_template:",
-		"    api_ca_file: /etc/legion/substrate-ca.pem\n    api_server_name: control.substrate.internal\n    issue_template:")), noEnv)
-	if err != nil {
-		t.Fatalf("a block naming api_ca_file and api_server_name: LoadForValidation: %v", err)
-	}
-	if a := withTLS.Runtime.Actors; a.APICAFile != "/etc/legion/substrate-ca.pem" || a.APIServerName != "control.substrate.internal" {
-		t.Errorf("APICAFile, APIServerName = %q, %q, want the bundle and the name the block names", a.APICAFile, a.APIServerName)
-	}
 	withoutPort, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "https://substrate.internal.example:8443", "https://substrate.internal.example")), noEnv)
 	if err != nil {
 		t.Fatalf("a block naming an api_address with no port: LoadForValidation: %v", err)
 	}
-	if a := withoutPort.Runtime.Actors; a.APIAddress != "https://substrate.internal.example" || a.APIServerName != "substrate.internal.example" {
-		t.Errorf("APIAddress, APIServerName = %q, %q, want the HTTPS origin with no port and its host", a.APIAddress, a.APIServerName)
+	if a := withoutPort.Runtime.Actors; a.APIAddress != "https://substrate.internal.example" {
+		t.Errorf("APIAddress = %q, want the HTTPS origin with no port", a.APIAddress)
 	}
 	withHosts, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "      session_store:", "      github: git.example\n      model_gateway: models.internal:4443\n      session_store:")), noEnv)
 	if err != nil {
@@ -191,8 +182,8 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"no api address", "    api_address: https://substrate.internal.example:8443\n", "", "runtime.actors.api_address is required"},
 		{"no api token file", "    api_token_file: /var/run/secrets/substrate-api/token\n", "", "runtime.actors.api_token_file is required"},
 		{"an api token file that is relative", "/var/run/secrets/substrate-api/token", "substrate-api/token", "runtime.actors.api_token_file must be a clean absolute path"},
-		{"an api CA file that is not clean", "    issue_template:", "    api_ca_file: /etc/legion/../ca.pem\n    issue_template:", "runtime.actors.api_ca_file must be a clean absolute path"},
-		{"an api server name with a port", "    issue_template:", "    api_server_name: control.substrate.internal:443\n    issue_template:", "api_server_name is \"control.substrate.internal:443\", which is not a DNS name"},
+		{"an api CA file, which no deployment sets", "    issue_template:", "    api_ca_file: /etc/legion/ca.pem\n    issue_template:", "unknown key runtime.actors.api_ca_file"},
+		{"an api server name, which no deployment sets", "    issue_template:", "    api_server_name: control.substrate.internal\n    issue_template:", "unknown key runtime.actors.api_server_name"},
 		{"an api audience, which the daemon no longer sends", "    issue_template:", "    api_audience: substrate-api\n    issue_template:", "unknown key runtime.actors.api_audience"},
 		{"a template that is no DNS label", "legion-issue", "Legion_Issue", "issue_template is \"Legion_Issue\", which is not a template name"},
 		{"no controller template", "    controller_template: legion-controller\n", "", "controller_template is required"},

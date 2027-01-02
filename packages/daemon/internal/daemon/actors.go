@@ -130,10 +130,7 @@ type actorFactory struct {
 func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	_ func() bool) (runtime.Runtime, error) {
-	block := f.reads.block
-	client, conn, err := substrate.DialControl(substrate.Control{
-		Origin: block.APIAddress, TokenFile: block.APITokenFile, CAFile: block.APICAFile, ServerName: block.APIServerName,
-	})
+	client, conn, err := substrate.DialControl(substrate.Control{Origin: f.reads.block.APIAddress, TokenFile: f.reads.block.APITokenFile})
 	if err != nil {
 		return nil, fmt.Errorf("dial Agent Substrate at runtime.actors.api_address %s: %w", f.reads.block.APIAddress, err)
 	}

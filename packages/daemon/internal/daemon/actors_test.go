@@ -41,7 +41,7 @@ import (
 
 func testActorsBlock() *config.Actors {
 	return &config.Actors{
-		APIAddress: "https://substrate.legion.example", APITokenFile: "/var/run/secrets/substrate-api/token", APIServerName: "substrate.legion.example",
+		APIAddress: "https://substrate.legion.example", APITokenFile: "/var/run/secrets/substrate-api/token",
 		IssueTemplate: "legion-issue", ControllerTemplate: "legion-controller", WorkerStreamHost: "stream.legion.example",
 		WorkerStreamCAFile: "/etc/legion/worker-stream-ca.pem", SessionDSNFile: "/var/run/legion/session-store/dsn",
 		Env:               map[string]string{"PI_CONFIG_FILES": "/etc/legion/operator.json", "LEGION_MODEL_ROUTE": "gateway"},

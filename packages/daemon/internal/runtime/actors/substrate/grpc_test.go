@@ -8,10 +8,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -908,23 +908,24 @@ func TestDialControlTakesOnlyAnHTTPSOrigin(t *testing.T) {
 
 func TestAnOriginNamesTheTargetAndTheServer(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct{ origin, serverName, target, wantName string }{
-		{"https://substrate.example", "", "substrate.example:443", "substrate.example"},
-		{"https://substrate.example:8443/", "", "substrate.example:8443", "substrate.example"},
-		{"https://10.0.0.7:8443", "control.substrate.example", "10.0.0.7:8443", "control.substrate.example"},
+	for _, c := range []struct{ origin, target, serverName string }{
+		{"https://substrate.example", "substrate.example:443", "substrate.example"},
+		{"https://substrate.example:8443/", "substrate.example:8443", "substrate.example"},
+		{"https://10.0.0.7:8443", "10.0.0.7:8443", "10.0.0.7"},
 	} {
-		target, name, err := controlOrigin(c.origin, c.serverName)
-		if err != nil || target != c.target || name != c.wantName {
-			t.Errorf("controlOrigin(%q, %q) = %q, %q, %v; want %q, %q", c.origin, c.serverName, target, name, err, c.target, c.wantName)
+		target, serverName, err := controlOrigin(c.origin)
+		if err != nil || target != c.target || serverName != c.serverName {
+			t.Errorf("controlOrigin(%q) = %q, %q, %v; want %q, %q", c.origin, target, serverName, err, c.target, c.serverName)
 		}
 	}
 }
 
-// tlsControl serves atefake over TLS with a certificate for host, signed by a CA of the test's
-// own, and answers the address, the PEM bundle of that CA and the authorization each call carried.
-func tlsControl(t *testing.T, host string) (addr, caFile string, seen func() []string) {
+// tlsControl serves atefake over TLS with a certificate for host, from a certificate authority of
+// the test's own, and answers the address, that authority's roots and the authorization each call
+// carried.
+func tlsControl(t *testing.T, host string) (addr string, roots *x509.CertPool, seen func() []string) {
 	t.Helper()
-	cert, _ := serverCertificate(t, host)
+	cert, roots := serverCertificate(t, host)
 	var mu sync.Mutex
 	var got []string
 	_, addr = serve(t, grpc.Creds(credentials.NewServerTLSFromCert(&cert)), grpc.UnaryInterceptor(
@@ -935,8 +936,7 @@ func tlsControl(t *testing.T, host string) (addr, caFile string, seen func() []s
 			mu.Unlock()
 			return handler(ctx, req)
 		}))
-	caFile = writeFile(t, "ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Leaf.Raw})))
-	return addr, caFile, func() []string {
+	return addr, roots, func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(got)
@@ -948,9 +948,9 @@ func tlsControl(t *testing.T, host string) (addr, caFile string, seen func() []s
 // carries the first token.
 func TestEachControlCallSendsTheTokenTheFileHoldsThen(t *testing.T) {
 	t.Parallel()
-	addr, caFile, seen := tlsControl(t, "substrate.example")
+	addr, roots, seen := tlsControl(t, "127.0.0.1")
 	token := writeFile(t, "token", "token-1\n")
-	c, conn, err := DialControl(Control{Origin: "https://" + addr, TokenFile: token, CAFile: caFile, ServerName: "substrate.example"})
+	c, conn, err := DialControl(Control{Origin: "https://" + addr, TokenFile: token, roots: roots})
 	must(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	create(t, c, "infra-13-abcdefgh")
@@ -970,9 +970,9 @@ func TestEachControlCallSendsTheTokenTheFileHoldsThen(t *testing.T) {
 // dial with the token in its file connects, and its call goes through.
 func TestDialControlRefusesAMissingOrEmptyTokenFile(t *testing.T) {
 	t.Parallel()
-	addr, caFile, seen := tlsControl(t, "substrate.example")
+	addr, roots, seen := tlsControl(t, "127.0.0.1")
 	dial := func(token string) (Client, *grpc.ClientConn, error) {
-		return DialControl(Control{Origin: "https://" + addr, TokenFile: token, CAFile: caFile, ServerName: "substrate.example"})
+		return DialControl(Control{Origin: "https://" + addr, TokenFile: token, roots: roots})
 	}
 	for name, c := range map[string]struct{ file, want string }{
 		"a missing file":       {filepath.Join(t.TempDir(), "absent"), "read the daemon's Agent Substrate API token"},
@@ -998,13 +998,15 @@ func TestDialControlRefusesAMissingOrEmptyTokenFile(t *testing.T) {
 	}
 }
 
-// The connection trusts only the roots of its CA file, and the certificate must hold the server
-// name: a dial with the system's roots, or with another server name, fails its handshake, and the
-// server sees no call. A CA file that holds no certificate is refused at the dial. Control: the CA
-// file and the certificate's name connect.
-func TestTheControlConnectionTrustsOnlyItsCAFileAndItsServerName(t *testing.T) {
+// The connection trusts only its roots, the system's outside this package's tests, and the
+// certificate must hold the origin's host: a dial with the system's roots to a server whose
+// authority they do not hold, or to a server whose certificate names another host, fails its
+// handshake, and the server sees no call. Control: the server's own roots and a certificate for the
+// origin's host connect.
+func TestTheControlConnectionTrustsOnlyItsRootsAndTheOriginsHost(t *testing.T) {
 	t.Parallel()
-	addr, caFile, seen := tlsControl(t, "substrate.example")
+	addr, roots, seen := tlsControl(t, "127.0.0.1")
+	otherAddr, otherRoots, otherSeen := tlsControl(t, "substrate.example")
 	token := writeFile(t, "token", "token-1")
 	call := func(c Control) error {
 		client, conn, err := DialControl(c)
@@ -1015,25 +1017,19 @@ func TestTheControlConnectionTrustsOnlyItsCAFileAndItsServerName(t *testing.T) {
 		_, err = client.CreateActor(t.Context(), space, "infra-17-"+strings.ToLower(rand.Text()[:8]), issue, newRequestID(t))
 		return err
 	}
-	good := Control{Origin: "https://" + addr, TokenFile: token, CAFile: caFile, ServerName: "substrate.example"}
-	if err := call(good); err != nil {
-		t.Fatalf("control: a call with the CA file and the certificate's name = %v, want it through", err)
+	if err := call(Control{Origin: "https://" + addr, TokenFile: token, roots: roots}); err != nil {
+		t.Fatalf("control: a call with the server's roots to a certificate for the origin's host = %v, want it through", err)
 	}
 	for name, c := range map[string]Control{
-		"the system's roots":   {Origin: good.Origin, TokenFile: token, ServerName: good.ServerName},
-		"another server name":  {Origin: good.Origin, TokenFile: token, CAFile: caFile, ServerName: "other.example"},
-		"the address for name": {Origin: good.Origin, TokenFile: token, CAFile: caFile},
+		"the system's roots": {Origin: "https://" + addr, TokenFile: token},
+		"a certificate for another host than the origin's": {Origin: "https://" + otherAddr, TokenFile: token, roots: otherRoots},
 	} {
 		if err := call(c); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "certificate") {
 			t.Errorf("a call with %s = %v, want a handshake that fails on the certificate", name, err)
 		}
 	}
-	if got := seen(); len(got) != 1 {
-		t.Fatalf("Agent Substrate saw %d calls, want only the control's: a failed handshake sends nothing", len(got))
-	}
-	notPEM := writeFile(t, "ca.pem", "no certificate here\n")
-	if _, _, err := DialControl(Control{Origin: good.Origin, TokenFile: token, CAFile: notPEM}); err == nil || !strings.Contains(err.Error(), "holds no PEM certificate") {
-		t.Errorf("DialControl with a CA file that holds no certificate = %v, want a refusal", err)
+	if got, other := seen(), otherSeen(); len(got) != 1 || len(other) != 0 {
+		t.Fatalf("the servers saw %d and %d calls, want only the control's: a failed handshake sends nothing", len(got), len(other))
 	}
 }
 
@@ -1083,11 +1079,15 @@ func serverCertificate(t *testing.T, host string) (tls.Certificate, *x509.CertPo
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: host},
-		DNSNames:     []string{host},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		template.IPAddresses = []net.IP{ip}
+	} else {
+		template.DNSNames = []string{host}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	must(t, err)

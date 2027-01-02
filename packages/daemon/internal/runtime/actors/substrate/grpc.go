@@ -48,57 +48,41 @@ func NewReader(conn grpc.ClientConnInterface) Reader {
 }
 
 // Control is where the daemon reaches Agent Substrate's Control API, and how: Origin is its HTTPS
-// origin; TokenFile holds the bearer token each call carries; CAFile is the PEM bundle of the only
-// roots trusted for the API, the system's roots when empty; and ServerName is the name the API's
-// certificate must hold, the origin's host when empty.
+// origin, whose host the API's certificate must hold, from a certificate authority of the system's
+// roots; TokenFile holds the bearer token each call carries.
 type Control struct {
-	Origin     string
-	TokenFile  string
-	CAFile     string
-	ServerName string
+	Origin    string
+	TokenFile string
+
+	roots *x509.CertPool // the roots trusted for the API in this package's tests; the system's when nil
 }
 
 // DialControl connects to Agent Substrate's Control API over TLS. Each call carries the bearer
 // token that the token file holds then, less the white space around it, so a token rotated in
 // place is sent from the next call; a call while the file is missing or empty fails with
-// Unavailable before anything is sent. The dial refuses a token file that is missing or empty, and
-// a CA file that holds no certificate. The token reaches only the API, never an actor. The caller
-// closes the connection.
+// Unavailable before anything is sent. The dial refuses a token file that is missing or empty. The
+// token reaches only the API, never an actor. The caller closes the connection.
 func DialControl(c Control) (Client, *grpc.ClientConn, error) {
-	target, serverName, err := controlOrigin(c.Origin, c.ServerName)
+	target, serverName, err := controlOrigin(c.Origin)
 	if err != nil {
 		return nil, nil, err
 	}
 	if _, err := readToken(c.TokenFile); err != nil {
 		return nil, nil, err
 	}
-	var roots *x509.CertPool
-	if c.CAFile != "" {
-		bundle, err := os.ReadFile(c.CAFile)
-		if err != nil {
-			return nil, nil, fmt.Errorf("read the Agent Substrate API's CA file: %w", err)
-		}
-		roots = x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(bundle) {
-			return nil, nil, fmt.Errorf("the Agent Substrate API's CA file %s holds no PEM certificate", c.CAFile)
-		}
-	}
-	return dialControl("dns:///"+target, serverName, roots, tokenFile{path: c.TokenFile})
+	return dialControl("dns:///"+target, serverName, c.roots, tokenFile{path: c.TokenFile})
 }
 
-func controlOrigin(origin, serverName string) (target, name string, err error) {
+func controlOrigin(origin string) (target, serverName string, err error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return "", "", errors.New("the Agent Substrate API address must be an HTTPS origin")
-	}
-	if serverName == "" {
-		serverName = u.Hostname()
 	}
 	target = u.Host
 	if u.Port() == "" {
 		target += ":443"
 	}
-	return target, serverName, nil
+	return target, u.Hostname(), nil
 }
 
 // tokenFile is the per-call credential of the Control API: the bearer token its file holds at
