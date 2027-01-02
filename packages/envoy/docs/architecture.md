@@ -5900,10 +5900,10 @@ The wake of a stored message is tried again at each later delivery of that messa
 The sweep's role wake has one try, and the next sweep raises it again.
 
 A wake of a session whose registry entry the listener could not read waits too, while a project is private or the listener holds no list, because the session can be a private project's (`wakeStore.waitsForEntry`).
-The listener stores nothing of it, and reads the entry again at each later try.
+The listener stores nothing of it, and reads the entry again at each later try, unless a failed read of the last 5 s still stands (`unreadEntryStands`, below).
 A kept report waits 30 s for the entry (`wakeEntryWait`) and goes at its next try after that, or when the listener stops.
 The wake of a stored message waits until the last try of that message.
-The try of a kept wake that gives up reads the entry once more.
+The try of a kept wake that gives up reads the entry once more, unless such a failed read stands.
 After that the wake goes on the shared subject alone, with the session's id and no topic of a private project, so the session's own daemon still gets it.
 An entry that does not decode or names no project token tells no project at a later read either, and a registry that is not open can stay so for good, so such a wake goes there at once.
 
@@ -5931,6 +5931,8 @@ Each listener reads a followed-topic wake's session entry at most once in each f
 It does not keep a failed read on which a wake waits, so a later message reads the entry again.
 While a project can be private, one failed read answers for the entry of every wake's session for 5 s (`unreadEntryStands`).
 In that time no wake reads the registry, and the durable sends a message to a stopped agent back before it offers the message to a daemon, save at the message's last try.
+A wake's last try makes no read of its own either while the failed read stands: the wake then goes on the shared subject.
+A message sent back in that time comes again after its usual wait, 60 s for an agent's message and 30 s for a followed topic's, also where a read of its own would have answered.
 So a registry that does not answer holds the durable's handler, and the pass over the kept reports, for one read in that time and not for one read of each wake.
 
 A wake of no project the listener knows goes on `notifications.legion.wake` alone, except one whose role names a private project, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
