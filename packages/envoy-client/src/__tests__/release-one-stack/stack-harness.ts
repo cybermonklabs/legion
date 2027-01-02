@@ -47,8 +47,9 @@ import {
   ownPluginCopy,
   type RecordedRequest,
   type RecordingProxy,
-  type RelayFrameHold,
   readsOutsideLists,
+  type SessionBroker,
+  type SessionFrameHold,
   type SessionStack,
   type StubModel,
   shellStep,
@@ -57,7 +58,8 @@ import {
   startListenerIdentity,
   startOmpSession,
   startRecordingProxy,
-  startRelayFrameHold,
+  startSessionBroker,
+  startSessionFrameHold,
   startStubModel,
   watchAgentStream,
 } from "../../../test/release-one-stack";
@@ -73,6 +75,7 @@ export const {
 } = process.env;
 export const PERSON = "alice";
 export const PROJECT = "STACK";
+const ROLLOUT_PROJECT = "ROLL";
 export const DESK = "session-release-one-desk";
 export const BROWSER_ROW =
   "c-direct-post: a person's Send from the Agents page reaches the stack's session";
@@ -140,7 +143,6 @@ interface LaneSetup {
   readonly claimant?: string;
   readonly reviewer?: string;
   readonly baseProcess?: boolean;
-  readonly olderPlugins?: boolean;
 }
 
 const LANES = {
@@ -168,7 +170,6 @@ const LANES = {
   "base-first": { baseFirst: true, claudeRows: true },
   "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },
   "base-first-rollout-moved": { baseFirst: true, ompRows: true, frames: true },
-  "older-plugins": { omp: ["O"], claude: ["K"], olderPlugins: true },
   "delivery-id": { omp: ["F"], listenerProxy: true, issue: true },
 } satisfies Record<string, LaneSetup>;
 
@@ -238,12 +239,13 @@ export function createStackHarness(lane: Lane) {
   const dispatchServer = useDispatchServerBuild();
   const cleanup: Cleanup = [];
   let hostBroker: HostBroker | undefined;
+  let sessionBroker: SessionBroker | undefined;
   let identity: ListenerIdentity | undefined;
   let envoy: EnvoyStack | undefined;
   let stack: DispatchStack | undefined;
   let proxy: RecordingProxy | undefined;
   let envoyProxy: RecordingProxy | undefined;
-  let natsProxy: RelayFrameHold | undefined;
+  let natsProxy: SessionFrameHold | undefined;
   let model: StubModel | undefined;
   let frames: FrameCapture | undefined;
   let sessionStack: SessionStack | undefined;
@@ -646,7 +648,7 @@ export function createStackHarness(lane: Lane) {
       await gate.promise;
       return release;
     });
-    const view = await watchAgentStream(running(envoy, "the Envoy stack").natsUrl, s.sid);
+    const view = await watchAgentStream(running(envoy, "the Envoy stack"), s.sid);
     try {
       await s.prompt(prompt);
       const turnId = await until(`${s.label}'s held turn on its live view`, () =>
@@ -730,6 +732,7 @@ export function createStackHarness(lane: Lane) {
       natsUrl: running(envoy, "the Envoy stack").natsUrl,
       ...(DISPATCH_RELEASE_ONE_WEB_DIST ? { webDist: DISPATCH_RELEASE_ONE_WEB_DIST } : {}),
       env: {
+        ...dispatchHubUser(),
         ENVOY_URL: listenerUrl,
         ENVOY_ACCOUNT_TOKEN_FILE: running(identity, "the listener identity").tokenFile,
         DISPATCH_SIGNING_KEY: fixtureSecret("sig"),
@@ -773,7 +776,7 @@ export function createStackHarness(lane: Lane) {
     );
     const release1 = personAt(release1Process.url);
     const issue = await phase("S5 rollout project and issue", () =>
-      issueAt(release1, "ROLL", "Roll release 1 out beside the base")
+      issueAt(release1, ROLLOUT_PROJECT, "Roll release 1 out beside the base")
     );
     const proxy = await phase("S5 Dispatch recording proxy", () =>
       startRecordingProxy(() => release1Process.url)
@@ -798,10 +801,17 @@ export function createStackHarness(lane: Lane) {
     };
   }
 
+  const dispatchHubUser = (): { readonly NATS_NKEY_SEED_FILE: string } => ({
+    NATS_NKEY_SEED_FILE: running(envoy?.seedFile, "the Envoy stack's own user"),
+  });
+
   const sessionStackAt = (dispatchUrl: string, token = fixtureSecret("dsp")): SessionStack => ({
     envoyUrl: running(envoy, "the Envoy stack").envoyUrl,
     envoyToken: running(identity, "the listener identity").sessionToken,
-    natsUrl: natsProxy?.url ?? running(envoy, "the Envoy stack").natsUrl,
+    nativeEnv: {
+      ENVOY_NATIVE_NATS_URL: natsProxy?.url ?? running(envoy, "the Envoy stack").natsUrl,
+      ...running(sessionBroker, "the sessions' broker stand-in").env,
+    },
     dispatchUrl,
     token,
     model: stand(),
@@ -857,20 +867,11 @@ export function createStackHarness(lane: Lane) {
       const scratchPlugin = path.join(scratch, "pi-envoy-plugin");
       const runfile = path.join(
         running(process.env["TEST_SRCDIR"], "TEST_SRCDIR"),
-        setup.olderPlugins
-          ? path.dirname(
-              running(
-                process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST"],
-                "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST"
-              )
-            )
-          : path.join(
-              running(
-                process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"],
-                "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"
-              ),
-              "package"
-            )
+        running(
+          process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"],
+          "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"
+        ),
+        "package"
       );
       copies.push(async () => {
         piEnvoy = await phase("pi-envoy plugin copy", async () =>
@@ -884,16 +885,10 @@ export function createStackHarness(lane: Lane) {
           "LEGION_TEST_CLAUDE names no Claude Code binary; the stack's sessions need one"
         );
       }
-      const runfile = setup.olderPlugins
-        ? path.join(
-            running(process.env["TEST_SRCDIR"], "TEST_SRCDIR"),
-            running(
-              process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST"],
-              "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST"
-            ),
-            ".."
-          )
-        : running(process.env["RELEASE_ONE_CLAUDE_PLUGIN"], "RELEASE_ONE_CLAUDE_PLUGIN");
+      const runfile = running(
+        process.env["RELEASE_ONE_CLAUDE_PLUGIN"],
+        "RELEASE_ONE_CLAUDE_PLUGIN"
+      );
       copies.push(async () => {
         plugin = await phase("Claude Code plugin copy", () =>
           ownPluginCopy(runfile, path.join(scratch, "claude-plugin"))
@@ -963,23 +958,28 @@ export function createStackHarness(lane: Lane) {
 
   async function startServers(): Promise<void> {
     identity = await phase("listener identity", () => startListenerIdentity(scratch));
-    envoy = await phase("Envoy stack", () =>
+    const broker = await phase("sessions' broker stand-in", () =>
+      startSessionBroker(scratch, [PROJECT, ROLLOUT_PROJECT])
+    );
+    sessionBroker = broker;
+    const hub = await phase("Envoy stack", () =>
       startEnvoyStack({
         work: envoyDirectory,
         listenerEnv: running(identity, "the listener identity").listenerEnv,
+        native: { introspect: broker.introspect },
+        privateProjectsSynced: true,
       })
     );
+    envoy = hub;
     model = await phase("stub model", () => startStubModel());
     if (setup.frames) {
-      frames = await phase("frame capture", () =>
-        captureFrames(running(envoy, "the Envoy stack").natsUrl)
-      );
+      frames = await phase("frame capture", () => captureFrames(hub));
     }
     if (setup.baseFirst) return;
 
-    if (!setup.olderPlugins) answerDirectPosts(model);
+    answerDirectPosts(model);
     if (setup.rewriteDefine) answerRewriteAndDefine(model);
-    const listenerUrl = envoy.envoyUrl;
+    const listenerUrl = hub.envoyUrl;
     if (setup.listenerProxy) {
       envoyProxy = await phase("listener recording proxy", () =>
         startRecordingProxy(() => listenerUrl, {
@@ -997,9 +997,8 @@ export function createStackHarness(lane: Lane) {
       );
     }
     if (setup.frameHold) {
-      const { natsHostPort } = envoy;
       natsProxy = await phase("session NATS proxy", () =>
-        startRelayFrameHold(natsHostPort, heldFrames)
+        startSessionFrameHold(hub.natsHostPort, heldFrames)
       );
     }
     const server = await phase("declared Dispatch binary", dispatchServer);
@@ -1008,9 +1007,10 @@ export function createStackHarness(lane: Lane) {
         work: directories.stack,
         server,
         identity: "cookie-dev-signin",
-        natsUrl: running(envoy, "the Envoy stack").natsUrl,
+        natsUrl: hub.natsUrl,
         ...(DISPATCH_RELEASE_ONE_WEB_DIST ? { webDist: DISPATCH_RELEASE_ONE_WEB_DIST } : {}),
         env: {
+          ...dispatchHubUser(),
           ENVOY_URL: envoyProxy?.url ?? listenerUrl,
           ENVOY_ACCOUNT_TOKEN_FILE: running(identity, "the listener identity").tokenFile,
           ...(setup.baseProcess ? { DISPATCH_DEV_SIGNIN_SHARED_KEY: fixtureSecret("signin") } : {}),
@@ -1042,6 +1042,7 @@ export function createStackHarness(lane: Lane) {
       await envoy?.stop();
       await model?.stop();
       await identity?.stop();
+      await sessionBroker?.stop();
       await hostBroker?.stop();
     });
     const now = performance.now();

@@ -99,7 +99,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
         return [{ type: "text", text: "Stopped." }];
       });
       await s.settled();
-      const view = await watchAgentStream(running(envoy, "the Envoy stack").natsUrl, s.sid);
+      const view = await watchAgentStream(running(envoy, "the Envoy stack"), s.sid);
       try {
         const held = await directPost(s.sid, { body: first });
         answered.add(held.id);
@@ -159,7 +159,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
         const id = post.id;
         expect((await attemptsOf(id))[0]?.state).toBe("pending");
 
-        await publishForgedPost(running(envoy, "the Envoy stack").natsUrl, s.sid, id, forged);
+        await publishForgedPost(running(envoy, "the Envoy stack"), s.sid, id, forged);
 
         await until(
           "S's take of the post through the forged frame",

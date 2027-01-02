@@ -743,10 +743,6 @@ envoy_bun_test(
 
 _RELEASE_ONE_BASE = "//packages/envoy/scripts:dispatch_release_one_base_release"
 
-_RELEASE_ONE_OLDER_PI_ENVOY = "@pi_envoy_33_5_5//"
-
-_RELEASE_ONE_OLDER_CLAUDE = "@claude_envoy_18_2_13//"
-
 cc_binary(
     name = "release_one_chromium_netlink.so",
     srcs = ["//packages/dispatch:e2e/chromium-netlink.c"],
@@ -875,12 +871,7 @@ _RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live
             "//packages/dispatch:e2e/agents-direct-post.e2e.ts",
             "//packages/dispatch:e2e_harness_data",
             ":release_one_chromium_netlink.so",
-        ] if lane.endswith("/browser.live.test.ts") else []) + ([
-            _RELEASE_ONE_OLDER_CLAUDE + ":package.json",
-            _RELEASE_ONE_OLDER_CLAUDE + ":plugin",
-            _RELEASE_ONE_OLDER_PI_ENVOY + ":package.json",
-            _RELEASE_ONE_OLDER_PI_ENVOY + ":plugin",
-        ] if lane.endswith("/older-plugins.live.test.ts") else []),
+        ] if lane.endswith("/browser.live.test.ts") else []),
         deadline = 60,
         directory = "packages/envoy-client",
         env = _RELEASE_ONE_STACK_ENV | ({
@@ -889,10 +880,7 @@ _RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN": "$(rlocationpath :release_one_codex_plugin)",
         } if lane in _RELEASE_ONE_CODEX_LANES else {}) | ({
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CHROMIUM_NETLINK": "$(rlocationpath :release_one_chromium_netlink.so)",
-        } if lane.endswith("/browser.live.test.ts") else {}) | ({
-            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_CLAUDE,
-            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_PI_ENVOY,
-        } if lane.endswith("/older-plugins.live.test.ts") else {}),
+        } if lane.endswith("/browser.live.test.ts") else {}),
         overlay = API_GENERATED,
         services = _DISPATCH_SERVICES,
         tags = [
