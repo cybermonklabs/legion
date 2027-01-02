@@ -470,6 +470,7 @@ exec "${listen[@]}" env \
   "${iap_env[@]}" \
   DISPATCH_IDENTITY="$identity" \
   DISPATCH_INSECURE_COOKIE=1 \
+  DISPATCH_OPEN_DOCUMENTS_LIMIT=1250000 \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
   "${nats_env[@]}" \
   "${port_env[@]}" \
