@@ -912,8 +912,7 @@ const SELF_POSTED_CHECKS = `${DISPATCH_WRITTEN_CHECKS.slice(0, -1).join(", ")} o
 
 const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
-  "To add or change ci_check when a result already exists, write a new check with a new ID. " +
-  "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
+  "A check that already holds results can take ci_check: the results recorded before stay in its history and do not stand for its new words, and CI proves it from then on. " +
   "Use a specific job name, not ci, not a check that Dispatch's or Legion's own processes post " +
   `(${SELF_POSTED_CHECKS}), ` +
   "and not ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +

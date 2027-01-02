@@ -360,10 +360,11 @@ func TestTheSettlerSetsNoListingRequest(t *testing.T) {
 // answers the results read with c2 failing: c1 (go-checks) passes from run 81, as in the routes; c2
 // (lint), which the gap touches, reads record_undecided, with a pass that stands unknown for that
 // reason and the routes' detail, where the routes read it read_failed; and the merge bot leaves the
-// pull request out for its issue's results. Control on the same record: once suite 82 completes, c2
-// passes, the gate reads the issue's results passed and the bot finds the pull request ready.
-// GitHub is asked for no CI. Mutants: the gate reading the record past Deps.CIEvidence (the
-// counting reader sees no read of the gate's; fails) or another record (c1 does not pass; fails).
+// pull request out with its checks not read, since its one failing check is record_undecided.
+// Control on the same record: once suite 82 completes, c2 passes, the gate reads the issue's
+// results passed and the bot finds the pull request ready. GitHub is asked for no CI. Mutants: the
+// gate reading the record past Deps.CIEvidence (the counting reader sees no read of the gate's;
+// fails) or another record (c1 does not pass; fails).
 func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -433,8 +434,8 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 		}
 	}
 	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)
-	if _, readiness := r.readinessAt(t, apitest.HeadCommit, 70); readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
-		t.Fatalf("the bot reads %+v, want the pull request left out for its issue's results", readiness)
+	if _, readiness := r.readinessAt(t, apitest.HeadCommit, 70); readiness != (mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}) {
+		t.Fatalf("the bot reads %+v, want the pull request left out with its checks not read", readiness)
 	}
 
 	apitest.DeliverCIRuns(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(82, "lint", "success")})

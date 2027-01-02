@@ -183,7 +183,9 @@ App, a required `Dispatch verification` never passes.
 The window's own lists of a head's failed, passed and running checks, its CI settlement for direct
 issue results, count no commit status named for a check that Dispatch's or Legion's own processes
 post (`Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`,
-`merge-window` or `merge-bot`): only that check's run does.
+`merge-window` or `merge-bot`): only that check's run does. The admission, the running holder and
+the bot's proof at a staging commit count no such status either, at the head or the test merge: a
+required check of one of those names passes, runs or takes the test merge's result only by its run.
 The bot omits `merge-bot` from its own App and `merge-window` from Dispatch's own App, which the
 window posts it with, and only for admission; the window's readiness omits them the same way, so a
 held pull request's own failed `merge-window` run does not make it unready. Both required checks

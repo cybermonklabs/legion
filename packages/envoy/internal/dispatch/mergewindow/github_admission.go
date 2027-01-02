@@ -157,7 +157,7 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 			return Readiness{Failed: name, Reason: "the required check " + name + " has no App pin", Copied: true}
 		}
 		checks := o.HeadChecks.Contexts
-		if slices.ContainsFunc(o.MergeChecks.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name }) {
+		if holdsGitHubEvidence(o.MergeChecks.Contexts, name) {
 			if headCIOK {
 				if why := requiredGitHubCheck(name, pins, 0, checks); why != "" {
 					return Readiness{Failed: name, Reason: "the required check " + name + " on the pull request head " + why, Copied: true}
@@ -196,7 +196,7 @@ func requiredGitHubCheck(name string, pins []int64, ownApp int64, checks []GitHu
 	}
 	found := false
 	for _, check := range checks {
-		if check.Name != name {
+		if check.Name != name || !gitHubEvidence(check) {
 			continue
 		}
 		found = true
@@ -214,6 +214,20 @@ func requiredGitHubCheck(name string, pins []int64, ownApp int64, checks []GitHu
 		return "has no passing result"
 	}
 	return ""
+}
+
+// gitHubEvidence reports whether check can stand for its name: a commit status (Run 0) named for a
+// check that Dispatch's or Legion's own processes post (checknames.DispatchWritten) cannot, since
+// only that check's run counts (spec R32, R11e). Any other check run or commit status can.
+func gitHubEvidence(check GitHubCheckEvidence) bool {
+	return check.Run > 0 || !checknames.DispatchWritten(check.Name)
+}
+
+// holdsGitHubEvidence reports whether checks hold a context of name that can stand for it
+// (gitHubEvidence): where the test merge holds one, the admission reads the test merge's checks in
+// place of the head's.
+func holdsGitHubEvidence(checks []GitHubCheckEvidence, name string) bool {
+	return slices.ContainsFunc(checks, func(c GitHubCheckEvidence) bool { return c.Name == name && gitHubEvidence(c) })
 }
 
 func supersedesGitHubCheck(a, b GitHubCheckEvidence) bool {
