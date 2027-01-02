@@ -61,7 +61,7 @@ for (const stops of [1, 3]) {
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
       if (!path.startsWith("/api/v2/definitions/")) return;
-      if (!path.endsWith("/stream")) completionReads.add(request);
+      if (request.headers().accept !== "text/event-stream") completionReads.add(request);
     });
     page.on("requestfinished", (request) => completionReads.delete(request));
     page.on("requestfailed", (request) => completionReads.delete(request));
@@ -82,8 +82,10 @@ for (const stops of [1, 3]) {
       expect(created.status()).toBe(201);
       const { id } = (await created.json()) as { id: string };
       expect(id).toEqual(expect.any(String));
-      const streamPath = `/api/v2/definitions/${id}/stream`;
-      const proxiedStreams = () => routedRequests("GET", streamPath);
+      const proxiedStreams = async () =>
+        (await routedRequests("GET", `/api/v2/definitions/${id}`)).filter(
+          ({ accept }) => accept === "text/event-stream"
+        );
       let advancedMs = 0;
       let owner: DispatchProcess = "a";
       let stopped: DispatchProcess | undefined;

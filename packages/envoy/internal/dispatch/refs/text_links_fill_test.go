@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -88,6 +89,7 @@ func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 		}
 		w.save(t, orphans, 20)
 	})
+	var race raceOfWrites
 	saved := make(chan error, 1)
 	stop := make(chan struct{})
 	go func() {
@@ -99,7 +101,7 @@ func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 				return
 			default:
 			}
-			if err := w.writeRandomly(t.Context(), random); err != nil {
+			if err := race.goesOn(w.writeRandomly(t.Context(), random)); err != nil {
 				saved <- err
 				return
 			}
@@ -108,7 +110,7 @@ func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 				if err == nil {
 					_, err = sweepOrphans(t.Context(), w.database.Pool)
 				}
-				if err != nil {
+				if err := race.goesOn(err); err != nil {
 					saved <- err
 					return
 				}
@@ -116,14 +118,17 @@ func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 		}
 	}()
 	for range 3 {
-		w.links = &TextLinks{}
+		w.links = NewTextLinks(slog.New(slog.DiscardHandler))
 		w.beginFill(t)
-		w.mustRun(t)
+		if err := againAfterDeadlocks(func() error { return w.steps.Run(t.Context()) }); err != nil {
+			t.Fatalf("fill text_links beside the saves: %v", err)
+		}
 	}
 	close(stop)
 	if err := testwait.Receive(t, "the saves beside the fill", saved); err != nil {
 		t.Errorf("save beside the fill: %v", err)
 	}
+	race.requireFewDeadlocks(t, "the saves and the sweeps")
 	w.mustRun(t)
 	if counts := w.requireEqual(t, "after three fills beside saves"); counts["links"] == 0 {
 		t.Errorf("no link stood at the end")
@@ -169,12 +174,12 @@ func TestTheFillLeavesATextToAnotherRoundWhereItCannotHoldIt(t *testing.T) {
 	w.requireEqual(t, "after both texts were copied again")
 }
 
-// A rebuild of the links of a direct message can write refs alone, and so without the row of the message.
-// It has written a row of text_links that the job writes too, and its commit waits. The job then gives the
-// message back, so that an edit of it goes on.
+// A writer that holds neither a direct message nor one of its links, as no writer of the server is, has written a
+// row of text_links that the job writes too, and its commit waits. The job then gives the message back, so that an
+// edit of it goes on.
 //
-// Control: a job with no limit on its wait holds the message until the rebuild ends.
-func TestTheJobGivesAMessageBackThatARebuildHoldsUp(t *testing.T) {
+// Control: a job with no limit on its wait holds the message until the other writer ends.
+func TestTheJobGivesAMessageBackThatAnotherWriterHoldsUp(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name    string
@@ -194,20 +199,20 @@ func TestTheJobGivesAMessageBackThatARebuildHoldsUp(t *testing.T) {
 				w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-1')`, direct.ID)
 			})
 			test.prepare(t, w, direct.ID)
-			rebuild := w.begin(t)
-			w.exec(t, rebuild, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-2')`, direct.ID)
-			w.exec(t, rebuild, `set constraints all immediate`)
+			other := w.begin(t)
+			w.exec(t, other, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-2')`, direct.ID)
+			w.exec(t, other, `set constraints all immediate`)
 			ended := make(chan error, 1)
 			go func() { ended <- w.steps.Run(t.Context()) }()
-			if err := testwait.Receive(t, "the job beside the rebuild", ended); err != nil {
-				t.Fatalf("the job beside the rebuild: %v", err)
+			if err := testwait.Receive(t, "the job beside the other writer", ended); err != nil {
+				t.Fatalf("the job beside the other writer: %v", err)
 			}
 			if open, want := w.open(t), []string{"message " + direct.ID + " to_build locked"}; !slices.Equal(open, want) {
-				t.Errorf("beside the rebuild table_copy_open holds %q, want %q", open, want)
+				t.Errorf("beside the other writer table_copy_open holds %q, want %q", open, want)
 			}
-			w.commit(t, rebuild)
+			w.commit(t, other)
 			w.mustRun(t)
-			w.requireEqual(t, "behind the rebuild")
+			w.requireEqual(t, "behind the other writer")
 		})
 	}
 }

@@ -1490,10 +1490,11 @@ func TestAMergedPullRequestsKeptFormerHeadIsNotReadAsOpen(t *testing.T) {
 
 // pushWhileLocked starts a push of repository's pull request number from before to after (pushTo)
 // on a goroutine of its own, from a hook that holds the lock of the pull request's head
-// (writeUnderHeadLock), and returns once a session of this test's database waits on an advisory
-// lock -- the push queued behind the one the hook holds -- or once the push has committed, which
-// that lock would not let it do. It answers whether the push had committed (early), and the
-// channel the push's error arrives on. Its one bound is the test binary's deadline.
+// (writeUnderHeadLock), and returns once the push waits for its turn in memory, or a session of
+// this test's database waits on an advisory lock -- the push queued behind the one the hook
+// holds -- or once the push has committed, which that lock would not let it do. It answers whether
+// the push had committed (early), and the channel the push's error arrives on. Its one bound is the
+// test binary's deadline.
 func (h *harness) pushWhileLocked(repository string, number int64, before, after string) (early bool, done <-chan error) {
 	h.t.Helper()
 	pushed := make(chan error, 1)
@@ -1508,7 +1509,7 @@ func (h *harness) pushWhileLocked(repository string, number int64, before, after
 			return 0, true
 		default:
 		}
-		waiting := h.advisoryLockWaiters()
+		waiting := storetest.WritersInMemory(h.t, h.pool) + h.advisoryLockWaiters()
 		return waiting, waiting > 0
 	})
 	select {
@@ -1811,6 +1812,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 	t.Run("an expired head whose rerun runs is written with no mark of the pass", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, verdictAppID)
+		h.clockAt(h.ciClock.Now())
 		h.besideAListenerThatMarksRecords()
 		pull := head(35)
 		h.listHeads(pull)
@@ -1829,6 +1831,15 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		h.requireMarks(mark, map[string]int{}, "a recovery that writes a record")
 		if row := h.ciRow(gitHubRepository, pull.number); !row.expiresWithin(55*time.Minute, 65*time.Minute) {
 			t.Fatalf("the recovered head is %+v, want the new record's expiry", row)
+		}
+
+		h.expireRecord(gitHubRepository, pull.number, pull.sha)
+		sent := h.github.count()
+
+		h.pass()
+
+		if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+			t.Fatalf("the pass after the record expired again, inside the head's wait, read the head's check runs %d times, want once: the expiry ends the wait", len(asked))
 		}
 	})
 

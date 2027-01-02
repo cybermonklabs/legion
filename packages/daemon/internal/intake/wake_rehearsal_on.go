@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -43,31 +44,29 @@ func readOwnerFaults(path string) ([]byte, error) {
 	return data, nil
 }
 
-func (h *wakeHolds) names(message jetstream.Msg, metadata *jetstream.MsgMetadata) bool {
+func (h *wakeHolds) lines(message jetstream.Msg) map[faultLine]bool {
 	data, err := readOwnerFaults(h.file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false
+		return nil
 	}
 	if err != nil {
-		logMessage(h.logger, slog.LevelError, "intake: could not read OWNER_FAULTS_FILE, so it holds no message", message, "file", h.file, "error", err)
-		return false
+		logMessage(h.logger, slog.LevelError, "intake: could not read OWNER_FAULTS_FILE, so no fault line applies", message, "file", h.file, "error", err)
+		return nil
 	}
-	named := false
-	for line := range strings.Lines(string(data)) {
-		fields := strings.Fields(line)
-		if len(fields) != 2 || fields[0] != holdWakeFault {
+	lines := map[faultLine]bool{}
+	for text := range strings.Lines(string(data)) {
+		fields := strings.Fields(text)
+		if len(fields) != 2 || !slices.Contains(wakeFaults, fields[0]) {
 			continue
 		}
-		name := fields[1]
-		if _, allowed := h.readers[name]; !allowed {
-			if h.rejected.Add(strings.Clone(name)) {
-				h.logger.Warn("intake: ignoring a hold-wake line for a reader outside the daemon's own wake readers", "consumer", name, "file", h.file)
+		line := faultLine{fields[0], fields[1]}
+		if _, allowed := h.readers[line.consumer]; !allowed {
+			if h.rejected.Add(faultLine{strings.Clone(line.fault), strings.Clone(line.consumer)}) {
+				h.logger.Warn("intake: ignoring an OWNER_FAULTS_FILE line for a reader outside the daemon's own wake readers", "fault", line.fault, "consumer", line.consumer, "file", h.file)
 			}
 			continue
 		}
-		if name == metadata.Consumer {
-			named = true
-		}
+		lines[line] = true
 	}
-	return named
+	return lines
 }

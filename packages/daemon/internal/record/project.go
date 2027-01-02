@@ -64,7 +64,7 @@ const EndChildRule = "The child's managing architect records a fold in Dispatch.
 	"Write no status on a child that is already done. " +
 	"After each move, read the child back (dispatch read --issue <KEY>)."
 
-const StatusNotTakenYet = "Check read_record before you rely on Legion having applied that status."
+const StatusNotTakenYet = "Check Legion's record of the child before you rely on Legion having applied that status."
 
 func InWorkflow(issue Issue) bool {
 	return issue.Standing().InWorkflow(OutOfWorkflow)
@@ -355,6 +355,9 @@ type LineFacts struct {
 	ReadyTaskWork       map[string]bool
 	StoppedIssues       map[string]bool
 	NativeTaskIssues    map[string]bool
+	TaskTrees           map[string]bool
+	ApprovedTrees       map[string]bool
+	DesignGateOff       bool
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
 	BlockerWaiters      []string
@@ -371,6 +374,28 @@ func (f LineFacts) KeepsSlot(issue Issue) bool {
 
 func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
 	return !f.StoppedIssues[issue.Key] && live && !root.Lingers() && f.KeepsSlot(issue)
+}
+
+// MembersEnter reports whether the members of a tree may take their first phase: at once when Dispatch
+// shows the root's work running as tasks (TaskTrees), and otherwise once the root's design gate lets
+// the tree through.
+func (f LineFacts) MembersEnter(tree string) bool {
+	return f.TaskTrees[tree] || f.designGateLets(tree)
+}
+
+// DesignGateHolds reports whether the design gate holds the issue's first phase. A root's own first
+// phase waits on its gate even when its members run as tasks.
+func (f LineFacts) DesignGateHolds(issue Issue) bool {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return !f.designGateLets(issue.Tree)
+	}
+	return !f.MembersEnter(issue.Tree)
+}
+
+// designGateLets: a switched-off gate holds nothing, also with no row; a gated tree goes through once
+// its row opens or Dispatch shows a person's approval of the root's documents (ApprovedTrees).
+func (f LineFacts) designGateLets(tree string) bool {
+	return f.DesignGateOff || f.ApprovedTrees[tree] || f.Gates[tree].Open()
 }
 
 func (f LineFacts) InSlotlessPhase(issue Issue) bool {
@@ -524,7 +549,8 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 			owed[row.Issue] = row
 		}
 	}
-	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
+	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows,
+		DesignGateOff: steps != nil && len(steps) == 0}
 	if err := facts.readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
@@ -771,7 +797,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			continue
 		}
 		if !owes && facts.ReadyTaskWork[issue.Key] && !root.AwaitingPerson() &&
-			(issue.Key == issue.Tree || facts.Gates[issue.Tree].Open()) {
+			(issue.Key == issue.Tree || facts.MembersEnter(issue.Tree)) {
 			returnsBeforeFirstWork[issue.Key] = struct{}{}
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning, ReadyTaskWork: true}, at: issue.MovedAt})
 			continue
@@ -866,7 +892,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
-	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
+	if root.AwaitingPerson() || line.Facts.DesignGateHolds(issue) {
 		return false
 	}
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {

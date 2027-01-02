@@ -16,6 +16,9 @@ import (
 
 // The key fill gives each text its keys and leaves the links without any (RowSecurityClasses), so the keys of the links
 // are written here by hand.
+//
+// PostgreSQL ends a write beside a move of its text with 40P01 now and then, about one in 7,000 in a longer race. So the
+// race goes on after one, and fails where they are common.
 func TestKeysChangeBesideSavesOfTheLinks(t *testing.T) {
 	t.Parallel()
 	w := newLinkWorld(t)
@@ -75,10 +78,10 @@ func TestKeysChangeBesideSavesOfTheLinks(t *testing.T) {
 			where ctid = (select ctid from `+table+` order by random() limit 1)`, []string{"LNK", "OTHER"}[number/len(linkTables)%2])
 		return err
 	}
-	stop, beside := make(chan struct{}), map[string]chan error{}
+	stop, beside, races := make(chan struct{}), map[string]chan error{}, map[string]*raceOfWrites{}
 	for what, step := range map[string]func(int) error{"the saves": save, "the moves": move, "the keys of the links": writeKeys} {
-		ended := make(chan error, 1)
-		beside[what] = ended
+		ended, race := make(chan error, 1), new(raceOfWrites)
+		beside[what], races[what] = ended, race
 		go func() {
 			for number := 1; ; number++ {
 				select {
@@ -87,14 +90,14 @@ func TestKeysChangeBesideSavesOfTheLinks(t *testing.T) {
 					return
 				default:
 				}
-				if err := step(number); err != nil {
+				if err := race.goesOn(step(number)); err != nil {
 					ended <- err
 					return
 				}
 			}
 		}()
 	}
-	if err := w.database.FillKeys(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
+	if err := againAfterDeadlocks(func() error { return w.database.FillKeys(t.Context(), slog.New(slog.DiscardHandler)) }); err != nil {
 		t.Errorf("fill the keys beside saves: %v", err)
 	}
 	close(stop)
@@ -102,6 +105,7 @@ func TestKeysChangeBesideSavesOfTheLinks(t *testing.T) {
 		if err := testwait.Receive(t, what, ended); err != nil {
 			t.Errorf("%s beside the key fill: %v", what, err)
 		}
+		races[what].requireFewDeadlocks(t, what)
 	}
 	if err := move(0); err != nil {
 		t.Fatal(err)

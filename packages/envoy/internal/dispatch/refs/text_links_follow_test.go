@@ -192,7 +192,7 @@ func TestTextLinksFollowTheWritersOfTheIndex(t *testing.T) {
 	}
 	markdown := "See [[REC-9]], dispatch://BLKREC-1 and dispatch://BLKREC-1/artifact/spec-md#b-r1."
 	commit("the references of version 1 and their stamp", func(tx pgx.Tx) error {
-		replacement, err := PlanReplace(ctx, tx, "artifact", seed.spec.artifact, text.Extract(markdown, text.Origins{}), nil)
+		replacement, err := PlanReplace(ctx, tx, "artifact", seed.spec.artifact, text.Refs(text.ExtractAt(markdown, text.Origins{})), nil)
 		if err != nil {
 			return err
 		}

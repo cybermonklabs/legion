@@ -1,14 +1,14 @@
+import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "@legion/contracts";
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
-import { artifactQueryOptions, inboxKey } from "../../api/queries";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
+import { artifactQueryOptions } from "../../api/queries";
+import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-landing";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -18,8 +18,7 @@ import {
 } from "../../theme/shell-classes";
 import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
 import { sharedDraftKey } from "../conversation/MentionField";
-import { resetTextareaHistory } from "../conversation/textarea-history";
-import { approvalLabel } from "../doc/ApprovalChip";
+import { ApprovalText, approvalLabel } from "../doc/ApprovalChip";
 import { approvalDocuments } from "../doc/approval-documents";
 import {
   type FormRefusalPress,
@@ -45,18 +44,18 @@ import {
   writeFailure,
 } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
+import { readAfterRefusal, useAskSubmitGuard } from "../writes/second-press";
 import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import { stillSendingText } from "../writes/write-words";
 import { DocumentName } from "./ApprovalDocumentPicks";
-import { answerAskInput, keptAnswerText } from "./answer-ask";
+import { answerAskInput, keptAnswerText, versionItNamed } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
 import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
-import { useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({
@@ -90,17 +89,17 @@ export type RequestDocument =
     };
 
 export function useRequestDocuments(
-  approval: AskApproval | undefined,
+  ask: Pick<Ask, "approval" | "id">,
   enabled: boolean
 ): readonly RequestDocument[] {
-  const documents = approvalDocuments(approval);
+  const documents = approvalDocuments(ask.approval);
   const reads = useQueries({
     queries: documents.map((document) => ({
       ...artifactQueryOptions(document.artifact_id),
       enabled,
     })),
   });
-  return documents.map((document, index): RequestDocument => {
+  const drawn = documents.map((document, index): RequestDocument => {
     const read = reads[index];
     const approval = read?.data?.approval;
     const approved = approval?.state === "approved" && approval.version === document.version;
@@ -109,6 +108,7 @@ export function useRequestDocuments(
     }
     return { artifact: read.data, document, state: approved ? "approved" : "awaiting" };
   });
+  return useDrawnThroughOwnAnswer(ask.id, drawn);
 }
 
 export function requestAwaitsDecision(documents: readonly RequestDocument[]): boolean {
@@ -155,11 +155,11 @@ function askEdited(error: Error): boolean {
   return error instanceof ApiError && error.code === "ASK_EDITED";
 }
 
-function readRequestAgain(queryClient: QueryClient, approval: AskApproval | undefined): void {
-  for (const { artifact_id } of approvalDocuments(approval)) {
+function readRequestAgain(queryClient: QueryClient, ask: Ask, sent: string | null): void {
+  for (const { artifact_id } of approvalDocuments(ask.approval)) {
     void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
   }
-  void queryClient.invalidateQueries({ queryKey: inboxKey });
+  readAfterRefusal(queryClient, ask.id, sent);
 }
 
 function dropSentNote(askId: string, sent: string | undefined): void {
@@ -205,26 +205,21 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
     waitingCount++;
   }
   if (firstWaiting === undefined) {
-    return (
-      <span
-        aria-hidden="true"
-        className={`${approvalPillClassName("awaiting", "compact")} invisible`}
-      />
-    );
+    return <ApprovalText label={APPROVAL_REQUEST_WORDS.awaiting} room state="awaiting" />;
   }
   const only = waitingCount === 1;
   const label = only
     ? `${documentWord(firstWaiting.name)} v${firstWaiting.version}`
     : `${waitingCount} ${APPROVAL_REQUEST_WORDS.await_you}`;
   return (
-    <span
-      className={`${approvalPillClassName("awaiting", "compact")} min-w-0 truncate`}
+    <ApprovalText
       data-request-awaits=""
+      label={label}
+      state="awaiting"
       title={only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label}
     >
-      {label}
       {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
-    </span>
+    </ApprovalText>
   );
 }
 
@@ -339,7 +334,7 @@ export function ApprovalRequestReview({
       if (showFormRefusal(queryClient, requestRefusalKey(pressed.id), error, at, shown)) return;
       if (!askEdited(error)) return;
       settlePress(at);
-      readRequestAgain(queryClient, pressed.approval);
+      readRequestAgain(queryClient, pressed, pressed.edited_at);
     },
     onKeptRefusal: (error, row) => {
       showKeptRefusal({
@@ -351,7 +346,7 @@ export function ApprovalRequestReview({
         versions,
       });
       if (askEdited(error) && writes.once(row, "for its refusal")) {
-        readRequestAgain(queryClient, ask.approval);
+        readRequestAgain(queryClient, ask, versionItNamed(writes.requestOf(row)?.body, ask));
       }
     },
     onKeptSuccess: (answered, write, { body }) => {

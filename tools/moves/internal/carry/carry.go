@@ -219,7 +219,7 @@ func addCompanions(ctx context.Context, co vcs.Checkout, unresolved []transform.
 	if err != nil {
 		return merged, nil, err
 	}
-	empty, err := r.Line(ctx, "mktree")
+	empty, err := r.EmptyTree(ctx)
 	if err != nil {
 		return merged, nil, err
 	}

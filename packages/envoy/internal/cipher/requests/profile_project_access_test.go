@@ -126,11 +126,7 @@ func TestAProfileOfTheSlackTokenCarriesItsSourcesChannelLimit(t *testing.T) {
 	answerFrom(t, m, slackRows(projectaccesstest.Row{SlackChannels: []string{"C0ALLOWED1"}}, publicTeam))
 	nameProjects(t, m, enr, privProject)
 	_, grantID := grantOf(t, m, enr, key, "post the release notes", "SLACK_POST")
-	values, _, err := m.AirlockValues(t.Context(), grantID)
-	if err != nil {
-		t.Fatalf("AirlockValues(SLACK_POST): %v", err)
-	}
-	if got := values["SLACK_POST"]; !got.Limited || !slices.Equal(got.Channels, []string{"C0ALLOWED1"}) {
-		t.Fatalf("SLACK_POST is released with Limited=%v Channels=%#v; want Limited and [C0ALLOWED1], its source's limit", got.Limited, got.Channels)
+	if got := connectionOf(t, m, enr, grantID).Names["SLACK_POST"]; !got.Limited || !slices.Equal(got.Channels, []string{"C0ALLOWED1"}) {
+		t.Fatalf("a connection carries SLACK_POST with Limited=%v Channels=%#v; want Limited and [C0ALLOWED1], its source's limit", got.Limited, got.Channels)
 	}
 }

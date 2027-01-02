@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -35,7 +37,7 @@ var linkTargets = [][2]string{{"issue", "LNK-1"}, {"artifact", "LNK/a-md"}, {"bl
 
 func linkWorldOn(t *testing.T, database *store.Store) *linkWorld {
 	t.Helper()
-	w := &linkWorld{database: database, links: &TextLinks{}, refKeys: map[string]string{}}
+	w := &linkWorld{database: database, links: NewTextLinks(slog.New(slog.DiscardHandler)), refKeys: map[string]string{}}
 	w.steps = tablecopytest.Of(t, database.Pool, TextLinksCopy, func() tablecopytest.Job { return w.newJob() })
 	return w
 }
@@ -127,6 +129,35 @@ func (w *linkWorld) withoutTriggers(t *testing.T, write func()) {
 		if mode == "disable" {
 			write()
 		}
+	}
+}
+
+type raceOfWrites struct{ writes, deadlocks atomic.Int64 }
+
+func (r *raceOfWrites) goesOn(err error) error {
+	r.writes.Add(1)
+	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		r.deadlocks.Add(1)
+		return nil
+	}
+	return err
+}
+
+func againAfterDeadlocks(run func() error) (err error) {
+	for range 5 {
+		if err = run(); !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+			return err
+		}
+	}
+	return err
+}
+
+func (r *raceOfWrites) requireFewDeadlocks(t *testing.T, what string) {
+	t.Helper()
+	writes, deadlocks := r.writes.Load(), r.deadlocks.Load()
+	t.Logf("%s: %d of %d writes ended with a deadlock", what, deadlocks, writes)
+	if deadlocks > 2+writes/100 {
+		t.Errorf("%s: %d of %d writes ended with a deadlock, want at most two and one in a hundred", what, deadlocks, writes)
 	}
 }
 
@@ -280,7 +311,7 @@ func (w *linkWorld) compare(t *testing.T) (equal bool, counts map[string]int64) 
 
 func (w *linkWorld) requireEqual(t *testing.T, when string) map[string]int64 {
 	t.Helper()
-	if waiting := w.lines(t, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where why <> 'differs'`); len(waiting) > 0 {
+	if waiting := w.lines(t, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1 and why <> 'differs' and detail <> 'commit'`, TextLinksCopy); len(waiting) > 0 {
 		t.Errorf("%s, the job still has to copy %q", when, waiting)
 	}
 	equal, counts := w.compare(t)

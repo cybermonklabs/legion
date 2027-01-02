@@ -20,7 +20,7 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 beforeAll(async () => {
@@ -129,7 +129,7 @@ test.each(["Unfollow", "Unsubscribe"] as const)(
       await act(async () =>
         refused.reject(new ApiError(409, { code: "NOT_REMOVABLE", error: "refused" }))
       );
-      page.getIssueSubscribers.mockResolvedValue([]);
+      page.getIssueSubscribers.mockResolvedValue({ rows: [] });
       page.rerender({ followers: [] });
       await act(() => page.queryClient.invalidateQueries({ queryKey: ["subscribers"] }));
       fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));

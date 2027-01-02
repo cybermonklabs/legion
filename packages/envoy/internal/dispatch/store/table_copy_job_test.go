@@ -253,7 +253,9 @@ func TestATableCopyIsEqualOnlyAfterAWholePassWithNothingOpen(t *testing.T) {
 func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 	t.Parallel()
 	probe := newTableCopyProbe(t)
-	for id, why := range map[string]string{"c1": "failed", "c2": "to_build", "c3": "differs", "c4": "to_build", "c5": "to_build"} {
+	for id, why := range map[string]string{
+		"c1": "failed", "c2": "to_build", "c3": "differs", "c4": "to_build", "c5": "to_build", "c6": "to_build", "c7": "to_build",
+	} {
 		probe.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('probe', 'comment', $1, $2, '')`, id, why)
 	}
 	parts := 0
@@ -265,6 +267,13 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 		if item.ID == "c5" {
 			_, err := tx.Exec(ctx, `update table_copy_open set why = 'failed', detail = '23514 to_id' where id = $1`, item.ID)
 			return false, err
+		}
+		if item.ID == "c6" || item.ID == "c7" {
+			_, err := tx.Exec(ctx, `select set_config('statement_timeout', '10ms', true)`)
+			if err == nil {
+				_, err = tx.Exec(ctx, `select pg_sleep(10)`)
+			}
+			return false, fmt.Errorf("copy the text: %w", err)
 		}
 		if item.ID == "c4" && parts < 2 {
 			parts++
@@ -283,9 +292,11 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 		return TableCopyCompared{Done: true, Waits: true}, nil
 	}
 	probe.tick("one tick", tableCopyIdleWait,
-		"again c1", "again c2", "again c4", "again c4", "again c4", "again c5", "fill ", "fill 1", "again c1", "again c5", "fill 1", "compare ", "equal c3")
+		"again c1", "again c2", "again c4", "again c4", "again c4", "again c5", "again c6", "again c7",
+		"fill ", "fill 1", "again c1", "again c5", "again c6", "again c7", "fill 1", "compare ", "equal c3")
 	logged := probe.logged.String()
-	for _, want := range []string{"22P02:1", "23514 to_id:1", "comment c5"} {
+	for _, want := range []string{"22P02:1", "23514 to_id:1", "57014:2", "last=\"comment c7\"",
+		`took too long for a text" copy=probe text="comment c6"`, `took too long for a text" copy=probe text="comment c7"`} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("the log has to name a text and the code of each error, and lacks %q:\n%s", want, logged)
 		}
@@ -489,6 +500,41 @@ func TestAStepOfATableCopyDoesNoOtherWorkUnderTheLockThatItWaitedFor(t *testing.
 	}
 }
 
+// TestAStepOfATableCopyThatHoldsASaveTooLongIsNotStored: the limit counts from the lock of an owner, so a
+// step can prepare its work before it for as long as it needs.
+func TestAStepOfATableCopyThatHoldsASaveTooLongIsNotStored(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name          string
+		before, under time.Duration
+		place         string
+	}{
+		{"it holds the owner for longer", 0, 300 * time.Millisecond, `{}`},
+		{"control: it takes the same time before the lock", 300 * time.Millisecond, 0, `{"fill": "c1", "texts": 1}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			probe := newTableCopyProbe(t)
+			probe.job.longest = 200 * time.Millisecond
+			probe.fill = func(ctx context.Context, tx pgx.Tx, _ string) (string, int, bool, error) {
+				if _, err := tx.Exec(ctx, `select pg_sleep($1)`, test.before.Seconds()); err != nil {
+					return "", 0, false, err
+				}
+				if _, err := HoldOwner(ctx, tx, IssueOwner("PROBE-1")); err != nil {
+					return "", 0, false, err
+				}
+				_, err := tx.Exec(ctx, `select pg_sleep($1)`, test.under.Seconds())
+				return `"c1"`, 1, false, err
+			}
+			_, err := probe.job.Step(t.Context())
+			if ended := (*HoldEndedError)(nil); errors.As(err, &ended) != (test.under > 0) || ended == nil && err != nil {
+				t.Errorf("the step ended with %v", err)
+			}
+			probe.row(`place`, test.place)
+		})
+	}
+}
+
 func TestATableCopyThatCannotRunWaits(t *testing.T) {
 	t.Parallel()
 	t.Run("another process runs a step", func(t *testing.T) {
@@ -622,4 +668,45 @@ func TestATableCopyThatCannotRunWaits(t *testing.T) {
 			t.Errorf("the log has to hold the code of the database's error and the job's own error, and no word of a text:\n%s", logged)
 		}
 	})
+}
+
+type stepOfATest func(ctx context.Context) error
+
+func (s stepOfATest) Step(ctx context.Context) (bool, error) { return false, s(ctx) }
+
+// Control: a helper that reads the place under another key than the one that the job writes, or that does not
+// see who marked a text, lets the steps pass that break a rule.
+func TestTheStepsOfATestRefuseAJobThatBreaksARule(t *testing.T) {
+	t.Parallel()
+	place := func(place tableCopyPlace) string {
+		t.Helper()
+		written, err := json.Marshal(place)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `update table_copies set place = '` + string(written) + `'`
+	}
+	mark := `insert into table_copy_open (copy, kind, id, why, detail) select 'probe', 'comment', 'c' || n, 'to_build', '' from generate_series(1, %d) n`
+	for _, rule := range []struct{ name, step, refusal string }{
+		{"equal while its place says that it is not", place(tableCopyPlace{Unequal: true}) + `, compared_at = now()`, "keeps compared_at"},
+		{"not equal as its place says", place(tableCopyPlace{Unequal: true}), ""},
+		{"equal", place(tableCopyPlace{}) + `, compared_at = now()`, ""},
+		{"two marks in one transaction", fmt.Sprintf(mark, 2), "marked more than one text: comment c1, comment c2"},
+		{"one mark", fmt.Sprintf(mark, 1), ""},
+	} {
+		t.Run(rule.name, func(t *testing.T) {
+			t.Parallel()
+			probe := newTableCopyProbe(t)
+			steps := tablecopytest.Of(t, probe.database.Pool, "probe", func() tablecopytest.Job {
+				return stepOfATest(func(ctx context.Context) error {
+					_, err := probe.database.Pool.Exec(ctx, rule.step)
+					return err
+				})
+			})
+			_, err := steps.Take(t.Context())
+			if rule.refusal == "" && err != nil || rule.refusal != "" && (err == nil || !strings.Contains(err.Error(), rule.refusal)) {
+				t.Errorf("the step answers %v, want a refusal that says %q", err, rule.refusal)
+			}
+		})
+	}
 }

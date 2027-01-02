@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -61,7 +62,7 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
+	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"),
 		set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
 	stop()
 	if err != nil {
@@ -82,7 +83,7 @@ func (s *Server) GetNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }
 
 type putNewIssueSettingsInput struct {
@@ -115,8 +116,13 @@ func (input *putNewIssueSettingsInput) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func newIssueSessionShown(sessionExpr, viewer string) string {
+	return `((` + access.SessionClause(sessionExpr, viewer) + ` or ` + access.AddressedSessionClause(sessionExpr, viewer) + `) and ` +
+		access.SessionLoginClause(sessionExpr, viewer) + `)`
+}
+
 func keptNewIssueSession(configured, sent, viewer string) string {
-	return `case when ` + sent + ` = '' and not ` + access.SessionClause(configured, viewer) + ` then ` + configured + ` else ` + sent + ` end`
+	return `case when ` + sent + ` = '' and not ` + newIssueSessionShown(configured, viewer) + ` then ` + configured + ` else ` + sent + ` end`
 }
 
 func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +186,7 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }
 
 func (s *Server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) {

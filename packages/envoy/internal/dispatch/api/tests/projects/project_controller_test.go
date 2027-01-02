@@ -94,6 +94,7 @@ func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.
 	publish(t, "daemon-"+apitest.OtherControllerProject, statusOnly, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
 	publish(t, daemon, map[string]any{"session": nil, "status_session": session, "revision": 0}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
 	publish(t, daemon, map[string]any{"session": session, "status_session": other, "revision": 1}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+	publish(t, daemon, map[string]any{"session": nil, "status_session": " " + session, "revision": 1}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
 	reopen(t, "controller", false)
 
 	publish(t, daemon, statusOnly, http.StatusOK, "")
@@ -276,7 +277,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 
 	parent := rig.Issue(t, project, "Parent already at zero", map[string]any{"priority": 0})
 	publishRoles := func(key string) {
-		answer := rig.Send(t, "daemon-"+project, http.MethodPut, "/api/v1/issues/"+key+"/role-holders", map[string]any{
+		answer := rig.Send(t, "daemon-"+project, http.MethodPut, "/api/v2/issues/"+key+"/role-holder-set", map[string]any{
 			"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "phase-worker-session"}, {Role: "architect", Session: "architect-session"}},
 		})
 		apitest.RequireTaken(t, "publish fixture issue roles", answer, http.StatusOK)
@@ -518,7 +519,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 		t.Run("refused/"+refused.name, func(t *testing.T) {
 			before := rig.ControllerChanges(t, project)
 			answer := refused.send(t, map[string]any{"session": nil, "revision": revision + 1})
-			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer)
+			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer)
 			if answer.Code != http.StatusForbidden || refusal.Code != apicode.RoleHolderForbidden.V1Name() {
 				t.Errorf("status=%d body=%s, want 403 %s", answer.Code, answer.Body.String(), apicode.RoleHolderForbidden.V1Name())
 			}

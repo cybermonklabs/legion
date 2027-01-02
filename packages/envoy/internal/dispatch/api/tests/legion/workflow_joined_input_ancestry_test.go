@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -219,13 +219,13 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			testserver.WantCloseRefused(t, closer.Close(t, closer.Daemon, uuid.NewString(), closer.Revision(t)), apicode.CloseDeliveryMissing, "joined")
 
 			// The forward-merge read never answers: the settler's gate has no forward-merge worker.
-			marks, _, err := apiMoveDelivery.DueMarksOfForTest(t.Context(), r.Database.Pool, r.Issue.Key)
+			marks, _, err := apidelivery.DueMarksOfForTest(t.Context(), r.Database.Pool, r.Issue.Key)
 			if err != nil || len(marks) == 0 {
 				t.Fatalf("the merge and the closes left no due settlement: marks=%v err=%v", marks, err)
 			}
-			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			settler := apidelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
-				more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+				more, err := apidelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {
 					t.Fatalf("settle round %d after the merge: %v", round, err)
 				}
@@ -264,6 +264,76 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			testserver.WantClosed(t, closer.Close(t, closer.Daemon, uuid.NewString(), closer.Revision(t)), core.CloseOutcomeClosedForTest)
 		})
 	}
+}
+
+func TestARecordedAttesterLandsItsJoinedApproval(t *testing.T) {
+	r := newJoinedInputRig(t)
+	ctx := t.Context()
+	const repo, inputPull, outputPull = mergewindowtest.Repo, 71, 72
+	input := r.Commit(t, r.base, "Write the input", map[string]string{"input.txt": "input\n"})
+	head := r.Commit(t, input, "Join the checked input", map[string]string{"joined.txt": "joined\n"})
+	r.Open(t, inputPull, "input", input)
+	r.Open(t, outputPull, "output", head)
+	r.SetPlan(t, map[string]any{"id": "input", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "attests": []string{"input"}, "merges": true,
+			"repository": repo, "pull_request": outputPull},
+		map[string]any{"id": "follow", "role": "reviewer", "attests": []string{"join"}})
+	r.Run(t, "input", "session-input", input, inputPull, "{}")
+	join := r.Take(t, "join", r.Team)
+	worker, binding := r.Worker(t, "session-join"), uuid.NewString()
+	apitest.WantStatus(t, "confirm the joining attester as review", r.Call(t, http.MethodPut,
+		"/runs/"+join+"/launches/1"+apitest.DurableReportBind, r.Daemon, report.Binding{
+			TeamRun: r.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding, RoleType: "review",
+			Repository: repo, PullRequest: outputPull, Revision: head, ReadinessRevision: r.LaunchRevision(t, join),
+		}), http.StatusOK)
+	receipt := r.ReportFor(t, join, binding, worker, report.Facts{
+		Summary: "Checked the input and published the join", Commit: head, Verdict: "pass", Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: repo, Number: outputPull, RepositoryID: mergewindowtest.RepositoryID,
+			PullID: mergewindowtest.PullRequestID(outputPull)},
+	})
+	r.Run(t, "follow", "session-follow", head, outputPull, "{}")
+	gate := apidelivery.NewGateReader(r.deps, nil)
+	if err := apidelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, r.Issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	read := func() *workflowstore.TaskWorkflow {
+		t.Helper()
+		w, err := workflowstore.ReadTaskWorkflow(ctx, r.Database.Pool, r.Issue.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	before := read()
+	if !before.HasJoinedApproval(before.Pull(repo, outputPull), receipt.ID) {
+		t.Error("the gate's scan did not approve the distinct input in the attester's output")
+		if results, err := gate.ResultsAt(ctx, r.Issue.Key, head, repo, r.base, outputPull); err != nil || !results.AcceptancePassed {
+			t.Fatalf("the exact pull's gate could not approve the joined content either: %+v, %v", results, err)
+		}
+		before = read()
+	}
+	if !before.HasJoinedApproval(before.Pull(repo, outputPull), receipt.ID) {
+		t.Fatal("the exact pull has no joined approval to settle after the merge")
+	}
+	tree := r.git(t, "rev-parse", head+"^{tree}")
+	merge := r.git(t, "commit-tree", tree, "-p", r.base, "-p", head, "-m", "Merge the checked join")
+	r.git(t, "push", "--quiet", "origin", merge+":refs/heads/main")
+	r.h.PushMain(r.base, merge)
+	r.writeFact(t, outputPull, "output", head, "merged", merge)
+	r.writeFact(t, inputPull, "input", input, "closed", "")
+	unsettled := read()
+	if !unsettled.JoinedDeliveryOwed(unsettled.Pull(repo, outputPull), unsettled.Attempt(join).Report) {
+		t.Fatal("the protected merge did not leave the checked joined approval to settle")
+	}
+	if err := apidelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, r.Issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	landed := read()
+	if landed.JoinedDeliveryOwed(landed.Pull(repo, outputPull), landed.Attempt(join).Report) ||
+		landed.AttemptDeliveryMerge(landed.Attempt(join)) != merge {
+		t.Fatalf("the approved tree landed, but the joiner's delivery is still held: %+v", landed.Attempt(join))
+	}
+	testserver.CloseRig{RouteTour: r.RouteTour, Issue: r.Issue.Key, Daemon: r.Daemon}.RequireVerifiedCloseOnce(t)
 }
 
 type joinedReviewReadinessCase struct {
@@ -464,9 +534,9 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 				!slices.Equal(owed, []string{review.ID}) {
 				t.Fatalf("the end of the CI owes the review checks of %v, want the review %s: %v", owed, review.ID, err)
 			}
-			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			settler := apidelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
-				more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+				more, err := apidelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {
 					t.Fatalf("settle round %d after the CI ended: %v", round, err)
 				}
@@ -488,7 +558,7 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 			// The review's own CI credits the joined merge with nothing: the gate's joined containment
 			// proof finds the reviewed commit outside the joined head, so it names the review.
 			reviewKey := apitest.TaskSlotIn(t, r.Workflow(t), "a-review").Key
-			gate, err := apiMoveDelivery.NewGateReader(r.deps, nil).ResultsAt(t.Context(), r.Issue.Key, joinedHead, mergewindowtest.Repo, r.base, joinedPull)
+			gate, err := apidelivery.NewGateReader(r.deps, nil).ResultsAt(t.Context(), r.Issue.Key, joinedHead, mergewindowtest.Repo, r.base, joinedPull)
 			if err != nil {
 				t.Fatalf("the gate's answer for #%d at %s: %v", joinedPull, joinedHead, err)
 			}
@@ -557,9 +627,9 @@ func TestAReleasedReviewThatWaitsOnItsChecksKeepsItsReceipt(t *testing.T) {
 		!slices.Equal(owed, []string{review.ID}) {
 		t.Fatalf("the end of the CI owes the review checks of %v, want the kept review %s: %v", owed, review.ID, err)
 	}
-	settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	settler := apidelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	for round := 1; ; round++ {
-		more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+		more, err := apidelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 		if err != nil {
 			t.Fatalf("settle round %d after the CI ended: %v", round, err)
 		}

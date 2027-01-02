@@ -37,6 +37,7 @@ type hub struct {
 	texts        map[string]string
 	blocks       map[string][]acp.ContentBlock
 	writers      map[string]string
+	keys         map[string][]string
 	waiting      []string
 	states       map[string]string
 	held         map[string]bool
@@ -44,6 +45,7 @@ type hub struct {
 	never        map[string]string
 	sources      string
 	refuses      map[string]bool
+	closed       bool
 	fates        map[string]string
 	late         func(legionacp.SteeringResult)
 	clients      map[*hubClient]bool
@@ -62,7 +64,7 @@ type hubClient struct {
 
 func startHub(t testing.TB) *hub {
 	h := &hub{
-		t: t, session: hubSession, starts: 1, texts: map[string]string{}, blocks: map[string][]acp.ContentBlock{}, writers: map[string]string{},
+		t: t, session: hubSession, starts: 1, texts: map[string]string{}, blocks: map[string][]acp.ContentBlock{}, writers: map[string]string{}, keys: map[string][]string{},
 		states: map[string]string{}, held: map[string]bool{}, told: map[string]bool{}, never: map[string]string{}, refuses: map[string]bool{}, fates: map[string]string{}, clients: map[*hubClient]bool{}, calls: map[string][]string{},
 	}
 	t.Cleanup(h.stop)
@@ -186,6 +188,8 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 		case known:
 		case h.turn != "":
 			c.reply(id, nil, acp.NewRequestError(-32600, "busy", map[string]string{"reason": "session_busy", "turn": h.turn}))
+		case h.held[message]:
+			c.reply(id, nil, acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped}))
 		default:
 			c.prompts[message] = id
 			h.beginLocked(message)
@@ -209,6 +213,11 @@ func (h *hub) message(c *hubClient, method string, id, params json.RawMessage) (
 	if raw, ok := asked.Meta[legionacp.KeyActingFor]; ok {
 		h.read(raw, &writer)
 	}
+	if raw, ok := asked.Meta[legionacp.KeyMessageKey]; ok {
+		var key string
+		h.read(raw, &key)
+		h.keys[message] = append(h.keys[message], method+" "+key)
+	}
 	if asked.SessionID != h.session || message == "" {
 		h.t.Errorf("a message for session %q with the ID %q", asked.SessionID, message)
 	}
@@ -228,6 +237,10 @@ func (h *hub) message(c *hubClient, method string, id, params json.RawMessage) (
 		}
 		delete(h.clients, c)
 		_ = c.conn.Close()
+		return message, true
+	}
+	if h.closed {
+		c.reply(id, nil, acp.NewRequestError(legionacp.CodeAdmissionClosed, "Admission closed", map[string]string{"reason": legionacp.ReasonAdmissionClosed}))
 		return message, true
 	}
 	if reason := h.never[message]; reason != "" {
@@ -444,7 +457,7 @@ func (h *hub) completeLocked(reason acp.StopReason) {
 	}
 }
 
-func (h *hub) endUnseen() {
+func (h *hub) unseen(happens func()) {
 	h.mu.Lock()
 	h.away = true
 	for c := range h.clients {
@@ -452,11 +465,13 @@ func (h *hub) endUnseen() {
 		delete(h.clients, c)
 	}
 	h.mu.Unlock()
-	h.end(acp.StopReasonCancelled)
+	happens()
 	h.mu.Lock()
 	h.away = false
 	h.mu.Unlock()
 }
+
+func (h *hub) endUnseen() { h.unseen(func() { h.end(acp.StopReasonCancelled) }) }
 
 func (h *hub) breakOff(message, fate string) {
 	h.mu.Lock()

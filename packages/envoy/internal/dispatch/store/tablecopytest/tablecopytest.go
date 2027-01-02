@@ -34,7 +34,7 @@ type Steps struct {
 
 const recordMarks = `
 	create table marked_by_statement (writer xid8, copy text, kind text, id text, primary key (writer, copy, kind, id));
-	create function record_mark() returns trigger language plpgsql security definer as $$
+	create function record_mark() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 	declare stack text;
 	begin
 		get diagnostics stack = pg_context;

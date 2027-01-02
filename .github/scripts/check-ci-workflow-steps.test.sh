@@ -33,11 +33,13 @@ job() {
 }
 
 # pair <name> <ci steps> <main-cache steps> [<select steps>]: writes the pair under its own root, and
-# prints it. select's steps are its own ones and the checkout where none are given.
+# prints it. select's steps are its own ones and the checkout where none are given. ci's steps end
+# with its own wait for the Daemon rollback run, unless no_wait is set.
 pair() {
-  local root="$work/$1"
+  local root="$work/$1" ci_steps=$2
+  [[ -n ${no_wait:-} ]] || ci_steps+=$'\n'"$wait_step"
   mkdir -p "$root/.github/workflows"
-  job ci 100 "$2" > "$root/.github/workflows/ci.yaml"
+  job ci 100 "$ci_steps" > "$root/.github/workflows/ci.yaml"
   {
     job select 30 "${4:-$select_steps}"
     printf '\n'
@@ -63,6 +65,8 @@ setup_step() {
 
 base_step='      - name: Find the comparison base
         run: echo base'
+wait_step='      - name: Wait for the daemon rollback check
+        run: echo wait'
 divide_step='      - name: Divide the selection into parts
         run: echo divide'
 keep_step='      - name: Keep the selection for the parts
@@ -180,6 +184,10 @@ run_check "$(pair no-divide "$ci_steps" "$cache_steps" "$(steps "$checkout_step"
 check "a selection that is not divided fails" "$(is "$status" 1)"
 check "counts it" \
   "$(contains "$out" "::error::.github/workflows/main-cache.yaml: job select has 0 steps named 'Divide the selection into parts', not 1")"
+run_check "$(no_wait=1 pair no-wait "$ci_steps" "$cache_steps")"
+check "a ci job that waits for no Daemon rollback run fails" "$(is "$status" 1)"
+check "counts it" \
+  "$(contains "$out" "::error::.github/workflows/ci.yaml: job ci has 0 steps named 'Wait for the daemon rollback check', not 1")"
 
 echo "case: another setting of the setup-bazel step differing is refused"
 ci_setup_if=$(steps "$base_step" "$checkout_step" \

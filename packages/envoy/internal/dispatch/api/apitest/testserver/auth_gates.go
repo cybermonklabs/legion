@@ -46,7 +46,7 @@ var UnmarkedGates = []string{
 	"from agent_read_tokens where id = $1 and owner = $2",
 	"r.author_login = $2",
 	"from browser_principals b",
-	"select author, now() < ends_at from going_requests",
+	"select author, now() < ends_at from going_request_facts",
 	"from going_plan_landings where run_id = $1::uuid and (plan, row) in",
 	"select project_key from issues where key = $1",
 	"repeated_observations",
@@ -69,6 +69,7 @@ var UnmarkedGates = []string{
 	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
 	"select coalesce(bool_and(newest.login = $2), false) from",
 	"c.number, 1 as depth",
+	core.PullRequestIssuesSQLForTest,
 }
 
 type GateReads struct {
@@ -219,7 +220,14 @@ func (g *GateReads) watched(by string, handler http.HandlerFunc) http.HandlerFun
 func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
-		route.Handler = g.watched("its handler", route.Handler)
+		if !route.HasCases() {
+			route.Handler = g.watched("its handler", route.Handler)
+		}
+		route.Entries = slices.Clone(route.Entries)
+		for index := range route.Entries {
+			entry := &route.Entries[index].Route
+			entry.Handler = g.watched("its handler", entry.Handler)
+		}
 		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 	}
 	return g.watched("a layer of its route", mux.ServeHTTP)
@@ -264,10 +272,14 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 		w.Alice.ServeHTTP(response, asked)
 		return response
 	}
+	start := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, map[string]any{"words": "What is due?"}, "", "one-start")
+	}
+	apitest.WantStatus(t, "start a run", start(), http.StatusCreated)
 	follow := apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, "")
 	follow.AddCookie(w.AliceCookie)
 	return []apitest.GateRow{
-		{What: "a person's read of the GitHub account their sign-in linked", Gate: "core.TimePrincipal", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's read of the GitHub account their sign-in linked", Gate: "sightkit.TimePrincipal", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/me/github-account", nil, "")
 		}},
 		{What: "a person's read of a run's plan", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
@@ -280,11 +292,18 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
 			return response
 		}},
-		{What: "the same approval, sent again", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: approve},
+		{What: "the same approval, sent again", Gate: "going.(*Server).ownGoingRun", Status: http.StatusOK, Send: approve},
 		{What: "what its rows name, read again", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: approve},
 		{What: "their sign-in, read again", Gate: "going.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
-		{What: "a person's stream of a run's events", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's stream of a run's events", Gate: "going.(*Server).ownGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, "")
+		}},
+		{What: "a person's start of a run, sent again", Gate: "going.(*Server).ownGoingRun", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
+			again := start()
+			if !apitest.Replayed(again) {
+				t.Errorf("the start sent again is not the kept answer: %s", again.Body.String())
+			}
+			return again
 		}},
 		{What: "a person's undo of a plan", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: undo},
 		{What: "the same undo, sent again", Gate: "going.storedGoingReversalVisible", Status: http.StatusOK, Send: undo},

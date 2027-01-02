@@ -1,11 +1,15 @@
 package refs
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -75,10 +79,69 @@ func TestASaveLeavesALargeTextToTheJob(t *testing.T) {
 	}
 }
 
-// A step deletes and writes 5,000 rows at most and the next one goes on with the same text at once. A save
-// between two steps changes what is left to do.
+// A trigger makes the copy of each text take 0.3 s, so the half second of a commit ends with the second text at the latest.
 //
-// Control: without the limit, the first step does the whole text.
+// Control: without the limit, the commit copies all eight texts, and so it does with one that looks at each text alone.
+func TestTheTextsOfOneCommitShareHalfASecond(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.save(t, `create function slow_link() returns trigger language plpgsql as $$ begin perform pg_sleep(0.3); return new; end $$`)
+	w.save(t, `create trigger slow_link before insert on text_links for each row execute function slow_link()`)
+	for _, target := range []string{"LNK-1", "LNK-2"} {
+		tx := w.begin(t)
+		for _, text := range w.texts {
+			w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, 'issue', $3)`, text.Kind, text.ID, target)
+		}
+		w.commit(t, tx)
+		var copied, left int
+		if err := w.database.Pool.QueryRow(t.Context(), `select (select count(*) from text_links where to_id = $1), (select count(*) from table_copy_open where why = 'to_build' and detail = 'commit')`, target).Scan(&copied, &left); err != nil {
+			t.Fatal(err)
+		}
+		if copied < 1 || copied > 2 || copied+left != len(w.texts) {
+			t.Errorf("a commit with %d texts copied %d of them and left %d to the job, want one or two copied and each other one left", len(w.texts), copied, left)
+		}
+		w.requireEqualAfterTheJob(t, "after the job copied the others")
+	}
+}
+
+// Each copy of an old table adds its time to the same setting, so a commit that fills two new tables has half a second in
+// all. The setting ends with the transaction.
+func TestTheCopiesOfOneCommitAddUpTheirTime(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	comment := w.texts[4]
+	for _, c := range []struct {
+		spent  string
+		copied bool
+	}{{"500.125", false}, {"499.125", true}, {"", true}} {
+		w.save(t, `delete from refs`)
+		w.mustRun(t)
+		tx := w.begin(t)
+		if c.spent != "" {
+			w.exec(t, tx, `select set_config('dispatch.table_copies_spent', $1, true)`, c.spent)
+		}
+		w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-1')`, comment.ID)
+		w.exec(t, tx, `set constraints all immediate`)
+		var more bool
+		if err := tx.QueryRow(t.Context(), `select current_setting('dispatch.table_copies_spent')::numeric > coalesce(nullif($1, ''), '0')::numeric`, c.spent).Scan(&more); err != nil {
+			t.Fatal(err)
+		}
+		w.commit(t, tx)
+		mark := []string{"comment " + comment.ID + " to_build commit"}
+		if c.copied {
+			mark = nil
+		}
+		if rows, open := w.copiedRows(t, comment, "LNK"), w.open(t); (rows == 1) != c.copied || more != c.copied || !slices.Equal(open, mark) {
+			t.Errorf("with %q ms spent before, the save left %d rows and %q in table_copy_open and added its time: %t, want a copy: %t", c.spent, rows, open, more, c.copied)
+		}
+	}
+}
+
+// A step deletes 5,000 rows at most, and changes and adds 5,000 at most together. The next one goes on with the
+// same text at once. A save between two steps changes what is left to do.
+//
+// Control: without the limit, the first step does the whole text, and with one limit for the changes and another for the
+// additions it writes 6,000 rows.
 func TestTheJobCopiesALargeTextInParts(t *testing.T) {
 	t.Parallel()
 	w := newLinkWorld(t)
@@ -103,6 +166,26 @@ func TestTheJobCopiesALargeTextInParts(t *testing.T) {
 	w.save(t, `delete from refs where from_id = $1 and to_id in (select to_id from text_links where from_id = $1::uuid and to_id like 'NEW-%' limit 10)`, document.ID)
 	step(0, 5990)
 	w.requireEqual(t, "after both parts")
+
+	w.save(t, `update refs set created_at = '2026-10-01Z' where from_id = $1 and to_id in (select to_id from refs where from_id = $1 order by to_id limit 3000)`, document.ID)
+	w.linkWholeText(t, document, "MORE", 1, 3000)
+	job = w.newJob()
+	for _, want := range []struct {
+		written int
+		open    []string
+	}{{5000, []string{mark}}, {6000, nil}} {
+		if more, err := job.Step(t.Context()); err != nil || !more {
+			t.Fatalf("a step of the job ended with %t, %v", more, err)
+		}
+		var changed int
+		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from text_links where from_id = $1 and created_at = '2026-10-01Z'`, document.ID).Scan(&changed); err != nil {
+			t.Fatal(err)
+		}
+		if added, open := w.copiedRows(t, document, "MORE"), w.open(t); changed+added != want.written || !slices.Equal(open, want.open) {
+			t.Errorf("text_links holds %d changed and %d added rows, and table_copy_open %q, want %d together and %q", changed, added, open, want.written, want.open)
+		}
+	}
+	w.requireEqual(t, "after links changed and others came")
 }
 
 // PostgreSQL takes the text for a small one here, because it read the tables while they were empty or has
@@ -199,11 +282,20 @@ func TestTheJobGoesOnWithoutATextThatIsTooSlow(t *testing.T) {
 			w.linkWholeText(t, text, "SLOW", 1, 1)
 		}
 	})
-	job := w.newJob()
+	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
+	w.links = NewTextLinks(log)
+	job := w.database.NewTableCopyJob(TextLinksCopy, w.links, log, clock.Real(), 0)
 	for more := true; more; {
 		var err error
 		if more, err = job.Step(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, text := range w.texts {
+		line := `took too long for a text" copy=text_links text="` + text.Kind + " " + text.ID
+		if strings.Contains(logged.String(), line) != slices.Contains(slow, text) {
+			t.Errorf("the log of the fill has to name the two slow texts and no other one, and is wrong for %s %s:\n%s", text.Kind, text.ID, logged.String())
 		}
 	}
 	want := []string{"comment " + slow[0].ID + " to_build slow", "message " + slow[1].ID + " to_build slow"}

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/searchbound"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -126,11 +127,13 @@ type DispatchArgs struct {
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
+	MergeBotProfiles                   map[string]string `pulumi:"mergeBotProfiles,optional"`
 	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
 	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
 
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
+	NativeNatsUrls []string           `pulumi:"nativeNatsUrls,optional"`
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
 	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
@@ -570,6 +573,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("mergeBotStacks[%d]", i), true
 		}
 	}
+	for repo, prefix := range args.MergeBotProfiles {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(prefix) {
+			return "mergeBotProfiles", true
+		}
+	}
 	for i, repo := range args.MergeWindowCIGateRepos {
 		if bus.HoldsSeed(repo) {
 			return fmt.Sprintf("mergeWindowCIGateRepos[%d]", i), true
@@ -810,7 +818,7 @@ type dispatchSettings struct {
 	agentSecretsURL, agentSecretsAudience       string
 	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
-	natsAudience                                string
+	nativeNATSURLs, natsAudience                string
 	ownReplyInbox                               bool
 	roleService                                 bool
 	oidcAudience, oidcIssuer                    string
@@ -882,8 +890,6 @@ func (s dispatchSettings) serverURL() string {
 	return s.clusterURL()
 }
 
-const RerankTimeoutBound = 15 * time.Second
-
 type dispatchAzure struct {
 	embedder         bool
 	key, keyless     bool
@@ -913,8 +919,8 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout is required with azureRerankEndpoint")
 		}
 		timeout, err := time.ParseDuration(strings.TrimSpace(*args.RerankTimeout))
-		if err != nil || timeout <= 0 || timeout >= RerankTimeoutBound {
-			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout must be a positive Go duration below %s; Dispatch refuses a longer one at boot", RerankTimeoutBound)
+		if err != nil || timeout <= 0 || timeout >= searchbound.Statement {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout must be a positive Go duration below %s; Dispatch refuses a longer one at boot", searchbound.Statement)
 		}
 		if !keyless {
 			return dispatchAzure{}, core.InputErrorf("azureTenantId", "azureRerankEndpoint requires the shared federated sign-in: azureTenantId and azureClientId")
@@ -1151,8 +1157,9 @@ func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
 		}
 	}
 	size -= shared.indexBuildsShare(mask)
+	size -= min(dispatchRequestPoolConnections, size-dispatchSystemPoolFloor)
 	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
-		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
+		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of the system pool, which pool %s (%s) leaves beside the request pool where api runs: the holder of a slot can have %d at once",
 			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)
 	}
 	return nil
@@ -1284,9 +1291,11 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"mergeBotProfiles", len(args.MergeBotProfiles) > 0},
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
+		{"nativeNatsUrls", len(args.NativeNatsUrls) > 0},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
 		{"ownReplyInbox", args.OwnReplyInbox},
@@ -2114,6 +2123,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchRepositoryList("mergeBotStacks", args.MergeBotStacks, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchMergeBotProfiles(args.MergeBotProfiles, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchRepositoryList("mergeWindowCIGateRepos", args.MergeWindowCIGateRepos, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2158,6 +2170,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if args.NatsUrl == nil {
 		return dispatchSettings{}, core.InputErrorf("natsUrl", "natsUrl is required")
+	}
+	nativeNATSURLs, err := core.DispatchNativeNATSURLs(args.NativeNatsUrls)
+	if err != nil {
+		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchNATSCredential(args); err != nil {
 		return dispatchSettings{}, err
@@ -2328,6 +2344,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.githubRead = githubRead
 	s.broker = broker
+	s.nativeNATSURLs = nativeNATSURLs
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
 	switch args.RoleDelivery {

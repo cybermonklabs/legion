@@ -262,14 +262,14 @@ func TestAFloorBelowTheFirstSequenceIsAFrameGap(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	stored := deletedSession(t, rig, sessionID)
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frame := standIn.receive(t, 1)[0]
 	if frame.seq != stored[2] {
 		t.Fatalf("the first frame carries stream sequence %d, want %d", frame.seq, stored[2])
 	}
 	requireFrameGap(t, frame, true)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
-	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
+	awaitCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 }
 
 // A purge of the stream's start stores each consumer's floor at the stream's first sequence less
@@ -293,7 +293,7 @@ func TestAPurgeHidesARemovalFromASessionWithNoResumePoint(t *testing.T) {
 		t.Fatalf("UNKNOWN: after the purge the consumer of %s has its floor at %d, want %d", sessionID, floor, stored[2]-1)
 	}
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frame := standIn.receive(t, 1)[0]
 	requireFrameGap(t, frame, false)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
@@ -311,7 +311,7 @@ func TestAFrameGapSentBeforeTheAnswerIsTheSameNotice(t *testing.T) {
 	stored := deletedSession(t, rig, sessionID)
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 	rig.deps.consumers.beforeAnswer = func() {
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		requireFrameGap(t, standIn.receive(t, 1)[0], true)
 		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: 0})
@@ -340,7 +340,7 @@ func TestAnAnswerGapAndTheNextFrameGapAreOneNotice(t *testing.T) {
 		t.Fatalf("after the answer the mark of %s is %q, want answered", sessionID, mark)
 	}
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrameGap(t, standIn.receive(t, 1)[0], true)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
@@ -368,7 +368,7 @@ func TestTheAnswerMarkCoversOnlyTheNextFrame(t *testing.T) {
 	}
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0])), true)
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	first := standIn.receive(t, 1)[0]
 	requireFrameGap(t, first, false)
 	awaitAcked(t, rig.consumers, sessionID, first.seq)
@@ -378,7 +378,7 @@ func TestTheAnswerMarkCoversOnlyTheNextFrame(t *testing.T) {
 	}
 
 	run := rig.ownerOf(t, sessionID)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	awaitEnded(t, run)
 	var later []uint64
 	for range 2 {
@@ -391,7 +391,7 @@ func TestTheAnswerMarkCoversOnlyTheNextFrame(t *testing.T) {
 		}
 	}
 	sent = seriesValue(t, rig.met, outcomeSeries(outcomeSent))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	gapped := standIn.receive(t, 1)[0]
 	if gapped.seq != later[1] {
 		t.Fatalf("the frame after the restart carries stream sequence %d, want %d", gapped.seq, later[1])
@@ -428,7 +428,7 @@ func TestARefusedRegistrationCountsOnlyTheNoticeItSent(t *testing.T) {
 		knownRecordWrittenUnder(t, rig, sessionID)
 		sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
 		rig.deps.consumers.beforeAnswer = func() {
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			requireFrameGap(t, standIn.receive(t, 1)[0], true)
 			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 		}
@@ -608,7 +608,7 @@ func TestTheEdgeRepositoryGapIsAGapNotice(t *testing.T) {
 		t.Fatalf("the marker frame carries Envoy-Gap-Reason %q, want %s", reason, bus.RelayGapRepositoryWithheld.Name())
 	}
 	awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
-	requireCounts(t, met, outcomeCounts{gapSeries: 1})
+	awaitCounts(t, met, outcomeCounts{gapSeries: 1})
 }
 
 // (i) A stale pass. The relay loop's pass that the binding's gain makes reads the session's earlier
@@ -635,7 +635,7 @@ func TestAPassThatReadTheEarlierEntryLeavesAnAnswerMadeAfterTheWrite(t *testing.
 	stored := deletedSession(t, rig, sessionID)
 	registeredElsewhere(t, rig, sessionID)
 	armed.Store(true)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	rejected := testwait.Receive(t, "the gain's pass of "+sessionID+" to read the other machine's entry", reached)
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
@@ -664,7 +664,7 @@ func TestAPassThatRejectsTheAnswersEntryRetiresItsMark(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
 	gate := newLoopGate(t, rig.relays)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_gap_rejected_answer"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	gate.holdLoop(t, rig.relays)
@@ -684,7 +684,7 @@ func TestAPassThatRejectsTheAnswersEntryRetiresItsMark(t *testing.T) {
 	rig.register(t, sessionID)
 	requireFrameGap(t, standIn.receive(t, 1)[0], true)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
-	requireCounts(t, rig.met, outcomeCounts{gapSeries: 2})
+	awaitCounts(t, rig.met, outcomeCounts{gapSeries: 2})
 }
 
 // (iii) A gain that read another holder. A 200 that told a gap while the listener did not hold the
@@ -709,10 +709,10 @@ func TestAGainThatReadAnotherHolderEndsAnEarlierAnswersPairing(t *testing.T) {
 	acquisition.read(&natsgo.ConsumerInfo{PushBound: true, Config: natsgo.ConsumerConfig{DeliverSubject: "another-process"}}, time.Now(), "")
 	acquisition.bound("this-process")
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrameGap(t, standIn.receive(t, 1)[0], true)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
-	requireCounts(t, rig.met, outcomeCounts{gapSeries: 2})
+	awaitCounts(t, rig.met, outcomeCounts{gapSeries: 2})
 	if mark := gapMarkOf(rig, sessionID); mark != gapNone {
 		t.Fatalf("after the frame the mark of %s is %q, want none", sessionID, mark)
 	}
@@ -732,7 +732,7 @@ func TestAHolderReadBeforeAnAnswerDoesNotEndItsPairingAtBind(t *testing.T) {
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, stored[0]-1)), true)
 	acquisition.bound("this-process")
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrameGap(t, standIn.receive(t, 1)[0], true)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
@@ -852,6 +852,22 @@ func TestAProbeTellsARepositoryMarkItHasNotCarriedOnce(t *testing.T) {
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: told + 1})
 		rig.awaitMarkCleared(t)
 	})
+}
+
+// The relay of a session that is gone hands its frames over after the listener has dropped what it owed the
+// session, so a frame that carried a lost topic's gap owes nothing then. Control: owe the gap by the frame
+// alone.
+func TestASessionThatIsGoneIsOwedNoLostTopicsGap(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_gap_topic_gone"
+	notices, frame := &gapNotices{}, &relayFrame{}
+	notices.oweTopicGap(sessionID)
+	notices.topicGapGoesWith(sessionID, frame)
+	notices.notWanted(sessionID, relayCancelSessionGone, 1)
+	notices.topicGapLeaves(sessionID, frame, false)
+	if len(notices.sessions) != 0 {
+		t.Errorf("the listener still holds %+v for the session that is gone", notices.sessions)
+	}
 }
 
 // A probe's resend of a frame the session had leaves the pairing of an answered registration gap

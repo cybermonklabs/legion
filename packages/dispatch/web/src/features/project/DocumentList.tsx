@@ -1,16 +1,25 @@
-import { Button, CLEARANCE_FOR_28, Field, Input } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef } from "react";
+import { Button, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import { projectDocumentsQuery } from "../../api/queries";
+import {
+  documentPagesDisagree,
+  documentsIn,
+  projectDocumentHolding,
+  projectDocumentsQuery,
+} from "../../api/project-documents";
+import { refreshQueries } from "../../api/query-refresh";
 import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { focusNoScroll } from "../../components/focus-place";
+import { focusableIn, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
+import { RowWindow, useWindowRow, WINDOW_ROW_ATTRIBUTE } from "../../components/RowWindow";
+import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -38,10 +47,11 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
   const size = document.latest_version_size;
   return (
     <li
+      {...useWindowRow()}
       aria-label={document.name}
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
-      <div className={`flex min-w-0 basis-full flex-col ${CLEARANCE_FOR_28}`}>
+      <div className={`flex min-w-0 basis-full flex-col ${XL_CLEARANCE_FOR_28}`}>
         <div className="flex min-w-0 items-center gap-1">
           {document.issue_key === null ? (
             <Link
@@ -94,21 +104,54 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
 
 const DOCUMENTS_NOT_LOADED = "Could not load documents.";
 
+const DOCUMENT_ROW_PX = 64;
+
+const documentHeights = new WeakMap<ArtifactV2, number>();
+
+const MORE_DOCUMENTS = {
+  loading: "Loading…",
+  more: "Load more documents",
+  refused: "Could not load more documents.",
+  retry: "Retry",
+};
+
 export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
-  const documents = useQuery(projectDocumentsQuery(project));
+  const queryClient = useQueryClient();
+  const query = projectDocumentsQuery(project);
+  const documents = useInfiniteQuery(query);
   const choose = useRef<HTMLButtonElement>(null);
+  const pages = documents.data?.pages;
+  const rows = useMemo(() => documentsIn(pages ?? []), [pages]);
+  const after = queryContinuation(queryClient, query, String, documents, ONE_POPULATION);
+  const { onPagePress, pageControlRef, section } = useNextPageFocus({
+    hasMore: after.cursor !== undefined,
+    last: rows.at(-1)?.id,
+    rowAttribute: WINDOW_ROW_ATTRIBUTE,
+    stopIn: (row) => focusableIn(row)[0],
+  });
+
+  useEffect(() => {
+    if (pages === undefined || !documentPagesDisagree(pages)) return;
+    refreshQueries(queryClient, [
+      { exact: true, queryKey: projectDocumentsQuery(project).queryKey },
+    ]);
+  }, [pages, project, queryClient]);
 
   if (documents.isPending) {
     return <LoadingSkeleton label="Loading project documents" />;
   }
-  if (documents.data === undefined) {
+  if (pages === undefined) {
     return <p className={dangerText}>{DOCUMENTS_NOT_LOADED}</p>;
   }
+  const total = pages.at(-1)?.total ?? rows.length;
 
   return (
-    <section aria-label="Project documents" className="space-y-4">
-      <CreateDocument documents={documents.data} owner={{ project }} />
+    <section aria-label="Project documents" className="space-y-4" ref={section}>
+      <CreateDocument
+        check={(title) => projectDocumentHolding(project, title)}
+        owner={{ project }}
+      />
       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
         <Field label="Summary (optional)">
           <Input
@@ -138,21 +181,31 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>
-      {documents.isError ? (
+      {documents.isRefetchError ? (
         <QueryError
+          error={documents.error}
           message={DOCUMENTS_NOT_LOADED}
           onRetry={() => documents.refetch()}
           retrying={documents.isFetching}
         />
       ) : null}
-      {documents.data.length === 0 ? (
+      {rows.length === 0 ? (
         <EmptyState label="Project documents empty state" message="No documents yet." />
       ) : (
-        <ul>
-          {documents.data.map((document) => (
-            <DocumentRow document={document} key={document.id} />
-          ))}
-        </ul>
+        <RowWindow
+          after={after}
+          estimate={() => DOCUMENT_ROW_PX}
+          label={`${total} project documents`}
+          onPagePress={onPagePress}
+          pageControlRef={pageControlRef}
+          rowKey={({ id }) => id}
+          rows={rows}
+          sharedScroll={documentHeights}
+          total={total}
+          words={MORE_DOCUMENTS}
+        >
+          {(document) => <DocumentRow document={document} />}
+        </RowWindow>
       )}
     </section>
   );

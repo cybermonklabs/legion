@@ -1,6 +1,15 @@
 package refs
 
-import "testing"
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
 
 func TestTheComparisonOfTextLinksFindsEachDifference(t *testing.T) {
 	t.Parallel()
@@ -58,4 +67,52 @@ func TestTheComparisonOfTextLinksFindsEachDifference(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Each batch of four meets a table that another transaction holds until its time is over, and the next batch starts
+// from the same place.
+//
+// Control: a comparison that keeps its size takes all three rows again, and a batch that is too large for the time
+// limit never ends.
+func TestAComparisonThatRanIntoTheTimeLimitTakesASmallerBatch(t *testing.T) {
+	t.Parallel()
+	w := linkWorldOn(t, storetest.Open(t))
+	ids := []string{"00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000c"}
+	for _, id := range ids {
+		w.linkWholeText(t, linkedText{"comment", id}, "LNK", 1, 1)
+	}
+	for _, batch := range []struct {
+		name, place, table string
+		next               textLinksComparePlace
+	}{
+		{"of the texts", `{"kind": "comment"}`, "text_links", textLinksComparePlace{Kind: "comment", ID: ids[1]}},
+		{"of the references", `{"counted": {}}`, "refs", textLinksComparePlace{Counted: &referenceKey{"comment", ids[1], "issue", "LNK-1"}}},
+	} {
+		compare := func(timeout string) (store.TableCopyCompared, error) {
+			tx := w.begin(t)
+			defer tx.Rollback(t.Context())
+			w.exec(t, tx, `select set_config('statement_timeout', $1, true)`, timeout)
+			return w.links.Compare(t.Context(), tx, json.RawMessage(batch.place))
+		}
+		w.links.compareSize, w.links.countSize = 4, 4
+		holder := w.begin(t)
+		w.exec(t, holder, `lock table `+batch.table)
+		if _, err := compare("200ms"); !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+			t.Fatalf("a batch %s beside the lock answers %v, want the time limit", batch.name, err)
+		}
+		if err := holder.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		compared, err := compare("30s")
+		if err != nil {
+			t.Fatalf("a batch %s after the lock: %v", batch.name, err)
+		}
+		var next textLinksComparePlace
+		if err := json.Unmarshal(compared.Next, &next); err != nil {
+			t.Fatalf("the place behind a batch %s is %q: %v", batch.name, compared.Next, err)
+		}
+		if !reflect.DeepEqual(next, batch.next) {
+			t.Errorf("the next batch %s goes on from %s, want from the second of three rows", batch.name, compared.Next)
+		}
+	}
 }

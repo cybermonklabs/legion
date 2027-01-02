@@ -185,6 +185,11 @@ type cutTx struct {
 	cut Cut
 }
 
+// At gives back tx at the cut: it binds to cut each statement that is sent through it, as a transaction that
+// is opened under a cut does. A statement sent on tx itself stays at the present, so one snapshot can hold
+// both. tx must be read-only.
+func At(tx pgx.Tx, cut Cut) pgx.Tx { return &cutTx{Tx: tx, cut: cut} }
+
 func (t *cutTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -385,11 +390,13 @@ func failedRows(err error) pgx.Rows {
 
 // RefusedAtCutError is a method that a read at a cut cannot use, refused before anything is sent.
 // The pool's methods that hand out a connection or copy are refused (decorator.CheckContext), and
-// so is a transaction whose begin query the caller writes (pgx.TxOptions.BeginQuery), because that
-// query sets its own access mode, and the decorator opens each transaction under a cut read-only. A
-// one-trip batch under a cut is refused on a transaction opened with none, which reads the present. A
-// transaction opened under a cut refuses its CopyFrom, Prepare, LargeObjects and Conn for the same
-// reasons; LargeObjects and Conn return no error, so they panic with this error.
+// so are ReadSnapshot, TakeReadSnapshot, ImportSnapshot, ImportSnapshotWithin, ImportSnapshotAtOnce,
+// a BeginSet with settings (a BeginSet with none opens the cut's read-only transaction, as Begin
+// does), and a transaction whose begin query the caller writes (pgx.TxOptions.BeginQuery), because
+// that query sets its own access mode, and the decorator opens each transaction under a cut
+// read-only. A one-trip batch under a cut is refused on a transaction opened with none, which reads
+// the present. A transaction opened under a cut refuses its CopyFrom, Prepare, LargeObjects and Conn
+// for the same reasons; LargeObjects and Conn return no error, so they panic with this error.
 type RefusedAtCutError struct {
 	Method string
 	Cut    Cut

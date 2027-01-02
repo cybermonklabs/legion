@@ -540,8 +540,12 @@ func TestAnInstallDuringAWriteThatDropsItsImageLinksAnswersWhatItStores(t *testi
 		write        func(ctx context.Context, service *Service, id string) (answer string, err error)
 		answers      func(text, token string) string
 	}{
-		{"an upload", calloutsDocument, func(ctx context.Context, service *Service, id string) (string, error) {
-			answered, err := service.ReplaceText(ctx, id, calloutsDocument+linked+prose+"\n", reuseAgent, nil)
+		{"an upload", "Outside paragraph.\n\nLast paragraph.\n", func(ctx context.Context, service *Service, id string) (string, error) {
+			base, err := replacementPrecondition(context.Background(), service, id)
+			if err != nil {
+				return "", err
+			}
+			answered, err := service.ReplaceText(ctx, id, calloutsDocument+linked+prose+"\n", reuseAgent, base)
 			return answered.Markdown, err
 		}, func(text, _ string) string { return text }},
 		{"an edit", calloutsDocument + linked, func(ctx context.Context, service *Service, id string) (string, error) {
@@ -770,7 +774,7 @@ func TestAnApprovalCarryAcrossAnInstallCarriesOnce(t *testing.T) {
 		`, id, approved); err != nil {
 			t.Fatalf("write version 2: %v", err)
 		}
-		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil)
+		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, model.Version{Number: 2}, approved, nil)
 	}); err != nil {
 		t.Fatalf("an approval carry an install overtook answered %v, want it taken", err)
 	}
@@ -813,7 +817,7 @@ func TestAnApprovalCarryIsHeldToTheFormOfTheSchemaInstalledDuringItsCheck(t *tes
 	}
 	if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 		insertStoredVersion(ctx, t, tx, id, 3, approved)
-		return CarryUploadedApproval(ctx, tx, service.events, gate, id, 3, approved, nil)
+		return CarryUploadedApproval(ctx, tx, service.events, gate, id, model.Version{Number: 3}, approved, nil)
 	}); err != nil {
 		t.Fatalf("an upload whose form check an install overtook answered %v, want it taken", err)
 	}
@@ -893,11 +897,11 @@ func TestATaskCountAnInstallOvertakesBeforeItsCommitIsCountedAgainInItsPass(t *t
 	}
 }
 
-// An edit notice whose versions an install overtook while the sweep compared them sends nothing
-// and fails nothing; the next sweep sends it.
+// An edit notice whose versions an install overtook while the sweep compared them is compared
+// again and sent.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
+func TestAnEditNoticeAnInstallOvertakesIsComparedAgainAndSent(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	service, _ := newTestService(t)
 	document := createProjectDocument(t, service.store, "First.")
@@ -909,17 +913,11 @@ func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
 			installRespellingSchema(t)
 		}
 	}
-	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 0 {
-		t.Fatalf("the sweep an install overtook = %d sent, %v; want none sent and no failure", sent, err)
-	}
-	if edits := humanEdits(t, service.store, document); len(edits) != 0 {
-		t.Fatalf("the sweep an install overtook sent %d notices, want none", len(edits))
-	}
 	if sent, err := service.sendDueEditNotices(context.Background()); err != nil || sent != 1 {
-		t.Fatalf("the next sweep = %d sent, %v; want the notice sent", sent, err)
+		t.Fatalf("the sweep an install overtook = %d sent, %v; want the notice sent", sent, err)
 	}
 	if edits := humanEdits(t, service.store, document); len(edits) != 1 {
-		t.Errorf("after the next sweep the document has %d notices, want 1", len(edits))
+		t.Errorf("the document has %d notices, want 1", len(edits))
 	}
 }
 

@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 
-import { artifactVersionPath } from "../../api/client";
-import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
+import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import {
   buildAgentLivePath,
   buildIssuePath,
@@ -16,7 +15,7 @@ import {
   routeIsInbox,
   routeProjectOf,
 } from "./page-routes";
-import type { DispatchReferenceRoute, PagedReferenceRoute } from "./routes";
+import type { DispatchReferenceRoute, ItemReference, PagedReferenceRoute } from "./routes";
 import {
   buildDispatchReference,
   buildMachinePath,
@@ -247,20 +246,22 @@ test("a pinned block reference round-trips with its pin, and opens the version i
   expect(buildDispatchReference(pinned)).toBe("dispatch://CORE-1/artifact/notes-md#b-ship%5Fit@v2");
   expect(referenceTargetKind(pinned)).toBe("block");
   expect(shortForm(pinned)).toBe("CORE-1 notes-md block v2");
-  expect(buildReferencePath(paged(pinned))).toBe("/issues/CORE-1/artifacts/notes-md?v=2");
+  expect(buildReferencePath(paged(pinned))).toBe(
+    "/issues/CORE-1/artifacts/notes-md?v=2#b-ship%5Fit"
+  );
 
   const document = parseDispatchReference("dispatch://CORE/artifact/handbook-md#b-p1@v7");
   if (document === undefined) throw new Error("the pinned project reference did not parse");
   expect(buildDispatchReference(document)).toBe("dispatch://CORE/artifact/handbook-md#b-p1@v7");
   expect(buildReferencePath(paged(document))).toBe(
-    "/projects/CORE/documents/handbook-md?version=7"
+    "/projects/CORE/documents/handbook-md?version=7#b-p1"
   );
 
   const spec = parseDispatchReference("dispatch://CORE-1/spec#b-p1@v3");
   if (spec === undefined) throw new Error("the pinned spec reference did not parse");
   expect(buildDispatchReference(spec)).toBe("dispatch://CORE-1/spec#b-p1@v3");
   expect(buildReferencePath(paged(spec), "core-1-md")).toBe(
-    "/issues/CORE-1/artifacts/core-1-md?v=3"
+    "/issues/CORE-1/artifacts/core-1-md?v=3#b-p1"
   );
   expect(buildReferencePath(paged(spec))).toBe("/issues/CORE-1/spec#b-p1");
 
@@ -277,14 +278,14 @@ test("a pin past what a number holds exactly is written back digit for digit, as
   expect(buildDispatchReference(pinned)).toBe(reference);
   expect(shortForm(pinned)).toBe("CORE-1 spec block v9223372036854775807");
   expect(buildReferencePath(paged(pinned), "core-1-md")).toBe(
-    "/issues/CORE-1/artifacts/core-1-md?v=9223372036854775807"
+    "/issues/CORE-1/artifacts/core-1-md?v=9223372036854775807#b-p1"
   );
   const document = parseDispatchReference(
     "dispatch://CORE/artifact/handbook-md#b-p1@v9223372036854775807"
   );
   if (document === undefined) throw new Error("the largest project pin did not parse");
   expect(buildReferencePath(paged(document))).toBe(
-    "/projects/CORE/documents/handbook-md?version=9223372036854775807"
+    "/projects/CORE/documents/handbook-md?version=9223372036854775807#b-p1"
   );
   expect(
     parseDispatchReference("dispatch://CORE-1/spec#b-p1@v9223372036854775808")
@@ -612,6 +613,19 @@ test("a document is referenced as the spec, an issue artifact, or a project docu
   expect(buildDispatchReference(documentRoute(projectDocument, 2))).toBe(
     "dispatch://CORE/artifact/design%20notes@v2"
   );
+});
+
+test("the reference of an issue's own page is no item's reference, so the unpaged list does not take it", () => {
+  const document: ItemReference = buildDispatchReference({ key: "CORE-1", kind: "spec" });
+  // @ts-expect-error an issue's list is read page by page, with IssueReferencedBy
+  const issue: ItemReference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  // @ts-expect-error the same address, written out
+  const written: ItemReference = "dispatch://CORE-1";
+  expect<readonly string[]>([document, issue, written]).toEqual([
+    "dispatch://CORE-1/spec",
+    "dispatch://CORE-1",
+    "dispatch://CORE-1",
+  ]);
 });
 
 test("an ask or comment is referenced under its issue, else under the named project document", () => {
@@ -1027,13 +1041,13 @@ test("a picture is a Dispatch reference only when its source parses as one, capt
   });
   expect(pictureReference({ src: "dispatch://CORE-1/artifact/notes-md" })).toEqual({
     caption: "notes-md",
-    named: { owner: { issue: "CORE-1" }, slug: "notes-md", version: undefined },
+    named: { slug: "notes-md", version: undefined },
     route: { key: "CORE-1", kind: "artifact", slug: "notes-md" },
     source: "dispatch://CORE-1/artifact/notes-md",
   });
 
   const pinned = {
-    named: { owner: { issue: "CORE-1" }, slug: "shot-png", version: 1 },
+    named: { slug: "shot-png", version: 1 },
     route: { key: "CORE-1", kind: "artifact" as const, slug: "shot-png", version: 1 },
     source: "dispatch://CORE-1/artifact/shot-png@v1",
   };
@@ -1053,16 +1067,10 @@ test("a picture and an explicit link naming a long-named document are that docum
   const picture = pictureReference({ alt: "shot", src: source });
   expect(picture).toEqual({
     caption: "shot",
-    named: { owner: { issue: "CORE-1" }, slug, version: 1 },
+    named: { slug, version: 1 },
     route: { key: "CORE-1", kind: "artifact", slug, version: 1 },
     source,
   });
-  const named = picture?.named;
-  expect(
-    named?.version === undefined
-      ? undefined
-      : artifactVersionPath(named.owner, named.slug, named.version)
-  ).toBe(`/api/v1/issues/CORE-1/artifacts/${slug}/versions/1`);
 
   const target = `dispatch://CORE-1/artifact/${slug}`;
   expect(parseDispatchReference(target)).toBeUndefined();

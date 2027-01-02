@@ -50,8 +50,8 @@ var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, 
 // A default plan has no document and counts as version zero, so an owner's plan replaces it.
 // Without PassesOverOwner, a write of a lower version leaves the fact intact.
 // A default plan replaces an owner's plan only when the write sets PassesOverOwner, and then it
-// replaces the fact, the plan group and the production check role. The plan route sets it only on
-// the issue daemon's write of the default steps of plan group default over an owner's plan of
+// replaces the fact and the plan group. The plan route sets it only on the issue daemon's
+// write of the default steps of plan group default over an owner's plan of
 // tasks whose group is neither default nor owner-alone, when the write names that plan's current
 // version and its generation and the issue holds no task attempt and no recorded step.
 // A write of the same version, source and document can fill a recorded task's missing block ID
@@ -71,7 +71,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	}
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
-	maySetProductionRole := true
 	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
@@ -84,12 +83,11 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if write.TextEditBaseVersion != nil && heldVersion != *write.TextEditBaseVersion {
 				return nil, ErrTaskStale
 			}
-			maySetProductionRole = version >= heldVersion || write.PassesOverOwner
 			if write.PassesOverOwner {
-				return append(slices.Clone(planFact), AttributePlanGroup, AttributeProductionCheckRole), nil
+				return append(slices.Clone(planFact), AttributePlanGroup), nil
 			}
 			if version > heldVersion {
-				return append(slices.Clone(planFact), AttributeProductionCheckRole, attributePlanTextEditReceipt), nil
+				return append(slices.Clone(planFact), attributePlanTextEditReceipt), nil
 			}
 			raw, holdsTasks := held[AttributeTasks]
 			if version != heldVersion || !holdsTasks || !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
@@ -115,9 +113,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			stated[slices.IndexFunc(stated, func(a attribute) bool { return a.name == AttributeTasks })] = tasks
 			// IssuesPlans pairs the tasks and version tuples from the same write.
 			return []string{AttributeVersion, AttributeTasks}, nil
-		},
-		sets: func(_ map[string]json.RawMessage, name string) bool {
-			return name != AttributeProductionCheckRole || maySetProductionRole
 		},
 	})
 	var other *nodeOfAnotherIssue
@@ -206,7 +201,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		return "", nil, refusal(ErrPlanInput, "tasks is empty: a plan has at least one task")
 	}
 	if IsTaskPlan(write.Tasks) {
-		if err := validateTaskPlan(write.Tasks); err != nil {
+		if err := validateTaskPlan(write.Issue, write.Tasks); err != nil {
 			return "", nil, err
 		}
 		if write.Group != "" {
@@ -219,13 +214,6 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 				return "", nil, refusal(ErrPlanInput, "the owner-alone plan requires implementation and acceptance by the architect, or for an issue opened from a pull request the architect's acceptance that merges it")
 			}
 			stated = append(stated, textAttribute(AttributePlanGroup, write.Group))
-		}
-		if write.ProductionCheckRole != nil {
-			role := *write.ProductionCheckRole
-			if role != "" && role != "tester" {
-				return "", nil, refusal(ErrPlanInput, "production_check_role must be tester or empty")
-			}
-			stated = append(stated, textAttribute(AttributeProductionCheckRole, role))
 		}
 		if write.TextEditBaseVersion != nil {
 			base := *write.TextEditBaseVersion
@@ -400,16 +388,15 @@ type planTextEditReceipt struct {
 
 // planAttributes is the node row's attributes as a plan reads them.
 type planAttributes struct {
-	Issue               string               `json:"issue"`
-	Project             string               `json:"project"`
-	Generation          int64                `json:"generation"`
-	Source              string               `json:"source"`
-	Group               string               `json:"plan_group"`
-	ProductionCheckRole string               `json:"production_check_role"`
-	ArtifactID          string               `json:"artifact_id"`
-	Version             int                  `json:"version"`
-	TextEditReceipt     *planTextEditReceipt `json:"text_edit_receipt"`
-	Tasks               []storedPlanTask     `json:"tasks"`
+	Issue           string               `json:"issue"`
+	Project         string               `json:"project"`
+	Generation      int64                `json:"generation"`
+	Source          string               `json:"source"`
+	Group           string               `json:"plan_group"`
+	ArtifactID      string               `json:"artifact_id"`
+	Version         int                  `json:"version"`
+	TextEditReceipt *planTextEditReceipt `json:"text_edit_receipt"`
+	Tasks           []storedPlanTask     `json:"tasks"`
 }
 
 // planFrom reads one node row's attributes as the plan they hold. An artifact id of "" is a plan
@@ -423,7 +410,6 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 	plan := Plan{
 		ID: id, Issue: held.Issue, Project: held.Project, Source: held.Source, Group: held.Group,
 		Generation: held.Generation, Tasks: restorePlanTasks(held.Tasks),
-		ProductionCheckRole: held.ProductionCheckRole,
 	}
 	if held.ArtifactID != "" {
 		plan.Document = &PlanDocument{ArtifactID: held.ArtifactID, Version: held.Version}

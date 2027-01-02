@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -36,11 +37,20 @@ type referenceKey struct {
 // old tables, the facts and the events say. One statement reads both, so a save that runs beside it
 // makes no difference. It states again what a row of text_links holds and does not call
 // text_links_follow, whose mistakes it has to find. After the last text it counts the rows of refs that
-// start at no text, in slices of the key of refs.
+// start at no text, in slices of the key of refs. A batch that ran into the time limit of a statement comes
+// again with half the texts or rows.
 //
 // The statement brings two lists of links that have no index together by full joins and groups alone. For
 // another join the planner can pick a nested loop, which takes minutes for a large text.
 func (c *TextLinks) Compare(ctx context.Context, tx pgx.Tx, place json.RawMessage) (store.TableCopyCompared, error) {
+	compared, err := c.compareBatch(ctx, tx, place)
+	if store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) && ctx.Err() == nil {
+		c.compareSize, c.countSize = c.compareSize/2, c.countSize/2
+	}
+	return compared, err
+}
+
+func (c *TextLinks) compareBatch(ctx context.Context, tx pgx.Tx, place json.RawMessage) (store.TableCopyCompared, error) {
 	at := textLinksComparePlace{}
 	if len(place) > 0 {
 		if err := json.Unmarshal(place, &at); err != nil {

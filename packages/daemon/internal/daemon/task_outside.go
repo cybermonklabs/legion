@@ -88,7 +88,7 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 			return grant, nil
 		}
 	}
-	if !slot.Ready {
+	if !slot.Ready || legacyProductionTask(key) {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
 	repo, err := outsideTaskRepository(source, task)
@@ -110,6 +110,9 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	saved, err := q.work.bootStore.ReserveOutsideTaskTake(ctx, teamIssue, teamRun, source.Issue, key, slot.ReadinessRevision, string(basis))
 	if err != nil {
 		return dispatch.TaskGrant{}, err
+	}
+	if saved.ReturnBasis != "" {
+		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
 	var take dispatch.TaskTake
 	if err := json.Unmarshal([]byte(saved.TakeBasis), &take); err != nil {
@@ -294,9 +297,7 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 			if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(source, attempt), receipt.ReleaseID); err != nil {
 				return err
 			}
-			if !snapshot.Open {
-				w.taskIssues.wakeOutsideIssue(source)
-			}
+			w.taskIssues.wakeOutsideIssue(source)
 		}
 	}
 	return nil
@@ -330,21 +331,22 @@ func (w *workflowRuntime) rememberCompletedOutsideReleases(ctx context.Context, 
 	return nil
 }
 
-func (w *workflowRuntime) applyOutsideTasks(ctx context.Context, source dispatch.WorkflowSnapshot, snapshots dispatch.TaskPlanClient) error {
+func (w *workflowRuntime) applyOutsideTasks(ctx context.Context, source dispatch.WorkflowSnapshot, snapshots dispatch.TaskPlanClient, starts *pausedTaskStarts) error {
 	var failures []error
 	for _, slot := range taskSlots(source) {
 		attempt, held := currentOutsideTask(source, slot)
 		if !held || !outsideAttemptMatches(w.dispatchProject, source.Issue, slot, attempt) {
 			continue
 		}
-		if err := w.applyOutsideTask(ctx, source, slot, attempt, snapshots); err != nil {
+		if err := w.applyOutsideTask(ctx, source, slot, attempt, snapshots, starts); err != nil {
+			starts.fail(slot.Key)
 			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, snapshots dispatch.TaskPlanClient) error {
+func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, snapshots dispatch.TaskPlanClient, starts *pausedTaskStarts) error {
 	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
 		return errors.New("the daemon cannot confirm outside task custody in Dispatch")
@@ -374,6 +376,7 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		return err
 	}
 	definition := attempt.Definition
+	_, waitingAttempts := taskWaitStanding(source, attempt.TeamRun)
 	unselectedPlan := slot.Key == "@plan" && source.Plan == nil &&
 		definition.Role != "implementer" && definition.Type != "implementation"
 	facts := taskgraph.Issue{
@@ -384,15 +387,22 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		TeamRun:  attempt.TeamRun,
 		Slots: []taskgraph.Slot{{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: definition.Role,
-			LaunchReady: attempt.Report == nil && (slot.LaunchReady || unselectedPlan),
+			LaunchReady: attempt.Report == nil && !waitingAttempts[slot.Attempt] && (slot.LaunchReady || unselectedPlan),
 		}},
 	}
+	fillTaskReturnFacts(source, &facts)
 	for _, action := range taskgraph.Decide(facts) {
 		switch action.Kind {
 		case taskgraph.Release:
 			id := outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot)
 			return w.releaseTaskGrant(ctx, client, source, slot, attempt.TeamRun, id)
+		case taskgraph.Return:
+			starts.observeReturn(slot)
+			return w.returnSelectedTask(ctx, source, slot, action)
 		case taskgraph.Launch:
+			if err := starts.observe(ctx, w, source, slot, attempt); err != nil {
+				return err
+			}
 			allowed, err := w.taskLaunchAllowed(ctx, attempt.TeamIssue)
 			if err != nil || !allowed {
 				return err

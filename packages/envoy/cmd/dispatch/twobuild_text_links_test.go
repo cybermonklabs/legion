@@ -56,7 +56,8 @@ func TestThePreviousReleaseWritesLinksWhileThisBuildCopiesThem(t *testing.T) {
 	}
 
 	steps := tablecopytest.Of(t, pool, refs.TextLinksCopy, func() tablecopytest.Job {
-		return builds.database.NewTableCopyJob(refs.TextLinksCopy, &refs.TextLinks{}, slog.New(slog.DiscardHandler), clock.Real(), 0)
+		log := slog.New(slog.DiscardHandler)
+		return builds.database.NewTableCopyJob(refs.TextLinksCopy, refs.NewTextLinks(log), log, clock.Real(), 0)
 	})
 	filled := make(chan error, 1)
 	go func() { filled <- steps.Run(testwait.Context(t)) }()

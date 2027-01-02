@@ -66,7 +66,7 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 }
 
 func (s askServer) ClaimQuoted(ctx context.Context, tx pgx.Tx, owner asking.Owner, quote *model.AnchorInput) error {
-	return Of(s.Server).claimAnchorDocument(ctx, tx, core.OwnerOf(owner.IssueKey, owner.ArtifactID), quote)
+	return Of(s.Server).claimAnchorDocument(ctx, tx, core.OwnerOf(owner.IssueKey, owner.ArtifactID), quote, docs.MarkAsk)
 }
 
 func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
@@ -147,14 +147,17 @@ func (s askServer) Mention(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, 
 	return queuePersonMentions(ctx, tx, ledger, write, people, nil, named)
 }
 
-func (s askServer) KeepOpened(ctx context.Context, b *store.WriteBatch, opened asking.Written) error {
-	point := core.AskRecovery{AskID: opened.Ask.ID, Under: opened.Under, People: opened.People, Advice: opened.Advice, Actor: opened.Sent}
-	if key := opened.Ask.IssueKey; key != nil {
-		point.Issue = &core.PointIssue{Key: *key}
-	} else {
-		point.ArtifactID = opened.Ask.ArtifactID
+// KeepOpenedAsk keeps an opened ask as the recovery point of the request whose handle it has.
+func KeepOpenedAsk(recovery core.RecoveryHandle[core.AskRecovery]) asking.KeepOpened {
+	return func(ctx context.Context, b *store.WriteBatch, opened asking.Written) error {
+		point := core.AskRecovery{AskID: opened.Ask.ID, Under: opened.Under, People: opened.People, Advice: opened.Advice, Actor: opened.Sent}
+		if key := opened.Ask.IssueKey; key != nil {
+			point.Issue = &core.PointIssue{Key: *key}
+		} else {
+			point.ArtifactID = opened.Ask.ArtifactID
+		}
+		return recovery.Queue(ctx, b, point)
 	}
-	return core.QueueRequestKeyRecovery(ctx, b, point)
 }
 
 func (s askServer) ReviewRequested(
@@ -175,7 +178,7 @@ func (s askServer) ReviewRequested(
 // RequestedDocument is the document that an approval request was opened on, and the request's entry
 // for it.
 func (s *Server) RequestedDocument(ctx context.Context, q core.Queryer, request asks.Ask) (model.Artifact, model.AskApprovalDocument, error) {
-	artifact, err := s.LoadArtifact(ctx, q, request.Approval.ArtifactID)
+	artifact, err := core.LoadArtifactRowByID(ctx, q, request.Approval.ArtifactID)
 	if err != nil {
 		return model.Artifact{}, model.AskApprovalDocument{}, err
 	}

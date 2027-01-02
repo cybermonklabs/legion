@@ -84,11 +84,12 @@ type service struct {
 	t             testing.TB
 	mu            sync.Mutex
 
-	leases map[nativeclient.Role]*lease
-	mail   map[nativeclient.Role][]*letter
-	gaps   map[nativeclient.Role]time.Time
-	epochs uint64
-	seq    uint64
+	leases    map[nativeclient.Role]*lease
+	mail      map[nativeclient.Role][]*letter
+	gaps      map[nativeclient.Role]time.Time
+	epochs    uint64
+	seq       uint64
+	mailboxes uint64
 
 	requests    []request
 	treat       func(r request, n int) *treatment
@@ -236,10 +237,12 @@ func (s *service) read(verb string, header nats.Header, body []byte) request {
 }
 
 func (s *service) place(verb string, c native.RoleReceiptRequest) {
-	if c.Copy != copyName(c.Seq) {
+	if !strings.HasSuffix(c.Copy, copyName(c.Seq)[numberInCopy:]) {
 		s.t.Errorf("a %s of the copy %s names the place %d", verb, c.Copy, c.Seq)
 	}
 }
+
+const numberInCopy = 48
 
 func copyName(seq uint64) string { return fmt.Sprintf("%064x", seq) }
 
@@ -432,14 +435,19 @@ func (s *service) store(r nativeclient.Role, text string) string {
 func (s *service) storeCopy(r nativeclient.Role, body, origin string, push bool) string {
 	s.mu.Lock()
 	s.seq++
-	id := copyName(s.seq)
-	s.mail[r] = append(s.mail[r], &letter{copy: native.RoleMailCopy{
-		Copy: id, Seq: s.seq, FirstAt: uint64(time.Now().UnixMilli()), PublicationDigest: id, OriginSubject: origin, OriginProject: r.Project, Body: body,
-	}})
+	id := s.putLocked(r, body, origin)
 	s.mu.Unlock()
 	if push {
 		s.push(r)
 	}
+	return id
+}
+
+func (s *service) putLocked(r nativeclient.Role, body, origin string) string {
+	id := fmt.Sprintf("%0*x", numberInCopy, s.mailboxes) + copyName(s.seq)[numberInCopy:]
+	s.mail[r] = append(s.mail[r], &letter{copy: native.RoleMailCopy{
+		Copy: id, Seq: s.seq, FirstAt: uint64(time.Now().UnixMilli()), PublicationDigest: id, OriginSubject: origin, OriginProject: r.Project, Body: body,
+	}})
 	return id
 }
 
@@ -739,7 +747,7 @@ func newRig(t testing.TB, roles ...nativeclient.Role) *rig {
 
 func (r *rig) start(t testing.TB) {
 	t.Helper()
-	s, err := nativeclient.Start(r.config)
+	s, err := nativeclient.StartWatched(t, r.config)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscensus"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -81,7 +84,7 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 		}
 	}
 
-	outbox, err := bus.DialReplyPath([]string{r.url}, r.inbox, func(time.Duration) {}, bus.WithName("dispatch-outbox"),
+	outbox, err := bus.DialReplyPath([]string{r.url}, r.inbox, bus.WithName("dispatch-outbox"),
 		bus.WithEnvironment(testnats.SeedOnly(r.seed)))
 	require.NoError(t, err)
 	t.Cleanup(outbox.Close)
@@ -367,17 +370,43 @@ func (c *rigCluster) urls() []string {
 
 func (c *rigCluster) awaitMetaLeader(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "one JetStream meta leader that every server follows", func() (int, bool) {
-		leaders := 0
+	testwait.Until(t, "one JetStream meta leader that every server follows, and that places streams on each", func() (int, bool) {
+		leaders, online := 0, 0
 		for _, s := range c.servers {
 			if !s.srv.JetStreamIsCurrent() {
 				return leaders, false
 			}
 			if s.srv.JetStreamIsLeader() {
 				leaders++
+				online = len(s.srv.JetStreamClusterPeers())
 			}
 		}
-		return leaders, leaders == 1
+		return leaders, leaders == 1 && online == len(c.servers)
+	})
+}
+
+func (c *rigCluster) awaitWhatIsDecided(t *testing.T) {
+	t.Helper()
+	const meta = "_meta_"
+	read := func(s *rigServer) natsserver.RaftzGroup {
+		status := s.srv.Raftz(&natsserver.RaftzOptions{GroupFilter: meta})
+		require.NotNil(t, status)
+		for _, groups := range *status {
+			return groups[meta]
+		}
+		return natsserver.RaftzGroup{}
+	}
+	var decided uint64
+	for _, s := range c.servers {
+		decided = max(decided, read(s).Committed)
+	}
+	require.NotZero(t, decided)
+	testwait.Until(t, "each server knows each reader, since one that does not answers a move of the reader's leader with \"not found\"", func() ([]uint64, bool) {
+		var done []uint64
+		for _, s := range c.servers {
+			done = append(done, read(s).Applied)
+		}
+		return done, slices.Min(done) >= decided
 	})
 }
 
@@ -782,6 +811,31 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			beforeRecords := streamMsgs(t, streams[kvStream(topology.SessionRecordsBucket)])
 			requireNoRespondersTo(t, client.Conn, record, []byte("not a session record"))
 			require.Equal(t, beforeRecords, streamMsgs(t, streams[kvStream(topology.SessionRecordsBucket)]), "a CLIENTS write entered the session-record store")
+			requireReadsOldMail(t, side(native.MailboxStream), c.Conn, samples[native.MailboxStream])
 		})
+	}
+}
+
+func requireReadsOldMail(t *testing.T, admin, store *natsgo.Conn, subject string) {
+	t.Helper()
+	config := topology.CatchupOldMail().Config
+	config.Replicas = 1
+	js, err := admin.JetStream()
+	require.NoError(t, err)
+	_, err = js.AddConsumer(native.MailboxStream, &config)
+	require.NoError(t, err)
+	storeOn(t, admin, subject, "a second copy")
+	const reader = native.MailboxStream + "." + topology.CatchupOldMailDurable
+	require.Contains(t, answerOf(t, store, "$JS.API.CONSUMER.INFO."+reader, nil), `"name":"`+topology.CatchupOldMailDurable+`"`)
+	require.Contains(t, answerOf(t, store, "$JS.API.CONSUMER.LEADER.STEPDOWN."+reader, []byte(`{"placement":{"preferred":"another"}}`)), "consumer_leader_stepdown_response")
+	own := natsconn.NewOwnDeliveries(native.MailboxStream, topology.CatchupOldMailDurable, slog.New(slog.DiscardHandler), clock.Real())
+	for range 2 {
+		require.NotContains(t, answerOf(t, store, "$JS.API.CONSUMER.RESET."+reader, []byte(`{"seq":1}`)), `"error"`)
+		var numbers [][2]uint64
+		_, err := bus.PullOwn(t.Context(), store, clock.Real(), own, 2, testwait.UntilGiveUp(t), func(_ *natsgo.Msg, meta *natsgo.MsgMetadata) {
+			numbers = append(numbers, [2]uint64{meta.Sequence.Stream, meta.Sequence.Consumer})
+		})
+		require.NoError(t, err)
+		require.Equal(t, [][2]uint64{{1, 1}, {2, 2}}, numbers)
 	}
 }

@@ -73,8 +73,9 @@ func (c TableCopy) Save(ctx context.Context, tx pgx.Tx) error {
 const TableCopyDiffers = "differs"
 
 // OpenTableCopyItem is an item that a copy does not have right yet. Why is TableCopyFailed,
-// TableCopyToBuild or TableCopyDiffers. Detail names columns or the code of an error, and holds no word
-// of a text.
+// TableCopyToBuild or TableCopyDiffers. Detail names columns, the code of an error or, for
+// TableCopyToBuild, why the item was left to the job, such as large, locked, moved or slow. It holds no
+// word of a text.
 type OpenTableCopyItem struct {
 	Kind   string `json:"kind"`
 	ID     string `json:"id"`

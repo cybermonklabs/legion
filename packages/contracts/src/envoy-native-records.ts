@@ -1,6 +1,6 @@
 import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { isStreamId, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import {
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
@@ -13,13 +13,19 @@ import {
   GO_SPACE_CLASS,
   isDigestHex,
   isRandomId,
+  type NativeJsonSource,
   textBytes,
 } from "./envoy-native-text";
-import { sha256Hex } from "./sha256";
+import {
+  decodeTransferBack,
+  type EnvoyTransferBack,
+  transferBackWire,
+} from "./envoy-native-transfer-back";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const ENVOY_PRESENCE_PROTOCOL = 1;
 export const ENVOY_TRANSFER_VERSION = 2;
+export const ENVOY_TRANSFER_BACK_VERSION = 3;
 
 export const ENVOY_PRESENCE_MISSING_INSTANCE = "_" as const;
 
@@ -29,10 +35,17 @@ export type EnvoyTransferState = (typeof ENVOY_TRANSFER_STATES)[number];
 export const ENVOY_TRANSFER_SIDES = ["legacy", "native"] as const;
 export type EnvoyTransferSide = (typeof ENVOY_TRANSFER_SIDES)[number];
 
-export const ENVOY_TRANSFER_STEPS = ["ask", "logins", "read", "delete", "old_side"] as const;
+export const ENVOY_TRANSFER_STEPS = ["ask", "logins", "read", "delete", "old_side", "end"] as const;
 export type EnvoyTransferStep = (typeof ENVOY_TRANSFER_STEPS)[number];
 
-export const ENVOY_TRANSFER_START_SOURCES = ["server", "log_end", "note", "none"] as const;
+export const ENVOY_TRANSFER_START_SOURCES = [
+  "server",
+  "log_end",
+  "note",
+  "none",
+  "new_side",
+  "end",
+] as const;
 export type EnvoyTransferStartSource = (typeof ENVOY_TRANSFER_START_SOURCES)[number];
 
 export const ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS = [
@@ -40,6 +53,7 @@ export const ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS = [
   "expired",
   "stream_replaced",
   "unreadable",
+  "no_list",
 ] as const;
 export type EnvoyTransferFloorUnknownReason = (typeof ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS)[number];
 
@@ -72,6 +86,7 @@ export const ENVOY_PRESENCE_MAX_BYTES =
 
 export const ENVOY_TRANSFER_MAX_BYTES = 96 * 1024;
 export const ENVOY_LISTED_TOPICS_MAX_BYTES = 64_000;
+export const ENVOY_TRANSFER_LOST_MAX_BYTES = 16 * 1024;
 
 export const ENVOY_VISIBLE_ASCII_PATTERN = /^[\x21-\x7e]+$/;
 export const ENVOY_CAPABILITY_PATTERN = /^[a-z][a-z0-9-]*$/;
@@ -318,11 +333,6 @@ export function encodeEnvoyPresence(presence: EnvoyPresence): string {
   return text;
 }
 
-export function registrationStream(identity: string): string {
-  if (!isStreamId(identity)) throw new Error(`not a stream identity: ${JSON.stringify(identity)}`);
-  return sha256Hex(textBytes(identity));
-}
-
 export interface EnvoyTransferRequest {
   readonly to: EnvoyTransferSide;
   readonly after: string;
@@ -338,21 +348,32 @@ interface EnvoyTransferMade {
 
 export interface EnvoyTransferStart {
   readonly start: number;
+  readonly start_at?: string;
   readonly source: EnvoyTransferStartSource;
   readonly log: string;
   readonly floor_unknown: boolean;
   readonly reason?: EnvoyTransferFloorUnknownReason;
   readonly topics: readonly string[];
+  readonly lost?: readonly EnvoyTransferLoss[];
+  readonly back?: EnvoyTransferBack;
 }
 
-export type EnvoyTransferChange = EnvoyTransferMade & (EnvoyTransferStart | { start?: undefined });
+export interface EnvoyTransferLoss {
+  readonly since: string;
+  readonly open_start?: true;
+  readonly access_facts?: Readonly<Record<string, unknown>>;
+}
 
-interface EnvoyTransferBase {
-  readonly v: typeof ENVOY_TRANSFER_VERSION;
+export type EnvoyTransferStarted = EnvoyTransferMade &
+  EnvoyTransferStart & { readonly continues?: number };
+
+export type EnvoyTransferChange =
+  | EnvoyTransferStarted
+  | (EnvoyTransferMade & { readonly start?: undefined });
+
+interface EnvoyTransferKnown {
+  readonly v: typeof ENVOY_TRANSFER_VERSION | typeof ENVOY_TRANSFER_BACK_VERSION;
   readonly session: string;
-}
-
-interface EnvoyTransferKnown extends EnvoyTransferBase {
   readonly transfer: string;
   readonly to: EnvoyTransferSide;
   readonly opened_at: string;
@@ -362,7 +383,9 @@ interface EnvoyTransferKnown extends EnvoyTransferBase {
   readonly kept?: true;
 }
 
-export interface EnvoyTransferUnknown extends EnvoyTransferBase {
+export interface EnvoyTransferUnknown {
+  readonly v: typeof ENVOY_TRANSFER_VERSION;
+  readonly session: string;
   readonly state: "unknown";
 }
 
@@ -373,6 +396,7 @@ export interface EnvoyTransferOpen extends EnvoyTransferKnown {
   readonly request?: EnvoyTransferRequest;
   readonly path_link: string;
   readonly delete?: true;
+  readonly before?: EnvoyTransferStarted;
 }
 
 export interface EnvoyTransferClosed extends EnvoyTransferKnown {
@@ -398,7 +422,7 @@ function isFollowedSubject(subject: string): boolean {
 }
 
 export function envoyListedTopicsSize(topics: readonly string[]): number {
-  return topics.reduce((size, topic) => size + utf8Bytes(JSON.stringify(topic)) + 1, 0);
+  return utf8Bytes(JSON.stringify(topics));
 }
 
 const LINK = "a digest of 64 lowercase hexadecimal characters";
@@ -429,16 +453,82 @@ function decodeRequest(reader: RecordReader): EnvoyTransferRequest {
 
 const TRANSFER_CHANGE_FIELDS = ["transfer", "place", "link", "at", "side"];
 const TRANSFER_START_FIELDS = ["start", "source", "log", "floor_unknown", "topics"];
+const TRANSFER_START_OPTIONAL = ["start_at", "reason", "lost", "back"];
 
-function decodeStart(reader: RecordReader): EnvoyTransferStart {
+type Sources = WeakMap<object, NativeJsonSource>;
+
+function decodeLost(reader: RecordReader, side: EnvoyTransferSide, sources: Sources) {
+  const values = reader.array("lost");
+  if (values.length === 0) reader.fail("lost is empty, which its absence says");
+  const textOf = (value: unknown) => sources.get(value as object)?.text ?? "";
+  const losses = values.map((value, i): EnvoyTransferLoss => {
+    const loss = RecordReader.of(`${reader.what} lost[${i}]`, value);
+    loss.keys(["since"], ["open_start", "access_facts"]);
+    const facts = loss.value("access_facts");
+    if (loss.has("access_facts") && !isObject(facts)) loss.fail("access_facts is not an object");
+    if (side === "legacy" && loss.has("access_facts")) {
+      loss.fail("access_facts in a change to the old side");
+    }
+    return {
+      since: loss.time("since"),
+      ...(loss.flag("open_start") ? { open_start: true } : {}),
+      ...(isObject(facts) ? { access_facts: JSON.parse(textOf(facts)) } : {}),
+    };
+  });
+  if (side === "legacy" && losses.length > 1) {
+    reader.fail("lost names more than one loss in a change to the old side");
+  }
+  if (
+    values.reduce((size: number, value) => size + utf8Bytes(textOf(value)) + 1, 0) >
+    ENVOY_TRANSFER_LOST_MAX_BYTES
+  ) {
+    reader.fail(`lost of more than ${ENVOY_TRANSFER_LOST_MAX_BYTES} bytes`);
+  }
+  return losses;
+}
+
+function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+interface DecodedMove {
+  readonly open: boolean;
+  readonly transfer: string;
+  readonly to: EnvoyTransferSide;
+  readonly step: EnvoyTransferStep | undefined;
+  readonly deletes: boolean;
+  readonly sources: Sources;
+}
+
+function decodeStart(
+  reader: RecordReader,
+  move: DecodedMove,
+  made: EnvoyTransferMade,
+  continued: boolean
+): EnvoyTransferStart {
   const source = reader.oneOf("source", ENVOY_TRANSFER_START_SOURCES);
   const floorUnknown = reader.boolean("floor_unknown");
   if (floorUnknown !== reader.has("reason")) reader.fail("floor_unknown and reason come together");
   if (floorUnknown !== (source === "none")) {
     reader.fail(`floor_unknown is ${floorUnknown} beside the source ${source}`);
   }
+  if (reader.has("back") && made.side === "native") {
+    reader.fail("back in a change to the new side");
+  }
+  const earlier = continued || made.transfer !== move.transfer;
+  const back = reader.has("back")
+    ? decodeTransferBack(
+        reader.object("back"),
+        earlier ? "optional" : move.open ? "refused" : "required",
+        move.sources
+      )
+    : undefined;
+  if (source === "end" && back?.end_owed !== undefined && !move.open) {
+    reader.fail("the source end beside an end that is owed, in a closed record");
+  }
   return {
     start: reader.integer("start"),
+    ...(reader.has("start_at") ? { start_at: reader.time("start_at") } : {}),
     source,
     log: reader.streamIdentity("log"),
     floor_unknown: floorUnknown,
@@ -446,13 +536,21 @@ function decodeStart(reader: RecordReader): EnvoyTransferStart {
       ? { reason: reader.oneOf("reason", ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS) }
       : {}),
     topics: decodeTopics(reader),
+    ...(reader.has("lost") ? { lost: decodeLost(reader, made.side, move.sources) } : {}),
+    ...(back === undefined ? {} : { back }),
   };
 }
 
-function decodeChange(
-  reader: RecordReader,
-  startIsDue: (made: EnvoyTransferMade) => boolean
-): EnvoyTransferChange {
+function startRule(move: DecodedMove, made: EnvoyTransferMade): "due" | "optional" | "refused" {
+  const own = made.transfer === move.transfer;
+  if (made.side === "native") return move.open && own && !move.deletes ? "refused" : "due";
+  if (!own) return "optional";
+  if (move.to === "native") return "refused";
+  if (!move.open) return "optional";
+  return move.step === "end" ? "due" : "refused";
+}
+
+function decodeChange(reader: RecordReader, move: DecodedMove, rule?: "due"): EnvoyTransferChange {
   reader.required(TRANSFER_CHANGE_FIELDS);
   const made: EnvoyTransferMade = {
     transfer: reader.matching("transfer", isRandomId, "a transfer id"),
@@ -461,21 +559,28 @@ function decodeChange(
     at: reader.time("at"),
     side: reader.oneOf("side", ENVOY_TRANSFER_SIDES),
   };
-  if (startIsDue(made)) {
-    reader.keys([...TRANSFER_CHANGE_FIELDS, ...TRANSFER_START_FIELDS], ["reason"]);
-    return { ...made, ...decodeStart(reader) };
+  const continued = reader.has("continues");
+  if (continued && made.side === "native") reader.fail("continues in a change to the new side");
+  if (continued && made.transfer === move.transfer && move.to === "legacy") {
+    reader.fail("continues in this move's own change to the side it moves to");
   }
-  for (const key of [...TRANSFER_START_FIELDS, "reason"]) {
+  const start = continued ? "due" : (rule ?? startRule(move, made));
+  if (start === "due" || (start === "optional" && reader.has("start"))) {
+    reader.keys(
+      [...TRANSFER_CHANGE_FIELDS, ...TRANSFER_START_FIELDS],
+      ["continues", ...TRANSFER_START_OPTIONAL]
+    );
+    return {
+      ...made,
+      ...(continued ? { continues: reader.integer("continues", made.place - 1, 1) } : {}),
+      ...decodeStart(reader, move, made, continued),
+    };
+  }
+  for (const key of [...TRANSFER_START_FIELDS, ...TRANSFER_START_OPTIONAL]) {
     if (reader.has(key)) reader.fail(`a change with no start place yet carries ${key}`);
   }
   reader.keys(TRANSFER_CHANGE_FIELDS);
   return made;
-}
-
-function flag(reader: RecordReader, key: string): boolean {
-  if (!reader.has(key)) return false;
-  if (!reader.boolean(key)) reader.fail(`${key} is false, which its absence says`);
-  return true;
 }
 
 const TRANSFER_KNOWN_FIELDS = [
@@ -490,22 +595,41 @@ const TRANSFER_KNOWN_FIELDS = [
 ];
 const TRANSFER_OPEN_FIELDS = ["step", "step_since", "path_link"];
 
+function transferVersion(transfer: EnvoyTransferOpen | EnvoyTransferClosed) {
+  const change = transfer.change;
+  const movesBack =
+    transfer.state === "open" && (transfer.to === "legacy" || transfer.before !== undefined);
+  const holdsBack =
+    change?.start !== undefined &&
+    (change.side === "legacy" ||
+      change.start_at !== undefined ||
+      change.source === "new_side" ||
+      change.source === "end" ||
+      change.reason === "no_list");
+  return movesBack || holdsBack ? ENVOY_TRANSFER_BACK_VERSION : ENVOY_TRANSFER_VERSION;
+}
+
 export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
-  const reader = RecordReader.parse("transfer", body, ENVOY_TRANSFER_MAX_BYTES);
-  reader.version(ENVOY_TRANSFER_VERSION);
-  const v = ENVOY_TRANSFER_VERSION;
+  const sources: Sources = new WeakMap();
+  const reader = RecordReader.parse("transfer", body, ENVOY_TRANSFER_MAX_BYTES, sources);
+  const v =
+    reader.value("v") === ENVOY_TRANSFER_BACK_VERSION
+      ? ENVOY_TRANSFER_BACK_VERSION
+      : ENVOY_TRANSFER_VERSION;
+  reader.version(v);
   const state = reader.string("state");
   if (state !== "open" && state !== "closed") {
+    if (v !== ENVOY_TRANSFER_VERSION) reader.fail(`the state ${state} in version ${v}`);
     if (state === "unknown") reader.keys(["v", "state", "session"]);
-    return { v, state: "unknown", session: reader.session("session") };
+    return { v: ENVOY_TRANSFER_VERSION, state: "unknown", session: reader.session("session") };
   }
   const open = state === "open";
   reader.keys(
     [...TRANSFER_KNOWN_FIELDS, ...(open ? TRANSFER_OPEN_FIELDS : [])],
-    ["change", "kept", ...(open ? ["request", "delete"] : [])]
+    ["change", "kept", ...(open ? ["request", "delete", "before"] : [])]
   );
-  const deletes = flag(reader, "delete");
-  const kept = flag(reader, "kept");
+  const deletes = reader.flag("delete");
+  const kept = reader.flag("kept");
   const base: EnvoyTransferKnown = {
     v,
     session: reader.session("session"),
@@ -515,43 +639,76 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
     run: reader.matching("run", isRandomId, "a run id"),
     log: reader.streamIdentity("log"),
   };
-  const isOwn = (made: EnvoyTransferMade) => made.transfer === base.transfer;
-  const change = reader.has("change")
-    ? decodeChange(
-        reader.object("change"),
-        (made) => made.side === "native" && (!open || deletes || !isOwn(made))
-      )
-    : undefined;
-  if (deletes && !(change?.side === "native" && isOwn(change))) {
+  const step = open ? reader.oneOf("step", ENVOY_TRANSFER_STEPS) : undefined;
+  if (step === "end" && base.to === "native") reader.fail("the step end in a move to the new side");
+  if (step === "old_side" && base.to === "legacy") {
+    reader.fail("the step old_side in a move to the old side");
+  }
+  const move = { open, transfer: base.transfer, to: base.to, step, deletes, sources };
+  const change = reader.has("change") ? decodeChange(reader.object("change"), move) : undefined;
+  const isOwn = change?.transfer === base.transfer;
+  if (deletes && !(isOwn && change?.side === "native")) {
     reader.fail("delete without this move's own change to native");
   }
   if (deletes && base.to !== "native") reader.fail("delete in a move to the old side");
   if (kept && change?.start !== undefined) reader.fail("kept beside a start place");
-  const last = {
+  const known = {
+    ...base,
     ...(change === undefined ? {} : { change }),
     ...(kept ? { kept } : {}),
   };
-  if (!open) return { ...base, state, ...last };
-  const step = reader.oneOf("step", ENVOY_TRANSFER_STEPS);
+  const decoded: EnvoyTransferOpen | EnvoyTransferClosed =
+    step === undefined
+      ? { ...known, state: "closed" }
+      : decodeOpen(reader, { ...known, state: "open", step }, move, isOwn);
+  const needed = transferVersion(decoded);
+  if (v !== needed) reader.fail(`version ${v} of a record that takes version ${needed}`);
+  return decoded;
+}
+
+function decodeOpen(
+  reader: RecordReader,
+  known: EnvoyTransferKnown & Pick<EnvoyTransferOpen, "state" | "step">,
+  move: DecodedMove,
+  isOwn: boolean
+): EnvoyTransferOpen {
+  const { to, step, change } = known;
+  const changedTo = isOwn && change?.side === to;
+  if (!changedTo && (step === "logins" || step === "read" || step === "end")) {
+    reader.fail(`the step ${step} without this move's own change to ${to}`);
+  }
+  const before = reader.has("before")
+    ? decodeChange(reader.object("before"), move, "due")
+    : undefined;
+  if (before !== undefined) {
+    if (before.transfer === known.transfer) reader.fail("before is this move's own change");
+    if (!changedTo) reader.fail(`before without this move's own change to ${to}`);
+    if (change?.start !== undefined) reader.fail("before beside a start place");
+  }
   const request = reader.has("request") ? decodeRequest(reader.object("request")) : undefined;
-  if (deletes !== (step === "delete")) reader.fail("delete and the step delete come together");
-  if (deletes && request?.to === "legacy") reader.fail("delete beside a request to the old side");
+  if (move.deletes !== (step === "delete")) {
+    reader.fail("delete and the step delete come together");
+  }
+  if (move.deletes && request?.to === "legacy") {
+    reader.fail("delete beside a request to the old side");
+  }
   const link = reader.matching("path_link", isDigestHex, LINK);
   if (request !== undefined && request.after !== link) {
     reader.fail("the request names another path than path_link");
   }
-  if (request !== undefined && request.to !== base.to && !(change && isOwn(change))) {
+  if (request?.to === "native" && to === "legacy") {
+    reader.fail("a request for the new side in a move to the old side");
+  }
+  if (request !== undefined && request.to !== to && !isOwn) {
     reader.fail("a request for the other side before this move's own change");
   }
   return {
-    ...base,
-    state,
-    step,
+    ...known,
     step_since: reader.time("step_since"),
     ...(request === undefined ? {} : { request }),
     path_link: link,
-    ...(deletes ? { delete: deletes } : {}),
-    ...last,
+    ...(move.deletes ? { delete: true } : {}),
+    ...(before?.start === undefined ? {} : { before }),
   };
 }
 
@@ -565,12 +722,20 @@ function changeWire(change: EnvoyTransferChange) {
     ...(change.start === undefined
       ? {}
       : {
+          continues: change.continues,
           start: change.start,
+          start_at: change.start_at,
           source: change.source,
           log: change.log,
           floor_unknown: change.floor_unknown,
           reason: change.reason,
           topics: [...change.topics],
+          lost: change.lost?.map(({ since, open_start, access_facts }) => ({
+            since,
+            open_start,
+            access_facts,
+          })),
+          back: change.back && transferBackWire(change.back),
         }),
   };
 }
@@ -602,6 +767,9 @@ export function encodeEnvoyTransfer(transfer: EnvoyTransfer): string {
               }
             : {}),
           change: transfer.change && changeWire(transfer.change),
+          ...(transfer.state === "open"
+            ? { before: transfer.before && changeWire(transfer.before) }
+            : {}),
           kept: transfer.kept,
         };
   const text = encodeRecord({ ...head, ...known });

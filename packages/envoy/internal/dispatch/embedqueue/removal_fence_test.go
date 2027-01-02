@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -26,9 +24,6 @@ type olderWork struct {
 var olderUpkeepWork = []olderWork{
 	{"the fold", func(ctx context.Context, database *store.Store) error {
 		return CountsDeps{Store: database}.fold(ctx)
-	}},
-	{"the recount", func(ctx context.Context, database *store.Store) error {
-		return CountsDeps{Store: database}.recount(ctx)
 	}},
 	{"the coverage report", func(ctx context.Context, database *store.Store) error {
 		_, err := Coverage(ctx, database, configuredIdentity)
@@ -57,7 +52,6 @@ func commitRemoval(t *testing.T, removal pgx.Tx) {
 	t.Helper()
 	mustExec(t, removal, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
 	mustExec(t, removal, kepttriggers.DropSQL)
-	mustExec(t, removal, `drop table if exists embedding_issue_sources`)
 	if err := removal.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the removal: %v", err)
 	}
@@ -158,8 +152,7 @@ func requireRemovalHeldOff(t *testing.T, database *store.Store, name string, run
 			_, err := removal.Exec(t.Context(), `lock table search_upkeep_switched in exclusive mode nowait`)
 			return err
 		})
-		var refused *pgconn.PgError
-		if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable {
+		if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			t.Errorf("%s: a removal could take the switch (%v) while the transaction of this statement was open:\n%s", name, err, sql)
 		}
 	}))

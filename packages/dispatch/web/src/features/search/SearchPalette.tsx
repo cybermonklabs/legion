@@ -1,12 +1,23 @@
+import type { Project } from "@legion/contracts";
 import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
+  searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
-import { snippetSegments } from "@legion/contracts/dispatch-snippet";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
+import {
+  Badge,
+  Field,
+  Input,
+  Kbd,
+  Listbox,
+  ListboxGroup,
+  ListboxRow,
+  useListboxRows,
+} from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -21,16 +32,14 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Project, SearchResult } from "../../api/types";
+import { signedInLogin } from "../../api/query-client";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   searchHitBg,
   searchHitText,
@@ -41,6 +50,7 @@ import {
   backdrop50,
   borderDefault,
   card,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -52,18 +62,15 @@ import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, issueKeyPattern } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
-import { cutScope } from "../refs/task-comments";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
 import type { KeymapAction } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
-import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, NewIssueSaid, useNewIssueOffer } from "./NewIssueOffer";
@@ -85,9 +92,9 @@ import {
   optionId,
   searchOperators,
   searchResultKind,
+  searchResultProse,
   searchResultTitle,
   snippetCut,
-  stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
 import { useTieredSearch } from "./useTieredSearch";
@@ -100,6 +107,7 @@ const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
+const TYPED_ISSUE_KEY = new RegExp(`^${issueKeyPattern}$`, "iu");
 
 interface ActionRow {
   action: KeymapAction;
@@ -175,17 +183,8 @@ function ResultOption({
   preview: boolean;
   result: SearchResult;
 }): ReactNode {
-  const source = snippetSegments(result.snippet)
-    .map((segment) => segment.text)
-    .join("");
+  const prose = searchResultProse(result);
   const kind = searchResultKind(result.kind);
-  const record = textSourceOf(
-    textSourceKind(result.kind),
-    result.id,
-    result.owner.kind === "issue" ? result.owner.key : undefined,
-    result.question_document,
-    result.author?.kind
-  );
   const deleted = postDeletion(result);
   const cut = snippetCut(result.snippet_tree);
 
@@ -203,7 +202,7 @@ function ResultOption({
           }`}
         >
           {kind === undefined ? null : <RefKindIcon kind={kind} />}
-          <Badge>{kind === undefined ? result.kind : kindLabel(kind)}</Badge>
+          <Badge>{kindLabel(result.kind)}</Badge>
           {result.artifact === undefined ? null : (
             <span className="truncate">{result.artifact.name}</span>
           )}
@@ -216,23 +215,23 @@ function ResultOption({
             lead={preview && cut.start ? "…" : undefined}
             lines={2}
             linkLook={preview ? "text" : undefined}
-            markdown={source}
-            source={record}
+            markdown={prose.markdown}
+            source={prose.source}
             surface="search-result"
-            taskComments={cutScope(result.snippet_tree_task_comments ?? [])}
+            taskComments={prose.taskComments}
             trail={preview && cut.end ? "…" : undefined}
             tree={result.snippet_tree}
             wholeText
           />
         ) : (
-          <DeletedBody className="mt-1 block text-sm" deleted={deleted} onGrey />
+          <DeletedBody className="mt-1 block" deleted={deleted} onGrey />
         )}
         {result.ask === undefined ? null : (
           <AskHitStatus
             ask={result.ask}
             linkLook={preview ? "text" : undefined}
             muted={muted}
-            source={record}
+            source={prose.source}
           />
         )}
       </div>
@@ -466,10 +465,7 @@ function PaletteDialog({
   openedAt: Opening;
 }): ReactNode {
   const [query, setQuery] = useState(early.text);
-  const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
-    hits: "",
-    id: null,
-  });
+  const [markedIn, setMarkedIn] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -499,11 +495,12 @@ function PaletteDialog({
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
   const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
+  const wordsLeftOut = search.data?.query?.words_left_out ?? 0;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
   const keyOrTitle =
-    /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
+    TYPED_ISSUE_KEY.test(searchText) ||
     results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
   const [answerCard] = useAnswerCardPreview();
   const configured = useQuery({ ...goingCapabilityQuery(), enabled: answerCard }).data?.answer
@@ -622,15 +619,19 @@ function PaletteDialog({
     ...footSections.flatMap((section) => section.options.map((option) => option.row)),
   ];
   const listedQuery = showHits ? asked : "";
-  const chosen = rows.findIndex((row) => row.id === active.id);
-  const reranked = listedQuery !== "" && listedQuery === active.hits;
-  const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? 0 : chosen;
+  const reranked = listedQuery !== "" && listedQuery === markedIn;
+  const list = useListboxRows({
+    marksFirst: !reranked && rows.length > footRows,
+    onPick: () => {
+      if (activeRow !== undefined) selectRow(activeRow);
+    },
+    rows: rows.map((row) => row.id),
+  });
+  const activeIndex = rows.findIndex((row) => row.id === list.active);
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
-  const highlightedQuery = !answerCard || shownId !== null || reranked ? listedQuery : "";
-  if (shownId !== active.id || highlightedQuery !== active.hits) {
-    setActive({ hits: highlightedQuery, id: shownId });
-  }
+  const shownIn = !answerCard || shownId !== null || reranked ? listedQuery : "";
+  if (shownIn !== markedIn) setMarkedIn(shownIn);
   useLayoutEffect(() => {
     if (shownId === null) {
       return;
@@ -689,30 +690,13 @@ function PaletteDialog({
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (inputMethodKey(event)) {
-      return;
-    }
+    if (list.keys(event, { within: walkable })) return;
     if (event.key === "Escape" && stopAnswer.current?.()) {
       event.preventDefault();
       event.stopPropagation();
       return;
     }
-    if (scope.handleKey(event)) {
-      event.preventDefault();
-    } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && walkable > 0) {
-      event.preventDefault();
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      const next =
-        activeIndex === -1
-          ? delta === 1
-            ? 0
-            : walkable - 1
-          : stepActive(activeIndex, delta, walkable);
-      setActive({ hits: listedQuery, id: rows[next]?.id ?? null });
-    } else if (event.key === "Enter" && activeRow !== undefined) {
-      event.preventDefault();
-      selectRow(activeRow);
-    }
+    if (scope.handleKey(event)) event.preventDefault();
   };
 
   return (
@@ -725,12 +709,14 @@ function PaletteDialog({
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl in-data-dialog-foot:max-h-[calc(100%-var(--dialog-foot))] [--search-field-height:--spacing(16)] in-data-dialog-foot:scroll-pt-(--search-field-height) in-data-dialog-foot:overflow-y-auto xl:max-w-2xl xl:rounded-lg xl:in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >
           {scope.header}
-          <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
+          <div
+            className={`shrink-0 border-b p-3 in-data-dialog-foot:sticky in-data-dialog-foot:top-0 in-data-dialog-foot:z-(--layer-page-bar) ${surfaceBg} ${borderDefault}`}
+          >
             <ControlRow
               chips={narrowings.map(({ label, name }) => ({
                 key: name,
@@ -747,7 +733,8 @@ function PaletteDialog({
                 maxLength: null,
                 onChange: (value) => {
                   setQuery(value);
-                  setActive({ hits: "", id: null });
+                  setMarkedIn("");
+                  list.setActive(undefined);
                 },
                 onKeyDown: handleKeyDown,
                 placeholder: "Search Dispatch",
@@ -881,6 +868,7 @@ function PaletteDialog({
           ) : search.isError && search.data === undefined ? (
             <div className="shrink-0 p-3">
               <QueryError
+                error={search.error}
                 message="Search failed."
                 onRetry={() => search.refetch()}
                 retrying={search.isFetching}
@@ -899,6 +887,7 @@ function PaletteDialog({
           ) : projects.isError && needle !== "" ? (
             <div className="shrink-0 p-3">
               <QueryError
+                error={projects.error}
                 message="Could not load projects."
                 onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}
@@ -931,6 +920,15 @@ function PaletteDialog({
               role="status"
             >
               {SEARCH_BROADENED_NOTICE}
+            </p>
+          ) : null}
+          {wordsLeftOut > 0 ? (
+            <p
+              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+              data-testid="search-words-left-out"
+              role="status"
+            >
+              {searchWordsLeftOutNotice(wordsLeftOut)}
             </p>
           ) : null}
           <div

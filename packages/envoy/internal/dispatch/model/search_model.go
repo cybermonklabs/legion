@@ -40,9 +40,15 @@ type SearchIssue struct {
 // keyword hits each hold one of the words, and its meaning hits are held to no word. It is false
 // for every other answer: one whose words no item holds either, and a search at a past time's,
 // which runs no such read.
+//
+// WordsLeftOut is how many of the search's different words its keyword half did not rank by, and is
+// absent where it ranked by all of them: that half ranks by at most searchkit.SearchRankedWordsMax.
+// The keyword matches in the answer's total are then those of the words it used alone. A phrase or a -word still
+// holds whole, and the meaning half reads every word.
 type SearchQueryReading struct {
-	Operators []string `json:"operators"`
-	Broadened bool     `json:"broadened"`
+	Operators    []string `json:"operators"`
+	Broadened    bool     `json:"broadened"`
+	WordsLeftOut int      `json:"words_left_out,omitempty"`
 }
 
 // SearchFilters is what one search narrowed every leg of itself by: the project, the issue
@@ -57,7 +63,7 @@ type SearchFilters struct {
 }
 
 // SearchCoverage is how much of what meaning search covers has a current vector from the
-// configured embedder (INFRA-393, GET /api/v1/search/coverage and GET /api/v2/search-coverage).
+// configured embedder (INFRA-393, GET /api/v2/search-coverage).
 // Identity is the embedder's identity (embed.Embedder.Identity), Place ("bedrock", "azure", or
 // "dev" for the local harness's own embedder, which no deployment runs) and Model are read from
 // it; all three are null when no embedder is configured, and then nothing is current.

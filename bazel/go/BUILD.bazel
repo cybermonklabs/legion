@@ -26,6 +26,7 @@ exports_files(
     visibility = [
         "//packages/daemon:__subpackages__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/infra/serversbuild:__pkg__",
         "//packages/envoy/internal/dispatch:__subpackages__",
     ],
 )
@@ -102,8 +103,6 @@ harness_test(
             "go_name_lists.py",
             "//bazel:bazel_patterns.py",
             "//bazel:ratchet_moves.py",
-            # Four cases read the export resolver of the Bun timeout census, which reads these
-            # (graph.py also reads //bazel:ratchet_moves.py above).
             "//bazel/casecap:bun_timeouts.py",
             "//bazel/casecap:go_census.py",
             "//bazel/casecap:graph.py",
@@ -165,6 +164,7 @@ exports_files(
 exports_files(
     ["module-proxy.sh"],
     visibility = [
+        "//bazel:__pkg__",
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//scripts:__pkg__",
@@ -195,7 +195,11 @@ sh_test(
     name = "required_cases_check_test",
     size = "small",
     srcs = ["required-cases-check.test.sh"],
-    data = ["required-cases-check.sh"],
+    args = ["$(rootpath //bazel/go/internal/requiredcases)"],
+    data = [
+        "required-cases-check.sh",
+        "//bazel/go/internal/requiredcases",
+    ],
 )
 
 sh_test(
@@ -205,7 +209,6 @@ sh_test(
     data = ["wrapper.sh"],
 )
 
-# The compiled Go fixture used by wrapper_shard_test.
 go_test(
     name = "shard_fixture_test",
     size = "small",
@@ -240,6 +243,8 @@ go_sdk_command(
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
+        "//scripts/skew-live:__pkg__",
         "//tools/models/internal/runner:__pkg__",
     ],
 )

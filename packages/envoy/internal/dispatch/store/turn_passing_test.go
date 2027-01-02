@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -19,7 +21,7 @@ func awaitLineFor(t *testing.T, database *Store, process *turnProcess, lock Advi
 	testwait.Eventually(t, process.name+" to stand in line for "+lock.Arg, func() bool {
 		var stands bool
 		if err := database.Pool.QueryRow(reads, `select exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where a.application_name = $2 and l.locktype = 'advisory' and not l.granted and l.objid::bigint = (`+lock.Key+`)::bigint & 4294967295)`,
+			where a.datname = current_database() and a.application_name = $2 and l.locktype = 'advisory' and not l.granted and l.objid::bigint = (`+lock.Key+`)::bigint & 4294967295)`,
 			lock.Arg, process.name).Scan(&stands); err != nil {
 			t.Fatalf("read who stands in line: %v", err)
 		}

@@ -145,7 +145,7 @@ func TestDifferentialCompare(t *testing.T) {
 	case noBase && (os.Getenv("PMDOC_DIFF_BASE") != "" || os.Getenv("PMDOC_DIFF_BASE_ENGINE") != ""):
 		t.Fatal("PMDOC_DIFF_NO_BASE=1 beside PMDOC_DIFF_BASE or PMDOC_DIFF_BASE_ENGINE: a comparison has its base or none")
 	case !noBase && os.Getenv("PMDOC_DIFF_BASE") == "":
-		t.Skip("PMDOC_DIFF_BASE and PMDOC_DIFF_NO_BASE unset; gen/differential.sh runs this")
+		t.Fatal("PMDOC_DIFF_BASE and PMDOC_DIFF_NO_BASE unset; gen/differential.sh runs this")
 	}
 	engine := openDiffLines(t, "PMDOC_DIFF_ENGINE")
 	readOnly := openDiffLines(t, "PMDOC_DIFF_ENGINE_READONLY")

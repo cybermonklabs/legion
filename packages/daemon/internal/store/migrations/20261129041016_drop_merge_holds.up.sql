@@ -27,7 +27,7 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
--- ON_ERROR_STOP=1 (docs/kubernetes/reaching-the-daemons-database-by-hand.md, "Reaching the daemon's database by hand"). It writes the
+-- ON_ERROR_STOP=1. It writes the
 -- kind check again as 20261126164240 wrote it, with merge_holds_changed, because the release before
 -- queues a row of that kind at each change of a project's merge holds document, and a check without
 -- it would refuse that row and fail the transaction that applies the document's event. It deletes

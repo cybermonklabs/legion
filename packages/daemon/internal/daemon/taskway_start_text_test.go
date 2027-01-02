@@ -161,7 +161,8 @@ func (w *heldWords) runAgain() {
 	putOutboxIssue(w.t, w.pool, w.records, again)
 }
 
-func (w *heldWords) boot() int64 {
+// restores starts the supervisor again over the stored claims.
+func (w *heldWords) restores() {
 	w.t.Helper()
 	stored, err := testpg.ClaimSnapshot(w.ctx, w.st, "legion")
 	if err != nil {
@@ -178,6 +179,11 @@ func (w *heldWords) boot() int64 {
 		w.t.Fatalf("the restarted daemon holds no claim %s", w.token)
 	}
 	w.sup, w.runner.supervisor, w.machine = restarted, restarted, again
+}
+
+func (w *heldWords) boot() int64 {
+	w.t.Helper()
+	w.restores()
 	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	if _, err := intake.ApplyFact(w.ctx, w.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
@@ -697,7 +703,7 @@ func TestTheNewsOfManyApprovalsWaitsInOneMessage(t *testing.T) {
 	}
 }
 
-func TestAStoppedArchitectOfTypedWordsIsStartedByNewsAsBefore(t *testing.T) {
+func TestAStoppedArchitectOfTypedWordsIsNotStartedByNews(t *testing.T) {
 	t.Parallel()
 	r := newCommandArchitect(t)
 	r.sup.deps.TaskByCommand = func(supervise.Claim) bool { return false }
@@ -710,6 +716,10 @@ func TestAStoppedArchitectOfTypedWordsIsStartedByNewsAsBefore(t *testing.T) {
 	r.runAll(record.OutboxKindDesignChanges)
 	if starts, messages := r.rowsOf(record.OutboxKindSupervise), r.rowsOf(record.OutboxKindAgentMessage); len(starts) != 1 || len(messages) != 0 {
 		t.Fatalf("the news of an architect of typed words left the starts %v and the messages %v, want one start", starts, messages)
+	}
+	r.runAll(record.OutboxKindSupervise)
+	if c := r.architect().Claim(); c.State != supervise.StateQueued || !c.StopHolds() {
+		t.Fatalf("after that start ran the architect that a person stopped is %s and its stop holds=%t, want it queued and stopped", c.State, c.StopHolds())
 	}
 }
 

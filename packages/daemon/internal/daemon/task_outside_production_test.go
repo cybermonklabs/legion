@@ -604,8 +604,9 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			sourceSlots, sourceReservations, sourceStatusWrites, err)
 	}
 	boot := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: rig.project,
-		outbox:     &outbox{supervisor: rig.sup, project: rig.project, trees: st, log: quietLogger()},
-		taskIssues: &taskIssueQueue{client: client}, log: quietLogger()}
+		outbox: &outbox{supervisor: rig.sup, project: rig.project, trees: st, log: quietLogger()},
+		log:    quietLogger()}
+	boot.taskIssues = &taskIssueQueue{work: boot, client: client}
 	boot.outbox.releaseOutsideForTeam = boot.releaseExecutingTeamTasks
 	if err := boot.outbox.suspendIssue(ctx, row, suspension); err != nil || closed.Load() != 0 || opened.Load() != 0 {
 		t.Fatalf("a stale lifecycle row started a new close: %v, %d closes and %d opens", err, closed.Load(), opened.Load())
@@ -626,7 +627,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 		}
 		// A release flag from the source cannot end work controlled by another team.
 		for _, reconciler := range []*workflowRuntime{work, boot} {
-			if err := reconciler.applyOutsideTasks(ctx, folded, client); err != nil || closed.Load() != 0 || opened.Load() != 0 ||
+			if err := reconciler.applyOutsideTasks(ctx, folded, client, nil); err != nil || closed.Load() != 0 || opened.Load() != 0 ||
 				len(rig.rt.CallsOf("Stop")) != 0 || len(rig.rt.CallsOf("Spawn")) != 1 {
 				t.Fatalf("the folded source changed outside execution: %v, %d closes, %d opens, %d stops, and %d starts",
 					err, closed.Load(), opened.Load(), len(rig.rt.CallsOf("Stop")), len(rig.rt.CallsOf("Spawn")))
@@ -703,7 +704,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	first := func() error {
 		switch firstActor {
 		case "team lifecycle":
-			work.taskIssues = &taskIssueQueue{client: client}
+			work.taskIssues = &taskIssueQueue{work: work, client: client}
 			return work.releaseExecutingTeamTasks(ctx, row, true)
 		case "operator":
 			if _, err := client.CloseTaskRelease(ctx, sourceIssue, "build", dispatch.TaskReleaseClose{
@@ -742,7 +743,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := boot.applyOutsideTasks(ctx, closedSource, client); err != nil || opened.Load() != 0 {
+	if err := boot.applyOutsideTasks(ctx, closedSource, client, nil); err != nil || opened.Load() != 0 {
 		t.Fatalf("a closed snapshot with exact end proof returned %v with %d opens", err, opened.Load())
 	}
 	saved, err = st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)

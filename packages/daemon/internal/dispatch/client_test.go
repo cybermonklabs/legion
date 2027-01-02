@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,11 +26,63 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const dispatchToken = "dispatch-test-token"
+
+func TestTaskTakeMarksEveryReturnAndKeepsItsBody(t *testing.T) {
+	const path = "/api/v2/issues/LEGION-208/tasks/default%2Fwork/take"
+	input := TaskTake{TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7",
+		RequestID: "4639ffd5-d7d4-4a0f-864d-136ef2fc4c3c", ReadinessRevision: 7}
+	returned := input
+	returned.Retry = &report.TaskRetry{Attempt: "da744dc4-98bb-43b1-88a5-ae2606370011",
+		Receipt: "c912b226-20db-4b03-80ec-b3d43de485bb"}
+	for _, tc := range []struct {
+		name, uri string
+		body      TaskTake
+	}{
+		{"ordinary take", path, input},
+		{"return on a rolled-back receiver", path + "?return=true", returned},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan struct{}, 3)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- struct{}{}
+				if r.Method != http.MethodPost || r.URL.RequestURI() != tc.uri {
+					t.Errorf("%s %s, want POST %s", r.Method, r.URL.RequestURI(), tc.uri)
+				}
+				var body TaskTake
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, tc.body) {
+					t.Errorf("sent %+v (%v), want %+v", body, err, tc.body)
+				}
+				if tc.body.Retry != nil {
+					writeJSONStatus(t, w, http.StatusBadRequest, json.RawMessage(`{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"return\"","key":"return","declared":[]}`))
+					return
+				}
+				writeJSON(t, w, json.RawMessage(`{"task":"default/work","attempt":"da744dc4-98bb-43b1-88a5-ae2606370011","team_run":"d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7"}`))
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			grant, err := client.TakeTask(t.Context(), "LEGION-208", "default/work", tc.body)
+			if tc.body.Retry == nil {
+				if err != nil || grant.Attempt == "" {
+					t.Fatalf("ordinary Take returned %+v (%v)", grant, err)
+				}
+			} else {
+				var refusal *Error
+				if !errors.As(err, &refusal) || refusal.Status != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" || grant.Attempt != "" {
+					t.Fatalf("older Dispatch returned %+v (%v), want the query refusal and no grant", grant, err)
+				}
+			}
+			if sent := len(requests); sent != 1 {
+				t.Fatalf("sent %d requests, want exactly one with no unmarked retry", sent)
+			}
+		})
+	}
+}
 
 func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 	const launchPath = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/1"
@@ -676,6 +729,84 @@ func TestTheRoutersNoRouteAnswerReadsTheSameInEitherForm(t *testing.T) {
 	}
 }
 
+func TestTheProjectReadKeepsTheCodeAndTheTextOfAProblem(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_found",`+
+			`"title":"Not Found","status":404,"detail":"project not found","code":"PROJECT_NOT_FOUND","error":"project not found"}`)
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+
+	err := client.CheckProjectRead(t.Context(), "ACME")
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound ||
+		refusal.Code != ProjectNotFound || refusal.Message != "project not found" {
+		t.Fatalf("the read of a project answered as a problem = %v, want 404 %s: project not found", err, ProjectNotFound)
+	}
+}
+
+// A report in the workflow snapshot names the time Dispatch received it only from a Dispatch that
+// sends received_at: the snapshot of an older Dispatch has no such key, and the daemon reads the time
+// as absent, never as a zero time. A receipt without the time, such as the daemon builds for an
+// import, encodes no received_at key, so a Dispatch that predates the key reads no new field.
+func TestAReportsReceiptTimeIsAbsentInTheSnapshotOfAnOlderDispatch(t *testing.T) {
+	t.Parallel()
+	received := time.Date(2026, 12, 31, 23, 50, 1, 123456000, time.UTC)
+	const older = `{"id":"7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10","issue":"ACME-1","run":"2b0c6f0e-8f57-4a39-a3b1-5c4c0e9d7f21",` +
+		`"launch":1,"session":"session-tester","status":"accepted","summary":"Test recorded","body":"{}","commit":"abc1234"}`
+	for _, tc := range []struct {
+		name   string
+		report string
+		want   *time.Time
+	}{
+		{name: "an older Dispatch", report: older},
+		{name: "a Dispatch that sends received_at", report: strings.TrimSuffix(older, "}") +
+			`,"received_at":"` + received.Format(time.RFC3339Nano) + `"}`, want: &received},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-1/workflow" {
+					t.Errorf("the daemon called %s %s, want GET /api/v2/issues/ACME-1/workflow", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				writeJSON(t, w, json.RawMessage(`{"issue":"ACME-1","project":"ACME","revision":3,"open":true,`+
+					`"attempts":[{"id":"2b0c6f0e-8f57-4a39-a3b1-5c4c0e9d7f21","task":"test","current":true,"report":`+tc.report+`}]}`))
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+
+			snapshot, err := client.WorkflowSnapshot(t.Context(), "ACME-1")
+			if err != nil {
+				t.Fatalf("the daemon reads the workflow snapshot: %v", err)
+			}
+			if len(snapshot.Attempts) != 1 || snapshot.Attempts[0].Report == nil || snapshot.Attempts[0].Report.ID != "7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10" {
+				t.Fatalf("the daemon reads the attempts %+v, want the one attempt with its report", snapshot.Attempts)
+			}
+			got := snapshot.Attempts[0].Report.ReceivedAt
+			switch {
+			case tc.want == nil && got != nil:
+				t.Fatalf("the daemon reads received_at %s from a report with none, want it absent", got.Format(time.RFC3339Nano))
+			case tc.want != nil && (got == nil || !got.Equal(*tc.want)):
+				t.Fatalf("the daemon reads received_at %v, want %s", got, tc.want.Format(time.RFC3339Nano))
+			}
+		})
+	}
+
+	encoded := mustJSON(t, report.Receipt{ID: "7f1c1d52-5a0e-4f4e-9d41-0b6e2d1c3a10", Issue: "ACME-1", Status: report.Accepted})
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(encoded), &keys); err != nil {
+		t.Fatal(err)
+	}
+	if value, present := keys["received_at"]; present {
+		t.Fatalf("a receipt without its receipt time encodes received_at %s, want no such key: %s", value, encoded)
+	}
+}
+
 func TestTheClientNamesItself(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -921,6 +1052,34 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	if written.Key != "LEGION-4" || written.Status != "in_progress" || written.LastSeq != 12 || written.Parent == nil || *written.Parent != "LEGION-1" ||
 		!written.HandedOver || written.ResolvedRepo != "acme/widgets" || len(written.BlockedBy) != 1 || written.Claim != nil || written.ClaimUnread {
 		t.Fatalf("written issue = %#v, want LEGION-4 as the PATCH answered it, at sequence 12", written)
+	}
+}
+
+func TestAnIssuesAnswerSaysWhatTheIssueNeedsUnderEitherName(t *testing.T) {
+	for _, tc := range []struct {
+		answer string
+		want   []string
+	}{
+		{`{"needs":["ACME-2"]}`, []string{"ACME-2"}},
+		{`{"needs":["ACME-2"],"blocked_by":["ACME-2"]}`, []string{"ACME-2"}},
+		{`{"needs":[],"blocked_by":["ACME-3"]}`, []string{}},
+		{`{"blocked_by":["ACME-3"]}`, []string{"ACME-3"}},
+		{`{"blocked_by":[]}`, []string{}},
+		{`{}`, nil},
+	} {
+		var row issueSummaryResponse
+		var issue issueResponse
+		var tree TreeIssue
+		for _, into := range []any{&row, &issue, &tree} {
+			if err := json.Unmarshal([]byte(tc.answer), into); err != nil {
+				t.Fatalf("read %s: %v", tc.answer, err)
+			}
+		}
+		for reader, got := range map[string][]string{"a list's row": row.summary().BlockedBy, "an issue": issue.issue().BlockedBy, "a tree's issue": tree.NeededIssues()} {
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s read from %s needs %#v, want %#v", reader, tc.answer, got, tc.want)
+			}
+		}
 	}
 }
 
@@ -1194,6 +1353,7 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 
 func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *testing.T) {
 	const content = "# The full list\n\n```\nabc first commit\n```\n"
+	const key = "legion-LEGION-outbox-61-document"
 	answers := []func(w http.ResponseWriter){
 		func(w http.ResponseWriter) {
 			writeJSONStatus(t, w, http.StatusCreated, map[string]any{
@@ -1207,6 +1367,9 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 		func(w http.ResponseWriter) {
 			writeJSONStatus(t, w, http.StatusRequestEntityTooLarge, map[string]string{"code": "CAP_EXCEEDED", "error": "a markdown document is at most 1 MiB"})
 		},
+		func(w http.ResponseWriter) {
+			writeJSONStatus(t, w, http.StatusCreated, map[string]any{"artifact": map[string]any{"slug": "rescue-pod-9d3f0c7a"}})
+		},
 	}
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1216,6 +1379,12 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 		assertBearer(t, r)
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
 			t.Fatalf("Content-Type = %q, want application/json, the upload Dispatch reads as a markdown document", got)
+		}
+		if got := r.Header.Get(IdempotencyKeyHeader); got != key {
+			t.Fatalf("%s = %q, want %q", IdempotencyKeyHeader, got, key)
+		}
+		if requests < len(answers)-1 {
+			w.Header().Set(IdempotencyKeyHeader, key)
 		}
 		var body map[string]json.RawMessage
 		decodeJSON(t, r, &body)
@@ -1250,16 +1419,19 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	defer server.Close()
 
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
+	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key)
 	if err != nil || slug != "rescue-pod-9d3f0c7a" {
 		t.Fatalf("upload = %q, %v; want the slug Dispatch filed the document under", slug, err)
 	}
-	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content); err == nil {
+	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key); err == nil {
 		t.Fatalf("an answer with no artifact gave slug %q, want an error", slug)
 	}
-	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
+	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key)
 	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "CAP_EXCEEDED" {
 		t.Fatalf("a refused upload = %v, want Dispatch's permanent CAP_EXCEEDED refusal", err)
+	}
+	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, key); slug != "" || VerdictOf(err) != Unsettled {
+		t.Fatalf("a 201 that names no key gave slug %q, %v; want an error that leaves the upload unsettled", slug, err)
 	}
 }
 
@@ -1492,6 +1664,8 @@ func TestClientReturnsDispatchErrorFor5xx(t *testing.T) {
 }
 
 func TestClientBoundsEveryCall(t *testing.T) {
+	t.Parallel()
+	const want = 10 * time.Second
 	started := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(started)
@@ -1499,17 +1673,30 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	client.timeout = 20 * time.Millisecond
-	_, err := client.IssueRow(context.Background(), "LEGION-11")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("read issue error = %v, want context deadline exceeded", err)
+	var requestDeadline, sentAt time.Time
+	transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
+		requestDeadline, _ = request.Context().Deadline()
+		sentAt = time.Now()
+		return http.DefaultTransport.RoundTrip(request)
+	})
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, transport))
+	ctx, cancel := context.WithTimeout(t.Context(), want+2*time.Second)
+	defer cancel()
+	callerDeadline, _ := ctx.Deadline()
+	began := time.Now()
+	_, err := client.IssueRow(ctx, "LEGION-11")
+	elapsed := time.Since(began)
+	if !errors.Is(err, context.DeadlineExceeded) || elapsed < want || !requestDeadline.Before(callerDeadline) ||
+		requestDeadline.Before(began.Add(want)) || requestDeadline.After(sentAt.Add(want)) {
+		t.Fatalf("held Dispatch call returned %v after %s (request deadline offset %s, sent at offset %s, caller deadline offset %s), want the client's own %s deadline",
+			err, elapsed, requestDeadline.Sub(began), sentAt.Sub(began), callerDeadline.Sub(began), want)
 	}
 	select {
 	case <-started:
 	default:
 		t.Fatal("server never received the bounded request")
 	}
+	t.Logf("The client's own %s deadline ended the held HTTP call after %s.", want, elapsed)
 }
 
 func TestSelectedRequestClockBoundsTheRealHTTPCall(t *testing.T) {
@@ -1872,6 +2059,142 @@ func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 	}
 }
 
+type eventRange struct {
+	log          []json.RawMessage
+	ignoreBefore bool
+	asked        []string
+}
+
+func (e *eventRange) serve(t *testing.T) *HTTPClient {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.URL.Path != "/api/v2/issues/LEGION-1/events" || query.Get("limit") != "200" {
+			t.Errorf("request = %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		e.asked = append(e.asked, query.Get("after")+".."+query.Get("before"))
+		after, _ := strconv.Atoi(query.Get("after"))
+		before := len(e.log) + 1
+		if query.Has("before") && !e.ignoreBefore {
+			before, _ = strconv.Atoi(query.Get("before"))
+		}
+		from := min(after, len(e.log))
+		writeJSON(t, w, dispatchtest.Page(query, e.log[from:max(from, min(before-1, len(e.log)))]))
+	}))
+	t.Cleanup(server.Close)
+	return New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+}
+
+func eventLog(last int64) []json.RawMessage {
+	log := make([]json.RawMessage, 0, last)
+	for seq := int64(1); seq <= last; seq++ {
+		log = append(log, json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":"comment.created","issue_key":"LEGION-1"}`, seq)))
+	}
+	return log
+}
+
+func visitUntil(t *testing.T, seen *[]int64, stopAt int64) func(int64, json.RawMessage) (bool, error) {
+	return func(seq int64, event json.RawMessage) (bool, error) {
+		var read Event
+		if err := json.Unmarshal(event, &read); err != nil || read.Seq != seq {
+			t.Errorf("visit of seq %d took %s (%v)", seq, event, err)
+		}
+		*seen = append(*seen, seq)
+		return seq != stopAt, nil
+	}
+}
+
+func seqsFrom(first, last int64) []int64 {
+	var seqs []int64
+	for seq := first; seq <= last; seq++ {
+		seqs = append(seqs, seq)
+	}
+	return seqs
+}
+
+func TestEachEventBetweenAsksForOnePageOfTheRangeAtATime(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		after, upTo, stopAt int64
+		asked               []string
+		last                int64
+	}{
+		{name: "a range up to a sequence", after: 7, upTo: 410, asked: []string{"7..411", "207..411", "407..411"}, last: 410},
+		{name: "a range that ends on a full page", after: 7, upTo: 407, asked: []string{"7..408", "207..408"}, last: 407},
+		{name: "an open range", after: 7, asked: []string{"7..", "207..", "407.."}, last: 450},
+		{name: "a visit that stops", after: 7, stopAt: 9, asked: []string{"7.."}, last: 9},
+		{name: "a range with no event in it", after: 7, upTo: 7, last: 7},
+		{name: "a range up to the sequence below the largest that Dispatch keeps", after: 7, upTo: math.MaxInt32 - 1,
+			asked: []string{"7..2147483647", "207..2147483647", "407..2147483647"}, last: 450},
+		{name: "a range up to the largest sequence that Dispatch keeps, which no before can name", after: 7, upTo: math.MaxInt32,
+			asked: []string{"7..", "207..", "407.."}, last: 450},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := &eventRange{log: eventLog(450)}
+			var seen []int64
+			err := events.serve(t).EachEventBetween(t.Context(), "LEGION-1", tc.after, tc.upTo, visitUntil(t, &seen, tc.stopAt))
+			if want := seqsFrom(tc.after+1, tc.last); err != nil || !slices.Equal(seen, want) || !slices.Equal(events.asked, tc.asked) {
+				t.Fatalf("EachEventBetween(%d, %d) visited %v with pages %q, error %v; want %v with pages %q",
+					tc.after, tc.upTo, seen, events.asked, err, want, tc.asked)
+			}
+		})
+	}
+}
+
+func TestEachEventBetweenDecodesAnEventOnlyAsItReachesIt(t *testing.T) {
+	events := &eventRange{log: eventLog(20)}
+	events.log[8] = json.RawMessage(`{"seq":"9","type":17}`)
+	client := events.serve(t)
+
+	var seen []int64
+	if err := client.EachEventBetween(t.Context(), "LEGION-1", 7, 0, visitUntil(t, &seen, 8)); err != nil || !slices.Equal(seen, []int64{8}) {
+		t.Fatalf("a visit that stops before the event that does not decode visited %v, error %v; want [8] and no error", seen, err)
+	}
+	seen = nil
+	err := client.EachEventBetween(t.Context(), "LEGION-1", 7, 0, visitUntil(t, &seen, 0))
+	var unread *EventLogError
+	if !errors.As(err, &unread) || unread.Event != 2 || unread.Seq != 0 || !slices.Equal(seen, []int64{8}) {
+		t.Fatalf("a visit that reaches the event that does not decode visited %v, error %#v; want [8] and an *EventLogError naming event 2", seen, err)
+	}
+
+	events.ignoreBefore, seen = true, nil
+	err = client.EachEventBetween(t.Context(), "LEGION-1", 10, 12, visitUntil(t, &seen, 0))
+	if !errors.As(err, &unread) || unread.Event != 3 || unread.Seq != 13 || !slices.Equal(seen, []int64{11, 12}) {
+		t.Fatalf("a page past the range visited %v, error %#v; want [11 12] and an *EventLogError naming event 3, seq 13", seen, err)
+	}
+}
+
+type eventsAfterOnly struct {
+	Client
+	events []json.RawMessage
+	after  []int64
+}
+
+func (c *eventsAfterOnly) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
+	c.after = append(c.after, after)
+	return c.events, nil
+}
+
+func TestEachEventBetweenOfAClientWithoutTheMethodVisitsTheEventsItReadsInTheRange(t *testing.T) {
+	reader := &eventsAfterOnly{events: eventLog(20)[5:]}
+	var seen []int64
+	if err := EachEventBetween(t.Context(), reader, "LEGION-1", 7, 12, visitUntil(t, &seen, 0)); err != nil || !slices.Equal(seen, seqsFrom(8, 12)) || !slices.Equal(reader.after, []int64{7}) {
+		t.Fatalf("EachEventBetween(7, 12) visited %v after reading after %v, error %v; want 8 to 12 after reading after [7]", seen, reader.after, err)
+	}
+	seen = nil
+	if err := EachEventBetween(t.Context(), reader, "LEGION-1", 7, 0, visitUntil(t, &seen, 9)); err != nil || !slices.Equal(seen, []int64{8, 9}) {
+		t.Fatalf("a visit that stops at 9 visited %v, error %v; want [8 9]", seen, err)
+	}
+
+	events := &eventRange{log: eventLog(20)}
+	seen = nil
+	if err := EachEventBetween(t.Context(), events.serve(t), "LEGION-1", 7, 12, visitUntil(t, &seen, 0)); err != nil || !slices.Equal(seen, seqsFrom(8, 12)) || !slices.Equal(events.asked, []string{"7..13"}) {
+		t.Fatalf("EachEventBetween of the HTTP client visited %v with pages %q, error %v; want 8 to 12 with the page 7..13", seen, events.asked, err)
+	}
+}
+
 const daemonOfOther = `{"kind":"session","id":"legion-daemon:OTHER"}`
 
 type clientWrite struct {
@@ -2025,7 +2348,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "UploadArtifact", route: "POST /api/v2/issues/OTHER-7/artifacts",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n")
+				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n", "legion-OTHER-outbox-61-document")
 				return err
 			},
 			body:   `{"name":"rescue-pod-9d3f0c7a","content":"# The full list\n","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,

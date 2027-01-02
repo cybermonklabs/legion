@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In an agent's live view, a screen reader now says "added" or "removed" before each changed line
+  of a code diff, and a copy of the lines holds no such word. The unchanged lines after a change no
+  longer take the colour of a comment or a string that only the removed lines left open.
+time: 2027-01-01T18:15:07Z
+custom:
+  Issue: LINUX-2501

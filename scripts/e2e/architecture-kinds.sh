@@ -121,12 +121,7 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin nats
-start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
-await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
-  grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
-nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
-  fail "natsd logged no client address; see $work/logs/nats.log"
-nats_url=nats://$nats_address
+start_event_bus "$work/bin/natsd" "$work/nats-store"
 note "JetStream on $nats_url"
 pass
 

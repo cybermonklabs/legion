@@ -252,7 +252,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	}
 
 	if none := testserver.ListRead(t, handler, "/api/v1/reference-reads", apitest.ListReadOptions{}); none.Code != http.StatusBadRequest ||
-		apitest.DecodeBody[core.ErrorBodyForTest](t, none).Code != "INVALID_QUERY" {
+		apitest.DecodeBody[apitest.RefusalAnswer](t, none).Code != "INVALID_QUERY" {
 		t.Errorf("a read of no record answered status=%d body=%s, want 400 INVALID_QUERY", none.Code, none.Body.String())
 	}
 	past := make([]string, graphkit.ReferenceTargetsMaxForTest+1)
@@ -260,7 +260,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 		past[index] = summary
 	}
 	if over := testserver.ListRead(t, handler, apitest.ReferenceReadsOf("v1", past...), apitest.ListReadOptions{}); over.Code != http.StatusBadRequest ||
-		apitest.DecodeBody[core.ErrorBodyForTest](t, over).Code != "CAP_EXCEEDED" {
+		apitest.DecodeBody[apitest.RefusalAnswer](t, over).Code != "CAP_EXCEEDED" {
 		t.Errorf("%d reads answered status=%d body=%s, want 400 CAP_EXCEEDED", len(past), over.Code, over.Body.String())
 	}
 }
@@ -555,8 +555,8 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			}
 		} else {
 			member, ok := recovered.(*graph.MemberPanicForTest)
-			if !ok || graph.MemberPanicPathForTest(member) != "/api/v1/comments/panics" || graph.MemberPanicValueForTest(member) != panicked {
-				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", c.aborts, recovered)
+			if !ok || graph.MemberPanicPathForTest(member) != "/api/v1/comments/{id}" || graph.MemberPanicValueForTest(member) != panicked {
+				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/{id}", c.aborts, recovered)
 			}
 			message := member.Error()
 			if !strings.Contains(message, fmt.Sprint(panicked)) || !strings.Contains(message, "reference_reads_test.go") {
@@ -657,7 +657,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	if len(members) != 1 {
 		t.Fatalf("member lines %q, want one, for the member that answered 503", members)
 	}
-	apitest.Carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/busy", "status=503",
+	apitest.Carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/{id}", "status=503",
 		"member_of=/api/v2/reference-reads")
 	if _, err := strconv.ParseInt(accesslogtest.Field(members[0], "elapsed_ms"), 10, 64); err != nil {
 		t.Errorf("member line %q carries no elapsed_ms: %v", members[0], err)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
@@ -68,10 +69,11 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 
 	for _, row := range []struct{ lane, topic string }{
 		{bus.DispatchTopicPrefix, bus.DispatchTopicPrefix + "issue.INFRA.INFRA-1.comment.created"},
+		{bus.DispatchTopicPrefix, native.DispatchAgentPrefix + "INFRA." + holder},
 		{contracts.GithubTopicPrefix, contracts.GithubTopicPrefix + "example-org.example-repo.pr.1.review"},
 		{contracts.CITopicPrefix, contracts.CITopicPrefix + "example-org.example-repo.workflow_job"},
 	} {
-		t.Run("refuses "+row.lane, func(t *testing.T) {
+		t.Run("refuses "+row.topic, func(t *testing.T) {
 			recorder, _ := publishThrough(d, `{"topic":"`+row.topic+`","source":"agent","message":"a forged event"}`)
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("publish to %s: status %d, want 400; body %s", row.topic, recorder.Code, recorder.Body.String())

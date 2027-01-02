@@ -107,7 +107,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 
 func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue, retained []int64) error {
 	if childChangeRequested(child, fact) {
-		return e.startChildChange(ctx, tx, child, fact)
+		return e.startChildChange(ctx, tx, child, fact, retained)
 	}
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
@@ -134,6 +134,9 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.EndOpenRetro(ctx, tx, child, record.RetroEndTodo); err != nil {
 		return err
 	}
+	if err := record.ForgetPodFailures(ctx, tx, child.Key); err != nil {
+		return err
+	}
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
 	}
@@ -155,7 +158,7 @@ func childChangeRequested(child record.Issue, fact intake.DispatchIssue) bool {
 		child.Phase == phase.Done && child.Status == record.DoneStatus && fact.Status == "todo" && (fact.ActorSession == "" || controllerStatusWrite(fact))
 }
 
-func (e *Engine) startChildChange(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
+func (e *Engine) startChildChange(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue, retained []int64) error {
 	move, proven := ReadmissionOf(child, fact)
 	if !proven {
 		e.logOnCommit(ctx, unprovenReentryLine, "issue", child.Key, "seq", fact.Seq)
@@ -172,7 +175,9 @@ func (e *Engine) startChildChange(ctx context.Context, tx pgx.Tx, child record.I
 	if err := e.WriteIssue(ctx, tx, child); err != nil {
 		return err
 	}
-	started, err := e.StartRequestedChange(ctx, tx, child.Key, RequestOf(fact), ChangePlace{})
+	request := RequestOf(fact)
+	request.retainedChecks = retained
+	started, err := e.StartRequestedChange(ctx, tx, child.Key, request, ChangePlace{})
 	if err != nil || started == nil {
 		return err
 	}

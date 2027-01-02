@@ -9,12 +9,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const (
@@ -55,17 +59,22 @@ func TestADocumentUpgradeWhoseClientLeavesReadsAsClosedByItsClient(t *testing.T)
 	})
 }
 
-//nolint:paralleltest // apitest.CaptureDebugLog replaces the process's default logger.
-func TestALiveSocketWhoseClientLeavesDuringASubscriptionWritesNoErrorLine(t *testing.T) {
-	logged := apitest.CaptureDebugLog(t)
-	pings := clocktest.New(time.Now())
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketPingClock: pings}, nil)
-	apitest.SeedHubSettings(t, rig.Database)
+func subscribeHeldAtItsAccessRead(t *testing.T, options testserver.TestServerOptions) (*testserver.LiveSocketRig, *testserver.SocketClient) {
+	t.Helper()
+	rig := testserver.NewLiveSocketRig(t, options, nil)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	rig.Sockets(t, 1)
 	apitest.HoldLock(t, rig.Database, holdAccessRows)
 	client.Send(t, testserver.DeliverySubscribe("issue", core.DeliveryLiveView{Kind: "legion_issue", Issue: apitest.IssueMember("LIVE-1")}))
 	apitest.AwaitLockWaiters(t, rig.Database, 1)
+	return rig, client
+}
+
+//nolint:paralleltest // apitest.CaptureDebugLog replaces the process's default logger.
+func TestALiveSocketWhoseClientLeavesDuringASubscriptionWritesNoErrorLine(t *testing.T) {
+	logged := apitest.CaptureDebugLog(t)
+	pings := clocktest.New(time.Now())
+	rig, client := subscribeHeldAtItsAccessRead(t, testserver.TestServerOptions{LiveSocketPingClock: pings})
 	if err := client.Conn.Close(); err != nil {
 		t.Fatalf("leave the live socket: %v", err)
 	}
@@ -76,5 +85,23 @@ func TestALiveSocketWhoseClientLeavesDuringASubscriptionWritesNoErrorLine(t *tes
 	})
 	if faults := apitest.ErrorLines(logged); len(faults) != 0 {
 		t.Errorf("a subscription whose client left wrote ERROR lines:\n%s", strings.Join(faults, "\n"))
+	}
+}
+
+//nolint:paralleltest // apitest.CaptureDebugLog replaces the process's default logger.
+func TestALiveSocketWhoseSubscriptionTheServerEndsWritesItsErrorLine(t *testing.T) {
+	logged := apitest.CaptureDebugLog(t)
+	rig, client := subscribeHeldAtItsAccessRead(t, testserver.TestServerOptions{})
+	var cancelled int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where pg_cancel_backend(pid)) from pg_stat_activity
+		where datname = current_database() and `+lockwaittest.Waiting).Scan(&cancelled); err != nil || cancelled != 1 {
+		t.Fatalf("cancel the subscription's held read: %d cancelled, %v", cancelled, err)
+	}
+	client.Refusal(t, "issue", apicode.InternalError.V1Name())
+	faults := apitest.ErrorLines(logged)
+	if len(faults) != 1 || !strings.Contains(faults[0], `msg="dispatch: live socket could not read the projects its caller sees"`) ||
+		!strings.Contains(faults[0], "pg_code="+pgerrcode.QueryCanceled) {
+		t.Errorf("a subscription whose read the server ended under a live client wrote these ERROR lines, want the one that names its PostgreSQL code:\n%s", strings.Join(faults, "\n"))
 	}
 }

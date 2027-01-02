@@ -95,7 +95,7 @@ func receivingWithoutALease(t *testing.T, client *bus.Client, consumer string, l
 		refused:   func(err error) { t.Errorf("the receive loop refused the durable %s: %v", consumer, err) },
 		logger:    logging.NewWithWriter("test", logs),
 		timing:    testReceiveTiming(),
-	})
+	}, nil)
 	receiver.Start(nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -120,10 +120,7 @@ func loseThenReceive(t *testing.T, hold *testnats.ReplyHold, client *bus.Client,
 	receiver := receivingWithoutALease(t, client, consumer, logs)
 	listenerAwaitWithheld(t, "the receive loop's request on "+prefix, held, false, nil)
 	hold.Cut()
-	testwait.Until(t, "the receive loop to report the lost request and try again", func() (string, bool) {
-		reason := receiver.report().FailingReason
-		return reason, strings.Contains(reason, bus.ErrRequestLostWithConnection.Error())
-	})
+	logtest.AwaitLogged(t, logs, "the receive loop to log the lost request before it tries again", bus.ErrRequestLostWithConnection.Error())
 	if client.Connection().IsConnected() {
 		t.Fatal("the client read connected again while the hold still refused every reconnect, so the row cannot tell a loss answered at the drop from one answered after it")
 	}
@@ -365,7 +362,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		subject := contracts.AgentSubject(contracts.NoProject, "ses_role_fwd_start")
 		item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "role-fwd-start"}
 		msgID := bus.KeyedMsgID(item, subject)
-		forward := startRoleForward(client, clock.Real())
+		forward := startRoleForward(client, clock.Real(), servesEachRole)
 
 		heldFlush := hold.HoldFlush(subject)
 		hold.Hold(subject)
@@ -419,7 +416,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		subject := contracts.AgentSubject(contracts.NoProject, "ses_role_fwd_wait")
 		item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "role-fwd-wait"}
 		msgID := bus.KeyedMsgID(item, subject)
-		forward := startRoleForward(client, clock.Real())
+		forward := startRoleForward(client, clock.Real(), servesEachRole)
 
 		listenerLostWhileCut(t, hold, client, "startRoleForward's PendingForward.Wait", subject, true, func() error {
 			wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})

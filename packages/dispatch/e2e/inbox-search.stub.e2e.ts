@@ -18,6 +18,7 @@ import { expect } from "@playwright/test";
 
 import { createAsk, createIssue, createProject } from "./api";
 import {
+  agentFilterRow,
   closeAssigneeFilter,
   inboxSearchBox,
   openAssigneeFilter,
@@ -377,8 +378,8 @@ test.describe("inbox search", () => {
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
     await expect(inboxSearchBox(page)).toHaveValue("lease");
 
-    const clear = page.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
-    await expect(clear).toHaveText("Asks from Morning auditor×");
+    const clear = await agentFilterRow(page, "Morning auditor");
+    await expect(clear).toHaveText("AgentMorning auditor×");
     const threads = page.waitForResponse((response) => {
       const url = new URL(response.url());
       return url.pathname === "/api/v2/me/inbox" && url.search === "";
@@ -386,9 +387,7 @@ test.describe("inbox search", () => {
     await clear.click();
     expect(await (await threads).finished(), "the threads half's read is answered").toBeNull();
 
-    await expect(
-      page.getByRole("button", { name: "Remove Asks from Morning auditor filter" })
-    ).toHaveCount(0);
+    await expect(clear).toHaveCount(0);
     await expect(inboxSearchBox(page)).toHaveValue("lease");
     await expect(rows(page)).toHaveCount(2);
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
@@ -540,7 +539,7 @@ test.describe("inbox search without a reading column", () => {
     scene,
   }) => {
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
 

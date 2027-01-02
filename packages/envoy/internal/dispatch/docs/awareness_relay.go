@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"maps"
 	"math"
@@ -18,6 +17,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
@@ -29,7 +29,7 @@ const (
 	maxAwarenessRecordsPerRoom = 2 * maxAwarenessClientsPerRoom
 	awarenessTombstoneAge      = time.Nanosecond
 	maxAwarenessBytesPerRoom   = maxAwarenessClientsPerRoom * roomSyncPayloadLimit
-	awarenessOrderKept         = 2 * roombus.SealWindow
+	awarenessOrderKept         = roombus.ReplayWindow
 	roomsOwnClient             = 0
 )
 
@@ -38,6 +38,10 @@ const (
 	awarenessOutageAnswered = 25 * time.Second
 	awarenessBusyRoomRetry  = 100 * time.Millisecond
 )
+
+type awarenessOutageTimes struct {
+	renewal, answered time.Duration
+}
 
 type awarenessMessage struct {
 	Sender string `json:"s"`
@@ -111,7 +115,8 @@ type awarenessHost interface {
 	notifyPostgresAwareness(ctx context.Context, payload string) error
 	dropRoomSync(channel string, count int)
 	roomBusDown() bool
-	roomsWithReaders() []string
+	awaitRoomBusRenewal(ctx context.Context)
+	roomNames() []string
 	relayClock() clock.Clock
 	relaySender() string
 	hasLocalConnection(room string) bool
@@ -137,6 +142,7 @@ type awarenessRelay struct {
 	unknown     awarenessRoom
 	heardSwept  time.Time
 	outage      time.Time
+	outageTimes awarenessOutageTimes
 	postgres    chan struct{}
 	closing     chan struct{}
 	order       atomic.Uint64
@@ -148,10 +154,11 @@ type awarenessRelay struct {
 
 func newAwarenessRelay(host awarenessHost) *awarenessRelay {
 	return &awarenessRelay{
-		host:     host,
-		rooms:    make(map[string]*awarenessRoom),
-		postgres: make(chan struct{}, 1),
-		closing:  make(chan struct{}),
+		host:        host,
+		rooms:       make(map[string]*awarenessRoom),
+		outageTimes: awarenessOutageTimes{renewal: awarenessOutageRenewal, answered: awarenessOutageAnswered},
+		postgres:    make(chan struct{}, 1),
+		closing:     make(chan struct{}),
 	}
 }
 
@@ -306,12 +313,13 @@ func (r *awarenessRelay) nextBatch(room string) map[uint64]awarenessEntry {
 }
 
 func (r *awarenessRelay) send(room string, batch map[uint64]awarenessEntry) {
+	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
+	defer cancel()
+	r.host.awaitRoomBusRenewal(ctx)
 	payloads := r.awarenessNotifications(room, batch)
 	if len(payloads) == 0 {
 		return
 	}
-	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
-	defer cancel()
 	if err := r.deliver(ctx, room, payloads...); err != nil {
 		r.host.log().Warn("dispatch: relay a document room's awareness to the other processes", "room", room, "error", err)
 	}
@@ -342,23 +350,17 @@ func (r *awarenessRelay) deliver(ctx context.Context, room string, payloads ...s
 	return nil
 }
 
-func (r *awarenessRelay) hearOutage(room string) {
-	now := r.host.relayClock().Now()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sweep(now)
-	r.outage, r.ensureRoom(room).outage = now, now
-}
+//carry:part awareness_relay_inbound.go
 
 func (r *awarenessRelay) answersOutage() bool {
 	now := r.host.relayClock().Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return outageStands(r.outage, now)
+	return r.outageStands(r.outage, now)
 }
 
-func outageStands(marked, now time.Time) bool {
-	return !marked.IsZero() && now.Sub(marked) < awarenessOutageAnswered
+func (r *awarenessRelay) outageStands(marked, now time.Time) bool {
+	return !marked.IsZero() && now.Sub(marked) < r.outageTimes.answered
 }
 
 func (r *awarenessRelay) resolve(room string, batch map[uint64]awarenessEntry) {
@@ -509,13 +511,14 @@ func (r *awarenessRelay) query(room string) {
 }
 
 func (r *awarenessRelay) ask(room string) {
+	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
+	defer cancel()
+	r.host.awaitRoomBusRenewal(ctx)
 	payload, err := json.Marshal(awarenessMessage{Sender: r.host.relaySender(), Room: room, Query: true, Outage: r.host.roomBusDown()})
 	if err != nil {
 		r.host.log().Error("dispatch: encode a document room's awareness query", "room", room, "error", err)
 		return
 	}
-	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
-	defer cancel()
 	if err := r.deliver(ctx, room, string(payload)); err != nil {
 		r.host.log().Warn("dispatch: ask the other processes for a document room's awareness", "room", room, "error", err)
 	}
@@ -531,7 +534,7 @@ func (r *awarenessRelay) busConnectionChanged() {
 func (r *awarenessRelay) askOpenRooms() {
 	for {
 		seen := r.busChanges.Load()
-		busy := r.askFreeRooms(r.host.roomsWithReaders())
+		busy := r.askFreeRooms(r.host.roomNames())
 		for len(busy) > 0 && r.busChanges.Load() == seen {
 			if !r.awaitBusyRooms() {
 				return
@@ -555,6 +558,9 @@ func (r *awarenessRelay) askFreeRooms(rooms []string) (busy []string) {
 			busy = append(busy, room)
 		case connected:
 			r.ask(room)
+			if !r.host.roomBusDown() {
+				r.answer(room)
+			}
 		}
 	}
 	return busy
@@ -608,59 +614,7 @@ func (r *awarenessRelay) localRemoval(room string, aw *awareness.Awareness) []by
 	return encodeAwarenessEntries(entries)
 }
 
-func (r *awarenessRelay) received(ctx context.Context, payload string) {
-	var message awarenessMessage
-	if err := json.Unmarshal([]byte(payload), &message); err != nil || message.Room == "" {
-		r.host.log().Debug("dispatch: drop an awareness notification that does not parse", "error", err)
-		return
-	}
-	if message.Sender == r.host.relaySender() {
-		return
-	}
-	if message.Query {
-		r.answer(message.Room)
-		return
-	}
-	update, err := base64.StdEncoding.DecodeString(message.Data)
-	if err != nil {
-		r.host.log().Debug("dispatch: drop an awareness notification that does not decode", "room", message.Room, "error", err)
-		return
-	}
-	entries, err := decodeAwarenessEntries(update)
-	if err != nil {
-		r.host.log().Debug("dispatch: drop an awareness notification the relay cannot read", "room", message.Room, "error", err)
-		return
-	}
-	if entries = browserEntries(entries); len(entries) == 0 {
-		return
-	}
-	read := r.host.hasLocalConnection(message.Room)
-	defer r.takeTurn(message.Room)()
-	entries = r.unheard(message, entries)
-	if len(entries) == 0 || !read {
-		return
-	}
-	if _, resident := r.host.roomAwareness(message.Room); !resident {
-		return
-	}
-	defer r.mark(message.Room, entries, -1)
-	r.mark(message.Room, entries, 1)
-	r.inject(ctx, message.Room, entries)
-	if aw, resident := r.host.roomAwareness(message.Room); resident {
-		reclaimAwarenessSlots(r.host.log(), message.Room, aw)
-	}
-}
-
-func (r *awarenessRelay) inject(ctx context.Context, room string, entries []awarenessEntry) {
-	states := make([][]byte, len(entries))
-	for i, entry := range entries {
-		states[i] = entry.raw
-	}
-	err := r.host.injectAwareness(ctx, room, encodeAwarenessEntries(states))
-	if err != nil && !errors.Is(err, context.Canceled) {
-		r.host.log().Debug("dispatch: apply awareness to a document room", "room", room, "error", err)
-	}
-}
+//carry:part awareness_relay_inbound.go
 
 func (r *awarenessRelay) announce(page *pageAwareness, entry awarenessEntry) {
 	defer r.takeTurn(page.room)()
@@ -742,68 +696,7 @@ func (r *awarenessRelay) vacates(page *pageAwareness) bool {
 	return true
 }
 
-func (r *awarenessRelay) unheard(message awarenessMessage, entries []awarenessEntry) []awarenessEntry {
-	now := r.host.relayClock().Now()
-	dropped := 0
-	defer func() { r.dropRecords(message.Room, dropped) }()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sweep(now)
-	room := r.ensureRoom(message.Room)
-	refusal := room.refused[message.Sender]
-	stale := message.Order <= refusal.order && now.Sub(refusal.at) < awarenessOrderKept
-	return slices.DeleteFunc(entries, func(entry awarenessEntry) bool {
-		client := heardClient{sender: message.Sender, client: entry.client}
-		before, known := room.states[client]
-		if !known && stale {
-			return true
-		}
-		if !known && len(room.states) >= maxAwarenessRecordsPerRoom {
-			dropped++
-			refusal.order = max(refusal.order, message.Order)
-			refusal.at = now
-			if !entry.removed {
-				refusal.liveAt = now
-			}
-			room.refused[message.Sender] = refusal
-			return true
-		}
-		if message.Order <= before.order {
-			return true
-		}
-		room.states[client] = heardState{order: message.Order, live: !entry.removed, at: now}
-		here := room.owners[entry.client].place.page != nil
-		if !room.follows(entry, browserPlace{sender: message.Sender}, message.Came, now) {
-			return entry.removed
-		}
-		if here && !entry.removed {
-			delete(room.local, entry.client)
-			delete(room.untold, entry.client)
-		}
-		return false
-	})
-}
-
-func (r *awarenessRelay) hearsRemote(name string) bool {
-	now := r.host.relayClock().Now()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	room := r.roomIn(name)
-	if outageStands(room.outage, now) {
-		return true
-	}
-	for _, refusal := range room.refused {
-		if !refusal.liveAt.IsZero() && now.Sub(refusal.liveAt) < awarenessExpiry {
-			return true
-		}
-	}
-	for _, state := range room.states {
-		if state.live && now.Sub(state.at) < awarenessExpiry {
-			return true
-		}
-	}
-	return false
-}
+//carry:part awareness_relay_inbound.go
 
 func (r *awarenessRelay) answer(room string) {
 	aw, resident := r.host.roomAwareness(room)
@@ -899,18 +792,7 @@ func (r *awarenessRelay) touched(room string, aw *awareness.Awareness, event awa
 	return entries
 }
 
-func (r *awarenessRelay) mark(room string, entries []awarenessEntry, delta int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	inbound := r.ensureRoom(room).inbound
-	for _, entry := range entries {
-		if count := inbound[entry.client] + delta; count > 0 {
-			inbound[entry.client] = count
-		} else {
-			delete(inbound, entry.client)
-		}
-	}
-}
+//carry:part awareness_relay_inbound.go
 
 func reclaimAwarenessSlots(logger *slog.Logger, room string, aw *awareness.Awareness) {
 	if freed := aw.PurgeTombstones(awarenessTombstoneAge); freed > 0 {
@@ -965,16 +847,15 @@ func (s *Service) roomBusConnectionChanged() {
 }
 
 func (s *Service) roomBusDown() bool {
-	return !s.roomBus.Connected()
+	return s.roomBus.Connection() == envoybus.RoomCut
 }
 
-func (s *Service) roomsWithReaders() []string {
+func (s *Service) awaitRoomBusRenewal(ctx context.Context) { s.roomBus.AwaitRenewal(ctx) }
+
+func (s *Service) roomNames() []string {
 	var rooms []string
 	s.rooms.Range(func(key, _ any) bool {
-		room := key.(string)
-		if connected, free := s.tryLocalConnection(room); connected || !free {
-			rooms = append(rooms, room)
-		}
+		rooms = append(rooms, key.(string))
 		return true
 	})
 	return rooms

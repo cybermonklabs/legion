@@ -37,9 +37,7 @@ type taskGateResult struct {
 	sourceReceipt     string
 	forwardFrom       string
 	joinedProof       *workflowstore.JoinedMergeProof
-	// awaiting is set where only checks that hold no result at a merge of the base fail
-	// (awaitsManualResults): the carry is recorded, and no joined approval stands.
-	awaiting bool
+	awaiting          bool
 }
 
 // taskMergeEvidence calls the one R24 decision, workflowstore's MergeEvidence, on the snapshot w and
@@ -194,7 +192,7 @@ func issueOwners(keys []string) []store.Owner {
 // settleJoinedTaskMerges settles the joined merges of issue, again from a new snapshot when the
 // owners of a decision's evidence changed (restartOnNewOwners).
 func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) error {
-	ctx = store.WithBackgroundPass(ctx)
+	ctx = g.S.Deps.WorkflowContext(store.WithBackgroundPass(ctx))
 	_, err := restartOnNewOwners(func() (struct{}, error) {
 		return struct{}{}, g.settleJoinedTaskMergesOnce(ctx, issue)
 	})
@@ -211,7 +209,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		from pull_request_heads h
 		join merge_window_repositories b on b.repo = lower(h.repo) and b.default_branch = h.base_ref
 		where h.issue_key = $1 and h.state in ('open', 'merged') and h.attribution_complete
-		  and exists (select from workflow_task_attempt_inputs i where i.issue_key = $1 and not i.attests)
+		  and exists (select from workflow_task_attempt_inputs i where i.issue_key = $1)
 		order by h.repo, h.number`, issue)
 	if err != nil {
 		return err
@@ -239,19 +237,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 			continue
 		}
 		if pull.Protected {
-			var source *workflowstore.TaskAttempt
-			for i := range w.Attempts {
-				attempt := &w.Attempts[i]
-				if !workflowstore.PlanTask(attempt.Definition).ProducesWork() || !w.JoinedDeliveryOwed(pull, attempt.Report) {
-					continue
-				}
-				if source != nil {
-					source = nil
-					break
-				}
-				source = attempt
-			}
-			if source != nil {
+			if source := w.OwedJoinedMergeSource(pull); source != nil {
 				if err := g.settleLandedJoinedTask(ctx, w, pull, source); err != nil {
 					return err
 				}
@@ -265,8 +251,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		}
 		source := w.MergeProducer(c.repo, c.number)
 		if source == nil || !source.PassStands ||
-			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) ||
-				g.S.Deps.ForwardMergeManualResults && w.AwaitsJoinedApproval(source, pull)) {
+			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) || w.AwaitsJoinedApproval(source, pull)) {
 			continue
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {
@@ -277,14 +262,17 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 }
 
 // settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
-// pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs). It reads each
-// input's passed commit against the protected merge commit, the tree that landed, from the review
-// base of that input's launch, with the joined read the gate uses (joinedHeadContains), so it needs
-// no forward-merge read. The pull request's head is not enough: the landed tree can drop a file the
-// head still holds. Only when the merge commit preserves every one of them does it record their
-// carry at that merge commit, under the locks of the decision's owners, and the delivery stands. An
-// input the merge commit lacks, or a merge commit that changed after the read, leaves the delivery
-// held and records nothing.
+// pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs): those of a join
+// the gate never approved, and those the gate carried only while a check waited for its decider
+// (awaitsManualResults), which proves no joined input. It reads each input's passed commit against
+// the protected merge commit, the tree that landed, from the review base of that input's launch,
+// with the joined read the gate uses (joinedHeadContains), so it needs no forward-merge read. The
+// pull request's head is not enough: the landed tree can drop a file the head still holds. Only
+// when the merge commit preserves every one of them does it record their carry at that merge
+// commit, under the locks of the decision's owners, and the delivery stands. An input the merge
+// commit lacks, or a merge commit that changed after the read, leaves the delivery held and records
+// nothing. The read needs the input's commit inside the merge commit's history, so a squash merge,
+// which holds none of the input commits, leaves the delivery held too.
 func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull) error {
 	source := prior.MergeProducer(pull.Repository, pull.Number)
 	proofs := prior.UnheldJoinedInputs(source, pull)

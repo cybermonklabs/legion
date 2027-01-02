@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -53,16 +54,13 @@ func (f *composedOutside) admitWithApprovedSpec(r *personHandoverRig, issue scra
 	review := r.approve(issue.PrimaryArtifactID)
 	composedCapture(f.t, f.name+"-approved-spec-"+issue.Key+".json", review)
 	r.addLabel(issue.Key, asPerson, "legion")
-	grant := r.admit(issue.Key)
+	r.admit(issue.Key)
 	r.ready(issue.Key)
 	if issue.Parent != nil {
 		return
 	}
-	status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID, Version: review.Version, Step: "spec",
-	}, false)
-	if status != http.StatusOK {
-		f.t.Fatalf("register the original approved spec on the root %s: HTTP %d %s", issue.Key, status, answer)
+	if err := registerGateFact(f.t.Context(), r.apply, r.baseURL, r.scratch.token, issue.Key, record.DesignStepSpec, issue.PrimaryArtifactID, review.Version); err != nil {
+		f.t.Fatalf("register the original approved spec on the root %s: %v", issue.Key, err)
 	}
 	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the registered root design gate for "+issue.Key+" to open", r.d.stateMeets(func(s api.State) bool {
 		gate := s.Issues[issue.Key].DesignGate
@@ -120,26 +118,60 @@ func (f *composedOutside) planTeam(r *personHandoverRig, issue string) composedT
 
 func (f *composedOutside) takeFor(label string, team composedTeam, issue, task, repository, role string, revision int64, want int) composedGrant {
 	f.t.Helper()
+	return f.submitTake(label, team, issue, task, team.takeOf(issue, repository, role, revision), want)
+}
+
+func (team composedTeam) takeOf(issue, repository, role string, revision int64) map[string]any {
 	body := map[string]any{"team_run": team.run, "request_id": uuid.NewString(), "readiness_revision": revision}
 	if team.issue != issue {
 		body["team_issue"] = team.issue
 		body["architect_session"] = team.architectSession
 		body["capability"] = map[string]string{"repository": repository, "role": role}
 	}
-	return f.submitTake(label, team, issue, task, body, want)
+	return body
+}
+
+func composedTakePath(issue, task string) string {
+	return "/api/v2/issues/" + issue + "/tasks/" + url.PathEscape(task) + "/take"
 }
 
 func (f *composedOutside) submitTake(label string, team composedTeam, issue, task string, body map[string]any, want int) composedGrant {
 	f.t.Helper()
-	answer := f.callWith(f.clients[team.rig], label, http.MethodPost,
-		"/api/v2/issues/"+issue+"/tasks/"+url.PathEscape(task)+"/take", body, want)
+	answer := f.callWith(f.clients[team.rig], label, http.MethodPost, composedTakePath(issue, task), body, want)
+	if want != http.StatusOK {
+		return composedGrant{}
+	}
+	return f.grantOf(task, team, answer)
+}
+
+func (f *composedOutside) grantOf(task string, team composedTeam, answer []byte) composedGrant {
+	f.t.Helper()
 	var held composedGrant
-	if want == http.StatusOK {
-		if err := json.Unmarshal(answer, &held); err != nil || held.Attempt == "" || held.Task == "" || held.TeamRun != team.run {
-			f.t.Fatalf("Dispatch did not grant the current task %s for %s: %s (%v)", task, team.run, answer, err)
-		}
+	if err := json.Unmarshal(answer, &held); err != nil || held.Attempt == "" || held.Task == "" || held.TeamRun != team.run {
+		f.t.Fatalf("Dispatch did not grant the current task %s for %s: %s (%v)", task, team.run, answer, err)
 	}
 	return held
+}
+
+func (f *composedOutside) takeUnheld(label string, team composedTeam, issue string, seen composedOutsideSlot, repository, role string) composedGrant {
+	f.t.Helper()
+	take := team.takeOf(issue, repository, role, seen.ReadinessRevision)
+	answer := f.callWith(f.clients[team.rig], label, http.MethodPost, composedTakePath(issue, seen.Key), take, http.StatusOK, http.StatusConflict)
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(answer, &refusal); err != nil {
+		f.t.Fatalf("Dispatch's answer to the take of %s: %s (%v)", seen.Key, answer, err)
+	}
+	if refusal.Code == "" {
+		return f.grantOf(seen.Key, team, answer)
+	}
+	now := f.workflow(label+"-read-again", issue).slot(f.t, seen.ID)
+	if why := seen.movedSince(now); refusal.Code != "RUN_REPORT_CONFLICT" || why != "" {
+		f.t.Fatalf("Dispatch refused the take of %s with %s, and no newer readiness explains it: %s", seen.Key, refusal.Code, why)
+	}
+	f.t.Logf("the readiness of %s moved from %d to %d between the read and the take", seen.Key, seen.ReadinessRevision, now.ReadinessRevision)
+	return f.takeFor(label+"-again", team, issue, now.Key, repository, role, now.ReadinessRevision, http.StatusOK)
 }
 
 func (f *composedOutside) selectAs(label string, actor composedTeam, issue, planID string, body map[string]any, want int) []byte {
@@ -652,6 +684,7 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 		other := f.registerRole(f.home, "composed-handover-unbound-"+uuid.NewString(), 1)
 		input.OtherSession, input.OtherSubject, input.OtherKeyDir = other.session, other.subject, other.keyDir
 	}
+	beforeReport := f.workflow("remaining-work-before-report", source.Key).slot(t, "unheld")
 	r := f.submitWorkerReport(worker, input)
 	f.completed("retained-report", source.Key, worker, r)
 	current := f.home.issue(source.Key)
@@ -660,7 +693,8 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 	}
 	unheld := f.workflow("remaining-work", source.Key).slot(t, "unheld")
 	if unheld.Attempt == "" {
-		f.takeFor("remaining-task-grant", incoming, source.Key, unheld.Key, composedSourceRepo, "tester", unheld.ReadinessRevision, http.StatusOK)
+		f.takeFor("remaining-task-before-report", incoming, source.Key, unheld.Key, composedSourceRepo, "tester", beforeReport.ReadinessRevision, http.StatusConflict)
+		f.takeUnheld("remaining-task-grant", incoming, source.Key, unheld, composedSourceRepo, "tester")
 	}
 	next := f.worker(f.other, source.Key, claim.RoleTester)
 	f.assertStart(next, source.Key, f.workflow("remaining-work-started", source.Key).slot(t, "unheld"))

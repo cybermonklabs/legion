@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -31,7 +32,13 @@ const (
 
 // TextLinks copies the links that stood in refs, block_refs, comment_block_refs, ask_block_refs and
 // message_block_refs before the triggers of text_links, and compares both places.
-type TextLinks struct{ compareSize, countSize int }
+type TextLinks struct {
+	log                    *slog.Logger
+	compareSize, countSize int
+}
+
+// NewTextLinks is the copy of the links for a process that logs to log.
+func NewTextLinks(log *slog.Logger) *TextLinks { return &TextLinks{log: log} }
 
 type textLinkSource struct {
 	kind, items, links, item, blocks, blockStands string
@@ -84,9 +91,9 @@ type textLinksFillPlace struct {
 // keeps the texts that it leaves in its place, and each step behind it marks one of them and does
 // nothing else, as store.MarkTableCopyOpen asks.
 //
-// A rebuild of such a text can write refs alone, and so without any of these rows. If it has written its
-// rows of text_links and has not ended, the copy has to wait for it. Fill and Again wait for a moment only,
-// because an edit of the text waits for them meanwhile. Then they leave the text to a later try.
+// Every writer of the server holds one of these rows by then. One that held none could have written rows of
+// text_links that the copy has to wait for. Fill and Again wait for a moment only, because an edit of the text
+// waits for them meanwhile. Then they leave the text to a later try.
 //
 // A save waits for the whole step that holds its text. So a step stops a statement that runs for longer
 // than textLinksHoldAtMost. Fill then takes a single text, and leaves one that is still too slow to Again.
@@ -106,6 +113,9 @@ func (c *TextLinks) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) 
 	}
 	switch {
 	case len(at.Left) > 0:
+		if at.Left[0].Detail == leftSlow {
+			store.LogSlowTableCopyItem(c.log, TextLinksCopy, at.Left[0])
+		}
 		err = store.MarkTableCopyOpen(ctx, tx, TextLinksCopy, at.Left[:1])
 		at.Left = at.Left[1:]
 	case at.Walk == walkTexts:
