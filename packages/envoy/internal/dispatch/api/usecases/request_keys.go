@@ -33,7 +33,7 @@ func KeyedMethod(route core.ApiRoute) bool {
 	case http.MethodPost, http.MethodPatch:
 		return true
 	case http.MethodPut, http.MethodDelete:
-		return route.V2Bound()
+		return route.V2Bound() && !route.HumaReads
 	}
 	return false
 }
