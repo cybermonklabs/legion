@@ -281,7 +281,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 			return err
 		}
 		tree.childFailure = payload.ChildArchitectFailure
-		if legacyChildArchitectFailure(issue.Key, payload) {
+		if false && legacyChildArchitectFailure(issue.Key, payload) {
 			tree.childFailure, err = r.readLegacyChildArchitectFailure(ctx, tx, issue, row.CreatedAt, payload.Failure)
 			if err != nil {
 				return err
