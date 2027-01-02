@@ -44,3 +44,5 @@
 ["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120
 ["TestTwoConcurrentRowDeletionsMatchTheEarlierBuild"]	120
 ["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120
+["TestZZAnEarlierBuildServesWhileTheUnusedTablesGo"]	1500
+["TestZZAnEarlierBuildsKeyFillPassesOverTheDroppedMarks"]	1500
