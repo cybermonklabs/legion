@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
@@ -47,7 +48,7 @@ const EventsShown = 500
 // statement that reads a row the caller's keys do not name binds the viewer for the rules of access.
 // Origins are the server's web origins, which the words of an event are cut against.
 type PGRecord struct {
-	DB      activity.Querier
+	DB      store.Queryer
 	Origins text.Origins
 }
 
