@@ -264,14 +264,15 @@ func (p *Probe) answer(f frame, words ...string) {
 }
 
 func (p *Probe) hold(m *message, f frame, source string) {
+	moved := m.held != nil && m.held.mailPath != f.mailPath
 	if m.held == nil {
 		m.copies = 0
 		m.source = source
 	}
 	m.held = &f
 	m.copies++
-	if m.copies == 1 {
-		held := line{Event: "held", Path: paths[m.path], ID: m.id, SentAt: new(m.sentAt), Copies: m.copies}
+	if m.copies == 1 || moved {
+		held := line{Event: "held", Path: paths[m.path], MailPath: f.mailPath, ID: m.id, SentAt: new(m.sentAt), Copies: m.copies}
 		if !m.holdUntil.IsZero() {
 			held.At = new(m.holdUntil)
 		}

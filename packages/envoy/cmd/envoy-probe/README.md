@@ -139,6 +139,10 @@ Until then, and after the group has gone back to the listeners, the probe sends 
 For a planned way back, unset the role.
 A message that the probe sends just as the group goes back can stay without a receipt, and then `envoy_probe_delivery_overdue` fires once for `native_role`.
 
+The role service gives a role without a project only to a session whose rights say `"member":"full"`.
+The broker gives that word to a program that acts for no person, and to a person who sees every public project.
+Without it the claim is refused: the probe logs that the session's rights do not reach the role's project, writes `not_held`, and sends nothing to the role.
+
 ## Series
 
 Every series of the sends is by `path`: `direct`, a message to the probe's first session, `role`, a message to the role of that session, `native_session`, a message to the third session, `native_role`, a message to the role of the third session, or `other`, which the probe never writes.
@@ -182,7 +186,7 @@ Each object has `event`; times are RFC 3339 on the probe's clock.
 | `receipt` | `path`, `mail_path`, `id`, `sent_at`, `at`, `seconds`, `overdue`, `source_session` | an accepted message's receipt was recorded |
 | `overdue` | `path`, `id`, `sent_at`, `at` | an accepted message was counted overdue |
 | `duplicate` | `path`, `mail_path`, `id`, `source_session` | a copy of a received message arrived |
-| `held` | `path`, `id`, `sent_at`, `at`, `copies` | the observation build's control holds a message's first frame; `at` is the age's moment for a hold to an age |
+| `held` | `path`, `mail_path`, `id`, `sent_at`, `at`, `copies` | the observation build's control holds a message's first frame, or a copy that came over another mail path than the one it held; `at` is the age's moment for a hold to an age |
 | `foreign` | `topic`, `mail_path`, `source_session` | a frame of no message of this run was answered |
 | `gap` | `session`, `role`, `mail_path`, `code`, `project`, `since`, `until`, `at` | mail of the third session can be missing since `since`. `code` is the kind of the gap in the read service's word, `role` for a gap in the mail of `ENVOY_PROBE_NATIVE_ROLE`, or `project` for a time in which the session had no right to a project. Then `project` is that project, if anyone can name it, and `until` the end of that time, if it has ended |
 | `unreadable` | `session`, `role`, `mail_path`, `id`, `at` | the third session's library could not read a message; `role` where it came by the role |

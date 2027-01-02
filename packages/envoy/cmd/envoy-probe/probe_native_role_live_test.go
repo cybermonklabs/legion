@@ -51,8 +51,9 @@ func startStoredRoleService(t *testing.T, hub brokerHub) {
 	go func() {
 		ended <- server.RunOn(ctx, address, &server.Shifts{
 			Calls: dial(natsgrant.RoleServiceInbox), Stores: dial(natsgrant.RoleStorageInbox), Open: rolestore.Open,
+			Hub:  func(context.Context, *nats.Conn) error { return nil },
 			Left: func(context.Context, *nats.Conn) (time.Duration, error) { return time.Hour, nil },
-		}, slog.New(slog.NewJSONHandler(logs, nil)))
+		}, func() {}, slog.New(slog.NewJSONHandler(logs, nil)))
 	}()
 	t.Cleanup(func() {
 		if t.Failed() {

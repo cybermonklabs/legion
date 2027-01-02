@@ -416,6 +416,9 @@ func TestTheThirdSessionMovesToTheNativePathAndBackWhileMessagesAreUnderWay(t *t
 		first := p.matching(func(l probeLine) bool { return l.Event == "duplicate" && l.MailPath == probe.MailPathNative })
 		return len(first), len(first) == 1
 	})
+	p.await(t, "that it holds the native path's copy of the second message", func(l probeLine) bool {
+		return held(probe.PathNativeSession, 2)(l) && l.MailPath == probe.MailPathNative
+	})
 	p.controlDo(t, "/test/holds/release", map[string][]string{"paths": {probe.PathNativeSession}})
 	arrives(2, probe.MailPathNative, 1)
 

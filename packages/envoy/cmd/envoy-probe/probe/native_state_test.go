@@ -43,8 +43,8 @@ const (
 	nativeID        = "ses_probe_state_native"
 	nativeProcess   = "process-1"
 	nativeBeat      = 90 * time.Second
-	nativeAuthority = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":1,"on_behalf_of":"service:probe"}`
-	otherAuthority  = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME","OTHER"],"binding_generation":1,"on_behalf_of":"service:probe"}`
+	nativeAuthority = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":1,"on_behalf_of":"service:probe","member":"full"}`
+	otherAuthority  = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME","OTHER"],"binding_generation":1,"on_behalf_of":"service:probe","member":"full"}`
 	tokenLasts      = time.Hour
 )
 
