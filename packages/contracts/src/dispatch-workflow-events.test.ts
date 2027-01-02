@@ -44,3 +44,9 @@ test("a step's result is one of its words", () => {
   const end = stepEvents[1]?.payload;
   expect(StepRecordedPayloadSchema.safeParse({ ...end, result: "done" }).success).toBe(false);
 });
+
+test("a run that no plan holds has no generation, and a generation counts from 1", () => {
+  const end = stepEvents[1]?.payload;
+  expect(StepRecordedPayloadSchema.parse({ ...end, generation: null }).generation).toBeNull();
+  expect(StepRecordedPayloadSchema.safeParse({ ...end, generation: 0 }).success).toBe(false);
+});
