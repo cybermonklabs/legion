@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -124,7 +125,6 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
-// stepsKeepingTheirAnswer answer their repeat as before once the project is hidden, each for its reason.
 var stepsKeepingTheirAnswer = map[string]string{
 	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
 }
@@ -763,6 +763,11 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	route := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/tour-inventions", Version: core.ApiV2, Sight: core.SightFilteredForTest}
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); !slices.Equal(refused, []string{"POST /api/v2/tour-inventions"}) {
 		t.Errorf("the start refuses %v, want the write that nobody judged", refused)
+	}
+	states := route
+	states.KeptAnswer = routing.KeptNoProject
+	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{states}); len(refused) != 0 {
+		t.Errorf("the start refuses %v, want none: the route states what its kept answer names", refused)
 	}
 	recovers := core.ApiRouteForTest{Method: http.MethodPost, Pattern: "/api/v2/issues", Version: core.ApiV2, Sight: core.SightFilteredForTest, Resumes: true}
 	if refused := api.RecoveredNamingWritesForTest([]core.ApiRouteForTest{route, recovers}); !slices.Equal(refused, []string{"POST /api/v2/issues"}) {
