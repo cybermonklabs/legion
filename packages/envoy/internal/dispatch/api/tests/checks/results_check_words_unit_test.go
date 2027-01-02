@@ -58,14 +58,19 @@ func TestACheckBodyWithAReferenceIsComparedAsWritten(t *testing.T) {
 func TestAQuotedCheckWhoseBodyHoldsABracketKeepsItsWords(t *testing.T) {
 	t.Parallel()
 	const open = `:::check{#k1 run="go test ./..."}`
-	for _, row := range []struct{ name, placed string }{
-		{"in a block quote", open + "\n> Run `args[0]` at the head.\n> :::"},
-		{"in a list item", open + "\n  Run `args[0]` at the head.\n  :::"},
+	for _, row := range []struct{ name, top, placed string }{
+		{"in a block quote", open + "\nRun `args[0]` at the head.\n:::", open + "\n> Run `args[0]` at the head.\n> :::"},
+		{"in a list item", open + "\nRun `args[0]` at the head.\n:::", open + "\n  Run `args[0]` at the head.\n  :::"},
+		{"in a list in a block quote", open + "\nRead [a](https://example.com).\n:::", open + "\n>   Read [a](https://example.com).\n>\n>   :::"},
+		{"with a line feed after it", open + "\nRead [a](https://example.com).\n:::", open + "\n> Read [a](https://example.com).\n> :::\n"},
+		{"with carriage returns", open + "\nRead [a](https://example.com).\n:::", open + "\r\nRead [a](https://example.com).\r\n:::"},
+		{"with a longer closing fence", open + "\nRead [a](https://example.com).\n:::", open + "\nRead [a](https://example.com).\n:::::"},
+		{"with spaces after the closing fence", open + "\nRead [a](https://example.com).\n:::", open + "\nRead [a](https://example.com).\n:::   "},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			if !docs.EqualCheckWords(open+"\nRun `args[0]` at the head.\n:::", row.placed) {
-				t.Errorf("EqualCheckWords(the check at the top level, the same check %s) = false, want true", row.name)
+			if !docs.EqualCheckWords(row.top, row.placed) {
+				t.Errorf("EqualCheckWords(%q, %q) = false, want true: the same check %s", row.top, row.placed, row.name)
 			}
 		})
 	}
