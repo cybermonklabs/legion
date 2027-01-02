@@ -109,6 +109,8 @@ dispatch_github_pid=
 broker_state_home=${XDG_STATE_HOME:-"$HOME/.local/state"}
 daemon_keeper_pid=
 relay_pid=
+model_proxy_pid=
+model_proxy_url=
 github_route=
 verdict_app_id=
 airlock_bundle="$work/airlock-bundle.pem"
@@ -389,6 +391,7 @@ teardown() {
   rm -rf "$work/model-gateway-key"
   retire_airlock_guard
   stop_agents || { failed=1; echo "teardown: the run's agents were not all stopped (above)" >&2; }
+  stop_pid "$model_proxy_pid"
   stop_runner || { failed=1; echo "teardown: the runner the driver waited on was not stopped (above)" >&2; }
   remove_run_github || { failed=1; echo "teardown: the run's GitHub objects were not all removed (above)" >&2; }
   stop_pid "$dispatch_pid"
@@ -726,7 +729,8 @@ write_legion_config() {
 
   local -a pane_env=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}") edits=()
   local review_setting=
-  [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
+  local provider_url=${model_proxy_url:-$model_base_url}
+  [ -z "$provider_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$provider_url")
   [ "${scenario:-}" != tree-stop ] || edits+=(-e "s/^admission_cap: 1\$/admission_cap: $tree_stop_cap/")
   if github_uses_airlock; then
     pane_env+=("GIT_SSL_CAINFO=$airlock_bundle")
@@ -755,13 +759,17 @@ start_daemon() {
 
 launch_daemon() {
   local -a daemon=("${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml")
+  local -a omp_unsets=()
+  case ${scenario:-} in
+    v-forward-judge | v-own-work) omp_unsets=(-u LEGION_OMP_PATH) ;;
+  esac
   if github_uses_airlock; then
     airlock_daemon_run "single-node acceptance runs its Legion daemon as the implement App on $repo through the airlock proxy"
     daemon=("${airlock_run[@]}" env "${daemon[@]}")
   fi
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
-    -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
+    -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" "${omp_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     "${daemon[@]}"
 }
@@ -1416,6 +1424,21 @@ while IFS= read -r line; do note "$line"; done <"$evidence/build-info.txt"
 mkdir -p "$state" "$work/xdg" "$work/tmux" "$evidence/counter"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
+model_proxy_args=()
+if [[ $proof_preflight != prerequisites && $model_route = key-file && ( $scenario = v-forward-judge || $scenario = v-own-work ) ]]; then
+  (umask 077 && : >"$evidence/model-attempts.jsonl")
+  MODEL_PROXY_UPSTREAM="$model_base_url" MODEL_PROXY_ATTEMPTS_LOG="$evidence/model-attempts.jsonl" \
+    start_process model_proxy env -u MODEL_PROXY_TOKEN_FILE -u MODEL_PROXY_LOG -u MODEL_PROXY_CONVERSATION \
+    "$bun_bin" "$root/scripts/e2e/lib/session-model-proxy.ts"
+  await_start model_proxy "$model_proxy_pid" 15 "the model request proxy to report its loopback port" \
+    report_port "$evidence/logs/model_proxy.log" 'model request proxy listening on 127\.0\.0\.1:'
+  model_proxy_url="http://127.0.0.1:$(report_port "$evidence/logs/model_proxy.log" 'model request proxy listening on 127\.0\.0\.1:')"
+  code=$(printf 'x-api-key: %s\n' "$(tr -d '[:space:]' <"$agent_key_file")" |
+    model_get "$model_proxy_url/v1/models" - /dev/null)
+  [ "$code" = 200 ] || fail "the loopback proxy's GET /v1/models returned HTTP $code"
+  note "the model request proxy forwards to $model_base_url and records inference attempts in model-attempts.jsonl"
+  model_proxy_args=(--loopback-proxy "$model_proxy_url")
+fi
 case "$model_route" in
   gateway)
     key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$secrets/model-gateway-cache") ||
@@ -1423,7 +1446,8 @@ case "$model_route" in
     ;;
   key-file)
     key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" \
-      --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
+      --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}" \
+      "${model_proxy_args[@]}") ||
       fail "the agents' model route through the key file could not be installed (above)"
     ;;
 esac

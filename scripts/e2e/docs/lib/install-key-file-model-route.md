@@ -1,18 +1,20 @@
 # lib/install-key-file-model-route.sh
 
-Routes a named OMP profile's model turns straight to a model endpoint, Anthropic's own unless `--base-url` names another, keyed from a local file:
+Routes a named Oh My Pi profile to a model endpoint, Anthropic's own unless `--base-url` names another, keyed from a local file:
 the key-file alternative to [`lib/install-model-gateway.sh`](./install-model-gateway.md#libinstall-model-gatewaysh)'s Hawk route, for a devbox that has no Hawk gateway at all.
 Mirrors the model-route pattern in [`deploy/kubernetes/operator-route/models-key-file.yml`](../../../../deploy/kubernetes/operator-route/models-key-file.yml):
 an operator-supplied key, read fresh on every call, never minted and never written into the tree.
 
 ```sh
-scripts/e2e/lib/install-key-file-model-route.sh --profile <name> --home <dir> --dest <dir> --key-dir <dir> --key-file <file> [--base-url <url>] [--model anthropic/<id>]
+scripts/e2e/lib/install-key-file-model-route.sh --profile <name> --home <dir> --dest <dir> --key-dir <dir> --key-file <file> [--base-url <url>] [--loopback-proxy <url>] [--model anthropic/<id>]
 # → <key-dir>/anthropic-key
 ```
 
-`--base-url` (default `https://api.anthropic.com`, so a caller that names none gets Anthropic's own endpoint) is the `anthropic` provider's `baseUrl`:
-an Anthropic-compatible model gateway (a LiteLLM proxy, say) whose gateway key `--key-file` holds, as [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) passes `LEGION_E2E_MODEL_BASE_URL`.
+`--base-url` identifies the endpoint that accepts the gateway key in `--key-file` and defaults to `https://api.anthropic.com`.
+[`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) passes `LEGION_E2E_MODEL_BASE_URL` here.
 It must be an `http://` or `https://` URL of letters, digits and `:/._~-` alone, so no user or password, ending in neither a colon nor a slash, refused otherwise ([`lib/model-endpoint.sh`](./model-endpoint.md#libmodel-endpointsh)'s `model_base_url_refusal`).
+`--loopback-proxy` gives the profile a URL on `http://127.0.0.1:<port>` when the base is the managed model gateway.
+The profile points both Anthropic Messages and OpenAI Responses at that proxy, which forwards to the configured gateway.
 
 `--model` (default `anthropic/claude-opus-4-8`) is the one model every role of the profile runs, a model of the `anthropic` provider written `anthropic/<id>`, refused in any other shape, since that provider is the one the profile routes:
 the id must be one the endpoint serves, as [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) passes `LEGION_E2E_MODEL` for a gateway whose Claude ids are not Anthropic's.
@@ -32,7 +34,8 @@ It appends one tab-separated line per call to `<dest>/anthropic-key.calls`, and 
 — the installer's preflight (`--preflight`) is no agent's and is left out, the same rule `hawk-token`'s own key command follows.
 Before it writes the profile, the installer runs `<key-dir>/anthropic-key --preflight`, the file the profile runs, and refuses unless it prints a key.
 A `--key-dir` where that file cannot run, on a `noexec` mount for example, is refused there and not at a pane's first model call.
-The profile's `agent/models.yml` points the `anthropic` provider at `--base-url` with `apiKey` and `X-Api-Key` both `!exec <key-dir>/anthropic-key`, and its `agent/config.yml` pins every model role to `--model` and disables every other provider a pane could reach without the key file, the same shape [`lib/install-model-gateway.sh`](./install-model-gateway.md#libinstall-model-gatewaysh) writes, `startup.setupWizard: false` included.
+The profile uses `!exec <key-dir>/anthropic-key` to fetch the provider key and pins every model role to `--model`.
+It turns off the setup wizard and disables providers that could bypass the configured key file.
 
 The script creates the profile's two directories, `<dest>` and `<key-dir>`, and removes neither;
 the caller does, with its work directory, `<key-dir>` unconditionally and `<dest>` only when it keeps no evidence.

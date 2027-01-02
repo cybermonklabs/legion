@@ -384,6 +384,23 @@ test("the release transport starts the daemon without an Airlock grant", () => {
   expect(args.slice(-4)).toEqual(["/kit/legion", "start", "--config", expect.any(String)]);
 });
 
+test("the pinned role fixtures launch without the inherited Oh My Pi wrapper", () => {
+  for (const scenario of ["v-own-work", "v-forward-judge"]) {
+    const args = argv(
+      bash(`github_route=proxy scenario=${scenario}\n${daemon}`, {
+        LEGION_OMP_PATH: "/host/omp-wrapper",
+      })
+    );
+    const override = args.indexOf("LEGION_OMP_PATH");
+    expect(override).toBeGreaterThan(0);
+    expect(args[override - 1]).toBe("-u");
+    expect(override).toBeLessThan(args.indexOf("agent-secrets"));
+  }
+  expect(argv(bash(`github_route=proxy scenario=two-merges\n${daemon}`))).not.toContain(
+    "LEGION_OMP_PATH"
+  );
+});
+
 test("on the proxy route each daemon that serves gets an airlock guard on its grant's end", () => {
   const run = bash(`github_route=proxy daemon_pid=$$ port_daemon=4100 guard_pid=
 printf '%s\\n' ${grant} >"$work/airlock-grant"

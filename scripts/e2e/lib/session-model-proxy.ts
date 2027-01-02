@@ -12,7 +12,8 @@ export function createModelProxy(
   upstream: URL,
   projected?: ProjectedCredential,
   log?: string,
-  interruptConversation = false
+  interruptConversation = false,
+  attemptsLog?: string
 ) {
   if (
     (upstream.protocol !== "http:" && upstream.protocol !== "https:") ||
@@ -24,11 +25,39 @@ export function createModelProxy(
   const client = upstream.protocol === "https:" ? https : http;
   const prefix = upstream.pathname.replace(/\/+$/, "");
   let cut = false;
+  let lastAttempt = 0;
   return http.createServer((request, response) => {
     const path = request.url;
     if (!path?.startsWith("/") || path.startsWith("//")) {
       response.writeHead(400).end();
       return;
+    }
+    const endpoint = (prefix + path).split("?", 1)[0];
+    const inference =
+      request.method === "POST" && (endpoint === "/v1/messages" || endpoint === "/v1/responses");
+    let upstreamStatus: number | null = null;
+    let failure: "not-forwarded" | "upstream-error" | null = "not-forwarded";
+    if (attemptsLog && inference) {
+      const id = ++lastAttempt;
+      const retry = request.headers["x-stainless-retry-count"];
+      const sdkRetry = typeof retry === "string" && /^\d{1,6}$/.test(retry) ? Number(retry) : null;
+      const record = (receipt: object) =>
+        appendFileSync(
+          attemptsLog,
+          `${JSON.stringify({ at: new Date().toISOString(), id, ...receipt })}\n`,
+          {
+            mode: 0o600,
+          }
+        );
+      record({ event: "attempt", endpoint, sdkRetry });
+      response.on("finish", () =>
+        record({ event: "outcome", result: failure ?? "complete", status: upstreamStatus })
+      );
+      response.on("close", () => {
+        if (!response.writableFinished) {
+          record({ event: "outcome", result: failure ?? "interrupted", status: upstreamStatus });
+        }
+      });
     }
     if (
       projected &&
@@ -99,6 +128,7 @@ export function createModelProxy(
           }
         : undefined;
       if (interrupt) headers["accept-encoding"] = "identity";
+      failure = null;
       const forwarded = client.request(
         {
           protocol: upstream.protocol,
@@ -109,11 +139,15 @@ export function createModelProxy(
           headers,
         },
         (answer) => {
+          upstreamStatus = answer.statusCode ?? null;
           if (log) {
             appendFileSync(log, `${JSON.stringify({ ...seen, status: answer.statusCode })}\n`);
           }
           response.writeHead(answer.statusCode ?? 502, answer.headers);
-          answer.on("error", () => response.destroy());
+          answer.on("error", () => {
+            failure = "upstream-error";
+            response.destroy();
+          });
           if (interrupt && log && answer.headers["content-type"]?.includes("text/event-stream")) {
             let pending = "";
             answer.setEncoding("utf8");
@@ -160,6 +194,7 @@ export function createModelProxy(
         }
       );
       forwarded.on("error", () => {
+        failure = "upstream-error";
         if (log) {
           appendFileSync(
             log,
@@ -184,6 +219,7 @@ if (import.meta.main) {
     MODEL_PROXY_LOCAL_KEY,
     MODEL_PROXY_AUTH_HEADER,
     MODEL_PROXY_LOG,
+    MODEL_PROXY_ATTEMPTS_LOG,
     MODEL_PROXY_CONVERSATION,
   } = process.env;
   if (!MODEL_PROXY_UPSTREAM) throw new Error("Model proxy upstream URL is required");
@@ -205,7 +241,8 @@ if (import.meta.main) {
     new URL(MODEL_PROXY_UPSTREAM),
     projected,
     MODEL_PROXY_LOG,
-    MODEL_PROXY_CONVERSATION === "1"
+    MODEL_PROXY_CONVERSATION === "1",
+    MODEL_PROXY_ATTEMPTS_LOG
   );
   server.listen(0, "127.0.0.1", () => {
     const address = server.address();

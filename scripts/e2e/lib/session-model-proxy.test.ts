@@ -98,3 +98,74 @@ for (const { authHeader, base, call, clientKey, first, second } of [
     }
   });
 }
+
+test("counts each inference attempt and its outcome without recording request contents", async () => {
+  const log = join(scratch("attempts"), "attempts.jsonl");
+  const dummyCredential = "fixture-not-a-credential";
+  let requests = 0;
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (request.method === "GET") return Response.json({ data: [] });
+      requests++;
+      return new Response("synthetic response", { status: requests === 1 ? 503 : 200 });
+    },
+  });
+  const proxy = createModelProxy(upstream.url, undefined, undefined, false, log);
+  try {
+    const listening = once(proxy, "listening");
+    proxy.listen(0, "127.0.0.1");
+    await listening;
+    const base = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+    const catalogue = await fetch(`${base}/v1/models`);
+    expect(catalogue.status).toBe(200);
+    await catalogue.text();
+    for (const [endpoint, retry, status] of [
+      ["responses", "0", 503],
+      ["responses", "1", 200],
+      ["messages", undefined, 200],
+    ] as const) {
+      const answer = await fetch(`${base}/v1/${endpoint}?private_query=private`, {
+        method: "POST",
+        headers: {
+          authorization: ["Bearer", dummyCredential].join(" "),
+          ...(retry === undefined ? {} : { "x-stainless-retry-count": retry }),
+        },
+        body: JSON.stringify({ input: "synthetic prompt" }),
+      });
+      expect(answer.status).toBe(status);
+      await answer.text();
+    }
+    await upstream.stop(true);
+    const unavailable = await fetch(`${base}/v1/responses`, { method: "POST", body: "{}" });
+    expect(unavailable.status).toBe(502);
+    await unavailable.text();
+    const raw = await readFile(log, "utf8");
+    const rows = raw
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const { at, ...receipt } = JSON.parse(line);
+        expect(typeof at).toBe("string");
+        return receipt;
+      });
+    expect(rows).toEqual([
+      { event: "attempt", id: 1, endpoint: "/v1/responses", sdkRetry: 0 },
+      { event: "outcome", id: 1, result: "complete", status: 503 },
+      { event: "attempt", id: 2, endpoint: "/v1/responses", sdkRetry: 1 },
+      { event: "outcome", id: 2, result: "complete", status: 200 },
+      { event: "attempt", id: 3, endpoint: "/v1/messages", sdkRetry: null },
+      { event: "outcome", id: 3, result: "complete", status: 200 },
+      { event: "attempt", id: 4, endpoint: "/v1/responses", sdkRetry: null },
+      { event: "outcome", id: 4, result: "upstream-error", status: null },
+    ]);
+    for (const privateText of [dummyCredential, "synthetic prompt", "private_query"]) {
+      expect(raw).not.toContain(privateText);
+    }
+  } finally {
+    proxy.closeAllConnections();
+    proxy.close();
+    await upstream.stop(true);
+  }
+});

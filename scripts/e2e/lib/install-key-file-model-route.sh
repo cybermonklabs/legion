@@ -24,6 +24,7 @@ dest=
 key_dir=
 key_file=
 base_url=$anthropic_base_url
+loopback_proxy=
 have_profile=
 have_home=
 have_dest=
@@ -61,6 +62,11 @@ while [ $# -gt 0 ]; do
     base_url=$2
     shift 2
     ;;
+  --loopback-proxy)
+    [ $# -ge 2 ] || refuse "--loopback-proxy needs a loopback HTTP URL"
+    loopback_proxy=$2
+    shift 2
+    ;;
   --model)
     [ $# -ge 2 ] || refuse "--model needs a value: the anthropic model every role runs, as anthropic/<id>"
     model=$2
@@ -76,6 +82,11 @@ done
 [ -n "$have_key_file" ] || refuse "--key-file is required: the file holding the plaintext Anthropic key"
 why=$(model_base_url_refusal "$base_url")
 [ -z "$why" ] || refuse "--base-url $why"
+if [ -n "$loopback_proxy" ]; then
+  [[ $base_url = https://model-gateway.internal.theorem.dev && $loopback_proxy =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] ||
+    refuse "--loopback-proxy needs an HTTP URL on 127.0.0.1 and the managed gateway as --base-url"
+fi
+provider_url=${loopback_proxy:-$base_url}
 [[ $model =~ ^anthropic/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
   refuse "--model $model is no model of the anthropic provider: name one as anthropic/<id>, an id --base-url's endpoint serves"
 
@@ -169,7 +180,7 @@ cat >"$agent/models.yml" <<EOF
 # !command through /bin/sh -c, so exec makes the key command the process OMP started.
 providers:
   anthropic:
-    baseUrl: $base_url
+    baseUrl: $provider_url
     auth: apiKey
     api: anthropic-messages
     apiKey: "!exec $key_command"
@@ -182,7 +193,7 @@ if [ "$base_url" = https://model-gateway.internal.theorem.dev ]; then
   {
     cat <<EOF
   openai:
-    baseUrl: $base_url/v1
+    baseUrl: $provider_url/v1
     auth: apiKey
     api: openai-responses
     apiKey: "!exec $key_command"
@@ -224,5 +235,5 @@ modelRoles:
   deep: $model
 EOF
 omp_setup_wizard_off "$agent/config.yml"
-echo "$me: OMP profile $profile routes $model straight to $base_url, keyed by $key_command from $key_file" >&2
+echo "$me: OMP profile $profile routes $model to $provider_url, keyed by $key_command from $key_file" >&2
 printf '%s\n' "$key_command"

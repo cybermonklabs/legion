@@ -70,6 +70,14 @@ An operator's `NATS_AUTH=broker` in a pane has the agent's plugin trade a machin
 The daemon and Dispatch starts strip the inherited role App secrets, read profiles and review App key variables with [`app_credential_unsets`](lib/github-apps.md#libgithub-appssh).
 Green creates a disposable App key for only scratch Dispatch and passes it through its startup environment, never in an argument or the evidence directory.
 
+In `v-forward-judge` and `v-own-work`, the daemon uses the native Oh My Pi executable from the subject's `.omp-pin`.
+The run strips the caller's `LEGION_OMP_PATH` launcher override so the pane keeps the key the daemon registered for it.
+
+The `v-forward-judge` and `v-own-work` scenarios route key-file inference through a loopback proxy to the managed gateway.
+`model-attempts.jsonl` records each Anthropic Messages or OpenAI Responses request as it arrives and records its outcome separately under the same request ID.
+An SDK retry count greater than zero identifies a retry, and `null` means the client supplied no usable count.
+The records omit request bodies, response bodies, query parameters and credentials.
+
 ## The scenarios
 
 - `two-merges`: `left` and `right` have no plan dependency on one another.
