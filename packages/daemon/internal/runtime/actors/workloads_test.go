@@ -266,15 +266,15 @@ func TestARestartedDaemonDeletesTheGrantOfAnActorItDeletedAndRestoresALiveActors
 	deleted, live := g.owner(testIssue), g.owner(otherIssue)
 	g.stopRole(locs[testIssue])
 	refuse.Store(true)
-	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil {
-		t.Fatal("the delete of an actor whose RoleBinding delete fails succeeded, want it to fail")
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("the delete of an actor whose RoleBinding delete fails = %v, want its record closed all the same", err)
 	}
 	refuse.Store(false)
-	if held, ok, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !ok || !held.Deleting() {
-		t.Fatalf("the record of the actor whose delete stopped: %+v live %t (%v), want it live and being deleted", held, ok, err)
+	if _, ok, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || ok {
+		t.Fatalf("the record of the actor whose RoleBinding delete failed: live %t (%v), want it closed", ok, err)
 	}
 	if _, err := bindings.Get(g.ctx, deleted.Name, metav1.GetOptions{}); err != nil {
-		t.Fatalf("the RoleBinding of the actor whose delete stopped: %v, want it still there before the restart", err)
+		t.Fatalf("the RoleBinding of the actor whose RoleBinding delete failed: %v, want it still there before the restart", err)
 	}
 	if err := bindings.Delete(g.ctx, live.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)

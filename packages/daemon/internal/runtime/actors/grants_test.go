@@ -2,15 +2,19 @@ package actors
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -57,16 +61,16 @@ func declareLabelled(t *testing.T, kube kubernetes.Interface, labels map[string]
 	}
 }
 
-func grantRig(t *testing.T) (*rig, *fake.Clientset, *fake.Clientset) {
+func grantRig(t *testing.T, setups ...func(*fake.Clientset, *Options)) (*rig, *fake.Clientset, *fake.Clientset) {
 	t.Helper()
 	dispatch, central := fake.NewClientset(), fake.NewClientset()
 	declare(t, dispatch, "eval-site", evalSiteBinding, "Role", "legion-eval-site-token")
 	declare(t, dispatch, "", prodReadBinding, "ClusterRole", "prod-read")
 	declare(t, central, "builds-linux", leanTreeBinding, "ClusterRole", "lean-tree-remake")
-	g, _ := workloadRig(t, func(_ *fake.Clientset, o *Options) {
+	g, _ := workloadRig(t, append([]func(*fake.Clientset, *Options){func(_ *fake.Clientset, o *Options) {
 		o.Actors.Workloads.Grants = grantClusters()
 		o.GrantClients = map[string]kubernetes.Interface{"dispatch": dispatch, "central": central}
-	})
+	}}, setups...)...)
 	return g, dispatch, central
 }
 
@@ -272,5 +276,46 @@ func TestADeleteClosesTheRecordWhenTheDeploymentRetiredAGrantsBinding(t *testing
 	}
 	if got := subjectNames(t, central, "builds-linux", leanTreeBinding); len(got) != 0 {
 		t.Errorf("the lean-tree binding holds %q after the delete, want no one", got)
+	}
+}
+
+// Once Agent Substrate confirms the actor gone, its delete closes the record and takes the actor
+// out of its grants, when the delete of its workloads RoleBinding fails; the workloads sweep
+// deletes that RoleBinding later.
+func TestADeleteWhoseRoleBindingCleanupFailsClosesTheRecordAndRevokesTheGrants(t *testing.T) {
+	t.Parallel()
+	var refuse atomic.Bool
+	g, dispatch, central := grantRig(t, func(kube *fake.Clientset, _ *Options) {
+		kube.PrependReactor("get", "rolebindings", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			if refuse.Load() {
+				return true, nil, errors.New("the rig fails this read of the actor's RoleBinding")
+			}
+			return false, nil, nil
+		})
+	})
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
+	g.stopRole(loc)
+	refuse.Store(true)
+	err = g.r.DeleteRescuedIssueActor(g.ctx, testIssue)
+	refuse.Store(false)
+	if err != nil {
+		t.Fatalf("DeleteRescuedIssueActor = %v, want the actor deleted", err)
+	}
+	if _, open, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || open {
+		t.Fatalf("the owner record after the delete: open %v, %v; want it closed", open, err)
+	}
+	g.r.sweepGrants(g.ctx)
+	for _, b := range []struct {
+		kube            *fake.Clientset
+		namespace, name string
+	}{{dispatch, "eval-site", evalSiteBinding}, {dispatch, "", prodReadBinding}, {central, "builds-linux", leanTreeBinding}} {
+		if got := subjectNames(t, b.kube, b.namespace, b.name); len(got) != 0 {
+			t.Errorf("the binding %s/%s holds %q after the delete, want no one", b.namespace, b.name, got)
+		}
 	}
 }

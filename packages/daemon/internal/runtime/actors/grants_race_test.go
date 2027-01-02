@@ -3,9 +3,11 @@ package actors
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -124,7 +126,7 @@ func twoWriters(t *testing.T, kube *fake.Clientset, second func(*actorGrants)) *
 	return first
 }
 
-func alive(context.Context) (bool, error) { return true, nil }
+func alive(context.Context) (ownerState, error) { return ownerLive, nil }
 
 func holding(t *testing.T, kube *fake.Clientset, names ...string) {
 	t.Helper()
@@ -174,79 +176,143 @@ func TestAnEndThatRacesAStartLeavesOnlyTheStartedActor(t *testing.T) {
 	}
 }
 
-// A sweep reads the live actors again after it reads a binding that differs from its first read,
-// so a start or an end that another daemon process writes between the sweep's reads is kept.
+// A sweep reads the live actors after it reads a binding, so a start or an end that another daemon
+// process writes between the sweep's read of the binding and its update fails the update, and the
+// sweep reads both again. A sweep whose reads of the records fail from then on leaves that write.
 func TestASweepKeepsAStartAndAnEndThatAnotherDaemonWritesDuringIt(t *testing.T) {
 	t.Parallel()
 	gone, ended, started := actorUserPrefix+"legion-206-dddddddd", actorUserPrefix+"legion-208-aaaaaaaa", actorUserPrefix+"legion-209-bbbbbbbb"
 	for name, tc := range map[string]struct {
-		held, live []string
-		other      func(context.Context, *actorGrants, *[]string) error
+		held, live, unread []string
+		other              func(context.Context, *actorGrants, *[]string) error
 	}{
-		"a start": {[]string{gone}, nil, func(ctx context.Context, other *actorGrants, live *[]string) error {
+		"a start": {[]string{gone}, nil, []string{gone, started}, func(ctx context.Context, other *actorGrants, live *[]string) error {
 			*live = []string{started}
 			return other.add(ctx, started, alive)
 		}},
-		"an end": {[]string{ended, gone}, []string{ended}, func(ctx context.Context, other *actorGrants, live *[]string) error {
+		"an end": {[]string{ended, gone}, []string{ended}, []string{gone}, func(ctx context.Context, other *actorGrants, live *[]string) error {
 			*live = nil
 			return other.remove(ctx, ended)
 		}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			kube := versionedKube(t)
-			holding(t, kube, tc.held...)
-			var mu sync.Mutex
-			live := slices.Clone(tc.live)
-			var otherErr error
-			writer := twoWriters(t, kube, func(other *actorGrants) {
-				mu.Lock()
-				defer mu.Unlock()
-				otherErr = tc.other(context.Background(), other, &live)
+		for _, failing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the sweep's later reads of the records failing %t", name, failing), func(t *testing.T) {
+				t.Parallel()
+				kube := versionedKube(t)
+				holding(t, kube, tc.held...)
+				var mu sync.Mutex
+				live := slices.Clone(tc.live)
+				var otherErr error
+				wrote := false
+				writer := twoWriters(t, kube, func(other *actorGrants) {
+					mu.Lock()
+					defer mu.Unlock()
+					otherErr = tc.other(context.Background(), other, &live)
+					wrote = true
+				})
+				err := writer.sweep(context.Background(), func(context.Context) ([]string, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					if failing && wrote {
+						return nil, errors.New("the rig fails this read of the owner records")
+					}
+					return slices.Clone(live), nil
+				})
+				if otherErr != nil || (err != nil) != failing {
+					t.Fatalf("the sweep: %v, want an error %t; the other daemon's write: %v", err, failing, otherErr)
+				}
+				want := slices.Clone(live)
+				if failing {
+					want = tc.unread
+				}
+				if got := subjectNames(t, kube, "eval-site", evalSiteBinding); !slices.Equal(got, want) {
+					t.Fatalf("after the sweep the binding holds %q, want %q: the other daemon's write kept", got, want)
+				}
 			})
-			err := writer.sweep(context.Background(), func(context.Context) ([]string, error) {
-				mu.Lock()
-				defer mu.Unlock()
-				return slices.Clone(live), nil
-			})
-			if err != nil || otherErr != nil {
-				t.Fatalf("the sweep: %v; the other daemon's write: %v", err, otherErr)
-			}
-			want := slices.Clone(live)
-			if got := subjectNames(t, kube, "eval-site", evalSiteBinding); !slices.Equal(got, want) {
-				t.Fatalf("after the sweep the binding holds %q, want the actors live after the other daemon's write: %q", got, want)
-			}
-		})
+		}
 	}
 }
 
 // A start whose actor's delete closes the record between the start's writes and its second read of
 // the record takes its user out again: that delete's remove read the binding before the start
-// wrote it, so it had no user to take out.
+// wrote it, so it had no user to take out. The second read and the undo run when the start's
+// context ended after its write reached the cluster.
 func TestAStartThatRacesItsActorsDeleteLeavesItsUserOut(t *testing.T) {
 	t.Parallel()
-	user := actorUserPrefix + "legion-208-aaaaaaaa"
-	kube := versionedKube(t)
-	holding(t, kube)
-	var mu sync.Mutex
-	open := true
-	var removeErr error
-	writer := twoWriters(t, kube, func(other *actorGrants) {
-		mu.Lock()
-		open = false
-		mu.Unlock()
-		removeErr = other.remove(context.Background(), user)
-	})
-	err := writer.add(context.Background(), user, func(context.Context) (bool, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		return open, nil
-	})
-	if !errors.Is(err, errNotLive) || removeErr != nil {
-		t.Fatalf("the start = %v, want errNotLive; the delete's remove = %v", err, removeErr)
+	for _, ends := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the start's context ends after its write %t", ends), func(t *testing.T) {
+			t.Parallel()
+			user := actorUserPrefix + "legion-208-aaaaaaaa"
+			kube := versionedKube(t)
+			holding(t, kube)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var mu sync.Mutex
+			open := true
+			var removeErr error
+			writer := twoWriters(t, kube, func(other *actorGrants) {
+				mu.Lock()
+				open = false
+				mu.Unlock()
+				removeErr = other.remove(context.Background(), user)
+				if ends {
+					cancel()
+				}
+			})
+			err := writer.add(ctx, user, func(ctx context.Context) (ownerState, error) {
+				if err := ctx.Err(); err != nil {
+					return ownerGone, err
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if open {
+					return ownerLive, nil
+				}
+				return ownerGone, nil
+			})
+			if !errors.Is(err, errNotLive) || removeErr != nil {
+				t.Fatalf("the start = %v, want errNotLive; the delete's remove = %v", err, removeErr)
+			}
+			if got := subjectNames(t, kube, "eval-site", evalSiteBinding); len(got) != 0 {
+				t.Fatalf("the binding holds %q after the start that raced its actor's delete, want no one", got)
+			}
+		})
 	}
-	if got := subjectNames(t, kube, "eval-site", evalSiteBinding); len(got) != 0 {
-		t.Fatalf("the binding holds %q after the start that raced its actor's delete, want no one", got)
+}
+
+// A start of an actor that holds its grants, as a resume does, leaves them when the second read of
+// the record finds it marked for delete, whose actor may still run, or cannot read it.
+func TestAStartLeavesTheGrantsWhenItsActorsRecordIsMarkedForDeleteOrUnread(t *testing.T) {
+	t.Parallel()
+	user := actorUserPrefix + "legion-208-aaaaaaaa"
+	for name, later := range map[string]func() (ownerState, error){
+		"marked for delete": func() (ownerState, error) { return ownerDeleting, nil },
+		"unread": func() (ownerState, error) {
+			return ownerGone, errors.New("the rig fails this read of the owner record")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			kube := versionedKube(t)
+			holding(t, kube, user)
+			writer, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{"dispatch": kube}, testProject, "legion-legion")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reads atomic.Int32
+			err = writer.add(context.Background(), user, func(context.Context) (ownerState, error) {
+				if reads.Add(1) == 1 {
+					return ownerLive, nil
+				}
+				return later()
+			})
+			if err == nil {
+				t.Fatal("the start = nil, want an error")
+			}
+			if got := subjectNames(t, kube, "eval-site", evalSiteBinding); !slices.Equal(got, []string{user}) {
+				t.Fatalf("the binding holds %q, want the actor's grant %q kept", got, user)
+			}
+		})
 	}
 }
 

@@ -65,6 +65,8 @@
     "TestAStartThatRacesItsActorsDeleteLeavesItsUserOut",
     "TestADeleteClosesTheRecordWhenTheDeploymentRetiredAGrantsBinding",
     "TestTheVersionedFakeRefusesAStaleUpdate",
+    "TestAStartLeavesTheGrantsWhenItsActorsRecordIsMarkedForDeleteOrUnread",
+    "TestADeleteWhoseRoleBindingCleanupFailsClosesTheRecordAndRevokesTheGrants",
     "TestTheDaemonLeavesASameNameRoleBindingThatItDidNotWrite",
     "TestARestartedDaemonDeletesTheGrantOfAnActorItDeletedAndRestoresALiveActorsGrant",
     "TestAServiceOfSeventeenPortsGetsRulesOfAtMostSixteenPortsAndBlocksNoOtherRule",

@@ -121,13 +121,14 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 		return fmt.Errorf("delete actor %s (uid %s): %w", owner.Name, owner.UID, err)
 	}
 	r.dropLinks(owner.UID)
-	if err := r.unbindActor(ctx, owner); err != nil {
-		return err
-	}
 	if _, err := r.owners.MarkDeleted(ctx, owner.UID, owner.DeleteReason); err != nil {
 		return fmt.Errorf("record actor %s deleted: %w", owner.Name, err)
 	}
 	r.revokeGrants(ctx, owner)
+	// The workloads sweep deletes each RoleBinding whose actor has no open record.
+	if err := r.unbindActor(ctx, owner); err != nil && ctx.Err() == nil {
+		r.log.Warn("actor runtime: delete the RoleBinding of a deleted actor; the workloads sweep does it", "actor", owner.Name, "error", err)
+	}
 	r.mu.Lock()
 	delete(r.repos, owner.Key)
 	delete(r.known, owner.Key)

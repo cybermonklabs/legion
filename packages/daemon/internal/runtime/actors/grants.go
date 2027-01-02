@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,12 +22,21 @@ const (
 	grantLabel = "legion.dev/actor-grant"
 	// grantWriters bounds the bindings that one start writes at once.
 	grantWriters = 8
-	// sweepPasses bounds the passes of one sweep whose live actors keep changing; the next
-	// sweep finishes the rest.
-	sweepPasses = 3
+	// grantCheckBound bounds a start's second read of its actor's record and the undo of its
+	// writes, which outlive the start's context.
+	grantCheckBound = time.Minute
 )
 
 var errNotLive = errors.New("the actor's owner record is closed, or marked for delete")
+
+// ownerState is what an actor's owner record says of the actor.
+type ownerState int
+
+const (
+	ownerGone     ownerState = iota // the record is closed, or holds another actor
+	ownerDeleting                   // open and marked for delete: the actor may still run
+	ownerLive
+)
 
 type grant struct {
 	cluster string
@@ -72,8 +82,8 @@ func (g *actorGrants) roleRef(gr grant) rbacv1.RoleRef {
 	return rbacv1.RoleRef{APIGroup: rbacGroup, Kind: gr.role.Kind, Name: gr.role.Name}
 }
 
-// users returns the sorted User names of subjects, and whether every subject is a User: a binding
-// with another subject is written again.
+// users returns the sorted User names of subjects, and false when a subject is no User, so that
+// the binding is written again without it.
 func users(subjects []rbacv1.Subject) ([]string, bool) {
 	out := make([]string, 0, len(subjects))
 	only := true
@@ -135,9 +145,9 @@ func (g *actorGrants) read(ctx context.Context, gr grant) (declared, error) {
 }
 
 // set writes into the binding of gr the users that change returns from those it holds, at the
-// resourceVersion it read; a conflict reads the binding again. A binding that is missing, holds
-// another role or lacks the labels of this daemon's atespace is left as it is.
-func (g *actorGrants) set(ctx context.Context, gr grant, missingIsDone bool, change func(held []string) []string) error {
+// resourceVersion it read; a conflict reads the binding again and calls change again. A binding
+// that is missing, holds another role or lacks the labels of this daemon's atespace is left as it is.
+func (g *actorGrants) set(ctx context.Context, gr grant, missingIsDone bool, change func(ctx context.Context, held []string) ([]string, error)) error {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		b, err := g.read(ctx, gr)
 		if apierrors.IsNotFound(err) && missingIsDone {
@@ -156,7 +166,10 @@ func (g *actorGrants) set(ctx context.Context, gr grant, missingIsDone bool, cha
 			return fmt.Errorf("it lacks the labels %s=true and %s=%s; the daemon leaves it as it is", grantLabel, bindingSpaceLabel, g.atespace)
 		}
 		have, only := users(b.subjects)
-		want := change(have)
+		want, err := change(ctx, have)
+		if err != nil {
+			return err
+		}
 		if only && slices.Equal(have, want) {
 			return nil
 		}
@@ -185,68 +198,84 @@ func (g *actorGrants) each(ctx context.Context, write func(context.Context, gran
 	return errors.Join(errs...)
 }
 
-// add puts user into each grant's binding while live says that its actor is live. It reads live
-// again after its writes and takes user out again if the actor's delete began meanwhile: that
-// delete's own remove may have read a binding before this add wrote it.
-func (g *actorGrants) add(ctx context.Context, user string, live func(context.Context) (bool, error)) error {
+// add puts user into each grant's binding while its actor is live. A delete that another daemon
+// process finished during the writes may have found no user to take out, so add reads the record
+// again after them and takes user out if the record closed. A record marked for delete keeps the
+// grants: its delete takes them out once it closes. An unread record leaves them to the sweep.
+func (g *actorGrants) add(ctx context.Context, user string, state func(context.Context) (ownerState, error)) error {
 	g.op.Lock()
 	defer g.op.Unlock()
-	if ok, err := live(ctx); err != nil || !ok {
-		return errors.Join(errNotLive, err)
+	switch s, err := state(ctx); {
+	case err != nil:
+		return err
+	case s != ownerLive:
+		return errNotLive
 	}
 	err := g.each(ctx, func(ctx context.Context, gr grant) error {
-		return g.set(ctx, gr, false, func(held []string) []string { return sortedUsers(append(held, user)) })
+		return g.set(ctx, gr, false, func(_ context.Context, held []string) ([]string, error) {
+			return sortedUsers(append(held, user)), nil
+		})
 	})
-	ok, liveErr := live(ctx)
-	if liveErr == nil && ok {
+	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantCheckBound)
+	defer cancel()
+	var s ownerState
+	checkErr := retry.OnError(retry.DefaultBackoff, func(error) bool { return after.Err() == nil }, func() error {
+		var err error
+		s, err = state(after)
 		return err
+	})
+	switch {
+	case checkErr != nil:
+		return errors.Join(err, fmt.Errorf("read the actor's record after its grants were written: %w", checkErr))
+	case s == ownerLive:
+		return err
+	case s == ownerDeleting:
+		return errors.Join(err, errNotLive)
 	}
-	undo := g.each(ctx, func(ctx context.Context, gr grant) error { return g.setOut(ctx, gr, user) })
-	return errors.Join(err, errNotLive, liveErr, undo)
+	return errors.Join(err, errNotLive, g.each(after, func(ctx context.Context, gr grant) error { return g.setOut(ctx, gr, user) }))
 }
 
 func (g *actorGrants) setOut(ctx context.Context, gr grant, user string) error {
-	return g.set(ctx, gr, true, func(held []string) []string {
-		return slices.DeleteFunc(slices.Clone(held), func(s string) bool { return s == user })
+	return g.set(ctx, gr, true, func(_ context.Context, held []string) ([]string, error) {
+		return slices.DeleteFunc(slices.Clone(held), func(s string) bool { return s == user }), nil
 	})
 }
 
-// remove takes user out of each grant's binding. A binding that the deployment no longer declares
-// holds no one.
+// remove takes user out of each grant's binding. A binding that the deployment no longer
+// declares holds no one, so its absence counts as done.
 func (g *actorGrants) remove(ctx context.Context, user string) error {
 	g.op.Lock()
 	defer g.op.Unlock()
 	return g.each(ctx, func(ctx context.Context, gr grant) error { return g.setOut(ctx, gr, user) })
 }
 
-// sweep sets each grant's binding to the users that live returns, and reads live again after its
-// writes: a start or an end that another daemon process wrote during them may have been
-// overwritten, and a later read that differs makes another pass.
+// sweep sets each grant's binding to the users that live returns, read after the binding: a start
+// or an end that another daemon process writes after that read makes the update a conflict, and
+// set reads both again.
 func (g *actorGrants) sweep(ctx context.Context, live func(context.Context) ([]string, error)) error {
 	g.op.Lock()
 	defer g.op.Unlock()
-	first, err := live(ctx)
-	if err != nil {
-		return err
+	return g.each(ctx, func(ctx context.Context, gr grant) error {
+		return g.set(ctx, gr, false, func(ctx context.Context, _ []string) ([]string, error) {
+			users, err := live(ctx)
+			return sortedUsers(users), err
+		})
+	})
+}
+
+func (r *Runtime) grantState(owner Owner) func(context.Context) (ownerState, error) {
+	return func(ctx context.Context) (ownerState, error) {
+		current, ok, err := r.owners.Live(ctx, owner.Kind, owner.Key)
+		switch {
+		case err != nil:
+			return ownerGone, fmt.Errorf("read the owner record of %s: %w", owner.Key, err)
+		case !ok || current.UID != owner.UID:
+			return ownerGone, nil
+		case current.Deleting():
+			return ownerDeleting, nil
+		}
+		return ownerLive, nil
 	}
-	want := sortedUsers(first)
-	var errs []error
-	for range sweepPasses {
-		errs = errs[:0]
-		for _, gr := range g.grants {
-			errs = append(errs, g.set(ctx, gr, false, func([]string) []string { return want }))
-		}
-		got, err := live(ctx)
-		if err != nil {
-			return errors.Join(append(errs, err)...)
-		}
-		if again := sortedUsers(got); !slices.Equal(again, want) {
-			want = again
-			continue
-		}
-		return errors.Join(errs...)
-	}
-	return errors.Join(append(errs, fmt.Errorf("the live actors changed in each of %d passes; the next sweep sets the rest", sweepPasses))...)
 }
 
 func (r *Runtime) grantLive(owner Owner) func(context.Context) (bool, error) {
