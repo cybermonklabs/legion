@@ -197,10 +197,10 @@ func applyReceipts(t *testing.T, pool *store.Pool, raws []cievents.Raw) {
 // copy is refused, and the redelivery stores another first receipt and fails the same way; main stores
 // nothing. A first receipt alone holds nothing (main publishes its receipt only after the broker
 // accepts the copy), so the merge bot's OwnCI of each of N heads on each of P passes answers as main
-// does, and sends at most main's requests by each credential (REST and GraphQL, every answer counted),
-// after the first attempt and after the redelivery.
+// does, and sends at most main's requests for each head by each credential (REST and GraphQL, every
+// answer counted), after the first attempt and after the redelivery.
 // Controls: no first receipt holds its context (the hold check reads the record); on the first pass
-// main reads each head's jobs (the counter sees the requests).
+// main reads each head's jobs (the counter sees each head's requests).
 // Mutants: the view holds a first receipt (a listing for each head on each ask while the first
 // receipts stand; fails).
 func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T) {
@@ -212,8 +212,8 @@ func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T
 	_, mainReads := heads.store(t, &mainCounts)
 	var receiptSeq uint64
 	next := func() uint64 { receiptSeq++; return receiptSeq }
-	// ask asks OwnCI of each head in both arms and compares their requests: the head arm sends no
-	// request more than main by any credential and API.
+	// ask asks OwnCI of each head in both arms and compares their requests at each head: the head arm
+	// sends no request more than main by any credential and API.
 	ask := func(pass int, step string) {
 		t.Helper()
 		for _, sha := range heads.shas {
@@ -221,17 +221,17 @@ func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T
 			if !reflect.DeepEqual(got, want) || want != (mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: heads.runs[sha]}) {
 				t.Errorf("pass %d, %s: OwnCI of %s answered %+v, main %+v", pass, step, sha[34:], got, want)
 			}
-		}
-		got, want := headCounts.take(), mainCounts.take()
-		if pass == 1 && step == "while the first receipts stand" && want["installation rest"] < len(heads.shas) {
-			t.Errorf("control: on the first ask main sent %d installation reads, want at least the jobs read of each of %d heads", want["installation rest"], len(heads.shas))
-		}
-		keys := map[string]int{}
-		maps.Copy(keys, want)
-		maps.Copy(keys, got)
-		for _, key := range slices.Sorted(maps.Keys(keys)) {
-			if got[key] > want[key] {
-				t.Errorf("pass %d, %s: %s requests %d, main %d", pass, step, key, got[key], want[key])
+			sent, mains := headCounts.take(), mainCounts.take()
+			if pass == 1 && step == "while the first receipts stand" && mains["installation rest"] < 1 {
+				t.Errorf("control: on the first ask main sent %d installation reads for %s, want at least its jobs read", mains["installation rest"], sha[34:])
+			}
+			keys := map[string]int{}
+			maps.Copy(keys, mains)
+			maps.Copy(keys, sent)
+			for _, key := range slices.Sorted(maps.Keys(keys)) {
+				if sent[key] > mains[key] {
+					t.Errorf("pass %d, %s: OwnCI of %s sent %s requests %d, main %d", pass, step, sha[34:], key, sent[key], mains[key])
+				}
 			}
 		}
 	}
