@@ -160,7 +160,7 @@ export function useIssueKeymap(issueKey: string): void {
               into.matches(FAILED_READ_RETRY))
         );
         const leaveOn =
-          next === "conversation" && drawn(OUTLINE) === null
+          next === "conversation"
             ? (on: Element | null) =>
                 leaveFocusToOpening(on, watchLeft((into) => into === on).signal)
             : undefined;
