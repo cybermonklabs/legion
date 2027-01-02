@@ -31,24 +31,43 @@ Production serves the three addresses already. Its present commit, `750766b91417
 
 | What | How | Result |
 |---|---|---|
-| a person sees the same rows, in the same order, as fast | @@ROWS@@ | @@ROWSRESULT@@ |
+| a person sees the same rows, in the same order, as fast | both pages side by side in Chromium, each from its own build's server on its own copy of the same data: 13 pages, 20 loads each, in turns | the same rows in the same order on all 13, and as fast (table below) |
+| | the new page reads only the first page of comments, or 20 of a thread's 30 replies | red: 428 rows in place of 11,362, and 71 in place of 81 |
 | the browser tests that this changes | on a real server, PostgreSQL 18, chromium and iphone | 852 rows: 845 pass and 7 are skipped by their own rule. One more, `ask-body-today:717`, ran into its limit of 60 s while 6 workers shared the machine. Alone it passes 4 of 4, in 16 to 19 s; this change does not touch that row |
 | | `main`'s form of the same tests, with the new page | red: 74 of 777 rows fail, and each of the 74 passes in its new form |
 | the rows that expect *no* such request can still see one | `refresh-freshness:289`, `issue-threads-tab:909`, `issue-page-threads:3338` on a real server | 3 pass |
 | | the same three, with one request to the new address sent inside the page | red: each fails and names the new address |
 | the rows that replay a recording | all 176 | 175 pass; the other is the row of `shell.stub.e2e.ts` above, which is repaired |
+| | the new page with the recordings before this change | red: 62 of 176 fail |
 | that repair | the whole file 5 times; the repaired row 5 times, held open until the page sends the late read | 55 and 5 pass |
 | | the same held row without the repair | red: 5 of 5 fail and name that read |
-| | the new page with the recordings before this change | red: 62 of 176 fail |
 | unit tests | the whole web suite; `packages/contracts`; `e2e/fake`, `e2e/stub` and `scripts` | 25,228, 5,007 and 743 pass, none fails |
 | Go | `internal/dispatch/api/tests/rest`, `internal/dispatch/accesslog`, `internal/contracts` | pass |
 | types and lint | `bun run typecheck`, `bunx biome check` | clean |
+
+**Opening time.** From the start of the load to the last row, median of 20 loads, in ms. "15 of 20" is the time by which 15 of the 20 old loads were done; the new median must not be above it.
+
+| Page | Rows | Old | 15 of 20 | New |
+|---|---|---|---|---|
+| Conversation of a long issue | 11,362 | 39,471 | 39,733 | 39,455 |
+| the same with 50 ms of network delay | 11,362 | 41,799 | 42,389 | 41,683 |
+| Conversation | 103 | 459 | 465 | 464 |
+| margin of a spec (40 loads) | 7 | 315 | 319 | 316 |
+| Threads tab | 20 | 635 | 638 | 634 |
+| Threads tab of the long issue | 20 | 660 | 667 | 658 |
+| link to one comment | 105 | 489 | 498 | 496 |
+| Inbox, a thread with 30 replies | 81 | 599 | 605 | 593 |
+| Inbox, a thread in a document | 51 | 860 | 868 | 858 |
+| outline page, spec | 3 | 325 | 331 | 319 |
+| outline page, Threads | 20 | 346 | 359 | 347 |
+| outline page, Threads of the long issue | 20 | 448 | 461 | 446 |
+| outline page, link to one comment | 55 | 528 | 544 | 521 |
 
 **The recordings.** 137 answers in 66 files got their new address and the headers and the form of `/api/v2`. No other entry changed. They were not recorded again, because a new recording of the same rows makes the files more than twice as long. A full new recording was made for comparison: 129 of 137 answers are equal to it apart from ids and times, and the other 8 differ by an older `Vary` header or are requests that only one of the two runs sent.
 
 ## Not proven
 
-@@COMPARISON@@- The reads on production with the rows of #11493. They are compared as soon as production runs #11493, before this merges.
+- The reads on production with the rows of #11493. They are compared as soon as production runs #11493, before this merges.
 - The pages of an agent's conversation and of a project's document are not in the comparison, because this pull request does not change their reads.
 
 ## Contract change census
