@@ -1,0 +1,14 @@
+== built
+built | transactions 2233 | deadlocks 0 | other errors 0 | slowest not measured
+logged writes 4044 | components that differ from facts 0 | facts of no component 0 | last write lost 0
+made_at moved without a removal 0 | changed_at moved with the same digest 0 | changed_at kept with another digest 0 | old times after a removal 0
+a change of a project's key: ERROR:  update or delete on table "projects" violates foreign key constraint "architecture_sources_project_key_fkey" on table "architecture_sources"
+a change of a component's project key: ERROR:  insert or update on table "components" violates foreign key constraint "components_project_key_source_id_fkey"
+== no-mirror
+no-mirror | transactions 3656 | deadlocks 0 | other errors 0 | slowest not measured
+logged writes 6928 | components that differ from facts 8 | facts of no component 0 | last write lost 0
+made_at moved without a removal 744 | changed_at moved with the same digest 752 | changed_at kept with another digest 4 | old times after a removal 0
+== no-drop
+no-drop | transactions 2292 | deadlocks 0 | other errors 0 | slowest not measured
+logged writes 4152 | components that differ from facts 0 | facts of no component 0 | last write lost 0
+made_at moved without a removal 0 | changed_at moved with the same digest 0 | changed_at kept with another digest 0 | old times after a removal 16

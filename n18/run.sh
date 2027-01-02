@@ -1,0 +1,4 @@
+# n18/run.sh: runs the multiprocess test of cmd/dispatch at the scratch commit in n18/head
+cd /legion/scratch/tmp/sc; export LEGION_REMOTE_TEST_SRC_BUNDLE=off
+"$LEGION_REMOTE_TEST" --ref "$(cat n18/head)" --bazel //packages/envoy/cmd/dispatch:dispatch_multiprocess_test --cpus 16 --cpu-request 14 --mem 48Gi --work-disk 96Gi --deadline 5400 --out n18/out.txt --tail 60 --title "INFRA-10507 worker test seed" > n18/run.log 2>&1
+echo "exit $?"; grep -aE '^(//|FAIL|--- FAIL|Executed|ERROR)|not tested|LEGION_REMOTE_TEST_EXIT|-- (PASS|FAIL): TestAWorkerAloneDoesTheWorkOfEachLoop( |/GitHub|/startup_and_live_work/architecture)' n18/out.txt | sort -u | cut -c1-220; grep -aoE '2027[0-9]{4}T[0-9]{6}Z-[0-9a-f]{12}-[0-9a-f]{4}' n18/run.log | sort -u; grep -a 'marked each source' n18/out.txt | cut -c1-240 | head -3

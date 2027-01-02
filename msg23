@@ -1,0 +1,10 @@
+INFRA-10507: an old spec source event stays hidden, and a lost member of a stored source fails
+
+- The sight tests store a settings.spec_source.updated event in the hidden project again. Nothing writes that event now, but the log still holds old ones.
+- The test of the stored payloads exempts only source.enabled. It exempted the whole source, so a lost repo would have passed.
+- store/table_statements.txt says that component_facts stays until no running build uses it: components holds its values now, but v102.0.0 still reads the table.
+- The down file of 20270101182001 locks both tables in the mode that its drops need, so it ends at once where a reader holds one of them.
+- The comment of migration 20270102031000 says what fills the column where a build does not name it.
+
+Omp-Session: 01a2d14e-bcc4-7809-b88d-437881d375ff
+Legion-Role: implementer

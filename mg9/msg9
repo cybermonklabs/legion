@@ -1,0 +1,10 @@
+INFRA-10507: merge main, which holds a migration of the same number
+
+main's 20270101182000_comment_note has the number of this branch's 20270101182000_component_time_columns, and the runner refuses a set
+in which two migrations share one. This branch's file is 20270101181959 now, still before 20270101182001, which needs its columns.
+
+main's lists of what each event read holds lose the event of the spec sources, as they did on this branch. The command surface test
+takes stepsBody from main again, and no body of a spec source.
+
+Omp-Session: 01a2d14e-bcc4-7809-b88d-437881d375ff
+Legion-Role: implementer

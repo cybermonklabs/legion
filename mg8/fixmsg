@@ -1,0 +1,8 @@
+INFRA-10507: the display-tree source of the worker test is one GitHub answered
+
+The test stores a failed read of an architecture import and waits until /healthz names it. Its second source, acme/display-tree, has to stay
+unread, or its own failure takes that place. The start of a worker marks for a read each source whose answered_at is null, and the
+seed left that column out.
+
+Omp-Session: 01a2d14e-bcc4-7809-b88d-437881d375ff
+Legion-Role: implementer

@@ -1,0 +1,17 @@
+refactor(dispatch): the old times of a component, spec sources and a source's enabled are gone (INFRA-10507)
+
+component_facts, spec_sources and architecture_sources.enabled have no reader in any release from
+the rollback floor on, once the floor is the release that holds #21551. Six migrations delete them,
+with the four triggers between components and component_facts and their functions. Each value is
+looked at first: a row of spec_sources, a difference between the two tables of components and a
+source with enabled false each stop their migration.
+
+projects and components are both held tables, and a file that stops the reads of one may touch no
+other table that stays. So the rows of the key fill, the comparison, the end of the triggers and
+the drop of component_facts each have a file.
+
+The release in each "stopped using" line, the numbers of the files and the floor are open until
+#21551 is in a release.
+
+Omp-Session: 01a2d14e-bcc4-7809-b88d-437881d375ff
+Legion-Role: implementer

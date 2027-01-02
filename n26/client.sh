@@ -1,0 +1,3 @@
+cd /legion/scratch/tmp/sc; export LEGION_REMOTE_TEST_SRC_BUNDLE=off; C=$(cat mg13/join2); while [ "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" -lt 2097152 ]; do sleep 60; done
+"$LEGION_REMOTE_TEST" --ref "$C" --sh "$(cat n26/client-job.sh)" --cpus 16 --cpu-request 14 --mem 48Gi --work-disk 96Gi --out n26/client.txt --tail 20 --title "INFRA-10507 join: one client test" > n26/client.log 2>&1; echo "client run exit $? $(date -u +%H:%M)"
+tr -d '\026\017\016' < n26/client.txt | sed -n '/^##### client tests/,$p' | cut -c1-300 | head -230; grep -ahoE '2027[0-9]{4}T[0-9]{6}Z-[0-9a-f]{12}-[0-9a-f]{4}' n26/client.txt n26/client.log | sort -u | head -2

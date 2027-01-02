@@ -1,0 +1,5 @@
+# n26/v-vet.sh: at mg13/join2, both vets of Envoy, Gazelle, the types and the changelog entries; before any long run
+cd /legion/scratch/tmp/sc; export LEGION_REMOTE_TEST_SRC_BUNDLE=off; C=$(cat mg13/join2); A=(); for l in //packages/envoy:go_vet_linux //packages/envoy:go_vet_darwin //:gazelle_test //:changelog_fragments_test //packages/contracts:typecheck //packages/envoy-client:typecheck //packages/dispatch:typecheck_app //packages/dispatch:typecheck_test //packages/contracts:check_go; do A+=(--bazel "$l"); done
+rm -f n26/vet.*; "$LEGION_REMOTE_TEST" --ref "$C" "${A[@]}" --cpus 30 --cpu-request 28 --mem 96Gi --work-disk 192Gi --out n26/vet.txt --tail 60 --title "INFRA-10507 join: vets" > n26/vet.log 2>&1; echo "vets exit $? at $C, $(date -u +%H:%M)"
+grep -aE '^//.*(PASSED|FAILED|TIMEOUT|NO STATUS)|^Executed|^ERROR|FAIL' n26/vet.txt | sort -u | cut -c1-200 | head -40; tr -d '\026\017\016' < n26/vet.txt | grep -aE '\.(go|ts|tsx):[0-9]+[:,(]|error TS' | sort -u | cut -c1-260 | head -40
+grep -ahoE '2027[0-9]{4}T[0-9]{6}Z-[0-9a-f]{12}-[0-9a-f]{4}' n26/vet.txt n26/vet.log | sort -u | head -2; touch n26/vet.done

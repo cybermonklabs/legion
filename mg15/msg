@@ -1,0 +1,7 @@
+INFRA-10507: merge main, which moves the command spec-source to /api/v2
+
+The command is gone here, so its calls, its route entry and its tests go too. Three unreleased
+changelog entries of main no longer name it. Each other edit of main stays.
+
+Legion-Role: implementer
+Omp-Session: 01a2d14e-bcc4-7809-b88d-437881d375ff

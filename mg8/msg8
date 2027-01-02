@@ -1,0 +1,10 @@
+INFRA-10507: merge main, whose source check says when GitHub did not answer
+
+main gave the saves of an architecture source and of a spec source the answer 502 GITHUB_UNREADABLE. This branch removed the spec-source
+routes, so their files stay deleted, and main's new test of that answer asks the architecture source alone.
+
+Both sides changed the description of the architecture source's save, a comment that names the writers of owned events and the list of
+migrations held to the lock form: each keeps both changes. dispatch-issue-reads.test.ts is main's text, which holds the same repair.
+
+Omp-Session: 01a2d14e-bcc4-7809-b88d-437881d375ff
+Legion-Role: implementer

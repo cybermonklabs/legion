@@ -1,0 +1,8 @@
+# n26/b-labels.sh: when the generators are clean, the labels of the join
+cd /legion/scratch/tmp/sc; export LEGION_REMOTE_TEST_SRC_BUNDLE=off; C=$(cat mg13/join2)
+for i in $(seq 2000); do [ -f n26/gen.clean ] && break; sleep 5; done; [ -f n26/gen.clean ] || { echo "n26/gen.clean never came"; exit 1; }
+A=(); while read -r l; do A+=(--bazel "$l"); done < n26/labels
+"$LEGION_REMOTE_TEST" --ref "$C" "${A[@]}" --cpus 30 --cpu-request 28 --mem 96Gi --work-disk 192Gi --deadline 14400 --out n26/out.txt --tail 60 --title "INFRA-10507 join with the train's group" > n26/run.log 2>&1
+echo "labels exit $? $(date -u +%H:%M)"; grep -aE '^(//|FAIL|--- FAIL|Executed|ERROR)|FAILED|TIMEOUT|no such target|^LEGION_REMOTE_TEST_EXIT' n26/out.txt | grep -avE ' PASSED in ' | sort -u | cut -c1-220
+grep -ahoE '2027[0-9]{4}T[0-9]{6}Z-[0-9a-f]{12}-[0-9a-f]{4}' n26/out.txt n26/run.log | sort -u | head -3
+touch n26/labels.done

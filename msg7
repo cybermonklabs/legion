@@ -1,0 +1,11 @@
+INFRA-10507: merge main, which stores components in a file of its own
+
+main moved the storing of an architecture source's components from importer.go to components.go without a change, so this branch's
+change of it stands there now. Both sides removed one response of the command surface test, and both added migrations to the list of
+those held to the lock form.
+
+The drives of the read routes moved to the package routedrives there, with the three uses of the spec-source routes that this branch
+had removed from them. They go there too.
+
+Omp-Session: 01a2d14e-bcc4-7809-b88d-437881d375ff
+Legion-Role: implementer

@@ -1,0 +1,7 @@
+INFRA-10507: a trial join of the sources and component times with the train's group g0102-5
+
+Not for a pull request. The group moved the command spec-source to /api/v2; the command is gone here,
+so its calls, its route entry and its tests go too. Each other edit of the group stays.
+
+Legion-Role: implementer
+Omp-Session: 01a2d14e-bcc4-7809-b88d-437881d375ff

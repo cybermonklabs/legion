@@ -1,0 +1,40 @@
+exit 3
+    time=2027-01-02T07:05:46.903Z level=INFO msg="dispatch: request" method=DELETE route=/api/v2/artifacts/{id} path=/api/v2/artifacts/86002220-6717-4ab3-82db-5d32e8327683 caller_kind=user caller=alice host=example.com a
+    time=2027-01-02T07:07:05.653Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues/{key}/artifacts path=/api/v1/issues/TEST-1/artifacts caller_kind=user caller=alice host=example.com address=192.0.2.1 
+    time=2027-01-02T07:12:58.963Z level=INFO msg="dispatch: request" method=POST route=/api/v2/issues/{key}/close path=/api/v2/issues/VDONE-1/close caller_kind=session caller=legion-daemon:VDONE host=example.com address=
+    time=2027-01-02T07:18:21.465Z level=INFO msg="dispatch: request" method=DELETE route=/api/v2/artifacts/{id} path=/api/v2/artifacts/ead111ee-f2e9-46c5-81df-3fb4333c19a9 caller_kind=user caller=alice host=example.com a
+    time=2027-01-02T07:18:27.991Z level=INFO msg="dispatch: request" method=DELETE route=/api/v2/artifacts/{id} path=/api/v2/artifacts/1662684b-5e38-444b-a460-69ce70d25954 caller_kind=user caller=alice host=example.com a
+    time=2027-01-02T07:18:41.359Z level=INFO msg="dispatch: request" method=DELETE route=/api/v2/artifacts/{id} path=/api/v2/artifacts/80deaad1-0f35-4bea-8445-0322d9e9814a caller_kind=user caller=alice host=example.com a
+    time=2027-01-02T07:19:12.077Z level=INFO msg="dispatch: request" method=POST route=/api/v1/artifacts/{id}/edits path=/api/v1/artifacts/df2f778d-19d7-4e40-9d87-7856db77b6ec/edits caller_kind=user caller=alice host=exa
+    time=2027-01-02T07:19:13.158Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues/{key}/artifacts path=/api/v1/issues/COUNT-1/artifacts caller_kind=user caller=alice host=example.com address=192.0.2.1
+    time=2027-01-02T07:21:42.686Z level=ERROR msg="dispatch: agent request failed" code=CALL_FAILED operation=call error_types="[*fmt.wrapError *pgconn.PgError]" pg_code=57P01 site=packages/envoy/internal/dispatch/api/go
+//packages/envoy/cmd/dispatch:dispatch_test_shard_11                     FAILED in 87.7s
+//packages/envoy/internal/dispatch/api/tests/access:access_test_shard_2  FAILED in 296.4s
+//packages/envoy/internal/dispatch/api/tests/checks:open_head_states_test FAILED in 43.4s
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1  FAILED in 275.0s
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2  FAILED in 296.8s
+//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_1     TIMEOUT in 300.5s
+//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_2     TIMEOUT in 301.0s
+//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_3_test  FAILED in 47.4s
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_7_test     FAILED in 42.7s
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_9_test     FAILED in 43.5s
+//packages/envoy/internal/dispatch/delivery:delivery_test_shard_12       FAILED in 47.1s
+//packages/envoy/internal/dispatch/store:store_generated_sql_test        FAILED in 44.7s
+//packages/envoy/internal/dispatch/store:store_test_shard_8              FAILED in 196.2s
+Executed 359 out of 359 tests: 346 tests pass and 13 fail locally.
+FAIL: //packages/envoy/cmd/dispatch:dispatch_test_shard_11 (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/cmd/dispatch/dispatch_t
+FAIL: //packages/envoy/internal/dispatch/api/tests/access:access_test_shard_2 (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/inte
+FAIL: //packages/envoy/internal/dispatch/api/tests/checks:open_head_states_test (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/in
+FAIL: //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1 (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/inte
+FAIL: //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2 (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/inte
+FAIL: //packages/envoy/internal/dispatch/api/tests/routes:caller_reads_3_test (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/inte
+FAIL: //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_7_test (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/interna
+FAIL: //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_9_test (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/interna
+FAIL: //packages/envoy/internal/dispatch/delivery:delivery_test_shard_12 (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/internal/
+FAIL: //packages/envoy/internal/dispatch/store:store_generated_sql_test (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/internal/d
+FAIL: //packages/envoy/internal/dispatch/store:store_test_shard_8 (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/internal/dispatc
+INFO: Build completed, 13 tests FAILED, 375 total actions
+LEGION_REMOTE_TEST_EXIT=3
+TIMEOUT: //packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_1 (Summary)
+TIMEOUT: //packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_2 (Summary)
+20270102T065154Z-0c94ccfd6352-146b

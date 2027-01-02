@@ -1,0 +1,14 @@
+failed 13, not run by ci 7
+exit 3
+//packages/envoy/cmd/dispatch:dispatch_test_shard_11                     PASSED in 53.5s
+//packages/envoy/internal/dispatch/api/tests/access:access_test_shard_2  PASSED in 116.6s
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1  PASSED in 171.2s
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2  FAILED in 171.0s
+//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_1      PASSED in 206.9s
+//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_2      PASSED in 176.2s
+//packages/envoy/internal/dispatch/store:store_test_shard_8              PASSED in 114.3s
+Executed 7 out of 7 tests: 6 tests pass and 1 fails locally.
+FAIL: //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2 (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/inte
+INFO: Build completed, 1 test FAILED, 8 total actions
+LEGION_REMOTE_TEST_EXIT=3
+20270102T073212Z-a1432ef19382-8eb4
