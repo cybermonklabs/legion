@@ -431,9 +431,8 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	if step == StepContainment {
-		messageReads := natsgrant.JSReadMessageReads()
 		for _, account := range storeAccounts {
-			reads := slices.DeleteFunc(natsgrant.JSRead().Publish, func(read string) bool { return slices.Contains(messageReads, read) })
+			reads := natsgrant.JSRead().Publish
 			if account == JetStreamAccount {
 				reads = append(reads, StepDownCalls(b.at(account).JetStream.Streams)...)
 			}

@@ -415,7 +415,8 @@ func requireTheWholeJetStreamAPICollides(t *testing.T, forbidden []string) {
 	})
 }
 
-// JSRead reads no stored message but a controller feed receipt, and deletes, purges and changes nothing.
+// JSRead reads no stored message, the controller feed receipts' neither, and deletes, purges and
+// changes nothing.
 func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 	forbidden := []string{
 		"$JS.API.DIRECT.GET.>",
@@ -431,8 +432,27 @@ func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 		"notifications.>",
 	}
 	require.NotEmpty(t, natsgrant.JSRead().Publish, "JSRead() publishes nothing, so no entry can collide")
-	require.Equal(t, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS collides with $JS.API.STREAM.MSG.GET.*"},
-		collisions(natsgrant.JSRead(), forbidden), "JSRead() reads a message other than a controller feed receipt, or changes JetStream")
+	require.Empty(t, collisions(natsgrant.JSRead(), forbidden), "JSRead() publishes a subject that reads a message or changes JetStream")
+	require.NotContains(t, natsgrant.JSRead().Publish, "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS")
+	requireTheWholeJetStreamAPICollides(t, forbidden)
+}
+
+// The topology service's login is the one operator login that reads a stored controller feed
+// receipt. Of stored messages it reads that stream's alone, by STREAM.MSG.GET: no direct get, no
+// message delete and no purge. Of streams it deletes topology.LeftoverStream alone.
+func TestTopologyReadsOnlyTheControllerFeedReceiptsMessages(t *testing.T) {
+	t.Parallel()
+	forbidden := []string{
+		"$JS.API.DIRECT.GET.>",
+		"$JS.API.STREAM.MSG.GET.*",
+		"$JS.API.STREAM.MSG.DELETE.*",
+		"$JS.API.STREAM.PURGE.*",
+		"$JS.API.STREAM.DELETE.*",
+	}
+	require.Equal(t, []string{
+		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS collides with $JS.API.STREAM.MSG.GET.*",
+		"$JS.API.STREAM.DELETE." + topology.LeftoverStream + " collides with $JS.API.STREAM.DELETE.*",
+	}, collisions(natsgrant.Topology(), forbidden))
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 

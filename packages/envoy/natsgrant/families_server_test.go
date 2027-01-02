@@ -104,8 +104,8 @@ func earlyFamilySubjects() map[string][]string {
 		"$KV.envoy_role_leases.cutoff.>":                       {"$KV.envoy_role_leases.cutoff.small-0"},
 		"envoy.dispatch.marked-expiry.v1":                      {"envoy.dispatch.marked-expiry.v1"},
 		"envoy.controller-feed.receipt.>":                      {"envoy.controller-feed.receipt.fixture-controller.1.2.digest"},
-		"notifications.envoy.kept.delivery-permit.*":           {"notifications.envoy.kept.delivery-permit.p"},
-		"notifications.envoy.kept.delivery-duplicate.*":        {"notifications.envoy.kept.delivery-duplicate.p"},
+		"notifications.envoy.kept.delivery-permit.>":           {"notifications.envoy.kept.delivery-permit.p", "notifications.envoy.kept.delivery-permit.a.b"},
+		"notifications.envoy.kept.delivery-duplicate.>":        {"notifications.envoy.kept.delivery-duplicate.p", "notifications.envoy.kept.delivery-duplicate.a.b"},
 		"envoy.dispatch.controller-delivery.*":                 {"envoy.dispatch.controller-delivery.reserve"},
 		"envoy.dispatch.controller-delivery-reply.*":           {"envoy.dispatch.controller-delivery-reply.answer"},
 		"envoy.dispatch.edge-controller-claim.*.*":             {"envoy.dispatch.edge-controller-claim.FIXTURE.fixture"},
@@ -113,6 +113,7 @@ func earlyFamilySubjects() map[string][]string {
 		"envoy.controller-feed.intake.*.*":                     {"envoy.controller-feed.intake.FIXTURE.fixture"},
 		"envoy.controller-feed.intake-answers.>":               {"envoy.controller-feed.intake-answers.fixture.answer"},
 		"envoy.dispatch.controller-projection.*":               {"envoy.dispatch.controller-projection.install-projection-w1"},
+		"envoy.dispatch.controller-projection-reply.*":         {"envoy.dispatch.controller-projection-reply.w1"},
 		"envoy.dispatch.historical-mail-floor.v1":              {"envoy.dispatch.historical-mail-floor.v1"},
 		"envoy.dispatch.historical-mail-floor-reply.*":         {"envoy.dispatch.historical-mail-floor-reply.x"},
 	}

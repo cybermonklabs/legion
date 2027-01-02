@@ -46,6 +46,9 @@ func TestTheControllerGrantEntries(t *testing.T) {
 		"envoy.controller-feed.intake.*.* controller-feed-intake",
 		"envoy.dispatch.historical-mail-floor.v1 envoy-historical-mail-floor",
 	}
+	floorPublish, floorSubscribe := "envoy.dispatch.historical-mail-floor-reply.*", "envoy.dispatch.historical-mail-floor.v1 envoy-historical-mail-floor"
+	hostPublish := slices.DeleteFunc(slices.Clone(listenerPublish), func(entry string) bool { return entry == floorPublish })
+	hostSubscribe := slices.DeleteFunc(slices.Clone(listenerSubscribe), func(entry string) bool { return entry == floorSubscribe })
 	dispatchPublish := []string{
 		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
 		"envoy.dispatch.marked-expiry.v1",
@@ -81,10 +84,12 @@ func TestTheControllerGrantEntries(t *testing.T) {
 		publish, subscribe []string
 	}{
 		{"Listener", natsgrant.Listener("m", storeWords), listenerPublish, listenerSubscribe},
-		{"ListenerHost", natsgrant.ListenerHost("m", storeWords), listenerPublish, listenerSubscribe},
+		{"ListenerHost", natsgrant.ListenerHost("m", storeWords), hostPublish, hostSubscribe},
+		{"WebhookListenerHost", natsgrant.WebhookListenerHost("m", storeWords), hostPublish, hostSubscribe},
 		{"dispatch entry", dispatchEntry, dispatchPublish, dispatchSubscribe},
 		{"DispatchStaged", natsgrant.DispatchStaged(), dispatchPublish, dispatchSubscribe},
-		{"DispatchListener", natsgrant.DispatchListener("m", storeWords), []string{"envoy.dispatch.marked-expiry.v1"}, nil},
+		{"DispatchListener", natsgrant.DispatchListener("m", storeWords),
+			[]string{"envoy.dispatch.marked-expiry.v1", "envoy.dispatch.controller-delivery.*"}, []string{"envoy.dispatch.controller-delivery-reply.*"}},
 		{"Edge", edgeGrant, edgePublish, edgeSubscribe},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -94,6 +99,12 @@ func TestTheControllerGrantEntries(t *testing.T) {
 	}
 	for _, entry := range listenerPublish {
 		require.NotContains(t, edgeGrant.Publish, entry, "Edge publishes a listener's controller entry")
+	}
+	for name, grant := range map[string]natsgrant.Permissions{
+		"ListenerHost": natsgrant.ListenerHost("m", storeWords), "WebhookListenerHost": natsgrant.WebhookListenerHost("m", storeWords),
+	} {
+		require.NotContains(t, grant.Publish, floorPublish, "%s answers a question about a mailbox's floor, which a host listener does not serve", name)
+		require.NotContains(t, grant.Subscribe, floorSubscribe, "%s takes a question about a mailbox's floor, which a host listener does not serve", name)
 	}
 	for _, entry := range slices.Concat(listenerSubscribe, dispatchSubscribe) {
 		require.NotContains(t, edgeGrant.Subscribe, entry, "Edge subscribes to a listener's or Dispatch's controller entry")
@@ -140,8 +151,8 @@ func TestTheTopologyServiceMakesTheControllerStreams(t *testing.T) {
 
 // The writers of the marked expiry notices and of the controller feed receipts are the logins whose
 // program reaches the publish, and no other. The kept role sweep, which every listener but an edge one
-// runs, writes a marked notice: the listener beside Dispatch runs it too, under its own entry
-// (DispatchListener) or, where Dispatch's NATS seed is mounted in its pod, as a dispatch entry. A
+// runs, writes a marked notice: the listener beside Dispatch runs it too, as a dispatch entry on
+// production and as a dispatch-listener entry (DispatchListener) elsewhere. A
 // receipt is written by a listener that relays a session or takes the feed intake, which the listener
 // beside Dispatch does not. So each family's writers, level 9's exemption and the builders whose grant
 // publishes the subject (a dispatch entry's for Dispatch) are one set.

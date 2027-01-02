@@ -157,10 +157,10 @@ var firstCount = regexp.MustCompile(`[0-9][0-9,]*`)
 // Each limit of the controller feed receipts and the kept notices is its loads' sizing: ten times
 // the loads' messages in the stream's age is half of the message limit. The receipts' byte limit
 // holds that many messages of the largest load's size. The kept notices' limits are those
-// dispatch://INFRA-7052/spec gives the kept notices at its line 361, 8,767,920 messages and
-// 6,996,800,160 bytes, raised by the marked notices' load, 2 × 10 × 396 = 7,920 messages of
-// MarkedExpiryLargestBytes each: 8,775,840 messages and 7,003,801,440 bytes, not every message at the
-// largest size. Both stores keep 3 replicas and refuse a new message when full (spec line 376).
+// dispatch://INFRA-7052/spec gives the kept notices at its line 361, 8,767,920 messages of 835 bytes,
+// 7,321,213,200 bytes, raised by the marked notices' load, 2 × 10 × 396 = 7,920 messages of
+// MarkedExpiryLargestBytes (884) each: 8,775,840 messages and 7,328,214,480 bytes, not every message
+// at the largest size. Both stores keep 3 replicas and refuse a new message when full (spec line 376).
 func TestTheNewStoresLimitsAreTheirLoadsSizing(t *testing.T) {
 	t.Parallel()
 	const specMsgs, specBytes, markedMsgs = 8_767_920, 8_767_920 * 835, 2 * 10 * 396
