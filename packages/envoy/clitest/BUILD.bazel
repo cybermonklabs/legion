@@ -65,6 +65,7 @@ go_test(
         "fixture_modules_test.go",
         "fixtures_test.go",
         "public_api_test.go",
+        "readboundary_parse_test.go",
     ],
     args = [
         "-test.skip",
@@ -72,6 +73,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     deadline = 60,  # keep
+    embed = [":clitest"],
     shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
@@ -79,13 +81,11 @@ go_test(
         "@com_github_spf13_pflag//:pflag",
     ] + select({
         "@rules_go//go/platform:android": [
-            ":clitest",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/testcheckout",
             "@com_github_rogpeppe_go_internal//testscript",
         ],
         "@rules_go//go/platform:linux": [
-            ":clitest",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/testcheckout",
             "@com_github_rogpeppe_go_internal//testscript",
