@@ -174,19 +174,17 @@ func (p SearchParameters) bm25CountKeys() string {
 
 func (p SearchParameters) bm25CountFrom(keys bool) string {
 	statements := p.statements()
-	projects, window := searchOneProject, searchSince
-	if p.projectScope() == searchSeveralProjects {
-		projects = searchSeveralProjects
+	count, window := statements.bm25Count, searchSince
+	switch several, until := p.projectScope() == searchSeveralProjects, p.Until != nil; {
+	case several && until:
+		count, window = statements.bm25CountSeveralUntil, searchUntil
+	case several:
+		count = statements.bm25CountSeveral
+	case until:
+		count, window = statements.bm25CountUntil, searchUntil
 	}
-	if p.Until != nil {
-		window = searchUntil
-	}
-	count := [...][2]string{
-		{statements.bm25Count, statements.bm25CountUntil},
-		{statements.bm25CountSeveral, statements.bm25CountSeveralUntil},
-	}[projects][window]
 	if keys {
-		count = statements.bm25CountKeys[projects][window]
+		count = statements.bm25CountKeys[p.projectScope()][window]
 	}
 	if p.countsAuthorFirst() {
 		return searchBM25AuthorCount(count, searchBM25ReadParams(window))

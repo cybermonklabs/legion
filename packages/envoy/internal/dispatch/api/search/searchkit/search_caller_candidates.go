@@ -11,14 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const searchCallerSeesSQL = `select k.at from unnest($1::text[], $2::text[]) with ordinality as k(kind, id, at)
+var searchCallerSeesSQL = `select k.at from unnest($1::text[], $2::text[]) with ordinality as k(kind, id, at)
  where case k.kind
          when 'issue' then exists (select from public.issues seen where seen.key = k.id)
-         when 'document' then exists (select from public.artifacts seen where seen.id = case when pg_input_is_valid(k.id, 'uuid') then k.id::uuid end)
-         when 'comment' then exists (select from public.comments seen where seen.id = case when pg_input_is_valid(k.id, 'uuid') then k.id::uuid end)
-         when 'ask' then exists (select from public.asks seen where seen.id = case when pg_input_is_valid(k.id, 'uuid') then k.id::uuid end)
-         when 'message' then exists (select from public.messages seen where seen.id = case when pg_input_is_valid(k.id, 'uuid') then k.id::uuid end)
+         when 'document' then exists (select from ` + searchCallerSeesByID("public.artifacts") + `)
+         when 'comment' then exists (select from ` + searchCallerSeesByID("public.comments") + `)
+         when 'ask' then exists (select from ` + searchCallerSeesByID("public.asks") + `)
+         when 'message' then exists (select from ` + searchCallerSeesByID("public.messages") + `)
          else false end`
+
+func searchCallerSeesByID(table string) string {
+	return store.RowByKey(table, "seen", "id", store.CastableUUID("k.id"))
+}
 
 type searchDropped struct {
 	kinds, ids []string
