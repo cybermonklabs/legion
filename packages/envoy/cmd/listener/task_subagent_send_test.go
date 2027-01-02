@@ -136,6 +136,7 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 		cleared, continued  = "ses_before_stop", "ses_stopped_after_clear"
 		stopped             = "ses_stopped_there"
 		moving, returning   = "ses_moving", "ses_moving_back"
+		again, movedAgain   = "ses_moving_again", "ses_moved_again"
 		back                = "ses_back"
 	)
 	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
@@ -144,13 +145,15 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 	rig.readsListEntries(t)
 	rig.placeElsewhere(t, peer, "INFRA")
 	rig.placeElsewhere(t, back, "INFRA")
-	for _, parent := range []string{registered, moving, returning} {
+	for _, parent := range []string{registered, moving, returning, again} {
 		rig.placeElsewhereFollowing(t, parent, []string{"INFRA"}, contracts.LegacyAgentSubject(taskSubagentOf(parent)))
 	}
-	for _, parent := range []string{moved, registered} {
+	for _, parent := range []string{moved, registered, movedAgain} {
 		records.put(t, parent, moveEnded(native.SideNative, false))
 	}
-	records.put(t, moving, moveOpen)
+	for _, parent := range []string{moving, again} {
+		records.put(t, parent, moveOpen)
+	}
 	records.put(t, returning, func(r *native.Transfer) { r.To = native.SideLegacy })
 	records.put(t, back, moveEnded(native.SideLegacy, true))
 	records.look(t)
@@ -162,10 +165,18 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 			list.Topics, list.Handover = nil, &listentry.HandoverTo{To: after, Since: 1, OfList: 1}
 		})
 	}
-	rig.putListEntry(t, back, "INFRA", func(list *listentry.List) {
-		list.Ended, list.CameBy, list.LeftBy = "move", new(uint64(1)), new(uint64(2))
-	})
-	for _, sessionID := range []string{moved, began, registered, successor, moving, returning} {
+	for _, parent := range []string{back, again, movedAgain} {
+		rig.putListEntry(t, parent, "INFRA", func(list *listentry.List) {
+			list.Ended, list.CameBy, list.LeftBy = "move", new(uint64(1)), new(uint64(2))
+		})
+	}
+	for _, parent := range []string{moving, returning, again} {
+		if err := rig.deps.sessions.Put(parent, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Projects: []string{"INFRA"}, Delivery: session.DeliveryConsumer, Epoch: "epoch-1", Capabilities: []string{"aside"}}); err != nil {
+			t.Fatalf("register %s on the old path: %v", parent, err)
+		}
+		startSessionStandIn(t, rig.url, parent, answerDone)
+	}
+	for _, sessionID := range []string{moved, began, registered, successor, movedAgain} {
 		if _, err := presence.Write(testwait.Context(t), rig.harness.client.Conn, sessionID, native.Presence{SessionID: sessionID, ClientInstanceID: "process-1"}); err != nil {
 			t.Fatalf("write the presence of %s: %v", sessionID, err)
 		}
@@ -218,13 +229,22 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 			}
 		}
 	}
-	requireStored := func(when, parent, state string, recipientState session.State, woken string, want int) {
+	requireAnswered := func(when, parent, state string, recipientState session.State) (message nats.RawStreamMsg, stored bool) {
 		t.Helper()
 		child := taskSubagentOf(parent)
 		answer := send(peer, peer, child)
 		message, item := lastTo(child)
-		if answer.status != http.StatusOK || answer.Recipient != child || answer.State != state || answer.RecipientState != string(recipientState) || item.EventID != answer.EventID {
+		stored = answer.status == http.StatusOK && answer.Recipient == child && answer.State == state && answer.RecipientState == string(recipientState) && item.EventID == answer.EventID
+		if !stored {
 			t.Errorf("%s, a message to a subagent of %s is answered %d %s, want it stored with state %q and recipient state %q", when, parent, answer.status, answer.raw, state, recipientState)
+		}
+		return message, stored
+	}
+	requireStored := func(when, parent, state string, recipientState session.State, woken string, want int) {
+		t.Helper()
+		child := taskSubagentOf(parent)
+		message, stored := requireAnswered(when, parent, state, recipientState)
+		if !stored {
 			return
 		}
 		if got := wakes(woken); got != want {
@@ -266,12 +286,15 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 	}
 
 	const moves = "while the agent moves"
-	requireSends(moves, moving, returning)
-	for _, parent := range []string{moving, returning} {
+	requireSends(moves, moving, returning, again)
+	for _, parent := range []string{moving, returning, again} {
+		requireAnswered(moves, parent, sessionStateConnected, session.Live)
 		another := taskSubagentOf(parent) + "2"
 		requireRefused(moves, parent, another, peer, http.StatusForbidden)
 		requireRefused(moves, peer, peer, another, http.StatusNotFound)
 	}
+	requireRefused("before the first list after a second move", movedAgain, taskSubagentOf(movedAgain), peer, http.StatusForbidden)
+	requireRefused("before the first list after a second move", peer, peer, taskSubagentOf(movedAgain), http.StatusNotFound)
 	requireRefused("after the way back", back, taskSubagentOf(back), peer, http.StatusForbidden)
 	requireRefused("after the way back", peer, peer, taskSubagentOf(back), http.StatusNotFound)
 
