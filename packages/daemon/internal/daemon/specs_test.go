@@ -244,12 +244,15 @@ func TestTheRetroSkillMarkerDistinguishesAGeneratedTaskFromAnAuthoredRole(t *tes
 	worker := supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleRetro}
 	prompt := "Review the delivery."
 	for _, tc := range []struct {
-		id     string
-		prompt *string
-		want   string
+		id        string
+		prompt    *string
+		want      string
+		undefined bool
 	}{
 		{id: "generated/retro/1/work", want: "1"},
 		{id: "review-delivery", prompt: &prompt},
+		{id: "converted-a52e5abc-fc81-470e-9db1-08c40dcd451d", prompt: &prompt},
+		{id: "converted-undefined-retro", undefined: true},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
@@ -258,6 +261,12 @@ func TestTheRetroSkillMarkerDistinguishesAGeneratedTaskFromAnAuthoredRole(t *tes
 				},
 			})
 			spec, err := s.SpawnSpec(ctx, worker)
+			if tc.undefined {
+				if err == nil || !strings.Contains(err.Error(), `task role "retro" is undefined`) {
+					t.Fatalf("an undefined authored role got launch authority: %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

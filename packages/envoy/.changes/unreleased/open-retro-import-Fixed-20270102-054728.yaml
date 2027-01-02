@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch keeps a retrospective that began before an upgrade as the merge's one retrospective.
+  Verified close does not wait for it, and its report can still be accepted after the issue closes.
+time: 2027-01-02T05:47:28Z
+custom:
+  Issue: open-retro-import

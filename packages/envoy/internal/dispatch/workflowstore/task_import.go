@@ -181,6 +181,14 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 	results := make(map[string]bool)
 	for _, attempt := range input.Attempts {
 		task, found := bySlug[attempt.Task]
+		if !found {
+			task, found = importedRetrospective(&written, attempt, input.Attempts)
+			if found {
+				if err := upsertTaskPlanSlots(ctx, tx, w.Issue, []string{task.ID}, []string{task.ID}, []string{""}, []bool{false}); err != nil {
+					return answer, false, err
+				}
+			}
+		}
 		if !found || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
 			return answer, false, ErrTaskStale
 		}
@@ -289,6 +297,30 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		return answer, false, err
 	}
 	return answer, true, nil
+}
+
+func importedRetrospective(plan *Plan, attempt TaskImportAttempt, attempts []TaskImportAttempt) (PlanTask, bool) {
+	duty, generated := generatedTaskOf(attempt.Task)
+	if !generated || duty.role != generatedRetro || duty.generation < 1 || duty.generation > plan.Generation ||
+		duty.key() != attempt.Task || attempt.LegacyPlace != 0 ||
+		attempt.Role != "" || attempt.Type != "" || attempt.Result || attempt.LegacyReviewID != 0 || attempt.PreparedPlacement != nil {
+		return PlanTask{}, false
+	}
+	source := plan.TaskByKey(duty.serves)
+	if source == nil || attempt.LegacyTask != source.ID {
+		return PlanTask{}, false
+	}
+	task := PlanTask{ID: attempt.Task, BlockID: attempt.Task, Role: generatedRetro}
+	for _, edge := range attempt.Inputs {
+		i := slices.IndexFunc(attempts, func(input TaskImportAttempt) bool { return input.ID == edge.Attempt })
+		if len(attempt.Inputs) != 1 || edge.Attests || i < 0 || attempts[i].Task != source.ID || attempts[i].Report == nil {
+			return PlanTask{}, false
+		}
+		if pull := attempts[i].Report.PullRequest; pull != nil {
+			task.Repository, task.PullRequest = pull.Repository, pull.Number
+		}
+	}
+	return task, true
 }
 
 func (w *TaskWorkflow) validateImportedPreparedPlacement(ctx context.Context, tx pgx.Tx, task PlanTask, attempt TaskImportAttempt, version int) error {

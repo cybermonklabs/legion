@@ -19,10 +19,15 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -155,6 +160,191 @@ func TestTaskWorkflowImportCarriesAnEarlierMergeOnceAndItsDeliveryAsDone(t *test
 				t.Fatalf("the delivered merge converted to attempt %+v, want its passed delivery of acme/widgets#44 carried as the result", attempt)
 			}
 		})
+	}
+}
+
+func TestZZImportOfAnOpenRetroBesideTheMerge(t *testing.T) {
+	t.Parallel()
+	const (
+		issue   = "LEGION-209"
+		worker  = "legion-legion-legion-209-implementer"
+		session = "ses-impl"
+		runID   = "a52e5abc-fc81-470e-9db1-08c40dcd451d"
+		mergeID = "5b0f2c4e-8f53-4c39-9a51-2d1c0f6f7d11"
+		key     = "generated/retro/4/default/default"
+	)
+	stage := store.TaskWorkflowImportStage{
+		ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 4,
+		Tasks: json.RawMessage(`[{"id":"default","role":"implementer","type":"implementation","generation":4,"legacy_task":"default","legacy_place":1,"merges":true}]`),
+	}
+	for _, tc := range []struct {
+		name, delivery string
+		given, queued  bool
+		staleProcess   bool
+	}{
+		{name: "original confirmed delivery", delivery: `,"confirmed_at":"2027-01-01T00:00:02Z"`, given: true},
+		{name: "no delivery"},
+		{name: "unconfirmed queued delivery", delivery: ``, queued: true},
+		{name: "unconfirmed delivery that reached the process", delivery: `,"delivered_at":"2027-01-01T00:00:01Z"`},
+		{name: "wrong retrospective generation", delivery: `,"retro_run":5,"confirmed_at":"2027-01-01T00:00:02Z"`},
+		{name: "unrelated role", delivery: `,"role":"tester","confirmed_at":"2027-01-01T00:00:02Z"`},
+		{name: "unrelated task", delivery: `,"plan_task":"other","confirmed_at":"2027-01-01T00:00:02Z"`},
+		{name: "old launch", delivery: `,"confirmed_at":"2027-01-01T00:00:02Z"`, staleProcess: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			deliveries := "[]"
+			if tc.name != "no delivery" {
+				deliveries = fmt.Sprintf(`[{"claim_token":%q,"delivery_id":"d1","generation":4,"retro_run":4,"role":"implementer","plan_task":"default","queued_at":"2027-01-01T00:00:00Z"%s}]`, worker, tc.delivery)
+			}
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+				"tasks":[{"task":"default","generation":4,"state":"running","running_kind":"merge","position":1}],
+				"claims":[{"token":%q,"session":%q,"generation":3,"role":"implementer","state":"working","locator":{},"serving_generation":4,"served_entry":7}],
+				"deliveries":%s,
+				"runs":[
+					{"task":"default","kind":"merge","place":0,"starts":1,"generation":4,"run":"open",
+					 "role":"merger","pr_repo":"acme/widgets","pr_number":42,"record":{"id":%q}},
+					{"task":"default","kind":"retro","place":0,"starts":1,"generation":4,"entry":0,"run":"open",
+					 "role":"implementer","claim":%q,"record":{"id":%q}}
+				]}`, worker, session, deliveries, mergeID, worker, runID)), &source); err != nil {
+				t.Fatal(err)
+			}
+			var bindings []store.LegacyTaskBinding
+			if tc.staleProcess {
+				bindings = []store.LegacyTaskBinding{{
+					Run: runID, ID: "1f50ef9c-e0e4-4cab-b471-362a8cae85a3", Claim: worker, Session: "old-session", Number: 2, Given: true,
+				}}
+			}
+			got, err := convertTaskWorkflow(issue, stage, stage.ID, source, bindings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			retro := findImportAttempt(got.Attempts, runID)
+			if retro == nil || !retro.Current {
+				t.Fatalf("the original retrospective did not stay current: %+v", retro)
+			}
+			processes := source.processes(issue, got)
+			if tc.given {
+				if len(retro.Launches) != 1 || retro.Launches[0].Session != session || retro.Launches[0].Number != 3 || retro.Launches[0].Retired ||
+					len(processes) != 1 || processes[0].Session != session || processes[0].Generation != 3 || processes[0].DeliveryID != "d1" {
+					t.Fatalf("the confirmed delivery lost its exact original process: launches %+v, processes %+v", retro.Launches, processes)
+				}
+			} else if len(processes) != 0 || slices.ContainsFunc(retro.Launches, func(l dispatch.TaskImportLaunch) bool { return !l.Retired }) {
+				t.Fatalf("a delivery without confirmation for the exact process acquired custody: launches %+v, processes %+v", retro.Launches, processes)
+			}
+			if retro.Task != key || slices.ContainsFunc(got.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.Role == "retro" }) {
+				t.Fatalf("the retained retrospective did not occupy the merge's generated slot %q: attempt %+v, plan %+v", key, retro, got.Plan.Tasks)
+			}
+			queued, err := source.QueuedTaskRuns(issue)
+			if _, waiting := queued[runID]; err != nil || waiting != tc.queued {
+				t.Fatalf("the queued start standing = %t, %v, want %t", waiting, err, tc.queued)
+			}
+			if merge := findImportAttempt(got.Attempts, mergeID); merge == nil || !merge.Current || merge.Report != nil {
+				t.Fatalf("conversion changed the pending merge: %+v", merge)
+			}
+		})
+	}
+}
+
+func TestAnImportedRetroStartsOneReplacementAfterItsRetainedProcessEnds(t *testing.T) {
+	t.Parallel()
+	ctx, st, rig := t.Context(), taskCustodyTestStore(t), newIssueRig(t)
+	const issue, generation, session = custodyTestIssue, 3, "legacy-retrospective"
+	const key, binding = "generated/retro/4/default/build", "ae790453-1df4-4bb2-9a08-179d68a91d68"
+	worker := mustClaimToken(t, issue, claim.RoleImplementer)
+	locator := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: worker, Incarnation: "legacy-process"}
+	old := supervise.Claim{Token: worker, Project: rig.project, Tree: issue, Issue: issue, State: supervise.StateWorking,
+		Role: claim.RoleImplementer, Generation: generation, Session: session, SessionFile: "/sessions/legacy.jsonl", Locator: &locator}
+	if _, err := st.PutClaim(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	take, err := st.ReserveTaskTake(ctx, issue, key, pacedLaunchRevision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	launch := dispatch.WorkflowLaunch{Number: generation, Session: session, Agent: string(worker), BindingID: binding,
+		ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{Workspace: "issue", PlaceKey: issue,
+			Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull, Revision: pacedLaunchHead}}
+	payload, err := json.Marshal(dispatch.TaskWorkflowImport{Attempts: []dispatch.TaskImportAttempt{
+		{ID: custodyTestAttempt, Task: key, TeamRun: take.TeamRun, Current: true,
+			Launches: []dispatch.TaskImportLaunch{{WorkflowLaunch: launch, BindingID: binding}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload)
+		values ($1, 'LEGION', $2, 4, '[]', '{}', $3)`, issue, bootStoreImportID, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteTaskWorkflowImport(ctx, st.Pool(), issue, bootStoreImportID, []byte(`{}`), []store.ImportedTaskProcess{
+		{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: key, Attempt: custodyTestAttempt, Launch: generation},
+			TaskLaunchProof: claim.TaskLaunchProof{TeamRun: take.TeamRun, BindingID: binding},
+			Claim:           string(worker), Session: session, Generation: generation},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.sup.store, rig.sup.deps.Store = st, st
+	rig.sup.deps.Specs = specs{project: rig.project, stateDir: t.TempDir(), prompts: composer, appOwners: noAppOwners}
+	rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	slot := dispatch.WorkflowTaskSlot{Key: key, Role: "retro", TeamRun: take.TeamRun, Attempt: custodyTestAttempt,
+		LaunchReady: true, ReadinessRevision: pacedLaunchRevision}
+	snapshot := &dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Status: "in_progress", Revision: pacedLaunchRevision,
+		Tasks: []dispatch.WorkflowTaskSlot{slot}, PullRequests: openPullAt(pacedLaunchHead),
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: key, TeamRun: take.TeamRun, Current: true,
+			Definition: dispatch.WorkflowTask{ID: key, BlockID: key, Role: "retro", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
+			Launches:   []dispatch.WorkflowLaunch{launch}}}}
+	board := &pacedLaunchDispatch{snapshot: snapshot, refuse: func(report.Binding) error { return nil }}
+	client := newImportingLaunchDispatch(board)
+	w := &workflowRuntime{bootStore: st, pool: st.Pool(), records: record.NewStore(), dispatch: client,
+		dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
+	reconcile := func() store.SavedTaskLaunch {
+		t.Helper()
+		view, err := board.WorkflowSnapshot(ctx, issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.launchSelectedTask(ctx, view, slot); err != nil {
+			t.Fatal(err)
+		}
+		row, found, err := st.LatestTaskLaunch(ctx, issue, key, custodyTestAttempt)
+		if err != nil || !found {
+			t.Fatalf("read retrospective launch: found %t, %v", found, err)
+		}
+		return row
+	}
+	if got := reconcile(); got.Claim != worker || got.Session != session || got.ProcessGeneration != generation || got.Launch != generation ||
+		got.ProcessLocator == nil || got.ProcessLocator.Incarnation != locator.Incarnation || got.EndedAt != nil ||
+		len(rig.rt.CallsOf("Spawn")) != 0 || len(rig.rt.CallsOf("Resume")) != 0 {
+		t.Fatalf("startup did not keep only the original process: %+v", got)
+	}
+	m, unpin, exists, err := rig.sup.MachineOf(ctx, worker)
+	if err != nil || !exists {
+		t.Fatalf("load the original worker: exists %t, %v", exists, err)
+	}
+	defer unpin()
+	rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: locator, Kind: runtime.Gone, At: time.Now().UTC(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	replacement := reconcile()
+	again := reconcile()
+	spawns := rig.rt.CallsOf("Spawn")
+	if replacement.Claim == worker || replacement.Launch != generation+1 || again.TaskLaunch != replacement.TaskLaunch ||
+		again.Claim != replacement.Claim || len(spawns) != 1 || len(rig.rt.CallsOf("Resume")) != 0 ||
+		spawns[0].Spec.Claim != replacement.Claim || spawns[0].Spec.Role != claim.RoleRetro ||
+		spawns[0].Spec.Env["LEGION_GENERATED_RETRO"] != "1" || client.ends[endSent{number: generation}] != 1 {
+		t.Fatalf("the exited launch was not replaced once by a retrospective worker of its own attempt: first %+v, next %+v, starts %d",
+			replacement, again, len(spawns))
 	}
 }
 

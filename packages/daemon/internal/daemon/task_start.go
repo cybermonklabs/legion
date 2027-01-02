@@ -40,6 +40,7 @@ type taskStart struct {
 	kind         supervise.TaskStart
 	outside      bool
 	newAttempt   bool
+	legacyRetro  bool
 	podPlacement runtime.TaskPodPlacement
 	mayLaunch    func(context.Context) (bool, error)
 

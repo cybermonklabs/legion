@@ -171,9 +171,16 @@ type LegacyTaskDelivery struct {
 }
 
 func (d LegacyTaskDelivery) namesRun(run LegacyTaskRun, role string) bool {
-	return !d.NewsOnly && d.CheckLook == 0 && d.RetroRun == 0 && d.ID != "" && run.Entry > 0 &&
-		d.Claim == run.Claim && d.Generation == run.Generation && cmp.Or(d.Entry, d.PhaseAssignmentEntry) == run.Entry &&
-		(cmp.Or(d.Role, role) == "" || cmp.Or(d.Role, role) == run.Role) && (d.PlanTask == "" || d.PlanTask == run.Task)
+	if d.NewsOnly || d.CheckLook != 0 || d.ID == "" || d.Claim != run.Claim || d.PlanTask != "" && d.PlanTask != run.Task {
+		return false
+	}
+	role = cmp.Or(d.Role, role)
+	if run.Kind == "retro" {
+		return run.Place == 0 && run.Entry == 0 && d.RetroRun > 0 && d.RetroRun == run.Generation &&
+			d.Generation >= d.RetroRun && role != "" && role == run.Role
+	}
+	return d.RetroRun == 0 && run.Entry > 0 && d.Generation == run.Generation &&
+		cmp.Or(d.Entry, d.PhaseAssignmentEntry) == run.Entry && (role == "" || role == run.Role)
 }
 
 type LegacyTaskState struct {
@@ -772,6 +779,9 @@ func (s LegacyTaskSource) servedRun(c LegacyTaskClaim, run LegacyTaskRun) (known
 			return true, d.namesRun(run, c.Role)
 		}
 	}
+	if run.Kind == "retro" {
+		return true, false
+	}
 	entry := c.ServedEntry
 	if c.Role != "" && c.Role != run.Role {
 		entry = c.RoleEntries[run.Role].Served
@@ -1366,7 +1376,12 @@ type StagedTaskWorkflowReport struct {
 }
 
 func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, facts report.Facts) (bool, error) {
-	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, LegacyReviewReplay{}, facts)
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, 0, LegacyReviewReplay{}, facts)
+}
+
+// StageLegacyRetrospectiveReport forwards the old worker's rating under the retained task launch.
+func StageLegacyRetrospectiveReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, retro int64, facts report.Facts) (bool, error) {
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, retro, LegacyReviewReplay{}, facts)
 }
 
 type LegacyReviewReplay struct {
@@ -1376,10 +1391,10 @@ type LegacyReviewReplay struct {
 }
 
 func StageResumedLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, prior LegacyReviewReplay, facts report.Facts) (bool, error) {
-	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, prior, facts)
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, 0, prior, facts)
 }
 
-func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, prior LegacyReviewReplay, facts report.Facts) (bool, error) {
+func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, retro int64, prior LegacyReviewReplay, facts report.Facts) (bool, error) {
 	var scoped bool
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var legacy, tasks, payload json.RawMessage
@@ -1397,6 +1412,14 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		var source LegacyTaskSource
 		if err := json.Unmarshal(legacy, &source); err != nil {
 			return err
+		}
+		if retro != 0 {
+			scoped = slices.ContainsFunc(source.Runs, func(run LegacyTaskRun) bool {
+				return run.Kind == "retro" && run.Generation == retro && run.Claim == string(token)
+			})
+			if !scoped {
+				return nil
+			}
 		}
 		if source, err = source.WithUncountedRuns(issue, issueGeneration, tasks); err != nil {
 			return err
@@ -1421,6 +1444,9 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 			}
 		}
 		if !hasClaim {
+			if scoped {
+				return ErrLegacyTaskReportNotCurrent
+			}
 			return nil
 		}
 		facts.Summary = lineending.ToLF(facts.Summary)
@@ -1453,10 +1479,16 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		var selected *LegacyTaskRun
 		for i := range source.Runs {
 			run := &source.Runs[i]
+			if (run.Kind == "retro") != (retro != 0) || retro != 0 && run.Generation != retro {
+				continue
+			}
 			if attempt != "" && run.Claim == string(token) && source.open(*run) && run.ID(issue) == attempt {
 				selected = run
 				break
 			}
+		}
+		if scoped && selected == nil {
+			return ErrLegacyTaskReportNotCurrent
 		}
 		var archivedReplay error
 		if selected == nil {
@@ -1539,7 +1571,17 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 			}
 			toValidate.Verdict = ""
 		}
-		if refusal := report.Validate(selected.Role, claim.IsPlanRoleName(claim.Role(selected.Role)), toValidate); refusal != nil {
+		role := selected.Role
+		if retro != 0 {
+			role = string(claim.RoleRetro)
+			if facts.Body != "" || len(facts.FailedTasks) != 0 || facts.ReturnTo != nil {
+				return &InvalidLegacyTaskReport{Refusal: &report.Refusal{Code: "RETRO_REPORT_INVALID", Message: "a legacy retrospective reports only its summary and plan rating"}}
+			}
+			if refusal := report.ValidateRating(true, facts); refusal != nil {
+				return &InvalidLegacyTaskReport{Refusal: refusal}
+			}
+		}
+		if refusal := report.Validate(role, retro == 0 && claim.IsPlanRoleName(claim.Role(role)), toValidate); refusal != nil {
 			return &InvalidLegacyTaskReport{Refusal: refusal}
 		}
 		if selected.Role == string(claim.RoleReviewer) && facts.PullRequest == nil &&

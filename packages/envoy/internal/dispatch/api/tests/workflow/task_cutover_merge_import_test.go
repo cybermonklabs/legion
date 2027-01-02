@@ -4,14 +4,18 @@ package workflow_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -128,6 +132,110 @@ func TestTaskCutoverImportKeepsExactlyOneMergeOfADoneTask(t *testing.T) {
 			t.Fatalf("the delivered task has %d merger attempts, want none", count)
 		}
 	})
+}
+
+func TestImportedOpenRetroKeepsOneSlotAndReportsAfterVerifiedClose(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.HoldSettlementRepository(t)
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+	const key = "generated/retro/4/default/work"
+	issue, head := f.Issue.Key, apitest.TaskWorkflowHead
+	merge := strings.Repeat("c", 40)
+	apitest.SeedExec(t, f.Database, "the protected default branch of "+apitest.SettlementRepo,
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, "open", issue)
+	apitest.SeedExec(t, f.Database, "attribute the pull to the issue", `update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, issue)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	work, retro, importID, planID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	original := f.Worker(t, "session-original-retrospective")
+	replacement := f.Worker(t, "session-replacement-retrospective")
+	originalBinding, replacementBinding := uuid.NewString(), uuid.NewString()
+	placement := map[string]any{"workspace": "issue", "place_key": "legion/" + issue,
+		"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": head}
+	pull := map[string]any{"repository": apitest.SettlementRepo, "number": apitest.SettlementPull}
+	body := map[string]any{
+		"import_id": importID, "team_run": f.Team,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 4,
+			"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": true}}},
+		"attempts": []map[string]any{
+			{"id": work, "task": "work", "team_run": f.Team, "current": true, "decision": "pass", "legacy_task": "work", "legacy_place": 1,
+				"launches": []map[string]any{{"number": 3, "session": original.Token, "retired": true, "binding_id": uuid.NewString(), "placement": placement}},
+				"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": work, "launch": 3, "session": original.Token,
+					"status": "applied", "summary": "Ready to merge", "verdict": "pass", "commit": head, "pull_request": pull}},
+			{"id": retro, "task": key, "team_run": f.Team, "current": true, "legacy_task": "work",
+				"launches": []map[string]any{{"number": 3, "session": original.Token, "binding_id": originalBinding, "placement": placement}},
+				"inputs":   []map[string]any{{"attempt": work, "attests": false}}},
+		},
+	}
+	checkImport := func() {
+		t.Helper()
+		apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 1)
+	}
+	checkImport()
+	checkImport()
+	initial := f.Workflow(t)
+	slot := apitest.TaskSlotIn(t, initial, key)
+	run := apitest.TaskAttemptIn(t, initial, retro)
+	if slot.Attempt != retro || slot.Ready || !slot.LaunchReady || run.LatestLaunch() == nil ||
+		run.LatestLaunch().Session != original.Token || run.LatestLaunch().Number != 3 {
+		t.Fatalf("the original session did not keep the one retro beside the pending merge: slot %+v, attempt %+v", slot, run)
+	}
+	apitest.WantStatus(t, "refuse a second retrospective take", f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(key)+"/take",
+		f.Daemon, apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision)), http.StatusConflict)
+	path := "/runs/" + retro
+	apitest.WantStatus(t, "retire the original exited process", f.Call(t, http.MethodDelete, path+"/launches/3", f.Daemon, nil), http.StatusOK)
+	apitest.WantStatus(t, "confirm the next launch of the same retrospective", f.Call(t, http.MethodPut, path+"/launches/4"+apitest.DurableReportBind,
+		f.Daemon, report.Binding{TeamRun: f.Team, Session: replacement.Token, BindingID: replacementBinding, AgentKey: replacement.Token,
+			Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: head, ReadinessRevision: f.LaunchRevision(t, retro)}), http.StatusOK)
+	tryClose := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return f.Call(t, http.MethodPost, "/close", f.Daemon, map[string]any{
+			"request_id": uuid.NewString(), "expected_revision": f.Workflow(t).Revision,
+		})
+	}
+	held := apitest.WantStatus(t, "refuse close while the merge is pending", tryClose(), http.StatusConflict)
+	if !strings.Contains(held.Body.String(), "CLOSE_PULL_REQUEST_OPEN") {
+		t.Fatalf("a pending merge did not hold verified Close: %s", held.Body.String())
+	}
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, issue, "main", merge)
+	testserver.WantClosed(t, tryClose(), "closed")
+	state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the verified close",
+		f.Call(t, http.MethodGet, "/close", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if state.State != "closed" || state.Disposition == nil || *state.Disposition != model.IssueCloseVerified {
+		t.Fatalf("the close is not verified: %+v", state)
+	}
+	if w := f.Workflow(t); w.Open || apitest.TaskAttemptIn(t, w, retro).Report != nil {
+		t.Fatal("the verified Close did not precede the held retrospective's report")
+	}
+	rating, reason := 4, "The approved plan covered the work."
+	reportKey := uuid.NewString()
+	facts := report.Facts{Summary: "Reviewed the delivered work.", Rating: &rating, RatingReason: &reason}
+	lateOld := f.Serve(f.ReportRequest(t, retro, original, report.Submission{
+		Launch: 3, BindingID: originalBinding, Facts: facts,
+	}, uuid.NewString()))
+	if lateOld.Code == http.StatusOK && apitest.DecodeBody[report.Receipt](t, lateOld).Status != report.Historical ||
+		lateOld.Code != http.StatusOK && lateOld.Code != http.StatusConflict {
+		t.Fatalf("the superseded process was not rejected or archived as history: %d %s", lateOld.Code, lateOld.Body.String())
+	}
+	if retro := apitest.TaskAttemptIn(t, f.Workflow(t), retro); retro.Report != nil {
+		t.Fatalf("the superseded process changed the current retrospective: %+v", retro.Report)
+	}
+	reported := func() report.Receipt {
+		t.Helper()
+		req := f.ReportRequest(t, retro, replacement, report.Submission{
+			Launch: 4, BindingID: replacementBinding, Facts: facts,
+		}, reportKey)
+		return apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "record the late report of launch 4", f.Serve(req), http.StatusOK))
+	}
+	before := f.EventCount(t, issue, report.Event)
+	first, again := reported(), reported()
+	if first.Status != report.Accepted || first.ID == "" || again.ID != first.ID || f.EventCount(t, issue, report.Event) != before+1 ||
+		apitest.CountRows(t, f.Database, "select count(*) from workflow_task_attempts where issue_key = $1 and task_key like 'generated/retro/%'", issue) != 1 {
+		t.Fatalf("the late report did not settle exactly one retained retrospective: first %+v, replay %+v", first, again)
+	}
 }
 
 func TestImportedAttesterDoesNotOweDeliveryForItsReportedPull(t *testing.T) {
