@@ -6,6 +6,7 @@ go_library(
         "groups.go",
         "journal.go",
         "mergebot.go",
+        "reports.go",
         "stagings.go",
         "target_reports.go",
         "window.go",

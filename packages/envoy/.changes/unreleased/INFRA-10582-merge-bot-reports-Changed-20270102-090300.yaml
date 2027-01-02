@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `GET /api/internal/merge-bot/first-readiness` and `GET /api/internal/merge-bot/state` answer as before, and refuse a parameter
+  that is missing, empty or given twice with 400 `INVALID_INPUT`.
+time: 2027-01-02T09:03:00Z
+custom:
+  Issue: INFRA-10582
