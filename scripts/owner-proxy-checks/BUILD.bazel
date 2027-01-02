@@ -1,0 +1,87 @@
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+_DATA = glob(
+    ["**"],
+    exclude = ["**/*.test.ts"],
+) + [
+    "//packages/contracts:srcs",
+    "//packages/test-fixtures:srcs",
+]
+
+_TESTS = glob(["**/*.test.ts"])
+
+_BUN_TESTS = [
+    (
+        "bun_test_" + path[:-len(".test.ts")].replace("-", "_"),
+        path,
+    )
+    for path in _TESTS
+]
+
+genrule(
+    name = "dispatch_mounted_paths",
+    srcs = ["//packages/envoy/cmd/dispatch"],
+    outs = ["dispatch-mounted-paths.json"],
+    cmd = "\"$(location //packages/envoy/cmd/dispatch:dispatch)\" mounted-paths > \"$@\"",
+)
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [path],
+        bun_args = ["scripts/owner-proxy-checks/" + path],
+        data = _DATA + [
+            ":dispatch_mounted_paths",
+            "//packages/contracts:dispatch_openapi_paths",
+            "//packages/envoy/internal/cipher/api:go_files",
+        ],
+        directory = "",
+        script = None,
+    )
+    for name, path in _BUN_TESTS
+]
+
+test_suite(
+    name = "bun_test",
+    tests = [":" + name for name, _ in _BUN_TESTS],
+)
+
+bun_script_test(
+    name = "lint",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/owner-proxy-checks",
+    ],
+    data = _DATA + _TESTS + ["//:biome_config"],
+    directory = "",
+    tools = ["node"],
+)
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "--no-install",
+        "tsgo",
+        "--noEmit",
+        "-p",
+        "scripts/owner-proxy-checks",
+    ],
+    data = _DATA + _TESTS,
+    directory = "",
+    overlay = API_GENERATED,
+    tools = ["node"],
+)
+
+all_files()

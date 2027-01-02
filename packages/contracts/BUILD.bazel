@@ -205,6 +205,15 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "dispatch_openapi_paths",
+    srcs = glob([
+        "schemas/dispatch-openapi/paths/*.json",
+        "schemas/dispatch-openapi-v2/paths/*.json",
+    ]),
+    visibility = ["//scripts/owner-proxy-checks:__pkg__"],
+)
+
 bun_output(
     name = "api_generated",
     srcs = [
