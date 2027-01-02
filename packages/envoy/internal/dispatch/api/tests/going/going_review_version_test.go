@@ -165,7 +165,7 @@ func TestAReviewWhoseDocumentMovesAfterItsLastCheckRecordsNothingAndWaitsWithThe
 					d.move(t)
 				}
 			}
-			w.Server.AfterGoingObserve.Store(&observe)
+			w.Server.Hooks.SetAfterGoingObserve(observe)
 			row := run.Rows[0]
 			_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
@@ -188,7 +188,7 @@ func TestAReviewWhoseDocumentMovesAfterItsLastCheckRecordsNothingAndWaitsWithThe
 				t.Fatalf("after the refused write the plan is %s with its row %s, want both waiting", fresh.State, fresh.Rows[0].State)
 			}
 			requireShowsReviewVersion(t, "the plan after the refused write", fresh.Rows[0], 2)
-			w.Server.AfterGoingObserve.Store(nil)
+			w.Server.Hooks.SetAfterGoingObserve(nil)
 			apitest.RequireCommandStatus(t, "approve the review of the new version", w.Review(t, path, fresh, tick), http.StatusOK)
 			again := testserver.CommandCallRun{W: w, Id: id, Path: path, Client: client}
 			again.Run, again.Step = apitest.ClaimCommandRows(t, client, id, []int{0})
