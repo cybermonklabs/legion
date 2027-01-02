@@ -343,8 +343,13 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 		key = fmt.Sprintf("%s/reached/%d", key, state.reached.UnixMilli())
 	}
 	n.mu.Unlock()
-	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
-		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
+	message := notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
+		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true}
+	err = n.send(ctx, message)
+	if err == nil {
+		message.IdempotencyKey += "/again"
+		time.AfterFunc(5*time.Minute, func() { _ = n.send(context.WithoutCancel(ctx), message) })
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	state.taken = err == nil
