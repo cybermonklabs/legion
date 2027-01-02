@@ -58,33 +58,31 @@ Move at most 100 sessions at the same time, each with its own run of the command
 
 Write the ids of the sessions in a file, one for each line, and start the runs together:
 
-```sh
+```bash
+mapfile -t sessions <sessions.txt
 runs=$(mktemp -d)
-while IFS= read -r session; do
-  [ -n "$session" ] || continue
+for n in "${!sessions[@]}"; do
   (
-    envoy-admin session move "$session" --to native \
+    envoy-admin session move --to native \
       --servers tls://hub.example.test:4222 \
       --sign-in-url https://sign-in.example.test \
       --token-file /run/session-move/token \
-      >"$runs/$session.log" 2>&1 </dev/null
-    echo "$?" >"$runs/$session.exit"
+      -- "${sessions[n]}" >"$runs/$n.result" 2>"$runs/$n.progress" </dev/null
+    echo "$?" >"$runs/$n.exit"
   ) &
-done <sessions.txt
-wait
-for ended in "$runs"/*.exit; do
-  session=$(basename "$ended" .exit)
-  code=$(cat "$ended")
-  [ "$code" = 0 ] || echo "$session ended with $code"
-  sed -n "s/^ *left behind:/$session left behind:/p" "$runs/$session.log"
 done
-echo "The output of each run is in $runs."
+wait
+for n in "${!sessions[@]}"; do
+  echo "${sessions[n]} ended with $(cat "$runs/$n.exit")"
+  cat "$runs/$n.result"
+done
+echo "The progress of each run is in $runs."
 ```
 
-The last loop names each session whose run did not end with 0, and each topic that a move left behind.
-A run can end with 0 and still leave a topic behind, and no later run of the command prints that topic again.
+The last loop prints the exit code and the result of each run.
 Act on both as ["How it ends"](#how-it-ends) says.
 For 75 that is mostly to run the same command again.
+A run can end with 0 and still leave a topic behind, and no later run of the command prints that topic again.
 
 After the end of its move, a session's program can still ask the listener for the old path, until it has changed to the new one.
 Each time the listener refuses it with `path_elsewhere`, or with `path_too_old` where the program cannot take its mail on the new path.

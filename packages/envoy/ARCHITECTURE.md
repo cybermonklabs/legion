@@ -5620,6 +5620,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - After a session's move to the new path ends, its program may ask the listener for the old path for 30 more minutes (`sessionpath.LateAfter`), and only then does it count as left behind.
   That refusal is the right answer and comes again with each try, so an alarm on the number of refusals would limit how many sessions can move at one time.
   The time runs from the moment at which the hub stored the closed record, not from the first refusal, so a listener that starts anew does not begin the 30 minutes again.
+  After a way back that was refused it runs from the change to the new path, since the record of the way back has replaced the one that told the end.
 
 - A session that comes back from the native path begins where the record of its move says, with the topics that the record names (`bus.SessionReturn`, `sessionRelays.finishReturnOnce`).
   Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.

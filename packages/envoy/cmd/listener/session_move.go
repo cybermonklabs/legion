@@ -309,6 +309,12 @@ func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal 
 	return nil
 }
 
+func (m *sessionDelivery) countRefusedPath(sessionID string, refused *deliveryRefusal) {
+	if m != nil && m.paths != nil && refused != nil && (refused.Reason == refusal.PathElsewhere || refused.Reason == refusal.PathTooOld) {
+		m.paths.Refused(sessionID)
+	}
+}
+
 type sessionWork struct {
 	mu   sync.Mutex
 	ctx  context.Context
