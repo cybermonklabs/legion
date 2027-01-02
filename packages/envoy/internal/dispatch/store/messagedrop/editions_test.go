@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,6 +31,15 @@ func TestTheEarlierWordingsOfAMessageKeepTheirEditions(t *testing.T) {
 		}
 		if !read[bool](t, database, `select copied_at is not null and compared_at is not null from table_copies where copy = $1`, refs.TextEditionsCopy) {
 			t.Errorf("%s the copy of the editions has not ended with both places equal", when)
+		}
+	}
+	owed, err := refs.OwedItemBlocks(t.Context(), database.Pool, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range owed {
+		if _, err := refs.IndexOwedItemBlocks(t.Context(), database.Pool.Begin, item, text.NewOrigins("https://dispatch.example")); err != nil {
+			t.Fatalf("index the parts of the %s %s: %v", item.Kind, item.ID, err)
 		}
 	}
 	copyAndCompare("before the migration")

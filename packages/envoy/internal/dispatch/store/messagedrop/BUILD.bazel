@@ -62,6 +62,7 @@ go_test(
         "columns_test.go",
         "compare_test.go",
         "drop_test.go",
+        "editions_test.go",
         "export_test.go",
         "main_test.go",
         "migration_test.go",
@@ -82,9 +83,12 @@ go_test(
     tags = ["cpu:3"],  # keep
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/tablecopytest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",

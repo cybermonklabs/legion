@@ -141,6 +141,8 @@ func TestAFilledPostPassesLateCopiedProtectionThroughItsCanonicalEdges(t *testin
 			`where comment_id = '` + closurePost + `' and block_id = 'closure'`, alpha, widened, []any{closurePost, blockID}},
 		{"comment_block_texts", "older text of a block", `insert into comment_block_texts (comment_id, block_id, revision, text) values ($1::uuid, 'closure', 1, 'older block')`,
 			`where comment_id = '` + closurePost + `'`, alpha, widened, []any{closurePost}},
+		{"text_editions", "edition", `insert into text_editions (comment_id, place, words_in) values ($1::uuid, 900, 'lost')`,
+			`where comment_id = '` + closurePost + `' and place = 900`, alpha, widened, []any{closurePost}},
 		{"comment_send_request_keys", "send identity", `insert into comment_send_request_keys (comment_id, send_request_key) values ($1::uuid, 'post-closure')`,
 			`where comment_id = '` + closurePost + `'`, alpha, widened, []any{closurePost}},
 		{"comment_acceptances", "acceptance", `insert into comment_acceptances (comment_id) values ($1::uuid)`,

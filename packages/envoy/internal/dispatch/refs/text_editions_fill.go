@@ -334,7 +334,7 @@ func (c *TextEditions) commentAhead(ctx context.Context, tx pgx.Tx, id string) (
 func (c *TextEditions) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (more bool, err error) {
 	var built *builtComment
 	if item.Kind == string(ItemComment) {
-		if built, err = c.commentAhead(ctx, tx, item.ID); err != nil {
+		if built, err = c.commentAhead(ctx, tx, item.ID); err != nil || built == nil {
 			return false, err
 		}
 	}
