@@ -403,6 +403,23 @@ func DropSweptIntakeFailure(ctx context.Context, tx pgx.Tx, failure IntakeFailur
 	return nil
 }
 
+// DropOpenIntakeFailures deletes the open failures of project's consumer and returns them in stream
+// order. It is for a consumer an earlier release read with and no consumer reads with now: no
+// delivery comes to end those failures. A record the consumer gave up stays.
+func DropOpenIntakeFailures(ctx context.Context, tx pgx.Tx, project, consumer string) ([]IntakeFailure, error) {
+	rows, err := tx.Query(ctx, `delete from intake_failures where project = $1 and consumer = $2 and given_up_at is null
+		returning `+intakeGiveUpColumns, project, consumer)
+	if err != nil {
+		return nil, fmt.Errorf("drop the open failures of %s: %w", consumer, err)
+	}
+	dropped, err := pgx.CollectRows(rows, intakeFailureRow)
+	if err != nil {
+		return nil, fmt.Errorf("drop the open failures of %s: %w", consumer, err)
+	}
+	slices.SortFunc(dropped, inStreamOrder)
+	return dropped, nil
+}
+
 func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {
 	storedAt = storedAt.Truncate(time.Microsecond)
 	var held *int64

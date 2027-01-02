@@ -12,8 +12,9 @@ body: |-
   and tells nobody: the daemon drops it at its give-up, or at its first failure where the event
   cannot bring its issue into a Legion tree, and logs only the warning `intake: a failed event that
   names no Legion issue was dropped`. A failed GitHub event is dropped at once the same way: no
-  Legion issue owns one. Any other give-up, such as one of a wake report, keeps its record for an
-  operator, and nobody is told.
+  Legion issue owns one. The failure sweep also drops each open failure that an earlier release
+  left under its GitHub consumer, `legion-go-<project>-github`. Any other give-up, such as one of a
+  wake report, keeps its record for an operator, and nobody is told.
 time: 2026-12-31T07:40:12Z
 custom:
   Issue: INFRA-3570
