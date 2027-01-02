@@ -22,7 +22,7 @@ $$;
 // change of a result's keys. The policies come after it.
 func RowSecuritySupersessionsSQL() (string, error) {
 	classes := contentFinalRegistry()
-	markOnePlan(classes, true)
+	markOnePlan(classes)
 	stamp, err := classes.stampSQL("check_result_supersessions")
 	if err != nil {
 		return "", err

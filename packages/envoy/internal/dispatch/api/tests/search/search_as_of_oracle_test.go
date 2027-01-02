@@ -119,7 +119,7 @@ func cutMainMeaningBody(cut, wordsLists string, scope searchkit.MeaningProjectSc
                 left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
                 left join projects p on p.key = a.project_key, q
                where present_ask.id = `+searchkit.WindowItemUUIDForTest+`
-                 and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, present_ask.answer)
+                 and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, case when present_ask.state = 'answered' then (select held.answer from public.ask_answers held where held.ask_id = present_ask.id) end)
                  and `+refs.VisibleKind("ask", "k.id::text", searchkit.SearchParamForTest(seen))+
 			project("coalesce(i.project_key, p.key)")+searchkit.SearchRowFiltersForTest("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchkit.SearchSinceForTest), *searchkit.SearchWindowLimitForTest()) + `
 ),

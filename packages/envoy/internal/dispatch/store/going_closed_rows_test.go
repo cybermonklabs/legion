@@ -14,11 +14,10 @@ import (
 
 func unplacedRows(request, run string) []string {
 	return []string{
-		`insert into going_requests (id, author, project, words, ends_at)
-			values ('` + request + `', '{"kind":"user","id":"carol"}', 'HOME', 'who holds it?', now() + interval '1 hour')`,
+		`insert into going_requests (id, author, project)
+			values ('` + request + `', '{"kind":"user","id":"carol"}', 'HOME')`,
 		`insert into going_request_sources (request_id, kind, item_id) values ('` + request + `', 'issue', 'HOME-1')`,
 		`insert into going_request_posts (request_id, comment_id) values ('` + request + `', '9d000000-0000-4000-8000-0000000000cc')`,
-		`insert into going_events (request_id, sequence, name, data) values ('` + request + `', 1, 'text', '{"text":"the holder"}')`,
 		`insert into going_runs (id, author_login, words, context, conversation_id, level, mode, state)
 			values ('` + run + `', 'carol', 'what is late?', '{"project":"HOME"}', '` + run + `', 'standard', 'ask', 'done')`,
 		`insert into going_run_steps (run_id, step, kind, body, note) values ('` + run + `', 1, 'tool', '{}', '')`,

@@ -211,7 +211,7 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 				for _, method := range []string{http.MethodPut, http.MethodDelete} {
 					if legacy && method == http.MethodDelete {
 						apitest.SeedExec(t, database, "a legacy ask follower",
-							`insert into ask_followers (ask_id, session_id) values ($1, $2)`, ask, trimmed)
+							`select by_hand.follow($1, $2)`, ask, trimmed)
 					}
 					before := apitest.CountRows(t, database, `select count(*) from events where type like 'ask.follower_%' and payload->>'ask_id' = $1 and payload->>'session_id' = $2`, ask, trimmed)
 					response := apitest.DispatchRequest(t, handler, method, prefix+"/asks/"+ask+"/followers/"+url.PathEscape(sent), nil, "alice")

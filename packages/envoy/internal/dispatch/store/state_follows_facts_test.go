@@ -115,7 +115,10 @@ func (ending askEnding) factsInTwoSQL(ask string, event int) string {
 	return statedSQL(values) + statedSQL(people)
 }
 
-func (ending askEnding) rowSQL(ask string) string {
+func (ending askEnding) rowSQL(ask string) string { return askStateSQL(ask, ending.state) }
+
+// wholeRowSQL writes the row of a schema that still has the answer and the resolution in it.
+func (ending askEnding) wholeRowSQL(ask string) string {
 	answer, resolution := "null", "null"
 	if given := ending.given; given != nil {
 		answer = quotedSQL(`{"user":"` + given.user + `","selected":["Yes"],"text":"` + given.words + `","at":"` + given.at + `"}`)
@@ -148,6 +151,9 @@ type askWriter struct {
 }
 
 var (
+	wholeRowWriter = askWriter{"the whole row", func(ending askEnding, ask string, event int) string {
+		return ending.wholeRowSQL(ask) + ending.peopleSQL(ask) + ending.factsSQL(ask, event)
+	}}
 	rowFirstWriter = askWriter{"the row first", func(ending askEnding, ask string, event int) string {
 		return ending.rowSQL(ask) + ending.peopleSQL(ask) + ending.factsSQL(ask, event)
 	}}
@@ -252,7 +258,7 @@ func statesAfter(t *testing.T, database *Store, writer askWriter) map[string]str
 // row alone starts the search text, the Reply rows and the marks.
 func TestTheStateFollowsItsFactsAsTheReleaseBeforeWroteIt(t *testing.T) {
 	t.Parallel()
-	want := statesAfter(t, openMigratedTestStore(t, asksStateAlone), rowFirstWriter)
+	want := statesAfter(t, openMigratedTestStore(t, asksStateAlone), wholeRowWriter)
 	for _, writer := range askWriters {
 		t.Run(writer.name, func(t *testing.T) {
 			t.Parallel()
@@ -365,7 +371,7 @@ func TestTheStateFollowsItsFactsToTheLastOfTwoEndings(t *testing.T) {
 	}
 }
 
-func TestTheStateFollowsItsFactsWithNoAnswerInTheRow(t *testing.T) {
+func TestTheStateFollowsItsFactsWithNoAnswerBesideThem(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedStateQuestion(t, database)
@@ -374,13 +380,7 @@ func TestTheStateFollowsItsFactsWithNoAnswerInTheRow(t *testing.T) {
 			if err := commitOf(t.Context(), database, askStateSQL(stateAsk, state)+numberedStateSQL(stateAsk, 1000000+event, state)); err != nil {
 				t.Fatal(err)
 			}
-			var held string
-			if err := database.Pool.QueryRow(t.Context(), `select state from asks where id = $1 and answer is null and resolution is null`, stateAsk).Scan(&held); err != nil {
-				t.Fatal(err)
-			}
-			if held != state {
-				t.Errorf("the question is %s, want %s", held, state)
-			}
+			requireAskState(t, database, stateAsk, state)
 		})
 	}
 }

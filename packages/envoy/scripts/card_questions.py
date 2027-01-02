@@ -306,7 +306,8 @@ def load_plan(args):
     re-index deletes their blocks. A delete from refs_forms_owed relays its row into
     refs_one_source_owed, so that queue is cleared after it. The seed's artifact cursor is ended,
     or the next server would seed the loaded documents. --one-source-tables names those tables the
-    database has, since an older build migrates none."""
+    database has, since an older build migrates none. --answers columns puts the state, the answer and
+    the resolution of a question into its row, where a build without the version accessor keeps them."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
     by_kind = {}
     for item in items:
@@ -401,14 +402,28 @@ def load_plan(args):
         on_issue = body.get("issue_key") in rows
         if not on_issue and not (body.get("issue_key") is None and body.get("artifact_id") in loaded_documents):
             continue
-        out.append("insert into asks (id, issue_key, author, question, options, multiple, urgency, state, answer, resolution, "
-                   "created_at, kind, artifact_id, block_id, block_artifact_id) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+        out.append("insert into asks (id, issue_key, author, question, options, multiple, urgency, "
+                   "created_at, kind, artifact_id, block_id, block_artifact_id) values (%s, %s, %s, %s, %s, %s, %s, "
                    "coalesce(%s::timestamptz, now()), 'question', %s, %s, %s);"
                    % (lit(ident), lit(body["issue_key"] if on_issue else None), jsonb(body.get("author") or {}),
                       lit(body.get("question") or ""), jsonb(body.get("options") or []), lit(bool(body.get("multiple"))),
-                      lit(body.get("urgency")), lit(body.get("state")), jsonb(body.get("answer")), jsonb(body.get("resolution")),
-                      lit(body.get("created_at")), "null" if on_issue else document_or_null(body.get("artifact_id")),
+                      lit(body.get("urgency")), lit(body.get("created_at")), "null" if on_issue else document_or_null(body.get("artifact_id")),
                       lit(body.get("block_id")), document_or_null(body.get("block_artifact_id"))))
+        answer, resolution = body.get("answer"), body.get("resolution")
+        if args.answers == "columns":
+            out.append("update asks set state = %s, answer = %s, resolution = %s where id = %s;"
+                       % (lit(body.get("state")), jsonb(answer), jsonb(resolution), lit(ident)))
+        elif answer or resolution:
+            # A step of the plan is an insert, an update or a delete, so it cannot call by_hand.settle, which does the same.
+            facts = "by_hand.answer_of(%s, %s, %s)" % (lit(body.get("state")), jsonb(answer), jsonb(resolution))
+            who = {"kind": "user", "id": answer.get("user")} if answer else resolution.get("actor") or {"kind": "", "id": ""}
+            at = "coalesce(%s::timestamptz, now())" % lit((answer or resolution).get("at"))
+            out.append("insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) "
+                       "select fact.to_kind, fact.to_id, fact.to_kind, 'project', 'live', %s, %s, 0 from %s fact "
+                       "where fact.kind = 'answered_by' on conflict (kind, id) do nothing;" % (at, jsonb(who), facts))
+            out.append("insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) "
+                       "select 'ask', %s, fact.kind, fact.to_kind, fact.to_id, %s, %s, 0 from %s fact;"
+                       % (lit(ident), at, jsonb(who), facts))
 
     if loaded_documents:
         ids = "array[" + ", ".join(lit(ident) for ident in sorted(loaded_documents)) + "]::uuid[]"
@@ -870,6 +885,7 @@ def main():
     reading.add_argument("--out", default=None)
     loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
+    loading.add_argument("--answers", choices=["facts", "columns"], default="facts")
     loading.add_argument("--one-source-tables", nargs="*", default=[])
     planning = commands.add_parser("plan-sql")
     planning.add_argument("--plan", required=True)

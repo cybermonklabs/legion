@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -137,11 +138,18 @@ func (w *nearestWorld) seed(t *testing.T, row nearestRow) string {
 	at := cmp.Or(row.at, w.before.Add(-time.Hour))
 	state := cmp.Or(row.state, "answered")
 	apitest.SeedExec(t, w.database, "a question", `
-		insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution)
-		values ($1::uuid, nullif($2, ''), nullif($3, '')::uuid, '{"kind":"session","id":"session-of-a-test"}', 'Which brush do we use?', $4,
-			case when $4 = 'answered' then jsonb_build_object('user', 'dana@example.com', 'selected', '[]'::jsonb, 'text', 'The wide one.', 'at', $5::text) end,
-			case when $4 = 'resolved' then jsonb_build_object('kind', 'resolved', 'reason', 'The shed is gone.', 'actor', '{"kind":"user","id":"alice"}'::jsonb, 'at', $5::text) end)`,
-		id, row.issue, row.document, state, at.Format(time.RFC3339Nano))
+		insert into asks (id, issue_key, artifact_id, author, question)
+		values ($1::uuid, nullif($2, ''), nullif($3, '')::uuid, '{"kind":"session","id":"session-of-a-test"}', 'Which brush do we use?')`,
+		id, row.issue, row.document)
+	switch state {
+	case "answered":
+		text := "The wide one."
+		facts.Settle(t, w.database.Pool, id, state, model.AskAnswer{User: "dana@example.com", Selected: []string{}, Text: &text, At: at}, nil)
+	case "resolved":
+		facts.Settle(t, w.database.Pool, id, state, nil, model.AskResolution{
+			Kind: "resolved", Reason: "The shed is gone.", Actor: model.Actor{Kind: "user", ID: "alice"}, At: at,
+		})
+	}
 	for number, window := range row.windows {
 		w.store(t, id, number+1, cmp.Or(row.identity, w.embedder.Identity()), window)
 	}

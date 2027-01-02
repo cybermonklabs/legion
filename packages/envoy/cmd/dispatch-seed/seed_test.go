@@ -471,7 +471,7 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 
 func TestSeedOnTheSchemaBeforeTheFillOfAStateRepeatsTheAnswers(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20270102095900))
 	if _, err := database.Pool.Exec(t.Context(), `
 		drop trigger item_state_fill on graph_tuples;
 		alter table asks add constraint asks_resolution_state_check check ((state = 'resolved') = (resolution is not null)),

@@ -18,7 +18,10 @@ _BY_SERVICE = {
     ),
     "postgres_autovacuum": (
         "store_autovacuum_test",
-        ["TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum"],
+        [
+            "TestTheDownFileOfTheNodeKeyOutwaitsARoutineAutovacuum",
+            "TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum",
+        ],
     ),
     "postgres17": (
         "store_builtin_ranker_test",
@@ -54,11 +57,17 @@ _TABLE_CLASSES = [
 
 # keep
 _LEAVING_TABLES = [
+    "TestAShortAnswerIsAskedForMovedWithItsItemAndCancelled",
+    "TestAStepOfADroppedTableKeepsNoKeyFillOpen",
+    "TestCopiesAreDeletedOnceTheGraphHoldsThem",
+    "TestNoCopyIsDeletedThatTheGraphLacks",
+    "TestNoFunctionNamesATableThatAMigrationDropped",
     "TestNoPropagationWritesATableThatLeaves",
+    "TestSearchFindsANewQuestion",
     "TestTheDownFileGivesTwoTablesBackToTheKeyFill",
     "TestTheKeyFillHasNoStepForATableThatLeaves",
     "TestTheStepsOfTwoTablesAreDoneWhereverTheFillStood",
-    "TestTheStepsOfTwoTablesStayDoneAfterEveryMigration",
+    "TestTheStepsOfTwoTablesStayDoneWhileTheTablesStand",
     "TestTwoTablesLeaveTheKeyFill",
 ]
 
@@ -76,14 +85,13 @@ _STATE_FOLLOWS = [
     "TestTheStateFollowsItsFactsWhereTheLowerNumberWaits",
     "TestTheStateFollowsItsFactsWhereTwoWritersMeet",
     "TestTheStateFollowsItsFactsWithAPartForTheNamedSnoozerAlone",
-    "TestTheStateFollowsItsFactsWithNoAnswerInTheRow",
+    "TestTheStateFollowsItsFactsWithNoAnswerBesideThem",
     "TestTheStateFollowsItsFactsWithOneWrite",
     "TestTheStateFollowsItsFactsWithTheAnswerOfTheView",
     "TestTheStateFollowsItsFactsWithTheHighestNumber",
 ]
 
 _ONE_SOURCE = [
-    "TestAShortAnswerWithoutWordsGetsTheSameRowKeys",
     "TestEachCopiedColumn",
     "TestOneSourceFactsAreReadyWhereTheGuidesQueryAnswersZero",
     "TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges",

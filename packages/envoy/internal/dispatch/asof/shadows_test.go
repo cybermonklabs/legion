@@ -24,7 +24,7 @@ var shadowedTables = []string{
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"check_result_supersessions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
-	"ask_followers", "ask_follows", "comment_deliveries", "graph_tuples",
+	"ask_follows", "comment_deliveries", "graph_tuples",
 	"pull_request_heads", "merge_window_repositories", "workflow_task_slots", "workflow_tuples", "workflow_nodes",
 	"workflow_task_pull_requests", "workflow_run_reports", "workflow_run_launches",
 }
@@ -297,7 +297,7 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.exec(`insert into asks (id, issue_key, author, question, options, created_at) values ($1, 'ASOF-1', $2, 'Ship it?', $3, $4)`,
 		askID, w.encode(ask.Author), w.encode(ask.Options), made)
 	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""), made)
-	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-1', $2)`, askID, made)
+	w.exec(`select by_hand.follow($1, 's-1', $2)`, askID, made)
 	w.exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ('ask', $1, 'answer_state', 'value', 'open', $2, $3, 0),
 			('priority', 'asof-priority', 'title', 'value', 'Ship', $2, $3, 0),
@@ -310,7 +310,7 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.exec(`insert into comments (id, issue_key, author, body, ask_id, turn, created_at) values ($1, 'ASOF-1', $2, $3, $4, 'human', $5)`,
 		replyID, w.encode(reply.Author), reply.Body, askID, reply.CreatedAt.Add(time.Millisecond))
 	w.event(issueOwned(key), "comment.created", reply.Author, commentPayload(reply), reply.CreatedAt)
-	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-2', $2)`, askID, reply.CreatedAt)
+	w.exec(`select by_hand.follow($1, 's-2', $2)`, askID, reply.CreatedAt)
 	w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, created_at)
 		values ($1, 'session:s-3', 1, 'btw', 's-3', 'envelope-1', 'sent', $2)`, replyID, reply.CreatedAt)
 	sessionID := "s-3"

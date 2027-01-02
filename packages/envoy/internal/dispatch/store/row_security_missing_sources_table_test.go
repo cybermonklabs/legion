@@ -63,7 +63,7 @@ var unstoredItems = map[string]columnValues{
 	"components":            {"project_key": "KXB", "id": "comp9", "title": "late"},
 	"projects":              {"key": "KXC", "name": "late", "default_assignee": "owner@example.com"},
 	"agent_sessions":        {"id": unstoredAgent, "project_key": "KXB", "placed_by_broker": true},
-	"going_requests":        {"id": unstoredID, "project": "KXB", "words": "late"},
+	"going_requests":        {"id": unstoredID, "project": "KXB"},
 	"going_runs":            {"id": unstoredID, "author_login": unstoredLogin, "words": "late", "context": columnValues{"project": "KXB"}},
 	"going_plans":           {"run_id": unstoredRowID(42), "plan": 9},
 	"going_plan_rows":       {"run_id": unstoredRowID(42), "plan": 1, "row": 9},
@@ -87,7 +87,7 @@ func storedBeforehand() []tableRow {
 		add("messages", columnValues{"id": unstoredRowID(31 + at), "issue_key": issue, "body": "stored"})
 		add("going_runs", columnValues{"id": unstoredRowID(41 + at), "author_login": unstoredLogin, "words": "stored", "context": columnValues{"project": project}})
 		add("going_plans", columnValues{"run_id": unstoredRowID(41 + at), "plan": 1})
-		add("going_requests", columnValues{"id": unstoredRowID(51 + at), "project": project, "words": "stored"})
+		add("going_requests", columnValues{"id": unstoredRowID(51 + at), "project": project})
 		add("check_results", columnValues{"id": unstoredRowID(65 + at), "issue_key": issue, "verdict": "pass"})
 	}
 	return append(rows, tableRow{"events", columnValues{"id": 101, "issue_key": "KXA-1", "seq": 1, "type": "issue.updated", "payload": columnValues{}}})
@@ -111,7 +111,6 @@ const (
 	heldByKey   = "a foreign key holds the item, and only this test drops it"
 	ownQuestion = "it is the person's own question and copies no item; the server checks only the form of the key"
 	storedFirst = "each writer stores the item first, in the same transaction"
-	tableLeaves = "a later release drops the table, no reader is answered from it, and a row lives for an hour"
 )
 
 var linksWithTheirOwnRule = []string{"block_refs", "graph_tuples", "refs", "workflow_tuples"}
@@ -271,11 +270,9 @@ func unstoredSources(tables []string) []unstoredSource {
 	for _, item := range []struct{ kind, id, source string }{{"issue", unstoredIssue, "issues"}, {"document", unstoredID, "artifacts"}, {"comment", unstoredID, "comments"}, {"ask", unstoredID, "asks"}, {"message", unstoredID, "messages"}} {
 		add("search_items", "its "+item.kind, columnValues{"kind": item.kind, "id": item.id}, item.source)
 		add("going_request_sources", "its "+item.kind, columnValues{"request_id": unstoredRowID(51), "kind": item.kind, "item_id": item.id}, item.source)
-		add("going_events", "the "+item.kind+" that it shows", columnValues{"request_id": unstoredRowID(51), "name": "item", "data": columnValues{"kind": item.kind, "id": item.id}}, item.source)
 	}
 	add("going_request_sources", "its session", columnValues{"request_id": unstoredRowID(51), "kind": "session", "item_id": unstoredAgent}, "agent_sessions").closedBeforeSource = true
 	add("going_request_sources", "its project", columnValues{"request_id": unstoredRowID(51), "kind": "project", "item_id": "KXC"}, "projects").closedBeforeSource = true
-	excused(add("going_events", "the sources of an answer", columnValues{"request_id": unstoredRowID(51), "name": "delta", "data": columnValues{"text": "words"}}, "going_request_sources"), tableLeaves)
 	for _, window := range []struct{ kind, owner, source string }{
 		{"document_block", unstoredID, "artifacts"}, {"comment_block", "comment/" + unstoredID, "comments"}, {"message_block", "message/" + unstoredID, "messages"}, {"ask_part", "ask/" + unstoredID, "asks"},
 	} {
@@ -297,9 +294,9 @@ func unstoredSources(tables []string) []unstoredSource {
 		}
 	}
 
-	request := columnValues{"id": unstoredRowID(78), "project": "KXA", "words": "words"}
-	excused(add("going_requests", "a project", columnValues{"project": "KXC", "words": "words"}, "projects"), ownQuestion)
-	add("going_requests", "its writer", columnValues{"author": agentOf(unstoredAgent), "words": "words"}, "agent_sessions")
+	request := columnValues{"id": unstoredRowID(78), "project": "KXA"}
+	excused(add("going_requests", "a project", columnValues{"project": "KXC"}, "projects"), ownQuestion)
+	add("going_requests", "its writer", columnValues{"author": agentOf(unstoredAgent)}, "agent_sessions")
 	posted := add("going_requests", "its posts", request, "comments")
 	posted.source, posted.follows = tableRow{"going_request_posts", columnValues{"request_id": unstoredRowID(78), "comment_id": unstoredRowID(12)}}, true
 	sourced := add("going_requests", "its sources", request, "issues")

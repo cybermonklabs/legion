@@ -133,15 +133,18 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 		name   string
 		insert string
 		args   []any
+		then   func(t *testing.T, database *store.Store)
 		want   func(t *testing.T) ([]graphstore.Node, []graphstore.Tuple)
 	}{
 		{
 			name: "an answered question of a document that quotes another, with a follower",
-			insert: `with asked as (
-					insert into asks (id, artifact_id, anchor, author, question, state, answer, created_at)
-					values ($1, $2, jsonb_build_object('artifact_id', $3::text), $4, 'Which one?', 'answered', $5, $6) returning id)
-				insert into ask_followers (ask_id, session_id, since) select id, 's-reader', $7 from asked`,
-			args: []any{handID, handNotes, handSpec, encoded(t, handSession), encoded(t, answer), handAt, handEndedAt},
+			insert: `insert into asks (id, artifact_id, anchor, author, question, created_at)
+				values ($1, $2, jsonb_build_object('artifact_id', $3::text), $4, 'Which one?', $5)`,
+			args: []any{handID, handNotes, handSpec, encoded(t, handSession), handAt},
+			then: func(t *testing.T, database *store.Store) {
+				facts.Settle(t, database.Pool, handID, "answered", answer, nil)
+				facts.FollowAskSince(t, database.Pool, handID, "s-reader", handEndedAt)
+			},
 			want: func(t *testing.T) ([]graphstore.Node, []graphstore.Tuple) {
 				nodes, facts := question(handSession, "HAND", nil, graphstore.AskPlaces{Anchor: "HAND-1/spec", Owner: "HAND/notes"})
 				nodes, facts = ended(t, nodes, facts, asks.StateAnswered, &answer, nil, model.Actor{Kind: "user", ID: "Carol", Act: act}, handEndedAt)
@@ -151,12 +154,13 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 			},
 		},
 		{
-			name: "an answer without words that chose nothing, and the author as follower",
-			insert: `with asked as (
-					insert into asks (id, issue_key, author, question, state, answer, created_at)
-					values ($1, 'HAND-1', $2, 'Which one?', 'answered', $3, $4) returning id)
-				insert into ask_followers (ask_id, session_id, since) select id, 's-worker', $4 from asked`,
-			args: []any{handID, encoded(t, handSession), encoded(t, plain), handAt},
+			name:   "an answer without words that chose nothing, and the author as follower",
+			insert: `insert into asks (id, issue_key, author, question, created_at) values ($1, 'HAND-1', $2, 'Which one?', $3)`,
+			args:   []any{handID, encoded(t, handSession), handAt},
+			then: func(t *testing.T, database *store.Store) {
+				facts.Settle(t, database.Pool, handID, "answered", plain, nil)
+				facts.FollowAskSince(t, database.Pool, handID, "s-worker", handAt)
+			},
 			want: func(t *testing.T) ([]graphstore.Node, []graphstore.Tuple) {
 				nodes, facts := question(handSession, "HAND", nil, graphstore.AskPlaces{})
 				nodes, facts = ended(t, nodes, facts, asks.StateAnswered, &plain, nil, model.Actor{Kind: "user", ID: "carol"}, plain.At)
@@ -165,9 +169,12 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 		},
 		{
 			name: "a declined question in a block",
-			insert: `insert into asks (id, issue_key, block_id, block_artifact_id, author, question, state, resolution, created_at)
-				values ($1, 'HAND-1', 'q1', $2, $3, 'Which one?', 'resolved', $4, $5)`,
-			args: []any{handID, handSpec, encoded(t, handPerson), encoded(t, declined), handAt},
+			insert: `insert into asks (id, issue_key, block_id, block_artifact_id, author, question, created_at)
+				values ($1, 'HAND-1', 'q1', $2, $3, 'Which one?', $4)`,
+			args: []any{handID, handSpec, encoded(t, handPerson), handAt},
+			then: func(t *testing.T, database *store.Store) {
+				facts.Settle(t, database.Pool, handID, "resolved", nil, declined)
+			},
 			want: func(t *testing.T) ([]graphstore.Node, []graphstore.Tuple) {
 				nodes, facts := question(handPerson, "HAND", nil, graphstore.AskPlaces{Anchor: "HAND-1/spec", Document: "HAND-1/spec"})
 				return ended(t, nodes, facts, asks.StateResolved, nil, &declined, declined.Actor, handEndedAt)
@@ -205,6 +212,9 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 			if _, err := byHand.Pool.Exec(t.Context(), row.insert, row.args...); err != nil {
 				t.Fatalf("insert the row: %v", err)
 			}
+			if row.then != nil {
+				row.then(t, byHand)
+			}
 			nodes, stated := row.want(t)
 			if err := pgx.BeginFunc(t.Context(), byServer.Pool, func(tx pgx.Tx) error {
 				return graphstore.Write(t.Context(), tx, nodes, stated)
@@ -215,8 +225,7 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 			var unnamed int
 			if err := byHand.Pool.QueryRow(t.Context(), `
 				select count(*) from (
-					select id::text, node_kind, node_address from asks union all select id::text, node_kind, node_address from comments
-					union all select ask_id::text, node_kind, node_address from ask_followers) held (id, kind, address)
+					select id::text, node_kind, node_address from asks union all select id::text, node_kind, node_address from comments) held (id, kind, address)
 				where kind is null or address is distinct from id`).Scan(&unnamed); err != nil || unnamed != 0 {
 				t.Errorf("%d rows do not name their node (%v), want none", unnamed, err)
 			}
@@ -229,10 +238,10 @@ func TestAHandWrittenRowOfAnAnswerSaysWhoActedForThePerson(t *testing.T) {
 	database := openHandWritten(t)
 	act := model.ActorAct{Session: "s-worker", SessionProven: true, Agent: model.ActAgentCommandBar}
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into asks (id, issue_key, author, question, state, answer) values ($1, 'HAND-1', '{"kind":"user","id":"alice"}', 'Which one?', 'answered', $2)`,
-		handID, encoded(t, model.AskAnswer{User: "carol", At: handEndedAt, Act: &act})); err != nil {
-		t.Fatalf("insert the answered question: %v", err)
+		insert into asks (id, issue_key, author, question) values ($1, 'HAND-1', '{"kind":"user","id":"alice"}', 'Which one?')`, handID); err != nil {
+		t.Fatalf("insert the question: %v", err)
 	}
+	facts.Settle(t, database.Pool, handID, "answered", model.AskAnswer{User: "carol", At: handEndedAt, Act: &act}, nil)
 	var stated string
 	if err := database.Pool.QueryRow(t.Context(), `
 		select to_id from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'answer_act' and to_kind = 'value' and asserted`,
@@ -255,7 +264,6 @@ func TestAHandWrittenRowGetsANodeUnlessItsStatementNamesOne(t *testing.T) {
 	for _, insert := range []string{
 		`insert into comments (id, issue_key, author, body, node_kind, node_address) values ($1, 'HAND-1', '{"kind":"user","id":"alice"}', 'Here.', null, null)`,
 		`insert into asks (id, issue_key, author, question, node_kind, node_address) values ($1, 'HAND-1', '{"kind":"user","id":"alice"}', 'Which one?', null, null)`,
-		`insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1, 's-reader', null, null)`,
 	} {
 		if _, err := tx.Exec(t.Context(), insert, handID); err != nil {
 			t.Fatalf("%s: %v", insert, err)
@@ -406,13 +414,14 @@ func TestAHandWrittenRowChangedByHandIsAsIfInsertedSo(t *testing.T) {
 	t.Parallel()
 	changed, inserted := openHandWrittenQuestion(t), openHandWritten(t)
 	facts.SetAuthor(t, changed.Pool, "ask", handID, handSession)
-	answer := encoded(t, model.AskAnswer{User: "Carol", Selected: []string{"Yes"}, At: handEndedAt.Add(time.Hour)})
-	facts.ExecItems(t, changed.Pool, `update asks set created_at = $2, artifact_id = $3, state = 'answered', answer = $4 where id = $1`,
-		handID, handEndedAt, handUpload, answer)
+	facts.ExecItems(t, changed.Pool, `update asks set created_at = $2, artifact_id = $3 where id = $1`, handID, handEndedAt, handUpload)
 	if _, err := inserted.Pool.Exec(t.Context(), `
-		insert into asks (id, artifact_id, author, question, created_at, state, answer) values ($1, $2, $3, 'Which one?', $4, 'answered', $5)`,
-		handID, handUpload, encoded(t, handSession), handEndedAt, answer); err != nil {
+		insert into asks (id, artifact_id, author, question, created_at) values ($1, $2, $3, 'Which one?', $4)`,
+		handID, handUpload, encoded(t, handSession), handEndedAt); err != nil {
 		t.Fatalf("insert the question: %v", err)
+	}
+	for _, database := range []*store.Store{changed, inserted} {
+		facts.Settle(t, database.Pool, handID, "answered", model.AskAnswer{User: "Carol", Selected: []string{"Yes"}, At: handEndedAt.Add(time.Hour)}, nil)
 	}
 	of := func(graph []string) []string {
 		return slices.DeleteFunc(graph, func(row string) bool {
@@ -428,20 +437,17 @@ func TestAHandWrittenRowChangedByHandIsAsIfInsertedSo(t *testing.T) {
 func TestAHandWrittenRowIsFollowedAndUnfollowed(t *testing.T) {
 	t.Parallel()
 	database := openHandWrittenQuestion(t)
-	follows := func() (rows int, stated bool) {
+	follows := func() bool {
 		t.Helper()
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from ask_followers where ask_id = $1 and session_id = 's-reader'`, handID).Scan(&rows); err != nil {
-			t.Fatalf("count the followers: %v", err)
-		}
-		return rows, slices.Contains(currentFacts(t, database), "followed_by session s-reader")
+		return slices.Contains(currentFacts(t, database), "followed_by session s-reader")
 	}
 	facts.FollowAsk(t, database.Pool, handID, "s-reader")
-	if rows, stated := follows(); rows != 1 || !stated {
-		t.Errorf("a session that follows has %d rows and the graph says so: %t, want 1 and true", rows, stated)
+	if !follows() {
+		t.Error("the graph does not say that a session follows the question, want it to")
 	}
 	facts.UnfollowAsk(t, database.Pool, handID, "s-reader")
-	if rows, stated := follows(); rows != 0 || stated {
-		t.Errorf("a session that follows no more has %d rows and the graph says so: %t, want 0 and false", rows, stated)
+	if follows() {
+		t.Error("the graph says that a session that follows no more follows the question")
 	}
 }
 

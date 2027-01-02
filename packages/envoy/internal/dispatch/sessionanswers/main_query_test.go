@@ -58,12 +58,12 @@ const mainQuery = `
 	       false as mentioned, false as in_comment_thread, false as on_document,
 	       false as replies_to_session,
 	       ((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1)) as owns,
+	       or exists (select 1 from ask_follows f where f.ask_id = a.id and f.session_id = $1)) as owns,
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
 	join asks a on a.id::text = x.id
-	cross join lateral (select case when a.node_kind is null then a.answer when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
+	cross join lateral (select case when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
 			from graph_tuples t
 			where t.from_kind = 'ask' and t.from_id = a.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
 			order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered' then jsonb_build_object(
@@ -97,7 +97,7 @@ const mainQuery = `
 	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
 	       false,
 	       ((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1)),
+	       or exists (select 1 from ask_follows f where f.ask_id = a.id and f.session_id = $1)),
 	       '',
 	       false
 	from comment_ids x
@@ -248,7 +248,7 @@ const mainQuery = `
 	       false, false, false,
 	       false,
 	       ((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1)),
+	       or exists (select 1 from ask_follows f where f.ask_id = a.id and f.session_id = $1)),
 	       '',
 	       false
 	from decline_ids x
@@ -323,31 +323,19 @@ const mainCutQuery = `
 	       false as mentioned, false as in_comment_thread, false as on_document,
 	       false as replies_to_session,
 	       ((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1)) as owns,
+	       or exists (select 1 from ask_follows f where f.ask_id = a.id and f.session_id = $1)) as owns,
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
 	join asks a on a.id::text = x.id
-	cross join lateral (select case when a.node_kind is null then a.answer when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = a.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered' then jsonb_build_object(
-			'user', (select f.to_id from (select distinct on (t.to_kind, t.to_id) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = a.id::text and t.kind = 'answered_by' and t.to_kind <> 'value'
-			order by t.to_kind, t.to_id, t.seq desc) f where f.asserted limit 1 offset 0),
-			'selected', coalesce(((select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = a.id::text and t.kind = 'selected' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0))::jsonb, '[]'::jsonb),
-			'text', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = a.id::text and t.kind = 'answer' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0),
-			'at', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = a.id::text and t.kind = 'answered_at' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0)) end as answer) n
+	cross join lateral (
+		select case when s.payload->>'state' = 'answered' then s.payload->'answer' end as answer
+		from (select e.payload from public.events e
+			where e.payload->>'id' = a.id::text
+			  and e.type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed')
+			  and e.created_at <= $4::timestamptz
+			order by e.id desc limit 1) s
+	) n
 	left join issues i on i.key = a.issue_key
 	left join lateral (
 		select project_key from public.issues where i.key is null and key = a.issue_key offset 0
@@ -368,7 +356,7 @@ const mainCutQuery = `
 	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
 	       false,
 	       ((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1)),
+	       or exists (select 1 from ask_follows f where f.ask_id = a.id and f.session_id = $1)),
 	       '',
 	       false
 	from comment_ids x
@@ -528,7 +516,7 @@ const mainCutQuery = `
 	       false, false, false,
 	       false,
 	       ((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
-	       or exists (select 1 from ask_followers f where f.ask_id = a.id and f.session_id = $1)),
+	       or exists (select 1 from ask_follows f where f.ask_id = a.id and f.session_id = $1)),
 	       '',
 	       false
 	from decline_ids x

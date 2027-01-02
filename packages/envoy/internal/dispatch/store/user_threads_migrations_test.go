@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -56,10 +58,9 @@ func TestUserThreadsTriggersKeepEachRow(t *testing.T) {
 		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'On it.', $1)
 		returning id::text`, comment)
 	ask := insertReturningID(t, store, `
-		insert into asks (issue_key, author, question, state, answer)
-		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which?', 'answered',
-			jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'at', now() - interval '1 hour'))
+		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which?')
 		returning id::text`)
+	facts.Settle(t, store.Pool, ask, "answered", model.AskAnswer{User: "alice", Selected: []string{}, At: databaseNow(t, store.Pool).Add(-time.Hour)}, nil)
 	insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, ask_id) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Thanks.', $1)
 		returning id::text`, ask)
@@ -139,9 +140,7 @@ func TestUserThreadsTriggersKeepEachRow(t *testing.T) {
 	if row, _ := readUserThread(t, store, "alice", ask); !row.unread {
 		t.Fatalf("answered ask after a session reply: %+v, want unread", row)
 	}
-	facts.ExecItems(t, store.Pool, `
-		update asks set answer = jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'at', $2::timestamptz) where id = $1
-	`, ask, databaseNow(t, store.Pool))
+	facts.Settle(t, store.Pool, ask, "answered", model.AskAnswer{User: "alice", Selected: []string{}, At: databaseNow(t, store.Pool)}, nil)
 	if row, _ := readUserThread(t, store, "alice", ask); row.unread {
 		t.Fatalf("after alice changes her answer: %+v, want read", row)
 	}
@@ -162,10 +161,9 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 		t.Fatalf("seed issue: %v", err)
 	}
 	ask := insertReturningID(t, store, `
-		insert into asks (issue_key, author, question, state, answer)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which region?', 'answered',
-			jsonb_build_object('user', 'bob', 'selected', '["eu-west-1"]'::jsonb, 'at', now() - interval '1 hour'))
+		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which region?')
 		returning id::text`)
+	facts.Settle(t, store.Pool, ask, "answered", model.AskAnswer{User: "bob", Selected: []string{"eu-west-1"}, At: databaseNow(t, store.Pool).Add(-time.Hour)}, nil)
 	for _, login := range []string{"alice", "bob"} {
 		if row, ok := readUserThread(t, store, login, ask); !ok || row.unread {
 			t.Fatalf("%s's row of the answered ask: %+v (found %v), want read", login, row, ok)
@@ -175,10 +173,7 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 		t.Fatalf("alice's row of the answered ask: %+v, want it to name the answer (the ask)", row)
 	}
 
-	facts.ExecItems(t, store.Pool, `
-		update asks set answer = jsonb_build_object('user', 'bob', 'selected', '["us-east-1"]'::jsonb, 'at', clock_timestamp())
-		where id = $1
-	`, ask)
+	facts.Settle(t, store.Pool, ask, "answered", model.AskAnswer{User: "bob", Selected: []string{"us-east-1"}, At: databaseNow(t, store.Pool)}, nil)
 	if row, _ := readUserThread(t, store, "alice", ask); !row.unread || row.lastReplyID == nil || *row.lastReplyID != ask {
 		t.Fatalf("alice's row after bob's new answer: %+v, want unread naming the ask", row)
 	}

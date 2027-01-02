@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -291,9 +292,10 @@ func TestARowThatNamesAMessageNamesItsComment(t *testing.T) {
 	b.want("the key of the send", "send-1", `select send_request_key from comment_send_request_keys where comment_id = $1`, id)
 	b.exec(`insert into item_person_mentions (message_id, login, writer) values ($1, 'alice', '{"kind":"session","id":"s1"}')`, id)
 	b.want("the person it names", "alice", `select login from item_person_mentions where comment_id = $1`, id)
-	facts.Exec(t, b.database.Pool, `with request as (insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"user","id":"alice"}', 'BRIDGE', 'words', now() + interval '1 day') returning id)
-		insert into going_request_posts (request_id, message_id) select id, $1 from request`, id)
+	request := facts.AddRequest(t, b.database.Pool, facts.Request{
+		Author: `{"kind":"user","id":"alice"}`, Project: "BRIDGE", Words: "words", CreatedAt: time.Now(), EndsAt: time.Now().Add(24 * time.Hour),
+	})
+	b.exec(`insert into going_request_posts (request_id, message_id) values ($1, $2)`, request, id)
 	b.want("the source of a side question", "true",
 		`select c.request_id = m.request_id from going_request_posts c, going_request_posts m where c.comment_id = $1 and m.message_id = $1`, id)
 	b.exec(`with ask as (insert into asks (issue_key, author, question) values ('BRIDGE-1', '{"kind":"session","id":"s1"}', 'Ship it?') returning id)
