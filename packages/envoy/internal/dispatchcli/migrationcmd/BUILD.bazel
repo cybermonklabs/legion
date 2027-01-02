@@ -4,6 +4,9 @@ go_library(
     name = "migrationcmd",
     srcs = [
         "add.go",
+        "doc_read.go",
+        "handoff_read.go",
+        "oldargs.go",
         "retired.go",
         "rows.go",
     ],
@@ -20,6 +23,7 @@ go_test(
     name = "migrationcmd_test",
     srcs = [
         "add_test.go",
+        "hidden_leaves_test.go",
         "plan_lines_test.go",
         "retired_test.go",
         "rows_test.go",

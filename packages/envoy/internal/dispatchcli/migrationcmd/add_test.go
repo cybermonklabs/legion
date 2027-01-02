@@ -59,8 +59,8 @@ func TestAddMigratesTheRows(t *testing.T) {
 }
 
 // TestAddHiddenLeaves: Add registers a hidden root leaf for each of the eleven INFRA-10520
-// commands, which takes every word as an operand, needs no right, has no tool and so no step,
-// and refuses with the command's own plan line.
+// commands, doc-read and handoff-read, which takes every word as an operand, needs no right, has
+// no tool and so no step; each of the eleven refuses with its own plan line.
 func TestAddHiddenLeaves(t *testing.T) {
 	r := added()
 	var names []string
@@ -83,10 +83,7 @@ func TestAddHiddenLeaves(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	var want []string
-	for name := range planNamedLines {
-		want = append(want, name)
-	}
+	want := hiddenLeafNames()
 	slices.Sort(want)
 	if !slices.Equal(names, want) {
 		t.Fatalf("hidden leaves %v, want %v", names, want)
