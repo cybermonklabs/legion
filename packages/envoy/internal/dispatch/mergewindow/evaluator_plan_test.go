@@ -505,8 +505,15 @@ func TestAWaitingHeadBesideACapWaitReplacesAGiveWayWithNoFailure(t *testing.T) {
 			if len(creates) != 0 || len(patches) != 1 || waiting != 0 {
 				t.Fatalf("while %q is missing the plan creates %+v, patches %+v and counts %d waiting, want one patch of the give-way", fact, creates, patches, waiting)
 			}
-			if got := patches[0].verdict; got.Conclusion != unreadConclusion || got.Title != v.Title {
+			got := patches[0].verdict
+			if got.Conclusion != unreadConclusion || got.Title != v.Title {
 				t.Fatalf("while %q is missing the plan patches the give-way to %s %q, want %s %q", fact, got.Conclusion, got.Title, unreadConclusion, v.Title)
+			}
+			patched := map[string]verdictRow{v.Head: {id: 17, conclusion: got.Conclusion, title: got.Title, summary: patches[0].summary, confirmed: true}}
+			v.waitsFor = nil
+			creates, patches, _, _, _ = planPosts([]HeadVerdict{v}, patched, nil, nil)
+			if len(creates) != 1 || len(patches) != 0 || creates[0].verdict.Conclusion != "failure" {
+				t.Fatalf("once %q is read the plan creates %+v and patches %+v over the patched run, want one failure run", fact, creates, patches)
 			}
 		})
 	}
