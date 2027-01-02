@@ -71,7 +71,11 @@ func (s *Service) previewSuggestion(ctx context.Context, artifactID, quote, repl
 	if pmdoc.NewPlaceFinder(valid.QuoteFinder(), nil).HoldsUnread(match) {
 		return "", "", "", &ErrInvalidOp{Field: "quote", Reason: refusedUnshown + "; quote text without it"}
 	}
-	next, err := acceptedSuggestionTree(valid, match, "", pmdoc.LineFeeds(replacement))
+	with, err := suggestedText(valid, quote, pmdoc.LineFeeds(replacement), occurrence)
+	if err != nil {
+		return "", "", "", err
+	}
+	next, err := acceptedSuggestionTree(valid, match, "", with)
 	if err != nil {
 		return "", "", "", err
 	}

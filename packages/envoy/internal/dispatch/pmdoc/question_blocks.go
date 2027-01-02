@@ -66,14 +66,8 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 		lines[index] = strings.TrimSuffix(line, "\r")
 	}
 	start, unclosed := frontMatterEnd(lines)
-	scan := &blockScan{
-		lines:               lines[start:],
-		unclosedFrontMatter: unclosed,
-		blocks:              []QuestionBlock{},
-		seen:                map[string]struct{}{},
-		waitingTypes:        active.Load().waitingTypes,
-		readAnswers:         answers,
-	}
+	scan := newBlockScan(lines[start:])
+	scan.unclosedFrontMatter, scan.readAnswers = unclosed, answers
 	if answers {
 		scan.starts = starts[start:]
 	}
@@ -85,6 +79,15 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 		scan.readLine(document, &line)
 	}
 	return scan
+}
+
+func newBlockScan(lines []string) *blockScan {
+	return &blockScan{
+		lines:        lines,
+		blocks:       []QuestionBlock{},
+		seen:         map[string]struct{}{},
+		waitingTypes: active.Load().waitingTypes,
+	}
 }
 
 func frontMatterEnd(lines []string) (end int, unclosed bool) {
@@ -229,6 +232,13 @@ func (line *scanLine) skip(columns int) {
 func (line *scanLine) advanceTo(index int) {
 	line.start = line.columnAt(index)
 	line.pos, line.column = index, line.start
+}
+
+func (line *scanLine) rest() string {
+	if line.column <= line.start || line.pos == len(line.text) {
+		return line.text[line.pos:]
+	}
+	return strings.Repeat(" ", nextColumn(line.start, line.text[line.pos])-line.column) + line.text[line.pos+1:]
 }
 
 func (line *scanLine) takeAll() {
