@@ -793,6 +793,27 @@ func (w *writer) misplaced(e *edges, text string, change span, upload bool) bool
 	return e.first.inner < change.from && change.to <= e.last.inner
 }
 
+// sameChange holds a change that is made from a piece against the same one of the whole block. In a
+// text as it was typed a piece leaves the rest as it stands and the whole block spells it anew, so
+// both texts are read and written once more before they are compared.
+func sameChange(engine *mdengine.Engine, cut, whole writtenBlock, typed bool, notes []string) (texts, blocks bool) {
+	blocks = cut.block.Equal(whole.block)
+	if cut.text == whole.text || !typed {
+		return cut.text == whole.text, blocks
+	}
+	var again [2]writtenBlock
+	for index, text := range []string{cut.text, whole.text} {
+		got, err := ask(engine, request{Op: "upload", Parts: []part{{Markdown: text, Footnotes: notes}}})
+		if err != nil {
+			return false, blocks
+		}
+		if again[index], err = placed(got.Parts[0]); err != nil {
+			return false, blocks
+		}
+	}
+	return again[0].text == again[1].text && again[0].block.Equal(again[1].block), blocks
+}
+
 // compareBlocks changes generated blocks at any place, inside marks too, and holds what the engine
 // answers from a piece against what it answers from the whole block. One of six blocks is stored in
 // the Go copy's spelling. If moved, the borders of the windows are put where they do not
@@ -928,12 +949,7 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 					t.several++
 				}
 				if cutErr == nil && wholeErr == nil {
-					same := cut.text == whole.text
-					if goSpelled {
-						as, err := canonical(cut.text, notes)
-						same = err == nil && as.text == whole.text && as.block.Equal(whole.block)
-					}
-					if same && whole.block.Equal(cut.block) {
+					if texts, blocks := sameChange(engine, cut, whole, goSpelled, notes); texts && blocks {
 						continue
 					}
 				}

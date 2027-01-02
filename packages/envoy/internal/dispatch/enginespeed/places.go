@@ -34,8 +34,9 @@ func placeReads(engine *mdengine.Engine, block *pmdoc.Node, number int, text str
 // placeTally counts what the search finds for the paragraphs of one kind of block.
 type placeTally struct {
 	paragraphs, found, twins, border, wrong int
-	// changes, pieces and differ are of the paragraphs whose place has another border.
-	changes, pieces, differ int
+	// changes, pieces, differ and trees are of the paragraphs whose place has another border. trees
+	// counts the answers whose block differs, whatever their text.
+	changes, pieces, differ, trees int
 }
 
 // comparePlaces puts other words into the place that the search finds for each paragraph of generated
@@ -89,7 +90,7 @@ func comparePlaces(engine *mdengine.Engine, count int, seed uint64, show int, on
 				case right && inside:
 				case inside:
 					t.border++
-					w.changeAt(engine, &t, made, p, place, notes, show)
+					w.changeAt(engine, &t, made, p, place, one.asMade, notes, show)
 				default:
 					if t.wrong++; t.wrong <= show {
 						fmt.Printf("DIFFERS the place of paragraph %d: %q\n--- stored\n%s\n", number, made.text[place.from:place.to], made.text)
@@ -97,12 +98,12 @@ func comparePlaces(engine *mdengine.Engine, count int, seed uint64, show int, on
 				}
 			}
 		}
-		fmt.Printf("PLACES %s: paragraphs %d, found %d, whose words stand elsewhere too %d, of another paragraph %d, with another border %d: changes there %d, from pieces %d, differ %d\n", one.name, t.paragraphs, t.found, t.twins, t.wrong, t.border, t.changes, t.pieces, t.differ)
+		fmt.Printf("PLACES %s: paragraphs %d, found %d, whose words stand elsewhere too %d, of another paragraph %d, with another border %d: changes there %d, from pieces %d, differ %d, in the block %d\n", one.name, t.paragraphs, t.found, t.twins, t.wrong, t.border, t.changes, t.pieces, t.differ, t.trees)
 	}
 }
 
 // changeAt makes edits and uploads in one paragraph, and holds those from pieces against the whole block.
-func (w *writer) changeAt(engine *mdengine.Engine, t *placeTally, made writtenBlock, p *paragraphAt, place span, notes []string, show int) {
+func (w *writer) changeAt(engine *mdengine.Engine, t *placeTally, made writtenBlock, p *paragraphAt, place span, typed bool, notes []string, show int) {
 	for _, op := range []string{"edit blocks", "upload blocks"} {
 		for range 3 {
 			within := span{p.start, p.start + sizeOf(p.node) - 2}
@@ -133,8 +134,14 @@ func (w *writer) changeAt(engine *mdengine.Engine, t *placeTally, made writtenBl
 			t.pieces++
 			change.uncut = true
 			whole, err := changeBlock(engine, op, made.block, made.text, change, newClock())
-			if err == nil && cut.text == whole.text && cut.block.Equal(whole.block) {
-				continue
+			if err == nil {
+				texts, blocks := sameChange(engine, cut, whole, typed, notes)
+				if !blocks {
+					t.trees++
+				}
+				if texts && blocks {
+					continue
+				}
 			}
 			if t.differ++; t.differ <= show {
 				fmt.Printf("DIFFERS %s at a place with another border\n--- stored\n%s\n--- changed %v\n--- cut\n%s\n--- whole (%v)\n%s\n", op, made.text, change.Changes, cut.text, err, whole.text)
