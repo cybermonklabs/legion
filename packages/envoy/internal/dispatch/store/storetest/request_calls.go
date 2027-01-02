@@ -599,7 +599,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_document_words": {
 		Rows:  []string{catalogueProject, catalogueDocumentSearch, catalogueDocumentWords},
-		Calls: ownerCalls(`select * from public.dispatch_document_words('{catalogueword}', 'catalogueword', '', 'infinity')`),
+		Calls: ownerCalls(`select * from public.dispatch_document_words('{catalogueword}', 'catalogueword', null, null, '', 'infinity')`),
 	},
 	"dispatch_embedding_window_keys": {
 		Rows:  []string{catalogueEmbedding},

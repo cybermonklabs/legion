@@ -2,5 +2,5 @@
 -- time calls dispatch_document_words.
 -- Locks: ROW EXCLUSIVE on schema_migrations.
 set local lock_timeout = '3s';
-drop function public.dispatch_document_words(text[], tsquery, text, timestamptz);
+drop function public.dispatch_document_words(text[], tsquery, text[], tsquery, text, timestamptz);
 delete from public.schema_migrations where version = 20270102031700;

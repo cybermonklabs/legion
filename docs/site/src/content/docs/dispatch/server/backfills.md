@@ -356,9 +356,8 @@ To read what waits: `select count(*), sum(octet_length(markdown)), min(created_a
 ### The words of documents in rows
 
 The same two builders store the words of each document's newest version in the table `document_words`, one row for each word (`Store.StoreDocumentWords`).
-A search at a past time reads the words of documents there.
-It reads a document without rows that count by its key in `document_search` instead, and where 1,000 documents or more have none, all of those by the word index of `document_search` (`searchAsOfDocumentsThen`).
-So its answers never wait for the fill, only its time does.
+A search at a past time takes the places of its own words from there, and the whole word list of a document only where the document has no rows of its newest version yet.
+So its answers do not wait for the fill, but it takes longer until the fill has ended.
 A builder does so for one document at a time, whenever no version waits for its words.
 
 First come the documents that were saved since their rows were stored.

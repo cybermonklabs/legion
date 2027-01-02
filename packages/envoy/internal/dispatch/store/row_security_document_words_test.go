@@ -4,13 +4,17 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheWordsOfDocumentsAreShownAsTheirDocumentsAre(t *testing.T) {
@@ -43,7 +47,11 @@ func requireWordsShownAsTheirDocuments(t *testing.T, rows bool) {
 			  update document_search set words_no = $2, words_version = number where artifact_id = md5($1::text || 1)::uuid returning words_no, search)
 			insert into document_words (word, no, places) select u.lexeme, n.words_no, array_to_string(u.positions, ',') from named n cross join lateral unnest(n.search) u`, protection.label, number+1)
 	}
-	const words, table = `dispatch_document_words('{astrolabium}', 'astrolabium', '', 'infinity')`, `(select artifact_id from document_search where search @@ 'astrolabium')`
+	const table = `(select artifact_id from document_search where search @@ 'astrolabium')`
+	words := map[string]string{
+		"a word":   `dispatch_document_words('{astrolabium}', 'astrolabium', null, null, '', 'infinity')`,
+		"a phrase": `dispatch_document_words('{astrolabium,note}', $$'astrolabium' & 'note'$$, '{astrolabium,note}', $$'astrolabium' <-> 'note'$$, '', 'infinity')`,
+	}
 	labels := func(tx pgx.Tx, keys string) []string {
 		t.Helper()
 		found, err := tx.Query(ctx, `select label from unnest('{hidden,open,owned,unfilled}'::text[]) label where md5(label || 1)::uuid in (select artifact_id from `+keys+` d) order by label`)
@@ -90,8 +98,10 @@ func requireWordsShownAsTheirDocuments(t *testing.T, rows bool) {
 					t.Fatal(err)
 				}
 			}
-			if got := labels(tx, words); !slices.Equal(got, reader.want) {
-				t.Errorf("%s, with a private project %t, finds the documents %v with their words, want %v", reader.name, private, got, reader.want)
+			for question, words := range words {
+				if got := labels(tx, `(select artifact_id from `+words+` where search is not null)`); !slices.Equal(got, reader.want) {
+					t.Errorf("%s, with a private project %t, finds the documents %v with their words for %s, want %v", reader.name, private, got, question, reader.want)
+				}
 			}
 			if got := labels(tx, table); !slices.Equal(got, reader.want) {
 				t.Errorf("%s, with a private project %t, finds the documents %v in document_search, want %v", reader.name, private, got, reader.want)
@@ -143,9 +153,10 @@ func TestTheWordsOfADocumentComeFromItsRowsWhileTheyAreCurrent(t *testing.T) {
 	asReplica(t, database, `update document_search set project_key = null, owner = null, parties = null where artifact_id = $1::uuid`, keyless)
 	asReplica(t, database, `update document_search set created_at = now() + interval '1 day' where artifact_id = $1::uuid`, later)
 
-	found := func(words []string, wanted, project string) map[string]string {
+	found := func(words []string, wanted string, phraseWords []string, phrase, project string) map[string]string {
 		t.Helper()
-		rows, err := database.Pool.Query(ctx, `select artifact_id::text, search::text from dispatch_document_words($1::text[], $2::text::tsquery, $3, now())`, words, wanted, project)
+		rows, err := database.Pool.Query(ctx, `select artifact_id::text, coalesce(search::text, '') from dispatch_document_words($1::text[], $2::text::tsquery, $3::text[], nullif($4::text, '')::tsquery, $5, now())`,
+			words, wanted, phraseWords, phrase, project)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,23 +174,37 @@ func TestTheWordsOfADocumentComeFromItsRowsWhileTheyAreCurrent(t *testing.T) {
 		return found
 	}
 	const behindItself, neverItself, fromRows = `'forward':1 'lie':2 'marlinspik':4`, `'lie':3 'marlinspik':2`, `'marlinspik':77`
+	every := map[string]string{"current": fromRows, "behind": behindItself, "never": neverItself, "elsewhere": fromRows, "keyless": fromRows}
+	inDemo := maps.Clone(every)
+	delete(inDemo, "elsewhere")
 	for _, test := range []struct {
 		name, wanted, project string
-		words                 []string
+		words, phraseWords    []string
+		phrase                string
 		want                  map[string]string
 	}{
-		{"a word", `'marlinspik'`, "", []string{"marlinspik"}, map[string]string{"current": fromRows, "behind": behindItself, "never": neverItself, "elsewhere": fromRows, "keyless": fromRows}},
-		{"a word in a project", `'marlinspik'`, "DEM", []string{"marlinspik"}, map[string]string{"current": fromRows, "behind": behindItself, "never": neverItself, "keyless": fromRows}},
-		{"two words", `'marlinspik' & 'sextant'`, "", []string{"marlinspik", "sextant"}, map[string]string{"current": fromRows + ` 'sextant':7`}},
-		{"a word and one to leave out", `'marlinspik' & !'sextant'`, "DEM", []string{"marlinspik", "sextant"}, map[string]string{"behind": behindItself, "never": neverItself, "keyless": fromRows}},
-		{"no question", "", "", []string{"marlinspik"}, map[string]string{}},
+		{name: "a word", wanted: `'marlinspik'`, words: []string{"marlinspik"}, want: every},
+		{name: "a word in a project", wanted: `'marlinspik'`, project: "DEM", words: []string{"marlinspik"}, want: inDemo},
+		{name: "two words", wanted: `'marlinspik' & 'sextant'`, words: []string{"marlinspik", "sextant"}, want: map[string]string{"current": fromRows + ` 'sextant':7`}},
+		{name: "a word and one to leave out", wanted: `'marlinspik' & !'sextant'`, project: "DEM", words: []string{"marlinspik", "sextant"},
+			want: map[string]string{"behind": behindItself, "never": neverItself, "keyless": fromRows}},
+		{name: "a phrase that the rows of one document hold", wanted: `'marlinspik'`, project: "DEM", words: []string{"marlinspik", "sextant"},
+			phraseWords: []string{"lie", "aft"}, phrase: `'lie' <-> 'aft'`,
+			want: map[string]string{"current": fromRows + ` 'sextant':7`, "behind": behindItself, "never": neverItself, "keyless": ""}},
+		{name: "a phrase that no rows hold", wanted: `'marlinspik'`, project: "DEM", words: []string{"marlinspik"},
+			phraseWords: []string{"aft", "lie"}, phrase: `'aft' <-> 'lie'`,
+			want: map[string]string{"current": "", "behind": behindItself, "never": neverItself, "keyless": ""}},
+		{name: "no question", words: []string{"marlinspik"}, want: map[string]string{}},
 	} {
-		if got := found(test.words, test.wanted, test.project); !maps.Equal(got, test.want) {
+		if got := found(test.words, test.wanted, test.phraseWords, test.phrase, test.project); !maps.Equal(got, test.want) {
 			t.Errorf("%s finds the words %v, want %v", test.name, got, test.want)
 		}
 	}
 }
 
+// TestTheWordsOfDocumentsAreReadFromTheIndexesAlone: dispatch_document_words finds the documents by the word index and
+// reads document_words by its index alone. With a phrase that two of 1,500 documents hold it reads the rows of the
+// phrase's words for each document, and of the other 38 words for those two alone.
 func TestTheWordsOfDocumentsAreReadFromTheIndexesAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -188,43 +213,71 @@ func TestTheWordsOfDocumentsAreReadFromTheIndexesAlone(t *testing.T) {
 	documents := textSearchTables[slices.IndexFunc(textSearchTables, func(table textSearchTable) bool { return table.name == "document_search" })]
 	documents.write(t, database, "every", "astrolabium notes", "project_key = 'SEEDA'", nil, 1500)
 	asReplica(t, database, `update document_search d set words_no = o.n, words_version = d.number from generate_series(1, 1500) o (n) where d.artifact_id = md5('every' || o.n)::uuid`)
-	asReplica(t, database, `insert into document_words (word, no, places) select w, n, '1' from generate_series(1, 1500) n cross join lateral (select 'word' || i from generate_series(1, 40) i union all select 'astrolabium') o (w)`)
+	asReplica(t, database, `insert into document_words (word, no, places) select 'word' || i, n, case when i = 2 and n > 2 then '9' else i::text end from generate_series(1, 1500) n cross join generate_series(1, 40) i`)
 	for _, table := range []string{"document_search", "document_words"} {
-		if _, err := database.Pool.Exec(ctx, `vacuum analyze `+table); err != nil {
-			t.Fatal(err)
-		}
+		testwait.Until(t, "every page of "+table+" all-visible", func() (string, bool) {
+			if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on) `+table); err != nil {
+				t.Fatal(err)
+			}
+			var pages, visible int
+			if err := database.Pool.QueryRow(ctx, `select relpages, relallvisible from pg_class where oid = $1::regclass`, table).Scan(&pages, &visible); err != nil {
+				t.Fatal(err)
+			}
+			return fmt.Sprintf("%d of %d pages all-visible", visible, pages), pages > 0 && visible == pages
+		})
 	}
-	plan := func(settings string) string {
+	scans := func(setting, phrase string) []explaintest.ScanRead {
 		t.Helper()
-		var plan []string
+		var plan json.RawMessage
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 			var body string
-			if err := tx.QueryRow(ctx, `select prosrc from pg_proc, unnest(array(select set_config(split_part(c, '=', 1), split_part(c, '=', 2), true) from unnest(proconfig) c where c ~ $1)) set_to
-				where proname = 'dispatch_document_words' limit 1`, settings).Scan(&body); err != nil {
+			if err := tx.QueryRow(ctx, `select prosrc from pg_proc where proname = 'dispatch_document_words'`).Scan(&body); err != nil {
 				return err
 			}
-			rows, err := tx.Query(ctx, `explain (costs off) `+strings.NewReplacer("any(words)", `any('{astrolabium,word1,word2}'::text[])`, "@@ wanted", `@@ 'astrolabium'::tsquery`,
-				"saved_until", "'infinity'::timestamptz", "project = '' or", "true or", "= project or", "= '' or").Replace(body))
-			if err != nil {
+			if _, err := tx.Exec(ctx, `select set_config('enable_seqscan', $1, true)`, setting); err != nil {
 				return err
 			}
-			plan, err = pgx.CollectRows(rows, pgx.RowTo[string])
-			return err
+			phraseWords := "null::text[]"
+			if phrase != "null" {
+				phraseWords = `'{word1,word2}'::text[]`
+			}
+			return tx.QueryRow(ctx, `explain (analyze, format json) `+strings.NewReplacer(
+				"any(words)", `any(array(select 'word' || i from generate_series(1, 40) i))`, "any(phrase_words)", "any("+phraseWords+")",
+				"@@ phrase", "@@ "+phrase+"::tsquery", "phrase is null", phrase+" is null", "@@ wanted", `@@ 'astrolabium'::tsquery`,
+				"saved_until", "'infinity'::timestamptz", "project = '' or", "true or", "= project or", "= '' or").Replace(body)).Scan(&plan)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		return strings.Join(plan, "\n")
+		return slices.DeleteFunc(explaintest.ScanReads(t, plan), func(read explaintest.ScanRead) bool {
+			return read.Node.Loops == 0 || read.Relation != "document_search" && read.Relation != "document_words"
+		})
 	}
-	got := plan("enable_seqscan")
-	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`Bitmap Index Scan on document_search_vector`),
-		regexp.MustCompile(`Index Only Scan using document_words_word on document_words w\n\s*Index Cond: .*word = ANY .* AND .*no = ANY`),
+	for _, question := range []struct {
+		name, phrase string
+		rows         float64
+	}{
+		{"without a phrase", "null", 1500 * 40},
+		{"with a phrase", `$$'word1' <-> 'word2'$$`, 1500*2 + 2*40},
 	} {
-		if !want.MatchString(got) {
-			t.Errorf("the plan has no %s:\n%s", want, got)
+		var rows float64
+		for _, read := range scans("off", question.phrase) {
+			switch {
+			case read.Relation == "document_search" && !strings.HasPrefix(read.Node.Type, "Bitmap"):
+				t.Errorf("%s, document_search is read by %s, want the word index", question.name, read)
+			case read.Relation == "document_words":
+				rows += read.RowsRead
+				if read.Node.Type != "Index Only Scan" || read.Node.HeapFetches > 0 {
+					t.Errorf("%s, document_words is read by %s with %.0f rows from the table, want its index alone", question.name, read, read.Node.HeapFetches)
+				}
+			}
+		}
+		if rows != question.rows {
+			t.Errorf("%s, %.0f rows of document_words are read, want %.0f", question.name, rows, question.rows)
 		}
 	}
-	if without := plan("nothing"); !strings.Contains(without, "Seq Scan on document_search") {
-		t.Errorf("without the function's own setting, the plan reads document_search by its index too, so this test does not show what the setting does:\n%s", without)
+	if without := scans("on", "null"); !slices.ContainsFunc(without, func(read explaintest.ScanRead) bool {
+		return read.Relation == "document_search" && read.Node.Type == "Seq Scan"
+	}) {
+		t.Errorf("without the function's own setting document_search is read by its index too, so this test does not show what the setting does: %v", without)
 	}
 }

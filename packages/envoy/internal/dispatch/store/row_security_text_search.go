@@ -101,6 +101,9 @@ func RowSecurityTextSearchDownSQL() string {
 	return sql.String()
 }
 
+const documentWordsOfRows = `string_agg(''''' || replace(replace(w.word, '', '\'), ''''', ''''''') || '''''
+                                || case when w.places = '' then '' else ':' || w.places end, ' ')::tsvector`
+
 // RowSecurityDocumentWordsSQL renders the owner-run function that answers a search with the words of documents. It shows
 // only the documents that the policies of document_search show to the caller.
 func RowSecurityDocumentWordsSQL(classes RowSecurityList) (string, error) {
@@ -108,8 +111,8 @@ func RowSecurityDocumentWordsSQL(classes RowSecurityList) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return requestReadSQL("dispatch_document_words", "words text[], wanted tsquery, project text, saved_until timestamptz",
-		"text[], tsquery, text, timestamptz", "table (artifact_id uuid, created_at timestamptz, search tsvector)",
+	return requestReadSQL("dispatch_document_words", "words text[], wanted tsquery, phrase_words text[], phrase tsquery, project text, saved_until timestamptz",
+		"text[], tsquery, text[], tsquery, text, timestamptz", "table (artifact_id uuid, created_at timestamptz, search tsvector)",
 		"\nset enable_seqscan = off\nrows 1000", fmt.Sprintf(`  with hits as materialized (
     select t.artifact_id, t.created_at, case when t.words_version = t.number then t.words_no end as no,
            case when t.words_version is distinct from t.number then t.search end as search
@@ -117,12 +120,19 @@ func RowSecurityDocumentWordsSQL(classes RowSecurityList) (string, error) {
      where t.search @@ wanted and t.created_at <= saved_until
        and (project = '' or t.project_key = project or (%s))
        and (not (select public.dispatch_request_role()) or (%s))
+  ), held as materialized (
+    select w.no
+      from public.document_words w
+     where w.word = any(phrase_words) and w.no = any(array(select hits.no from hits where hits.no is not null))
+     group by w.no
+    having %s @@ phrase
   )
   select h.artifact_id, h.created_at, coalesce(h.search, found.search)
     from hits h
-    left join (select w.no, string_agg('''' || replace(replace(w.word, '\', '\\'), '''', '''''') || ''''
-                                       || case when w.places = '' then '' else ':' || w.places end, ' ')::tsvector as search
+    left join (select w.no, %s as search
                  from public.document_words w
-                where w.word = any(words) and w.no = any(array(select hits.no from hits where hits.no is not null))
-                group by w.no) found on found.no = h.no`, classes.unfilledRow("document_search", "t"), predicate)), nil
+                where w.word = any(words)
+                  and w.no = any(case when phrase is null then array(select hits.no from hits where hits.no is not null)
+                                      else array(select held.no from held) end)
+                group by w.no) found on found.no = h.no`, classes.unfilledRow("document_search", "t"), predicate, documentWordsOfRows, documentWordsOfRows)), nil
 }

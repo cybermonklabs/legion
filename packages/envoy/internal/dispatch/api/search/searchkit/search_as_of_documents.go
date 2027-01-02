@@ -2,11 +2,25 @@ package searchkit
 
 import "github.com/sjawhar/envoy/internal/dispatch/versions"
 
+func searchAsOfWordsOf(query string) string {
+	return `array(select distinct replace(replace(found[1], '''''', ''''), '\\', '\')
+                from regexp_matches(` + query + `, '''((?:[^'']|'''')*)''', 'g') found)`
+}
+
+const searchAsOfPhrase = `(
+        select found[1]
+          from regexp_matches(querytree(q.tsq), '''(?:[^'']|'''')*''(?: <(?:-|[0-9]+)> ''(?:[^'']|'''')*'')+', 'g') found
+         where regexp_replace(querytree(q.tsq), '''(?:[^'']|'''')*''', '', 'g') !~ '\|'
+         order by regexp_count(found[1], ' <') limit 1)`
+
+// searchAsOfDocumentWords reads the documents that hold the words of the question, each with those words and their
+// places. It names the phrase with the fewest words, if every answer must hold one: a question with OR names none.
 func searchAsOfDocumentWords(cut string) string {
-	return `dispatch_document_words(
-        array(select distinct replace(replace(found[1], '''''', ''''), '\\', '\')
-                from q, regexp_matches(q.tsq::text, '''((?:[^'']|'''')*)''', 'g') found),
-        (select case when querytree(q.tsq) <> 'T' then ` + searchAsOfQueryWords + ` end from q), $2, ` + cut + `)`
+	return `(select v.* from q cross join lateral dispatch_document_words(
+        ` + searchAsOfWordsOf("q.tsq::text") + `,
+        case when querytree(q.tsq) <> 'T' then ` + searchAsOfQueryWords + ` end,
+        ` + searchAsOfWordsOf(searchAsOfPhrase) + `,
+        ` + searchAsOfPhrase + `::tsquery, $2, ` + cut + `) v)`
 }
 
 func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string) string {
