@@ -1,5 +1,5 @@
 Fault: the controller's pod delete is refused for an issue of its own project
-Expect: issuepoddelete_test.go:60: the delete = 404, want 200; body .*NO_POD
+Expect: the delete = 404, want 200; body .*NO_POD
 diff --git a/packages/daemon/internal/api/issuepoddelete.go b/packages/daemon/internal/api/issuepoddelete.go
 index 8435b6bd86ee..70ee4dee56e3 100644
 --- a/packages/daemon/internal/api/issuepoddelete.go

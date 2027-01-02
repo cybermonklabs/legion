@@ -1,0 +1,13 @@
+Fault: admission treats an issue that Dispatch reports absent as a mirror-only issue and admits the local view that has no Dispatch issue
+Expect: slots = \[\]record\.Slot\{record\.Slot\{Issue:"LEGION-1".*want \[\]record\.Slot\(nil\)
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..56ca2c846f81 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -2797,5 +2797,5 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
+ 				}
+ 				switch {
+-				case dispatch.NoRouteAtV2(read.err):
++				case dispatch.NoRouteAtV2(read.err) || dispatch.Missing(read.err):
+ 					current.BlockedBy = blockers.LineWaitsOn(rows, candidate)
+ 					current.Eligible = len(current.BlockedBy) == 0

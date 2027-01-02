@@ -1,0 +1,12 @@
+Fault: the CI package check drops its requirement that every selected test has events, so a run that misses a named case of this check stays green.
+Expect: FAIL: test_bazel_success_must_account_for_every_selected_package_test .*\[filtered\]
+diff --git a/.github/scripts/ci-package-results.py b/.github/scripts/ci-package-results.py
+index 6b498b40ef3..a787624cfb1 100644
+--- a/.github/scripts/ci-package-results.py
++++ b/.github/scripts/ci-package-results.py
+@@ -156,5 +156,4 @@ def check(labels, lines, part):
+     require(finished and last, 'Incomplete Bazel test event file.')
+     require(not part or metadata is not None, 'Missing package metadata.')
+-    require(not pending, f'Missing test events: {sorted(pending)}')
+     require(announced <= seen, f'Missing announced events: {sorted(announced - seen)}')
+ 
