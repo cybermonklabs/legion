@@ -14,7 +14,6 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createProject,
   dashboardOrigin,
   editAsk,
@@ -23,19 +22,16 @@ import {
   getComment,
   getCommentBlocks,
   getIssue,
-  getMessage,
-  getMessageBlocks,
   patchIssue,
   putIssueState,
   rejectSuggestion,
   replyToCommentBlock,
-  replyToMessageBlock,
-  replyToMessageDelivery,
+  replyToCommentDelivery,
   resolveAsk,
   resolveComment,
 } from "./api";
 import { setDefaultFont } from "./default-font";
-import { conversationFilter, holdFirstRequest, threadCard } from "./editor";
+import { conversationFilter, holdFirstRequest, openedTurnThread, threadCard } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { resizeTo } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
@@ -93,11 +89,11 @@ test("Conversation owns the route, lists one card per message newest first, and 
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Conversation route" });
-  await createMessage(issue.key, { body: "First **bold** line" }, agent);
-  await createMessage(issue.key, { body: "```ts\nconst x = 1;\n```" }, agent);
-  await createMessage(issue.key, { body: "From bob" }, bob);
-  await createMessage(issue.key, { body: "Another from bob" }, bob);
-  await createMessage(
+  await createComment(issue.key, { body: "First **bold** line" }, agent);
+  await createComment(issue.key, { body: "```ts\nconst x = 1;\n```" }, agent);
+  await createComment(issue.key, { body: "From bob" }, bob);
+  await createComment(issue.key, { body: "Another from bob" }, bob);
+  await createComment(
     issue.key,
     { body: "From a disconnected agent" },
     { actor: { id: "ghost-session-0000", kind: "session" }, as: "agent" }
@@ -152,20 +148,37 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(cards.first()).toContainText("From a disconnected agent");
     await expect(cards.last()).toContainText("First bold line");
     await expect(turn(page, "First bold line").locator("strong")).toHaveText("bold");
-    const code = turn(page, "const x = 1;").locator("pre code");
+    const codeThread = await openedTurnThread(page, cards.filter({ hasText: "const x = 1;" }));
+    const code = codeThread.locator("pre code");
     await expect(code).toContainText("const x = 1;");
     await expect(code).toHaveCSS("font-size", "12px");
     await expect(code.locator("..")).toHaveCSS("line-height", "20px");
-    await expect(turn(page, "First bold line")).toContainText("Planner (e2e)");
-    await expect(turn(page, "From a disconnected agent")).toContainText("session:ghost-se…");
+    const boldThread = await openedTurnThread(page, turn(page, "First bold line"));
+    await expect(boldThread).toContainText("Planner (e2e)");
+    const ghostThread = await openedTurnThread(page, turn(page, "From a disconnected agent"));
+    await expect(ghostThread).toContainText("session:ghost-se…");
 
     const firstTurn = turn(page, "First bold line");
     const pin = firstTurn.getByRole("button", { exact: true, name: "Pin" });
     await expect(pin).toBeVisible();
-    const [turnBox, pinBox] = await Promise.all([firstTurn.boundingBox(), pin.boundingBox()]);
-    if (turnBox === null || pinBox === null) throw new Error("turn or pin has no layout box");
+    await expect(pin).toHaveText("");
+    const [turnBox, threadBox, toggleBox, pinBox] = await Promise.all([
+      firstTurn.boundingBox(),
+      firstTurn.locator("[data-margin-item]").first().boundingBox(),
+      firstTurn.getByRole("button", { exact: true, name: "Collapse thread" }).boundingBox(),
+      pin.boundingBox(),
+    ]);
+    if (turnBox === null || threadBox === null || toggleBox === null || pinBox === null) {
+      throw new Error(
+        "the turn, its thread card, its Collapse thread or its pin has no layout box"
+      );
+    }
     expect(pinBox.x + pinBox.width).toBeGreaterThan(turnBox.x + turnBox.width - 16);
-    expect(pinBox.y).toBeLessThan(turnBox.y + 16);
+    expect(pinBox.y).toBeGreaterThanOrEqual(threadBox.y + threadBox.height - 1);
+    expect(pinBox.x).toBeGreaterThanOrEqual(toggleBox.x + toggleBox.width);
+    expect(
+      Math.abs(pinBox.y + pinBox.height / 2 - (toggleBox.y + toggleBox.height / 2))
+    ).toBeLessThanOrEqual(4);
     await pin.click();
     await expect(firstTurn.getByRole("button", { name: "Unpin" })).toBeVisible();
 
@@ -378,12 +391,12 @@ test("a decided suggestion whose thread could not be read again says so once, an
 });
 
 // SLOW(>=2s): the refresh fails through every attempt the page makes at it.
-test("a refresh of the messages that failed says so beside the old rows, and its keyboard Retry brings the new one", async ({
+test("a refresh of the comments that failed says so beside the old rows, and its keyboard Retry brings the new one", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Messages that could not be read" });
-  await createMessage(issue.key, { body: "Read before the fault" }, agent);
+  const issue = await createIssue({ project: "CORE", title: "Comments that could not be read" });
+  await createComment(issue.key, { body: "Read before the fault" }, agent);
   const alice = await asUser(browser, "alice");
 
   try {
@@ -391,7 +404,7 @@ test("a refresh of the messages that failed says so beside the old rows, and its
     let reads: "answered" | "refused" | "held" = "answered";
     const gate = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${issue.key}/messages`,
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/comments`,
       async (route) => {
         if (route.request().method() !== "GET" || reads === "answered") return route.fallback();
         if (reads === "refused") {
@@ -404,17 +417,17 @@ test("a refresh of the messages that failed says so beside the old rows, and its
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(turn(page, "Read before the fault")).toBeVisible();
     reads = "refused";
-    await createMessage(issue.key, { body: "Sent during the fault" }, agent);
+    await createComment(issue.key, { body: "Sent during the fault" }, agent);
     const conversation = page.getByRole("region", { name: "Conversation" });
     const failed = conversation.getByText(
-      "Could not refresh the messages. Showing what was last loaded."
+      "Could not refresh the comments. Showing what was last loaded."
     );
     await expect(failed).toBeVisible({ timeout: 30_000 });
     await expect(turn(page, "Read before the fault")).toBeVisible();
     await expect(turn(page, "Sent during the fault")).toHaveCount(0);
 
     reads = "held";
-    const retry = conversation.getByRole("button", { name: "Retry loading the messages" });
+    const retry = conversation.getByRole("button", { name: "Retry loading the comments" });
     await retry.press("Enter");
     await expect(retry).toHaveAttribute("aria-disabled", "true");
     await expect(retry).toBeFocused();
@@ -437,7 +450,7 @@ test("a deep link to an old unanchored comment scrolls its Conversation turn int
   const issue = await createIssue({ project: "CORE", title: "Old comment target" });
   const comment = await createComment(issue.key, { body: "Deep linked comment" }, agent);
   for (let index = 0; index < 40; index += 1) {
-    await createMessage(issue.key, { body: `Newer message ${index}` }, agent);
+    await createComment(issue.key, { body: `Newer message ${index}` }, agent);
   }
 
   const alice = await asUser(browser, "alice");
@@ -463,7 +476,7 @@ test("no card of the Conversation's turn list may shrink, the open thread with i
   const root = await createComment(issue.key, { body: "Root of the open thread" }, agent);
   await createComment(issue.key, { body: "A reply in the open thread", reply_to: root.id }, bob);
   await createComment(issue.key, { body: "A comment of its own" }, agent);
-  await createMessage(issue.key, { body: "A message of its own" }, agent);
+  await createComment(issue.key, { body: "A message of its own" }, agent);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -592,26 +605,25 @@ test("the open thread's reply box is fitted again when its width changes, with n
   }
 });
 
-test("a message reply nests under its parent with the quoted link, and deep links scroll to the parent turn", async ({
+test("a message reply is listed in its parent's thread, and deep links scroll to the parent turn", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Message reply thread" });
-  const root = await createMessage(issue.key, { body: "Ship the build tonight" }, agent);
-  await createMessage(issue.key, { body: "Sounds good, thanks!", in_reply_to: root.id }, bob);
+  const root = await createComment(issue.key, { body: "Ship the build tonight" }, agent);
+  await createComment(issue.key, { body: "Sounds good, thanks!", reply_to: root.id }, bob);
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
 
-    const rootTurn = turn(page, "Ship the build tonight");
-    const reply = threadReply(page, rootTurn, "Sounds good, thanks!");
-    await expect(reply.getByRole("link", { name: "Ship the build tonight" })).toBeVisible();
+    const rootTurn = await openedTurnThread(page, turn(page, "Ship the build tonight"));
+    await expect(threadReply(page, rootTurn, "Sounds good, thanks!")).toBeVisible();
     await expect(
       page
         .getByRole("list", { name: "Conversation turns" })
-        .locator(':scope > li[data-turn^="message:"]')
+        .locator(':scope > li[data-turn^="comment:"]')
     ).toHaveCount(1);
 
     await page.goto(`/issues/${issue.key}/messages/${root.id}`);
@@ -636,7 +648,7 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
     { body: "Can this ship?" },
     { actor: { id: "s1", kind: "session" }, as: "agent" }
   );
-  await createMessage(
+  await createComment(
     issue.key,
     { body: "Build is green." },
     {
@@ -649,7 +661,9 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    await expect(turn(page, "Build is green.")).toContainText("planner");
+    const status = turn(page, "Build is green.");
+    await expect(await openedTurnThread(page, status)).toContainText("planner");
+    await status.getByRole("button", { exact: true, name: "Collapse thread" }).click();
     const card = turn(page, "Can this ship?");
     await card.getByRole("button", { name: "Reply" }).click();
     const composer = page.getByRole("form", { name: "Comment composer" });
@@ -686,10 +700,10 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
   await setSessionSendStatus("s1", 503);
   const issue = await createIssue({ project: "CORE", title: "A listener that cannot take it" });
   const question = "Did you get this?";
-  const message = await createMessage(issue.key, {
+  const message = await createComment(issue.key, {
     body: question,
     delivery: "btw",
-    target: "session:s1",
+    mentions: [{ target: "session:s1" }],
   });
 
   const alice = await asUser(browser, "alice");
@@ -697,7 +711,8 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = turn(page, question);
-    await expect(card).toContainText("Sending to planner (BTW)");
+    const deliveries = card.getByRole("list", { name: "Mention deliveries" });
+    await expect(deliveries).toContainText("pending");
     await expect(card).not.toContainText("Failed:");
     await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
 
@@ -705,7 +720,7 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
     await expect
       .poll(
         async () =>
-          ((await getMessage(issue.key, message.id)).message.deliveries ?? []).map(
+          ((await getComment(message.id)).comment.deliveries ?? []).map(
             ({ attempt, duplicate, state }) => ({ attempt, duplicate, state })
           ),
         {
@@ -714,20 +729,21 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
         }
       )
       .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
-    await expect(card).toContainText("Asking planner (BTW)");
+    await expect(deliveries).toContainText("sent");
     await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
 
-    const answer = (await replyToMessageDelivery(
+    const answer = await replyToCommentDelivery(
       message.id,
       { attempt: 1, body: "Loud and clear." },
       { id: "s1", kind: "session" }
-    )) as { id: string; in_reply_to: string | null };
-    expect(answer.in_reply_to).toBe(message.id);
-    await expect(card).toContainText("Answered by planner");
-    await expect(threadReply(page, card, "Loud and clear.")).toBeVisible();
+    );
+    if (!("id" in answer)) throw new Error(`the answer stored no reply: ${JSON.stringify(answer)}`);
+    expect(answer.reply_to).toBe(message.id);
+    const opened = await openedTurnThread(page, card);
+    await expect(threadReply(page, opened, "Loud and clear.")).toBeVisible();
     await expect(card.getByRole("button", { name: /instead$|^Send again/ })).toHaveCount(0);
-    const stored = await getMessage(issue.key, message.id);
-    expect(stored.message.deliveries).toMatchObject([
+    const { comment: stored } = await getComment(message.id);
+    expect(stored.deliveries).toMatchObject([
       { attempt: 1, error: null, reply_id: answer.id, state: "sent" },
     ]);
   } finally {
@@ -895,7 +911,7 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
     spec: "Review this specification.",
     title: "Activity",
   });
-  await createMessage(issue.key, { body: "First turn" }, agent);
+  await createComment(issue.key, { body: "First turn" }, agent);
   const ask = await createAsk(
     issue.key,
     { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
@@ -983,12 +999,12 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Unread and follow" });
-  await createMessage(issue.key, { body: "First message" }, agent);
-  await createMessage(issue.key, { body: "Second message" }, agent);
-  await createMessage(issue.key, { body: "Third message" }, agent);
-  await createMessage(issue.key, { body: "Fourth message" }, agent);
+  await createComment(issue.key, { body: "First message" }, agent);
+  await createComment(issue.key, { body: "Second message" }, agent);
+  await createComment(issue.key, { body: "Third message" }, agent);
+  await createComment(issue.key, { body: "Fourth message" }, agent);
   for (let index = 0; index < 30; index += 1) {
-    await createMessage(issue.key, { body: `Overflow turn ${index}` }, agent);
+    await createComment(issue.key, { body: `Overflow turn ${index}` }, agent);
   }
   await putIssueState(issue.key, { last_read_seq: (await getIssue(issue.key)).last_seq });
   await setLiveSessions([
@@ -1043,10 +1059,10 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
     const firstTurn = turn(page, "First message");
     const before = (await firstTurn.boundingBox())?.y;
     await putIssueState(issue.key, { last_read_seq: (await getIssue(issue.key)).last_seq });
-    await createMessage(issue.key, { body: "Tail arrives" }, bob);
+    await createComment(issue.key, { body: "Tail arrives" }, bob);
     const jump = page.getByTestId("jump-to-latest");
     await expect(jump).toHaveText("Jump to latest · 1 new");
-    await createMessage(issue.key, { body: "Another tail arrives" }, bob);
+    await createComment(issue.key, { body: "Another tail arrives" }, bob);
     await expect(jump).toHaveText("Jump to latest · 2 new");
     await expect(turn(page, "Tail arrives").getByText("New", { exact: true })).toHaveCount(1);
     await expect.poll(async () => (await firstTurn.boundingBox())?.y).toBe(before);
@@ -1074,7 +1090,7 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
 async function seedLongConversation(): Promise<string> {
   const issue = await createIssue({ project: "CORE", title: "A long conversation" });
   for (let index = 1; index <= 40; index += 1) {
-    await createMessage(issue.key, { body: `Long conversation message ${index}` }, agent);
+    await createComment(issue.key, { body: `Long conversation message ${index}` }, agent);
   }
   return issue.key;
 }
@@ -1460,7 +1476,7 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Phone conversation" });
   for (let index = 0; index < 10; index += 1) {
-    await createMessage(issue.key, { body: `Phone turn ${index}` }, agent);
+    await createComment(issue.key, { body: `Phone turn ${index}` }, agent);
   }
 
   const alice = await asUser(browser, "alice");
@@ -1649,7 +1665,7 @@ test("a closed ask older than 200 events is listed under Closed with no paging",
   );
   await answerAsk(oldest.id, { expected_edited_at: null, selected: ["Ship"] }, { login: "bob" });
   for (let index = 0; index < 205; index += 1) {
-    await createMessage(issue.key, { body: `Burying message ${index}` }, agent);
+    await createComment(issue.key, { body: `Burying message ${index}` }, agent);
   }
   expect((await getIssue(issue.key)).last_seq).toBeGreaterThan(200);
 
@@ -1686,7 +1702,7 @@ test("the Conversation draws one card per conversation and no event row", async 
   const resolved = await createComment(issue.key, { body: "A resolved thread." }, agent);
   await resolveComment(resolved.id);
   const open = await createComment(issue.key, { body: "An open thread." }, agent);
-  const message = await createMessage(issue.key, { body: "A message thread." }, agent);
+  const message = await createComment(issue.key, { body: "A message thread." }, agent);
   await patchIssue(issue.key, { status: "in_progress" });
   await claimIssue(issue.key, agent);
   await createIssueArtifact(issue.key, { content: "# Note\n", name: "note.md" });
@@ -1709,7 +1725,7 @@ test("the Conversation draws one card per conversation and no event row", async 
         `ask:${retracted.id}`,
         `comment:${resolved.id}`,
         `comment:${open.id}`,
-        `message:${message.id}`,
+        `comment:${message.id}`,
       ].sort()
     );
     await expect(page.locator('[data-kind="activity"]')).toHaveCount(0);
@@ -1748,24 +1764,24 @@ test("a reply quotes the passage it names", async ({ browser }) => {
     removed: false,
     text: "Beta second.",
   });
-  const message = await createMessage(issue.key, { body: "Gamma first.\n\nDelta second." }, agent);
-  const messageReply = await replyToMessageBlock(
+  const message = await createComment(issue.key, { body: "Gamma first.\n\nDelta second." }, agent);
+  const messageReply = await replyToCommentBlock(
     issue.key,
     message.id,
     "b2",
     { body: "On the message's second paragraph." },
     bob
   );
-  const thread = await getMessage(issue.key, message.id);
+  const thread = await getComment(message.id);
   expect(
     (thread.replies ?? []).find((reply) => reply.id === messageReply.id)?.reply_block
   ).toMatchObject({
     block_id: "b2",
-    node: `message/${message.id}#b2`,
+    node: `comment/${message.id}#b2`,
     removed: false,
     text: "Delta second.",
   });
-  const messageBlocks = await getMessageBlocks(message.id);
+  const messageBlocks = await getCommentBlocks(message.id);
   expect(messageBlocks.indexed).toBe(true);
   expect((messageBlocks.blocks ?? []).map(({ id, text }) => ({ id, text }))).toEqual([
     { id: "b1", text: "Gamma first." },
@@ -1783,9 +1799,10 @@ test("a reply quotes the passage it names", async ({ browser }) => {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
 
+    const messageCard = page.locator(`[data-turn="comment:${message.id}"]`);
     const messageQuote = threadReply(
       page,
-      turn(page, "Gamma first."),
+      await openedTurnThread(page, messageCard),
       "On the message's second paragraph."
     );
     await expect(messageQuote).toContainText("Replying to Planner (e2e)'s passage — Delta second.");
@@ -2053,7 +2070,7 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
     spec: "The port closes early.",
     title: "New mark layout",
   });
-  await createMessage(issue.key, { body: "A message card" }, agent);
+  await createComment(issue.key, { body: "A message card" }, agent);
   await createComment(
     issue.key,
     {
@@ -2124,7 +2141,7 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
     expect(before.map((card) => card.turn.split(":")[0]).sort()).toEqual([
       "ask",
       "comment",
-      "message",
+      "comment",
     ]);
 
     await (await held).continue();
