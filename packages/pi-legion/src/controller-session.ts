@@ -31,11 +31,7 @@ import {
 import { recordBootstrappedSession } from "@legion/pi-shared/subagent-session";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
-import {
-  classifySession,
-  requiredControllerCapability,
-  requiredEnvironment,
-} from "./classify";
+import { classifySession, requiredControllerCapability, requiredEnvironment } from "./classify";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 

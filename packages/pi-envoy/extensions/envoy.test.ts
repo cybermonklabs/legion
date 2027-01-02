@@ -106,10 +106,7 @@ import type {
   MessageRendererTheme,
   UserInputResult,
 } from "@legion/pi-shared/pi-types";
-import {
-  claimEnvoyRole,
-  subscribeLegionNotice,
-} from "@legion/pi-shared/role-claim-bridge";
+import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
