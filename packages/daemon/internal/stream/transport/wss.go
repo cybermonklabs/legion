@@ -187,6 +187,25 @@ func wrap(ws *websocket.Conn, raw *writeBound, clk clock.Clock) *conn {
 	return c
 }
 
+// ConnectionState is the TLS state of a worker stream that NewDial or Upgrade made, on either end, so that
+// both ends can derive the same value from the connection's keying material. It reports false for any
+// other connection, such as plain TCP or a unix socket.
+func ConnectionState(c net.Conn) (tls.ConnectionState, bool) {
+	wrapped, ok := c.(*conn)
+	if !ok {
+		return tls.ConnectionState{}, false
+	}
+	if secured, ok := wrapped.ws.UnderlyingConn().(*tls.Conn); ok {
+		return secured.ConnectionState(), true
+	}
+	if wrapped.raw != nil {
+		if secured, ok := wrapped.raw.Conn.(*tls.Conn); ok {
+			return secured.ConnectionState(), true
+		}
+	}
+	return tls.ConnectionState{}, false
+}
+
 func (c *conn) ping(clk clock.Clock) {
 	t := clk.NewTimer(pingInterval)
 	defer t.Stop()

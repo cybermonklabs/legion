@@ -1,8 +1,10 @@
 package transport
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -91,6 +93,69 @@ func TestWorkerStreamPreservesDeadlineErrors(t *testing.T) {
 				t.Fatalf("expired worker-stream %s: got %v, want os.ErrDeadlineExceeded", tc.name, err)
 			}
 		})
+	}
+}
+
+func TestBothEndsOfAWorkerStreamDeriveTheSameKeyingMaterial(t *testing.T) {
+	t.Parallel()
+	const label, claim = "EXPORTER-legion-harness-enrollment", "legion-acme-acme-945-implementer"
+	type exported struct {
+		state tls.ConnectionState
+		ok    bool
+	}
+	served := make(chan exported, 1)
+	release := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := Upgrade(w, r, clock.Real())
+		if err != nil {
+			served <- exported{}
+			return
+		}
+		defer c.Close()
+		state, ok := ConnectionState(c)
+		served <- exported{state, ok}
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+	address := "wss" + strings.TrimPrefix(server.URL, "https") + "/stream"
+	c, err := writeCA(t, server.Certificate().Raw).DialContext(t.Context(), address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	dialed, ok := ConnectionState(c)
+	if !ok || !dialed.HandshakeComplete || dialed.Version != tls.VersionTLS13 {
+		t.Fatalf("the dialing end has no TLS 1.3 state: ok %t, version %x", ok, dialed.Version)
+	}
+	upgraded := <-served
+	if !upgraded.ok || !upgraded.state.HandshakeComplete || upgraded.state.Version != tls.VersionTLS13 {
+		t.Fatalf("the upgrading end has no TLS 1.3 state: ok %t, version %x", upgraded.ok, upgraded.state.Version)
+	}
+	mine, err := dialed.ExportKeyingMaterial(label, []byte(claim), 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := upgraded.state.ExportKeyingMaterial(label, []byte(claim), 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(mine, theirs) {
+		t.Fatal("the two ends of one worker stream derived different keying material")
+	}
+	other, err := dialed.ExportKeyingMaterial(label, []byte("legion-acme-acme-946-implementer"), 32)
+	if err != nil || bytes.Equal(mine, other) {
+		t.Fatalf("another claim derived the same keying material: %v", err)
+	}
+}
+
+func TestAConnectionThatIsNoWorkerStreamHasNoTLSState(t *testing.T) {
+	t.Parallel()
+	plain, peer := net.Pipe()
+	defer plain.Close()
+	defer peer.Close()
+	if _, ok := ConnectionState(plain); ok {
+		t.Fatal("a plain connection reported a TLS state")
 	}
 }
 

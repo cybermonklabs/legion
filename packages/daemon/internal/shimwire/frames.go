@@ -136,6 +136,14 @@ type AgentSecretsTokenResult struct {
 // daemon answers it with launcher_adopt, which names the roles the actor runs; each of those roles
 // then says hello on a connection of its own with an actor token in place of a launcher token of
 // its own.
+//
+// With Claim, it opens the connection of a harness that holds it itself (AgentProgramGoHarness), one
+// for each claim that the harness serves. Such a hello names no token, sandbox, role, pod UID or
+// launcher, since the daemon proves the harness by its enrolment and not by a pod
+// (ValidateEnrolled). HarnessRegister, HarnessState, WorkspaceRelease and ExecutorRetire offer the
+// harness's lines (LauncherRegister, LauncherHarnessState, LauncherWorkspaceRelease and
+// LauncherExecutorRetire), which LauncherHelloAck accepts one by one. Legion's launcher offers none
+// of them.
 type LauncherHello struct {
 	Token              string   `json:"token"`
 	Sandbox            string   `json:"sandbox"`
@@ -165,7 +173,12 @@ type LauncherHello struct {
 	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
 	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
 	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
-	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
+	DispatchTaskStart bool   `json:"dispatchTaskStart,omitempty"`
+	Claim             string `json:"claim,omitempty"`
+	HarnessRegister   bool   `json:"harnessRegister,omitempty"`
+	HarnessState      bool   `json:"harnessState,omitempty"`
+	WorkspaceRelease  bool   `json:"workspaceRelease,omitempty"`
+	ExecutorRetire    bool   `json:"executorRetire,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -233,6 +246,10 @@ type LauncherRefreshGitHubResult struct {
 // actor link and may send launcher_saved_list there, which the launcher answers with
 // launcher_saved_list_result. A launcher sends no launcher_drain without it, because an unknown
 // frame ends the connection.
+//
+// HarnessRegister, HarnessState, WorkspaceRelease and ExecutorRetire accept the offers of the same
+// name of a harness's hello, each by itself. A switch that is missing or false turns its lines off
+// in both directions, and the daemon starts a harness only after it accepted HarnessRegister.
 type LauncherHelloAck struct {
 	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
@@ -240,8 +257,12 @@ type LauncherHelloAck struct {
 	AgentKills  bool                 `json:"agentKills,omitempty"`
 	// AgentRuns says that this daemon takes launcher_turn_ended. A launcher does not send it without that,
 	// because an unknown frame ends the connection.
-	AgentRuns   bool `json:"agentRuns,omitempty"`
-	ActorFrames bool `json:"actorFrames,omitempty"`
+	AgentRuns        bool `json:"agentRuns,omitempty"`
+	ActorFrames      bool `json:"actorFrames,omitempty"`
+	HarnessRegister  bool `json:"harnessRegister,omitempty"`
+	HarnessState     bool `json:"harnessState,omitempty"`
+	WorkspaceRelease bool `json:"workspaceRelease,omitempty"`
+	ExecutorRetire   bool `json:"executorRetire,omitempty"`
 }
 
 // LauncherSavedList asks an actor's launcher, on its actor link, for the saved reports of its roles
@@ -1309,6 +1330,9 @@ func validateAgentSecrets(kind string, id *AgentSecretsHello) error {
 
 func (f LauncherHello) Validate() error {
 	switch {
+	case f.offersHarness():
+		return fmt.Errorf("%w: launcher_hello names a claim, the program %s or a harness's line, which only a harness's hello without a token does (ValidateEnrolled)",
+			ErrMalformedFrame, AgentProgramGoHarness)
 	case f.Token == "":
 		return fmt.Errorf("%w: launcher_hello carries no token", ErrMalformedFrame)
 	case f.Sandbox == "":
@@ -1331,13 +1355,22 @@ func (f LauncherHello) Validate() error {
 	return nil
 }
 
+// Validate checks a start for Legion's launcher in a pod. A start for AgentProgramGoHarness goes only to a
+// harness that holds its connection itself, and ValidateEnrolledHarness checks it.
 func (f LauncherStart) Validate() error {
+	if f.Agent != nil && f.Agent.Program == AgentProgramGoHarness {
+		return fmt.Errorf("%w: launcher_start orders %s, which only a harness's own connection takes (ValidateEnrolledHarness)", ErrMalformedFrame, AgentProgramGoHarness)
+	}
+	return f.validate(true)
+}
+
+func (f LauncherStart) validate(command bool) error {
 	switch {
 	case f.ID == "":
 		return fmt.Errorf("%w: launcher_start carries no id", ErrMalformedFrame)
 	case f.Generation == 0:
 		return fmt.Errorf("%w: launcher_start carries no generation", ErrMalformedFrame)
-	case len(f.Argv) == 0:
+	case command && len(f.Argv) == 0:
 		return fmt.Errorf("%w: launcher_start carries no argv", ErrMalformedFrame)
 	case strings.ContainsAny(f.Claim, "/\x00"):
 		return fmt.Errorf("%w: launcher_start claim %q is not a single path element", ErrMalformedFrame, f.Claim)
@@ -1665,6 +1698,26 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherAdmission](trimmed)
 	case TypeLauncherAdmissionAnswer:
 		return decodeInto[LauncherAdmissionAnswer](trimmed)
+	case TypeLauncherHarnessChallenge:
+		return decodeInto[LauncherHarnessChallenge](trimmed)
+	case TypeLauncherHarnessProof:
+		return decodeInto[LauncherHarnessProof](trimmed)
+	case TypeLauncherRegister:
+		return decodeInto[LauncherRegister](trimmed)
+	case TypeLauncherRegisterAnswer:
+		return decodeInto[LauncherRegisterAnswer](trimmed)
+	case TypeLauncherHarnessState:
+		return decodeInto[LauncherHarnessState](trimmed)
+	case TypeLauncherHarnessStateAnswer:
+		return decodeInto[LauncherHarnessStateAnswer](trimmed)
+	case TypeLauncherWorkspaceRelease:
+		return decodeInto[LauncherWorkspaceRelease](trimmed)
+	case TypeLauncherWorkspaceReleaseAnswer:
+		return decodeInto[LauncherWorkspaceReleaseAnswer](trimmed)
+	case TypeLauncherExecutorRetire:
+		return decodeInto[LauncherExecutorRetire](trimmed)
+	case TypeLauncherExecutorRetireAnswer:
+		return decodeInto[LauncherExecutorRetireAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

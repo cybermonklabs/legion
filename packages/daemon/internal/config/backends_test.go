@@ -395,7 +395,7 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 		name, line, want string
 	}{
 		{"a list", "worker_backends: [implementer]",
-			"worker_backends must be a mapping of an issue role to its backend (claude, codex, omp), e.g. {implementer: claude}"},
+			"worker_backends must be a mapping of an issue role to its backend (claude, codex, legion, omp), e.g. {implementer: claude}"},
 		{"the architect on claude", "worker_backends: {architect: claude}",
 			"worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
 				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
@@ -407,11 +407,13 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 			"worker_backends.coder is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
 				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code"},
 		{"an unknown backend", "worker_backends: {implementer: unknown}",
-			`worker_backends.implementer must be one of claude, codex, omp (got "unknown")`},
+			`worker_backends.implementer must be one of claude, codex, legion, omp (got "unknown")`},
 		{"a backend that is not a scalar", "worker_backends: {implementer: [claude]}",
-			"worker_backends.implementer must be one of claude, codex, omp"},
+			"worker_backends.implementer must be one of claude, codex, legion, omp"},
 		{"a role named twice", "worker_backends: {implementer: claude, implementer: omp}",
 			"worker_backends names implementer twice"},
+		{"the implementer on the Go harness, which this daemon does not start yet", "worker_backends: {implementer: legion}",
+			"worker_backends.implementer is legion (Legion's Go harness), which this daemon cannot start: name another backend"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load(writeConfigFile(t, minimalFile+tc.line+"\n"), noEnv)

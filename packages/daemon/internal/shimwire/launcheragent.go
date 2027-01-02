@@ -30,11 +30,14 @@ const (
 
 // The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
 // adapter, and Oh My Pi. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries
-// one.
+// one. AgentProgramGoHarness is the Go harness, which holds its connection to the daemon itself with its
+// own enrolment, one for each claim that it serves, and runs its agents without Legion's launcher
+// (LauncherHello.ValidateEnrolled).
 const (
 	AgentProgramClaudeCode = "claude-code"
 	AgentProgramCodex      = "codex"
 	AgentProgramOhMyPi     = "oh-my-pi"
+	AgentProgramGoHarness  = "go-harness"
 )
 
 // The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
@@ -65,24 +68,38 @@ const LauncherExitConversationUnknown = -4
 // legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
 //
 // CallLimits says when the launcher cancels a turn because of a call in it that has not ended.
+//
+// Executor names the issue pod of the run, and only an order for AgentProgramGoHarness carries it.
 type LauncherAgentOrder struct {
-	Program        string               `json:"program"`
-	Issue          string               `json:"issue,omitempty"`
-	Role           string               `json:"role"`
-	RoleType       string               `json:"roleType"`
-	Directory      string               `json:"directory"`
-	Conversation   string               `json:"conversation,omitempty"`
-	Executable     string               `json:"executable,omitempty"`
-	Model          string               `json:"model,omitempty"`
-	RoleTextFile   string               `json:"roleTextFile,omitempty"`
-	PluginDirs     []string             `json:"pluginDirs,omitempty"`
-	ToolServers    []LauncherToolServer `json:"toolServers,omitempty"`
-	SkillInstaller string               `json:"skillInstaller,omitempty"`
-	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
-	NewTries       int                  `json:"newTries,omitempty"`
-	Beside         [][]string           `json:"beside,omitempty"`
-	CallLimits     LauncherCallLimits   `json:"callLimits,omitzero"`
+	Program        string                 `json:"program"`
+	Issue          string                 `json:"issue,omitempty"`
+	Role           string                 `json:"role"`
+	RoleType       string                 `json:"roleType"`
+	Directory      string                 `json:"directory"`
+	Conversation   string                 `json:"conversation,omitempty"`
+	Executable     string                 `json:"executable,omitempty"`
+	Model          string                 `json:"model,omitempty"`
+	RoleTextFile   string                 `json:"roleTextFile,omitempty"`
+	PluginDirs     []string               `json:"pluginDirs,omitempty"`
+	ToolServers    []LauncherToolServer   `json:"toolServers,omitempty"`
+	SkillInstaller string                 `json:"skillInstaller,omitempty"`
+	ProviderEnvDir string                 `json:"providerEnvDir,omitempty"`
+	NewTries       int                    `json:"newTries,omitempty"`
+	Beside         [][]string             `json:"beside,omitempty"`
+	CallLimits     LauncherCallLimits     `json:"callLimits,omitzero"`
+	Executor       *LauncherAgentExecutor `json:"executor,omitempty"`
 }
+
+// LauncherAgentExecutor names the issue pod that the daemon started for the claim and the generation of
+// an order for AgentProgramGoHarness. The harness takes an executor for this run only from the pod with
+// this UID, and HostRef is always `pod:` and that UID.
+type LauncherAgentExecutor struct {
+	PodUID  string `json:"podUid"`
+	HostRef string `json:"hostRef"`
+}
+
+// ExecutorHostRef is the hostRef of the executor in the pod with the UID podUID.
+func ExecutorHostRef(podUID string) string { return "pod:" + podUID }
 
 // LauncherCallLimits is how long a tool call, a tool call that waits for a subagent or a job, and a call
 // of the model may take. A kind of call without a limit is never cancelled.
@@ -442,6 +459,12 @@ func (f LauncherStart) validateAgent() error {
 		return malformed(fmt.Sprintf("callLimits is %+v", order.CallLimits))
 	case slices.ContainsFunc(order.Beside, func(argv []string) bool { return len(argv) == 0 }):
 		return malformed("names a program in beside without a command")
+	case order.Executor != nil && order.Program != AgentProgramGoHarness:
+		return malformed(fmt.Sprintf("names an executor for the program %q, and only %s takes one", order.Program, AgentProgramGoHarness))
+	case order.Executor != nil && !validHostRef(ExecutorHostRef(order.Executor.PodUID)):
+		return malformed(fmt.Sprintf("executor podUid %q is no pod UID", order.Executor.PodUID))
+	case order.Executor != nil && order.Executor.HostRef != ExecutorHostRef(order.Executor.PodUID):
+		return malformed(fmt.Sprintf("executor hostRef %q is not %q", order.Executor.HostRef, ExecutorHostRef(order.Executor.PodUID)))
 	}
 	return nil
 }

@@ -11,10 +11,13 @@ import (
 
 type Backend string
 
+// BackendLegion runs a role's agent in Legion's Go harness, which holds its connection to the daemon
+// itself, with its own enrolment, and runs the agent's tools in an executor in the claim's issue pod.
 const (
 	BackendOmp    Backend = "omp"
 	BackendClaude Backend = "claude"
 	BackendCodex  Backend = "codex"
+	BackendLegion Backend = "legion"
 )
 
 // BackendInfo is what Legion knows of one backend. AgentProgram is the program that the launcher runs for it where
@@ -46,6 +49,13 @@ var Backends = map[Backend]BackendInfo{
 		Why:        "native Codex is enabled for the built-in implementation phase",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "codex-mechanics.md",
+	},
+	BackendLegion: {
+		Name:         "Legion's Go harness",
+		Roles:        claim.RolesByCommand,
+		Why:          "the Go harness runs only the roles whose agents read their task with a dispatch command",
+		Runtimes:     []string{"kubernetes"},
+		AgentProgram: shimwire.AgentProgramGoHarness,
 	},
 }
 

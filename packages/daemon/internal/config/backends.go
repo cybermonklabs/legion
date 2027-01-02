@@ -206,6 +206,8 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 			return nil, shapelessWord(lineOf(key+"."+string(role), backendNode), "one of "+names)
 		case !ok:
 			return nil, fmt.Errorf("%s.%s must be one of %s (got %q)", key, role, names, name)
+		case backend == runtime.BackendLegion:
+			return nil, fmt.Errorf("%s.%s is %s (%s), which this daemon cannot start: name another backend", key, role, backend, info.Name)
 		case claim.IsRole(role) && !info.Runs(role):
 			return nil, fmt.Errorf("%s.%s is %s (%s), which runs only %s: %s", key, role, backend, info.Name, info.RunsWhat(), info.Why)
 		}
