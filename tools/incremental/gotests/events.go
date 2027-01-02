@@ -31,9 +31,10 @@ const (
 )
 
 // read follows what such a binary prints, and copies it without these bytes. A test that prints or logs a line of the same words, or
-// ends its output in the middle of a line, changes nothing here. It calls paused as a test calls t.Parallel.
-func read(from io.Reader, copyTo io.Writer, paused func()) map[string]outcome {
-	tests := map[string]outcome{}
+// ends its output in the middle of a line, changes nothing here. It calls paused as a test calls t.Parallel. through is true where the binary
+// came to the end of its tests and says that all of them passed.
+func read(from io.Reader, copyTo io.Writer, paused func()) (tests map[string]outcome, through bool) {
+	tests = map[string]outcome{}
 	in := bufio.NewReader(from)
 	for {
 		line, err := in.ReadString('\n')
@@ -41,13 +42,14 @@ func read(from io.Reader, copyTo io.Writer, paused func()) map[string]outcome {
 		if at >= 0 {
 			said := strings.TrimSpace(plain[at:])
 			note(tests, said)
+			through = through || said == "PASS"
 			if strings.HasPrefix(said, "=== PAUSE ") {
 				paused()
 			}
 		}
 		_, _ = io.WriteString(copyTo, plain)
 		if err != nil {
-			return tests
+			return tests, through
 		}
 	}
 }

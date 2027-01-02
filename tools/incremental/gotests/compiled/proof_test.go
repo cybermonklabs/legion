@@ -582,7 +582,7 @@ func TestNoByteOfAFileChangesWithoutAWord(t *testing.T) {
 					return
 				}
 				lines++
-				numbered = at == 19 && refAt(of[15:]).pkg == builtin
+				numbered = at == 19 && refAt(of[15:]).pkg == builtin || at == 7 && binary.LittleEndian.Uint16(of[5:])&weak != 0
 				said = fmt.Sprintf(" in the line of kind %d that leads to %s", binary.LittleEndian.Uint16(of[5:]), o.calls(refAt(of[15:])))
 			} else {
 				at = from.IntN(len(of))
@@ -602,7 +602,8 @@ func TestNoByteOfAFileChangesWithoutAWord(t *testing.T) {
 			// What names it has another copy, and that one is taken now.
 			left++
 		case numbered:
-			// A number of Go's own list that nothing else here names cannot be held against the program. So it has to count itself.
+			// A number of Go's own list that nothing else here names cannot be held against the program, and neither can what is added to an address that
+			// the linker left out. So they have to count themselves.
 			counted++
 			if now, err := p.Say(every); err != nil || now.Code["all"] == right.Code["all"] {
 				t.Errorf("%s is another one, and it does not count (%v)", said, err)
@@ -611,7 +612,7 @@ func TestNoByteOfAFileChangesWithoutAWord(t *testing.T) {
 			t.Errorf("%s is another one, and nobody says so", said)
 		}
 	}
-	t.Logf("%d bytes changed, %d of them in lines, %d in what was no longer taken, and %d are numbers that count themselves", tried, lines, left, counted)
+	t.Logf("%d bytes changed, %d of them in lines, %d in what was no longer taken, and %d that only count themselves", tried, lines, left, counted)
 	if tried-left < 50 || lines < 20 {
 		t.Error("UNKNOWN: this shows too little")
 	}

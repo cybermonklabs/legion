@@ -241,16 +241,23 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 		before = p.things(ctx)
 	}
 	ended := cmd.Run()
-	outcomes := read(&out, &shown, func() {})
-	skipped := 0
+	outcomes, through := read(&out, &shown, func() {})
+	skipped, left := 0, 0
 	var bad []string
 	for _, test := range w.tests {
 		switch outcomes[test].word {
 		case "pass":
 		case "skip":
 			skipped++
+		case "":
+			// A TestMain can set -test.skip, such as for tests that only another test starts, each in a process of its own. go test leaves them out too.
+			if through {
+				left++
+				continue
+			}
+			bad = append(bad, test+": it did not start")
 		default:
-			bad = append(bad, test+": "+cmp.Or(outcomes[test].word, "it did not start"))
+			bad = append(bad, test+": "+outcomes[test].word)
 		}
 	}
 	if ended != nil {
@@ -259,8 +266,15 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	if len(bad) > 0 {
 		return fmt.Errorf("%s\n%s", strings.Join(bad, ", "), shown.String())
 	}
+	var words []string
 	if skipped > 0 {
-		r.Outputs = map[string]output{"word": {"text": fmt.Sprintf("%d of %d skipped", skipped, len(w.tests))}}
+		words = append(words, fmt.Sprintf("%d of %d skipped", skipped, len(w.tests)))
+	}
+	if left > 0 {
+		words = append(words, fmt.Sprintf("%d of %d not started, because the program leaves them out", left, len(w.tests)))
+	}
+	if len(words) > 0 {
+		r.Outputs = map[string]output{"word": {"text": strings.Join(words, ", ")}}
 	}
 	return p.record(ctx, b, w, r, said, temp, before)
 }
