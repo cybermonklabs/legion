@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func newChildServesRig(t *testing.T) nodeOperationsRig {
@@ -210,6 +211,26 @@ func TestACheckServesNoRequirementOutsideItsOwnIssueAndTheIssuesAboveIt(t *testi
 	if response := rig.send("alice", map[string]any{"op": "create", "kind": "requirement",
 		"text": "The write above goes on.", "under": rig.source()}); response.Code != http.StatusOK {
 		t.Fatalf("a later write of the issue above: status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+// An issue sits at most 32 links below the issue at the top of its parent chain, and a check of an
+// issue that deep serves a requirement of the top one, whose tree draws it.
+// If this test fails because it is brittle, delete it.
+func TestACheckAtTheDeepestIssueServesARequirementOfTheTop(t *testing.T) {
+	t.Parallel()
+	rig := newChildServesRig(t)
+	top := rig.requirement("alice", rig.source())
+	deepest := rig.issue
+	for range model.IssueDepthCap {
+		deepest = rig.newIssue("an issue one link further down", map[string]string{
+			"project": "TREE", "title": "A tree further down", "spec": "Its spec.\n", "parent": deepest})
+	}
+	check := rig.checkMade("a check 32 links below serving the top requirement", deepest, "alice",
+		"It runs at the bottom.", rig.sourceIn(deepest), top.Address)
+	node := conversationNodeOf(t, conversationOf(t, rig.handler, rig.issue, "alice"), top.Address)
+	if got, want := servingAddresses(node), []string{check.Address}; !slices.Equal(got, want) {
+		t.Errorf("the top requirement is served by %v, want the check 32 links below, %v", got, want)
 	}
 }
 

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const IssueDepthCap = 32
+const IssueDepthCap = model.IssueDepthCap
 
 var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 

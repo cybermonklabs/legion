@@ -5,16 +5,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const conversationAboveCap = 32
-
-var conversationAboveDepth = strconv.Itoa(conversationAboveCap)
+var conversationAboveDepth = strconv.Itoa(model.IssueDepthCap)
 
 func issueAndAboveSQL(key string) string {
 	return `(with recursive above as (
-			select first.key, first.parent_key, 1 as depth
+			select first.key, first.parent_key, 0 as depth
 			from issues first where first.key = ` + key + `
 			union
 			select i.key, i.parent_key, a.depth + 1
