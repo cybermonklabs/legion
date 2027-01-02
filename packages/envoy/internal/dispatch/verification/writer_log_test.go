@@ -346,7 +346,7 @@ func TestAnAcknowledgedUpdateIsLoggedAfterItsPullRequestCloses(t *testing.T) {
 
 	r.exec(`update pull_request_heads set state = 'closed' where repo = $1 and number = 1`, wRepo)
 	r.exec(`drop trigger refuse_verdict_confirmation on check_run_verdicts`)
-	r.clock.Advance(time.Minute)
+	r.clock.Advance(2 * time.Hour)
 	r.roundOf(r.writerOf(wApp, wRepo))
 	want = append(want, postedLine{Msg: postedMsg, Repository: wRepo, PR: 1, Head: head1, CheckRunID: id, Conclusion: "failure", Revision: second})
 	if lines := r.postedLines(); !slices.Equal(lines, want) {
