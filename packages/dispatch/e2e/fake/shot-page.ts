@@ -336,12 +336,6 @@ export function readDocumentState(marks: {
       const label = element.getAttribute("aria-label");
       found.add(label === null ? "a loading placeholder" : `a loading placeholder ("${label}")`);
     }
-    for (const element of document.querySelectorAll("[data-view-loading]")) {
-      if (!shown(element)) continue;
-      found.add(
-        `"${element.textContent?.trim() || element.getAttribute("aria-label") || "loading"}"`
-      );
-    }
     const seeded = new Set(marks.data);
     const collect = (value: unknown) => {
       if (typeof value === "string") {

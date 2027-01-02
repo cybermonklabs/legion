@@ -12,6 +12,7 @@ import {
   createIssue,
   createProject,
   e2eAgentToken,
+  handAskOn,
   patchIssue,
   userHeaders,
 } from "./api";
@@ -200,8 +201,8 @@ test("tree-focus-held-chord: a held Conversation chord yields after the reader m
   }
 });
 
-// SLOW(>=2s): forty posts and two questions written, then four page loads at two sizes.
-test("tree-focus-landing: Conversation opens on the first open question that waits on the reader in the tree's order, whole in the window at 1440 and 390 px, not on the one under the reader's own post; with none waiting, on the first row, unscrolled", async ({
+// SLOW(>=2s): forty posts and two questions written, then six page loads at two sizes.
+test("tree-focus-landing: Conversation opens on the first open question that waits on the reader in the tree's order, whole in the window at 1440 and 390 px, not on the one under the reader's own post; with that one asked back, on the next that waits on the reader; with none waiting, on the first row, unscrolled", async ({
   page,
 }) => {
   const key = await newIssue("Where Conversation opens");
@@ -236,6 +237,40 @@ test("tree-focus-landing: Conversation opens on the first open question that wai
         await top.evaluate((element) => element.getBoundingClientRect().bottom <= 0),
         "the seed put the question on the first screen"
       ).toBe(true);
+    });
+  }
+  for (const [person, opens] of [
+    ["bob", near],
+    ["alice", waiting],
+  ] as const) {
+    await handAskOn(waiting, person);
+    for (const size of [DESK, PHONE]) {
+      await test.step(`${size.width} px, the first question waits on ${person}`, async () => {
+        await page.setViewportSize(size);
+        await page.goto(`/issues/${key}/conversation?conversation=tree`);
+        await expect
+          .poll(() => focusedRow(page), {
+            message: `with the first question waiting on ${person}, Conversation opened on another row`,
+          })
+          .toBe(`ask/${opens}`);
+        await expect(rowOf(page, `ask/${opens}`)).toHaveAttribute("data-tree-here", "");
+      });
+    }
+  }
+  await comment(key, `dispatch://${key}/ask/${waiting}`, "Which two do you mean?", "alice");
+  for (const size of [DESK, PHONE]) {
+    await test.step(`${size.width} px, the first question asked back`, async () => {
+      await page.setViewportSize(size);
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      await expect
+        .poll(() => focusedRow(page), {
+          message: "Conversation opened on a question that waits on its asker",
+        })
+        .toBe(`ask/${near}`);
+      await expect(
+        rowOf(page, `ask/${near}`),
+        "the question that waits on the reader carries no ring"
+      ).toHaveAttribute("data-tree-here", "");
     });
   }
   await answerAsk(waiting, { expected_edited_at: null, selected: ["Left"] });
@@ -319,4 +354,44 @@ test("tree-focus-shown-again: after t s then t c, and after a press on Spec then
   expect(await startsInWindow(page), "the focused row is not in the window").toBe(true);
   await nextFrames(page);
   expect(await offsets(), "Conversation came back scrolled").toEqual(before);
+});
+
+// SLOW(>=2s): three posts, one page load, and Conversation shown again once.
+test("tree-focus-shown-again-low: in a window too low for any row, Conversation shown again leaves the focus on its tab", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const key = await newIssue("Conversation in a low window");
+  for (const thought of ["First", "Second", "Third"]) {
+    await comment(key, `dispatch://${key}`, `${thought} thought about the log.`, "session");
+  }
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await landed(page);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const rowsTop = await page.evaluate(
+    () => document.querySelector("[role=tree] [data-tree-row]")?.getBoundingClientRect().top ?? 0
+  );
+  const tab = viewTab(page, "Conversation");
+  const tabFoot = await tab.evaluate((element) => element.getBoundingClientRect().bottom);
+  expect(rowsTop, "no room between the tab and the first row").toBeGreaterThan(tabFoot + 2);
+  await page.setViewportSize({
+    height: Math.floor((rowsTop + tabFoot) / 2),
+    width: DESK.width,
+  });
+  await nextFrames(page);
+  for (const view of ["Spec", "Conversation"] as const) {
+    await viewTab(page, view).evaluate((element) => element.focus({ preventScroll: true }));
+    await page.keyboard.press("Enter");
+    await expectView(page, view);
+  }
+  await nextFrames(page);
+  expect(
+    await page.evaluate(() =>
+      [...document.querySelectorAll("[role=tree] [data-tree-row]")].every(
+        (row) => row.getBoundingClientRect().top >= window.innerHeight
+      )
+    ),
+    "a row stands in the window"
+  ).toBe(true);
+  await expect(tab, "a row below the window took the focus").toBeFocused();
 });
