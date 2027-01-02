@@ -17,6 +17,8 @@ ev=/work/out/inbound
 mkdir -p "$ev"
 root=$PWD
 printf 'c-controller-inbound checkout %s tree %s at %s\n' "$(git rev-parse HEAD)" "$(git write-tree)" "$(date -u +%FT%TZ)" | tee "$ev/checkout.txt"
+[ -x "${LEGION_TEST_OMP:-}" ] || { echo "harness: no Oh My Pi (LEGION_TEST_OMP is '${LEGION_TEST_OMP:-}'): submit with --omp" >&2; exit 90; }
+echo "omp $LEGION_TEST_OMP $("$LEGION_TEST_OMP" --version 2>&1 | head -n 1)" | tee -a "$ev/checkout.txt"
 scratch=$(mktemp -d)
 out=$scratch/ctlin-out
 mkdir -p "$out/bin" "$out/pack"

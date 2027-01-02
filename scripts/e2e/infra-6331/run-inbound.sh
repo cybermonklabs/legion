@@ -8,8 +8,9 @@ set -euo pipefail
 HEAD=${1:-}
 require_head "$HEAD"
 res=${2:?give a results directory}
+# --omp installs the Oh My Pi the commit pins and sets LEGION_TEST_OMP, which rig.py starts.
 submit_job "$HEAD" inbound "$res" "bash /work/tmp/drivers/job-inbound.sh" \
-  --class build-nosandbox-spot --mem 12Gi --work-disk 32Gi --deadline 5400
+  --class build-nosandbox-spot --mem 12Gi --work-disk 32Gi --deadline 5400 --omp
 if [ -f "$res/inbound.artifacts.tar.gz" ]; then
   mkdir -p "$res/inbound"
   tar -xzf "$res/inbound.artifacts.tar.gz" -C "$res/inbound"
