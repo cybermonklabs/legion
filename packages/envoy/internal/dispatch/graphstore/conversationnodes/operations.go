@@ -347,6 +347,9 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	default:
 		return nodeKey{}, refuse(apicode.NodeOperationInput, "create takes kind requirement, check, criterion or supersession")
 	}
+	if err := b.refuseHeldCriterionWrite(ctx, op.Kind, nodeKey{}); err != nil {
+		return nodeKey{}, err
+	}
 	if op.Of != "" {
 		return nodeKey{}, refuse(apicode.NodeOperationInput, "only a supersession takes of")
 	}
@@ -380,6 +383,9 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	}
 	parent, err := b.parseSource(key, under)
 	if err != nil {
+		return key, err
+	}
+	if err := b.refuseHeldCriterionWrite(ctx, op.Kind, parent); err != nil {
 		return key, err
 	}
 	if op.Kind == graphstore.KindCriterion && !graphstore.IsConversationKind(parent.kind) {
@@ -500,6 +506,9 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		}
 		parent, err := b.parseSource(key, op.Under)
 		if err != nil {
+			return err
+		}
+		if err := b.refuseHeldCriterionWrite(ctx, key.kind, parent); err != nil {
 			return err
 		}
 		beneath, err := graphstore.StandsUnder(ctx, b.tx, parent.kind, parent.id, key.kind, key.id)

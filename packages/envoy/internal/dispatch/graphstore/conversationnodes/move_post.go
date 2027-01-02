@@ -79,6 +79,9 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 	if err != nil {
 		return err
 	}
+	if err := b.refuseHeldCriterionWrite(ctx, key.kind, parent); err != nil {
+		return err
+	}
 	beneath, err := graphstore.StandsUnder(ctx, b.tx, parent.kind, parent.id, key.kind, key.id)
 	if err != nil {
 		return err

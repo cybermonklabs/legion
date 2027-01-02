@@ -189,6 +189,7 @@ type TestServerOptions struct {
 	// other routes gives a mount of its own.
 	Register            RegisterServer
 	TestHooks           bool
+	CriterionWrites     bool
 	TestHookProcessID   func() string
 	ServedOrigins       []string
 	FormerOrigins       []string
@@ -404,7 +405,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached, CriterionWrites: options.CriterionWrites},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyDirectory:         options.EnvoyDirectory,
