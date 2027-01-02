@@ -571,6 +571,12 @@ func (p *programs) call(t *testing.T, s *session, method, path string, data []by
 
 func (p *programs) publish(t *testing.T, s *session, item contracts.Envelope) (int, []byte) {
 	t.Helper()
+	if target, direct := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix+contracts.AgentTopicPrefix); direct {
+		return p.post(t, s, "/v1/messages/send", listenerwire.SendRequest{
+			MessageBody:   listenerwire.MessageBody{Source: item.Source, SourceSession: item.SourceSession, Message: item.PayloadSummary, IdempotencyKey: strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix)},
+			TargetSession: target,
+		})
+	}
 	request := listenerwire.PublishRequest{Topic: item.Topic, MessageBody: listenerwire.MessageBody{
 		Source: item.Source, SourceSession: item.SourceSession, Message: item.PayloadSummary, IdempotencyKey: strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix),
 	}}
