@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "inside.go",
         "lines.go",
+        "lists.go",
         "rows.go",
         "textparts.go",
         "words.go",

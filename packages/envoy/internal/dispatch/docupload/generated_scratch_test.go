@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -248,8 +249,8 @@ func respelled(t *testing.T, codec doctext.Codec, markdown string) (*pmdoc.Rende
 	return nil, false
 }
 
-func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string) (kind, problem string) {
-	got, err := docupload.Read(t.Context(), codec, stored, text, nil)
+func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string, sums ...[]byte) (kind, problem string) {
+	got, err := docupload.Read(t.Context(), codec, stored, text, func() ([][]byte, error) { return sums, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,6 +429,76 @@ func TestGeneratedLargeBlocks(t *testing.T) {
 		}
 	}
 	t.Logf("%v %v", counts, tally)
+}
+
+var spellings = [][2]string{
+	{"\n- ", "\n* "}, {"\n- ", "\n+ "}, {"\n- ", "\n-   "}, {"\n* ", "\n- "}, {"\n1. ", "\n1) "}, {"| --- |", "|---|"}, {"**", "__"}, {"*", "_"}, {"\\_", "_"}, {"\\[", "["}, {"\\*", "*"},
+	{"***", "---"}, {"```", "~~~"}, {"```", "````"}, {"\n> ", "\n>"}, {"]: ", "]:   "}, {" | ", "  |  "}, {"\n  ", "\n   "}, {"\\", ""},
+}
+
+func (g *generator) spelled(text string) string {
+	pieces := strings.Split(text, "\n\n")
+	for index, piece := range pieces {
+		if g.IntN(3) == 0 {
+			continue
+		}
+		spelling := spellings[g.IntN(len(spellings))]
+		pieces[index] = strings.ReplaceAll("\n"+piece, spelling[0], spelling[1])[1:]
+	}
+	return strings.Join(pieces, "\n\n")
+}
+
+func TestGeneratedSpellings(t *testing.T) {
+	g := newGenerator(t)
+	var codec doctext.Codec = doctext.Go()
+	if *engine {
+		codec = bunOf(t)
+	}
+	counts := map[string]int{}
+	kept, again, without := 0, 0, 0
+	long := strings.Repeat("The *quokka* sleeps. ", 300) + "End."
+	for pair := *firstPair; pair < *firstPair+uint64(*pairs); pair++ {
+		g.Rand = rand.New(rand.NewPCG(pair, 13))
+		stored, ok := g.stored()
+		if ok {
+			pieces := strings.Split(strings.TrimRight(stored.Markdown, "\n"), "\n\n")
+			stored, ok = storedOf(strings.Join(slices.Insert(pieces, g.IntN(len(pieces)+1), long), "\n\n") + "\n")
+		}
+		if ok && *engine {
+			stored, ok = respelled(t, codec, stored.Markdown)
+		}
+		if !ok {
+			counts["no stored text"]++
+			continue
+		}
+		first := strings.Replace(g.spelled(stored.Markdown), "*quokka*", "_quokka_", 1)
+		reading, err := docupload.Read(t.Context(), codec, stored, first, func() ([][]byte, error) { return nil, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept += len(reading.Alike)
+		for _, text := range []string{first, g.changed(first)} {
+			kind, problem := compared(t, codec, stored, text, reading.Alike...)
+			counts[kind]++
+			if problem != "" {
+				if counts["different"]++; counts["different"] <= 6 {
+					t.Errorf("pair %d: %s\nstored %q\nfirst  %q\nnew    %q", pair, problem, shortened(stored.Markdown, long), shortened(first, long), shortened(text, long))
+				}
+			}
+			for bytes, sums := range map[*int][][]byte{&again: reading.Alike, &without: nil} {
+				asked := &counted{Codec: codec}
+				if _, err := docupload.Read(t.Context(), asked, stored, text, func() ([][]byte, error) { return sums, nil }); err != nil {
+					t.Fatal(err)
+				}
+				*bytes += asked.bytes()
+			}
+		}
+	}
+	t.Logf("%v; %d sums, %d KB read with them and %d KB without", counts, kept, again>>10, without>>10)
+}
+
+func shortened(text, long string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(text, long, "LONG"), strings.Replace(long, "*quokka*", "_quokka_", 1), "LONG_")
 }
 
 func apart(was, is string) string {

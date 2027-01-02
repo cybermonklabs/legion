@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textparts"
 )
 
-func (r reader) cut(s *stretch) {
+func (r *reader) cut(s *stretch) {
 	if s.to != s.from+1 {
 		return
 	}
@@ -19,7 +19,7 @@ func (r reader) cut(s *stretch) {
 	}
 }
 
-func (r reader) blocksInside(s *stretch) []*stretch {
+func (r *reader) blocksInside(s *stretch) []*stretch {
 	l := s.in
 	block, place := l.blocks[s.from], l.places[s.from]
 	stored := l.text[place.Start:place.End]
@@ -43,7 +43,7 @@ func (r reader) blocksInside(s *stretch) []*stretch {
 		return nil
 	}
 	first, last := places[0].Start, places[len(places)-1].End
-	inner := &level{blocks: block.Children, places: places, text: stored[first : last+1], base: within + first, parent: block.Type, gap: "\n\n"}
+	inner := &level{blocks: block.Children, places: places, text: stored[first : last+1], first: l.first + place.Start + first, base: within + first, parent: block.Type, gap: "\n\n"}
 	for index := range places {
 		places[index].Start -= first
 		places[index].End -= first
@@ -52,7 +52,12 @@ func (r reader) blocksInside(s *stretch) []*stretch {
 		parts[index].Stored.Start -= first
 		parts[index].Stored.End -= first
 	}
-	return inner.stretches(parts, next, s)
+	return inner.stretches(parts, next, s.inside(), s)
+}
+
+// inside is where the text of s starts after its empty lines.
+func (s *stretch) inside() int {
+	return s.begin + len(s.text) - len(strings.TrimLeft(s.text, "\n"))
 }
 
 func (s *stretch) top() int {

@@ -46,7 +46,7 @@ type writtenWords struct {
 	} `json:"counts"`
 }
 
-func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
+func (r *reader) readWords(ctx context.Context, stretches []*stretch) error {
 	editor, answers := r.codec.Editor()
 	if !answers {
 		return nil

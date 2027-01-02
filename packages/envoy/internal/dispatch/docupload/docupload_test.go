@@ -483,3 +483,73 @@ func TestAPartThatAnEarlierUploadHadIsNotReadAgain(t *testing.T) {
 		t.Error("the sums are read for an upload of a few words")
 	}
 }
+
+func TestWhatAnEarlierUploadHadIsReadWhereItNowSaysSomethingElse(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("The *quokka* sleeps. ", 300) + "End."
+	sent := strings.Replace(long, "*quokka*", "_quokka_", 1)
+	for _, test := range []struct{ name, stored, first, next string }{
+		{"a list in a fence", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n```\n* one\n* two\n```\n\nAfter.\n"},
+		{"a list in a fence with empty lines", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n```\nx\n\n* one\n* two\n\n```\n\nAfter.\n"},
+		{"a list after an item with its sign", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n* zero\n\n* one\n* two\n\nAfter.\n"},
+		{"a list after an item with the stored sign", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n- zero\n\n* one\n* two\n\nAfter.\n"},
+		{"a list before an indented line", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n* one\n* two\n\n  More.\n\nAfter.\n"},
+		{"two lists that the upload makes one", "- one\n\n* two\n\nAfter.\n", "+ one\n\n* two\n\nAfter.\n", "+ one\n\n+ two\n\nAfter.\n"},
+		{"words that a new link definition makes a link", "Before.\n\nSee **the** [place].\n\nAfter.\n", "Before.\n\nSee __the__ [place].\n\nAfter.\n", "Before.\n\nSee __the__ [place].\n\nAfter.\n\n[place]: https://example.com\n"},
+		{"words that a new footnote makes its call", "Before.\n\nSee **the** place.\n\nAfter.\n", "Before.\n\nSee __the__ place.\n\nAfter.\n", "Before.\n\nSee __the__ place.\n\nAfter[^n].\n\n[^n]: A note.\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree, err := pmdoc.Parse(long + "\n\n" + test.stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := laidOut(t, tree)
+			read := func(text string, sums [][]byte) docupload.Reading {
+				reading, err := docupload.Read(t.Context(), doctext.Go(), stored, sent+"\n\n"+text, func() ([][]byte, error) { return sums, nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				return reading
+			}
+			sums := read(test.first, nil).Alike
+			if len(sums) < 2 {
+				t.Fatalf("the first upload keeps %d sums, want that of the long paragraph and of another block", len(sums))
+			}
+			want, err := made(t, doctext.Go(), stored, read(test.next, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := made(t, doctext.Go(), stored, read(test.next, sums))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Markdown != want.Markdown {
+				t.Errorf("with the sums it stores\n%s\nand without them\n%s", got.Markdown[len(long):], want.Markdown[len(long):])
+			}
+		})
+	}
+}
+
+func TestBlocksThatReadAsTheStoredOnesAreNotReadAgainBesideAChange(t *testing.T) {
+	t.Parallel()
+	list := strings.Repeat("- An item of the list has a few words in it.\n", 200)
+	stored := storedText(t, list+"\nOne.\n\n"+strings.ReplaceAll(list, "- An", "- One")+"\nTwo.\n")
+	first := strings.ReplaceAll(strings.ReplaceAll(stored.Markdown, "- An", "*   An"), "- One", "+ One")
+	reading, err := docupload.Read(t.Context(), doctext.Go(), stored, first, func() ([][]byte, error) { return nil, nil })
+	if err != nil || len(reading.Alike) != 2 || len(reading.Changes) != 0 {
+		t.Fatalf("the first upload keeps %d sums and changes %d blocks (%v, whole text: %q), want two and none", len(reading.Alike), len(reading.Changes), err, reading.Why)
+	}
+	codec := &counted{Codec: doctext.Go()}
+	again, err := docupload.Read(t.Context(), codec, stored, strings.Replace(first, "One.", "Other words.", 1), func() ([][]byte, error) { return reading.Alike, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := made(t, doctext.Go(), stored, again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Markdown != strings.Replace(stored.Markdown, "One.", "Other words.", 1) || codec.bytes() > 200 {
+		t.Errorf("the next upload reads %d bytes (whole text: %q), want its change alone\n%.200s", codec.bytes(), again.Why, got.Markdown)
+	}
+}

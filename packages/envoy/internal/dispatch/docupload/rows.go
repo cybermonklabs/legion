@@ -34,7 +34,7 @@ func rowsInside(s *stretch) []*stretch {
 	}
 	rows := &level{
 		blocks: block.Children[1:], places: make([]textparts.Block, len(lines)), text: stored[len(head):] + "\n",
-		base: within + len(head), parent: l.parent, gap: "\n", table: &table{head: head, heading: block.Children[0]},
+		first: l.first + place.Start + len(head), base: within + len(head), parent: l.parent, gap: "\n", table: &table{head: head, heading: block.Children[0]},
 	}
 	at := 0
 	for index, line := range lines {
@@ -45,7 +45,7 @@ func rowsInside(s *stretch) []*stretch {
 		parts[index].Stored.Start -= len(head)
 		parts[index].Stored.End -= len(head)
 	}
-	return rows.stretches(parts, next+"\n", s)
+	return rows.stretches(parts, next+"\n", s.inside(), s)
 }
 
 func tableLines(text string) (head string, rows []string, ok bool) {

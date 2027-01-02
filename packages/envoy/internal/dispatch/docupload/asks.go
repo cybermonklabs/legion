@@ -15,7 +15,7 @@ type heldAsk struct {
 	offsets []pmdoc.BlockOffset
 }
 
-func (r reader) withoutBrokenAsks(text string) (string, []heldAsk) {
+func (r *reader) withoutBrokenAsks(text string) (string, []heldAsk) {
 	var held []heldAsk
 	text = "\n" + text + "\n"
 	pmdoc.Walk(r.stored.Tree, func(block *pmdoc.Node) bool {
@@ -43,7 +43,7 @@ func (r reader) withoutBrokenAsks(text string) (string, []heldAsk) {
 	return text[1 : len(text)-1], held
 }
 
-func (r reader) offsetsIn(block *pmdoc.Node, from, to int) []pmdoc.BlockOffset {
+func (r *reader) offsetsIn(block *pmdoc.Node, from, to int) []pmdoc.BlockOffset {
 	paths := map[string]string{}
 	var name func(blocks []*pmdoc.Node, above string)
 	name = func(blocks []*pmdoc.Node, above string) {
@@ -63,7 +63,7 @@ func (r reader) offsetsIn(block *pmdoc.Node, from, to int) []pmdoc.BlockOffset {
 	return inside
 }
 
-func (r reader) linesOf(block *pmdoc.Node) (string, int, bool) {
+func (r *reader) linesOf(block *pmdoc.Node) (string, int, bool) {
 	for _, offset := range r.stored.Offsets {
 		if offset.ID != block.ID() {
 			continue

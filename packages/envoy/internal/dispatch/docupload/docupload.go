@@ -26,8 +26,8 @@ type Reading struct {
 	Changes []doctext.Change
 	Whole   *doctext.Reading
 	Why     string
-	// Alike are the sums of the parts that read as the stored text in their place, where the upload
-	// spells much of it otherwise. Read leaves those parts out of a later upload that is given them.
+	// Alike are the sums of the blocks that read as the stored ones in their place, where the upload
+	// spells much of it otherwise. A later Read that is given them does not ask for those blocks again.
 	Alike   [][]byte
 	kept    []*pmdoc.Node
 	unlinks bool
@@ -62,66 +62,149 @@ const (
 
 // Read answers what text makes of the stored document. recalled answers the Alike of earlier uploads to
 // it, and can be nil. An error is its own, or means that codec gave no answer.
+//
+// A block that the upload spells otherwise and that reads as the stored one keeps its stored text. Read
+// then puts the stored spelling in its place and reads what is left once more, beside it.
 func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string, recalled func() ([][]byte, error)) (Reading, error) {
 	text = strings.TrimPrefix(pmdoc.LineFeeds(text), "\ufeff")
-	r := reader{codec: codec, stored: stored, notes: pmdoc.FootnoteDefinitionLabels(stored.Tree)}
+	r := &reader{codec: codec, stored: stored, notes: pmdoc.FootnoteDefinitionLabels(stored.Tree)}
 	if stored.Schema != pmdoc.ServedSchema() || !stored.Layout.Reading().Known() {
 		return r.whole(ctx, text, wholeUnproved)
 	}
-	top, ok := r.document()
-	if !ok {
+	var ok bool
+	if r.top, ok = r.document(); !ok {
 		return r.whole(ctx, text, wholeUnplaced)
 	}
 	if r.kept, ok = pmdoc.BlocksAsRead(stored.Tree); !ok {
 		return r.whole(ctx, text, wholeUnread)
 	}
-	r.top = top
-	parts, why := textparts.Changed(top.text, top.places, text)
-	if why != "" {
-		return r.wholeOver(ctx, text, why)
-	}
-	stretches := top.stretches(parts, text, nil)
-	for _, s := range stretches {
-		r.cut(s)
-	}
-	stretches, err := r.known(stretches, recalled)
+	r.top.asRead = r.kept
+	sent := r.asked(text)
+	found, err := r.recall(sent, recalled)
 	if err != nil {
 		return Reading{}, err
 	}
-	if err := r.readWords(ctx, stretches); err != nil {
-		return Reading{}, err
+	if len(found) > 0 {
+		out, ok, err := r.settled(ctx, r.asked(withStored(text, found)), found)
+		if err != nil || ok {
+			return out, err
+		}
+	}
+	out, _, err := r.settled(ctx, sent, nil)
+	return out, err
+}
+
+// asked is a text and its parts to read, or why it is read whole.
+type asked struct {
+	text      string
+	stretches []*stretch
+	why       string
+}
+
+func (r *reader) asked(text string) asked {
+	parts, why := textparts.Changed(r.top.text, r.top.places, text)
+	a := asked{text: text, why: why}
+	if why == "" {
+		a.stretches = r.top.stretches(parts, text, 0, nil)
+	}
+	for _, s := range a.stretches {
+		r.cut(s)
+	}
+	return a
+}
+
+func (a asked) unread() []*stretch {
+	var unread []*stretch
+	for _, s := range a.stretches {
+		unread = s.unread(unread)
+	}
+	return unread
+}
+
+// covers says whether a part of the upload holds the stored bytes from to to.
+func (a asked) covers(from, to int) bool {
+	return slices.ContainsFunc(a.stretches, func(s *stretch) bool {
+		covered := false
+		s.leaves(func(leaf *stretch) {
+			l := leaf.in
+			covered = covered || l.first+l.start(leaf.from) < to && l.first+l.start(leaf.to) > from
+		})
+		return covered
+	})
+}
+
+// settled reads a, whose text has the stored spelling in the place of each of recalled. ok is false
+// where a part says nothing of a text that has them as they were sent.
+func (r *reader) settled(ctx context.Context, a asked, recalled []alike) (out Reading, ok bool, err error) {
+	out, found, ok, err := r.read(ctx, a, len(recalled) > 0)
+	if err != nil || !ok {
+		return Reading{}, ok, err
+	}
+	if slices.ContainsFunc(recalled, func(one alike) bool { return a.covers(one.span()) }) {
+		return Reading{}, false, nil
+	}
+	if len(found) == 0 {
+		return out, true, nil
+	}
+	if r.remembers {
+		if err := r.remember(ctx, a.text, found); err != nil {
+			return Reading{}, false, err
+		}
+	}
+	kept, _, stays, err := r.read(ctx, r.asked(withStored(a.text, found)), true)
+	if err != nil {
+		return Reading{}, false, err
+	}
+	if stays && r.sameBlocks(out, kept) {
+		kept.Why, out = out.Why, kept
+	}
+	out.Alike = r.sums
+	return out, true, nil
+}
+
+// read answers a, and its blocks that read as a stored one which they spell otherwise. ok is false where
+// a has to be read whole and partly says that it must not be.
+func (r *reader) read(ctx context.Context, a asked, partly bool) (out Reading, found []alike, ok bool, err error) {
+	whole := func(why string) (Reading, []alike, bool, error) {
+		if partly {
+			return Reading{}, nil, false, nil
+		}
+		out, err := r.whole(ctx, a.text, why)
+		return out, r.staysInWhole(out, a.text), err == nil, err
+	}
+	if a.why != "" {
+		return whole(a.why)
+	}
+	if err := r.readWords(ctx, a.stretches); err != nil {
+		return Reading{}, nil, false, err
 	}
 	for {
-		var unread []*stretch
-		for _, s := range stretches {
-			unread = s.unread(unread)
-		}
+		unread := a.unread()
 		if len(unread) == 0 {
 			break
 		}
-		readings, err := codec.Read(ctx, r.pieces(unread))
+		readings, err := r.codec.Read(ctx, r.pieces(unread))
 		if err != nil {
-			return Reading{}, err
+			return Reading{}, nil, false, err
 		}
 		for index, s := range unread {
 			if s.take(readings[2*index], readings[2*index+1]) {
 				continue
 			}
-			if s.outer == nil {
-				return r.wholeOver(ctx, text, wholePart)
+			if partly || s.outer == nil {
+				return whole(wholePart)
 			}
 			s.outer.inner = nil
 		}
 	}
-	stretches = slices.DeleteFunc(stretches, r.alike)
-	out := Reading{kept: r.kept, Alike: r.sums}
+	out.kept = r.kept
 	left := len(r.kept)
-	for _, s := range stretches {
+	for _, s := range a.stretches {
 		changes := s.changes()
 		if s.inner != nil || s.words != nil {
 			blocks, ok := pmdoc.BlocksAsRead(&pmdoc.Node{Type: "doc", Children: changes[0].Blocks})
 			if !ok || pmdoc.UploadContentError(blocks) != nil {
-				return r.wholeOver(ctx, text, wholePart)
+				return whole(wholePart)
 			}
 			for index := range changes {
 				changes[index].Blocks = blocks
@@ -129,11 +212,21 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 		}
 		out.Changes = append(out.Changes, changes...)
 		left += len(changes[0].Blocks) - (s.to - s.from)
+		s.leaves(func(leaf *stretch) { found = leaf.stays(found, a.text) })
 	}
 	if left == 0 {
-		return r.whole(ctx, text, wholeEmpty)
+		return whole(wholeEmpty)
 	}
-	return out, nil
+	return out, found, true, nil
+}
+
+func (r *reader) staysInWhole(out Reading, text string) []alike {
+	whole := out.Whole
+	if whole == nil || out.held || whole.Refused != nil || len(whole.Broken) > 0 || whole.Written != nil && !whole.Written.Same {
+		return nil
+	}
+	s := &stretch{in: r.top, to: len(r.top.blocks), text: text, blocks: whole.Blocks, sent: whole.Starts}
+	return s.stays(nil, text)
 }
 
 type reader struct {
@@ -147,7 +240,7 @@ type reader struct {
 	sums      [][]byte
 }
 
-func (r reader) pieces(stretches []*stretch) []doctext.Piece {
+func (r *reader) pieces(stretches []*stretch) []doctext.Piece {
 	pieces := make([]doctext.Piece, 0, 2*len(stretches))
 	for _, s := range stretches {
 		pieces = append(pieces, s.piece(s.text, r.notes), s.piece(s.in.text[s.in.start(s.from):s.in.start(s.to)], r.notes))
@@ -157,19 +250,7 @@ func (r reader) pieces(stretches []*stretch) []doctext.Piece {
 	return pieces
 }
 
-func (r reader) wholeOver(ctx context.Context, text, why string) (Reading, error) {
-	reading, err := r.whole(ctx, text, why)
-	if err != nil || reading.held || reading.Whole.Refused != nil || len(reading.Whole.Broken) > 0 || reading.Whole.Written != nil && !reading.Whole.Written.Same {
-		return reading, err
-	}
-	changes, ok, err := r.keeping(ctx, reading.Whole, text)
-	if err != nil || !ok {
-		return reading, err
-	}
-	return Reading{Changes: changes, Why: why, kept: r.kept}, nil
-}
-
-func (r reader) whole(ctx context.Context, text, why string) (Reading, error) {
+func (r *reader) whole(ctx context.Context, text, why string) (Reading, error) {
 	text, held := r.withoutBrokenAsks(text)
 	readings, err := r.codec.Read(ctx, []doctext.Piece{{Markdown: text, Source: doctext.Sent, Place: doctext.Whole, WriteBack: true}})
 	if err != nil {
@@ -191,8 +272,10 @@ func (r reader) whole(ctx context.Context, text, why string) (Reading, error) {
 
 type level struct {
 	blocks []*pmdoc.Node
+	asRead []*pmdoc.Node
 	places []textparts.Block
 	text   string
+	first  int
 	base   int
 	parent string
 	opens  bool
@@ -200,7 +283,7 @@ type level struct {
 	table  *table
 }
 
-func (r reader) document() (*level, bool) {
+func (r *reader) document() (*level, bool) {
 	ids := make(map[string]struct{}, len(r.stored.Offsets))
 	for _, offset := range r.stored.Offsets {
 		ids[offset.ID] = struct{}{}
@@ -245,7 +328,7 @@ func (l *level) start(block int) int {
 
 func (l *level) empty(block int) bool { return l.places[block].Start == l.places[block].End }
 
-func (l *level) stretches(parts []textparts.Part, text string, outer *stretch) []*stretch {
+func (l *level) stretches(parts []textparts.Part, text string, begin int, outer *stretch) []*stretch {
 	out := make([]*stretch, len(parts))
 	block := 0
 	for index, part := range parts {
@@ -256,7 +339,7 @@ func (l *level) stretches(parts []textparts.Part, text string, outer *stretch) [
 		for l.start(block) < part.Stored.End {
 			block++
 		}
-		out[index] = &stretch{in: l, from: from, to: block, text: text[part.New.Start:part.New.End], outer: outer}
+		out[index] = &stretch{in: l, from: from, to: block, text: text[part.New.Start:part.New.End], begin: begin + part.New.Start, outer: outer}
 	}
 	return out
 }
@@ -265,17 +348,19 @@ type stretch struct {
 	in       *level
 	from, to int
 	text     string
+	begin    int
 	outer    *stretch
 	inner    []*stretch
 
 	lead, tail int
+	before     int
 	read       bool
 	at         int
 	blocks     []*pmdoc.Node
+	sent       []int
 	written    *doctext.Writing
 	words      []doctext.Change
 	grew       doctext.Counts
-	recalled   bool
 }
 
 func (s *stretch) unread(out []*stretch) []*stretch {
@@ -308,7 +393,7 @@ func (s *stretch) piece(text string, notes []string) doctext.Piece {
 	if l.opens && (first == 0 || s.lead < 0) {
 		piece.Place = doctext.Opening
 	}
-	if l.table != nil {
+	if s.before = len(before); l.table != nil {
 		piece.Markdown = l.table.head + piece.Markdown
 	}
 	piece.Footnotes = definedOutside(piece.Markdown, notes)
@@ -371,6 +456,13 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 		}
 	}
 	s.blocks, s.read = blocks[first:last], true
+	if s.in.table != nil {
+		s.sent = textparts.Lines(s.text)
+	} else if len(reading.Starts) == len(blocks) {
+		for _, start := range reading.Starts[first:last] {
+			s.sent = append(s.sent, start-s.before)
+		}
+	}
 	if reading.Written == nil {
 		return true
 	}
