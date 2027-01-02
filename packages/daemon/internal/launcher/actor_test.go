@@ -758,32 +758,65 @@ func TestAnActorsRoleLauncherEndsTheRunningGenerationBeforeItStartsTheNext(t *te
 			return answered && exited
 		})
 	}
+	// The controller's /tmp is its own temporary directory under role-init (RoleCover.roleTemp),
+	// which is under the pod's home layers directory, not beside the other roles'.
+	roleTmp := filepath.Join(cfg.cover().roleTemp("controller"), "tmp")
 	read := func(name string) (int64, bool) {
-		body, err := os.ReadFile(filepath.Join(temp, "controller", "tmp", name))
+		body, err := os.ReadFile(filepath.Join(roleTmp, name))
 		if err != nil {
 			return 0, false
 		}
 		at, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64)
 		return at, err == nil
 	}
+	// await waits until read(name) gives a value that holds, while generation runs: an exit of
+	// generation, the end of the controller's connection or of Run fails it with what the launcher
+	// told and logged.
+	await := func(what string, generation uint64, name string, holds func(int64) bool) int64 {
+		t.Helper()
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		var latest shimwire.LauncherState
+		for {
+			if at, ok := read(name); ok && holds(at) {
+				return at
+			}
+			select {
+			case frame := <-role.frames:
+				if frame == nil {
+					t.Fatalf("the controller's connection ended before %s; the launcher's log: %s", what, log.String())
+				}
+				if state, ok := frame.(shimwire.LauncherState); ok {
+					latest = state
+					if state.LastExit != nil && state.LastExit.Generation == generation {
+						t.Fatalf("generation %d exited before %s: %+v; the launcher's log: %s", generation, what, *state.LastExit, log.String())
+					}
+				}
+			case err := <-done:
+				t.Fatalf("Run returned %v before %s; the launcher's log: %s", err, what, log.String())
+			case <-ctx.Done():
+				t.Fatalf("no %s in %s before the test's context ended (%v); the latest state %+v; the launcher's log: %s",
+					what, roleTmp, context.Cause(ctx), latest, log.String())
+			case <-tick.C:
+			}
+		}
+	}
+	anyBeat := func(int64) bool { return true }
 
 	if got := start(1); !got.OK {
 		t.Fatalf("the start of generation 1 = %#v; the launcher's log: %s", got, log.String())
 	}
-	testwait.Until(t, "the first beat of generation 1", func() (int64, bool) { return read("beat-1") })
+	await("the first beat of generation 1", 1, "beat-1", anyBeat)
 	stop(1)
 	last, _ := read("beat-1")
 	if got := start(2); !got.OK {
 		t.Fatalf("the start of generation 2 after the stop of generation 1 = %#v; the launcher's log: %s", got, log.String())
 	}
-	began := testwait.Until(t, "the start of generation 2", func() (int64, bool) { return read("start-2") })
+	began := await("the start of generation 2", 2, "start-2", anyBeat)
 	if began <= last {
 		t.Fatalf("generation 2 started at %d, not after the last beat of generation 1 at %d", began, last)
 	}
-	testwait.Until(t, "half a second of beats of generation 2", func() (int64, bool) {
-		at, ok := read("beat-2")
-		return at, ok && time.Duration(at-began) >= 500*time.Millisecond
-	})
+	await("half a second of beats of generation 2", 2, "beat-2", func(at int64) bool { return time.Duration(at-began) >= 500*time.Millisecond })
 	if again, _ := read("beat-1"); again != last {
 		t.Fatalf("a process of generation 1 outlived its stop: its beat moved from %d to %d while generation 2 ran", last, again)
 	}
