@@ -15,10 +15,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// asksNothingOfAFullMember has the reads that ask the database nothing for a reader who sees every row, as each sender of
+// TestAllPublicDeploymentUnchanged does. So their database role is left to a test of their own.
+var asksNothingOfAFullMember = map[string]bool{
+	"GET /api/v1/agents/{session_id}/stream/history": true,
+	"GET /api/v2/agents/{session_id}/stream/history": true,
+}
+
 // TestAllPublicDeploymentUnchanged sends each read that runs on the request pool, as its drive does, to a server without such
 // a pool and to one beside it, over one seeded database where every project is public. Both answer the same, with row
-// security off and with it on, and each read has asked the request pool. A read that moves is in it as soon as its declaration
-// sets OnRequestPool.
+// security off and with it on, and each read has asked the request pool, but for those of asksNothingOfAFullMember. A read that
+// moves is in it as soon as its declaration sets OnRequestPool.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
@@ -48,7 +55,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 				continue
 			}
 			target := world.Fill(t, testserver.DriveAt(t, table, route, drive).Target)
-			state.RequireRole(t, name, func() {
+			send := func() {
 				for _, sender := range senders {
 					answers := make([]*httptest.ResponseRecorder, 2)
 					for index, handler := range []http.Handler{world.Rig.Handler, mux} {
@@ -63,7 +70,12 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 						t.Errorf("while %s, %s as %s, with the answer beside a request pool as the read-only one: %s", state.Name, target, sender.Who, difference)
 					}
 				}
-			})
+			}
+			if asksNothingOfAFullMember[name] {
+				send()
+			} else {
+				state.RequireRole(t, name, send)
+			}
 			visits.Add(route)
 		}
 	})
