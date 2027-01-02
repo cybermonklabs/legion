@@ -45,6 +45,7 @@ go_library(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
@@ -53,7 +54,6 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/legionclaim",
-        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

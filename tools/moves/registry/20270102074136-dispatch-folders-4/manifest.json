@@ -1,0 +1,44 @@
+{
+  "id": "20270102074136-dispatch-folders-4",
+  "kind": "file_rename",
+  "sources": [
+    "packages/envoy/internal/dispatch/api/allroutes",
+    "packages/envoy/internal/dispatch/api/platform",
+    "packages/envoy/internal/dispatch/githubsend",
+    "packages/envoy/internal/dispatch/goingtools",
+    "packages/envoy/internal/dispatch/lanerepair",
+    "packages/envoy/internal/dispatch/push",
+    "packages/envoy/internal/dispatch/redeliver",
+    "packages/envoy/internal/dispatch/reviewer",
+    "packages/envoy/internal/dispatch/sidebyside",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/lanerepair",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/redeliver",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/reviewer"
+  ],
+  "destinations": [
+    "dispatch/internal/api/allroutes",
+    "dispatch/internal/api/platform",
+    "dispatch/internal/githubsend",
+    "dispatch/internal/goingtools",
+    "dispatch/internal/lanerepair",
+    "dispatch/internal/push",
+    "dispatch/internal/redeliver",
+    "dispatch/internal/reviewer",
+    "dispatch/internal/sidebyside",
+    "bazel/casecap/fragments/dispatch/internal/lanerepair",
+    "bazel/casecap/fragments/dispatch/internal/redeliver",
+    "bazel/casecap/fragments/dispatch/internal/reviewer"
+  ],
+  "non_go_targets": [
+    "**/BUILD.bazel",
+    ".dispatch/architecture/dispatch-api.md",
+    ".dispatch/architecture/dispatch-delivery.md",
+    ".dispatch/architecture/dispatch-going.md",
+    ".dispatch/architecture/dispatch-push.md",
+    ".dispatch/architecture/dispatch-redeliver.md"
+  ],
+  "reads": ["packages/envoy/internal/dispatch/**"],
+  "writes": ["**"],
+  "patches": ["diffs/edits.diff"],
+  "patches_base": "8390291c6bd92ce1479dca2d30c65ab1db887764"
+}

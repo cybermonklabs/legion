@@ -16,6 +16,7 @@ go_library(
         "definitions.go",
         "delivery_sweep.go",
         "deps_graph.go",
+        "direct_posts.go",
         "duplicates.go",
         "edge_names.go",
         "going_answer_tree.go",

@@ -18,6 +18,13 @@ interface SelectedItem {
   kind: "ask" | "comment";
 }
 
+type OwnerProps =
+  | {
+      ItemMatches: ComponentType<ComponentProps<typeof ItemMatchList>>;
+      owner: Extract<MarginOwner, { kind: "issue" }>;
+    }
+  | { ItemMatches?: undefined; owner: Extract<MarginOwner, { kind: "document" }> };
+
 function itemReference(owner: MarginOwner, item: SelectedItem): DispatchReferenceRoute {
   return owner.kind === "issue"
     ? { id: item.id, key: owner.key, kind: item.kind }
@@ -69,7 +76,7 @@ export function ArtifactDocument({
   requirementCoverage,
   showDiff,
   version,
-}: {
+}: OwnerProps & {
   artifact: Artifact;
   askId?: string;
   closeComparison?: ProofDocumentProps["closeComparison"];
@@ -79,10 +86,8 @@ export function ArtifactDocument({
   onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
-  ItemMatches?: ComponentType<ComponentProps<typeof ItemMatchList>>;
   isClosed: boolean;
   paragraphsActive?: boolean;
-  owner: MarginOwner;
   showDiff: boolean;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onVersionChange: (version: number | null) => void;

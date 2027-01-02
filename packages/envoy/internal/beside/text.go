@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"strings"
 	"time"
 
@@ -150,6 +151,9 @@ func (e dispatchEvent) notFor(session, topic string) bool {
 	return false
 }
 
+// plainWord is a session ID that a shell reads as one word, as it stands.
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~=-]*$`)
+
 func fromAgent(e listenerwire.Envelope) bool {
 	return e.Source == "agent" && e.SourceSession != "" && !strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix)
 }
@@ -189,8 +193,8 @@ func cardText(e listenerwire.Envelope, topic string) string {
 	line("payload_ref", e.PayloadRef)
 
 	body, reply := firstOf(e.Payload, e.PayloadSummary), ""
-	if fromAgent(e) {
-		reply = fmt.Sprintf(`{"tool":"envoy_send","args":{"session_id":%q,"in_reply_to":%q,"message":"..."}}`, e.SourceSession, e.EventID)
+	if fromAgent(e) && plainWord.MatchString(e.SourceSession) {
+		reply = "envoy session send " + e.SourceSession + " --in-reply-to " + e.EventID + " --message-file <file>"
 	}
 	event := dispatchEvent{}
 	if e.Source == sourceDispatch {

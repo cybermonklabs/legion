@@ -208,11 +208,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("read the issue sandbox for its native task start", err)
 		}
 	}
-	if s.mode() != modeSuspended && ownedBy(pod, s.UID) && frozen(pod) {
+	if s.mode() != modeSuspended && ownedBy(pod, s.UID) && r.frozen(pod) {
 		if pod, err = r.apiPod(bounded, s.Name); err != nil {
 			return fail("read its pod, whose launcher no longer answers", err)
 		}
-		if ownedBy(pod, s.UID) && frozen(pod) {
+		if ownedBy(pod, s.UID) && r.frozen(pod) {
 			if s, err = r.endFrozenPod(bounded, s, pod); err != nil {
 				return fail("end its pod, whose launcher no longer answers", err)
 			}
@@ -1302,7 +1302,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		if blocked := r.keptPodBlocked(view.pod); blocked != "" {
 			return false, errors.New(blocked)
 		}
-		if frozen(view.pod) {
+		if r.frozen(view.pod) {
 			return false, fmt.Errorf("the launcher of its pod %s on node %s no longer answers", view.pod.Name, view.pod.Spec.NodeName)
 		}
 		if _, ready := r.launchers.State(loc.Claim, loc.Sandbox.PodUID); ready {

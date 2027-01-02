@@ -1,6 +1,22 @@
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 http_archive(
+    name = "claude_envoy_18_2_13",
+    build_file_content = """
+exports_files(["package.json"], visibility = ["//visibility:public"])
+
+filegroup(
+    name = "plugin",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    integrity = "sha512-b7hXrEUHzH+0/ztOh5Ed2jAOorQNxsWtmDzhK1uOHXvcKQEYBleYpestqxzi2rDEISSS4ckceuEuLWKJTxYNew==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/@sjawhar/claude-envoy/-/claude-envoy-18.2.13.tgz"],
+)
+
+http_archive(
     name = "clickhouse_linux_amd64",
     build_file_content = 'exports_files(["usr/bin/clickhouse"])',
     sha256 = "d64b69ce0a13a1e89960b5ffcc6f07ea471b314ae21348e457dd232c8fa5506e",
@@ -41,6 +57,39 @@ http_archive(
 )
 
 http_archive(
+    name = "legion_release_one_base_42f3fd73",
+    build_file_content = """
+filegroup(
+    name = "srcs",
+    srcs = glob([
+        "packages/cipher-client/src/**",
+        "packages/contracts/src/**",
+        "packages/envoy-client/src/**",
+        "packages/pi-shared/src/**",
+    ]) + [
+        "packages/cipher-client/package.json",
+        "packages/contracts/package.json",
+        "packages/envoy-client/package.json",
+        "packages/pi-shared/package.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "root_package_json",
+    srcs = ["package.json"],
+    visibility = ["//visibility:public"],
+)
+""",
+    patch_cmds = [
+        "rm packages/cipher-client/BUILD.bazel packages/contracts/BUILD.bazel packages/envoy-client/BUILD.bazel packages/pi-shared/BUILD.bazel",
+    ],
+    sha256 = "26bd423cd230fe4718b06981a1140985b297ddd98d23c8ba859c4f3f2f1f0162",
+    strip_prefix = "legion-42f3fd732fbc027913c1fac3ba204dd153ce5044",
+    urls = ["https://github.com/cybermonklabs/legion/archive/42f3fd732fbc027913c1fac3ba204dd153ce5044.tar.gz"],
+)
+
+http_archive(
     name = "nats_hub_server_linux_amd64",
     build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
     sha256 = "1a0a9f398d8d77f21866555c144acecce7a14abafe29ff27323182ad631748d3",
@@ -54,6 +103,22 @@ http_archive(
     sha256 = "e023f21a01d5caec612753751e1fbbd8c53513917ec7c5c1f6b46b06043f916f",
     strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-arm64",
     urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-arm64.tar.gz"],
+)
+
+http_archive(
+    name = "pi_envoy_33_5_5",
+    build_file_content = """
+exports_files(["package.json"], visibility = ["//visibility:public"])
+
+filegroup(
+    name = "plugin",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    integrity = "sha512-2akOBUSP7JPc4xeQCOKmOPSPRt+SLpc0y8WiT8ZzcvvnzkPNjudQai6pQosOm+BLhPofG1kEo3uxQQLB6yHsPg==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-33.5.5.tgz"],
 )
 
 http_archive(

@@ -30,10 +30,9 @@ go_test(
     deps = [
         "//dispatch/internal/api/platform",
         "//dispatch/internal/reviewer",
+        "//packages/envoy/cipherfake",
         "//packages/envoy/cipheroauth",
-        "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
-        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/issues",

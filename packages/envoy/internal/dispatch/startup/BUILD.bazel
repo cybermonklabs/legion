@@ -24,6 +24,7 @@ go_library(
 go_test(
     name = "startup_test",
     srcs = [
+        "reads_no_message_table_test.go",
         "session_registry_test.go",
         "started_loop_test.go",
         "started_test.go",
