@@ -238,7 +238,7 @@ func keysOnlyIn(a, b map[string]bool) []string {
 // issues_never_appended, whose row the insert's trigger writes and the append's trigger deletes
 // before the commit. unread=true leaves that table's keys out (issueBoardIndexArmsV2), so an issue a
 // create left there would read as unread to no one. Every issue here is created through /api/v2: the
-// create routes of both versions run CreateIssueFrom.
+// create routes of both versions run issuekit.CreateIssue.
 func TestACreatedIssueHoldsItsCreatedEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
