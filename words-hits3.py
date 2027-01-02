@@ -17,6 +17,9 @@ if not young_: stop('no recorded search asks less than a day back')
 where_ = psql("select n.nspname from pg_extension e join pg_namespace n on n.oid = e.extnamespace where extname = 'pg_buffercache'").strip()
 if not where_: psql('create extension pg_buffercache schema z_places;'); where_ = 'z_places'
 if psql('show debug_io_direct').strip() != 'data' and not SMALL: stop('the reads are not direct, so the machine would keep the pages')
+# LEFT BY A TRIAL that was ended: an index kept away from the planner, and indexes by groups
+left_ = psql("select indexrelid::regclass::text from pg_index where indrelid = 'z_places.words_filled'::regclass and (not indisvalid or indexrelid::regclass::text like '%words_filled_g%')").split()
+psql("update pg_index set indisvalid = true where indexrelid = 'z_places.words_filled_word'::regclass and not indisvalid;" + ''.join(f'drop index {n};' for n in left_ if '_g' in n)); print('LEFT BY A TRIAL THAT WAS ENDED, put right:', ' '.join(left_) or 'nothing', '| indexes of the rows now:', psql("select string_agg(indexrelid::regclass::text || case when indisvalid then '' else ' NOT VALID' end, ', ') from pg_index where indrelid = 'z_places.words_filled'::regclass").strip(), flush=True)
 # THE MADE WORDS
 UNIT_ = 1048576; every_ = int(psql('select count(*) from z_places.documents_filled').strip()); made_ = json.load(open(os.path.join(HERE, 'made-words.json'))); share_ = every_ / 159130 if SMALL else 1; W_ = []; S_ = []
 if psql('select count(*) from z_places.documents_filled where words_version is distinct from number').strip() != '0': stop('a document is behind its rows')
