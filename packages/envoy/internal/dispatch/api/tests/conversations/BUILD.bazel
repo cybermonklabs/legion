@@ -57,6 +57,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/conversationkit",
         "//packages/envoy/internal/dispatch/api/core/documentkit",
+        "//packages/envoy/internal/dispatch/api/core/legionkit",
         "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/documents",
         "//packages/envoy/internal/dispatch/api/going",

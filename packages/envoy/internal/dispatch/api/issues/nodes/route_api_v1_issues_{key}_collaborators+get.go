@@ -16,7 +16,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		" Those sessions are Dispatch's own records: each pair of a role and a session that the issue's stored role holders by" +
 		" session (issue_role_session_holders, two sessions of one role among them) or one of its issue.role_holders_changed" +
 		" events names, started_at being the first time Dispatch recorded the pair and role_token" +
-		" legion-<project>-<issue>-<role> lower-cased, one token for every session of the role. The events carry the fold, one" +
+		" the address that reaches the role, one token for every session of the role: the claim token stored for the" +
+		" role's holder, of several the one the role-holders read names (an agent in a free place of the issue's pod, a task" +
+		" agent and an agent with a plan's name claim their own names), and legion-<project>-<issue>-<role> lower-cased" +
+		" where the stored set names no holder of the role, or no claim. The events carry the fold, one" +
 		" session per role, so a session that has left the stored set is in the view only where a write made it its role's" +
 		" fold holder. Within a role the sessions the stored set names are current and stand last, whatever the times, the" +
 		" others before them, each group in the order of each pair's newest recorded time, then session id; replaced_by and" +

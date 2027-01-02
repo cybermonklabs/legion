@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The workflow read of a Legion agent in a free place of its issue's pod, a task agent or an agent
+  with a plan's name lists the messages that wait for its role under its own claim token, the
+  address that the issue's page now sends to, and not under the token of the role's name.
+time: 2027-01-02T09:15:00Z
+custom:
+  Issue: INFRA-8609

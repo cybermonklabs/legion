@@ -139,7 +139,11 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	if err := s.leaveOutHiddenHolders(ctx, held); err != nil {
 		return issueCollaborators{}, err
 	}
-	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))
+	stored.Holders = slices.DeleteFunc(stored.Holders, func(holder legionkit.IssueRoleHolderSetRecord) bool {
+		_, seen := held[issuekit.IssueRoleHolder{Role: holder.Role, Session: holder.Session}]
+		return !seen
+	})
+	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, stored, held))
 	if err != nil {
 		return issueCollaborators{}, err
 	}
@@ -257,7 +261,7 @@ func (s *Server) leaveOutHiddenHolders(ctx context.Context, held collaboratorRol
 	return nil
 }
 
-func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaboratorLegionAgent {
+func roleHolderAgentsOf(key string, stored legionkit.IssueRoleHolderSet, held collaboratorRoleHolders) []collaboratorLegionAgent {
 	type roleHolder struct {
 		session string
 		collaboratorRoleHolderRecord
@@ -277,7 +281,7 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 				strings.Compare(left.session, right.session),
 			)
 		})
-		token := legionkit.LegionRoleTokenOf(key, role)
+		token := stored.AddressOf(key, role)
 		for index := len(holders) - 1; index >= 0; index-- {
 			holder := &holders[index]
 			agent := collaboratorLegionAgent{

@@ -336,15 +336,27 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	for _, m := range existingMentions {
 		existingTargets[m.Target] = struct{}{}
 	}
+	var partiesBefore threads.Parties
+	threads.ReadParties(&partiesBefore, map[string]struct{}{}, conversationkit.MentionedInBody(r.Context(), pmdoc.ReadBodyPartyReferences(comment.Body, s.Deps.Origins)))
+	addresses, err := conversationkit.Of(s.Server).ReadRoleAddresses(r.Context(), tx, actor, comment.IssueKey, parties.Targets)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var addedMentions []model.Mention
 	for _, target := range parties.Targets {
 		if len(existingMentions)+len(addedMentions) >= maxCommentMentions {
 			break
 		}
-		if _, had := existingTargets[target]; had {
+		if _, had := existingTargets[target]; had || strings.HasPrefix(target, "role:") && slices.Contains(partiesBefore.Targets, target) {
 			continue
 		}
-		addedMentions = append(addedMentions, conversationkit.MentionForTarget(target, "steer"))
+		address := addresses.Of(target)
+		if _, had := existingTargets[address]; had {
+			continue
+		}
+		existingTargets[address] = struct{}{}
+		addedMentions = append(addedMentions, conversationkit.MentionForTarget(address, "steer"))
 	}
 	editedAt, err := ledger.Now(r.Context())
 	if err != nil {

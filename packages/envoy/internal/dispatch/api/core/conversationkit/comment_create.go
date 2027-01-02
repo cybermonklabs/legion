@@ -275,7 +275,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	}
 	start, err := core.ResolveThenLock(r.Context(),
 		func(ctx context.Context) (CommentResolution, error) {
-			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
+			return s.resolveCommentDeliveries(ctx, owner, actor, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved CommentResolution) (commentWrite, error) {
 			return s.beginCommentWrite(ctx, owner, resolved, write, validated)
@@ -523,7 +523,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	sentTo := ""
 	onIssueAlone := comment.IssueKey != nil && comment.AskID == nil && comment.Anchor == nil
 	if direct == nil && actor.Kind == "user" && onIssueAlone && len(input.Mentions) == 1 && input.Delivery != nil {
-		sentTo = input.Mentions[0].Target
+		sentTo = start.addresses.Of(input.Mentions[0].Target)
 	}
 	for index, mention := range resolvedMentions {
 		if err := core.QueueExec(ledger, `

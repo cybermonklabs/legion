@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A comment or a message to a Legion role by the role's name (`role:legion-<project>-<issue>-<role>`)
+  reaches the role's agent also where that agent runs in a free place of the issue's pod, is a task
+  agent or has a plan's name. Dispatch writes the address of that agent as the target of the mention.
+  Before, it waited one hour for an agent that claims the role's name, and then failed.
+  An agent that holds a role of the issue can also name another role of it alone, as in
+  `role:architect`. Before, that failed at once.
+time: 2027-01-02T10:25:00Z
+custom:
+  Issue: INFRA-8609
