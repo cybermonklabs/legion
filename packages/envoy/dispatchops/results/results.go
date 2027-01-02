@@ -36,8 +36,9 @@ var reads = routing.Read{
 		"then, and with not_counted where the row of the result alone says that it counts for nothing. include=standing is 400 " + contracts.DispatchAsOfNotServed + " at a cut, because where a result stands is a read of the present.",
 }
 
-var formRefusals = []apicode.Refusal{
-	{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed},
+var formRefusals = append([]apicode.Refusal{{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}}, documentRefusals...)
+
+var documentRefusals = []apicode.Refusal{
 	{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable},
 	{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent},
 	{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable},

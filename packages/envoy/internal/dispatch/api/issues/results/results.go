@@ -131,30 +131,38 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	written, err := s.recordResultWithFreshWords(r.Context(), &request)
+	recorded, err := s.recordAskedResult(r.Context(), &request)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	routing.WriteJSON(w, http.StatusCreated, recorded)
+}
+
+func (s *Server) recordAskedResult(ctx context.Context, request *resultRequest) (checkResultRecorded, error) {
+	written, err := s.recordResultWithFreshWords(ctx, request)
+	if err != nil {
+		return checkResultRecorded{}, err
+	}
 	// The read is of the check issue's pull requests, which can be an ancestor's: ask that issue
 	// whether its pull requests come only from events.
-	if request.input.CarriedFrom == nil && !s.RunsTaskWorkflow(r.Context(), request.check.IssueKey) {
+	if request.input.CarriedFrom == nil && !s.RunsTaskWorkflow(ctx, request.check.IssueKey) {
 		readThrough := request.repo
 		if written.result.CommitRepo != nil {
 			readThrough = written.result.CommitRepo
 		}
-		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
+		s.readThroughPullRequests(ctx, request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
-	s.PublishAt(r.Context(), written.committedAt, written.event)
+	s.PublishAt(ctx, written.committedAt, written.event)
 	if written.result.Verdict == "fail" && written.check.Attributes.When == checkkit.CheckWhenAfterMerge {
-		issuekit.Of(s.Server).SettleCheckDefectsOf(r.Context(), request.check.IssueKey)
+		issuekit.Of(s.Server).SettleCheckDefectsOf(ctx, request.check.IssueKey)
 	}
-	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
-	routing.WriteJSON(w, http.StatusCreated, checkResultRecorded{
+	graphkit.Of(s.Server).StoreDisplayTrees(ctx, written.result.ID, written.result.Observed)
+	return checkResultRecorded{
 		Line:       checkResultLine(written.check, written.result),
 		Result:     written.result,
 		RoleNotice: noResultRoleReason(request.issueKey, written.role, written.result.Session),
-	})
+	}, nil
 }
 
 // RunsTaskWorkflow says whether issue's work runs as tasks, whose pull requests Dispatch learns
@@ -209,33 +217,37 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	if err := s.refreshResultPreview(r.Context(), &request); err != nil {
+	previewed, err := s.previewAskedResult(r.Context(), &request)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	routing.WriteJSON(w, http.StatusOK, previewed)
+}
+
+func (s *Server) previewAskedResult(ctx context.Context, request *resultRequest) (checkResultDryRun, error) {
+	if err := s.refreshResultPreview(ctx, request); err != nil {
+		return checkResultDryRun{}, err
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return checkResultDryRun{}, err
 	}
 	if request.input.CarriedFrom != nil {
-		if _, err := s.PrepareResultCarry(r.Context(), pool, request.issueKey, request.actor, request.check, &request.input); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		if _, err := s.PrepareResultCarry(ctx, pool, request.issueKey, request.actor, request.check, &request.input); err != nil {
+			return checkResultDryRun{}, err
 		}
 	}
 	if err := RefuseMissingNegativeControl(request.check.BlockID, request.input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return checkResultDryRun{}, err
 	}
-	role, err := legionkit.ReadIssueActorRole(r.Context(), pool, request.issueKey, request.actor)
+	role, err := legionkit.ReadIssueActorRole(ctx, pool, request.issueKey, request.actor)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return checkResultDryRun{}, err
 	}
-	routing.WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
+	return checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.Role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
-	})})
+	})}, nil
 }
 
 func (s *Server) refreshResultPreview(ctx context.Context, request *resultRequest) error {
@@ -260,57 +272,67 @@ func (s *Server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
+	input, err := storedForm(r.Context(), input)
+	if err != nil {
+		return refused(err)
+	}
+	actor, ok := s.RequireActor(w, r, input.Actor)
+	if !ok {
+		return resultRequest{}, false
+	}
+	callerProject, err := s.CallerProject(r)
+	if err != nil {
+		return refused(err)
+	}
+	request, err := s.askedResult(r.Context(), r.PathValue("key"), callerProject, actor, input)
+	if err != nil {
+		return refused(err)
+	}
+	return request, true
+}
+
+func storedForm(ctx context.Context, input checkkit.ResultWrite) (checkkit.ResultWrite, error) {
 	input.Observed = lineending.ToLF(input.Observed)
 	input.Surface = lineending.ToLF(input.Surface)
 	input.Run = lineending.ToLF(input.Run)
 	input.NegativeControl = lineending.ToLF(input.NegativeControl)
 	branch, err := resultRunBranch(input.Run, input.RunBranch)
 	if err != nil {
-		return refused(err)
+		return input, err
 	}
 	input.RunBranch = branch
-	apiform.WarnLoneCR(r.Context(), "screenshots", input.Screenshots...)
-	actor, ok := s.RequireActor(w, r, input.Actor)
-	if !ok {
-		return resultRequest{}, false
-	}
+	apiform.WarnLoneCR(ctx, "screenshots", input.Screenshots...)
+	return input, nil
+}
+
+func (s *Server) askedResult(ctx context.Context, issueKey string, callerProject core.ProjectTie, actor model.Actor, input checkkit.ResultWrite) (resultRequest, error) {
 	if err := input.Refusal(); err != nil {
-		return refused(err)
+		return resultRequest{}, err
 	}
-	issueKey := r.PathValue("key")
 	pool, err := s.ReadyPool()
 	if err != nil {
-		return refused(err)
-	}
-
-	callerProject, err := s.CallerProject(r)
-	if err != nil {
-		return refused(err)
+		return resultRequest{}, err
 	}
 	var waitedForIndex bool
-	check, err := withResultIndexRetry(r.Context(), s.Server, &waitedForIndex, func() (ResolvedCheck, error) {
-		return s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
+	check, err := withResultIndexRetry(ctx, s.Server, &waitedForIndex, func() (ResolvedCheck, error) {
+		return s.resolveCheck(ctx, pool, issueKey, callerProject, input.Check)
 	})
 	if err != nil {
-		return refused(err)
+		return resultRequest{}, err
 	}
-	if err := RefuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
-		return refused(err)
+	if err := RefuseUncoveredCheck(ctx, pool, callerProject, check.IssueKey, input.Check); err != nil {
+		return resultRequest{}, err
 	}
-
 	var checkRepo *string
 	if input.CarriedFrom == nil {
-		checkRepo = s.ResultCheckRepository(r.Context(), pool, check.IssueKey)
+		checkRepo = s.ResultCheckRepository(ctx, pool, check.IssueKey)
 	}
 	request := resultRequest{
 		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
 		repo: checkRepo, waitedForIndex: waitedForIndex,
 	}
-	request.check.checkResolution, err = s.resolveResultRequestCommit(r.Context(), &request, check.checkResolution)
-	if err != nil {
-		return refused(err)
-	}
-	return request, true
+	request.check.checkResolution, err = s.resolveResultRequestCommit(ctx, &request, check.checkResolution)
+	return request, err
 }
 
 func (s *Server) resolveResultRequestCommit(ctx context.Context, request *resultRequest, resolution checkResolution) (checkResolution, error) {
