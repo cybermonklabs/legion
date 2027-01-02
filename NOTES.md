@@ -68,3 +68,4 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - last-five: 20270102T051420Z-2aaf30800f1b-3c31
 - base-five: 20270102T051422Z-454c76d70479-6c06
 - 05:20Z: last-live ended. role-holders-real-sessions fails at 1d-a-role-the-daemon-starts-is-listed (waits 3 min for a task claim), left-session-claims fails in three cases (Legion did not start the planning). Controls on main: base-five (left-session-claims among them), base-holders .
+- 05:25Z: first-all2 has one failure so far: daemon_step_models_chain_test ran out of its own 55 s budget ("the-chain failed and spent the test's budget of 55s"). It passed four times before with these changes, in 32 to 48 s. first-chain (a26e820c3b) and base-chain (main 454c76d704) run that target alone.
