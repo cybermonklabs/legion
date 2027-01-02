@@ -397,7 +397,7 @@ export function SpecFilterBody({
       item.querySelector<HTMLElement>(CELL_WORDS) ?? item,
       landingHold.current,
       { stays: () => item.contains(document.activeElement) }
-    );
+    ).standHere;
   };
   const pressedWords = useRef<HTMLElement | null>(null);
   const [wordsPressRow, setWordsPressRow] = useState<string | undefined>(undefined);

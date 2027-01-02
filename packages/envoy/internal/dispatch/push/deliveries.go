@@ -181,6 +181,7 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *recipient) err
 		return nil
 	}
 	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, requestTimeout)
+	// arch: sends id=dispatch-web-push in="Dispatch server" to="Other outside services" via="HTTP or HTTPS Web Push" crosses="Encrypted notifications posted to the endpoint supplied in the browser push subscription" direction="two-way" when="DISPATCH_PUSH_VAPID_KEY or DISPATCH_PUSH_VAPID_KEY_FILE"
 	status, _ := webpush.Send(bounded, s.cfg.Client, d.endpoint, c.body, c.authorization, c.topic)
 	cancel()
 	s.logDelivery(d, status)

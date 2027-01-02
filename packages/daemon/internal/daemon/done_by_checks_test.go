@@ -385,7 +385,7 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	if err != nil || binding.StatusSession == nil || *binding.StatusSession != session {
 		t.Fatalf("publish the controller status binding: %+v, %v", binding, err)
 	}
-	if code, posted := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+	if code, posted := r.agent(http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body":  "Reopened after an early close: the widgets report no merge on main. The early-close table of this project records it.",
 		"actor": map[string]string{"kind": "session", "id": session},
 	}); code != http.StatusCreated {
@@ -399,7 +399,7 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	token := broker.mint(session, r.cfg.Project, false, keyThumbprint(t, key))
 	client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
 	_, from := r.standIn.requestsSince(0)
-	status, body := dispatchAnswerWithClient(t, client, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+issue,
+	status, body := dispatchAnswerWithClient(t, client, r.dispatch.base, http.MethodPatch, "/api/v2/issues/"+issue,
 		map[string]any{"status": "todo", "expected_sequence": reading.LastSeq}, func(request *http.Request) {
 			request.Header.Set("Authorization", "DPoP "+token)
 		})

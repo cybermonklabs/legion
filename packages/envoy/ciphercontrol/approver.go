@@ -224,6 +224,7 @@ func (a *Approver) exchange(ctx context.Context, client *http.Client, method, ta
 }
 
 func answered(client *http.Client, request *http.Request) (status int, answer json.RawMessage, err error) {
+	// arch: sends id=dispatch-broker-approvals in="Dispatch server" to="Secrets broker" via="HTTP or HTTPS" crosses="Approvals, denials, revocations, capability metadata, launcher logins, and reports of lost project access" direction="two-way" when="DISPATCH_AGENT_SECRETS_URL"
 	response, err := client.Do(request)
 	if err != nil {
 		return 0, nil, err
