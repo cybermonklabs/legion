@@ -11,7 +11,7 @@ package store
 func IssueBlockerFact(target, delivery, dependent string) string {
 	return `jsonb_build_object(
 			'status', ` + target + `.status,
-			'close', ` + delivery + `.close_disposition,
+			'close', 'verified',
 			'delegated', ` + target + `.parent_key = (` + dependent + `),
 			'integrations', ` + delivery + `.integrations,
 			'qualified', ` + delivery + `.qualified,
