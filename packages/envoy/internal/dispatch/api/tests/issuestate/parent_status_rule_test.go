@@ -631,9 +631,11 @@ func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *t
 // TestAWriteOfTheStatusThatAnIssueHasReopensItsParentAndMovesTheOrder: an issue that still has the
 // time of its close beside an open status counts as closed, so a write of that same status reopens it
 // and the closed issue above it. The order then holds both, so an order follows although the status
-// that the write gives changes nothing.
+// that the write gives changes nothing. Another person than the one who set the status writes it,
+// because the PUT of a state that its own writer set last writes nothing.
 func TestAWriteOfTheStatusThatAnIssueHasReopensItsParentAndMovesTheOrder(t *testing.T) {
 	t.Parallel()
+	const another = "bob"
 	for _, writer := range append(slices.Clone(ruleStatusWriters), ruleStatusWriter{"the PUT of the state", func(key, status string) apitest.RuleWrite {
 		return apitest.RuleWrite{Method: http.MethodPut, Path: "/api/v2/issues/" + key + "/state", Body: map[string]any{"state": status}}
 	}}) {
@@ -647,8 +649,8 @@ func TestAWriteOfTheStatusThatAnIssueHasReopensItsParentAndMovesTheOrder(t *test
 			testserver.PublishRankOrders(t, rig.Database)
 			published := len(apitest.RankOrderPublications(t, rig.Database, apitest.RuleProject))
 			write := writer.write(child, "todo")
-			if response := rig.Send(t, write); response.Code != http.StatusOK {
-				t.Fatalf("%s: status=%d body=%.400s, want it taken", write, response.Code, response.Body.String())
+			if response := apitest.DispatchRequest(t, rig.Handler, write.Method, write.Path, write.Body, another); response.Code != http.StatusOK {
+				t.Fatalf("%s by %s, where alice set the status: status=%d body=%.400s, want it taken", write, another, response.Code, response.Body.String())
 			}
 			rig.RequireIssue(t, child, "todo", parent)
 			rig.RequireIssue(t, parent, "in_progress", "")
