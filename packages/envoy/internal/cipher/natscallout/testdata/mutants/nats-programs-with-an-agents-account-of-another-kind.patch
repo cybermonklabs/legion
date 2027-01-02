@@ -3,7 +3,7 @@
 # must fail: TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne/an_account_of_Google_as_one_of_a_cluster
 --- a/packages/envoy/internal/cipher/natscallout/programs.go
 +++ b/packages/envoy/internal/cipher/natscallout/programs.go
-@@ -63,7 +63,7 @@
+@@ -64,7 +64,7 @@
  	if strings.HasPrefix(account.Address, oauthwire.AccountSubjectPrefix) {
  		return boot.IsPodKind(account.Kind)
  	}

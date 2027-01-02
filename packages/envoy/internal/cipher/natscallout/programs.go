@@ -17,8 +17,9 @@ import (
 	"github.com/sjawhar/envoy/program"
 )
 
-// Programs says which service accounts sign in as programs that follow topics (package program). An account of
-// Kubernetes does from each cluster whose tokens the auth service takes for NATS. An account of Google does
+// Programs lets programs that follow topics sign in (package program). It lists no program and gives none a right:
+// GoogleProjects says which projects of Google Cloud are ours, and AgentAccounts shuts accounts out. An account of
+// Kubernetes signs in so from each cluster whose tokens the auth service takes for NATS. An account of Google does
 // from GoogleProjects alone, since Google signs a token for an account of anybody's project.
 //
 // AgentAccounts are the accounts that agents' pods run as, with those of Google that such a pod gets a token

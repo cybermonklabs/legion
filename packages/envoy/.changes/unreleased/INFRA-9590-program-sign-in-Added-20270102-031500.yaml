@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The login of the new NATS servers can let in a program that follows topics, with its own service account's token and as the user `program` (`natscallout.Settings.Programs`). An account of a cluster gets in from each cluster whose tokens the login takes, and one of Google from the named projects alone. The accounts of agents' pods are refused, and the login does not start without their list, with an entry in it that it cannot read, or where it cannot tell which pods have ended. Nothing switches it on yet, and Cipher never lets a program in.
+  The login of the new NATS servers can let in a program that follows topics, with its own service account's token and as the user `program` (`natscallout.Settings.Programs`). An account of a cluster gets in from each cluster whose tokens the login takes, and one of Google from the named projects alone. So the setting lists no program: it says which Google Cloud projects are yours, and which accounts agents' pods run as. Those accounts are refused, and the login does not start without their list, with an entry in it that it cannot read, or where it cannot tell which pods have ended. Nothing switches it on yet, and Cipher never lets a program in.
 
   A session whose id begins with `program_` is refused at its sign-in, `bad_session_id`, also where it got in before: start it with another id.
 time: 2027-01-02T03:15:00Z

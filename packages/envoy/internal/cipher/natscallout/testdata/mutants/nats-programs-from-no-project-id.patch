@@ -3,7 +3,7 @@
 # must fail: TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne/the_name_of_a_project_for_its_id
 --- a/packages/envoy/internal/cipher/natscallout/programs.go
 +++ b/packages/envoy/internal/cipher/natscallout/programs.go
-@@ -43,7 +43,7 @@
+@@ -44,7 +44,7 @@
  		}
  	}
  	for _, project := range p.GoogleProjects {

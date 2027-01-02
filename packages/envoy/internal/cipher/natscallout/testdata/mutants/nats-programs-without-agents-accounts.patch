@@ -3,7 +3,7 @@
 # must fail: TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne/no_account_of_agents
 --- a/packages/envoy/internal/cipher/natscallout/programs.go
 +++ b/packages/envoy/internal/cipher/natscallout/programs.go
-@@ -34,7 +34,7 @@
+@@ -35,7 +35,7 @@
  	if p == nil {
  		return nil
  	}

@@ -3,7 +3,7 @@
 # must fail: TestAProgramIsRefusedWhereTheLayoutHasNoAccountForIt
 --- a/packages/envoy/internal/cipher/natscallout/programs.go
 +++ b/packages/envoy/internal/cipher/natscallout/programs.go
-@@ -102,7 +102,7 @@
+@@ -103,7 +103,7 @@
  	if err != nil {
  		return Decision{}, err
  	}
