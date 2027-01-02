@@ -1020,6 +1020,7 @@ func (r *rig) diagPG() map[string]float64 {
 		`select 'table.' || t.relname || '.' || key, value from pg_stat_user_tables t, jsonb_each_text(to_jsonb(t)) where key in ('n_tup_ins', 'n_tup_upd', 'n_tup_del', 'n_tup_hot_upd', 'seq_scan', 'idx_scan', 'seq_tup_read', 'idx_tup_fetch')`,
 		`select 'io.' || i.backend_type || '.' || i.object || '.' || i.context || '.' || key, value from pg_stat_io i, jsonb_each_text(to_jsonb(i)) where key in ('reads', 'writes', 'extends', 'fsyncs', 'writebacks')`,
 		`select 'checkpointer.' || key, value from pg_stat_checkpointer c, jsonb_each_text(to_jsonb(c))`,
+		`select 'fn.' || f.funcname || '.' || key, value from pg_stat_user_functions f, jsonb_each_text(to_jsonb(f)) where key in ('calls', 'total_time', 'self_time')`,
 		`select 'settings.' || name, setting from pg_settings where name in ('server_version_num', 'synchronous_commit', 'fsync', 'shared_buffers', 'max_connections')`,
 	} {
 		rows, err := conn.Query(r.ctx, q)
@@ -1102,7 +1103,9 @@ func (r *rig) diagPreload(n int) func() {
 	diagTurns.on, diagTurns.samples = true, map[string][]time.Duration{}
 	diagTurns.mu.Unlock()
 	cpu0, began := diagCPU(), time.Now()
+	r.diagPGSet(`alter system set track_functions = 'pl'`)
 	pg0 := r.diagPG()
+	go r.diagPGLog()
 	procs0, pid0 := diagProcCPU(), diagLastPID()
 	stopProfiles := diagProfiles(t)
 	return func() {
@@ -1526,4 +1529,38 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64,
 	s.end()
 	t.Logf("cloned %s into %d distinct histories (%d event rows, %d output chunks, %d logical bytes each)",
 		source, len(copies), events, chunks, logicalBytes)
+}
+
+// diagPGSet runs statements as the rig's superuser and reloads postgres's configuration.
+// DIAGNOSTIC ONLY.
+func (r *rig) diagPGSet(stmts ...string) {
+	conn, err := pgxConnect(r.ctx, r.dsn)
+	if err != nil {
+		r.t.Logf("DIAG pg set connect: %v", err)
+		return
+	}
+	defer func() { _ = conn.Close(r.ctx) }()
+	for _, s := range append(stmts, `select pg_reload_conf()`) {
+		if _, err := conn.Exec(r.ctx, s); err != nil {
+			r.t.Logf("DIAG pg set %q: %v", s, err)
+		}
+	}
+}
+
+// diagPGLog has postgres log every statement's duration for 1.5 seconds of the preload, eight
+// seconds in. DIAGNOSTIC ONLY.
+func (r *rig) diagPGLog() {
+	time.Sleep(8 * time.Second)
+	diagTurns.mu.Lock()
+	before := len(diagTurns.samples["turn.total"])
+	diagTurns.mu.Unlock()
+	r.diagPGSet(`alter system set log_min_duration_statement = 0`, `alter system set log_error_verbosity = 'terse'`,
+		`alter system set log_line_prefix = '%m [%p] %a: '`)
+	on := time.Now()
+	time.Sleep(1500 * time.Millisecond)
+	r.diagPGSet(`alter system reset log_min_duration_statement`, `alter system reset log_error_verbosity`, `alter system reset log_line_prefix`)
+	diagTurns.mu.Lock()
+	after := len(diagTurns.samples["turn.total"])
+	diagTurns.mu.Unlock()
+	r.t.Logf("DIAG pg statement log from %s for %s: %d turns done in it", on.UTC().Format("15:04:05.000"), time.Since(on).Round(time.Millisecond), after-before)
 }
