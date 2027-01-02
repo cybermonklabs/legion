@@ -13,7 +13,7 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 			'status', ` + target + `.status,
 			'close', ` + delivery + `.close_disposition,
 			'delegated', ` + target + `.parent_key = (` + dependent + `),
-			'integrations', ` + delivery + `.integrations,
+			'integrations', 0,
 			'qualified', ` + delivery + `.qualified,
 			'owed', ` + delivery + `.owed)`
 }
