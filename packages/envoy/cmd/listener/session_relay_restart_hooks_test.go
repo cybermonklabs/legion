@@ -321,7 +321,7 @@ func finishAsAnEndedListener(t *testing.T, rig *relayRig, sessionID string, seq 
 // consumer from the record at once (bus.SessionConsumers.RestartAtFloor), so, with no
 // registration, the session gets each message once and in stream order, within the core's 15 s of
 // the take-over or of the message's sending, whichever is later, and no message it had finished.
-// A relay that waits for the session's next registration instead looks for the consumer for 30 s
+// A relay that waits for the session's next registration instead looks for the consumer for 2 minutes
 // (relayMissingBound) and then pauses until the heartbeat, up to 90 s later. The control's restart
 // is not cut.
 func TestARelayRestartCutBeforeItsCreateIsFinishedByTheNextHolderWithinTheBound(t *testing.T) {
