@@ -838,7 +838,9 @@ talk='
   # The place of the call in the conversation. A call of the model begins with the result that its request carries.
   # Oh My Pi 19.9 answers its tool task at once and moves an eval cell to the background after 60 seconds, so its agent
   # starts the subagent AgentRestartCall with task and waits for it in calls of wait right after that.
-  def place($run): tools($run) as $tools | [to_entries[] | select(.value |
+  # Oh My Pi refuses a task with a part missing, and the agent calls the tool again: the call that counts is the last of these.
+  def refused_task($talk): .value.name == "task" and ([$talk[.key + 1:][] | select(.kind == "call") | .name] | first) == "task";
+  def place($run): tools($run) as $tools | . as $talk | [to_entries[] | select(refused_task($talk) | not) | select(.value |
     if $tools == null then .kind == "result" and (.text | contains("agent-restart-ready-42"))
     else .kind == "call" and ((.name | IN($tools[])) and (.text | contains("agent-restart-call")) or
       ($run | IN("subagent-hangs", "slow-subagent")) and .name == "task" and (.text | contains("AgentRestartCall"))) end) | .key] | first;
@@ -1208,6 +1210,8 @@ self_test_readings() {
   cp "$work/waits.json" "$work/conversation.json"
   hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json" && judge_hung slow-subagent "$work/run.json"
   hung_reading subagent-hangs implementer X-1 "$work" >"$work/run.json" && judge_hung subagent-hangs "$work/run.json"
+  jq -c '[{at: 998, kind: "call", id: "0", name: "task", text: .[0].text}, {at: 998, kind: "result", id: "0", name: "task", text: "Missing `context`."}] + .' "$work/waits.json" >"$work/conversation.json"
+  hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json" && judge_hung slow-subagent "$work/run.json"
   printf '[{"at":1491,"to":"notifications.role.legion-x-x-1-architect","key":"W","status":200,"text":"message-refused on X-1","payload":{"kind":"message-refused","reason":"cancelled, because a call of its tool wait did not end within 8m0s"}}]' >"$work/published.json"
   jq -c '.[:5] + [{at: 1490, kind: "result", id: "3", name: "wait", text: "Operation aborted"},
     {at: 1490.5, kind: "message", name: "", text: "A turn of yours was cancelled, because one call in it did not end: the tool call `wait` (wait) did not end within 8m0s."},
