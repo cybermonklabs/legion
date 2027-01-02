@@ -65,6 +65,8 @@ func ReplayThroughForTest(s *Server, ctx context.Context, from, published int64,
 
 type KnownSessionForTest = KnownSession
 
+const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
+
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
 
 var SightNotFoundForTest = SightNotFound

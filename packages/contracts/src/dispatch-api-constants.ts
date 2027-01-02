@@ -544,6 +544,7 @@ export const UNKEYED_V2_ROUTES: readonly string[] = [
   "/api/v2/issues/{key}/runs/{run}/report-applications/{receipt}",
   "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}",
   "/api/v2/projects/{key}/legion/daemon",
+  "/api/v2/projects/{key}/privacy-state/acks/{store}",
   "/api/v2/settings/delivery",
 ];
 

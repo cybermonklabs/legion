@@ -4,6 +4,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+const (
+	ProjectPrivacyStorePath = "store"
+)
+
 func (s *Server) PrivacyStoreOf(caller model.Actor) string {
 	subject, proved := ServiceSubjectOf(caller)
 	if !proved {
@@ -12,4 +16,4 @@ func (s *Server) PrivacyStoreOf(caller model.Actor) string {
 	return s.Deps.PrivacyStores[subject]
 }
 
-const privacyStoreMessage = "only a listed privacy store can read privacy state"
+const privacyStoreMessage = "only a listed privacy store can read privacy state or acknowledge for its own store"

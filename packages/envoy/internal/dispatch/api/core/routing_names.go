@@ -143,6 +143,7 @@ const (
 	Launcher                      = routing.Launcher
 	Worker                        = routing.Worker
 	MergeBotCheck                 = routing.MergeBotCheck
+	PrivacyStore                  = routing.PrivacyStore
 	WebPage                       = routing.WebPage
 	AgentPlugin                   = routing.AgentPlugin
 	CoverageProbe                 = routing.CoverageProbe
