@@ -126,16 +126,21 @@ Make the service's nine stores before the component, since the hub's `topology` 
 Without them no task gets healthy, and the update fails.
 If the listener limits its senders, give the component the same `senderMessagesPerMinute` and `senderMessageBurst`.
 
-On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
-Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
-Omit `bucketProvisioning` during `heldRender` and when both `streamsOperatorMade` and `authCallout` are enabled. These modes remove permissions the Job needs.
+On Google, give `gcp:ClusteredNatsHub` a listener with `natsAudience` and set `bucketProvisioning: {}`.
+The bucket Job runs as its own ServiceAccount, `<name>-buckets` in the hub's namespace, and signs in through the auth service's callout as the buckets service with that ServiceAccount's projected token for the listener's `natsAudience`.
+It mounts no seed. The hub refuses `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey`, and refuses `bucketProvisioning` with a listener that has no `natsAudience`.
+List the Job's account in the broker's `BROKER_NATS_SERVICES` as `buckets/-/*=system:serviceaccount:<namespace>:<name>-buckets`, with a broker release that has the `buckets` service kind.
+Omit `bucketProvisioning` during `heldRender` and when both `streamsOperatorMade` and `authCallout` are enabled.
 A hub with `accountLayout` takes neither `bucketProvisioning` nor `listener`: both run before [`AccountGate`](docs/nats-hub.md#the-comparison-in-a-deploy) can compare the accounts of the hub's servers.
-The static bucket grant is for hubs without `privateProjects`.
 For a private-project hub, follow the [operator procedure for a first deployment](docs/buckets.md#first-deployment-replacement-and-restore) before starting the listener.
 Include the Dispatch namespace in the hub's `clientNamespaces`.
-If the stack creates the Secret, make the hub depend on it.
 The hub runs the bucket creation Job after its three message servers are ready and before its listener starts.
-On an existing hub, the Job can retry for up to ten minutes while the running servers reload the operator's grant.
+On an existing hub, the Job can retry for up to ten minutes while the auth service takes its new entry.
+
+`gcp:EventStore`'s reader signs in to NATS through the auth service's callout as the user `clickhouse`, with the projected token of its own ServiceAccount for `natsAudience`.
+The component refuses `natsSeedSecretName` and `natsSeedSecretKey`.
+List the output `readerServiceAccount` in the broker's `BROKER_NATS_SERVICES` as `clickhouse/-/*=<readerServiceAccount>`, with a broker release that has the `clickhouse` service kind.
+The kubelet renews the token before it ends. The reader's liveness probe then fails, and the kubelet restarts the reader, which reads the new token.
 For in-cluster Dispatch, set `natsInCluster: true` and use the hub's `serviceUrl` as `natsUrl`.
 Pass the hub component in Dispatch's Pulumi `dependsOn` option so the bucket Job and listener finish starting first.
 Set `natsReplicas: 3` and give each listener and Dispatch its own credential.
