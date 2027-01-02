@@ -4108,6 +4108,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The committed `plan.recorded` event identifies its authenticated writer, which can be the daemon.
   A sidecar written in the same transaction identifies the verified architect who selected a new authored task-plan version for an issue in its own project.
+  Before a team holds the issue's plan task, a relayed architect is verified only as the architect that owns the plan by the daemon's custody rule: the issue's own proven architect while the issue runs, else the nearest proven architect above it in its project while the issue is open.
+  The plan write reads that architect under the owner locks of the issue and of each issue above it in its project, since a write of an issue's role holders holds that issue's owner lock.
   Authorized readers of both `GET /api/v1/events/log` and `GET /api/v2/events` get `selector_session`, since both read through `ReadEventLog`.
   A reader gets it only when they can see the event, its writer and its selector.
   Stored event payloads, Envoy publications, live feeds and owner-scoped event lists omit it.
