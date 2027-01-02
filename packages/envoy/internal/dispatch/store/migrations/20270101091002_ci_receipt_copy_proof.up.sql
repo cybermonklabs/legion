@@ -27,8 +27,7 @@ $$;
 -- that position of the receipt stream main's record holds no receipt. Once the copy is accepted, the
 -- listener's receipt of it names the copy (copy_seq above 0), and from that commit the row holds its
 -- context as main's receipt does, until the copy applies. So every reader of the view (the check
--- selection, needs 11 and 12, the loss claim, the event window, the merge bot's stored runs and the
--- GitHub proxy's stored facts) reads main's record at every position of the receipt stream. A row with
+-- selection, needs 11 and 12, the loss claim, the event window and the GitHub proxy's stored facts) reads main's record at every position of the receipt stream. A row with
 -- no accepted copy is in no loss range (its exact copy sequence is null), and it serves the loss
 -- evidence of its stream (ci_receipt_commits).
 -- A star would also take the columns that ci_receipt_debts got since, and then none of those could
