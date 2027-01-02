@@ -81,7 +81,7 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun)
 		Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(cmp.Or(spec.ServesAs, spec.Role)),
 		Directory: run.workDir, Conversation: conversation, Executable: l.launch.Binary, Model: spec.Model,
 		RoleTextFile: prompt, PluginDirs: []string{l.launch.PluginDir}, SkillInstaller: l.launch.SkillInstaller,
-		ProviderEnvDir: run.providerEnvDir, NewTries: launcherconn.AgentNewTries,
+		ProviderEnvDir: run.providerEnvDir, NewTries: launcherconn.AgentNewTries, CutTurn: spec.CutTurn,
 	}
 	servers := claudelaunch.MCPServers(l.launch.Bun, l.launch.PluginDir, configDir)
 	for _, name := range slices.Sorted(maps.Keys(servers)) {

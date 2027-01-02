@@ -61,6 +61,10 @@ const LauncherExitConversationUnknown = -4
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
 //
+// CutTurn says that the agent owes a turn: a turn of it asked the model, and the daemon has not heard that it ended or
+// that somebody stopped it or its work. The launcher goes on with that turn when its journal does not know the
+// conversation, as on a new disk. An older launcher ignores it.
+//
 // Effort is how much the model thinks, in the program's own words, and is empty for the program's own
 // choice. ModelGateway is where the program reaches its model, for a program that takes it from the order.
 //
@@ -85,6 +89,7 @@ type LauncherAgentOrder struct {
 	SkillInstaller string                `json:"skillInstaller,omitempty"`
 	ProviderEnvDir string                `json:"providerEnvDir,omitempty"`
 	NewTries       int                   `json:"newTries,omitempty"`
+	CutTurn        bool                  `json:"cutTurn,omitempty"`
 	Beside         [][]string            `json:"beside,omitempty"`
 	CallLimits     LauncherCallLimits    `json:"callLimits,omitzero"`
 }
@@ -123,6 +128,10 @@ type LauncherToolServer struct {
 // /context, never gets there. A launcher from before this field leaves it out, and so does one whose program cannot say when
 // it asks: each turn then counts as one that asks from its start.
 //
+// Stopped says that somebody stopped this turn and that it has not ended yet. The launcher says the state again with it
+// at the stop. When the process and its disk end before the turn does, the daemon then asks for no work of that turn. A
+// launcher from before this field leaves it out.
+//
 // LastUnasked is the last turn that the launcher told a daemon as Unasked or Compacting, in any state before this one. A
 // daemon that restarted learns from it which turn without work the daemon before it had heard of last. A launcher from
 // before this field leaves it out.
@@ -139,6 +148,7 @@ type LauncherAgent struct {
 	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 	Compacting   bool   `json:"compacting,omitempty"`
 	Unasked      bool   `json:"unasked,omitempty"`
+	Stopped      bool   `json:"stopped,omitempty"`
 	LastUnasked  string `json:"lastUnasked,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
@@ -215,6 +225,12 @@ type LauncherTurnEnd struct {
 	Compaction bool                 `json:"compaction,omitempty"`
 	Unasked    bool                 `json:"unasked,omitempty"`
 	Overdue    *LauncherOverdueCall `json:"overdue,omitempty"`
+}
+
+// Settles says that the launcher owes the agent nothing more for the turn: the turn asked the model, and it completed, was
+// stopped, or failed with no new try to come.
+func (e LauncherTurnEnd) Settles() bool {
+	return !e.Unasked && !e.Compaction && e.Overdue == nil && e.NextTry.IsZero() && e.Reason != launcherwire.EndReasonInterrupted
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.

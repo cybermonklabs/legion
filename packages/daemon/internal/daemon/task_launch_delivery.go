@@ -31,6 +31,61 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 			return err
 		}
 	}
+	replaced := func(a dispatch.WorkflowAttempt) bool { return !a.Current && a.Report == nil }
+	var tasks []string
+	for _, slot := range snapshot.Tasks {
+		if slot.Cancelled {
+			tasks = append(tasks, slot.Key)
+		}
+	}
+	for _, a := range snapshot.Attempts {
+		if replaced(a) {
+			tasks = append(tasks, a.TaskKey)
+		}
+	}
+	if len(tasks) == 0 {
+		return nil
+	}
+	return w.dropTurnsOf(ctx, snapshot, tasks, func(launch store.SavedTaskLaunch) bool {
+		a, found := taskAttemptOf(snapshot, launch.Attempt)
+		return taskLeftPlan(snapshot, launch) || found && replaced(a)
+	})
+}
+
+func (w *workflowRuntime) dropTurnsOf(ctx context.Context, snapshot dispatch.WorkflowSnapshot, tasks []string, left func(store.SavedTaskLaunch) bool) error {
+	launches, err := w.bootStore.OwedTurnLaunches(ctx, snapshot.Issue, tasks)
+	if err != nil {
+		return err
+	}
+	for _, launch := range launches {
+		if !left(launch) {
+			continue
+		}
+		held, err := w.bootStore.TaskClaimLaunches(ctx, launch.Claim)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(held, func(other store.SavedTaskLaunch) bool {
+			if other.Issue != snapshot.Issue {
+				return other.EndedAt == nil && !other.Settled
+			}
+			a, found := taskAttemptOf(snapshot, other.Attempt)
+			return other.EndedAt == nil && !left(other) && found && a.Current && !taskReportReceipted(a, other)
+		}) {
+			continue
+		}
+		m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
+		if err != nil {
+			return err
+		}
+		if exists {
+			err = m.DropEndedTurn(ctx, launch.ProcessGeneration)
+			unpin()
+		}
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
