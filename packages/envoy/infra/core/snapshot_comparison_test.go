@@ -10,16 +10,16 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The snapshot comparison refuses every static user that admits one of the four protected
+// The snapshot comparison refuses every static user that admits one of the protected
 // subjects, judging core.AdmittedRequiredDenySubjects' whole answer: each row is one fixture user
-// allowed every subject and denying the other three, and each is refused naming the subject it
+// allowed every subject and denying the others, and each is refused naming the subject it
 // admits, the one missing only the flow-control form with the domain token _ among them; a user
-// allowed every subject with all four denies passes. unknown-nkey-refused: an auth.conf entry whose
+// allowed every subject with every deny passes. unknown-nkey-refused: an auth.conf entry whose
 // nkey no input names is refused by its index.
-// built-user-judged-at-head: a dispatchMachineId user whose deployed entry lacks the barrier deny is
-// not refused, since it is judged as this tree renders it, while a hand-written user with
+// built-user-judged-at-head: a dispatchMachineId user whose deployed entry lacks the barriers' denies
+// is not refused, since it is judged as this tree renders it, while a hand-written user with
 // the same deployed entry is. hand-written-judged-as-deployed: a hand-written user whose input holds
-// all four denies, and whose deployed entry leaves the hold barrier's out, is refused.
+// every deny, and whose deployed entry leaves the hold barrier's out, is refused.
 // role-lease-key-reported: the passing user admits the three role-lease keys, and so does a second
 // stack's dispatchMachineId user's deployed entry; the comparison refuses neither and reports each
 // key of each, by stack and user index, with no name. Each finding is compared whole, against
@@ -62,6 +62,7 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 		{"admits-mailbox-barrier", requiredDenies[1]},
 		{"admits-first-form", requiredDenies[2]},
 		{"missing-underscore-form", requiredDenies[3]},
+		{"admits-role-mail-barrier", requiredDenies[4]},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -69,7 +70,7 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 			require.Equal(t, admits(row.admits), refusals, "the comparison's refusal of a user that admits %s", row.admits)
 		})
 	}
-	t.Run("all-four-denies", func(t *testing.T) {
+	t.Run("every-deny", func(t *testing.T) {
 		t.Parallel()
 		refusals, _ := compareSnapshotStack(0, stack(t, requiredDenies))
 		require.Empty(t, refusals)
@@ -90,11 +91,11 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 		t.Parallel()
 		head, ok := core.KindGrant(core.KindDispatch, built.DispatchMachineID, false)
 		require.True(t, ok)
-		barriers := requiredDenies[:2]
+		barriers := requiredBarriers()
 		today := core.Rules{Allow: head.Publish.Allow, Deny: slices.DeleteFunc(slices.Clone(head.Publish.Deny), func(d string) bool {
 			return slices.ContainsFunc(barriers, func(barrier string) bool { return natsserver.SubjectMatchesFilter(barrier, d) })
 		})}
-		require.Equal(t, barriers, core.AdmittedRequiredDenySubjects(&today), "the deployed entry admits both barriers")
+		require.Equal(t, barriers, core.AdmittedRequiredDenySubjects(&today), "the deployed entry admits every barrier")
 		refusals, _ := compareSnapshotStack(0, deployed(t, built, today))
 		require.Empty(t, refusals, "a builder-key user was judged from its deployed entry")
 		refusals, _ = compareSnapshotStack(0, deployed(t, handWritten(today), today))

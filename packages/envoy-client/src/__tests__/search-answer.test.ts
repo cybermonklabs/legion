@@ -580,6 +580,40 @@ describe("searchAnswer: a broadened answer", () => {
   });
 });
 
+describe("searchAnswer: a search that reads the first part of each uploaded file", () => {
+  const answer = (results: SearchResult[]): SearchResponse => ({
+    ...fakeSearchResponse(results, { took_ms: 9 }),
+    file_bytes_searched: 65536,
+  });
+  const under =
+    "Only the first 64 KiB of an uploaded file is searched, so words further back are not found.";
+  const read = (search: SearchResponse) =>
+    searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+
+  test("says so under an empty result, and carries it in the details", () => {
+    const { text, details } = read(answer([]));
+
+    expect(text).toBe(`No results for "astrolabe".\n${under}`);
+    expect(details["file_bytes_searched"]).toBe(65536);
+  });
+
+  test("says it at a hit in a longer file, and at no other hit", () => {
+    const { text } = read(answer([{ ...hit, file_bytes_searched: 65536 }, hit]));
+
+    const lines = text.split("\n");
+    expect(lines[1]).toBe(under);
+    expect(lines[3]).toBe("  Only the first 64 KiB of this file is searched.");
+    expect(lines).toHaveLength(5);
+  });
+
+  test("says nothing where the search reads no file", () => {
+    const { text, details } = read(fakeSearchResponse([hit], { took_ms: 9 }));
+
+    expect(text).not.toContain("KiB");
+    expect(details).not.toHaveProperty("file_bytes_searched");
+  });
+});
+
 describe("searchAnswer: an answer whose keyword half left words out", () => {
   const leftOut = (words_left_out: number): SearchResponse => ({
     ...fakeSearchResponse([hit], { took_ms: 9 }),
