@@ -24,6 +24,7 @@ import {
   type DispatchAnswer,
   type DurableEffect,
   type HostRead,
+  type HostRecord,
   type HostRecordKind,
   type HostRecordPayloads,
   hostRecord,
@@ -196,10 +197,11 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   const untilAnswering = async (): Promise<void> => {
     while (hold.waiting()) await settled(() => store.read(binding));
   };
-  const save: RecordRuntime["save"] = async (kind, payload) => {
-    const record = hostRecord<HostRecordKind>(binding, kind, payload, Date.now());
-    await settled<{ readonly kind: string }>(() => store.append(binding, [record]));
+  const saveAll = async (batch: readonly HostRecord[]): Promise<void> => {
+    await settled<{ readonly kind: string }>(() => store.append(binding, batch));
   };
+  const save: RecordRuntime["save"] = (kind, payload) =>
+    saveAll([hostRecord<HostRecordKind>(binding, kind, payload, Date.now())]);
   const complete = (identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void> =>
     save("completion", { identity, confirmation: store.capability, outcome } as CompletionPayload);
 
@@ -266,7 +268,12 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     inOrder,
     saved: async () => savedFollows(await view()).state,
     current: async () => savedFollows(await view()),
-    append: (change) => save("follow-change", change),
+    append: (lines) =>
+      saveAll(
+        lines.map(({ change, askedAt = Date.now() }) =>
+          hostRecord(binding, "follow-change", change, askedAt)
+        )
+      ),
     async appendIf(batch, may) {
       const { kind } = await settled<{ readonly kind: string }>(() =>
         store.appendIf(binding, batch, may)

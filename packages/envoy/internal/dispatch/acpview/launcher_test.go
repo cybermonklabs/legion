@@ -381,6 +381,10 @@ type shownFrame struct {
 			Tool string `json:"toolName"`
 			Args string `json:"argsText"`
 			Name string `json:"title"`
+
+			ID        string `json:"toolCallId"`
+			Status    string `json:"status"`
+			StartedAt int64  `json:"startedAt"`
 		} `json:"parts"`
 	} `json:"message"`
 	Result struct {

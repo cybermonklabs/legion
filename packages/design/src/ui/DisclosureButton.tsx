@@ -1,5 +1,6 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
 import { CONTROL_TARGET } from "./control-size";
+import { ICONS } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 
@@ -8,48 +9,55 @@ export type DisclosureButtonProps = Omit<
   "aria-expanded" | "children" | "className" | "disabled" | "style" | "type"
 > & {
   readonly children: ReactNode;
-  readonly dense?: boolean;
   readonly open: boolean;
-  readonly row?: boolean;
+} & (
+    | { readonly dense?: boolean; readonly row?: never; readonly size?: never }
+    | { readonly dense?: never; readonly row?: never; readonly size: "page" }
+    | { readonly dense?: never; readonly row: true; readonly size?: never }
+  );
+
+const WORDS = "inline-flex max-w-full shrink-0 cursor-pointer select-none";
+const SMALL = `${WORDS} ${CONTROL_TARGET} isolate any-pointer-coarse:before:-z-1`;
+
+const LOOKS = {
+  dense: `${SMALL} min-h-7`,
+  page: `${SMALL} min-h-9 md:min-h-7`,
+  row: "flex h-9 w-full px-4 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset max-md:px-3 pointer-coarse:h-11",
+  tall: `${WORDS} min-h-11 text-sm text-disclosure`,
 };
-
-const ROW =
-  "flex h-9 w-full px-4 outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset max-md:px-3 pointer-coarse:h-11";
-
-function look(dense: boolean, row: boolean): string {
-  if (row) return ROW;
-  return `inline-flex max-w-full shrink-0 cursor-pointer select-none ${dense ? `${CONTROL_TARGET} isolate min-h-7 any-pointer-coarse:before:-z-1` : "min-h-11 text-sm text-disclosure"}`;
-}
 
 export function DisclosureButton({
   children,
   dense = false,
   onKeyDown,
   open,
-  row = false,
+  row,
+  size,
   ...props
 }: DisclosureButtonProps) {
   const palette = usePaletteMark();
+  const look = row ? "row" : (size ?? (dense ? "dense" : "tall"));
+  const small = look === "dense" || look === "page";
   return (
     <button
       {...props}
       {...palette}
       aria-expanded={open}
-      className={`group min-w-0 items-center gap-2 text-left ${look(dense, row)}`}
-      data-design-dense={dense ? "" : undefined}
+      className={`group min-w-0 items-center gap-2 text-left ${LOOKS[look]}`}
+      data-design-dense={small ? "" : undefined}
       data-design-focus=""
       onKeyDown={pressOnce(onKeyDown)}
       type="button"
     >
-      {row ? null : (
+      {look === "row" ? null : (
         <svg
           {...palette}
           aria-hidden="true"
-          className={`size-2.5 shrink-0 ${dense ? "" : "text-text-disabled group-hover:text-text-muted"} ${open ? "rotate-90" : ""}`}
+          className={`size-2.5 shrink-0 ${small ? "" : "text-text-disabled group-hover:text-text-muted"} ${open ? "rotate-90" : ""}`}
           fill="currentColor"
-          viewBox="0 0 10 10"
+          viewBox="3 3 10 10"
         >
-          <path d="M2 1l6 4-6 4z" />
+          <path d={ICONS["triangle-right"][0]} />
         </svg>
       )}
       {children}
