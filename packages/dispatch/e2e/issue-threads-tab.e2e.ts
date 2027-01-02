@@ -3700,7 +3700,10 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
         const inMenu =
           item.name === "ask" && (width === 390 || (await tightHead(pane(page), item.record)));
         const pin = (name: "Pin" | "Unpin") =>
-          pane(page).getByRole(inMenu ? "menuitem" : "button", { exact: true, name });
+          (inMenu ? page : pane(page)).getByRole(inMenu ? "menuitem" : "button", {
+            exact: true,
+            name,
+          });
         const openMenu = async () => {
           if (inMenu) await pane(page).locator("[data-ask-more]").click();
         };
@@ -4336,12 +4339,10 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
       if (askId !== undefined && (await tightHead(pane(page), askId))) {
         const more = pane(page).locator("[data-ask-more]");
         await more.click();
-        await pane(page).getByRole("menuitem", { exact: true, name: "Pin" }).click();
+        await page.getByRole("menuitem", { exact: true, name: "Pin" }).click();
         expect((await stored).ok(), "the page did not store the pin").toBe(true);
         await more.click();
-        await expect(
-          pane(page).getByRole("menuitem", { exact: true, name: "Unpin" })
-        ).toBeVisible();
+        await expect(page.getByRole("menuitem", { exact: true, name: "Unpin" })).toBeVisible();
         await page.keyboard.press("Escape");
         return;
       }
