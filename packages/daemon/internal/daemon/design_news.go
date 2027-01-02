@@ -656,3 +656,10 @@ func (w *workflowRuntime) queueStoppedStep(ctx context.Context, tx pgx.Tx, issue
 	})
 	return nil
 }
+
+func orZero[T any](member *T) T {
+	if member == nil {
+		return *new(T)
+	}
+	return *member
+}

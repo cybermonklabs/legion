@@ -193,7 +193,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		})
 	}
 
-	t.Run("a slot taken back goes to the decision's next issue on the same pass, which reads again", func(t *testing.T) {
+	t.Run("a slot taken back goes to the order's next issue on the same pass", func(t *testing.T) {
 		pool := migratedPool(t)
 		var logged bytes.Buffer
 		admission := ruledAdmission(t, 1, record.MainRule, slog.New(slog.NewJSONHandler(&logged, nil)))
@@ -209,11 +209,8 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 			t.Fatalf("record lines of the release pass = %+v, want %+v", got, want)
 		}
 		drainRank(t, pool, admission)
-		if accepted, _ := admission.RankDecision(); accepted == 0 {
-			t.Fatal("no fresh read was asked after the pass changed the holders")
-		}
 		if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {
-			t.Fatalf("record lines after the fresh read = %+v, want %+v: the read moves no slot", got, want)
+			t.Fatalf("record lines after the next read of the order = %+v, want %+v: the read moves no slot", got, want)
 		}
 	})
 

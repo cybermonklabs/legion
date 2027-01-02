@@ -629,23 +629,17 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 	t.Parallel()
+	const root = "LEGION-101"
 	for _, tc := range []struct {
 		name string
-		fact func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact
+		fact intake.Fact
 	}{
-		{name: "intake.ControllerTick", fact: func(*testing.T, *pgxpool.Pool, *Admission) intake.Fact { return intake.ControllerTick{} }},
-		{name: "intake.P0BoundChanged", fact: func(*testing.T, *pgxpool.Pool, *Admission) intake.Fact {
-			return intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}}
-		}},
-		{name: "intake.RankDecisionRead", fact: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
-			ask := rankAsk(t, a)
-			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-			return intake.RankDecisionRead{Ask: ask, Answer: &answer}
-		}},
+		{name: "intake.ControllerTick", fact: intake.ControllerTick{}},
+		{name: "intake.P0BoundChanged", fact: intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}}},
+		{name: "intake.OrderRead", fact: orderAnswer(1, root)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			const root = "LEGION-101"
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
 			seedWaiting(t, pool, root, "A")
@@ -659,7 +653,7 @@ func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 				t.Fatalf("the rename left the owed count %d and the count paid %d, want 1 and 0", owed, paid)
 			}
 
-			applyUnsettled(t, pool, "listed", "the-listed-fact", tc.fact(t, pool, admission), engineStub{}, admission)
+			applyUnsettled(t, pool, "listed", "the-listed-fact", tc.fact, engineStub{}, admission)
 
 			if owed, paid := owedCounts(admission); owed != 1 || paid != 1 {
 				t.Fatalf("%s left the owed count %d and the count paid %d, want 1 and 1: its pass pays the count it read", tc.name, owed, paid)

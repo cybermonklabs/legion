@@ -1,6 +1,10 @@
 package intake
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire/issues"
+)
 
 func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 	t.Parallel()
@@ -49,10 +53,8 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ChildAdoption":             ChildAdoption{Tree: issue, Children: []AdoptedChild{{Issue: issue}}},
 		"DispatchConsumerPosition":  DispatchConsumerPosition{},
 		"ProjectUpdated":            ProjectUpdated{Project: "LEGION"},
-		"ForeignIssue":              ForeignIssue{Key: "OTHER-1"},
-		"RankDecisionRead":          RankDecisionRead{Ask: RankAsk{Starting: []string{issue}}},
+		"OrderRead":                 OrderRead{Work: issues.ProjectWork{Keys: []string{issue}}},
 		"RankOrder":                 RankOrder{Project: "LEGION", Keys: []string{issue}},
-		"RankExpired":               RankExpired{},
 		"ControllerTick":            ControllerTick{},
 		"ControllerMemoryGuardKill": ControllerMemoryGuardKill{},
 		"OwedPass":                  OwedPass{},

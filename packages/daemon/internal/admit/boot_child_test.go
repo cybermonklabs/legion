@@ -23,9 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const bootRoot, bootChild, bootGrandchild = "LEGION-1", "LEGION-20", "LEGION-12"
@@ -310,52 +308,15 @@ func TestCanonicalAdmissionCanStartAChildStillHeldByTheMirror(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, factsPool, "controller", "canonical child delivery", intake.ControllerTick{}, admission); err != nil {
 		t.Fatal(err)
 	}
-	ask, ok := admission.TakeRankAsk()
-	if !ok || !slices.Contains(ask.Starting, bootChild) {
-		t.Fatalf("rank request did not enumerate %s as first-phase work: present=%t request=%+v", bootChild, ok, ask)
-	}
-	answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
-	if _, err := intake.ApplyFact(t.Context(), factsPool, "test-rank", "rank canonical child",
-		intake.RankDecisionRead{Ask: ask, Answer: &answer}, admission); err != nil {
-		t.Fatal(err)
-	}
-	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
-	if !slices.Equal(reads, []string{bootChild}) {
-		t.Fatalf("applying the rank read Dispatch again: %v", reads)
-	}
-	if !slices.Equal(owed, []string{bootChild}) {
-		t.Fatalf("applying the rank owed reads for %v, want a fresh admission read of %s", owed, bootChild)
-	}
-	ctx = admission.ReadTaskAdmission(t.Context(), owed)
-	if err := store.ReadScoped(ctx, factsPool, "read the child's ranked line before the fresh admission pass", treelock.Exclusive(),
-		func(ctx context.Context, tx pgx.Tx) error {
-			judged, err := (&operation{Admission: admission}).finalJudgement(ctx, tx)
-			if err != nil {
-				return err
-			}
-			facts := judged.judgedFacts
-			at := slices.IndexFunc(judged.line, func(entry record.LineEntry) bool { return entry.Issue.Key == bootChild })
-			t.Logf("fresh read: rank=%+v unread=%+v line position=%d ranked=%d held=%v",
-				facts.RankState.Decision, facts.RankState.Unread, at, facts.RankRanked, facts.Held[bootChild])
-			if at < 0 || judged.line[at].Kind != record.LineFirstPhase || at >= facts.RankRanked {
-				t.Fatalf("the stored rank does not include %s as a first-phase candidate: %+v", bootChild, judged.line)
-			}
-			return nil
-		}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := intake.ApplyFact(ctx, factsPool, "controller", "reread canonical child after ranking", intake.ControllerTick{}, admission); err != nil {
-		t.Fatal(err)
-	}
 	want := []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, {Issue: bootChild, Index: 1, AdmittedAt: fixedNow}}
 	assertSlots(t, pool, want)
 	t.Logf("fresh fact committed child slot; status=%s release mark=%v", issue(t, pool, bootChild).Status, issue(t, pool, bootChild).ReleasedForWaitAt)
 	settleAdmission(t, factsPool, admission)
 	if got := issue(t, pool, bootChild); got.ReleasedForWaitAt != nil {
-		t.Fatalf("a follow-up rank fact released the child after its canonical grant: %s", *got.ReleasedForWaitAt)
+		t.Fatalf("a later pass released the child after its canonical grant: %s", *got.ReleasedForWaitAt)
 	}
-	if !slices.Equal(reads, []string{bootChild, bootChild}) {
-		t.Fatalf("admission reads = %v, want the two reads outside the facts", reads)
+	if !slices.Equal(reads, []string{bootChild}) {
+		t.Fatalf("admission reads = %v, want the one read outside the facts", reads)
 	}
 	assertSlots(t, pool, want)
 }

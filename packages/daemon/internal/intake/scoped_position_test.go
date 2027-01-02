@@ -23,7 +23,7 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 	ctx := testwait.Context(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Scoped = true
-	rankSubject, rankEvent := capturedProjectEnvelope(t)
+	rankSubject, rankEvent := projectEnvelopeOf(t, spec.Project)
 	var envelope envoyEnvelope
 	if err := json.Unmarshal(rankEvent, &envelope); err != nil {
 		t.Fatal(err)
@@ -42,9 +42,6 @@ func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing
 		t.Fatal(err)
 	}
 	consumers := openIntake(t, js, migratedPool(t), spec)
-	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-		t.Fatal(err)
-	}
 	var fixed atomic.Bool
 	failed := make(chan struct{}, 1)
 	runConsumers(t, consumers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {

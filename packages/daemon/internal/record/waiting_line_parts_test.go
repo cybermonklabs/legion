@@ -79,9 +79,6 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 			t.Errorf("%s came back at %v, want %v: the moment that placed it in its part",
 				entry.Issue.Key, entry.Since, expected.Since)
 		}
-		if entry.Band != "" || entry.Priority != NoPriority {
-			t.Errorf("%s was assigned rank before Dispatch's decision: band %q, priority %q", entry.Issue.Key, entry.Band, entry.Priority)
-		}
 	}
 }
 

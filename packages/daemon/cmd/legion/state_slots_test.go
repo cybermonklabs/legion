@@ -227,20 +227,9 @@ func TestTheSlotsLineAndTheJSONAgreeAndTheTickWakesNoController(t *testing.T) {
 		_, err := recordtest.SeedAt(ctx, tx, records, root("ACME-5", "todo", phase.Admitted, "g"), phase.Admitted)
 		return err
 	})
-	seed("Dispatch's decision", func(ctx context.Context, tx pgx.Tx) error {
-		d := &record.RankDecision{
-			Project: slotsProject, Setting: record.PriorityFirst, ReadAt: now,
-			Bands: []record.RankBand{{Band: "none", Returned: []string{"ACME-7", "ACME-6"}, Starting: []string{"ACME-5"}}},
-			First: "ACME-6", Waiting: []string{"ACME-5", "ACME-6"},
-			Holders: []record.RankHolder{
-				{Issue: "ACME-1"},
-				{Issue: "ACME-2", BelowFirst: true},
-				{Issue: "ACME-3", BelowFirst: true},
-				{Issue: "ACME-4", BelowFirst: true},
-				{Issue: "ACME-8"},
-				{Issue: "ACME-9"},
-			},
-		}
+	seed("Dispatch's order", func(ctx context.Context, tx pgx.Tx) error {
+		d := &record.RankDecision{Project: slotsProject, Setting: record.BoardRankAlone, Committed: &record.KeyOrder{
+			Revision: 1, Keys: []string{"ACME-1", "ACME-8", "ACME-9", "ACME-6", "ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-7"}}}
 		return records.PutRankState(ctx, tx, slotsProject, record.RankState{Decision: d})
 	})
 	generation, err := st.MintController(ctx, projectToken, []byte("capability"))

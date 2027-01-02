@@ -32,32 +32,6 @@ func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
 	}
 }
 
-func TestAFailedRankFilterChangeKeepsTheConsumerRunReads(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
-	consumers := openIntake(t, js, pool, spec)
-	stop := runConsumers(t, consumers, writeHandler("dispatch", nil))
-	defer stop()
-	name := dispatchConsumerName(spec.Project)
-	want := slices.Clone(consumers.dispatchTopics)
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := consumers.SetRankProjects(canceled, []string{"ACME"}); err == nil {
-		t.Fatal("SetRankProjects on a cancelled context reported no failure")
-	}
-	if got := consumers.dispatchTopics; !slices.Equal(got, want) {
-		t.Fatalf("the dispatch filters after a failed change = %v, want %v", got, want)
-	}
-	event := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	assertAcknowledgedThrough(t, stream, name, event)
-	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"dispatch"}) {
-		t.Fatalf("handlers after the failed filter change = %v, want one from the original consumer", got)
-	}
-}
-
 func TestTheHandoffConsumerUsesItsFixedName(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

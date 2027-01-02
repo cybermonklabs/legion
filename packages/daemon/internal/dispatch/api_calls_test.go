@@ -105,13 +105,6 @@ var documentedCalls = map[string]documentedCall{
 		refusals: append([]string{"ISSUE_CHANGED"}, keyedRefusals...),
 		routes:   []string{"PATCH /api/v2/issues/{key}"},
 	},
-	"DeliveryRank": {
-		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return errorOf(c.DeliveryRank(ctx, callProject, []string{callIssue}, []string{"ACME-2"}, []string{"ACME-3"}, []string{callIssue}))
-		},
-		answer: map[string]any{"project": callProject},
-		routes: []string{"GET /api/internal/projects/{key}/work"},
-	},
 	"HandOver": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.HandOver(ctx, dispatch.Issue{Key: callIssue, LastSeq: 1}, "todo")
@@ -375,9 +368,9 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"GET /api/internal/repositories/{owner}/{repo}"},
 	},
-	"RankOrder": {
+	"ProjectWork": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return errorOf(c.RankOrder(ctx, callProject))
+			return errorOf(c.ProjectWork(ctx, callProject))
 		},
 		answer:  map[string]any{"project": callProject},
 		without: []string{"unread", "ranks"},

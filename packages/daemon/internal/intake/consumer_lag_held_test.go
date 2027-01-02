@@ -241,8 +241,8 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 			consumers := openLagConsumers(t, js, migratedPool(t), spec)
 			acks, redelivered := make(chan jetstream.Msg, 2), make(chan struct{})
 			release := sync.OnceFunc(func() { close(redelivered) })
-			wake := wakeConsumerName(spec.Project)
-			consumers.replaceLane(wake, standInAcks{Consumer: laneNamed(t, consumers, wake).consumer, ack: func(message jetstream.Msg) error {
+			wake := laneNamed(t, consumers, wakeConsumerName(spec.Project))
+			wake.consumer = standInAcks{Consumer: wake.consumer, ack: func(message jetstream.Msg) error {
 				metadata, err := message.Metadata()
 				if err != nil {
 					return err
@@ -253,7 +253,7 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 				}
 				<-redelivered
 				return message.Ack()
-			}})
+			}}
 			publish(t, js, unrelatedLagSubject, []byte(`{}`))
 			sent := publishLagWake(t, js, stream, applies)
 			var calls atomic.Int32

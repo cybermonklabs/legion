@@ -38,9 +38,8 @@ type SlotsInputs struct {
 }
 
 // SlotsReading counts what the slots in use are spent on, for the state and the controller's tick
-// notice. Dispatch compares each holder with one issue alone, the first of those the daemon asked it
-// about. Where the state's own blocked list makes another issue the first, Dispatch has compared no
-// holder with it, and the daemon knows no holder's rank, so the reading gives no count.
+// notice. Where no order of the project counts, it gives no count of the holders that rank below the
+// first waiting issue.
 func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder) {
 	byKey := make(map[string]record.Issue, len(in.Issues))
 	for _, issue := range in.Issues {
@@ -81,28 +80,9 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 	}
 	var decision *record.RankDecision
 	if in.Facts.RankCurrent {
-		decision = shownDecision(in, waiters)
+		decision = in.Facts.RankState.Decision
 	}
 	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, decision), byHolder
-}
-
-func shownDecision(in SlotsInputs, waiters []string) *record.RankDecision {
-	decision := in.Facts.RankState.Decision
-	var first string
-	for _, entry := range in.Line {
-		if _, waits := slices.BinarySearch(waiters, entry.Issue.Key); waits {
-			first = entry.Issue.Key
-			break
-		}
-	}
-	switch {
-	case first == decision.First, slices.Equal(waiters, SlotWaiters(in.Line, Blocked(in.Rows, in.Issues, in.Line, in.Facts))):
-		return decision
-	case first == "":
-		return &record.RankDecision{}
-	default:
-		return nil
-	}
 }
 
 func SlotWaiters(line []record.LineEntry, blocked []record.BlockedIssue) []string {

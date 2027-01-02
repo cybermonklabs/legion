@@ -22,16 +22,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	lingerUntil := projectedAt.Add(time.Hour)
 	parked.LingerUntil = &lingerUntil
 	store := projectionStore{
-		rank: record.RankState{Decision: &record.RankDecision{
-			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
-			Bands: []record.RankBand{{Band: "none", Starting: []string{"LEGION-200", "LEGION-201"}}},
-			First: "LEGION-200", Waiting: []string{"LEGION-200"},
-			Holders: []record.RankHolder{
-				{Issue: "LEGION-100"},
-				{Issue: "LEGION-500"},
-				{Issue: "LEGION-501"},
-			},
-		}},
+		rank: committedOrder("LEGION-100", "LEGION-200", "LEGION-201", "LEGION-500", "LEGION-501"),
 		issues: []record.Issue{
 			lineIssue("LEGION-100", "LEGION-100", "in_progress", phase.Accepting, "A"),
 			lineIssue("LEGION-110", "LEGION-100", "todo", phase.Admitted, "C"),

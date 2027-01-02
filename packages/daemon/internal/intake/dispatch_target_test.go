@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/testnatsinprocess"
@@ -125,32 +124,6 @@ func TestABusyDispatchConsumerReachedItsTargetOnceItsOwnEventsOfThenAreHandled(t
 				}
 			}
 		})
-	}
-}
-
-func TestTheDispatchTargetFollowsTheFiltersOfTheRunningConsumer(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	js, _ := testJetStream(t)
-	consumers := openLagConsumers(t, js, migratedPool(t), specRedeliveringOnlyWhatIsNaked())
-	target := func() int64 {
-		t.Helper()
-		got, err := consumers.DispatchTarget(ctx)
-		if err != nil {
-			t.Fatalf("DispatchTarget: %v", err)
-		}
-		return got.sequence
-	}
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	publish(t, js, projectEventSubject("ACME", projectRankEventTypes[0]), []byte(`{}`))
-	if got := target(); got != 1 {
-		t.Fatalf("DispatchTarget = %d before the consumer reads ACME, want 1", got)
-	}
-	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := target(); got != 2 {
-		t.Fatalf("DispatchTarget = %d once the consumer reads ACME, want 2", got)
 	}
 }
 
@@ -395,7 +368,8 @@ func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.
 	js, stream := testJetStream(t)
 	spec := specRedeliveringOnlyWhatIsNaked()
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
-	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+	config := dispatchConsumerConfig(spec)
+	if _, err := js.UpdateConsumer(ctx, notificationStream, hearing(config, "ACME")); err != nil {
 		t.Fatal(err)
 	}
 	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
@@ -415,7 +389,7 @@ func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.
 	if err != nil {
 		t.Fatalf("take ACME's event and leave it open: %v", err)
 	}
-	if err := consumers.SetRankProjects(ctx, nil); err != nil {
+	if _, err := js.UpdateConsumer(ctx, notificationStream, config); err != nil {
 		t.Fatal(err)
 	}
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
@@ -430,42 +404,6 @@ func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.
 	}
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(last.Sequence) {
 		t.Errorf("DispatchTarget = %s, %v once that event is handled, want the last one on the consumer's subjects, %d", target, err, last.Sequence)
-	}
-}
-
-// The two calls share one NATS connection, whose locks order most of their passes, so the race
-// detector sees a race between them only in some of many passes.
-//
-//nolint:paralleltest // its reads open probes under one name inside dispatchTargetBound, a wall-clock bound the load of tests beside it can cross.
-func TestADispatchTargetMayBeReadBesideAChangeOfTheRankProjects(t *testing.T) {
-	const changes = 200
-	ctx := testwait.Context(t)
-	js, _ := testJetStream(t)
-	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
-	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	var changed atomic.Bool
-	var group errgroup.Group
-	group.Go(func() error {
-		defer changed.Store(true)
-		for i := range changes {
-			if err := consumers.SetRankProjects(ctx, [][]string{{"ACME"}, nil}[i%2]); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	reads := 0
-	for ; !changed.Load(); reads++ {
-		if target, err := consumers.DispatchTarget(ctx); err == nil && target.sequence != int64(issue.Sequence) || err != nil && !errors.Is(err, errDispatchFiltersChanged) && !errors.Is(err, errDispatchConsumersChanged) {
-			t.Errorf("DispatchTarget beside a change = %s, %v, want %d or a change of the consumer", target, err, issue.Sequence)
-			break
-		}
-	}
-	if err := group.Wait(); err != nil {
-		t.Fatalf("SetRankProjects beside the reads: %v", err)
-	}
-	if reads == 0 {
-		t.Fatalf("no target was read beside %d changes of the rank projects", changes)
 	}
 }
 

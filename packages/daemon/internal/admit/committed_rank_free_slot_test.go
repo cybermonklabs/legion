@@ -16,8 +16,8 @@ import (
 
 // TestOneFreeSlotFollowsOnlyTheRankDispatchCommitted gives one free slot to an unrelated issue or to a child
 // that Dispatch created after it. With no committed rank, creation order gives the slot to the unrelated issue.
-// The child's rank that Dispatch has not committed does not change that: the child's own board rank, a reply
-// to an outstanding rank question, an older order, and an order at the committed revision with other keys.
+// The child's rank that Dispatch has not committed does not change that: the child's own board rank, an older
+// order, and an event at the committed revision with other keys.
 // The child takes the slot only when Dispatch commits an order that places it first.
 func TestOneFreeSlotFollowsOnlyTheRankDispatchCommitted(t *testing.T) {
 	t.Parallel()
@@ -98,15 +98,8 @@ func TestOneFreeSlotFollowsOnlyTheRankDispatchCommitted(t *testing.T) {
 				t.Fatalf("before Dispatch committed any order, admission reserved %+v and slotted %v, want the free slot left free",
 					rows, slottedKeys(t, pool))
 			}
-			ask := rankAsk(t, admission)
-			reply := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
-			if starting := reply.Bands[0].Starting; tc.uncommitted && (len(starting) == 0 || starting[0] != child) {
-				t.Fatalf("premise: the reply to the outstanding rank question starts %v, want %s first by its board rank", starting, child)
-			}
-
 			order(2, creationOrder)
 			if tc.uncommitted {
-				apply(t.Context(), intake.RankDecisionRead{Ask: ask, Answer: &reply})
 				order(2, childFirst)
 				order(1, childFirst)
 			}

@@ -248,12 +248,7 @@ func TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder(t *testing.T) {
 			{Key: "LEGION-214", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-214", Phase: phase.Admitted, Status: "todo", Rank: "00002", HandedOver: true},
 		},
 		slots: []record.Slot{{Issue: "LEGION-214", Index: 0, AdmittedAt: now}},
-		rank: record.RankState{Decision: &record.RankDecision{
-			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
-			Bands: []record.RankBand{{Band: "none", Starting: []string{"LEGION-213", "LEGION-212"}}},
-			First: "LEGION-213", Waiting: []string{"LEGION-212", "LEGION-213"},
-			Holders: []record.RankHolder{{Issue: "LEGION-214"}},
-		}},
+		rank:  committedOrder("LEGION-214", "LEGION-213", "LEGION-212"),
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
 	if err != nil {
@@ -813,12 +808,7 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 			"LEGION-50": {record.DesignStepSpec: {Issue: "LEGION-50", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 8, At: opened}, EverOpened: true}},
 		},
 		owed: []record.OwedStart{{Issue: "LEGION-12", ID: 42, CreatedAt: projectedAt.Add(-time.Hour)}},
-		rank: record.RankState{Decision: &record.RankDecision{
-			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
-			Bands: []record.RankBand{{Band: "none", Returned: []string{"LEGION-10", "LEGION-12"},
-				Starting: []string{"LEGION-20", "LEGION-11", "LEGION-30"}}},
-			First: "LEGION-10", Waiting: []string{"LEGION-10", "LEGION-11", "LEGION-12", "LEGION-20", "LEGION-30"},
-		}},
+		rank: committedOrder("LEGION-20", "LEGION-12", "LEGION-11", "LEGION-10", "LEGION-30"),
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {
@@ -838,27 +828,20 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 		t.Fatalf("Project with the gate opened last: %v", err)
 	}
 	if rank := got.Admission.Rank; rank == nil || rank.Unread != nil {
-		t.Fatalf("admission.rank with the returned keys swapped = %+v, want the decision current", rank)
+		t.Fatalf("admission.rank with the gate opened last = %+v, want the order to count", rank)
 	}
 	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
 		t.Fatalf("admission.waiting with the gate opened last = %#v, want the returned keys in the line's own order, then Dispatch's, %#v", got.Admission.Waiting, want)
 	}
-	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting != nil {
-		t.Fatalf("admission.slots with a decision read for the returned keys in another order = %+v, want no belowFirstWaiting", slots)
-	}
-
-	store.rank.Decision.Bands[0].Returned = []string{"LEGION-12", "LEGION-10"}
-	store.rank.Decision.First = "LEGION-12"
-	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
-	if err != nil {
-		t.Fatalf("Project with the decision read for the new order: %v", err)
-	}
-	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting with the gate opened last = %#v, want %#v", got.Admission.Waiting, want)
-	}
 	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting == nil || slots.BelowFirstWaiting.First != "LEGION-12" {
-		t.Fatalf("admission.slots with the decision read for the new order = %+v, want LEGION-12 first waiting", slots)
+		t.Fatalf("admission.slots with the gate opened last = %+v, want LEGION-12 first waiting", slots)
 	}
+}
+
+func committedOrder(keys ...string) record.RankState {
+	return record.RankState{Decision: &record.RankDecision{
+		Project: "LEGION", Setting: record.BoardRankAlone, Committed: &record.KeyOrder{Revision: 1, Keys: keys},
+	}}
 }
 
 func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {

@@ -36,9 +36,8 @@ func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: other, Index: 0, AdmittedAt: now.Add(-time.Hour)}); err != nil {
 			t.Fatalf("put the slot of %s: %v", other, err)
 		}
-		decision := record.RankDecision{Project: testProject, Setting: record.BoardRankAlone, ReadAt: now.Add(-time.Minute),
-			Bands: []record.RankBand{{Band: record.BandAll, Starting: []string{second, first}}}, Holders: []record.RankHolder{},
-			First: second, Waiting: []string{first, second}}
+		decision := record.RankDecision{Project: testProject, Setting: record.BoardRankAlone,
+			Committed: &record.KeyOrder{Revision: 1, Keys: []string{second, first}}}
 		if err := records.PutRankState(ctx, tx, testProject, record.RankState{Decision: &decision}); err != nil {
 			t.Fatalf("put the rank state: %v", err)
 		}
@@ -48,15 +47,15 @@ func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
 		if err != nil {
 			t.Fatalf("judge what %s waits on: %v", testProject, err)
 		}
-		if !facts.RankCurrent {
-			t.Errorf("the decision is not current (%q), want it current: %s's slot is no holder of %s", facts.RankReason, other, testProject)
+		if holders := facts.RankState.Decision.Holders; len(holders) != 0 {
+			t.Errorf("the holders = %+v, want none: %s's slot is no holder of %s", holders, other, testProject)
 		}
 		waiting := make([]string, len(line))
 		for i, entry := range line {
 			waiting[i] = entry.Issue.Key
 		}
 		if want := []string{second, first}; !slices.Equal(waiting, want) {
-			t.Errorf("the line = %v, want %v in the decision's order", waiting, want)
+			t.Errorf("the line = %v, want %v in Dispatch's order", waiting, want)
 		}
 	})
 }

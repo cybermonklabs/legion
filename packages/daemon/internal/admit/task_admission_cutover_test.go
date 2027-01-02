@@ -154,7 +154,7 @@ func TestACommittedOrderStartsTheIssueDispatchAdmitsBesideABlockerItShows(t *tes
 	seedWaiting(t, pool, rival, "A")
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutRankState(t.Context(), tx, testProject, record.RankState{Decision: &record.RankDecision{
-			Project: testProject, Setting: record.BoardRankAlone, Committed: &record.CommittedOrder{Keys: []string{admitted, rival}},
+			Project: testProject, Setting: record.BoardRankAlone, Committed: &record.KeyOrder{Keys: []string{admitted, rival}},
 		}}); err != nil {
 			t.Fatal(err)
 		}

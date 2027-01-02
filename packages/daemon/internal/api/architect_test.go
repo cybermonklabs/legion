@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -439,8 +440,8 @@ func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispat
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (r *statusRecorder) DeliveryRank(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
-	return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
+func (r *statusRecorder) ProjectWork(context.Context, string) (issues.ProjectWork, error) {
+	return issues.ProjectWork{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}
 }
 func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
 	return documents.ArtifactChanges{}, nil

@@ -161,21 +161,12 @@ func TestARootWithTaskAdmissionWaitsForTheChildrenItFiledBeforeItsGateOpened(t *
 			}
 			for pass := range 6 {
 				owed, paid, last := admission.OwedPasses()
-				ask, asked := admission.TakeRankAsk()
-				if owed <= paid && !asked {
+				if owed <= paid {
 					break
 				}
 				id := fmt.Sprintf("after the gate %d", pass)
-				if owed > paid {
-					if _, err := intake.ApplyFact(ctx, facts, "owed-pass", id, intake.OwedPass{Since: last.Began}, admission); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if asked {
-					answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
-					if _, err := intake.ApplyFact(ctx, facts, "test-rank", id, intake.RankDecisionRead{Ask: ask, Answer: &answer}, admission); err != nil {
-						t.Fatal(err)
-					}
+				if _, err := intake.ApplyFact(ctx, facts, "owed-pass", id, intake.OwedPass{Since: last.Began}, admission); err != nil {
+					t.Fatal(err)
 				}
 			}
 			root, told := issue(t, pool, cfRoot), len(childrenFirstNotices(t, pool, cfRoot))
@@ -249,18 +240,13 @@ func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) 
 
 			want := []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}}
 			assertSlots(t, pool, want)
-			ask, ok := admission.TakeRankAsk()
-			if !ok || !slices.Contains(ask.Returned, cfRoot) {
-				t.Fatalf("the independent parent was omitted from rank: present=%t ask=%+v", ok, ask)
-			}
-			answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
-			if _, err := intake.ApplyFact(t.Context(), factsPool, "test-child-wait", "rank without workflow",
-				intake.RankDecisionRead{Ask: ask, Answer: &answer}, admission); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), factsPool, "test-child-wait", "order without workflow",
+				orderAnswer(1, cfFirst, cfRoot), admission); err != nil {
 				t.Fatal(err)
 			}
 			assertSlots(t, pool, want)
 			if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt != nil || got.WaitsOnChildren() {
-				t.Fatalf("the open child took the independent parent's work after the rank answer: %+v", got)
+				t.Fatalf("the open child took the independent parent's work after another order: %+v", got)
 			}
 			if !slices.Equal(reads, []string{cfRoot}) {
 				t.Fatalf("the facts made a further workflow read: %v", reads)

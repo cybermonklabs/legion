@@ -36,7 +36,7 @@ func (f *slotsLine) hold(issue record.Issue) {
 	f.facts.Lifecycles[issue.Tree] = treelifecycle.Lifecycle{Tree: issue.Tree, Authority: treelifecycle.AuthorityWorkflow}
 }
 
-func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
+func TestTheSlotsReadingCountsTheHoldersOnlyUnderAnOrderThatCounts(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		first   string

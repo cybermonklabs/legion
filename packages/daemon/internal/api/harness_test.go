@@ -418,7 +418,7 @@ func (h *harness) request(method, target string, body any, header http.Header) *
 	h.t.Helper()
 	recorder := h.requestUnsettled(method, target, body, header)
 	settleOwedPasses(h.t, h.store.Pool(), h.rankHandlers...)
-	testrank.Drain(h.t, h.store.Pool(), h.rankHandlers...)
+	testrank.Drain(h.t, h.store.Pool(), testProject, h.rankHandlers...)
 	return recorder
 }
 

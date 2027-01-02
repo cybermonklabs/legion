@@ -6,36 +6,73 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 )
 
-func TestCoversReturnedReadsEachBandsReturnedKeysInTheLinesOrder(t *testing.T) {
+func TestStartOrder(t *testing.T) {
 	t.Parallel()
-	line := []LineEntry{
-		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
-		{Issue: Issue{Key: "A-5"}, Part: PartStarting},
-		{Issue: Issue{Key: "A-1"}, Part: PartReturned},
+	ranks := func(unread []string, ranked ...string) issues.ProjectWork {
+		work := issues.ProjectWork{Unread: &issues.RankUnread{Code: "RANK_BOUND"}, Ranks: &issues.OpenRanks{}}
+		for i, key := range ranked {
+			work.Ranks.Order = append(work.Ranks.Order, issues.PlacedIssue{Issue: key, Rank: i + 1})
+		}
+		for _, key := range unread {
+			work.Ranks.Unread = append(work.Ranks.Unread, issues.UnreadIssue{Issue: key})
+		}
+		return work
 	}
-	band := func(label string, returned ...string) RankBand { return RankBand{Band: label, Returned: returned} }
+	inForce := []string{"A-1", "A-2", "A-3", "A-4", "A-5"}
 	for _, tc := range []struct {
-		name  string
-		bands []RankBand
-		want  bool
+		name    string
+		work    issues.ProjectWork
+		inForce []string
+		want    []string
 	}{
-		{"two bands in the line's order", []RankBand{band("P1", "A-3"), band("P2", "A-1")}, true},
-		{"one band in the line's order", []RankBand{band("none", "A-3", "A-1")}, true},
-		{"empty bands between", []RankBand{band("P0"), band("P1", "A-3"), band("P2"), band("P3", "A-1"), band("none")}, true},
-		{"one band, the two swapped", []RankBand{band("none", "A-1", "A-3")}, false},
-		{"two bands, the two swapped", []RankBand{band("P1", "A-1"), band("P2", "A-3")}, false},
-		{"one missing", []RankBand{band("P1", "A-3")}, false},
-		{"one more", []RankBand{band("P1", "A-3"), band("P2", "A-1", "A-2")}, false},
-		{"none", nil, false},
+		{"a committed order", issues.ProjectWork{Keys: []string{"A-2", "A-1"}}, inForce, []string{"A-2", "A-1"}},
+		{"neither an order nor ranks", issues.ProjectWork{Unread: &issues.RankUnread{Code: "RANK_BOUND"}}, inForce, nil},
+		{"every rank", ranks(nil, "A-3", "A-1", "A-2"), inForce, []string{"A-3", "A-1", "A-2"}},
+		{"ranks of no issue", ranks(nil), inForce, []string{}},
+		{"an unread issue stands behind the issue before it", ranks([]string{"A-3"}, "A-4", "A-2", "A-1"), inForce, []string{"A-4", "A-2", "A-3", "A-1"}},
+		{"an unread issue whose neighbour left", ranks([]string{"A-3"}, "A-4", "A-1"), inForce, []string{"A-4", "A-1", "A-3"}},
+		{"an unread issue with no issue before it is first", ranks([]string{"A-1"}, "A-3", "A-2"), inForce, []string{"A-1", "A-3", "A-2"}},
+		{"every issue before an unread one left", ranks([]string{"A-3"}, "A-5", "A-4"), inForce, []string{"A-3", "A-5", "A-4"}},
+		{"unread issues in a row keep their order", ranks([]string{"A-4", "A-2", "A-3"}, "A-5", "A-1"), inForce, []string{"A-5", "A-1", "A-2", "A-3", "A-4"}},
+		{"unread issues at two places", ranks([]string{"A-5", "A-1", "A-3"}, "A-4", "A-2"), inForce, []string{"A-1", "A-4", "A-5", "A-2", "A-3"}},
+		{"an unread issue that the order in force does not place", ranks([]string{"A-9"}, "A-2", "A-1"), inForce, []string{"A-2", "A-1"}},
+		{"no order in force", ranks([]string{"A-1"}, "A-2"), nil, []string{"A-2"}},
 	} {
-		if got := (RankDecision{Bands: tc.bands}).CoversReturned(line); got != tc.want {
-			t.Errorf("%s: CoversReturned with bands %+v = %t, want %t", tc.name, tc.bands, got, tc.want)
+		if got := StartOrder(tc.work, tc.inForce); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: StartOrder = %#v, want %#v", tc.name, got, tc.want)
 		}
 	}
-	if !(RankDecision{Bands: []RankBand{band("P1")}}).CoversReturned(line[1:2]) {
-		t.Error("a decision with no returned keys does not cover a line with none")
+}
+
+func TestAnIssueWithNoPlaceInTheOrderIsLastInTheLine(t *testing.T) {
+	t.Parallel()
+	var line []LineEntry
+	for _, key := range []string{"A-1", "A-2", "A-3"} {
+		line = append(line, LineEntry{Issue: Issue{Key: key}, Part: PartStarting})
+	}
+	decision := RankDecision{Ranks: &KeyOrder{Keys: []string{"A-3", "A-2"}}}
+	if got := keysOf(WaitingIssues(decision.OrderLine(line, nil, nil))); !slices.Equal(got, []string{"A-3", "A-2", "A-1"}) {
+		t.Errorf("line = %v, want the two that the order places and then the third", got)
+	}
+}
+
+func TestADecisionOfAnEarlierDaemonKeepsItsOrder(t *testing.T) {
+	t.Parallel()
+	for stored, want := range map[string][]string{
+		`{"project":"A","rank_order":"board_rank_alone","committed":{"revision":4,"keys":["A-2","A-1"]},"bands":null,"first":"","waiting":null,"holders":null,"read_set":{"issues":null,"projects":null},"hidden_inputs":false,"read_at":"0001-01-01T00:00:00Z","requested_at":"0001-01-01T00:00:00Z"}`:                                                             {"A-2", "A-1"},
+		`{"project":"A","rank_order":"priority_first","bands":[{"band":"P1","returned":["A-3"],"starting":["A-2"]},{"band":"none","returned":[],"starting":["A-1"]}],"first":"A-3","waiting":["A-1"],"holders":[],"read_set":{"issues":{"A-1":1},"projects":{"A":1}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z","requested_at":"2026-12-01T14:00:00Z"}`: {"A-3", "A-2", "A-1"},
+	} {
+		var decision RankDecision
+		if err := json.Unmarshal([]byte(stored), &decision); err != nil {
+			t.Fatal(err)
+		}
+		if got := decision.Keys(); !slices.Equal(got, want) {
+			t.Errorf("the order of %s = %v, want %v", stored, got, want)
+		}
 	}
 }
 
@@ -48,16 +85,17 @@ func TestCommittedOrderKeepsReturnedAgeAndPutsUnplacedStartsLast(t *testing.T) {
 		{Issue: Issue{Key: "A-4"}, Part: PartStarting},
 		{Issue: Issue{Key: "A-5"}, Part: PartStarting},
 	}
-	order := CommittedOrder{Revision: 3, Keys: []string{"A-5", "A-2", "A-4", "A-3", "A-6"}}
+	order := KeyOrder{Revision: 3, Keys: []string{"A-5", "A-2", "A-4", "A-3", "A-6"}}
 	decision := RankDecision{Setting: BoardRankAlone, Committed: &order}
 	got := decision.OrderLine(line, []string{"A-4", "A-5"}, []Slot{{Issue: "A-6"}})
 	var keys []string
+	var places []int
 	for _, entry := range got {
-		keys = append(keys, entry.Issue.Key)
+		keys, places = append(keys, entry.Issue.Key), append(places, entry.PartPlace)
 	}
-	if !slices.Equal(keys, []string{"A-3", "A-2", "A-5", "A-4", "A-1"}) || decision.First != "A-5" ||
+	if !slices.Equal(keys, []string{"A-3", "A-2", "A-5", "A-4", "A-1"}) || !slices.Equal(places, []int{1, 2, 1, 2, 3}) || decision.First != "A-5" ||
 		!slices.Equal(decision.Holders, []RankHolder{{Issue: "A-6", BelowFirst: true}}) {
-		t.Fatalf("committed order gave line %v, first %q and holders %+v", keys, decision.First, decision.Holders)
+		t.Fatalf("committed order gave line %v at places %v, first %q and holders %+v", keys, places, decision.First, decision.Holders)
 	}
 }
 
@@ -68,139 +106,10 @@ func TestReadyTaskWorkCompetesWithNewStartsInCommittedOrder(t *testing.T) {
 		{Issue: Issue{Key: "A-2"}, Part: PartStarting},
 		{Issue: Issue{Key: "A-3"}, Part: PartStarting},
 	}
-	decision := RankDecision{Committed: &CommittedOrder{Revision: 3, Keys: []string{"A-3", "A-1", "A-2"}}}
+	decision := RankDecision{Committed: &KeyOrder{Revision: 3, Keys: []string{"A-3", "A-1", "A-2"}}}
 	got := decision.OrderLine(line, []string{"A-1", "A-2", "A-3"}, nil)
 	if len(got) != 3 || got[0].Issue.Key != "A-3" || got[1].Issue.Key != "A-1" || !got[1].ReadyTaskWork || got[2].Issue.Key != "A-2" {
 		t.Fatalf("the higher ranked new start must precede the active task, then the lower ranked start. Got %+v", got)
-	}
-}
-
-func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
-	t.Parallel()
-	line := []LineEntry{
-		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
-		{Issue: Issue{Key: "A-2"}, Part: PartReturned},
-		{Issue: Issue{Key: "A-1"}, Part: PartReturned},
-		{Issue: Issue{Key: "A-4", Priority: P0}, Part: PartStarting},
-		{Issue: Issue{Key: "A-5"}, Part: PartStarting},
-	}
-	for _, tc := range []struct {
-		setting RankSetting
-		bands   []RankBand
-		keys    []string
-		labels  []string
-		ps      []Priority
-		places  []int
-	}{
-		{PriorityFirst, []RankBand{
-			{Band: "P2", Returned: []string{"A-1", "A-3"}, Starting: []string{"A-5", "A-4"}},
-			{Band: "none", Returned: []string{"A-2"}},
-		}, []string{"A-3", "A-1", "A-5", "A-4", "A-2"}, []string{"P2", "P2", "P2", "P2", "none"},
-			[]Priority{P2, P2, P2, P2, NoPriority}, []int{1, 2, 1, 2, 1}},
-		{BoardRankAlone, []RankBand{{Band: "all", Returned: []string{"A-1", "A-2", "A-3"}, Starting: []string{"A-5", "A-4"}}},
-			[]string{"A-3", "A-2", "A-1", "A-5", "A-4"}, []string{"all", "all", "all", "all", "all"},
-			[]Priority{NoPriority, NoPriority, NoPriority, NoPriority, NoPriority}, []int{1, 2, 3, 1, 2}},
-	} {
-		t.Run(string(tc.setting), func(t *testing.T) {
-			got, ranked, ok := RankLine(line, RankDecision{Setting: tc.setting, Bands: tc.bands})
-			if !ok || ranked != len(line) || !reflect.DeepEqual(keysOf(WaitingIssues(got)), tc.keys) {
-				t.Fatalf("RankLine = %v, %d ranked, %t, want %v all ranked", keysOf(WaitingIssues(got)), ranked, ok, tc.keys)
-			}
-			for i, entry := range got {
-				if entry.Band != tc.labels[i] || entry.Priority != tc.ps[i] || entry.PartPlace != tc.places[i] {
-					t.Errorf("entry %v: want band %s, priority %v, place %d", entry, tc.labels[i], tc.ps[i], tc.places[i])
-				}
-			}
-			for _, entry := range line {
-				if entry.Band != "" || entry.PartPlace != 0 {
-					t.Fatalf("RankLine changed its input: %v", entry)
-				}
-			}
-		})
-	}
-}
-
-func TestRankLineLeavesWhatTheDecisionDoesNotRankLast(t *testing.T) {
-	t.Parallel()
-	line := []LineEntry{
-		{Issue: Issue{Key: "A-1"}, Part: PartReturned},
-		{Issue: Issue{Key: "A-2"}, Part: PartStarting},
-		{Issue: Issue{Key: "A-3"}, Part: PartStarting},
-	}
-	for _, tc := range []struct {
-		name    string
-		setting RankSetting
-		bands   []RankBand
-		keys    []string
-		ranked  int
-		labels  []string
-		places  []int
-	}{
-		{"line keys the decision does not rank", PriorityFirst, []RankBand{{Band: "P1", Starting: []string{"A-3"}}},
-			[]string{"A-3", "A-1", "A-2"}, 1, []string{"P1", "", ""}, []int{1, 0, 0}},
-		{"decision keys the line no longer holds", PriorityFirst,
-			[]RankBand{{Band: "P0", Returned: []string{"A-9", "A-1"}, Starting: []string{"A-8", "A-3", "A-2"}}},
-			[]string{"A-1", "A-3", "A-2"}, 3, []string{"P0", "P0", "P0"}, []int{1, 1, 2}},
-		{"keys ranked in the other part", PriorityFirst, []RankBand{{Band: "P0", Returned: []string{"A-2"}, Starting: []string{"A-1", "A-3"}}},
-			[]string{"A-3", "A-1", "A-2"}, 1, []string{"P0", "", ""}, []int{1, 0, 0}},
-		{"no band of a board-rank-alone decision", BoardRankAlone, nil,
-			[]string{"A-1", "A-2", "A-3"}, 0, []string{"", "", ""}, []int{0, 0, 0}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ranked, ok := RankLine(line, RankDecision{Setting: tc.setting, Bands: tc.bands})
-			if !ok || ranked != tc.ranked || !reflect.DeepEqual(keysOf(WaitingIssues(got)), tc.keys) {
-				t.Fatalf("RankLine = %v, %d ranked, %t, want %v with %d ranked", keysOf(WaitingIssues(got)), ranked, ok, tc.keys, tc.ranked)
-			}
-			for i, entry := range got {
-				if entry.Band != tc.labels[i] || entry.PartPlace != tc.places[i] {
-					t.Errorf("entry %v: want band %q, place %d", entry, tc.labels[i], tc.places[i])
-				}
-			}
-		})
-	}
-}
-
-func TestRankLineRefusesALineOrDecisionItCannotRead(t *testing.T) {
-	t.Parallel()
-	line := []LineEntry{{Issue: Issue{Key: "A-1"}, Part: PartReturned}, {Issue: Issue{Key: "A-2"}, Part: PartStarting}}
-	band := func(label string, returned, starting []string) RankBand { return RankBand{label, returned, starting} }
-	r, s := []string{"A-1"}, []string{"A-2"}
-	for _, tc := range []struct {
-		name    string
-		line    []LineEntry
-		setting RankSetting
-		bands   []RankBand
-	}{
-		{"line holds a key twice", append(slices.Clone(line), line[0]), PriorityFirst, []RankBand{band("P0", r, s)}},
-		{"key repeated", line, PriorityFirst, []RankBand{band("P0", r, nil), band("P1", r, s)}},
-		{"key repeated across parts", line, PriorityFirst, []RankBand{band("P0", r, []string{"A-1", "A-2"})}},
-		{"key the line does not hold repeated", line, PriorityFirst, []RankBand{band("P0", r, []string{"A-2", "A-3", "A-3"})}},
-		{"priority bands out of order", line, PriorityFirst, []RankBand{band("P1", r, nil), band("P0", nil, s)}},
-		{"repeated priority band", line, PriorityFirst, []RankBand{band("P0", r, nil), band("P0", nil, s)}},
-		{"unknown priority band", line, PriorityFirst, []RankBand{band("all", r, s)}},
-		{"unknown setting", line, "unknown", []RankBand{band("P0", r, s)}},
-		{"wrong board band", line, BoardRankAlone, []RankBand{band("P0", r, s)}},
-		{"two board bands", line, BoardRankAlone, []RankBand{band("all", r, nil), band("all", nil, s)}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got, ranked, ok := RankLine(tc.line, RankDecision{Setting: tc.setting, Bands: tc.bands}); ok || got != nil || ranked != 0 {
-				t.Fatalf("RankLine = %v, %d ranked, %t, want refusal and no line", got, ranked, ok)
-			}
-		})
-	}
-}
-
-func TestRankLineAcceptsEmptyLine(t *testing.T) {
-	t.Parallel()
-	for _, decision := range []RankDecision{
-		{Setting: PriorityFirst},
-		{Setting: BoardRankAlone},
-		{Setting: BoardRankAlone, Bands: []RankBand{{Band: "all"}}},
-		{Setting: PriorityFirst, Bands: []RankBand{{Band: "P2", Starting: []string{"A-1"}}}},
-	} {
-		if got, ranked, ok := RankLine(nil, decision); !ok || ranked != 0 || len(got) != 0 {
-			t.Fatalf("RankLine on empty line with %+v = %v, %d ranked, %t, want an empty line", decision, got, ranked, ok)
-		}
 	}
 }
 

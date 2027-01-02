@@ -213,22 +213,21 @@ func TestConfirmTaskLaunchTellsADispatchThatKeepsNoTaskTextsFromOneThatDoes(t *t
 	}
 }
 
-func TestRankOrderReadsDispatchsCommittedOrderOfTheProject(t *testing.T) {
+func TestProjectWorkReadsTheOrderOrWhyThereIsNone(t *testing.T) {
+	const unread = `{"project":"LEGION","revision":7,"unread":{"code":"RANK_BOUND","reason":"A cycle."}`
+	why := &issues.RankUnread{Code: "RANK_BOUND", Reason: "A cycle."}
 	for _, tc := range []struct {
 		name  string
 		reply string
-		want  RankOrder
+		want  issues.ProjectWork
 	}{
-		{
-			name:  "placed keys",
-			reply: `{"project":"LEGION","revision":7,"keys":["LEGION-9","LEGION-1","LEGION-4"]}`,
-			want:  RankOrder{Project: "LEGION", Revision: 7, Keys: []string{"LEGION-9", "LEGION-1", "LEGION-4"}},
-		},
-		{
-			name:  "no key placed",
-			reply: `{"project":"LEGION","revision":8,"keys":[]}`,
-			want:  RankOrder{Project: "LEGION", Revision: 8, Keys: []string{}},
-		},
+		{"placed keys", `{"project":"LEGION","revision":7,"keys":["LEGION-9","LEGION-1","LEGION-4"]}`,
+			issues.ProjectWork{Project: "LEGION", Revision: 7, Keys: []string{"LEGION-9", "LEGION-1", "LEGION-4"}}},
+		{"no key placed", `{"project":"LEGION","revision":8,"keys":[]}`, issues.ProjectWork{Project: "LEGION", Revision: 8, Keys: []string{}}},
+		{"the ranks of the issues", unread + `,"ranks":{"order":[{"issue":"LEGION-9","rank":1}],"unread":[{"issue":"LEGION-8","code":"RANK_BOUND","reason":"A cycle."}]}}`,
+			issues.ProjectWork{Project: "LEGION", Revision: 7, Unread: why, Ranks: &issues.OpenRanks{
+				Order: []issues.PlacedIssue{{Issue: "LEGION-9", Rank: 1}}, Unread: []issues.UnreadIssue{{Issue: "LEGION-8", RankUnread: *why}}}}},
+		{"neither an order nor ranks", unread + "}", issues.ProjectWork{Project: "LEGION", Revision: 7, Unread: why}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -239,15 +238,16 @@ func TestRankOrderReadsDispatchsCommittedOrderOfTheProject(t *testing.T) {
 				writeJSON(t, w, json.RawMessage(tc.reply))
 			}))
 			defer server.Close()
-			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).RankOrder(context.Background(), "LEGION")
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ProjectWork(context.Background(), "LEGION")
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("RankOrder = %#v, %v, want %#v", got, err, tc.want)
+				t.Fatalf("ProjectWork = %+v, %v, want %+v", got, err, tc.want)
 			}
 		})
 	}
 }
 
-func TestRankOrderRefusesAnAnswerForAnotherProjectOrWithNullKeys(t *testing.T) {
+func TestProjectWorkRefusesAnAnswerThatNamesNoOrderOfTheProject(t *testing.T) {
+	const unread = `{"project":"LEGION","revision":7,"unread":{"code":"RANK_BOUND","reason":"cycle"}`
 	for _, tc := range []struct{ name, reply string }{
 		{"another project", `{"project":"OTHER","revision":7,"keys":["OTHER-1"]}`},
 		{"no project", `{"revision":7,"keys":["LEGION-1"]}`},
@@ -256,138 +256,31 @@ func TestRankOrderRefusesAnAnswerForAnotherProjectOrWithNullKeys(t *testing.T) {
 		{"no revision", `{"project":"LEGION","keys":[]}`},
 		{"negative revision", `{"project":"LEGION","revision":-1,"keys":[]}`},
 		{"no keys", `{"project":"LEGION","revision":7}`},
+		{"ranks with no order", unread + `,"ranks":{"unread":[]}}`},
+		{"ranks that do not say which are unread", unread + `,"ranks":{"order":[]}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				writeJSON(t, w, json.RawMessage(tc.reply))
 			}))
 			defer server.Close()
-			got, err := New(server.URL, dispatchtest.Contract, nil).RankOrder(context.Background(), "LEGION")
-			var unread *RankOrderUnread
-			if err == nil || errors.As(err, &unread) || !reflect.DeepEqual(got, RankOrder{}) {
-				t.Fatalf("RankOrder answered with %s = %#v, %v; want it refused with no order", tc.reply, got, err)
+			got, err := New(server.URL, dispatchtest.Contract, nil).ProjectWork(context.Background(), "LEGION")
+			if err == nil || !reflect.DeepEqual(got, issues.ProjectWork{}) {
+				t.Fatalf("ProjectWork answered with %s = %+v, %v; want it refused with no order", tc.reply, got, err)
 			}
 		})
 	}
-	t.Run("unread", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(t, w, json.RawMessage(`{"project":"LEGION","revision":7,"unread":{"code":"RANK_BOUND","reason":"cycle"}}`))
-		}))
-		defer server.Close()
-		got, err := New(server.URL, dispatchtest.Contract, nil).RankOrder(context.Background(), "LEGION")
-		want := RankOrderUnread{Project: "LEGION", Revision: 7, Unread: issues.RankUnread{Code: "RANK_BOUND", Reason: "cycle"}}
-		var unread *RankOrderUnread
-		if !reflect.DeepEqual(got, RankOrder{}) || !errors.As(err, &unread) || *unread != want || !strings.Contains(err.Error(), "RANK_BOUND: cycle") {
-			t.Fatalf("RankOrder = %#v, %v; want %+v, whose text names Dispatch's code and reason", got, err, want)
-		}
-	})
 	t.Run("refusal", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "PROJECT_NOT_FOUND", "error": "project not found"})
 		}))
 		defer server.Close()
-		got, err := New(server.URL, dispatchtest.Contract, nil).RankOrder(context.Background(), "LEGION")
+		got, err := New(server.URL, dispatchtest.Contract, nil).ProjectWork(context.Background(), "LEGION")
 		var refusal *Error
-		if !reflect.DeepEqual(got, RankOrder{}) || !errors.As(err, &refusal) || refusal.Code != "PROJECT_NOT_FOUND" {
-			t.Fatalf("RankOrder = %#v, %v; want Dispatch's PROJECT_NOT_FOUND refusal", got, err)
+		if !reflect.DeepEqual(got, issues.ProjectWork{}) || !errors.As(err, &refusal) || refusal.Code != "PROJECT_NOT_FOUND" {
+			t.Fatalf("ProjectWork = %+v, %v; want Dispatch's PROJECT_NOT_FOUND refusal", got, err)
 		}
 	})
-}
-
-func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
-	const ranks = `"ranks":{"order":[{"issue":"LEGION-9","rank":1},{"issue":"LEGION-3","rank":2},{"issue":"LEGION-5","rank":3},{"issue":"LEGION-1","rank":3},{"issue":"LEGION-7","rank":4},{"issue":"LEGION-4","rank":5}],` +
-		`"unread":[{"issue":"LEGION-8","code":"RANK_BOUND","reason":"Its blockers make a cycle."}],` +
-		`"read_set":{"issues":{"LEGION-1":12,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"rank_revisions":{"issues":{"LEGION-1":2},"projects":{"LEGION":1}}}`
-	const unread = `{"project":"LEGION","revision":7,"unread":{"code":"RANK_BOUND","reason":"A bound stopped the read."}`
-	line := func(first *string, returned, starting []string, holders ...issues.RankHolder) DeliveryRankAnswer {
-		d := &issues.DeliveryRankDecision{
-			Project: "LEGION", Setting: "board_rank_alone", Bands: []issues.RankBand{{Band: "all", Returned: returned, Starting: starting}},
-			First: first, Holders: append([]issues.RankHolder{}, holders...),
-			ReadSet:   issues.RankReadSet{Issues: map[string]int64{"LEGION-1": 12, "OTHER-5": 31}, Projects: map[string]int64{"LEGION": 7, "OTHER": 3}},
-			Revisions: &issues.RankReadSet{Issues: map[string]int64{"LEGION-1": 2}, Projects: map[string]int64{"LEGION": 1}},
-		}
-		if len(returned)+len(starting) == 0 {
-			d.Bands = []issues.RankBand{}
-		}
-		return DeliveryRankAnswer{Decision: d, Unread: &issues.RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}}
-	}
-	lineUnread := DeliveryRankAnswer{Unread: &issues.RankUnread{Code: "RANK_BOUND", Reason: "Its blockers make a cycle."}}
-	for _, tc := range []struct {
-		name                                 string
-		returned, starting, holding, waiting []string
-		reply                                string
-		want                                 DeliveryRankAnswer
-	}{
-		{
-			name:     "an order that Dispatch can read is the answer",
-			starting: []string{"LEGION-1"},
-			reply:    `{"project":"LEGION","revision":8,"keys":["LEGION-9","LEGION-1"]}`,
-			want:     DeliveryRankAnswer{Order: &RankOrder{Project: "LEGION", Revision: 8, Keys: []string{"LEGION-9", "LEGION-1"}}},
-		},
-		{
-			name:     "the returned issues stand first as asked, the starting ones as Dispatch places them",
-			returned: []string{"LEGION-7", "LEGION-3"}, starting: []string{"LEGION-1", "LEGION-9"},
-			holding: []string{"LEGION-4"}, waiting: []string{"LEGION-3", "LEGION-9"},
-			reply: unread + "," + ranks + "}",
-			want: line(new("LEGION-3"), []string{"LEGION-7", "LEGION-3"}, []string{"LEGION-9", "LEGION-1"},
-				issues.RankHolder{Issue: "LEGION-4", BelowFirst: true}),
-		},
-		{
-			name:     "a holder above the first",
-			starting: []string{"LEGION-1"}, holding: []string{"LEGION-9"}, waiting: []string{"LEGION-1"},
-			reply: unread + "," + ranks + "}",
-			want:  line(new("LEGION-1"), []string{}, []string{"LEGION-1"}, issues.RankHolder{Issue: "LEGION-9"}),
-		},
-		{
-			name:     "two issues of one rank stand as Dispatch places them, and neither is below the other",
-			starting: []string{"LEGION-1", "LEGION-5"}, holding: []string{"LEGION-1"}, waiting: []string{"LEGION-5"},
-			reply: unread + "," + ranks + "}",
-			want:  line(new("LEGION-5"), []string{}, []string{"LEGION-5", "LEGION-1"}, issues.RankHolder{Issue: "LEGION-1"}),
-		},
-		{
-			name:     "no issue waits",
-			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
-			reply: unread + "," + ranks + "}",
-			want:  line(nil, []string{}, []string{"LEGION-1"}, issues.RankHolder{Issue: "LEGION-4"}),
-		},
-		{
-			name:  "an empty line",
-			reply: unread + "," + ranks + "}",
-			want:  line(nil, nil, nil),
-		},
-		{
-			name:     "the issues that Dispatch does not name stand last by key, and hold nothing up",
-			starting: []string{"LEGION-22", "LEGION-21", "LEGION-4"}, holding: []string{"LEGION-23"}, waiting: []string{"LEGION-4"},
-			reply: unread + "," + ranks + "}",
-			want:  line(new("LEGION-4"), []string{}, []string{"LEGION-4", "LEGION-21", "LEGION-22"}, issues.RankHolder{Issue: "LEGION-23"}),
-		},
-		{name: "a starting issue whose own rank is unread", starting: []string{"LEGION-1", "LEGION-8"}, reply: unread + "," + ranks + "}", want: lineUnread},
-		{name: "a returned issue whose own rank is unread", returned: []string{"LEGION-8"}, reply: unread + "," + ranks + "}", want: lineUnread},
-		{name: "a holder whose own rank is unread", starting: []string{"LEGION-1"}, holding: []string{"LEGION-8"}, reply: unread + "," + ranks + "}", want: lineUnread},
-		{
-			name:     "unread, with no ranks",
-			starting: []string{"LEGION-1"},
-			reply:    unread + "}",
-			want:     DeliveryRankAnswer{Unread: &issues.RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/api/internal/projects/LEGION/work" || r.URL.RawQuery != "" {
-					t.Errorf("request = %s %s, want GET /api/internal/projects/LEGION/work", r.Method, r.URL)
-				}
-				assertBearer(t, r)
-				writeJSON(t, w, json.RawMessage(tc.reply))
-			}))
-			defer server.Close()
-			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).DeliveryRank(context.Background(), "LEGION", tc.returned, tc.starting, tc.holding, tc.waiting)
-			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				answered, _ := json.Marshal(got)
-				want, _ := json.Marshal(tc.want)
-				t.Fatalf("DeliveryRank = %s, %v, want %s", answered, err, want)
-			}
-		})
-	}
 }
 
 func TestOutsideTaskGrantsTakesOnlyAWholeList(t *testing.T) {
@@ -420,29 +313,6 @@ func TestOutsideTaskGrantsTakesOnlyAWholeList(t *testing.T) {
 			got, err := New(server.URL, dispatchtest.Contract, nil).OutsideTaskGrants(context.Background(), "LEGION")
 			if !reflect.DeepEqual(got, tc.want) || (err == nil) != (tc.want != nil) {
 				t.Fatalf("OutsideTaskGrants answered with %s = %+v, %v; want %+v", tc.reply, got, err, tc.want)
-			}
-		})
-	}
-}
-
-func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
-	for _, tc := range []struct {
-		code, message string
-		missingRoute  bool
-	}{
-		{"NO_ROUTE", "no route for GET /api/internal/projects/LEGION/work", true},
-		{"PROJECT_NOT_FOUND", "project not found", false},
-	} {
-		t.Run(tc.code, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": tc.code, "error": tc.message})
-			}))
-			defer server.Close()
-			got, err := New(server.URL, dispatchtest.Contract, nil).DeliveryRank(context.Background(), "LEGION", nil, nil, nil, nil)
-			var refusal *Error
-			if got != (DeliveryRankAnswer{}) || errors.Is(err, ErrNoDeliveryRankRoute) != tc.missingRoute ||
-				!errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Message != tc.message {
-				t.Fatalf("DeliveryRank = %+v, %v, want a %s refusal, missing route %t", got, err, tc.code, tc.missingRoute)
 			}
 		})
 	}
