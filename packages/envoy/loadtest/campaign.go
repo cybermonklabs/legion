@@ -1597,7 +1597,7 @@ func (c *campaign) check(ctx context.Context) error {
 	if err := c.refuseUnheldRuns(ctx, firsts, checks.Room); err != nil {
 		return err
 	}
-	if !cfg.DryRun && c.table.holds(shapeShared) {
+	if !cfg.DryRun {
 		degraded, err := readCampaignDryRunShared(cfg.DryRunShared)
 		if err != nil {
 			return err
@@ -2077,9 +2077,6 @@ func (c *campaign) takeCopy(ctx context.Context, d *campaignDump, cp *campaignCo
 
 func (c *campaign) copyJob(ctx context.Context, d *campaignDump, cp *campaignCopy) (*campaignJob, error) {
 	j := c.job(cp.Job)
-	if j == nil && cp.Job == c.st.CopyJob {
-		return c.takeCopy(ctx, d, cp)
-	}
 	if j == nil {
 		if let, err := c.publicProjectsLet(d, fmt.Sprintf("dump %d's copy %s", d.Index, cp.Key), c.copyChecked(cp)); err != nil || !let {
 			return nil, err
@@ -9679,7 +9676,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if err != nil {
 		return err
 	}
-	if !cfg.DryRun && table.holds(shapeShared) {
+	if !cfg.DryRun {
 		if _, err := readCampaignDryRunShared(cfg.DryRunShared); err != nil {
 			return err
 		}
