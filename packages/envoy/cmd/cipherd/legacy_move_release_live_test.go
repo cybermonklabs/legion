@@ -55,7 +55,7 @@ func TestALegacyMoveHoldsAcrossAnUpgradeWithoutTheCut(t *testing.T) {
 
 // moveUncut has the legacy token of p sign in at hub, and the person's pod of podToken take p's name at a copy.
 // The token ends at once and signs in nowhere, while the connection acts as the session. The function it
-// returns requires the hub to end the connection a login after it signed in, no sooner, and after served.
+// returns requires the hub to end the connection a login after it signed in, after the take and after served.
 func (s *legacyMoveStand) moveUncut(t *testing.T, p pathSession, token, podToken string, hub *testnats.HubProcess) func(t *testing.T, served time.Time) {
 	t.Helper()
 	legacy := legacyConn{rightSession: s.enterAt(t, p, token, hub, false), hub: hub}
@@ -76,8 +76,8 @@ func (s *legacyMoveStand) moveUncut(t *testing.T, p pathSession, token, podToken
 	return func(t *testing.T, served time.Time) {
 		t.Helper()
 		closed := hub.Closed(t, cid)
-		if closed.Stop.Before(served) {
-			t.Errorf("the hub ended the legacy connection of %s at %s, before the copies that serve now were up at %s", p.name, closed.Stop, served)
+		if closed.Stop.Before(took) || closed.Stop.Before(served) {
+			t.Errorf("the hub ended the legacy connection of %s at %s, before the take at %s or before the copies that serve now were up at %s", p.name, closed.Stop, took, served)
 		}
 		lasted, afterTake := closed.Stop.Sub(closed.Start), closed.Stop.Sub(took)
 		t.Logf("the hub ended the legacy connection of %s %s after it signed in and %s after the take: %s",
