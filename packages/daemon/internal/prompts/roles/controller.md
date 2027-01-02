@@ -21,7 +21,6 @@ Before you ask a person in Dispatch, read that repository's root `STRATEGY.md`, 
 2. These are the only automatic work feeds.
    - **New issue in this project:** Triage the issue by setting its labels and priority. If a slot is free, admit the highest-ranked eligible issue still waiting.
    - **Issue in this project closed:** If a slot is free, admit the highest-ranked eligible issue still waiting.
-   - **Priority change that touches this project:** Rank each affected issue by the highest priority that Dispatch shows it advances.
 3. **Person requests.** For a Dispatch request, check the recorded author. A session acting for a person is still an agent. A person can address you through:
    - A direct message to your session or role, or a comment that mentions either.
    - A reply in a thread you started, or a broadcast that names you as a recipient.
