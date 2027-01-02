@@ -14,5 +14,5 @@ var _ = declareTool(3650, DispatchTool{
 		{Name: "revision", Kind: ToolFieldNumber, Description: "Read the stored decision of this revision.", Min: new(float64(1))},
 		{Name: "live", Kind: ToolFieldBoolean, Description: "Read a decision made for this read, not a stored one. Not with revision."},
 	},
-	Example: json.RawMessage("{\"repo\":\"acme/widgets\",\"pr\":12}"),
+	Example: json.RawMessage("{\"repo\":\"acme/widgets\",\"pr\":12,\"revision\":7}"),
 })

@@ -120,22 +120,37 @@ func TestDispatchBootRecoversAnUnapprovedVerificationHead(t *testing.T) {
 	})
 }
 
+const verificationBootSameHead = "cccccccccccccccccccccccccccccccccccccccc"
+
 func requireVerificationHeadAtBoot(t *testing.T, warm bool) {
 	t.Helper()
 	database := branchBootDatabase(t)
 	ctx, pool := t.Context(), database.Pool
-	const issue = "NEWBR-1"
-	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank)
-		values ($1, 'NEWBR', 1, 'Recover the open head', '{"kind":"user","id":"alice"}', 'U')`, issue); err != nil {
+	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank, repo) values
+		('NEWBR-1', 'NEWBR', 1, 'Recover a linked pull request', '{"kind":"user","id":"alice"}', 'U', 'acme/issue-home'),
+		('NEWBR-2', 'NEWBR', 2, 'Recover a pull request in its own repository', '{"kind":"user","id":"alice"}', 'V', null)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind)
-		values ($1, $2, 'url')`, issue, "https://github.com/"+branchBootRepo+"/pull/7"); err != nil {
+	if _, err := pool.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
+		values ('NEWBR', $1, 4207)`, branchBootRepo); err != nil {
 		t.Fatal(err)
 	}
-	var held bool
-	if err := pool.QueryRow(ctx, `select exists (select 1 from pull_request_heads where repo = $1 and number = 7)`, branchBootRepo).Scan(&held); err != nil || held {
-		t.Fatalf("before boot, #%d has a head row: %t (%v)", 7, held, err)
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values
+		('NEWBR-1', $1, 'url'), ('NEWBR-2', $2, 'url')`,
+		"https://github.com/"+branchBootRepo+"/pull/7", "https://github.com/"+branchBootRepo+"/pull/8"); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		number int
+		linked string
+	}{{7, "NEWBR-1"}, {8, ""}} {
+		var held bool
+		var linked string
+		if err := pool.QueryRow(ctx, `select exists (select 1 from pull_request_heads where repo = $1 and number = $2),
+			coalesce(verification_pr_issue($1, $2), '')`, branchBootRepo, row.number).Scan(&held, &linked); err != nil || held || linked != row.linked {
+			t.Fatalf("before boot, #%d has a head row=%t and link owner=%q (%v); want no head row and link owner %q",
+				row.number, held, linked, err, row.linked)
+		}
 	}
 	var priorRead time.Time
 	if warm {
@@ -161,15 +176,24 @@ func requireVerificationHeadAtBoot(t *testing.T, warm bool) {
 			branchBootRepo, priorRead).Scan(&complete)
 		return readWith(complete, process.Output), err == nil && complete
 	})
-	var head, owner, state string
-	var windowFacts bool
-	err := pool.QueryRow(ctx, `select coalesce(h.head_sha, ''), coalesce(verification_pr_issue($1, 7), ''), coalesce(h.state, ''),
-		exists (select 1 from pull_request_window_facts where repo = $1 and number = 7)
-		from (values (1)) as boot(row) left join pull_request_heads h on h.repo = $1 and h.number = 7`, branchBootRepo).
-		Scan(&head, &owner, &state, &windowFacts)
-	if err != nil || head != windowOffHead || owner != issue || state != "open" || windowFacts {
-		t.Fatalf("after the complete boot read, #%d has head %q, issue %q, state %q, window facts %t (%v); want %s, %s, open and no window facts",
-			7, head, owner, state, windowFacts, err, windowOffHead, issue)
+	for _, row := range []struct {
+		number              int
+		head, issue, stored string
+	}{
+		{7, windowOffHead, "NEWBR-1", ""},
+		{8, verificationBootSameHead, "NEWBR-2", "NEWBR-2"},
+	} {
+		var head, owner, stored, state string
+		var windowFacts bool
+		err := pool.QueryRow(ctx, `select coalesce(h.head_sha, ''), coalesce(verification_pr_issue($1, $2), ''),
+			coalesce(h.issue_key, ''), coalesce(h.state, ''),
+			exists (select 1 from pull_request_window_facts where repo = $1 and number = $2)
+			from (values (1)) as boot(row) left join pull_request_heads h on h.repo = $1 and h.number = $2`, branchBootRepo, row.number).
+			Scan(&head, &owner, &stored, &state, &windowFacts)
+		if err != nil || head != row.head || owner != row.issue || stored != row.stored || state != "open" || windowFacts {
+			t.Fatalf("after the complete boot read, #%d has head %q, issue %q, stored owner %q, state %q, window facts %t (%v); want %s, %s, stored owner %q, open and no window facts",
+				row.number, head, owner, stored, state, windowFacts, err, row.head, row.issue, row.stored)
+		}
 	}
 	off := logLineStarting("dispatch: verification writer off:").holding("repositories", branchBootRepo+"=NEWBR")
 	if !off.in(process.Output.String()) || logLine("dispatch: verification writer on").in(process.Output.String()) {
@@ -199,6 +223,12 @@ func verificationBootGitHub(t *testing.T) string {
 				"base":{"ref":"main","sha":%q,"repo":{"id":4207,"full_name":%q}}}`, windowOffHead, branchBootRepo, windowOffBase, branchBootRepo)
 		case "GET " + path + "/pulls/7/commits":
 			fmt.Fprintf(w, `[{"sha":%q,"commit":{"message":"Recover the open head"}}]`, windowOffHead)
+		case "GET " + path + "/pulls/8":
+			fmt.Fprintf(w, `{"id":4207008,"number":8,"state":"open","title":"NEWBR-2 Recover the open head","user":{"login":"alice"},"commits":1,
+				"head":{"sha":%q,"ref":"same-repository","repo":{"full_name":%q}},
+				"base":{"ref":"main","sha":%q,"repo":{"id":4207,"full_name":%q}}}`, verificationBootSameHead, branchBootRepo, windowOffBase, branchBootRepo)
+		case "GET " + path + "/pulls/8/commits":
+			fmt.Fprintf(w, `[{"sha":%q,"commit":{"message":"Recover the open head"}}]`, verificationBootSameHead)
 		case "POST /graphql":
 			var request struct {
 				Query     string
@@ -213,12 +243,15 @@ func verificationBootGitHub(t *testing.T) string {
 			const pull = `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main",
 				"isCrossRepository":false,"isDraft":false,"mergeable":"MERGEABLE","labels":{` + done + `,"nodes":[]},
 				"latestOpinionatedReviews":{` + done + `,"nodes":[]}}`
+			const same = `{"number":8,"state":"OPEN","headRefOid":"` + verificationBootSameHead + `","headRefName":"same-repository","baseRefName":"main",
+				"isCrossRepository":false,"isDraft":false,"mergeable":"MERGEABLE","labels":{` + done + `,"nodes":[]},
+				"latestOpinionatedReviews":{` + done + `,"nodes":[]}}`
 			const repo = `{"data":{"rateLimit":{"cost":1},"repository":{"nameWithOwner":"` + branchBootRepo + `",`
 			switch {
 			case strings.Contains(request.Query, "pullRequests(states:OPEN") && request.Variables.Cursor == nil:
 				fmt.Fprint(w, repo+`"pullRequests":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[]}}}}`)
 			case strings.Contains(request.Query, "pullRequests(states:OPEN") && *request.Variables.Cursor == "next":
-				fmt.Fprint(w, repo+`"pullRequests":{`+done+`,"nodes":[`+pull+`]}}}}`)
+				fmt.Fprint(w, repo+`"pullRequests":{`+done+`,"nodes":[`+pull+`,`+same+`]}}}}`)
 			case strings.Contains(request.Query, "mergeQueue"):
 				fmt.Fprint(w, repo+`"defaultBranchRef":{"name":"main","target":{"oid":"`+windowOffBase+`"}},
 					"mergeQueue":{"entries":{`+done+`,"nodes":[]}}}}}`)
