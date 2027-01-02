@@ -556,6 +556,7 @@ func TestALoadGoesOnWhenItsSettlementIsStopped(t *testing.T) {
 		open := l.service.srv.GetDoc(l.document) != nil
 		return fmt.Sprintf("open %t", open), open
 	})
+	l.fake.Advance(time.Minute)
 	settleCurrentGeneration(t, l.service, l.document)
 	if loads.Load() != 1 {
 		t.Errorf("the document was loaded %d times, want once", loads.Load())
