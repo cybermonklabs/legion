@@ -10,7 +10,9 @@ import {
   createIssueArtifact,
   createProject,
   patchIssue,
+  requestApproval,
   userHeaders,
+  withOpenedAsk,
 } from "./api";
 import { authorLiteral } from "./inbox-threads";
 import type { BlockSeed } from "./reset";
@@ -255,6 +257,13 @@ async function seedShape(): Promise<LoadSeed> {
     anchor: { artifact: "spec", quote: "The quoted sentence is the one a person comments on." },
     body: words(rowWord("ontext", 0), 0, 200),
   });
+  withOpenedAsk(
+    await requestApproval(
+      issue.primary_artifact_id,
+      { summary: words(rowWord("review", 0), 0, 80) },
+      { actor: nth(SESSIONS, 0), as: "agent" }
+    )
+  );
   const drained = await awaitBlockIndexDrained([key]);
   const personPosts = comments.filter(
     (comment) => comment.replyTo === null && comment.author.kind === "user"
