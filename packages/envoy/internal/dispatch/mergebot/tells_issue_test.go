@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -304,13 +305,14 @@ func TestMergeBotTellsTheEvaluatedIssueAfterStagingRuns(t *testing.T) {
 		{mergebot.StagingStalled, false, stallStagingRun},
 	} {
 		for _, tc := range []struct {
-			name, claim, want string
-			moved, unread     bool
+			name, claim, want         string
+			moved, unread, readBefore bool
 		}{
-			{"relinked", "NEXT-1", "NEXT-1", false, false},
-			{"cleared", "", "", false, false},
-			{"moved", "NEXT-1", "TEST-1", true, false},
-			{"unread_claim", "NEXT-1", "TEST-1", false, true},
+			{"relinked", "NEXT-1", "NEXT-1", false, false, false},
+			{"cleared", "", "", false, false, false},
+			{"moved", "NEXT-1", "TEST-1", true, false, false},
+			{"unread_claim", "NEXT-1", "TEST-1", false, true, false},
+			{"relinked_in_a_read_before_the_staging", "NEXT-1", "TEST-1", false, false, true},
 		} {
 			if tc.unread && ending.concluded {
 				continue
@@ -334,6 +336,10 @@ func TestMergeBotTellsTheEvaluatedIssueAfterStagingRuns(t *testing.T) {
 				pr.GitHubReadiness.Head = pr.Head
 				pr.Rank.Known, pr.Rank.HasIssue, pr.Rank.IssueKey = !tc.unread, tc.claim != "", tc.claim
 				r.readiness.Evaluation.InputFingerprint = "claim-at-ending"
+				r.readiness.Evaluation.InputReadAt = s.StartedAt
+				if tc.readBefore {
+					r.readiness.Evaluation.InputReadAt = s.StartedAt.Add(-time.Second)
+				}
 				r.group.Members = nil
 				r.recordGroup(t)
 
