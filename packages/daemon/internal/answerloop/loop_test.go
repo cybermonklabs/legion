@@ -464,12 +464,8 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"reply"}`))
 		default:
-			code := "NOT_FOUND"
-			if strings.HasPrefix(req.Path, "/api/v2/") {
-				code = "NO_ROUTE"
-			}
 			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": "no route for " + req.Method + " " + req.Path})
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "NO_ROUTE", "error": "no route for " + req.Method + " " + req.Path})
 		}
 	})
 	r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))

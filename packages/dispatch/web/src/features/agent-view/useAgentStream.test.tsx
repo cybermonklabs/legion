@@ -699,6 +699,30 @@ test.each([undefined, true])(
   }
 );
 
+test.each([
+  [undefined, undefined],
+  [false, { kind: "unavailable" as const }],
+])("a last page with supported %p leaves %p at the top", async (supported, control) => {
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [turn("oldest held", 2, 1)],
+    kind: "history",
+    session_id: PLANNER,
+    ...(supported === undefined ? {} : { supported }),
+    v: 1,
+  });
+  try {
+    const { result } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    replay(socket, PLANNER, { earlier: "older", frames: [turn("live", 3, 2)] });
+    await act(() => pressEarlier(result.current));
+    expect(result.current.history).toMatchObject({ gaps: [], pages: 1 });
+    expect(result.current.history.control).toEqual(control);
+  } finally {
+    read.mockRestore();
+  }
+});
+
 test("an expired history cursor falls back to the newer replay on the next press", async () => {
   const read = spyOn(api, "getAgentStreamHistory")
     .mockResolvedValueOnce({

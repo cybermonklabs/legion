@@ -27,8 +27,14 @@ const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,pu
 // updated or deleted. A start of a Job of a staging in flight (mergebot.BuildStartKinds) first
 // takes the staging's row FOR KEY SHARE, in the insert's transaction: it waits while a stalled end
 // holds the row (transition's FOR UPDATE), so the end's check of the journal either sees the start
-// or comes before it (stagingProgressMatches). A main build's start, whose staging ended, waits
-// for nothing.
+// or comes before it (stagingProgressMatches). A Job's intent and its create take the row the same
+// way, and under it the store refuses them (mergebot.ErrBuildRunEnded), writing nothing, where the
+// push's lost work is stored, a newer push replaced it, or the staging ended: a loss at the test
+// limit (ObserveUnendedTest) either reads them or comes before them, and no Job of an ended run
+// starts beside the next push's or after its staging. A result of a staging in flight takes the
+// row FOR NO KEY UPDATE, so a loss either reads it or comes before it, and two results are written
+// one after the other. A main build's events, whose push comes after the staging's last, are never
+// refused, and where its staging ended they wait for nothing.
 func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) error {
 	payload, err := json.Marshal(e)
 	if err != nil {
@@ -43,12 +49,37 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	if e.Kind == mergebot.BuildJobIntent {
 		query += " on conflict do nothing"
 	}
-	if staging != nil && slices.Contains(mergebot.BuildStartKinds, e.Kind) {
+	launch := e.Kind == mergebot.BuildJobIntent || e.Kind == mergebot.BuildJobCreated
+	lock := ""
+	switch {
+	case staging == nil:
+	case launch || slices.Contains(mergebot.BuildStartKinds, e.Kind):
+		lock = rowLockKeyShare
+	case e.Kind == mergebot.BuildResult:
+		lock = rowLockNoKeyUpdate
+	}
+	if lock != "" {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			if _, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, rowLockKeyShare); err != nil {
+			if _, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, lock); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
+			if launch {
+				var ended bool
+				if err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n>$3)
+					or exists(select from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3)
+					or exists(select from merge_bot_stagings s join merge_bot_staging_pushes p on (p.repo,p.staging)=(s.repo,s.id)
+						where s.repo=$1 and s.id=$2 and s.ended_at is not null and p.n=$3)`,
+					e.Repo, e.Staging, e.Push).Scan(&ended); err != nil {
+					return err
+				}
+				if ended {
+					return mergebot.ErrBuildRunEnded
+				}
+			}
+			tag, err := tx.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
+			if err == nil && tag.RowsAffected() == 0 {
+				return mergebot.ErrBuildJobIntentExists
+			}
 			return err
 		})
 	}
@@ -57,6 +88,63 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 		return mergebot.ErrBuildJobIntentExists
 	}
 	return err
+}
+
+// ObserveUnendedTest stores work as the lost work of push n of staging id with run, the newest push,
+// with reason, the reason of the push after it, for a started test that has no result at its test
+// limit, as ObserveCancels does with no named pull requests, and answers whether it stored it.
+// Another bot can write after the caller judged the test due, so the store judges again from what
+// it holds under the staging's row: it stores nothing where the push's run completed
+// (completed_at), where the staging has a verdict, as a staging that lands keeps its row in flight,
+// or where a bot read the push's build within mergebot.StagingStallAfter (build_read_at). For a
+// build, it reads the push's journal and stores nothing where build.Due answers that the build is
+// not due; it appends build.Result where the journal holds no result. A
+// start of a Job, a read stamp and a result of a staging in flight each take the staging's row
+// first (AppendBuildEvent, RecordBuildRead), so each is read here or comes after the lost work, and
+// the store then refuses the push's verdict (EndStaging).
+func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *mergebot.UnendedBuild) (bool, error) {
+	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
+		var refused bool
+		var now time.Time
+		err := tx.QueryRow(ctx, `select p.completed_at is not null or s.verdict is not null
+				or coalesce(p.build_read_at > now()-$4::bigint*interval '1 microsecond', false), now()
+			from merge_bot_staging_pushes p join merge_bot_stagings s on (s.repo,s.id)=(p.repo,p.staging)
+			where p.repo=$1 and p.staging=$2 and p.n=$3 and p.sent_at is not null`,
+			repo, id, n, mergebot.StagingStallAfter.Microseconds()).Scan(&refused, &now)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && refused {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if build != nil {
+			rows, err := tx.Query(ctx, `select payload, recorded_at from merge_bot_build_journal where repo=$1 and staging=$2 and push=$3 order by id`, repo, id, n)
+			if err != nil {
+				return false, err
+			}
+			events, err := pgx.CollectRows(rows, scanBuildEvent)
+			if err != nil {
+				return false, err
+			}
+			due, held := build.Due(events, now)
+			if !due {
+				return false, nil
+			}
+			if !held {
+				e := build.Result
+				e.Repo, e.Staging, e.Push, e.Kind = repo, id, n, mergebot.BuildResult
+				payload, err := json.Marshal(e)
+				if err != nil {
+					return false, err
+				}
+				if _, err := tx.Exec(ctx, appendBuildEventSQL, repo, id, n, e.Kind, e.Job, payload); err != nil {
+					return false, err
+				}
+			}
+		}
+		_, ok, err := observeCancels(ctx, tx, repo, id, n, run, []string{work}, []int{}, reason)
+		return ok, err
+	})
 }
 
 // BuildEvents is every event of one run, in the order of their writes, each at its recorded time.
