@@ -363,10 +363,11 @@ the thread of an ask you answered.
 
 To remove a thread until somebody else replies, choose **Dismiss** in the head band of its card,
 or on its row in the list. That reply brings the thread back unread.
-To keep a thread out of the Inbox and the unread counts through later replies, choose **Mute**,
-directly before **Dismiss** in the head band of its card. Where that head is narrower than 516 px,
-as in the drawer, in the right column of a 1024 px window and on a phone, **Mute** is in the
-head's **More** (⋯).
+To keep a thread out of the Inbox and the unread counts through later replies, choose **Mute**.
+On a comment thread's card it stands directly before **Dismiss** in the head band. Where that head is
+narrower than 516 px, as in the drawer, in the right column of a 1024 px window and on a phone,
+**Mute** is in the head's **More** (⋯).
+On a question's card, **Mute** is in the head's **More** (⋯) at every width.
 Press `e` to dismiss the current row, or `m` to mute it.
 A direct conversation with an agent has no **Mute**.
 If you select several rows, the selection bar dismisses them together.
