@@ -39,7 +39,7 @@ type ServiceSubjectLists [serviceListCount]ServiceSubjectList
 func ServesServiceToken(served ServiceList, lists ServiceSubjectLists, issuer, subject string) bool {
 	switch served {
 	case ServiceListAccessAccounts, ServiceListProjectRepositoryReaders:
-		return true
+		return lists[served].Names(ServiceSubject{Issuer: issuer, Subject: subject})
 	case ServiceListPrivacyStores, ServiceListSessionMoveConsumers:
 		return lists[served].Names(ServiceSubject{Issuer: issuer, Subject: subject})
 	default:
