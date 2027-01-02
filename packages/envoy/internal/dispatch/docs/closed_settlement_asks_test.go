@@ -308,29 +308,6 @@ func TestAReopenForgetsTheKeptEditorOfADocumentThatOwesNothing(t *testing.T) {
 	if kept := keptClosedEditSource(t, service, artifactID); kept != nil {
 		t.Fatalf("after the reopen the document keeps %+v as its closed edit source, want none: it owes no settlement", *kept)
 	}
-
-	lastEvent := latestEventID(t, service.store)
-	reopener := model.Actor{Kind: "user", ID: "carol"}
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.ApplyOps(withLifecycleWrite(ctx), artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "Written by the server after the reopen.\n"}}, reopener, nil)
-		return err
-	}); err != nil {
-		t.Fatalf("the server's lifecycle write after the reopen: %v", err)
-	}
-	if owed, named, err := readOwedSettlement(ctx, service.store.Pool, artifactID); err != nil || !owed || named != nil {
-		t.Fatalf("after the lifecycle write the document owes %t naming %+v (%v), want it owed naming nobody", owed, named, err)
-	}
-	settleCurrentGeneration(t, service, artifactID)
-	waitForNoPendingSettlement(t, service, artifactID, "the document to settle the lifecycle write")
-	var versions []appendedEvent
-	for _, event := range eventsAfter(t, service.store, lastEvent) {
-		if event.kind == "artifact.version" {
-			versions = append(versions, event)
-		}
-	}
-	if len(versions) != 1 || !versions[0].actor.SameAs(SettlementActor) {
-		t.Fatalf("the settlement of the lifecycle write appended the artifact.version events %+v, want one in the name of %+v", versions, SettlementActor)
-	}
 }
 
 func settleEditWhileClosed(t *testing.T) (*Service, string, model.Actor) {

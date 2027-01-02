@@ -3,8 +3,6 @@
 package docs
 
 import (
-	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +11,6 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,7 +34,7 @@ func TestAParkedDeletionSettlesItsAskAfterTheRoomCatchesUp(t *testing.T) {
 	}
 }
 
-func TestAParkedDeletionRepairsAnAnsweredBlockAfterTheCloseSweepEnds(t *testing.T) {
+func TestAParkedDeletionRepairsAnAnsweredBlockOfAClosedIssue(t *testing.T) {
 	t.Parallel()
 	pair, page, settles, release := parkedQuestionRoom(t, true)
 	parkQuestionDeletion(t, pair, page)
@@ -48,23 +45,6 @@ func TestAParkedDeletionRepairsAnAnsweredBlockAfterTheCloseSweepEnds(t *testing.
 		t.Fatalf("the ask before the close reads %s, want answered", ask.State)
 	}
 	closeTestIssue(t, pair.taskA)
-	closeSweep, endSweep := context.WithCancel(testwait.Context(t))
-	tx, err := pair.database.Pool.Begin(closeSweep)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	joined, ledger := pair.taskA.Join(closeSweep, tx)
-	defer ledger.Discard()
-	endSweep()
-	if err := pair.taskA.WriteIssueAskStates(joined, "DOC-1", []asks.Ask{ask}, model.Actor{Kind: "user", ID: "alice"}, nil, CopiesNow); !errors.Is(err, context.Canceled) {
-		t.Fatalf("the ended close sweep returned %v, want context.Canceled", err)
-	}
-	ledger.Discard()
-	_ = tx.Rollback(context.Background())
-	if markdown := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(markdown, "\nCan we ship?\n") {
-		t.Fatalf("the ended close sweep already corrected the block: %q", markdown)
-	}
 	requireParkedDeletionDebt(t, pair.taskA, pair.artifactID)
 	before := latestEventID(t, pair.database)
 	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles)

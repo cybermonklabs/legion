@@ -120,7 +120,6 @@ send() { request agent "$@"; }
 person_send() { request person "$@"; }
 
 get() { send GET "$1"; }
-get_text() { request -H 'Dispatch-Asks: 1' agent GET "$1"; }
 body() { head -c 600 "$work/body"; }
 
 want_status() {
@@ -208,7 +207,7 @@ ask_settled() {
 }
 
 block_answered() {
-  get_text "/api/v1/issues/$1/artifacts/design-md/text"
+  get "/api/v1/issues/$1/artifacts/design-md/text"
   [[ "$status" == 200 ]] || return 1
   jq -e --arg who "$dev_login" \
     '[.asks[]? | select(.block_id == "transport" and .state == "answered" and .answered_by == $who)] | length == 1' \
@@ -281,7 +280,7 @@ expect identity "the row still asks the question the agent composed again" \
 expect identity "the row still carries the person's answer" \
   "[\"answered\",\"$dev_login\",[\"REST\"]]" '[.[0].state, .[0].answer.user, .[0].answer.selected]'
 
-get_text "/api/v1/issues/$carry/artifacts/design-md/text"
+get "/api/v1/issues/$carry/artifacts/design-md/text"
 want_status 200 identity "the document after the upload answers"
 expect identity "the uploaded block took the id the live block had, and its ask is still the person's answered one" \
   "[\"answered\",\"$dev_login\"]" \

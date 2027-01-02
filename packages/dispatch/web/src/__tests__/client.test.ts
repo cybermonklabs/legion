@@ -2167,29 +2167,18 @@ test("API client sends inline artifacts as JSON", async () => {
   });
 });
 
-test("API client reads the text routes under Dispatch-Asks and no other route", async () => {
+test("API client reads the text routes of a document by its id, its issue and its project", async () => {
   const stub = stubFetch(() => Response.json({ markdown: "", token: "t", version: 1 }));
   const api = createApiClient(stub.fetch);
 
   await api.getArtifactText("artifact-1");
   await api.ownerArtifactText({ issue: "CORE-1" }, "spec");
   await api.ownerArtifactText({ project: "CORE" }, "guide-md");
-  await api.getArtifact("artifact-1");
 
-  const capabilities: [string, string] = [
-    "Dispatch-Web-Capabilities",
-    "document-delete,send-at-commit,unsubscribe-request",
-  ];
-  const readsAsks: [string, string][] = [
-    ["Dispatch-Asks", "1"],
-    ["Dispatch-Trees", "1"],
-    capabilities,
-  ];
-  expect(stub.requests.map(({ init, path }) => [path, headersBesideThePages(init)])).toEqual([
-    ["/api/v1/artifacts/artifact-1/text", readsAsks],
-    ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
-    ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
-    ["/api/v2/artifacts/artifact-1", [["Dispatch-Trees", "1"], capabilities]],
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/artifacts/artifact-1/text",
+    "/api/v1/issues/CORE-1/artifacts/spec/text",
+    "/api/v1/projects/CORE/artifacts/guide-md/text",
   ]);
 });
 

@@ -7,7 +7,6 @@ import {
   type BlockPath,
   DELETED_POST_DELIVERY_ERROR,
   DISPATCH_AS_OF_HEADER,
-  DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
   type GraphEdge,
@@ -12971,7 +12970,6 @@ describe("executeDispatchTool", () => {
     ) => {
       const posts: string[] = [];
       const requests: string[] = [];
-      const textReads: (string | null)[] = [];
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname);
@@ -13004,7 +13002,6 @@ describe("executeDispatchTool", () => {
           return response({ number: 4, markdown: ["## Where", ...version4].join("\n\n") });
         }
         if (target.pathname === "/api/v1/artifacts/artifact-42/text") {
-          textReads.push(new Headers(init?.headers).get(DISPATCH_ASKS_HEADER));
           return response({
             markdown: ["## Where", ...(live ?? version4)].join("\n\n"),
             token: "sha256:live",
@@ -13045,7 +13042,7 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
       });
-      return { outcome, posts, requests, textReads };
+      return { outcome, posts, requests };
     };
     const blockAsk = (block: string, state: string) => ({
       id: `ask-${block}`,
@@ -13215,18 +13212,10 @@ describe("executeDispatchTool", () => {
       const copyLine = (state?: string) =>
         `:::ask{#b-1 urgency="med" multiple="false"${state === undefined ? "" : ` state="${state}"`} copied_from="${source.copied_from}" copied_from_document="${source.copied_from_document}"}\nQuestion of b-1?\n:::`;
       const sent = ["/api/v2/artifacts/artifact-42/approval-requests"];
-      const readsAsks = (run: { readonly textReads: readonly (string | null)[] }) => {
-        if (run.textReads.some((header) => header !== "1")) {
-          throw new Error(
-            `the command read the live text with ${DISPATCH_ASKS_HEADER} ${JSON.stringify(run.textReads)}, want "1" on each read`
-          );
-        }
-      };
       const sends = async (
         run: {
           readonly outcome: Promise<unknown>;
           readonly posts: readonly string[];
-          readonly textReads: readonly (string | null)[];
         },
         failure: string
       ) => {
@@ -13236,7 +13225,6 @@ describe("executeDispatchTool", () => {
         );
         if (refusal !== undefined) throw new Error(`${failure}:\n${refusal}`);
         expect(run.posts).toEqual(sent);
-        readsAsks(run);
       };
 
       const run1 = await requestOver(
@@ -13280,7 +13268,6 @@ describe("executeDispatchTool", () => {
         );
       }
       expect(refused.split("\n")[1]).toBe('- "Question of b-1?" (block b-1, ask ask-b-1)');
-      readsAsks(run3);
 
       const run4 = await requestOver(
         ["b-1"],

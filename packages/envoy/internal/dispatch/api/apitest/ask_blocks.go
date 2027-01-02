@@ -11,19 +11,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TextRead(t *testing.T, handler http.Handler, target string, readsAsks bool) *httptest.ResponseRecorder {
+func TextRead(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
-	if readsAsks {
-		request.Header.Set(contracts.DispatchAsksHeader, "1")
-	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response

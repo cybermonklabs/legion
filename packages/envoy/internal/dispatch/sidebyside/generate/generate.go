@@ -156,7 +156,6 @@ func (g *generator) keys() {
 
 var variedHeaders = map[string]string{
 	"Dispatch-Trees":  "1",
-	"Dispatch-Asks":   "1",
 	"Accept-Encoding": "gzip",
 	"Prefer":          `return=representation; include="dispatch-recipients"`,
 }

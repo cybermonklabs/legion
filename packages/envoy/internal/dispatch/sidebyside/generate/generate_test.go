@@ -418,7 +418,7 @@ func TestTheHeadersAnAnswerVariesOnAreSent(t *testing.T) {
 	t.Parallel()
 	of, valid := readRoute(), readTemplate()
 	of.Headers = map[string][]string{"Dispatch-Agent-History-Probe": {"true"}}
-	answered := sidebyside.Answer{Status: http.StatusOK, Header: http.Header{"Etag": {`"abc"`}, "Vary": {"Dispatch-Trees, Accept-Encoding", "Dispatch-Asks", "Prefer"}}}
+	answered := sidebyside.Answer{Status: http.StatusOK, Header: http.Header{"Etag": {`"abc"`}, "Vary": {"Dispatch-Trees, Accept-Encoding", "Prefer"}}}
 	got := map[string]http.Header{}
 	for name, request := range made(t, of, valid, answered, sidebyside.KindHeader) {
 		got[name] = request.Header
@@ -427,7 +427,6 @@ func TestTheHeadersAnAnswerVariesOnAreSent(t *testing.T) {
 		"If-None-Match, matching": {"If-None-Match": {`"abc"`}},
 		"If-None-Match, stale":    {"If-None-Match": {`"` + strings.Repeat("0", 64) + `"`}},
 		"Dispatch-Trees: 1":       {"Dispatch-Trees": {"1"}},
-		"Dispatch-Asks: 1":        {"Dispatch-Asks": {"1"}},
 		"Accept-Encoding: gzip":   {"Accept-Encoding": {"gzip"}},
 		`Prefer: return=representation; include="dispatch-recipients"`: {"Prefer": {`return=representation; include="dispatch-recipients"`}},
 		"Dispatch-Agent-History-Probe: true":                           {"Dispatch-Agent-History-Probe": {"true"}},

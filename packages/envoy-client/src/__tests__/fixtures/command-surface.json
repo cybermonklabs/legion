@@ -1383,7 +1383,6 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Dispatch-Asks": "1",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
@@ -1498,7 +1497,6 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Dispatch-Asks": "1",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null

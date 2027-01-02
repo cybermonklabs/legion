@@ -9,7 +9,6 @@ import {
 import {
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_NOT_SERVED,
-  DISPATCH_ASKS_HEADER,
   DISPATCH_INVALID_AS_OF,
 } from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -1980,7 +1979,6 @@ async function planningDispatch(
   } = {}
 ) {
   const requests: string[] = [];
-  const asked: string[] = [];
   const trades: (string | null)[][] = [];
   const tokenCuts = new Map<string, string | null>();
   const broker = listen(async (request) => {
@@ -2041,7 +2039,6 @@ async function planningDispatch(
         { status: 503 }
       );
     }
-    if (request.headers.get(DISPATCH_ASKS_HEADER) === "1") asked.push(url.pathname);
     const route = `${url.pathname}${url.search}`;
     const answer = absent.includes(route)
       ? undefined
@@ -2063,7 +2060,6 @@ async function planningDispatch(
   await writeFile(projected, `${fixtureSecret("machine")}\n`, { mode: 0o600 });
   return {
     requests,
-    asked,
     trades,
     env: {
       HOME: dir,
@@ -3559,12 +3555,6 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
   expect(production.trades).toEqual([
     ["read", planningKase.at, production.env.DISPATCH_SESSION_ID],
     ["read", null, production.env.DISPATCH_SESSION_ID],
-  ]);
-  expect(production.asked).toEqual([
-    "/api/v1/artifacts/art-21/text",
-    "/api/v1/artifacts/art-21/text",
-    "/api/v1/artifacts/art-20/text",
-    "/api/v1/artifacts/art-20/text",
   ]);
   expect(staged?.world).toEqual(planningKase.world);
   const answers = new Map(staged?.dispatch.map((read) => [read.path, read]));

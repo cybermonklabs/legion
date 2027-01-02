@@ -148,30 +148,26 @@ func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) 
 		t.Fatalf("the ask block of %q took no state, so no read takes an attribute off it", lineEndingsVersion)
 	}
 	for _, test := range []struct {
-		name             string
-		stored, lineFed  string
-		withBlocks, kept bool
-		rendered         bool
+		name            string
+		stored, lineFed string
+		withBlocks      bool
+		rendered        bool
 	}{
 		{name: "crlf, with blocks", stored: crlf(lineEndingsVersion), lineFed: lineEndingsVersion, withBlocks: true},
 		{name: "lone cr, with blocks", stored: loneCRs(lineEndingsTypedFirst), lineFed: lineEndingsTypedFirst, withBlocks: true},
-		{name: "crlf, with blocks, kept form", stored: crlf(lineEndingsVersion), lineFed: lineEndingsVersion, withBlocks: true, kept: true},
 		{name: "crlf, without blocks", stored: crlf(lineEndingsVersion), lineFed: lineEndingsVersion},
 		{name: "lone cr, without blocks", stored: loneCRs(lineEndingsTypedFirst), lineFed: lineEndingsTypedFirst},
 		{name: "crlf with a server-owned ask attribute, without blocks", stored: crlf(held), lineFed: held, rendered: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := service.VersionAskedText(ctx, artifactID, versions.Stored{Text: test.stored}, test.withBlocks, test.kept)
+			got, err := service.VersionAskedText(ctx, artifactID, versions.Stored{Text: test.stored}, test.withBlocks)
 			if err != nil {
 				t.Fatalf("%s: VersionAskedText(%q): %v, want the text of the version with line feeds alone", test.name, test.stored, err)
 			}
-			want, err := service.VersionAskedText(ctx, artifactID, versions.Stored{Text: test.lineFed}, test.withBlocks, test.kept)
+			want, err := service.VersionAskedText(ctx, artifactID, versions.Stored{Text: test.lineFed}, test.withBlocks)
 			if err != nil {
 				t.Fatalf("%s: VersionAskedText(%q), line feeds alone: %v", test.name, test.lineFed, err)
-			}
-			if got.Kept != test.stored {
-				t.Errorf("%s: the kept text reads %q, want the stored bytes %q", test.name, got.Kept, test.stored)
 			}
 			gotAsks, wantAsks := askLines(got.Asks), askLines(want.Asks)
 			if gotAsks != wantAsks || len(want.Asks) == 0 {

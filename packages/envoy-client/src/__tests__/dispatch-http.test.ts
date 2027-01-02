@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   CHECK_STATES_UNSETTLED,
-  DISPATCH_ASKS_HEADER,
   type DispatchApiMethod,
   type GraphEdge,
   type GraphNode,
@@ -844,7 +843,7 @@ describe("DispatchClient", () => {
     );
   });
   // If this test fails because it is brittle, delete it.
-  test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
+  test("reads the live text and a version, and refuses a stored file as a version", async () => {
     const storedFile = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse({ markdown: "", token: "t", version: 2 }),
@@ -877,18 +876,15 @@ describe("DispatchClient", () => {
     expect((file as Error).message).toContain("/api/v1/artifacts/artifact-1/versions/1");
     expect((file as Error).message).toContain("Content-Disposition: attachment");
     expect(
-      requests.map((request) => [
-        new URL(request.url).pathname + new URL(request.url).search,
-        new Headers(request.init.headers).get(DISPATCH_ASKS_HEADER),
-      ])
+      requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      ["/api/v1/artifacts/artifact-1/text", "1"],
-      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
-      ["/api/v1/artifacts/artifact-1/versions/2", null],
-      ["/api/v1/artifacts/artifact-1/versions/1", null],
+      "/api/v1/artifacts/artifact-1/text",
+      "/api/v1/artifacts/artifact-1/text?blocks=true",
+      "/api/v1/artifacts/artifact-1/versions/2",
+      "/api/v1/artifacts/artifact-1/versions/1",
     ]);
   });
-  test("keeps Dispatch-Asks and reads asks across a waited-out refusal", async () => {
+  test("reads asks across a waited-out refusal", async () => {
     const asks = [
       { block_id: "q1", state: "answered" as const, answered_by: "alice", answer: "Ship." },
     ];
@@ -923,15 +919,12 @@ describe("DispatchClient", () => {
     expect("asks" in live ? live.asks : undefined).toEqual(asks);
     expect(withBlocks.asks).toEqual(asks);
     expect(
-      requests.map((request) => [
-        new URL(request.url).pathname + new URL(request.url).search,
-        new Headers(request.init.headers).get(DISPATCH_ASKS_HEADER),
-      ])
+      requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      ["/api/v1/artifacts/artifact-1/text", "1"],
-      ["/api/v1/artifacts/artifact-1/text", "1"],
-      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
-      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
+      "/api/v1/artifacts/artifact-1/text",
+      "/api/v1/artifacts/artifact-1/text",
+      "/api/v1/artifacts/artifact-1/text?blocks=true",
+      "/api/v1/artifacts/artifact-1/text?blocks=true",
     ]);
   });
   // If this test fails because it is brittle, delete it.

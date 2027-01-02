@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdir, readFile } from "node:fs/promises";
-import { DISPATCH_AS_OF_HEADER, DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -103,7 +103,7 @@ function world(): Map<string, unknown> {
 async function stage(dispatchReads: string[] = []) {
   const directory = fresh();
   const answers = world();
-  const requested: { route: string; at: string | null; asks: string | null }[] = [];
+  const requested: { route: string; at: string | null }[] = [];
   const server = Bun.serve({
     hostname: loopbackHost(),
     port: 0,
@@ -112,7 +112,7 @@ async function stage(dispatchReads: string[] = []) {
       const cut = url.searchParams.get("as_of");
       url.searchParams.delete("as_of");
       const route = `${url.pathname}${url.search}`;
-      requested.push({ route, at: cut, asks: request.headers.get(DISPATCH_ASKS_HEADER) });
+      requested.push({ route, at: cut });
       if (url.pathname === "/api/v2/projects/DEMO/plans") {
         return Response.json({ items: [], total: 0, limit: 20, offset: 0 });
       }
@@ -195,7 +195,6 @@ test("the stage captures each followed document's blocks and each followed issue
   );
   for (const read of added) {
     expect(read.at).toBe(at);
-    if (read.route.includes("/text?")) expect(read.asks).toBe("1");
     const captured = bundle.dispatch.find(({ path }) => path === read.route);
     expect(captured).toMatchObject({ status: 200, body: JSON.stringify(world().get(read.route)) });
   }
@@ -229,9 +228,7 @@ test("the stage closes turn-specific reads over outside-fixed-set document block
     "/api/v1/artifacts/outside/text?blocks=true",
     "/api/v1/issues/DEMO-99/asks",
   ]) {
-    expect(requested.filter((read) => read.route === route)).toEqual([
-      { route, at, asks: route.includes("/text?") ? "1" : null },
-    ]);
+    expect(requested.filter((read) => read.route === route)).toEqual([{ route, at }]);
     expect(bundle.dispatch.find((read) => read.path === route)).toMatchObject({
       status: 200,
       body: JSON.stringify(world().get(route)),

@@ -3,7 +3,6 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
-  DISPATCH_ASKS_HEADER,
   type DispatchEvent,
   type GatedStep,
   type InboxThreadKind,
@@ -1044,12 +1043,8 @@ export function unfollowAsk(id: string, sessionID: string) {
   });
 }
 
-function asTheDashboardReadsIt(options: ApiOptions): ApiOptions {
-  return { ...options, headers: { ...options.headers, [DISPATCH_ASKS_HEADER]: "1" } };
-}
-
 export function getArtifactText(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/artifacts/{id}/text", { params: { id } }, asTheDashboardReadsIt(options));
+  return get("/api/v1/artifacts/{id}/text", { params: { id } }, options);
 }
 
 export async function documentBase(
