@@ -61,9 +61,10 @@ func standingHolderSQL(tables itemTables, node string) string {
 func everHolderSQL(tables itemTables, node string) string {
 	if tables.revisions() {
 		return `(select named.item from ` + namedPartSQL(tables.kind, node) + ` named
-			where exists (select from text_editions held where held.` + tables.item + ` = named.item and array_position(held.part_ids, named.part) is not null))`
+			where exists (select from text_editions source_block
+				where source_block.` + tables.item + ` = named.item and array_position(source_block.part_ids, named.part) is not null))`
 	}
-	return `(select b.` + tables.item + ` as item from ` + tables.blocks + ` b where b.node_id = ` + node + `)`
+	return `(select source_block.` + tables.item + ` as item from ` + tables.blocks + ` source_block where source_block.node_id = ` + node + `)`
 }
 
 // presentEditionSQL is the number of the present edition of the item, and 0 for one that no index has read.

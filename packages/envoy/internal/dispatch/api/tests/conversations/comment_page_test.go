@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -77,6 +78,7 @@ func TestAPageOfCommentsComesWithoutTheRestOfTheList(t *testing.T) {
 	seedComments(t, database, append(seeds, `
 		insert into comments (issue_key, author, body) select 'SMALL-' || n, '{"kind":"user","id":"alice"}', 'Beside the lists.'
 		from generate_series(1, 200) n, generate_series(1, 10)`)...)
+	refstest.SeedEditions(t, database.Pool)
 	apitest.VacuumUntilAllVisible(t, database, "comments")
 
 	rowsOf := func(listed list, from int) float64 {

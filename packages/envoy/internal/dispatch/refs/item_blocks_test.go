@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -26,6 +27,7 @@ func indexItemAsAWriteDoes(t *testing.T, tx pgx.Tx, kind ItemKind, itemID, body 
 	if _, err := replaceRefs(ctx, tx, string(kind), itemID, text.Refs(located), nil, true); err != nil {
 		t.Fatalf("index the references of %s %s: %v", kind, itemID, err)
 	}
+	refstest.SeedEditions(t, tx)
 }
 
 func TestItemBlockPairsStartAtTheBlockHoldingEachMention(t *testing.T) {

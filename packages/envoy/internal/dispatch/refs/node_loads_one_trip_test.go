@@ -403,7 +403,7 @@ func TestAListOfBlocksPastTheKeptPlanJoinsTheOneRoundTripUnderAPlanOfItsOwn(t *t
 			requireSameNodes(t, reader.name, got, want, rows)
 			for _, load := range []struct{ name, holds string }{
 				{"block", blockNodesDescribedPredicate},
-				{"comment block", "from comment_blocks b\n\t\tjoin comments t"},
+				{"comment block", "join comments t on t.id = b.item"},
 			} {
 				at := slices.IndexFunc(ran, func(statement storetest.SentStatement) bool { return strings.Contains(statement.SQL, load.holds) })
 				if at < 1 || !strings.Contains(ran[at-1].SQL, "force_custom_plan") {

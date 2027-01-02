@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -136,6 +137,7 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 					comment.ReplyBlock = quotedComment(t, database, *test.quotes)
 				}
 				execAll(t, database, commentBlocks)
+				refstest.SeedEditions(t, database.Pool)
 				event = appendEvent(t, database, broker, model.Event{
 					IssueKey: new("T-1"), Type: kind, Actor: test.actor, Payload: model.CommentEventPayload{Comment: comment},
 				})
@@ -275,6 +277,7 @@ func TestAnEventCountsEachWriterWhoseWordsItShows(t *testing.T) {
 		 from asks cross join (values ('question', 0, null), ('answer', 1, '{"kind":"user","id":"limited"}'::jsonb)) part (type, position, made_by)`,
 		`update asks set edited_at = now() where id = '`+reworded+`'`,
 		`update comments set edited_at = now() where id = '`+edited+`'`)
+	refstest.SeedEditions(t, database.Pool)
 	reword := func(editor model.Actor) {
 		appendEvent(t, database, broker, model.AskEdited.New(model.Event{IssueKey: new("T-1")}, editor,
 			model.AskEditEventPayload{Ask: model.Ask{ID: reworded}, EditedBy: editor}))

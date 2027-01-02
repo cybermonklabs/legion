@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -113,6 +114,7 @@ func seedReferenceSources(t *testing.T, database *store.Store, project string, n
 	if _, err := database.Pool.Exec(t.Context(), statement, n); err != nil {
 		t.Fatalf("seed %d sources of each kind in %s: %v", n, project, err)
 	}
+	refstest.SeedEditions(t, database.Pool)
 }
 
 func seedReferenceProjects(t *testing.T, database *store.Store, private bool, n int) {

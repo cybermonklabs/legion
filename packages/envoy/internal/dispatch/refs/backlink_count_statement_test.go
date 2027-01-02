@@ -290,6 +290,7 @@ func seedInOneTransaction(t *testing.T, ctx context.Context, pool *store.Pool, w
 			t.Fatalf("%s: %v", step.what, err)
 		}
 	}
+	refstest.SeedEditions(t, tx)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the %s: %v", what, err)
 	}

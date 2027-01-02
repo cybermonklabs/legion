@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -531,6 +532,7 @@ func insertRemovedItemBlock(t *testing.T, database *store.Store, kind, id string
 	if _, err := database.Pool.Exec(context.Background(), statements[kind], id, kind+"/"+id+"#b9"); err != nil {
 		t.Fatalf("write a removed block of %s %s: %v", kind, id, err)
 	}
+	refstest.SeedEditions(t, database.Pool)
 }
 
 // If this test fails because it is brittle, delete it.

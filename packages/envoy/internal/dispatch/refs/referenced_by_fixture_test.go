@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -380,6 +381,7 @@ func (s *referencedBySeed) at(minute int) time.Time {
 
 func (s *referencedBySeed) commit() {
 	s.t.Helper()
+	refstest.SeedEditions(s.t, s.tx)
 	if err := s.tx.Commit(s.ctx); err != nil {
 		s.t.Fatalf("commit the seed: %v", err)
 	}

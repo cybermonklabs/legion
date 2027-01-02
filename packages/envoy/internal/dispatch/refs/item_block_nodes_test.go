@@ -229,10 +229,15 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 		t.Fatalf("the message's block = %#v, want alice's delete at %s", got, deletedAt)
 	}
 
+	if _, err := tx.Exec(ctx, `insert into post_body_history (comment_id, body, edited_by, edited_at)
+		select id, body, '{"kind":"user","id":"alice"}', $2 from comments where id = $1`, comment, deletedAt); err != nil {
+		t.Fatalf("keep the words that the delete takes away: %v", err)
+	}
 	mark("comments", comment, `body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
 	if _, err := IndexItem(ctx, tx, ItemComment, comment, "", text.Origins{}, deletedAt, nil, nil); err != nil {
 		t.Fatalf("index the comment's cleared body: %v", err)
 	}
+	refstest.FollowNow(t, tx)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		return TombstoneItem(b, ItemComment, comment)
 	}); err != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -142,6 +143,7 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	for _, table := range tables {
 		copyText(t, tx, table.name, table.columns, rows[table.name])
 	}
+	refstest.SeedEditions(t, tx)
 	if slices.Contains(names, "artifact_versions") {
 		if _, err := tx.Exec(ctx, `
 			insert into artifact_version_counts as kept (artifact_id, version_count)
