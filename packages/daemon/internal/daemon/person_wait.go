@@ -199,6 +199,9 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 				return err
 			}
 		}
+		if stopped {
+			return nil
+		}
 		return w.tellUnwaitedAnswers(ctx, tx, *issue, answers, now)
 	})
 }
@@ -259,7 +262,7 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 			continue
 		}
 		identity := unwaitedAnswerID(ask)
-		fresh, err := w.records.MarkProcessed(ctx, tx, "person-answer-reconciliation", issue.Key+"/"+identity)
+		fresh, err := w.records.MarkProcessed(ctx, tx, personWaitWritten, issue.Key+"/"+identity)
 		if err != nil {
 			return err
 		}
@@ -298,17 +301,9 @@ func sessionLeft(asker string, recorded map[string]time.Time, abandoned supervis
 	return replaced, !replaced.IsZero()
 }
 
-var personTaskSources = []string{"person-wait-reconciliation", "person-answer-reconciliation"}
-
-func forgetPersonTask(ctx context.Context, pool store.TxPool, issue, id string) error {
-	if !strings.HasPrefix(id, personWaitPrefix) {
-		return nil
-	}
+func forgetPersonWord(ctx context.Context, pool store.TxPool, issue, id string) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from processed_events where source = any($1) and event_id = $2`, personTaskSources, issue+"/"+id); err != nil {
-			return fmt.Errorf("forget the queued person task %s of %s: %w", id, issue, err)
-		}
-		return nil
+		return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, issue+"/"+id)
 	})
 }
 

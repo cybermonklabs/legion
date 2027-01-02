@@ -33,7 +33,11 @@ func (w *workflowRuntime) waitTaskCurrent(ctx context.Context, c supervise.Claim
 		if err != nil || c.Token != architect {
 			return false, err
 		}
-		return currentPersonDelivery(ctx, w.dispatch, c.Issue, id, w.clockNow())
+		current, err := currentPersonDelivery(ctx, w.dispatch, c.Issue, id, w.clockNow())
+		if err != nil || current {
+			return current, err
+		}
+		return false, forgetPersonWord(ctx, w.pool, c.Issue, id)
 	}
 	var current bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

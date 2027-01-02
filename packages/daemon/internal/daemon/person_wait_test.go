@@ -629,7 +629,7 @@ func TestAnAnswerToTheReplacedArchitectSessionsQuestionReachesTheArchitect(t *te
 	a.waitless()
 	event := a.answer(asked)
 	identity := fmt.Sprintf("person/ask/%s/answer/%d", asked.ID, event.ID)
-	saved := a.delivered("person-answer-reconciliation", identity)
+	saved := a.delivered(personWaitWritten, identity)
 	if !strings.Contains(saved, asked.Link) || !strings.Contains(saved, earlier) {
 		t.Fatalf("task %q does not name ask %s or the session %s that asked it", saved, asked.Link, earlier)
 	}
@@ -892,14 +892,32 @@ func TestADroppedPersonTaskIsQueuedAgainOnceItIsCurrent(t *testing.T) {
 		name string
 		drop func(t *testing.T, pool *store.Pool, w *workflowRuntime, client *declaringDispatch)
 	}{
-		{name: "the outbox drops the start", drop: func(t *testing.T, pool *store.Pool, _ *workflowRuntime, _ *declaringDispatch) {
-			if err := (&outbox{pool: pool}).owedRowDropped(t.Context(), "CAPTURE-100", record.SuperviseRequest{WaitID: gapAnswerID}); err != nil {
+		{name: "the outbox ends the start before the architect is given it", drop: func(t *testing.T, pool *store.Pool, _ *workflowRuntime, _ *declaringDispatch) {
+			project, err := claim.ProjectToken("CAPTURE")
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, err := record.NewOutboxRow("CAPTURE-100", record.SuperviseRequest{Op: "start", Role: claim.RoleArchitect, WaitID: gapAnswerID}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				return forgetUnsaidWait(ctx, tx, project, row)
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{name: "the claim drops the delivery of a parked issue", drop: func(t *testing.T, _ *store.Pool, w *workflowRuntime, client *declaringDispatch) {
 			client.snapshot.Status = "backlog"
-			current, err := w.waitTaskCurrent(t.Context(), supervise.Claim{Role: claim.RoleArchitect, Issue: "CAPTURE-100"}, gapAnswerID)
+			project, err := claim.ProjectToken("CAPTURE")
+			if err != nil {
+				t.Fatal(err)
+			}
+			architect, err := claim.NewToken(project, "CAPTURE-100", claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, err := w.waitTaskCurrent(t.Context(), supervise.Claim{Project: project, Token: architect, Role: claim.RoleArchitect, Issue: "CAPTURE-100"}, gapAnswerID)
 			if err != nil || current {
 				t.Fatalf("the delivery of a parked issue is current %t, error %v; want it dropped", current, err)
 			}
