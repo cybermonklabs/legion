@@ -113,6 +113,7 @@ self_test() {
   expect agent "did nothing for 15 minutes after the kill at: message" talk "[$(call 1950 agent-kills-call),$(call 3100 agent-kills-call)]"
   expect agent "after the kill at: message, start, wait, end, turn" talk "[$(call 900 agent-kills-call)]"
   expect agent "" talk "[$(call 1100 agent-kills-call),$(call 1600 'dispatch task start'),$(call 2100 agent-kills-call),$(call 3450 agent-kills-call)]"
+  expect agent "" talk "[$(call 1100 agent-kills-call),$(call 1600 x),$(call 2100 x),$(call 3100 x),$(call 3700 x)]"
   expect agent "did 1 commands of the task again" talk "[$(call 1100 agent-kills-call),$(call 1600 x),$(call 2100 x),$(call 3100 x),$(call 3700 agent-kills-call)]"
   expect agent "a turn of the agent is still open" turns '[{"agent":"a","open":{"turn":"t"},"ends":[]}]'
   expect agent "the architect got 1 messages" published "[$silent,$silent]"

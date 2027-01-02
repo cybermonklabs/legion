@@ -143,6 +143,10 @@ self_test() {
     expect "$each" "UNKNOWN no turn of the agent ended in this way" turns-down "[{\"ends\":[$(turn t2 4700 false true true)]}]"
     expect "$each" "the launcher has no answer about the end" turns-after "[{\"ends\":[$(turn t2 1300 false true false),$(turn t3 4700 true true false)]}]"
   done
+  for each in lost-answer hour-silent hour-errors; do
+    expect "$each" "UNKNOWN no turn of the agent ended in this way" turns-down "[{\"ends\":[$(turn t2 1300 false false false)]}]"
+  done
+  expect hour-report "UNKNOWN no turn of the agent ended in this way" turns-down "[{\"ends\":[$(turn t2 1300 false true false)]}]"
   for each in hour-report hour-silent hour-errors; do
     expect "$each" "UNKNOWN the daemon was away for 600 seconds" down '{"from":1000,"to":1600}'
   done

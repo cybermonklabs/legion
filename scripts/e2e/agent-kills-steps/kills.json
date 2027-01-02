@@ -32,6 +32,10 @@
       "bash": "dispatch task start >/dev/null && dispatch declare-wait --waiting-on 'the time' --wake-at \"$(date -u -d '+6 minutes' +%FT%TZ)\" --no-own-job"
     },
     {
+      "bash": "dispatch task start >/dev/null && dispatch declare-wait --waiting-on 'the time' --wake-at \"$(date -u -d '+6 minutes' +%FT%TZ)\" --no-own-job",
+      "when": "interrupted|started anew|started again"
+    },
+    {
       "say": "I wait for the time."
     },
     {
