@@ -253,7 +253,7 @@ func (held *switchCase) reads(field string) bool {
 
 var (
 	columnsOfSwitch = rowColumns("Method", "Pattern", "Description", "Versions", "Internal", "Undecoded", "Resource", "Kind", "Key", "TimeFields", "Position", "CrossProject",
-		"Query", "Body", "Shape", "Refusals", "RefusalForm", "List", "CLI", "NoCommand", "DataChecks", "BodyLimit", "NoSession", "By", "Cases", "DryRun")
+		"Query", "Body", "Shape", "Refusals", "List", "CLI", "NoCommand", "DataChecks", "BodyLimit", "NoSession", "By", "Cases", "DryRun")
 	columnsThatMayDiffer = rowColumns("Handler", "Description", "CLI", "NoCommand", "Versions", "By", "Cases", "DryRun")
 )
 

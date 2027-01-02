@@ -1,0 +1,63 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_test(
+    name = "driver_test",
+    size = "small",
+    timeout = "short",  # keep
+    srcs = [
+        "driver_live_test.go",
+        "rig_live_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":driver_lib"],
+    tagged = "natslive",  # keep
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/fanouttest/driver",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
+        "//packages/envoy/topology",
+        "@com_github_klauspost_compress//zstd",
+        "@com_github_nats_io_jwt_v2//:jwt",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)
+
+go_library(
+    name = "driver_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest/cmd/driver",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/fanout/fanouttest/driver",
+        "//packages/envoy/internal/fanout/fanouttest/pace",
+    ],
+)
+
+go_binary(
+    name = "driver",
+    embed = [":driver_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
