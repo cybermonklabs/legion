@@ -19,7 +19,13 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { DismissControl, RowDismissContext } from "./DismissControl";
+import {
+  DismissControl,
+  MuteControl,
+  RowDismissContext,
+  useMutedInDone,
+  useMuteOffered,
+} from "./DismissControl";
 import { useHeadPin } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
@@ -106,6 +112,7 @@ export interface HeadActions {
   readonly assign?: AssignFacts;
   readonly dismiss?: MyReplyRow;
   readonly more: HeadMore;
+  readonly muteInMore?: boolean;
   readonly snooze?: {
     readonly askId: string;
     readonly label: string;
@@ -325,6 +332,7 @@ function Mark({ mark, moved }: { mark: HeadMark; moved: RefObject<MovedPart | nu
 
 const GIVES_WAY = {
   assign: "md:not-empty:@min-card-head-assign/askhead:flex",
+  mute: "md:not-empty:@min-card-head-mute/askhead:flex",
   pin: "md:not-empty:not-ask-tight:flex",
 } as const;
 
@@ -340,6 +348,7 @@ function GivesWay({
     <span
       className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${GIVES_WAY[place]}`}
       data-head-assign={place === "assign" ? "" : undefined}
+      data-head-mute={place === "mute" ? "" : undefined}
       data-head-pin={place === "pin" ? "" : undefined}
       onBlur={({ currentTarget, relatedTarget, target }) => {
         if (relatedTarget !== null || !target.isConnected || target.getClientRects().length > 0)
@@ -457,6 +466,8 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const phone = drawn.phone;
   const actsOf = actions.dismiss?.thread_id;
   const pin = useHeadPin(phone ? undefined : actsOf);
+  const mute = useMuteOffered(dismiss) ? dismiss : undefined;
+  const muted = useMutedInDone(dismiss);
   const inLine = head.issue !== undefined && !stacked && head.issueHeld !== true;
   const wrap = head.flow === "wrap";
   const ofThread =
@@ -494,15 +505,16 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         </span>
       )}
       {urgency.word === undefined ? null : <UrgencyHeadWord urgency={urgency.word} />}
-      {status === undefined ? null : (
+      {status === undefined && !muted ? null : (
         <span
           className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold ask-tight:gap-1"
           data-ask-head-status=""
         >
-          {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
-          {status.record === undefined ? null : (
+          {status?.issue === undefined ? null : <StatusGlyph status={status.issue} />}
+          {status?.record === undefined ? null : (
             <span data-ask-state={status.record.state}>{status.record.word}</span>
           )}
+          {muted ? <span data-inbox-muted="">Muted</span> : null}
         </span>
       )}
       {replied === undefined ? null : (
@@ -536,6 +548,11 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
           </GivesWay>
         )}
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
+        {mute === undefined || actions.muteInMore === true ? null : (
+          <GivesWay place="mute">
+            <MuteControl thread={mute} />
+          </GivesWay>
+        )}
         {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
         {pin === null ? null : (
           <GivesWay place="pin">
@@ -547,7 +564,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
             />
           </GivesWay>
         )}
-        <AskMoreMenu {...more} acts={actsOf} assign={assign} refusalIn={refusalHost} />
+        <AskMoreMenu {...more} acts={actsOf} assign={assign} mute={mute} refusalIn={refusalHost} />
       </span>
       {head.steps === undefined || stacked ? null : (
         <span className="flex shrink-0 items-center gap-2" data-ask-head-steps="" />
