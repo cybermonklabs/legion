@@ -11,6 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func readAskAsPerson(t *testing.T, rig *testserver.ApproveOnlyRig, ask string) *httptest.ResponseRecorder {
@@ -61,7 +64,7 @@ func TestAnApproveOnlyTokenIsRefusedARepeatOfTheAnswerThePersonGaveOnV2(t *testi
 	}
 }
 
-func TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnswered(t *testing.T) {
+func TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnsweredAndOpen(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
 	asks := testserver.OpenApproveOnlyAsks(t, rig, testserver.ApproveV2)
@@ -82,6 +85,77 @@ func TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnswered(t *testing.T) {
 		if strings.Contains(read.Body.String(), `"state":"resolved"`) || strings.Contains(read.Body.String(), "by the approve-only token") {
 			t.Errorf("ask %s after the approve-only token's refused states = %s; want it unmoved", ask, read.Body.String())
 		}
+	}
+}
+
+func TestAnApproveOnlyTokenTakesBackItsApprovalAndNoAnswerOfAnotherAsk(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	asks := testserver.OpenApproveOnlyAsks(t, rig, testserver.ApproveV2)
+	answered := func(token, ask, selected string) model.AskAnswer {
+		t.Helper()
+		response := rig.Serve(testserver.ApproveV2.Answering(t, rig, token, ask, []string{selected}, ""))
+		if response.Code != http.StatusOK {
+			t.Fatalf("the answer %s of ask %s = %d %s; want 200", selected, ask, response.Code, response.Body.String())
+		}
+		written := apitest.DecodeBody[displaymodel.AskWriteV2](t, response)
+		if written.Answer == nil {
+			t.Fatalf("the answer %s of ask %s wrote no answer: %s", selected, ask, response.Body.String())
+		}
+		return written.Answer.AskAnswer
+	}
+	takeBack := func(ask, key string, answer model.AskAnswer) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.Caller.Presenting(t, http.MethodPut, testserver.ApproveV2.Prefix+"/asks/"+ask+"/state", rig.ApproveOnly, map[string]any{
+			"state": "open", "expected_answer_at": apiform.Timestamp(answer.At),
+		})
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		return rig.Serve(request)
+	}
+
+	approval := answered(rig.ApproveOnly, asks.Approval, "Approve")
+	if read := apitest.ReadApproval(t, rig.Handler, asks.Document).Approval; read == nil || read.State != "approved" {
+		t.Fatalf("after the approve-only token's approval, the document's approval reads %+v; want approved", read)
+	}
+	for _, name := range []string{"take-back", "repeat of the take-back"} {
+		response := takeBack(asks.Approval, "", approval)
+		if response.Code != http.StatusOK {
+			t.Fatalf("the approve-only token's %s of its approval = %d %s; want 200", name, response.Code, response.Body.String())
+		}
+		if got := apitest.DecodeBody[displaymodel.AskWriteV2](t, response); got.ID != asks.Approval || got.State != "open" || got.Answer != nil {
+			t.Fatalf("after the approve-only token's %s, the approval request %s is %s with answer %+v; want it open with no answer", name, got.ID, got.State, got.Answer)
+		}
+	}
+	if read := apitest.ReadApproval(t, rig.Handler, asks.Document).Approval; read == nil || read.State != "awaiting" ||
+		read.AskID == nil || *read.AskID != asks.Approval || read.Version != nil {
+		t.Errorf("after the approve-only token's take-back, the document's approval reads %+v; want the request %s awaiting with no standing review", read, asks.Approval)
+	}
+
+	answer := answered(rig.Person, asks.Question, "No")
+	if refused := takeBack(asks.Question, "", answer); !refusedAsApproveOnly(refused) {
+		t.Errorf("the approve-only token's take-back of its person's answer of a question ask = %d %s; want 403 %s", refused.Code, refused.Body.String(), contracts.DispatchApproveOnlyToken)
+	}
+	const key = "question-take-back"
+	if refused := takeBack(asks.Question, key, answer); !refusedAsApproveOnly(refused) || apitest.Replayed(refused) {
+		t.Errorf("the approve-only token's keyed take-back of its person's answer of a question ask = %d %s (replayed %v); want 403 %s, not replayed",
+			refused.Code, refused.Body.String(), apitest.Replayed(refused), contracts.DispatchApproveOnlyToken)
+	}
+	var claimed int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&claimed); err != nil {
+		t.Fatal(err)
+	}
+	if claimed != 0 {
+		t.Errorf("the refused keyed take-back claimed %d keys; want none", claimed)
+	}
+	read := readAskAsPerson(t, rig, asks.Question)
+	if state := apitest.DecodeBody[struct {
+		Ask struct {
+			State string `json:"state"`
+		} `json:"ask"`
+	}](t, read).Ask.State; read.Code != http.StatusOK || state != "answered" {
+		t.Errorf("the question after the approve-only token's refused take-backs = %d %s; want 200, still answered", read.Code, read.Body.String())
 	}
 }
 

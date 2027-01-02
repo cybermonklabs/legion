@@ -208,7 +208,7 @@ function TreeTakeBack({
             data-ask-take-back=""
             onClick={control.press}
             onClickCapture={focusPressed}
-            pending={control.pending}
+            pending={control.pending || control.held}
           >
             {control.pending ? ASK_RECORD_WORDS.taking_back : control.label}
           </Button>

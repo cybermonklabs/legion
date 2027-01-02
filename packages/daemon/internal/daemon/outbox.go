@@ -3096,7 +3096,18 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return r.tellTakenBack(ctx, row, payload, first, architect)
 		}
 	}
+	sending := payload.NamesKept()
+	if sending {
+		if err := r.keptSending(ctx, row, payload, true); err != nil {
+			return err
+		}
+	}
 	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
+	if sending && published != nil && !errors.As(published, new(*notify.UndecidedError)) {
+		if err := r.keptSending(ctx, row, payload, false); err != nil {
+			return err
+		}
+	}
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row, *payload.OwnerStep, told, architect, taken); err != nil {
 			return err
@@ -3108,7 +3119,45 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	return r.tellTakenBack(ctx, row, payload, first, architect)
 }
 
+// keptSending marks the catch-up of row as sent before its publish (record.KeptSendingSource), or forgets the
+// mark once the answer to the publish says that no session received it.
+func (r *outbox) keptSending(ctx context.Context, row record.OutboxRow, payload record.Notice, sent bool) error {
+	_, key := payload.Published(row.ID)
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if !sent {
+			return record.ForgetKeptSending(ctx, tx, key)
+		}
+		_, err := r.records.MarkProcessed(ctx, tx, record.KeptSendingSource, key)
+		return err
+	}); err != nil {
+		return fmt.Errorf("record whether the catch-up of outbox row %d was sent: %w", row.ID, err)
+	}
+	return nil
+}
+
+// sessionRoleMessage sends payload to the one session it names, whichever session holds its role now, and
+// keeps it for that session while the session is away. A send the listener refuses finishes undelivered.
+func (r *outbox) sessionRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
+	if r.reportSender == nil {
+		return fmt.Errorf("role message for %s to the session %s: the executor has no Envoy sender", payload.Role, payload.Session)
+	}
+	err := r.reportSender(ctx, notify.Message{Target: payload.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+		Text: payload.Body, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt)})
+	if errors.Is(err, notify.ErrRefused) {
+		r.log.Warn("outbox role message finished undelivered: the listener refused the send to the session it names",
+			"row", row.ID, "issue", row.Issue, "role", payload.Role, "session", payload.Session, "error", err)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("send the role message for %s to the session %s: %w", payload.Role, payload.Session, err)
+	}
+	return nil
+}
+
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
+	if payload.Session != "" {
+		return r.sessionRoleMessage(ctx, row, payload)
+	}
 	if r.notices == nil {
 		return errors.New("role message executor has no Envoy publisher")
 	}

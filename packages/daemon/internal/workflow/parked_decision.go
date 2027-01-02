@@ -69,7 +69,7 @@ func (e *Engine) forgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, fact in
 	if len(documents) == 0 && fact.Artifact != "" {
 		documents = []string{fact.Artifact}
 	}
-	forgotten, err := e.store.ForgetWithdrawnApproval(ctx, tx, fact.Key, documents, *fact.WithdrawnAnswerAt)
+	withdrawal, err := e.store.ForgetWithdrawnApproval(ctx, tx, fact.Key, fact.Ask, documents, *fact.WithdrawnAnswerAt)
 	if err != nil {
 		return err
 	}
@@ -78,6 +78,12 @@ func (e *Engine) forgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, fact in
 			return err
 		}
 	}
+	for _, unmatched := range withdrawal.Unmatched {
+		e.warnOnCommit(ctx, "workflow: a take-back could not be matched to an approval the daemon kept before it recorded which answer gave it, so that approval stays",
+			"issue", fact.Key, "ask", fact.Ask, "answer_at", *fact.WithdrawnAnswerAt, "step", unmatched.Step.OrSpec(),
+			"artifact", unmatched.Artifact, "approved", unmatched.Approved, "latest", unmatched.Latest)
+	}
+	forgotten := withdrawal.Forgotten
 	if forgotten.Approved == 0 {
 		return nil
 	}
@@ -113,7 +119,7 @@ func ParkedDecisionTask(ctx context.Context, tx pgx.Tx, store record.Store, step
 		return "", nil, err
 	}
 	if approval.Approved > 0 {
-		withdrawn, err := store.KeptApprovalWithdrawn(ctx, tx, root.Key, approval)
+		withdrawn, err := store.KeptApprovalWithdrawn(ctx, tx, approval)
 		if err != nil {
 			return "", nil, err
 		}

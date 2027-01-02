@@ -221,19 +221,17 @@ function treeRow(page: Page, id: string): Locator {
   return page.locator(`[data-tree-row="${id}"]`);
 }
 
-async function proposeUnder(key: string, under: string, text: string): Promise<string> {
+async function moveToTop(key: string, askId: string): Promise<void> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
-    body: JSON.stringify({ ops: [{ kind: "requirement", op: "create", text, under }] }),
+    body: JSON.stringify({
+      ops: [{ node: `dispatch://${key}/ask/${askId}`, op: "move", under: `dispatch://${key}` }],
+    }),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
   });
-  expect(response.ok, `a requirement under ${under}: ${await response.clone().text()}`).toBe(true);
-  const { nodes } = (await response.json()) as {
-    readonly nodes: readonly { readonly address: string }[];
-  };
-  const [written] = nodes;
-  if (written === undefined) throw new Error("the operation wrote no node");
-  return written.address.replace(/^dispatch:\/\//, "");
+  expect(response.ok, `the move of ${askId} to the top: ${await response.clone().text()}`).toBe(
+    true
+  );
 }
 
 async function listedOrder(key: string, askId: string): Promise<readonly string[]> {
@@ -833,92 +831,122 @@ for (const width of WIDTHS) {
 }
 
 const TREE_APPROVALS = [
-  {
-    label: "Take back approval",
-    selected: "Approve",
-    state: "approved",
-    taken: "Approval taken back",
-    width: 1440,
-  },
-  {
-    label: "Take back change request",
-    selected: "Request changes",
-    state: "changes_requested",
-    taken: "Change request taken back",
-    width: 390,
-  },
+  { selected: "Approve", way: "row menu", width: 1440 },
+  { selected: "Approve", way: "Edit in the row menu", width: 390 },
+  { selected: "Request changes", way: "e", width: 1440 },
+  { selected: "Request changes", way: "row menu", width: 390 },
 ] as const;
 
-for (const { label, selected, state, taken, width } of TREE_APPROVALS) {
+const APPROVAL_TAKE_BACK = {
+  Approve: { label: "Take back approval", state: "approved", taken: "Approval taken back" },
+  "Request changes": {
+    label: "Take back change request",
+    state: "changes_requested",
+    taken: "Change request taken back",
+  },
+} as const;
+
+async function answeredApproval(
+  title: string,
+  selected: keyof typeof APPROVAL_TAKE_BACK
+): Promise<{ readonly askId: string; readonly documentId: string; readonly key: string }> {
+  await seedProject();
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: PROJECT,
+    spec: "The rollout plan.",
+    title,
+  });
+  const { ask } = withOpenedAsk(
+    await requestApproval(issue.primary_artifact_id, {}, APPROVAL_SESSION)
+  );
+  await answerAsk(ask.id, {
+    expected_edited_at: ask.edited_at ?? null,
+    selected: [selected],
+    text: APPROVAL_NOTE,
+  });
+  await expect
+    .poll(
+      async () => (await getArtifact(issue.primary_artifact_id, { login: "alice" })).approval?.state
+    )
+    .toBe(APPROVAL_TAKE_BACK[selected].state);
+  return { askId: ask.id, documentId: issue.primary_artifact_id, key: issue.key };
+}
+
+async function expectTakenBack(askId: string, documentId: string): Promise<void> {
+  await expect
+    .poll(async () => {
+      const read = await getAsk(askId);
+      return {
+        answer: read.ask.answer,
+        state: read.ask.state,
+        takenBack: (read.answers ?? []).map((entry) => entry.withdrawn_at !== undefined),
+      };
+    })
+    .toEqual({ answer: null, state: "open", takenBack: [true] });
+  await expect
+    .poll(async () => (await getArtifact(documentId, { login: "alice" })).approval?.state)
+    .toBe("awaiting");
+}
+
+for (const { selected, way, width } of TREE_APPROVALS) {
+  const { label, taken } = APPROVAL_TAKE_BACK[selected];
   const phone = width === 390 ? " @phone" : "";
-  test(`in the tree at ${width} px the person who answered ${selected} on an approval request takes it back, which opens the request again with nothing picked, the note back in its box and the document awaiting approval${phone}`, async ({
+  // SLOW(>=2s): the row seeds an issue, an approval request and its answer, moves the request, and reads the server after each step.
+  test(`in the tree at ${width} px an approval request moved to the top of the issue is listed, and the person who answered ${selected} takes it back through ${way}, which opens the request again with nothing picked, the note back in its box and the document awaiting approval${phone}`, async ({
     browser,
   }, testInfo) => {
-    await seedProject();
-    const issue = await createIssue({
-      assignee: "alice",
-      force: true,
-      project: PROJECT,
-      spec: "The rollout plan.",
-      title: "Rollout approval in the tree",
-    });
-    const { ask } = withOpenedAsk(
-      await requestApproval(issue.primary_artifact_id, {}, APPROVAL_SESSION)
+    const { askId, documentId, key } = await answeredApproval(
+      "Rollout approval in the tree",
+      selected
     );
-    await answerAsk(ask.id, {
-      expected_edited_at: ask.edited_at ?? null,
-      selected: [selected],
-      text: APPROVAL_NOTE,
-    });
-    const requirement = await proposeUnder(
-      issue.key,
-      `dispatch://${issue.key}/ask/${ask.id}`,
-      "The rollout waits for the audit."
-    );
-    await expect
-      .poll(
-        async () =>
-          (await getArtifact(issue.primary_artifact_id, { login: "alice" })).approval?.state
-      )
-      .toBe(state);
+    expect(
+      await listedOrder(key, askId),
+      "a request with no place and nothing under it is not listed"
+    ).toEqual([]);
+    await moveToTop(key, askId);
+    expect(await listedOrder(key, askId), "the move gives the request its place").toEqual([
+      "ask answered",
+    ]);
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
       await page.setViewportSize({ height: 900, width });
-      await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
-      const answer = treeRow(page, `ask/${ask.id}/answer`);
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const answer = treeRow(page, `ask/${askId}/answer`);
       await expect(answer).toBeVisible();
-      expect(await treeLevels(page, [`ask/${ask.id}`, requirement])).toEqual([1, 3]);
-      expect(await listedOrder(issue.key, ask.id)).toEqual(["ask answered", "requirement"]);
-      if (width === 390) {
+      expect(await treeLevels(page, [`ask/${askId}`, `ask/${askId}/answer`])).toEqual([1, 2]);
+      if (way === "row menu") {
         await answer.getByRole("button", { name: "Menu of this row" }).click();
-        await page.getByRole("menuitem", { name: /^Edit/ }).click();
+        await expect(page.getByRole("menuitem", { name: /^Edit/ })).toBeVisible();
+        await testInfo.attach(`tree-${selected}-menu-${width}`, {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+        await page.getByRole("menuitem", { name: label }).click();
       } else {
-        await answer.click();
-        await page.keyboard.press("e");
+        if (way === "e") {
+          await answer.click();
+          await page.keyboard.press("e");
+        } else {
+          await answer.getByRole("button", { name: "Menu of this row" }).click();
+          await page.getByRole("menuitem", { name: /^Edit/ }).click();
+        }
+        const form = answer.locator(`[data-tree-answering="${askId}"]`);
+        const takeBack = form.getByRole("button", { name: label });
+        await expect(takeBack).toBeFocused();
+        await expect(form.getByRole("radio")).toHaveCount(0);
+        await testInfo.attach(`tree-${selected}-form-${width}`, {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
+        await takeBack.click();
       }
-      const form = answer.locator(`[data-tree-answering="${ask.id}"]`);
-      const takeBack = form.getByRole("button", { name: label });
-      await expect(takeBack).toBeFocused();
-      await expect(form.getByRole("radio")).toHaveCount(0);
-      await testInfo.attach(`tree-${selected}-${width}`, {
-        body: await page.screenshot(),
-        contentType: "image/png",
-      });
 
-      await takeBack.click();
-      await expect
-        .poll(async () => {
-          const read = await getAsk(ask.id);
-          return {
-            answer: read.ask.answer,
-            state: read.ask.state,
-            takenBack: (read.answers ?? []).map((entry) => entry.withdrawn_at !== undefined),
-          };
-        })
-        .toEqual({ answer: null, state: "open", takenBack: [true] });
+      await expectTakenBack(askId, documentId);
       await expect(answer).toHaveCount(0);
-      const question = treeRow(page, `ask/${ask.id}`).locator("[data-tree-answering]");
+      const question = treeRow(page, `ask/${askId}`).locator("[data-tree-answering]");
       const field = question.locator("[data-ask-answer]");
       await expect(field).toBeFocused();
       await expect(field).toHaveValue(APPROVAL_NOTE);
@@ -929,22 +957,73 @@ for (const { label, selected, state, taken, width } of TREE_APPROVALS) {
         body: await page.screenshot(),
         contentType: "image/png",
       });
-      expect(await treeLevels(page, [`ask/${ask.id}`, requirement])).toEqual([1, 2]);
-      expect(await listedOrder(issue.key, ask.id)).toEqual(["ask open", "requirement"]);
+      expect(await treeLevels(page, [`ask/${askId}`])).toEqual([1]);
+      expect(await listedOrder(key, askId)).toEqual(["ask open"]);
 
       const ledger = await listMyAnswers({}, { login: "alice" });
       const rows = (ledger.rows ?? []).filter(
-        (row) => row.ask_id === ask.id && row.kind === "answer"
+        (row) => row.ask_id === askId && row.kind === "answer"
       );
       expect(rows.map((row) => [row.current, row.withdrawn_at !== undefined])).toEqual([
         [false, true],
       ]);
-      await expect
-        .poll(
-          async () =>
-            (await getArtifact(issue.primary_artifact_id, { login: "alice" })).approval?.state
-        )
-        .toBe("awaiting");
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+const CHIP_TAKE_BACKS = [
+  { selected: "Approve", width: 1280 },
+  { selected: "Request changes", width: 390 },
+] as const;
+
+for (const { selected, width } of CHIP_TAKE_BACKS) {
+  const { label } = APPROVAL_TAKE_BACK[selected];
+  const phone = width === 390 ? " @phone" : "";
+  // SLOW(>=2s): the row seeds an issue, an approval request and its answer, and reads the server after the take-back.
+  test(`on the issue page at ${width} px the person who answered ${selected} takes it back from the approval chip, a second open page draws the document awaiting approval with no reload, and Request changes opens with the note back in its reason${phone}`, async ({
+    browser,
+  }, testInfo) => {
+    const { askId, documentId, key } = await answeredApproval("Rollout approval chip", selected);
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const other = await alice.newPage();
+      for (const each of [page, other]) {
+        await each.setViewportSize({ height: 900, width });
+        await each.goto(`/issues/${key}`);
+      }
+      const state = page.getByTestId("issue-state");
+      const otherState = other.getByTestId("issue-state");
+      const takeBack = state.getByRole("button", { name: label });
+      await expect(takeBack).toBeVisible();
+      await expect(otherState.getByRole("button", { name: label })).toBeVisible();
+      await testInfo.attach(`chip-${selected}-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+
+      await takeBack.click();
+      await expectTakenBack(askId, documentId);
+      await expect(state.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
+      await expect(
+        otherState.getByRole("button", { name: "Awaiting approval" }),
+        "the second page reads the document's approval again on the take-back"
+      ).toBeVisible();
+      await expect(otherState.getByRole("button", { name: label })).toHaveCount(0);
+      await testInfo.attach(`chip-${selected}-second-page-${width}`, {
+        body: await other.screenshot(),
+        contentType: "image/png",
+      });
+
+      await state.getByRole("button", { exact: true, name: "Request changes" }).click();
+      const reason = page.getByRole("dialog", { name: "Request changes" }).getByLabel("Reason");
+      await expect(reason).toHaveValue(APPROVAL_NOTE);
+      await testInfo.attach(`chip-${selected}-request-changes-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
     } finally {
       await alice.close();
     }

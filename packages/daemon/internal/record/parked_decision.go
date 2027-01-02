@@ -110,11 +110,21 @@ type QueuedChanges struct {
 	Notice Notice
 }
 
+// KeptApproval names an approval of a root's document that the daemon keeps for the root's next start. AnswerAt
+// and Ask name the answer that gave it, as the daemon recorded them: an approval kept before the daemon recorded
+// them names no answer, and Ask is empty where the answer answered no approval request.
 type KeptApproval struct {
 	Step     DesignStep `json:"step,omitempty"`
 	Artifact string     `json:"artifact,omitempty"`
 	Approved int        `json:"approved,omitempty"`
 	Latest   int        `json:"latest,omitempty"`
+	AnswerAt time.Time  `json:"answer_at,omitzero"`
+	Ask      string     `json:"ask,omitempty"`
+}
+
+// NamesAnswer says that the approval names the answer that gave it.
+func (a KeptApproval) NamesAnswer() bool {
+	return !a.AnswerAt.IsZero()
 }
 
 type KeptDecisions struct {

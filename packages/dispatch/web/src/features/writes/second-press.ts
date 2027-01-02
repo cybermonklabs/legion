@@ -1,5 +1,5 @@
 import { notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { inboxKey } from "../../api/queries";
 import {
@@ -21,7 +21,14 @@ const PUT_IN_WITHOUT_A_KEY: ReadonlySet<string> = new Set([
   "insertReplacementText",
 ]);
 
-export type PressAction = "answer" | "approve" | "ask reply" | "decline" | "reply" | "retry";
+export type PressAction =
+  | "answer"
+  | "approve"
+  | "ask reply"
+  | "decline"
+  | "reply"
+  | "retry"
+  | "take back";
 
 export interface HeldPress {
   readonly action: PressAction;
@@ -36,6 +43,7 @@ const NAMES_THE_VERSION: Record<PressAction, boolean> = {
   decline: false,
   reply: false,
   retry: false,
+  "take back": false,
 };
 
 type Act = { readonly on?: Element | undefined } & (
@@ -77,11 +85,17 @@ interface Seen {
   readonly by: Run | undefined;
 }
 
+interface Landed {
+  readonly action?: PressAction | undefined;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
 interface Presses {
   down?: Act | undefined;
   fading?: boolean;
   held?: HeldPress | undefined;
   readonly heard: Set<() => void>;
+  readonly landed: Map<string, Landed>;
   readonly refused: Map<string, { readonly version: string | null }>;
   run?: Run | undefined;
   sent?:
@@ -127,7 +141,7 @@ function isSameAct(first: Act, second: Act): boolean {
 function pressesIn(queryClient: QueryClient): Presses {
   const known = pressesOf.get(queryClient);
   if (known !== undefined) return known;
-  const presses: Presses = { heard: new Set(), refused: new Map() };
+  const presses: Presses = { heard: new Set(), landed: new Map(), refused: new Map() };
   pressesOf.set(queryClient, presses);
   const note = (act: Act): void => {
     const { run } = presses;
@@ -429,10 +443,26 @@ export interface AskSubmitGuard extends Omit<SubmitGuard, "guard" | "retryLast">
   guard: (action: PressAction, fn: () => void) => boolean;
   press: (action: PressAction, fn: () => void) => void;
   retryLast: (action: PressAction, mutation: RetryableMutation) => boolean;
-  /** For SECOND_PRESS_MS after a write of this item settles, landed or refused, a press of another
-   *  action would be taken for a second press of the first: true for those actions, whose controls
-   *  the card holds, busy, until then. */
-  readonly holds: (action: PressAction) => boolean;
+  /** One write at a time, with no test for a second press, for a control that draws no held-press
+   *  words and is held, busy, while holds(action) says so; like a guarded write, it starts the
+   *  card's hold as it settles (release). */
+  send: (action: PressAction, fn: () => void) => boolean;
+  /** For SECOND_PRESS_MS after a write of this item settles, landed or refused, whichever guard of
+   *  the item sent it, a press of another action would be taken for a second press of the first:
+   *  true for those actions, and, asked of no action, for a control that writes nothing; the card
+   *  holds their controls, busy, until then. */
+  readonly holds: (action?: PressAction) => boolean;
+}
+
+function holdAfterWrite(presses: Presses, item: string, action: PressAction | undefined): void {
+  clearTimeout(presses.landed.get(item)?.timer);
+  const timer = setTimeout(() => {
+    if (presses.landed.get(item)?.timer !== timer) return;
+    presses.landed.delete(item);
+    for (const heard of presses.heard) heard();
+  }, SECOND_PRESS_MS);
+  presses.landed.set(item, { action, timer });
+  for (const heard of presses.heard) heard();
 }
 
 export function useAskSubmitGuard(
@@ -444,9 +474,8 @@ export function useAskSubmitGuard(
   const readHeld = useCardReadHold();
   const submitGuard = useSubmitGuard();
   const press = useItemPresses(askId, held, version, documents);
-  const [landed, setLanded] = useState<{ readonly action?: PressAction | undefined }>();
-  const settled = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(settled.current), []);
+  const presses = pressesIn(useQueryClient());
+  const landed = useSyncExternalStore(useHeard(presses), () => presses.landed.get(askId));
   const guarded = useMemo(() => {
     const guard = (action: PressAction, fn: () => void) =>
       !readHeld() && !press.isSecond(action) && submitGuard.guard(() => press.send(action, fn));
@@ -456,23 +485,23 @@ export function useAskSubmitGuard(
       release: () => {
         submitGuard.release();
         const write = press.restart();
-        if (write === undefined) return;
-        setLanded(write);
-        clearTimeout(settled.current);
-        settled.current = setTimeout(() => setLanded(undefined), SECOND_PRESS_MS);
+        if (write !== undefined) holdAfterWrite(presses, askId, write.action);
       },
       press: (action: PressAction, fn: () => void) => {
         if (!readHeld()) press.press(action, fn);
       },
+      send: (action: PressAction, fn: () => void) =>
+        !readHeld() && submitGuard.guard(() => press.send(action, fn)),
       cancelled: press.cancelled,
       retryLast: (action: PressAction, { retry, variables }: RetryableMutation) =>
         variables !== undefined && guard(action, retry),
     };
-  }, [press, readHeld, submitGuard]);
+  }, [askId, press, presses, readHeld, submitGuard]);
   return useMemo(
     () => ({
       ...guarded,
-      holds: (action: PressAction) => landed !== undefined && landed.action !== action,
+      holds: (action?: PressAction) =>
+        landed !== undefined && (action === undefined || landed.action !== action),
     }),
     [guarded, landed]
   );

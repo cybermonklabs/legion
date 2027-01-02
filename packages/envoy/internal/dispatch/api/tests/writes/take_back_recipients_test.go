@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package rest_test
+package writes_test
 
 import (
 	"context"

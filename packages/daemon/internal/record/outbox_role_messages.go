@@ -8,8 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+// RoleMessage is a message to the session that holds Role. Session, where set, names the one session that the
+// message goes to instead: the session that received what the message corrects, whichever session holds Role now.
 type RoleMessage struct {
 	Role     string            `json:"role"`
+	Session  string            `json:"session,omitempty"`
 	Body     string            `json:"body"`
 	Conflict *ConflictDelivery `json:"conflict,omitempty"`
 }

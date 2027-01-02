@@ -358,7 +358,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 func (r *outbox) keptAfterTakeBack(ctx context.Context, tx pgx.Tx, kept record.KeptDecisions) (record.KeptDecisions, error) {
 	standing := record.KeptDecisions{KeptApproval: kept.KeptApproval}
 	if kept.Approved > 0 {
-		withdrawn, err := r.records.KeptApprovalWithdrawn(ctx, tx, "", kept.KeptApproval)
+		withdrawn, err := r.records.KeptApprovalWithdrawn(ctx, tx, kept.KeptApproval)
 		if err != nil {
 			return record.KeptDecisions{}, err
 		}
@@ -378,6 +378,12 @@ func (r *outbox) keptAfterTakeBack(ctx context.Context, tx pgx.Tx, kept record.K
 	return standing, nil
 }
 
+// replaceCatchUpAfterTakeBack finishes the catch-up of row, whose saved first publish names an answer that was
+// taken back since, and queues a fresh catch-up in its place, where nothing says that the saved publish reached a
+// session. Where a publish of it was sent and its answer was not recorded (record.KeptSendingSource), a session can
+// have received it, so it answers false and the caller publishes the same bytes again under the same key: the side
+// answers the repeat from the copy it keeps, with the session that received it, and that session is told that the
+// answer no longer stands. Telling twice is a lesser fault than a correction lost.
 func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.OutboxRow, queued record.Notice, first record.FirstPublish) (bool, error) {
 	var pinned markedNotice
 	if err := json.Unmarshal([]byte(first.Payload), &pinned); err != nil {
@@ -395,9 +401,13 @@ func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.Out
 		return false, err
 	}
 	_, key := queued.Published(row.ID)
+	var sending bool
 	err = r.writeSettlement(ctx, row.Issue, row.ID, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil || told {
+			return err
+		}
+		if sending, err = r.records.Processed(ctx, tx, record.KeptSendingSource, key); err != nil || sending {
 			return err
 		}
 		if err := record.LockCatchUps(ctx, tx, row.Issue); err != nil {
@@ -431,6 +441,11 @@ func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.Out
 		}
 		return workflow.QueueCatchUp(ctx, tx, r.records, r.gatedSteps, *issue, launch, relaunch, r.now().UTC())
 	})
+	if err == nil && sending {
+		r.log.Info("outbox catch-up publishes its saved bytes again under its key: an earlier publish of it may have reached a session, "+
+			"and an answer it names was taken back since", "row", row.ID, "issue", row.Issue, "key", first.DedupeKey)
+		return false, nil
+	}
 	return true, err
 }
 
@@ -438,9 +453,10 @@ func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.Out
 // named in first and that stopped standing after the catch-up's check read it: a person took the answer back,
 // or Dispatch opened the ask again. The catch-up has said it, and a sent notice cannot be recalled. Dispatch
 // tells the opening only to the sessions that it told the answer to, and here the daemon told it, so the
-// daemon tells the opening too. What still stands is recorded as told to architect, so that the intake of a
-// later take-back tells it (record.TellTakenBack). A catch-up that was not told, or that nobody read, tells
-// nothing.
+// daemon tells the opening too, to the session that received the catch-up where the daemon recorded it, whichever
+// session holds the architect's role by then. What still stands is recorded as told to architect and that session,
+// so that the intake of a later take-back tells it (record.TellTakenBack). A catch-up that was not told, or that
+// nobody read, tells nothing.
 func (r *outbox) tellTakenBack(ctx context.Context, row record.OutboxRow, payload record.Notice, first record.FirstPublish, architect claim.Token) error {
 	var pinned markedNotice
 	if err := json.Unmarshal([]byte(first.Payload), &pinned); err != nil {
@@ -451,6 +467,7 @@ func (r *outbox) tellTakenBack(ctx context.Context, row record.OutboxRow, payloa
 	}
 	_, key := payload.Published(row.ID)
 	var opened record.KeptDecisions
+	var session string
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		opened = record.KeptDecisions{}
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
@@ -460,18 +477,21 @@ func (r *outbox) tellTakenBack(ctx context.Context, row record.OutboxRow, payloa
 		if unread, err := r.records.Processed(ctx, tx, record.KeptUnreadSource, key); err != nil || unread {
 			return err
 		}
-		opened, err = record.TellTakenBackOfCatchUp(ctx, tx, r.records, row.Issue, key, string(architect), *pinned.CatchUp.Kept, r.now())
+		if session, err = record.KeptToldSession(ctx, tx, key); err != nil {
+			return err
+		}
+		opened, err = record.TellTakenBackOfCatchUp(ctx, tx, r.records, row.Issue, key, string(architect), session, *pinned.CatchUp.Kept, r.now())
 		return err
 	}); err != nil {
 		return fmt.Errorf("tell %s that a decision the catch-up of outbox row %d named no longer stands: %w", architect, row.ID, err)
 	}
 	for _, mark := range opened.Decisions {
 		r.log.Info("outbox catch-up named a decision that no longer stands: its architect is told", "row", row.ID, "issue", row.Issue,
-			"architect", architect, "ref", mark.Ref, "decision", mark.Decision)
+			"architect", architect, "session", session, "ref", mark.Ref, "decision", mark.Decision)
 	}
 	if opened.Approved > 0 {
 		r.log.Info("outbox catch-up named an approval that no longer stands: its architect is told", "row", row.ID, "issue", row.Issue,
-			"architect", architect, "step", opened.Step.OrSpec(), "artifact", opened.Artifact, "approved", opened.Approved)
+			"architect", architect, "session", session, "step", opened.Step.OrSpec(), "artifact", opened.Artifact, "approved", opened.Approved)
 	}
 	return nil
 }

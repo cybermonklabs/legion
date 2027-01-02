@@ -197,6 +197,10 @@ type eventRecipient struct {
 	Batched bool `json:"-"`
 
 	try *roleTry
+	// holder is the session that a role's copy reached through this batch's forward, which the record
+	// writes in the row's holder (recordBatch, roleTries). It is empty for a session's row, and for a role
+	// whose copy the batch kept, skipped or did not reach, or whose holder the role service did not name.
+	holder string
 }
 
 func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {

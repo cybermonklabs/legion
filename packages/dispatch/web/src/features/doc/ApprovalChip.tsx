@@ -48,7 +48,7 @@ import {
 import { mayTakeBackAnswer } from "../ask-body/answer-change";
 import { ASK_RECORD_WORDS } from "../ask-body/ask-body-words";
 import { MentionField } from "../conversation/MentionField";
-import { putBackTakenWords } from "../inbox/answer-drafts";
+import { clearAnswerDraft, putBackTakenWords, useTakenBackWords } from "../inbox/answer-drafts";
 import { withRefusalReason } from "../inbox/answer-failure";
 import { useTakeBackAnswer } from "../inbox/take-back-answer";
 import { AgentName } from "../refs/AgentName";
@@ -465,7 +465,7 @@ function RequestReviewTakeBackControl({
           data-ask-take-back=""
           onClick={control.press}
           onClickCapture={focusPressed}
-          pending={control.pending}
+          pending={control.pending || control.held}
           size={size}
         >
           {control.pending ? ASK_RECORD_WORDS.taking_back : control.label}
@@ -511,7 +511,13 @@ function RequestReviewTakeBack({
 function requestReviewOf(
   approval: ArtifactApproval
 ): { readonly askId: string; readonly by: Actor } | undefined {
-  if (approval.state !== "approved" && approval.state !== "changes_requested") return undefined;
+  if (
+    approval.state !== "approved" &&
+    approval.state !== "changes_requested" &&
+    approval.state !== "stale"
+  ) {
+    return undefined;
+  }
   const { ask_id: askId, by } = approval;
   if (askId === undefined || askId === "" || by?.kind !== "user") return undefined;
   return { askId, by };
@@ -535,6 +541,7 @@ interface DocumentReview {
   readonly input: CreateArtifactReviewInput;
   readonly refusalKey: string;
   readonly at?: FormRefusalPress;
+  readonly note?: { readonly askId: string; readonly words: string };
 }
 
 function approves(body: unknown): boolean {
@@ -570,6 +577,9 @@ export function ApprovalChip({
   const tooltips = useTooltips();
   const page = usePageWords();
   const drawnVersions = useDrawn(formRefusalVersions);
+  const requestAskId = approval?.ask_id ?? "";
+  const takenBackNote = useTakenBackWords(requestAskId);
+  const requestNote = requestAskId === "" ? undefined : takenBackNote;
 
   const review = useKeyedWrite({
     about: ({ at }: DocumentReview) => at?.versions,
@@ -620,9 +630,10 @@ export function ApprovalChip({
         void queryClient.invalidateQueries({ queryKey });
       }
     },
-    onSuccess: (_result, { artifact: reviewed, at, refusalKey }) => {
+    onSuccess: (_result, { artifact: reviewed, at, note, refusalKey }) => {
       setFormRefusal(refusalKey, undefined);
       settlePress(at);
+      if (note !== undefined) clearAnswerDraft(note.askId, note.words);
       if (page === null) setChangesFor(undefined);
       onReviewed?.();
       const rereads = reviewReadKeys(reviewed).map((queryKey) =>
@@ -935,8 +946,8 @@ export function ApprovalChip({
           error={changeRequestRefused ? review.error : null}
           initialReason={
             formRefusal?.changesReason === undefined
-              ? keptReason
-              : withRefusalReason(formRefusal.changesReason, keptReason ?? "")
+              ? (keptReason ?? requestNote)
+              : withRefusalReason(formRefusal.changesReason, keptReason ?? requestNote ?? "")
           }
           issueKey={artifact.issue_key ?? undefined}
           late={review.late}
@@ -956,6 +967,9 @@ export function ApprovalChip({
               review.mutate({
                 artifact,
                 input: { reason, state: "changes_requested", version: changesFor },
+                ...(requestNote === undefined
+                  ? {}
+                  : { note: { askId: requestAskId, words: requestNote } }),
                 refusalKey: formRefusalKey,
               });
             })

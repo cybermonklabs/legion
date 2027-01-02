@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 
-import { outsideAskCard } from "./ask-card";
+import { nearestAskCard, outsideAskCard, registerAskCardPart, sendsFromFocus } from "./ask-card";
 
 const drawn: HTMLElement[] = [];
 
@@ -93,4 +93,34 @@ test.each([
 ])("a key on a control in %s is the page's, so the list's keys reach it", (_place, controls) => {
   focusButtonIn(`<article data-ask-card="ask-1">${controls}${openBody("")}</article>`);
   expect(outsideAskCard()).toBe(true);
+});
+
+function treeRow(): { readonly card: HTMLElement; readonly reply: HTMLButtonElement } {
+  const box = document.createElement("div");
+  box.innerHTML =
+    `<article data-ask-card="ask-1">${openBody("")}</article>` +
+    '<span data-tree-answer-actions=""><button type="button">Reply</button></span>';
+  document.body.append(box);
+  drawn.push(box);
+  const card = box.querySelector<HTMLElement>("[data-ask-card]");
+  const reply = box.querySelector<HTMLButtonElement>("button");
+  if (card === null || reply === null) throw new Error("the row drew no card or no Reply");
+  reply.focus();
+  return { card, reply };
+}
+
+test("a key on a card's control drawn outside it, in a place the card keeps, is inside that card, and once the card lets the place go it is the page's", () => {
+  const { card, reply } = treeRow();
+  expect(outsideAskCard(), "before the card keeps the place").toBe(true);
+  expect(sendsFromFocus(card, reply)).toBe(false);
+  const slot = reply.parentElement;
+  if (slot === null) throw new Error("Reply has no place");
+  const letGo = registerAskCardPart(card, slot);
+  expect(outsideAskCard()).toBe(false);
+  expect(sendsFromFocus(card, reply)).toBe(true);
+  expect(nearestAskCard(reply)).toBe(card);
+  letGo();
+  expect(outsideAskCard()).toBe(true);
+  expect(sendsFromFocus(card, reply)).toBe(false);
+  expect(nearestAskCard(reply)).toBeNull();
 });

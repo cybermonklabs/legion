@@ -860,7 +860,7 @@ func (c *publishedCatchUp) tellsInItsOwnTree(root string) {
 		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{root}, c.clock)
 	})
 	row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, root, c.clock)
-	if err := c.runner.toldKept(c.t.Context(), root, record.OutboxKey(row.ID)); err != nil {
+	if err := c.runner.toldKept(c.t.Context(), root, record.OutboxKey(row.ID), ""); err != nil {
 		c.t.Fatalf("mark the catch-up of %s told: %v", root, err)
 	}
 	if err := c.runner.settleTold(c.t.Context(), row, notice); err != nil {

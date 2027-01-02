@@ -666,6 +666,34 @@ function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): vo
   }
 }
 
+/** The reads of every document an approval request names, with the reviews of each, when its
+ *  answer is taken back: the review that answer gave stops counting, so each document's approval
+ *  reads again in every tab, as it does in the tab that took the answer back. */
+function takenBackApprovalReads(event: DispatchEvent): RefreshTarget[] {
+  if (event.type !== "ask.opened" || event.payload.withdrawn_answer === undefined) return [];
+  const { approval } = event.payload;
+  if (approval === undefined) return [];
+  const named = (approval.documents ?? []).map((document) => document.artifact_id);
+  const ids = new Set(named.length > 0 ? named : [approval.artifact_id]);
+  const listsOne: RefreshCheck = (data) =>
+    rowsOf<Pick<Artifact, "id">>(data).some((document) => ids.has(document.id));
+  return [
+    ...[...ids].flatMap((id) => [
+      { queryKey: artifactReviewsQuery(id).queryKey },
+      { queryKey: ["artifact", id] },
+    ]),
+    {
+      queryKey: ["artifact-ref"],
+      when: (data) => {
+        const id = field(data, "id");
+        return typeof id === "string" && ids.has(id);
+      },
+    },
+    { queryKey: ["artifacts"], when: listsOne },
+    { matchesKey: (key) => key[2] === "artifacts", queryKey: ["project"], when: listsOne },
+  ];
+}
+
 function isAskEvent(event: DispatchEvent) {
   return (
     event.type === "ask.opened" ||
@@ -2150,6 +2178,7 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+  targets.push(...takenBackApprovalReads(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

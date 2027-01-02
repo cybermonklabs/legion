@@ -11,11 +11,21 @@ export function focusedName(control: Element, name: string): string | undefined 
   return document.activeElement === control ? name : document.activeElement?.tagName;
 }
 
-/** Waits, on the real clock, until control is free again: for SECOND_PRESS_MS after a write of a
- *  card settles, the card holds the controls of its other actions (AskSubmitGuard.holds). */
-export async function outlastTheWriteHold(control: () => Element): Promise<void> {
-  await waitFor(() => expect(control()).not.toHaveAttribute("aria-disabled"), {
-    timeout: SECOND_PRESS_MS + 1_000,
+/** How far past SECOND_PRESS_MS, on the real clock, outlastTheWriteHold lets a control stay held:
+ *  room for waitFor's polls and a busy machine, well short of a second hold. */
+export const WRITE_HOLD_MARGIN_MS = 250;
+
+/** Waits, on the real clock, until control loses `mark`, and fails if it still has it
+ *  WRITE_HOLD_MARGIN_MS past SECOND_PRESS_MS from the call: for SECOND_PRESS_MS after a write of a
+ *  card settles, the card holds the controls of its other actions busy (AskSubmitGuard.holds).
+ *  Call it once the write has settled; watch aria-busy where a refusal of its own may keep the
+ *  control disabled. */
+export async function outlastTheWriteHold(
+  control: () => Element,
+  mark: "aria-busy" | "aria-disabled" = "aria-disabled"
+): Promise<void> {
+  await waitFor(() => expect(control()).not.toHaveAttribute(mark), {
+    timeout: SECOND_PRESS_MS + WRITE_HOLD_MARGIN_MS,
   });
 }
 

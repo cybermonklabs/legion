@@ -421,12 +421,15 @@ test.each([
   ["main", null],
   ["page", "page"],
 ] as const)("Show diff in the %s palette is marked with %p", (palette, mark) => {
-  const view = draw(<DashboardAskBody ask={approvalAsk() as AskWithTrees} palette={palette} />);
+  const ask = approvalAsk() as AskWithTrees;
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const view = draw(<DashboardAskBody ask={ask} palette={palette} />);
   try {
     const show = within(view.container).getByRole("button", { name: "Show diff" });
     expect(show.getAttribute("data-palette")).toBe(mark);
   } finally {
     view.unmount();
+    getAsk.mockRestore();
   }
 });
 

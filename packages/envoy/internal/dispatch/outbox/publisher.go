@@ -1327,7 +1327,10 @@ type recordedEvents struct {
 
 // recordBatch's row of a role also takes the end of the try that the batch opened (openRoleTries), which $34 names by
 // its time. Another time there is a later holder's open try, and stays. A copy that the batch did not try has its first
-// try taken back. Where the write fails, the batch's tries stay open, and count as doubts.
+// try taken back. Where the write fails, the batch's tries stay open, and count as doubts. The row of a role whose copy
+// reached its holder names that session in holder (eventRecipient.holder), where no earlier record named one: a
+// take-back of an answer reaches the session that its answer reached, whoever holds the role by then
+// (recipients.AnswerReached).
 func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, events recordedEvents, err error) {
 	if len(outcomes) == 0 {
 		return true, recordedEvents{}, nil
@@ -1356,6 +1359,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var recipientTries []*float64
 	var recipientTryReasons []string
 	var recipientTryUnknown []bool
+	var recipientHolders []string
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		if result.unmarked && result.state == published {
@@ -1415,12 +1419,13 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			}
 			recipientTries = append(recipientTries, ago)
 			recipientTryReasons = append(recipientTryReasons, reason)
+			recipientHolders = append(recipientHolders, row.holder)
 		}
 	}
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched, closing,
-		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt, accounted}
+		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt, accounted, recipientHolders}
 	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
@@ -1464,8 +1469,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		), recipient as (
 			select r.*
 			from unnest($22::bigint[], $23::text[], $24::text[], $25::text[], $26::bigint[], $27::boolean[], $28::boolean[],
-				$30::float8[], $31::text[], $33::boolean[])
-				as r(id, kind, addressee, reason, place, follows_thread, batched, tried_ago, try_reason, first_try_unknown)
+				$30::float8[], $31::text[], $33::boolean[], $36::text[])
+				as r(id, kind, addressee, reason, place, follows_thread, batched, tried_ago, try_reason, first_try_unknown, holder)
 			cross join event_record_hold h
 			where h.mine or not r.batched
 		), ordered as materialized (
@@ -1485,10 +1490,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where s.recorded
 		), recipients as (
 			insert into event_recipients as held (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread,
-				first_tried_at, last_try_reason, first_try_unknown)
+				first_tried_at, last_try_reason, first_try_unknown, holder)
 			select e.id, r.kind, r.addressee, r.reason, r.place,
 			       `+model.PersonWordsSQL("e")+`, false, e.created_at, r.follows_thread,
-			       now() - make_interval(secs => r.tried_ago), nullif(r.try_reason, ''), r.first_try_unknown
+			       now() - make_interval(secs => r.tried_ago), nullif(r.try_reason, ''), r.first_try_unknown, nullif(r.holder, '')
 			from recipient r
 			join events e on e.id = r.id
 			where r.tried_ago is not null or r.id in (select event_id from recorded)
@@ -1502,7 +1507,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 					when excluded.first_tried_at is null or held.last_try_reason = $32 then held.last_try_reason
 					else excluded.last_try_reason
 				end,
-				open_try_at = nullif(held.open_try_at, $34)
+				open_try_at = nullif(held.open_try_at, $34),
+				holder = coalesce(held.holder, excluded.holder)
 			where excluded.first_tried_at is not null or held.open_try_at = $34
 		)`+arms+`
 		select mine, (select array_agg(event_id) from recorded where closed),

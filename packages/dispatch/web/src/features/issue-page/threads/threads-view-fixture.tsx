@@ -67,6 +67,25 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       sent.asks += 1;
       return Response.json(pages.asks?.() ?? asksThreadBody);
     }),
+    http.get("/api/v1/asks/:id", ({ params }) => {
+      const listed = (pages.asks?.() ?? asksThreadBody) as {
+        readonly threads?: readonly { readonly id: string }[];
+      };
+      const ask = listed.threads?.find((row) => row.id === String(params.id));
+      if (ask === undefined) return new Response(null, { status: 404 });
+      return Response.json({
+        answers: [],
+        ask,
+        claimant: null,
+        edits: [],
+        followers: [],
+        replies: [],
+        route: null,
+        route_holder: null,
+        route_status: null,
+        route_status_reason: null,
+      });
+    }),
     http.get("/api/v1/issues/:key/events", () => Response.json(eventsBody)),
     http.get("/api/v1/me/replies", ({ request }) => {
       if (new URL(request.url).searchParams.has("limit")) {

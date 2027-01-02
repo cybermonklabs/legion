@@ -47,7 +47,7 @@ func newCatchUpDelivery(t *testing.T) *catchUpDelivery {
 	now := time.Now()
 	publisher := &hookPublisher{}
 	return &catchUpDelivery{pool: pool, records: records, publisher: publisher, now: now,
-		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, reportSender: publisher.send,
 			supervisor: sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: func() time.Time { return now },
 			engine: workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 				Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}}
@@ -572,7 +572,7 @@ func TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds(t *testin
 	w := newFillWindow(t)
 
 	queued, published := w.deliver(t)
-	if queued.CatchUp.Kept == nil || queued.CatchUp.Kept.KeptApproval != w.pair ||
+	if queued.CatchUp.Kept == nil || withoutAnswer(queued.CatchUp.Kept.KeptApproval) != w.pair ||
 		!strings.Contains(queued.CatchUp.Decided, fillWindowSentence) || !strings.Contains(queued.CatchUp.Decided, fillWindowAsks(8)) {
 		t.Fatalf("the queued catch-up names %q (kept %+v), want it to ask approval of version 8 and to keep the pair %+v",
 			queued.CatchUp.Decided, queued.CatchUp.Kept, w.pair)
@@ -602,7 +602,7 @@ func TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds(t *testin
 		t.Fatalf("the newest catch-up of LEGION-1 is of launch %d, want the one queued after the digest, of launch 2", next.Launch)
 	}
 	mustName(t, "the next catch-up", next.Decided, fillWindowSentence, fillWindowAsks(9))
-	if next.Kept == nil || next.Kept.KeptApproval != w.pair {
+	if next.Kept == nil || withoutAnswer(next.Kept.KeptApproval) != w.pair {
 		t.Fatalf("the next catch-up keeps %+v, want the pair as it was kept, %+v", next.Kept, w.pair)
 	}
 }

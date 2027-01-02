@@ -7,6 +7,7 @@ import {
   type ReactNode,
   type Ref,
   type RefObject,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -32,7 +33,8 @@ import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
-import { keepActionsRoom, keptRoomOf } from "./tree-actions-room";
+import { type MenuTakeBack, TreeRowTakeBack, TreeTakenBackHistory } from "./TreeTakenBack";
+import { KeptRoomsOfView, keepActionsRoom, keptRoomOf } from "./tree-actions-room";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { type PointMark, pointLook } from "./tree-point";
@@ -101,6 +103,8 @@ export interface TreeRowProps {
   readonly menuOpen: boolean;
   readonly menuItems: readonly BulletItem[];
   readonly threadRead?: ThreadMark;
+  /** Whether the reader gave this answer row's answer, so that its menu offers Take back. */
+  readonly takesBack?: boolean;
 }
 
 export function rowDomId(id: string): string {
@@ -505,6 +509,7 @@ function TreeRowView({
   answering,
   asked,
   threadRead,
+  takesBack = false,
 }: TreeRowProps): ReactNode {
   const isNear = useCardNear(near, row.id, selected || editing);
   const words = useRef<HTMLDivElement>(null);
@@ -524,15 +529,46 @@ function TreeRowView({
   const [actionsSlot, setActionsSlot] = useState<HTMLSpanElement | null>(null);
   const [choices, setChoices] = useState<HTMLDivElement | null>(null);
   const askId = row.node.id;
+  const rooms = useContext(KeptRoomsOfView);
   useLayoutEffect(() => {
     if (actionsSlot === null || choices === null) return;
-    return keepActionsRoom(askId, actionsSlot, choices);
-  }, [actionsSlot, askId, choices]);
+    return keepActionsRoom(rooms, askId, actionsSlot, choices);
+  }, [actionsSlot, askId, choices, rooms]);
   const [questionWords, setQuestionWords] = useState<HTMLDivElement | null>(null);
   const quote =
     mayWrite && kindsUnder(row).length > 0
       ? (blocks: readonly string[]) => hands.quote(row.id, blocks)
       : undefined;
+  const drawMenu = (takeBack?: MenuTakeBack): ReactNode =>
+    menuOpen ? (
+      <TreeBulletMenu
+        items={
+          takeBack?.held === true
+            ? menuItems.map((item) => (item.act === "take-back" ? { ...item, held: true } : item))
+            : menuItems
+        }
+        label={menuWords(row)}
+        onAct={(act, press) => {
+          if (act !== "take-back") {
+            hands.menuAct(row.id, act);
+            return;
+          }
+          if (takeBack === undefined || takeBack.held) return;
+          takeBack.press(press);
+          hands.closeMenu(row.id);
+        }}
+        onClose={() => hands.closeMenu(row.id)}
+        row={row.id}
+      >
+        <MenuHead row={row} />
+      </TreeBulletMenu>
+    ) : null;
+  const takesBackHere = takesBack && row.kind === "answer";
+  const coldHistory =
+    row.kind === "question" &&
+    row.node.withdrawn_answer !== undefined &&
+    !answerable &&
+    !isRemoved(row.state);
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}
@@ -588,24 +624,14 @@ function TreeRowView({
             />
           </span>
         </button>
-        {menuOpen ? (
-          <TreeBulletMenu
-            items={menuItems}
-            label={menuWords(row)}
-            onAct={(act) => hands.menuAct(row.id, act)}
-            onClose={() => hands.closeMenu(row.id)}
-            row={row.id}
-          >
-            <MenuHead row={row} />
-          </TreeBulletMenu>
-        ) : null}
+        {takesBackHere ? null : drawMenu()}
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css); a row's words are drawn at that size there too, so nothing moves when a line saves itself and the row takes its place
         className={`col-start-3 row-start-1 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6`}
         data-tree-words=""
         ref={words}
-        {...(row.kind === "answer" ? keptRoomOf(askId) : undefined)}
+        {...(row.kind === "answer" ? keptRoomOf(rooms, askId) : undefined)}
       >
         {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
         {editing ? (
@@ -710,6 +736,18 @@ function TreeRowView({
               )}
             </div>
           )}
+          {coldHistory ? <TreeTakenBackHistory askId={askId} /> : null}
+          {takesBackHere ? (
+            <TreeRowTakeBack
+              askId={askId}
+              holdsFocus={() =>
+                document.getElementById(rowDomId(row.id))?.contains(document.activeElement) === true
+              }
+              issueKey={issueKey}
+              menu={drawMenu}
+              onTakenBack={(focus) => hands.answerAgain(row.id, focus)}
+            />
+          ) : null}
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
         </div>
       </div>

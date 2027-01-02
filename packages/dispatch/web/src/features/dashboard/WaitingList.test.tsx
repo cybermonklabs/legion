@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,6 +9,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
+import { api } from "../../api/client";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
@@ -31,6 +32,14 @@ import type { WaitingItem } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
+
+const spies: { mockRestore: () => void }[] = [];
+beforeEach(() => {
+  spies.push(spyOn(api, "getAsk").mockImplementation(() => new Promise(() => {})));
+});
+afterEach(() => {
+  for (const spy of spies.splice(0)) spy.mockRestore();
+});
 
 function FocusedProbe(): ReactNode {
   const focused = useFocusedNode();

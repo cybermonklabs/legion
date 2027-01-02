@@ -39,7 +39,7 @@ import { issueSummary, pictureDocument } from "./document-rows";
 import { realClock, tick } from "./fake-clock";
 import { afterFrameAndTasks } from "./frames";
 import { graphNode } from "./graph-fixture";
-import { heldNotDisabled, pressHeld } from "./held-press";
+import { heldNotDisabled, outlastTheWriteHold, pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import {
@@ -934,10 +934,7 @@ test("AskCard on a free-text ask posts Ctrl+Enter as a reply, and Ctrl+Shift+Ent
       expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Which runs are there?" }])
     );
     await waitFor(() => expect(field).toHaveProperty("value", ""));
-    await waitFor(
-      () => expect(view.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-busy"),
-      { timeout: SECOND_PRESS_MS + 1_000 }
-    );
+    await outlastTheWriteHold(() => view.getByRole("button", { name: "Answer" }), "aria-busy");
     await user.click(field);
     await user.paste("Use run 7.");
     await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
@@ -950,32 +947,40 @@ test("AskCard on a free-text ask posts Ctrl+Enter as a reply, and Ctrl+Shift+Ent
   }
 });
 
-test("AskCard holds Answer busy, visibly and to assistive tech, for the second after a reply lands, so a press in that second is not dropped unseen, and frees it after", async () => {
-  const user = userEvent.setup();
+test("AskCard holds Answer busy, visibly and to assistive tech, for the second after a reply lands, so a press in that second is not dropped unseen, and frees it as the second ends", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const answerCalls: AnswerAskInput[] = [];
   const replyCalls: CreateCommentInput[] = [];
   const input = ask();
+  const answerLanding = Promise.withResolvers<OwnedAsk>();
   answerAskAnswers().mockImplementation(async (_id, submission) => {
     answerCalls.push(submission);
-    return answered(input, submission.selected, submission.text ?? null);
+    return answerLanding.promise;
   });
+  const landing = Promise.withResolvers<Comment>();
   answerIssueComments().mockImplementation(async (_issueKey, replyInput) => {
     replyCalls.push(replyInput);
-    return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
+    return landing.promise;
   });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
+    await tick(50);
     const field = view.getByLabelText("Reply or answer");
     const answer = view.getByRole("button", { name: "Answer" });
     expect(answer).not.toHaveAttribute("aria-busy");
     await user.click(field);
     await user.paste("Which runs are there?");
     await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() =>
-      expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Which runs are there?" }])
+    await tick(0);
+    expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Which runs are there?" }]);
+    await act(async () =>
+      landing.resolve(reply({ ask_id: "ask-1", body: "Which runs are there?" }))
     );
-    await waitFor(() => expect(field).toHaveProperty("value", ""));
+    const heldFrom = performance.now();
+    await tick(0);
+    expect(field).toHaveProperty("value", "");
     await user.paste("Use run 7.");
     expect(field, "the field takes words while Answer is held").toHaveProperty(
       "value",
@@ -988,18 +993,24 @@ test("AskCard holds Answer busy, visibly and to assistive tech, for the second a
     expect(answer).toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await user.click(answer);
+    await tick(0);
     expect(answerCalls, "a press on the held Answer sends nothing").toEqual([]);
 
-    await waitFor(() => expect(answer).not.toHaveAttribute("aria-busy"), {
-      timeout: SECOND_PRESS_MS + 1_000,
-    });
+    await tick(heldFrom + SECOND_PRESS_MS - 10 - performance.now());
+    expect(answer, "Answer is held until the second ends").toHaveAttribute("aria-busy", "true");
+    expect(answer).toHaveAttribute("aria-disabled", "true");
+    await tick(20);
+    expect(answer, "Answer is free once the second ends").not.toHaveAttribute("aria-busy");
     expect(answer).not.toHaveAttribute("aria-disabled");
     await user.click(answer);
-    await waitFor(() =>
-      expect(answerCalls).toEqual([{ selected: [], text: "Use run 7.", expected_edited_at: null }])
-    );
+    await tick(0);
+    expect(answerCalls).toHaveLength(1);
+    await act(async () => answerLanding.resolve(answered(input, [], "Use run 7.")));
+    await tick(0);
+    expect(answerCalls).toEqual([{ selected: [], text: "Use run 7.", expected_edited_at: null }]);
     expect(replyCalls).toHaveLength(1);
   } finally {
+    realClock();
     view.unmount();
   }
 });

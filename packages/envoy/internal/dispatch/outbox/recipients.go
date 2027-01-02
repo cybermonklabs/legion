@@ -103,7 +103,7 @@ func (d Deps) recipientsOf(event *batchEvent) []eventRecipient {
 			rows = append(rows, tried)
 			continue
 		}
-		rows[index].try = tried.try
+		rows[index].try, rows[index].holder = tried.try, tried.holder
 	}
 	return rows
 }

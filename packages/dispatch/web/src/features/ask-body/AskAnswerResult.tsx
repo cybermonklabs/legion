@@ -58,6 +58,9 @@ function Answerer({
 }
 
 export interface AnswerTakeBackControl {
+  /** Held for the second after another write of the ask settles (AskSubmitGuard.holds): drawn busy
+   *  with its own label, and a press does nothing. */
+  readonly held: boolean;
   readonly label: string;
   readonly pending: boolean;
   readonly press: React.MouseEventHandler<HTMLButtonElement>;
@@ -79,7 +82,7 @@ function TakeBackButton({
           <TextButton
             data-ask-take-back=""
             onClick={takeBack.press}
-            pending={takeBack.pending}
+            pending={takeBack.pending || takeBack.held}
             tone="inherit"
           >
             {takeBack.pending ? ASK_RECORD_WORDS.taking_back : takeBack.label}

@@ -19,6 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// hookPublisher records each publish and runs hook inside the first one. A publish to a role topic answers the
+// session that holds the role (holds). With vacancy, a publish to a role that nobody holds answers that the role has
+// no holder. With copies, a publish under a key it delivered before answers the session that received that copy and
+// delivers nothing, as the listener answers a repeat. send records each message sent to one session.
 type hookPublisher struct {
 	fakeRoleListener
 	mu        sync.Mutex
@@ -26,17 +30,20 @@ type hookPublisher struct {
 	answer    error
 	hookErr   error
 	delivered []outboxPublish
+	vacancy   bool
+	copies    map[string]string
+	sends     []notify.Message
 }
 
-func (p *hookPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
-	return notify.Published{}, p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
+func (p *hookPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return p.publish(ctx, outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
-func (p *hookPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
-	return notify.Published{}, p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *hookPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return p.publish(ctx, outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }
 
-func (p *hookPublisher) publish(published outboxPublish) error {
+func (p *hookPublisher) publish(ctx context.Context, published outboxPublish) (notify.Published, error) {
 	p.mu.Lock()
 	hook := p.hook
 	p.hook = nil
@@ -48,13 +55,41 @@ func (p *hookPublisher) publish(published outboxPublish) error {
 			p.mu.Unlock()
 		}
 	}
+	var holder string
+	role, toRole := strings.CutPrefix(published.topic, notify.RoleTopicPrefix)
+	if toRole {
+		held, _ := p.RoleHolder(ctx, role)
+		holder = held.Session
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.answer != nil {
-		return p.answer
+		return notify.Published{}, p.answer
+	}
+	if first, copied := p.copies[published.key]; copied {
+		return notify.Published{Holder: first}, nil
+	}
+	if toRole && holder == "" && p.vacancy {
+		return notify.Published{}, fmt.Errorf("publish to %s: %w", published.topic, notify.ErrNoHolder)
 	}
 	p.delivered = append(p.delivered, published)
+	if p.copies != nil {
+		p.copies[published.key] = holder
+	}
+	return notify.Published{Holder: holder}, nil
+}
+
+func (p *hookPublisher) send(_ context.Context, message notify.Message) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sends = append(p.sends, message)
 	return nil
+}
+
+func (p *hookPublisher) sent() []notify.Message {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]notify.Message(nil), p.sends...)
 }
 
 func (p *hookPublisher) published() []outboxPublish {

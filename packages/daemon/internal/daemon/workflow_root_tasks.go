@@ -52,7 +52,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			stays.KeptApproval = record.KeptApproval{}
 		}
 		if stays.Approved > 0 {
-			withdrawn, err := w.records.KeptApprovalWithdrawn(ctx, tx, c.Tree, stays.KeptApproval)
+			withdrawn, err := w.records.KeptApprovalWithdrawn(ctx, tx, stays.KeptApproval)
 			if err != nil {
 				return err
 			}

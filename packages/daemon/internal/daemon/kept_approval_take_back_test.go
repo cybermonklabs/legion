@@ -75,7 +75,10 @@ func TestACatchUpQueuedBeforeATakeBackDoesNotNameTheApprovalTakenBack(t *testing
 			if strings.Contains(delivered.Decided, withdrawnSentence) != tc.stays {
 				t.Fatalf("after the take-back of %s the delivered catch-up says %q, want %q said: %t", tc.name, delivered.Decided, withdrawnSentence, tc.stays)
 			}
-			if named := delivered.Kept; named == nil || (named.KeptApproval == pair) != tc.stays {
+			named := delivered.Kept
+			given := pair
+			given.AnswerAt = approvalGivenAt
+			if named == nil || (named.KeptApproval == given) != tc.stays {
 				t.Fatalf("after the take-back of %s the delivered catch-up keeps %+v, want the pair %+v kept: %t", tc.name, named, pair, tc.stays)
 			}
 		})

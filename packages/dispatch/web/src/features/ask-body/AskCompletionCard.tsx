@@ -525,7 +525,7 @@ function AnsweredAsk({
                 <Button
                   data-ask-take-back=""
                   onClick={takeBack.press}
-                  pending={takeBack.pending}
+                  pending={takeBack.pending || takeBack.held}
                   variant="link"
                 >
                   {takeBack.pending ? ASK_RECORD_WORDS.taking_back : takeBack.label}

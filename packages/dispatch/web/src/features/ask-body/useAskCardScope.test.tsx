@@ -1,7 +1,8 @@
 import { expect, mock, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
+import { createPortal } from "react-dom";
 
 import type { AskCardActions } from "../inbox/ask-card-keys";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -182,6 +183,100 @@ test("Ctrl+Shift+Enter in a question drawn in another question's document answer
     screen.getByRole("textbox", { name: "document" }).focus();
     await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     expect({ nested, outer }).toEqual({ nested: ["answer"], outer: [] });
+  } finally {
+    unmount();
+  }
+});
+
+function TreeCard({ actions, slot }: { actions: AskCardActions; slot: HTMLElement }): ReactNode {
+  const [root, setRoot] = useState<HTMLElement | null>(null);
+  useAskCardScope(root, actions, true, slot);
+  return (
+    <article data-ask-card="tree" tabIndex={-1}>
+      <section data-ask-answering="" ref={setRoot}>
+        <button data-ask-option="" data-ask-option-key="1" type="button">
+          tree option
+        </button>
+        <textarea aria-label="tree answer" data-ask-answer="" />
+        {createPortal(
+          <>
+            <button type="button">Reply</button>
+            <button type="button">Answer</button>
+          </>,
+          slot
+        )}
+      </section>
+    </article>
+  );
+}
+
+function drawTreeRow(): { calls: string[]; unmount: () => void } {
+  const { actions, calls } = recorded();
+  function Row(): ReactNode {
+    const [slot, setSlot] = useState<HTMLSpanElement | null>(null);
+    return (
+      <div>
+        {slot === null ? null : <TreeCard actions={actions} slot={slot} />}
+        <span data-tree-answer-actions="" ref={setSlot} />
+        <button type="button">Elsewhere</button>
+      </div>
+    );
+  }
+  const view = render(
+    <KeymapProvider>
+      <Row />
+    </KeymapProvider>
+  );
+  return { calls, unmount: view.unmount };
+}
+
+for (const name of ["Reply", "Answer"]) {
+  test(`the question's letter keys act on it while the focus is on its ${name}, drawn in the tree's row outside the card`, async () => {
+    const user = userEvent.setup();
+    const { calls, unmount } = drawTreeRow();
+    try {
+      act(() => screen.getByRole("button", { name }).focus());
+      await user.keyboard("b");
+      expect(calls, "b replies from the row's button").toEqual(["reply"]);
+      await user.keyboard("ran");
+      expect(calls).toEqual(["reply", "rewrite", "handOn", "decline"]);
+    } finally {
+      unmount();
+    }
+  });
+}
+
+test("a digit and the send keys from the question's Answer in the tree's row act on the question", async () => {
+  const user = userEvent.setup();
+  const { calls, unmount } = drawTreeRow();
+  try {
+    const pressed: string[] = [];
+    screen
+      .getByRole("button", { name: "tree option" })
+      .addEventListener("click", () => pressed.push("option"));
+    act(() => screen.getByRole("button", { name: "Answer" }).focus());
+    await user.keyboard("1");
+    expect(pressed).toEqual(["option"]);
+    act(() => screen.getByRole("button", { name: "Answer" }).focus());
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+    expect(calls).toEqual(["send", "answer"]);
+  } finally {
+    unmount();
+  }
+});
+
+test("the question's keys end once the focus leaves its buttons in the tree's row for the page", async () => {
+  const user = userEvent.setup();
+  const { calls, unmount } = drawTreeRow();
+  try {
+    act(() => screen.getByRole("button", { name: "Reply" }).focus());
+    await user.keyboard("b");
+    await user.tab();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+    await user.keyboard("b");
+    expect(calls).toEqual(["reply"]);
   } finally {
     unmount();
   }

@@ -1,8 +1,10 @@
-import { beforeAll, expect, mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { act, type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { outlastTheWriteHold } from "../../__tests__/held-press";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import {
@@ -10,6 +12,7 @@ import {
   answerAskStates,
   answerIssueComments,
 } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type { Result } from "../../api/paths";
 import type {
@@ -17,13 +20,16 @@ import type {
   Ask,
   AskAnswer,
   AskRead,
+  Comment,
   CreateCommentInput,
   InboxRow,
 } from "../../api/types";
+import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { ReadHoldContext } from "../writes/read-hold";
+import { SECOND_PRESS_MS } from "../writes/second-press";
 import { writesOf } from "../writes/useWrites";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
@@ -32,6 +38,7 @@ import {
   answerDraft,
   answerDraftsSignedIn,
   reloadAnswerDrafts,
+  setAnswerDraft,
   setAnswerPick,
 } from "./answer-drafts";
 import {
@@ -702,6 +709,7 @@ test("a newer answer replaces the one this card sent and uses the new take-back 
     });
 
     await view.findByText("A later answer");
+    await outlastTheWriteHold(() => view.getByRole("button", { name: "Take back answer" }));
     await user.click(view.getByRole("button", { name: "Take back answer" }));
     await waitFor(() =>
       expect(states).toHaveBeenCalledWith(
@@ -778,27 +786,177 @@ test("a take-back pressed while the card's read is held says why and sends nothi
   const reads = spyOn(api, "getAsk").mockResolvedValue(
     thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
   );
-  const hold = { press: mock(() => {}), pressed: false };
-  const card = (held: boolean) => (
-    <ReadHoldContext value={held ? hold : undefined}>
+  let land: () => void = () => {};
+  function ListedRead({ children }: { children: ReactNode }): ReactNode {
+    const [read, setRead] = useState<"held" | "landed">("held");
+    const [pressed, setPressed] = useState(false);
+    land = () => setRead("landed");
+    const hold = useMemo(
+      () => (read === "held" ? { press: () => setPressed(true), pressed } : undefined),
+      [pressed, read]
+    );
+    return <ReadHoldContext value={hold}>{children}</ReadHoldContext>;
+  }
+  const { view } = renderCard(
+    <ListedRead>
       <AskCard ask={before} initialThread={thread(before)} />
-    </ReadHoldContext>
+    </ListedRead>
   );
-  const { rerender, view } = renderCard(card(true));
   try {
     const held = await view.findByRole("button", { name: "Take back answer" });
+    expect(view.queryByText(THREAD_UNREAD_REFUSAL)).not.toBeInTheDocument();
     act(() => held.click());
-    expect(hold.press, "the held read says why the press waits").toHaveBeenCalledTimes(1);
+    expect(
+      view.getByText(THREAD_UNREAD_REFUSAL),
+      "the card says why the press waits while its read is held"
+    ).toBeVisible();
     expect(states).not.toHaveBeenCalled();
 
-    rerender(card(false));
+    act(() => land());
     const free = await view.findByRole("button", { name: "Take back answer" });
     act(() => free.click());
     await waitFor(() => expect(states).toHaveBeenCalledTimes(1));
     await view.findByRole("radio", { name: "Ship" });
+    expect(view.queryByText(THREAD_UNREAD_REFUSAL)).not.toBeInTheDocument();
   } finally {
     view.unmount();
     reads.mockRestore();
+  }
+});
+
+async function toJustBefore(heldFrom: number): Promise<void> {
+  await tick(heldFrom + SECOND_PRESS_MS - 10 - performance.now());
+}
+
+test("a Take back that appears as the answer lands reads busy for the second after it, a press in that second takes nothing back, and a press as the second ends takes the answer back", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const ask = openAsk();
+  const given: AskAnswer = { at: firstAnswer.at, selected: ["Ship"], text: null, user: "alice" };
+  const answered: Ask = { ...ask, answer: given, state: "answered" };
+  const landing = Promise.withResolvers<Ask>();
+  const sent = answerAskAnswers().mockReturnValue(landing.promise);
+  const states = answerAskStates().mockResolvedValue(
+    askWritten({ ...ask, answer: null, state: "open" })
+  );
+  const reads = spyOn(api, "getAsk").mockResolvedValue(thread(answered));
+  const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
+  const takeBack = () => view.getByRole("button", { name: "Take back answer" });
+  try {
+    await tick(50);
+    await user.click(radio(view, "Ship Go out today."));
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await tick(0);
+    expect(sent).toHaveBeenCalledTimes(1);
+    await act(async () => landing.resolve(answered));
+    const heldFrom = performance.now();
+    await tick(0);
+    expect(takeBack(), "Take back reads busy in the second after the answer lands").toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    expect(takeBack()).toHaveAttribute("aria-disabled", "true");
+    await user.click(takeBack());
+    await tick(0);
+    expect(states, "a press on the held Take back takes nothing back").not.toHaveBeenCalled();
+
+    await toJustBefore(heldFrom);
+    expect(takeBack(), "Take back is held until the second ends").toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await tick(20);
+    expect(takeBack()).not.toHaveAttribute("aria-disabled");
+    expect(takeBack()).not.toHaveAttribute("aria-busy");
+    await user.click(takeBack());
+    await tick(0);
+    expect(states).toHaveBeenCalledTimes(1);
+  } finally {
+    realClock();
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("a take-back that lands holds the reopened card's Reply busy for the second after it, as any write of the card does, and frees it as the second ends", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const landing = Promise.withResolvers<AskWriteV2>();
+  const states = answerAskStates().mockReturnValue(landing.promise);
+  const reads = spyOn(api, "getAsk").mockResolvedValue(
+    thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+  );
+  const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+  const reply = () => view.getByRole("button", { name: "Reply" });
+  try {
+    await tick(50);
+    await user.click(view.getByRole("button", { name: "Take back answer" }));
+    await tick(0);
+    expect(states).toHaveBeenCalledTimes(1);
+    await act(async () => landing.resolve(askWritten(reopened)));
+    const heldFrom = performance.now();
+    await tick(0);
+    expect(view.getByRole("textbox", { name: "Reply or answer" })).toHaveValue(firstAnswer.text);
+    expect(reply()).toHaveAttribute("aria-busy", "true");
+    expect(reply()).toHaveAttribute("aria-disabled", "true");
+
+    await toJustBefore(heldFrom);
+    expect(reply(), "Reply is held until the second ends").toHaveAttribute("aria-disabled", "true");
+    await tick(20);
+    expect(reply()).not.toHaveAttribute("aria-disabled");
+    expect(reply()).not.toHaveAttribute("aria-busy");
+  } finally {
+    realClock();
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("the approval foot holds Request changes busy for the second after a reply lands, a press in that second opens nothing, and a press as the second ends opens the reason", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const ask = approvalRequest({ answer: null, state: "open", waiting_on_person: "alice" });
+  const landing = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockReturnValue(landing.promise);
+  const reads = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  setAnswerDraft(ask.id, "Which section changed?");
+  const { view } = renderCard(inboxApprovalCard(ask));
+  const changes = () => view.getByRole("button", { name: "Request changes" });
+  const reason = () => view.queryByRole("textbox", { name: "Reason (required)" });
+  try {
+    await tick(50);
+    expect(changes()).not.toHaveAttribute("aria-disabled");
+    await user.click(view.getByRole("button", { name: "Reply" }));
+    await tick(0);
+    expect(posted).toHaveBeenCalledTimes(1);
+    await act(async () => landing.resolve({} as Comment));
+    const heldFrom = performance.now();
+    await tick(0);
+    expect(
+      changes(),
+      "Request changes reads busy in the second after the reply lands"
+    ).toHaveAttribute("aria-busy", "true");
+    expect(changes()).toHaveAttribute("aria-disabled", "true");
+    await user.click(changes());
+    expect(reason(), "a press on the held Request changes opens nothing").toBeNull();
+
+    await toJustBefore(heldFrom);
+    expect(changes(), "Request changes is held until the second ends").toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await tick(20);
+    expect(changes()).not.toHaveAttribute("aria-disabled");
+    await user.click(changes());
+    expect(reason()).not.toBeNull();
+  } finally {
+    realClock();
+    view.unmount();
+    reads.mockRestore();
+    setAnswerDraft(ask.id, "");
+    setAnswerPick(ask.id, { held: false, other: false, selected: [] });
   }
 });
 

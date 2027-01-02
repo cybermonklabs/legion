@@ -136,7 +136,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			r.wakeRan(row, payload)
 		}
 		if payload.NamesKept() {
-			return r.toldKept(ctx, tree.root.Key, key)
+			return r.toldKept(ctx, tree.root.Key, key, taken.Holder)
 		}
 		return nil
 	case errors.As(published, &refused):

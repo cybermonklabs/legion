@@ -621,7 +621,7 @@ export function AskBody({
     root,
     uploading,
   });
-  const keyRoot = useAskCardScope(root, menu.actions, inInbox);
+  const keyRoot = useAskCardScope(root, menu.actions, inInbox, outline ? actionsSlot : null);
   const answerClosed = framed && isApproval && !approvalAwaits && !menu.replies;
   const changesOption = approvalAwaits
     ? (displayedAsk.options ?? []).find((option) => requiresReason(option.label))
@@ -727,7 +727,8 @@ export function AskBody({
         </button>
         {takeBack === undefined ? null : (
           <button
-            aria-disabled={refusing || takeBack.pending || undefined}
+            aria-busy={takeBack.pending || takeBack.held || undefined}
+            aria-disabled={refusing || takeBack.pending || takeBack.held || undefined}
             className={
               tooltips
                 ? secondaryButton
@@ -858,7 +859,7 @@ export function AskBody({
               })}
               {changesOption === undefined ? null : (
                 <RefusableButton
-                  held={refusing}
+                  held={refusing || submitGuard.holds()}
                   look="card-secondary"
                   onPress={() => {
                     focusReasonOnShow.current = true;
