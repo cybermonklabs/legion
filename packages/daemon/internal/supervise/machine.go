@@ -1444,11 +1444,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 		m.claim.LaunchProfile = profile.profile
 		m.claim.SessionRun.Backend, m.claim.SessionRun.Role = profile.backend, m.claim.Role
 		m.armBoot()
-		if err := m.persist(starting); err != nil {
-			return err
-		}
-		profile.recorded.Store(true)
-		return nil
+		return m.recordStart(starting, profile)
 	}
 	preparationRefused := errors.Is(err, errTaskPreparation) ||
 		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree)
@@ -2957,15 +2953,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
 				"resumed", way != wayNone, "resumedBy", string(way))
 			m.podStarted(hold, loc)
-			recorded := false
-			if m.deps.LaunchStarted != nil {
-				recorded = m.deps.LaunchStarted(m.current())
-			}
-			err := m.persist(starting)
-			if recorded || err == nil {
-				profile.recorded.Store(true)
-			}
-			return err
+			return m.recordStart(starting, profile)
 		}
 		m.podStartFailed(hold)
 		if starting.Err() != nil {
@@ -3618,6 +3606,17 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 	}
 	return spec, nil
+}
+
+// recordStart keeps when this process started. Only a container that started after that time proves that an earlier
+// process of the claim has ended.
+func (m *Machine) recordStart(ctx context.Context, profile *launchProfileAt) error {
+	recorded := m.deps.LaunchStarted != nil && m.deps.LaunchStarted(m.current())
+	err := m.persist(ctx)
+	if recorded || err == nil {
+		profile.recorded.Store(true)
+	}
+	return err
 }
 
 type launchProfileAt struct {
