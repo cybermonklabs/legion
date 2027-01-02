@@ -44,7 +44,7 @@ func (f *signInFixture) machineEnrols(t *testing.T, machine google.GoogleEntry, 
 
 func (f *signInFixture) enrols(t *testing.T, cred enroll.Credential, holder string, key *ecdsa.PrivateKey, session string) enrolledBox {
 	t.Helper()
-	svc, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: f.pool}, Lease: time.Hour, Sessions: f.store,
+	svc, err := enroll.New(&enroll.Service{Store: store.Over(f.pool), Lease: time.Hour, Sessions: f.store,
 		Subjects: f.config.Registry, Policy: f.config.Registry.Policy()}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)

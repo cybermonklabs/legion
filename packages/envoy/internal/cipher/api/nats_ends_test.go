@@ -36,7 +36,7 @@ func parseEndedAccount(text string) (identity.Account, bool, error) {
 func newEndsRig(t *testing.T) *holdRig {
 	t.Helper()
 	rig := newHoldRig(t)
-	enrollments, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: rig.pool}, Subjects: identities(t)}, requests.PendingEnder{})
+	enrollments, err := enroll.New(&enroll.Service{Store: store.Over(rig.pool), Subjects: identities(t)}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatal(err)
 	}

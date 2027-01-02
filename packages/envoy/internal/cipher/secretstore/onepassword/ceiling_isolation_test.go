@@ -23,7 +23,7 @@ func TestOneDayStaysInTheBudgetAcrossIsolationDefaults(t *testing.T) {
 				if repeatable {
 					pool = storetest.RepeatableReadByDefault(t, st)
 				}
-				db := (&store.Store{Pool: pool}).SecretStoreDatabase()
+				db := store.Over(pool).SecretStoreDatabase()
 				at := time.Date(2026, 12, 6, 10, 59, 59, 0, time.UTC)
 				later := at
 				if boundary {

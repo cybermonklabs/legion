@@ -26,7 +26,8 @@ import (
 func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
-	s.locking = pgmigrate.Locking{Timeout: 2 * time.Second, Deadline: testDeadline(t)}
+	locking := pgmigrate.Locking{Timeout: 2 * time.Second, Deadline: testDeadline(t)}
+	s.SetLockingForTest(locking)
 	if _, err := s.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)
 	}
@@ -57,10 +58,10 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	}
 	var lockTimeout *pgmigrate.LockTimeoutError
 	if !errors.As(err, &lockTimeout) {
-		t.Fatalf("migrate gave up with %v; want a *pgmigrate.LockTimeoutError, Postgres cancelling it at the %s lock_timeout Exec sets", err, s.locking.Timeout)
+		t.Fatalf("migrate gave up with %v; want a *pgmigrate.LockTimeoutError, Postgres cancelling it at the %s lock_timeout Exec sets", err, locking.Timeout)
 	}
-	if lockTimeout.Timeout != s.locking.Timeout {
-		t.Errorf("migrate gave up under a lock_timeout of %s; want %s, the Timeout of the Store's Locking", lockTimeout.Timeout, s.locking.Timeout)
+	if lockTimeout.Timeout != locking.Timeout {
+		t.Errorf("migrate gave up under a lock_timeout of %s; want %s, the Timeout of the Store's Locking", lockTimeout.Timeout, locking.Timeout)
 	}
 	holderPID := strconv.FormatUint(uint64(holder.PgConn().PID()), 10)
 	for _, want := range []string{"0001_widen_held.up.sql", "AccessExclusiveLock", "guard_held", "pid " + holderPID, "diagnosis of pid " + holderPID, "pg_stat_activity"} {
@@ -90,7 +91,8 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 			ctx := context.Background()
 			s := emptySchemaStore(t)
 			fake := clocktest.New(time.Unix(0, 0).UTC())
-			s.locking = pgmigrate.Locking{Timeout: tc.timeout, RetryBudget: threeAttempts, Clock: fake, Deadline: testDeadline(t)}
+			locking := pgmigrate.Locking{Timeout: tc.timeout, RetryBudget: threeAttempts, Clock: fake, Deadline: testDeadline(t)}
+			s.SetLockingForTest(locking)
 			if _, err := s.Pool.Exec(ctx, tc.table); err != nil {
 				t.Fatalf("create the version table: %v", err)
 			}
@@ -162,7 +164,7 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 			}
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-				t.Fatalf("migrate returned %v; want a lock-timeout error (SQLSTATE 55P03), Postgres cancelling it at the %s lock_timeout Pin sets", err, s.locking.Timeout)
+				t.Fatalf("migrate returned %v; want a lock-timeout error (SQLSTATE 55P03), Postgres cancelling it at the %s lock_timeout Pin sets", err, locking.Timeout)
 			}
 			if got, want := fake.Arms()-beginPauses, max(0, tc.attempts-1); got != want {
 				t.Errorf("migrate armed %d retry pauses, want %d", got, want)
@@ -172,8 +174,8 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 				if err := s.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&ended); err != nil {
 					t.Fatalf("read the database's clock: %v", err)
 				}
-				if waited := ended.Sub(began); waited < s.locking.Timeout {
-					t.Errorf("on the database's clock, migrate gave up %s after its statement began waiting, before %s: it ran under a shorter lock_timeout", waited, s.locking.Timeout)
+				if waited := ended.Sub(began); waited < locking.Timeout {
+					t.Errorf("on the database's clock, migrate gave up %s after its statement began waiting, before %s: it ran under a shorter lock_timeout", waited, locking.Timeout)
 				}
 			}
 			if pgmigrate.IsRefusal(err) {
@@ -195,7 +197,7 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		fake := clocktest.New(time.Unix(0, 0).UTC())
 		var late atomic.Int64
 		runner := clocktest.WithNow(fake, func() time.Time { return fake.Now().Add(time.Duration(late.Load())) })
-		s.locking = pgmigrate.Locking{Timeout: 100 * time.Millisecond, RetryBudget: budget, Clock: runner, Deadline: testDeadline(t)}
+		s.SetLockingForTest(pgmigrate.Locking{Timeout: 100 * time.Millisecond, RetryBudget: budget, Clock: runner, Deadline: testDeadline(t)})
 		if _, err := s.Pool.Exec(ctx, "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now())"); err != nil {
 			t.Fatalf("create an earlier runner's version table: %v", err)
 		}
@@ -250,7 +252,7 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		ctx := testwait.Context(t)
 		s := emptySchemaStore(t)
 		fake := clocktest.New(time.Unix(0, 0).UTC())
-		s.locking = pgmigrate.Locking{RetryBudget: budget, Clock: fake, Deadline: testDeadline(t)}
+		s.SetLockingForTest(pgmigrate.Locking{RetryBudget: budget, Clock: fake, Deadline: testDeadline(t)})
 		held := holdMigrationLock(t, s.Pool.Config().ConnConfig)
 		defer held.Rollback(ctx)
 		done := make(chan error, 1)
@@ -271,7 +273,7 @@ func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *test
 		ctx := testwait.Context(t)
 		s := emptySchemaStore(t)
 		fake := clocktest.New(time.Unix(0, 0).UTC())
-		s.locking = pgmigrate.Locking{Timeout: 5 * time.Second, RetryBudget: budget, Clock: fake, Deadline: testDeadline(t)}
+		s.SetLockingForTest(pgmigrate.Locking{Timeout: 5 * time.Second, RetryBudget: budget, Clock: fake, Deadline: testDeadline(t)})
 		if _, err := s.Pool.Exec(ctx, "create table pre (id integer)"); err != nil {
 			t.Fatalf("create the table the migration alters: %v", err)
 		}

@@ -296,7 +296,7 @@ func TestNoRightEscapesAnEnd(t *testing.T) {
 			if err := storeEnd(ctx, end, w.from); err != nil {
 				t.Fatal(err)
 			}
-			other := oauthstore.New(storetest.RepeatableReadByDefault(t, &store.Store{Pool: pool}))
+			other := oauthstore.New(storetest.RepeatableReadByDefault(t, store.Over(pool)))
 			wrote := make(chan error, 1)
 			writing := pinIssuer(t, other, ctx)
 			go func() { wrote <- w.write(writing, other) }()

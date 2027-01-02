@@ -150,7 +150,7 @@ func TestEachDatabaseHasItsOwnId(t *testing.T) {
 		files[name] = &fstest.MapFile{Data: text}
 	}
 	toVersion6.Files = files
-	require.NoError(t, (&store.Store{Pool: older.Pool}).MigrateSet(t.Context(), toVersion6))
+	require.NoError(t, (&store.DB{Pool: older.Pool}).MigrateSet(t.Context(), toVersion6))
 	requireDue(t, older, true, "in a database at version 6")
 	require.NoError(t, older.Migrate(t.Context()))
 	require.NotContains(t, []string{id, idOf(second)}, idOf(older), "the id of a database that was at version 6")
