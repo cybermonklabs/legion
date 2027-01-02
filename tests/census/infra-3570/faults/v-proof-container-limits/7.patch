@@ -1,0 +1,13 @@
+Fault: Omit ShmSize from the skew PostgreSQL create request.
+Expect: the request.s host configuration is
+diff --git a/packages/envoy/internal/skewpostgres/start.go b/packages/envoy/internal/skewpostgres/start.go
+--- a/packages/envoy/internal/skewpostgres/start.go
++++ b/packages/envoy/internal/skewpostgres/start.go
+@@ -52,7 +52,6 @@
+ 	host.NetworkMode = "bridge"
+ 	host.NanoCPUs = 2e9
+ 	host.Memory = 2 << 30
+-	host.ShmSize = 1 << 30
+ 	host.Mounts = []mount.Mount{{Type: mount.TypeTmpfs, Target: "/var/lib/postgresql"}}
+ 	host.CgroupnsMode = container.CgroupnsModePrivate
+ }

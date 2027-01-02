@@ -1,0 +1,15 @@
+Fault: Leave out the Pi plugin revision read and comparison.
+Expect: FAIL: both: preflight passes
+diff --git a/scripts/e2e/host-records-pod-kind.sh b/scripts/e2e/host-records-pod-kind.sh
+--- a/scripts/e2e/host-records-pod-kind.sh
++++ b/scripts/e2e/host-records-pod-kind.sh
+@@ -118,9 +118,6 @@
+   [ "$(<"$evidence/images/omp-version.txt")" = "omp/$omp_build" ] ||
+     refuse "the candidate image's /opt/omp/bin/omp --version is not omp/$omp_build, the Oh My Pi build .omp-pin pins"
+   compared+=(omp-version.txt)
+-  image_read pi-envoy-dist-build-commit cat /opt/legion/pi-envoy/dist/build-commit
+-  built_from_head pi-envoy-dist-build-commit 'the Pi plugin'
+-  compared+=(pi-envoy-dist-build-commit)
+ fi
+ [ "${made[*]}" = "${reads[*]}" ] && [ "${compared[*]}" = "${reads[*]}" ] ||
+   refuse "the image preflight read (${made[*]}) and compared (${compared[*]}), want each of (${reads[*]})"
