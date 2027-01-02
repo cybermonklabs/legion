@@ -584,6 +584,7 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const deliveryPage = hasChunk(dist, "DeliveryPage");
+  const priorityIssuesPage = hasChunk(dist, "PriorityIssuesPage");
   const machinesPage = hasChunk(dist, "MachinesPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
@@ -927,6 +928,19 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
         page.getByRole("complementary", { name: "Margin" }),
       ],
       url: `/priorities/${seed.priority}`,
+    },
+    {
+      route: "/priority-issues",
+      shows: (page) =>
+        priorityIssuesPage
+          ? [
+              heading(page, "Priority issues"),
+              page
+                .getByRole("table", { exact: true, name: "Priority issues list" })
+                .or(page.getByRole("region", { exact: true, name: "Priority issues empty state" })),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/priority-issues",
     },
     {
       route: "/projects/:key",
