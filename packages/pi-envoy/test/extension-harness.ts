@@ -543,7 +543,7 @@ export function targetedDispatchEnvelope(
 export const ANY_CLIENT_INSTANCE = expect.stringMatching(/^[0-9a-f]{32}$/);
 
 export async function settle(): Promise<void> {
-  for (let turn = 0; turn < 25; turn += 1) {
+  for (let turn = 0; turn < Number(process.env.SETTLE_PASSES ?? 25); turn += 1) {
     const { promise, resolve } = Promise.withResolvers<void>();
     setImmediate(resolve);
     await promise;
