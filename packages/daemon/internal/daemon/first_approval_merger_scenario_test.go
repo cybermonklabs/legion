@@ -209,9 +209,10 @@ func (s *firstApprovalScenario) bindOrigin() {
 				t.Fatalf("origin-bound: the pull that opened the issue lost its exact identity: %+v", origin)
 			}
 		} else {
+			s.checker = "accept"
 			takeRefusalPlanGrant(r, client)
 			artifact := publishRefusalPlan(r, refusalPlanWriter(r), "", 1, fmt.Sprintf(
-				":::plan_task{#acceptance role=\"acceptance\" agent=\"owner\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
+				":::plan_task{#accept role=\"acceptance\" agent=\"owner\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
 				fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, s.number)))
 			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 				t.Fatalf("origin-bound: the architect could not select the acceptance plan: HTTP %d %s", status, body)
@@ -332,9 +333,27 @@ func (s *firstApprovalScenario) settle(step string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, step+": the daemon to apply the issue's events", func() bool {
-		return appliedSeqIn(t, s.r.st.Pool(), s.r.key) >= row.LastSeq
-	})
+	var applied int64
+	if testwait.Holds(15*time.Second, testwait.Poll, func() bool {
+		applied = appliedSeqIn(t, s.r.st.Pool(), s.r.key)
+		return applied >= row.LastSeq
+	}) {
+		return
+	}
+	db, err := pgx.Connect(t.Context(), s.r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(t.Context())
+	rows, err := db.Query(t.Context(), `select seq::text || ' ' || type from events where issue_key = $1 and seq > $2 order by seq`, s.r.key, applied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unapplied, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Fatalf("%s: the daemon applied %s through %d of %d; the events after it: %v", step, s.r.key, applied, row.LastSeq, unapplied)
 }
 
 func (s *firstApprovalScenario) requireHeld(step string, version int) {
