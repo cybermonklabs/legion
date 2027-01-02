@@ -103,7 +103,7 @@ func AwaitReader(ctx context.Context, run *Run, request ReaderRequest) (*ReaderO
 			if outcome.DispatchURL == nil || *outcome.DispatchURL != request.DispatchURL {
 				read := "no Dispatch"
 				if outcome.DispatchURL != nil {
-					read = answersURLText(*outcome.DispatchURL, "another Dispatch URL")
+					read = hookkit.URLForText(*outcome.DispatchURL, "another Dispatch URL")
 				}
 				return nil, "the refresher read " + read + ", not the Dispatch envoy.json names now"
 			}

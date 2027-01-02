@@ -3,18 +3,15 @@ package hook
 import (
 	"context"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/agenthost/dispatchhttp"
 	"github.com/sjawhar/envoy/agenthost/dispatchsettings"
 	"github.com/sjawhar/envoy/agenthost/hookkit"
-	"golang.org/x/net/idna"
 )
 
 const (
@@ -281,7 +278,7 @@ func (p *answersProcess) readSessionAnswers(ctx context.Context, options answers
 	switch {
 	case outcome.noRoute:
 		read := p.carry(cache, noAnswersRouteReason, true, options.includeSnapshot)
-		notice := "Dispatch at " + answersURLText(url, "the configured Dispatch URL") + " has no answers route (its build is older than the route), so people's answers cannot be read from it"
+		notice := "Dispatch at " + hookkit.URLForText(url, "the configured Dispatch URL") + " has no answers route (its build is older than the route), so people's answers cannot be read from it"
 		read.notice = &notice
 		return read
 	case outcome.cache == nil && outcome.omittedAt == "":
@@ -345,7 +342,7 @@ func (p *answersProcess) fetch(ctx context.Context, options answersReadOptions, 
 		}
 	}
 	if err != nil {
-		if answeredByOlderBuild(err) {
+		if dispatchhttp.AnsweredByOlderBuild(err) {
 			return answersOutcome{noRoute: true}
 		}
 		return answersOutcome{failure: run.Held.MessageFor(err)}
@@ -387,183 +384,4 @@ func answersForgetCache(directory, url string) {
 	if answerField(value, "dispatch_url") == url {
 		_ = os.Remove(file)
 	}
-}
-
-func answersURLText(url, setting string) string {
-	if answersCleanURL(url) {
-		return url
-	}
-	return setting + " (not printed: it carries a credential or is not a plain http(s) URL)"
-}
-
-func answersCleanURL(raw string) bool {
-	for i := range len(raw) {
-		c := raw[i]
-		if c <= 0x20 || c >= 0x7f || strings.IndexByte(`@%?#\`, c) >= 0 {
-			return false
-		}
-	}
-	lower := strings.ToLower(raw)
-	var rest string
-	switch {
-	case strings.HasPrefix(lower, "http://"):
-		rest = raw[len("http://"):]
-	case strings.HasPrefix(lower, "https://"):
-		rest = raw[len("https://"):]
-	default:
-		return false
-	}
-	hostPort, path := rest, ""
-	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-		hostPort, path = rest[:slash], rest[slash:]
-	}
-	if !answersCleanHostPort(hostPort) {
-		return false
-	}
-	for i := range len(path) {
-		c := path[i]
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.IndexByte("._~/-", c) >= 0) {
-			return false
-		}
-	}
-	return true
-}
-
-func answersCleanHostPort(hostPort string) bool {
-	host, port, hasPort := hostPort, "", false
-	if strings.HasPrefix(hostPort, "[") {
-		end := strings.IndexByte(hostPort, ']')
-		if end < 0 {
-			return false
-		}
-		host = hostPort[1:end]
-		after := hostPort[end+1:]
-		if after != "" {
-			if !strings.HasPrefix(after, ":") {
-				return false
-			}
-			port, hasPort = after[1:], true
-		}
-		if host == "" || strings.Trim(host, "0123456789abcdefABCDEF:.") != "" || !strings.Contains(host, ":") || net.ParseIP(host) == nil {
-			return false
-		}
-	} else {
-		if colon := strings.IndexByte(hostPort, ':'); colon >= 0 {
-			host, port, hasPort = hostPort[:colon], hostPort[colon+1:], true
-		}
-		if !answersDNSName(host) || !answersIPv4Valid(host) || !answersPunycodeValid(host) {
-			return false
-		}
-	}
-	if !hasPort {
-		return true
-	}
-	if len(port) < 1 || len(port) > 5 {
-		return false
-	}
-	value := 0
-	for i := range len(port) {
-		if port[i] < '0' || port[i] > '9' {
-			return false
-		}
-		value = value*10 + int(port[i]-'0')
-	}
-	return value <= 65535
-}
-
-var answersUTS46 = idna.New(
-	idna.MapForLookup(),
-	idna.Transitional(false),
-	idna.CheckHyphens(false),
-	idna.BidiRule(),
-	idna.CheckJoiners(true),
-	idna.StrictDomainName(false),
-	idna.VerifyDNSLength(false),
-)
-
-func answersPunycodeValid(host string) bool {
-	if !strings.Contains(strings.ToLower(host), "xn--") {
-		return true
-	}
-	ascii, err := answersUTS46.ToASCII(host)
-	return err == nil && ascii != ""
-}
-
-func answersIPv4Valid(host string) bool {
-	parts := strings.Split(host, ".")
-	last := parts[len(parts)-1]
-	if _, ok := answersIPv4Number(last); !ok && strings.Trim(last, "0123456789") != "" {
-		return true
-	}
-	if len(parts) > 4 {
-		return false
-	}
-	for i, part := range parts {
-		n, ok := answersIPv4Number(part)
-		if !ok {
-			return false
-		}
-		if i < len(parts)-1 && n > 255 {
-			return false
-		}
-		if i == len(parts)-1 && n >= 1<<(8*(5-len(parts))) {
-			return false
-		}
-	}
-	return true
-}
-
-func answersIPv4Number(part string) (uint64, bool) {
-	base := 10
-	switch {
-	case len(part) >= 2 && (part[:2] == "0x" || part[:2] == "0X"):
-		part, base = part[2:], 16
-	case len(part) >= 2 && part[0] == '0':
-		part, base = part[1:], 8
-	}
-	if part == "" {
-		return 0, true
-	}
-	var n uint64
-	for i := range len(part) {
-		c := part[i]
-		var digit uint64
-		switch {
-		case c >= '0' && c <= '9':
-			digit = uint64(c - '0')
-		case c >= 'a' && c <= 'f':
-			digit = uint64(c-'a') + 10
-		case c >= 'A' && c <= 'F':
-			digit = uint64(c-'A') + 10
-		default:
-			return 0, false
-		}
-		if digit >= uint64(base) {
-			return 0, false
-		}
-		n = n*uint64(base) + digit
-		if n > 1<<40 {
-			n = 1 << 40
-		}
-	}
-	return n, true
-}
-
-func answersDNSName(name string) bool {
-	if name == "" || len(name) > 253 {
-		return false
-	}
-	for _, label := range strings.Split(name, ".") {
-		if len(label) == 0 || len(label) > 63 {
-			return false
-		}
-		for i := range len(label) {
-			c := label[i]
-			alnum := c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
-			if !alnum && !(c == '-' && i > 0 && i < len(label)-1) {
-				return false
-			}
-		}
-	}
-	return true
 }

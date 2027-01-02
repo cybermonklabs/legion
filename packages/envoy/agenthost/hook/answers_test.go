@@ -168,11 +168,11 @@ func TestAnswersCleanURLMatchesIsCleanURL(t *testing.T) {
 		"http://[::ffff:1.2.3.4]":            true,
 	}
 	for url, want := range cases {
-		if got := answersCleanURL(url); got != want {
+		if got := hookkit.IsCleanURL(url); got != want {
 			t.Errorf("isCleanUrl(%q) = %v, Bun gives %v", url, got, want)
 		}
 	}
-	if got := answersURLText("http://user:pw@a.b", "another Dispatch URL"); got != "another Dispatch URL (not printed: it carries a credential or is not a plain http(s) URL)" {
+	if got := hookkit.URLForText("http://user:pw@a.b", "another Dispatch URL"); got != "another Dispatch URL (not printed: it carries a credential or is not a plain http(s) URL)" {
 		t.Errorf("urlForText gave %q", got)
 	}
 }
