@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
@@ -611,5 +613,20 @@ func TestACandidateLoadThatIsStoppedIsNotTriedAgain(t *testing.T) {
 	prepareCandidate(serving, func(time.Duration) error { tries++; return serving.Err() }, time.Millisecond)
 	if tries != 1 {
 		t.Errorf("a start that was stopped loaded the candidate %d times; want once", tries)
+	}
+}
+
+func TestALoginIsToldToTheDispatchOfItsReader(t *testing.T) {
+	t.Parallel()
+	old, next := projectaccesstest.NewLogins(t), projectaccesstest.NewLogins(t)
+	asksOld, asksNext := projectaccess.New(old.URL, old.Account, nil), projectaccess.New(next.URL, next.Account, nil)
+	under := loginsUnder([]*projectaccess.Client{asksOld, asksNext})
+	login := oauthwire.IssuedLogin{Session: "example-session", Person: "ada@example.com", Projects: []string{"ACME"}, ProjectScope: oauthwire.ProjectScopeNamed}
+	under(asksNext).Tell(t.Context(), login)
+	if got := next.Recorded(); !reflect.DeepEqual(got, []oauthwire.IssuedLogin{login}) || old.Asked() != 0 {
+		t.Errorf("the Dispatch of the new policy has the logins %+v, and the old one was told %d; want %+v and none", got, old.Asked(), login)
+	}
+	if under(nil) != nil {
+		t.Error("a policy that asks no Dispatch tells one of its logins, want none told")
 	}
 }

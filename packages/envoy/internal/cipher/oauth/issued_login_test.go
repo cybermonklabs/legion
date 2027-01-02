@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -108,6 +109,29 @@ func TestDispatchHasALoginOfProjectsWhenTheBrokerHandsItOut(t *testing.T) {
 			wantTold(t, "as the trade answers", dispatch, tc.want...)
 		})
 	}
+}
+
+func TestALoginIsToldToTheDispatchThatItsPolicyAsks(t *testing.T) {
+	t.Parallel()
+	asked, other := projectaccesstest.NewLogins(t), projectaccesstest.NewLogins(t)
+	d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: privateFor(person)}, person)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		d.tellsDispatch(other)(c)
+		c.Exchange.Projects = projectaccess.New(other.URL, other.Account, nil)
+		c.Exchange.ProjectsUnder = func(*policy.Set, projectaccess.Access) projectaccess.Access { return d.access }
+		tells := projectaccess.NewLogins(clock.Real(), projectaccess.New(asked.URL, asked.Account, nil))
+		c.Exchange.LoginsUnder = func(reader projectaccess.Access) *projectaccess.Logins {
+			if reader != d.access {
+				return nil
+			}
+			return tells
+		}
+	})
+	f.registers(t, account, "pod-uid-1", toldSession)
+	f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, toldSession), newKey(t))
+	wantTold(t, "where the policy asks it", asked,
+		oauthwire.IssuedLogin{Session: toldSession, Person: person, Projects: []string{project}, ProjectScope: oauthwire.ProjectScopeNamed})
+	wantTold(t, "where another policy asks it", other)
 }
 
 func TestALoginIsHandedOutWithoutDispatchAndToldAgainByARestartedBroker(t *testing.T) {

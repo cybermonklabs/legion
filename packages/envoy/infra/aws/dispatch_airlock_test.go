@@ -34,6 +34,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const (
@@ -606,6 +607,53 @@ func requireRoleTokenWriter(t *testing.T, app, writer map[string]any, file, audi
 		require.Less(t, i+1, len(command))
 		require.Equal(t, value, command[i+1])
 	}
+}
+
+func TestDispatchStartsOnceWithAnAirlockAndItsRoleAtNATS(t *testing.T) {
+	t.Parallel()
+	in := dispatchAirlockInputs(t, nil)
+	in["natsAudience"] = property.New("fixture-nats-login")
+	m, _, err := constructDispatchFrom(t, "dispatch", in)
+	require.NoError(t, err)
+	var rendered []json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(childrenOf(t, m)["dispatch-task"].Inputs["containerDefinitions"].StringValue()), &rendered))
+	containers := map[string]listenerTaskContainer{}
+	for _, raw := range rendered {
+		var c listenerTaskContainer
+		require.NoError(t, json.Unmarshal(raw, &c))
+		containers[c.Name] = c
+		if c.Name == "dispatch" {
+			require.Equal(t, 2, strings.Count(string(raw), `"command": `), "the container has its own command once, and the one of its health check")
+		}
+	}
+	dispatch := containers["dispatch"]
+	env := dispatch.env(t)
+	tokenFile := env["NATS_SERVICE_TOKEN_FILE"]
+	require.Contains(t, containers, "dispatch-role-token-monitor")
+	for writer, want := range map[string][]string{
+		"dispatch-nats-token":    {"--audience", "fixture-nats-login", "--file", tokenFile},
+		"dispatch-airlock-token": {"--audience", airlockAudience, "--file", env["DISPATCH_BROKER_AWS_TOKEN_FILE"]},
+	} {
+		require.Contains(t, containers, writer)
+		require.Equal(t, want, containers[writer].Command[:4])
+	}
+
+	dir := t.TempDir()
+	const bundle = "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n"
+	program, token := filepath.Join(dir, "envoy-dispatch"), filepath.Join(dir, "token")
+	require.NoError(t, testexec.WriteFile(program, []byte("#!/bin/sh\ncat \"$TOKEN\" \"$DISPATCH_BROKER_CA_FILE\"\n"), 0o755))
+	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/bin/sh\necho from the writer > \"$TOKEN\"\n"), 0o755))
+	local := strings.NewReplacer("/usr/local/bin/envoy-dispatch", program, tokenFile, token)
+	var start []string
+	for _, word := range slices.Concat(dispatch.EntryPoint, dispatch.Command) {
+		start = append(start, local.Replace(word))
+	}
+	run := exec.CommandContext(t.Context(), start[0], start[1:]...)
+	run.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "TOKEN=" + token,
+		"DISPATCH_BROKER_CA_FILE=" + filepath.Join(dir, "trust", "ca.pem"), "DISPATCH_AIRLOCK_CA_PEM=" + bundle}
+	said, err := run.CombinedOutput()
+	require.NoError(t, err, "%s", said)
+	require.Equal(t, "from the writer\n"+bundle, string(said), "Dispatch starts with the writer's token and the Airlock's certificates")
 }
 
 func TestDispatchAirlockBootstrapWritesOnlyTheTrustBundle(t *testing.T) {
