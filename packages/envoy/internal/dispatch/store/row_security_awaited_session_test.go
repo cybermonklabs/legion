@@ -134,6 +134,7 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"going_runs_row_security_stamp":            "a person writes it",
 	"user_document_reads_row_security_stamp":   "a person writes it",
 	"dispatch_agent_standings":                 "it answers what a reader sees and stores nothing",
+	"dispatch_read_public_agent":               "it answers what a reader sees and stores nothing",
 	"dispatch_session_ask_keys":                "it answers what a reader sees and stores nothing",
 	"dispatch_session_last_event_keys":         "it answers what a reader sees and stores nothing",
 	"dispatch_session_write_event_keys":        "it answers what a reader sees and stores nothing",

@@ -243,7 +243,7 @@ func TestOnlyAViewerOfEveryProjectCarriesTheirMark(t *testing.T) {
 
 // TestAReadLoginGetsNothingFromTheMark: a login that only reads the database is no request and has no viewer, and its rules
 // ask for none. It may not ask for a viewer's projects, and the settings of one, which any login can write into its session,
-// neither open nor close a row to it.
+// neither open nor close a row to it, whether or not a project is private.
 func TestAReadLoginGetsNothingFromTheMark(t *testing.T) {
 	t.Parallel()
 	database, _ := openDirectPostStore(t)
@@ -252,7 +252,11 @@ func TestAReadLoginGetsNothingFromTheMark(t *testing.T) {
 		plantForEveryProject(t, database, name)
 	}
 	login := "rls_marks_" + randomDatabaseSuffix(t)
-	for _, role := range []string{readRole, LimitedReaderRole} {
+	type reader struct{ role, visibility string }
+	for _, reader := range []reader{{readRole, "private"}, {LimitedReaderRole, "private"}, {readRole, "public"}, {LimitedReaderRole, "public"}} {
+		role, private := reader.role, reader.visibility == "private"
+		changeRow(t, database, `update row_security_switch set turned_on_at = null, seen_at = null`)
+		changeRow(t, database, `update projects set visibility = $1 where key = 'DIRPRIV'`, reader.visibility)
 		as := func(settings bool, read string) (found bool, err error) {
 			t.Helper()
 			tx, err := database.Pool.Begin(t.Context())
@@ -264,7 +268,8 @@ func TestAReadLoginGetsNothingFromTheMark(t *testing.T) {
 				`create role ` + login + ` nologin nosuperuser nobypassrls`,
 				`grant ` + role + ` to ` + login,
 				`grant usage on schema public to ` + login,
-				`grant select on projects, project_privacy_preparations, ` + strings.Join(tables, ", ") + ` to ` + login,
+				`grant select on projects, agent_sessions, comments, messages, ` + strings.Join(tables, ", ") + ` to ` + login,
+				`grant execute on function public.` + readRulesOn + `(), public.` + readClosedOn + `() to ` + login,
 				`grant ` + login + ` to current_user with set true, inherit false`,
 			}
 			if settings {
@@ -282,14 +287,14 @@ func TestAReadLoginGetsNothingFromTheMark(t *testing.T) {
 			table := RowSecurityClasses[name]
 			read := `select exists (select from public.` + name + ` t where ` + table.holdsMarker("t."+table.TargetColumn(), []string{EveryProjectTarget}) + `)`
 			own, err := as(false, read)
-			if err != nil {
-				t.Fatalf("a login of %s reads %s: %v", role, name, err)
+			if refusedByPolicy(err) != (private && readLoginTables[name] != "") || err != nil && !refusedByPolicy(err) {
+				t.Fatalf("with DIRPRIV %s a login of %s reads %s: %v", reader.visibility, role, name, err)
 			}
-			if name == "messages" && !own {
-				t.Errorf("control: a login of %s does not find the marked message, so this test cannot see a rule that closes it", role)
+			if name == "messages" && own == private {
+				t.Errorf("with DIRPRIV %s a login of %s finds the marked message: %t, want it while nothing is private alone", reader.visibility, role, own)
 			}
-			if withSettings, err := as(true, read); err != nil || withSettings != own {
-				t.Errorf("a login of %s finds the marked row of %s with a viewer's settings: %t (%v), and without them: %t", role, name, withSettings, err, own)
+			if withSettings, refused := as(true, read); refusedByPolicy(refused) != refusedByPolicy(err) || withSettings != own {
+				t.Errorf("with DIRPRIV %s a login of %s finds the marked row of %s with a viewer's settings: %t (%v), and without them: %t (%v)", reader.visibility, role, name, withSettings, refused, own, err)
 			}
 		}
 		if _, err := as(true, `select '*' = any(public.dispatch_viewer_projects())`); !refusedByPolicy(err) {

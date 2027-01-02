@@ -51,7 +51,7 @@ func upkeepWithItsCallersRights(t *testing.T, pool *store.Pool) string {
 
 const (
 	hideTheIssueAlone = `alter table artifacts disable row level security; alter table artifact_versions disable row level security;`
-	hideTheState      = `alter table search_upkeep_state enable row level security;
+	hideTheState      = `alter table search_upkeep_state enable row level security; drop policy if exists ` + store.EveryRowPolicy + ` on search_upkeep_state;
 		drop policy if exists dispatch_row_security on search_upkeep_state; drop policy if exists dispatch_other_roles on search_upkeep_state;`
 	hideTheDocuments = `alter table artifacts enable row level security;
 		drop policy if exists dispatch_row_security on artifacts; drop policy if exists dispatch_other_roles on artifacts;`

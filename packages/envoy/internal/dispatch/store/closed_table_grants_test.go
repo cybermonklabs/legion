@@ -81,7 +81,7 @@ func TestARequestHoldsNoRightOnATableItsPolicyCloses(t *testing.T) {
 		t.Fatal("the catalog names no closed table, so the classes are compared with nothing")
 	}
 	policed := readNames(t, database.Pool, `select c.relname::text from pg_catalog.pg_class c
-		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity`)
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and `+JudgesRequests("c"))
 	for _, name := range policed {
 		table, classed := RowSecurityClasses[name]
 		if !classed {

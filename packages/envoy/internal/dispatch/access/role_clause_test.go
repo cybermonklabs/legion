@@ -37,7 +37,7 @@ func TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre(t *testing.
 				('shared-reviewer', 'hidden-holder', 1, true), ('shared-reviewer', 'seen-holder', 2, true),
 				('former-reviewer', 'hidden-holder', 1, true), ('former-reviewer', 'hidden-holder', 2, false)) held(role, session, event, asserted)
 			order by held.event;
-		alter table graph_tuples enable row level security;
+		`+storetest.WithoutAPolicy("graph_tuples")+`;
 		create policy names_a_seen_session on graph_tuples using
 			(to_kind <> 'session' or exists (select from public.agent_sessions seen where seen.id = to_id))`); err != nil {
 		t.Fatal(err)

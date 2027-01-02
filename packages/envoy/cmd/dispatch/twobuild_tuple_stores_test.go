@@ -375,7 +375,7 @@ func (s *tupleStore) beginUnder(t *testing.T, policies map[string]string) pgx.Tx
 	statements := []string{`set local lock_timeout = '300ms'`}
 	for _, table := range slices.Sorted(maps.Keys(policies)) {
 		statements = append(statements,
-			`alter table `+table+` enable row level security`,
+			storetest.WithoutAPolicy(table),
 			`create policy of_the_reader on `+table+` for select to dispatch_app using (`+policies[table]+`)`)
 	}
 	begin := func() (pgx.Tx, error) {

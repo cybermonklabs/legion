@@ -22,9 +22,8 @@ func TestARequestReadsTheCIReconcileHistoryFromTablesClosedToIt(t *testing.T) {
 	abandoned := apitest.OpenCIPass(t, database, apitest.SeedServerProcess(t, database, 2*time.Hour), 3*time.Minute)
 	running := apitest.OpenCIPass(t, database, live, time.Minute)
 	testserver.HoldCIReconcileLease(t, database)
-	apitest.SeedExec(t, database, "close the passes and the processes to requests", `
-		alter table ci_reconcile_passes enable row level security;
-		alter table server_processes enable row level security`)
+	apitest.SeedExec(t, database, "close the passes and the processes to requests",
+		storetest.WithoutAPolicy("ci_reconcile_passes")+"; "+storetest.WithoutAPolicy("server_processes"))
 	requests := storetest.Request(t, database).Pool
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
 	var visible int

@@ -28,8 +28,8 @@ func snippetsClosedToRequests(t *testing.T) (*store.Store, *store.Pool, context.
 	t.Helper()
 	database := storetest.Open(t)
 	_, reader := linkedReader(t, database)
-	exec(t, database, `alter table github_connections enable row level security`)
-	exec(t, database, `alter table duty_holds enable row level security`)
+	exec(t, database, storetest.WithoutAPolicy("github_connections"))
+	exec(t, database, storetest.WithoutAPolicy("duty_holds"))
 	requests := storetest.Request(t, database).Pool
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "alice"}), "GET /snippet", snippetRules)
 	return database, requests, ctx, reader

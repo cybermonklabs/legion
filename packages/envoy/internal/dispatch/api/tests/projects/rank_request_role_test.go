@@ -79,7 +79,7 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 		t.Fatalf("the published order is %v, want %v", committed.Keys, want)
 	}
 
-	apitest.SeedExec(t, rig.Database, "close the stored revisions to requests", `alter table delivery_rank_project_revisions enable row level security`)
+	apitest.SeedExec(t, rig.Database, "close the stored revisions to requests", storetest.WithoutAPolicy("delivery_rank_project_revisions"))
 	handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
 	for _, reader := range rankReaders {
 		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+apitest.BrokerTestProject+"/rank-order", nil, reader.login)
@@ -499,5 +499,5 @@ func storeRankRevisions(t *testing.T, rig *testserver.PrivateProjectRig, revisio
 	for key, revision := range revisions {
 		apitest.SeedExec(t, rig.Database, "the revision of "+key, `insert into delivery_rank_issue_revisions (issue_key, revision) values ($1, $2)`, key, revision)
 	}
-	apitest.SeedExec(t, rig.Database, "close the stored revisions to requests", `alter table delivery_rank_issue_revisions enable row level security`)
+	apitest.SeedExec(t, rig.Database, "close the stored revisions to requests", storetest.WithoutAPolicy("delivery_rank_issue_revisions"))
 }

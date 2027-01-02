@@ -38,14 +38,15 @@ const (
 		from pg_class c
 		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and pg_relation_size(c.oid) > 0
 			and c.relname::text <> all($1::text[])`
+)
 
-	catalogNames = `
+var catalogNames = `
 		select array(
 			select i.relname::text from pg_index x join pg_class i on i.oid = x.indexrelid
 			where i.relnamespace = 'public'::regnamespace and x.indpred is not null
 		), array(select key from projects), array(
 			select distinct c.relname::text from pg_policy p join pg_class c on c.oid = p.polrelid
-			where c.relnamespace = 'public'::regnamespace
+			where c.relnamespace = 'public'::regnamespace and ` + store.JudgesRequests("c") + `
 		), array(
 			select c.relname::text from pg_class c left join pg_class root on root.oid = pg_partition_root(c.oid)
 			where c.relnamespace = 'public'::regnamespace and exists (select from pg_policies p
@@ -60,7 +61,6 @@ const (
 					or not (has_table_privilege($1, coalesce(root.oid, c.oid), 'SELECT') and has_table_privilege($1, coalesce(root.oid, c.oid), 'INSERT')
 						and has_table_privilege($1, coalesce(root.oid, c.oid), 'UPDATE') and has_table_privilege($1, coalesce(root.oid, c.oid), 'DELETE')))
 		)`
-)
 
 var judgementSettings = []string{
 	"set local session_replication_role = replica",

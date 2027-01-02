@@ -21,7 +21,7 @@ func laterTablesClosed() []string {
 	var statements []string
 	for _, name := range slices.Sorted(maps.Keys(store.RowSecurityClasses)) {
 		if store.RowSecurityClasses[name].ClosedLater != "" {
-			statements = append(statements, "alter table "+publicTable(name)+" enable row level security",
+			statements = append(statements, WithoutAPolicy(publicTable(name)),
 				"create policy dispatch_row_security on "+publicTable(name)+" to "+store.RequestRole+" using (false) with check (false)")
 		}
 	}

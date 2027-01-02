@@ -127,7 +127,7 @@ func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) stri
 	if table.EachTarget {
 		guard = viewer.seesProjects(target)
 	}
-	if table.EveryProjectReader {
+	if table.EveryProjectReader && viewer.Open != "false" {
 		guard += " or ('" + EveryProjectTarget + "' = any(" + target + ") and (" + viewer.Open + ") and (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[])))"
 	}
 	owners := "not " + column("target_owner_required") + " or (" + viewer.Open + ") or " + column("target_parties") + " && (" + viewer.Parties + ")::text[]"

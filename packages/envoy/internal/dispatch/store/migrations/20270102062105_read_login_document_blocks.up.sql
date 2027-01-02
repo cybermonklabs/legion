@@ -1,0 +1,4 @@
+-- The read login reads the public rows of document_blocks alone while its rules are on.
+set local lock_timeout = '500ms';
+create policy dispatch_read_login on public.document_blocks as restrictive for select to dispatch_reader, dispatch_row_limited
+  using ((select public.dispatch_reads_every_row()) or (public.dispatch_read_rules_planned() and ("document_blocks"."project_key" in (select unnest(((select public.dispatch_read_public_projects()))::text[])) or ("document_blocks"."project_key" is null and ((false) or ("document_blocks"."owner" is not null and "document_blocks"."parties" && (array[]::text[])::text[])))) and (case when "document_blocks"."node_id" like 'agent/%' then split_part("document_blocks"."node_id", '/', 2) end is null or public.dispatch_read_public_agent(case when "document_blocks"."node_id" like 'agent/%' then split_part("document_blocks"."node_id", '/', 2) end))));

@@ -33,8 +33,9 @@ const checkScopeSeed = `
 
 // The writer is a role that every server of the tests has, with a login's rights on this database alone, but for EXECUTE
 // on the trigger functions: a trigger fires for a writer that may not execute its function. The policy that hides rows
-// from it is restrictive, so it also holds where the table has policies of its own.
-const checkScopeWriter = `
+// from it is restrictive, so it also holds where the table has policies of its own. The role is also the one that only
+// reads, and a writer has none of the rules of that one.
+const checkScopeWriter = withoutTheReadLoginsRules + `;
 	grant select, insert, update, delete on all tables in schema public to dispatch_reader;
 	grant usage on all sequences in schema public to dispatch_reader;
 	grant execute on all functions in schema public to dispatch_reader;

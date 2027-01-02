@@ -41,7 +41,7 @@ func closeSnippetTablesToRequests(t *testing.T, rig *testserver.SnippetRig) {
 		"github_connections", "duty_holds", "github_reader_proofs", "github_repository_generations",
 		"github_repository_visibility", "github_snippet_files", "github_snippet_refs",
 	} {
-		apitest.SeedExec(t, rig.Database, "close "+table+" to requests", `alter table `+table+` enable row level security`)
+		apitest.SeedExec(t, rig.Database, "close "+table+" to requests", storetest.WithoutAPolicy(table))
 	}
 }
 

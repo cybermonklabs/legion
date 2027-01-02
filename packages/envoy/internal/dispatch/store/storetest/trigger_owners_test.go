@@ -71,9 +71,9 @@ func callersTriggersOf(t *testing.T, tx pgx.Tx) map[string][]string {
 					or t.tgtype & 8 <> 0 and has_table_privilege($1::name, t.tgrelid, 'DELETE')
 					or t.tgtype & 16 <> 0 and has_any_column_privilege($1::name, t.tgrelid, 'UPDATE')
 					or t.tgtype & 32 <> 0 and has_table_privilege($1::name, t.tgrelid, 'TRUNCATE'))),
-		array(select relname::text from pg_class where relnamespace = 'public'::regnamespace and relrowsecurity)`,
+		array(select relname::text from pg_class c where relnamespace = 'public'::regnamespace and `+store.JudgesRequests("c")+`)`,
 		store.RequestRole).Scan(&functions, &policed); err != nil {
-		t.Fatalf("read the trigger functions and the tables with row security: %v", err)
+		t.Fatalf("read the trigger functions and the tables whose rows a policy judges: %v", err)
 	}
 	bodies, err := readBodies(t.Context(), tx)
 	if err != nil {

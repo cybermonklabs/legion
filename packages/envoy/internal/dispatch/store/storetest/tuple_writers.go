@@ -59,7 +59,7 @@ func HideRowsWithoutWriters(t testing.TB, database *store.Store) {
 			t.Fatalf("hide the tuples that hold no writer with %s: %v", statement, err)
 		}
 	}
-	run(`alter table graph_tuples enable row level security`)
+	run(WithoutAPolicy("graph_tuples"))
 	run(`create policy rows_with_writers on graph_tuples for select to dispatch_app using (coalesce(who::text, '') <> '')`)
 	run(`alter table events rename to stored_events`)
 	run(`create function told_actor(event bigint, actor jsonb) returns jsonb language plpgsql as $$

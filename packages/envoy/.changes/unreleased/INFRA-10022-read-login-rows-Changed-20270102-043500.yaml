@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's read-only database login reads public rows alone while row security is on, a person is limited, or a project is private or being made private. Until then it reads every row, as before. `select dispatch_read_rules_on()` says which of the two holds. It hides rows and no columns: a public row can still name a hidden agent as the one who wrote it.
+
+  A table whose rows the login cannot judge refuses it then, with the error 42501 and the table's name, because a count of 0 would say that the table is empty. Some tables, such as the results of CI, refuse it only while a project is private or being made private (`select dispatch_read_closed_on()`). The store's README lists the rules under "What the read login reads".
+
+  A login that dumps the database reads every row in every state if it inherits `dispatch_dump_reader`. A login that inherits `dispatch_row_limited` and neither `dispatch_reader` nor `dispatch_dump_reader` needs the right to run the two functions.
+time: 2027-01-02T04:35:00Z
+custom:
+  Issue: INFRA-10022

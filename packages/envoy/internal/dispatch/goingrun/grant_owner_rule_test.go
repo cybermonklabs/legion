@@ -12,7 +12,7 @@ import (
 func TestARunsGrantIsRecordedOnlyUnderItsOwnerRule(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	execTest(t, database.Pool, `alter table going_run_grants enable row level security`)
+	execTest(t, database.Pool, storetest.WithoutAPolicy("going_run_grants"))
 	requests := storetest.Request(t, database).Pool
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
 	rules := []ownerrule.Rule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant, store.OwnerStatesDerivedGraph}

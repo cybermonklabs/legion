@@ -218,6 +218,20 @@ func keyRows(t *testing.T, database *Store, classes RowSecurityList, tables ...s
 	}
 }
 
+// withoutTheReadLoginsRules takes the rules of the read login off every table.
+const withoutTheReadLoginsRules = `do $$
+declare held record;
+begin
+  for held in select polrelid::regclass as name from pg_policy where polname = 'dispatch_read_login' loop
+    execute format('drop policy dispatch_read_login on %s', held.name);
+  end loop;
+end $$`
+
+// withoutAPolicy leaves a table as a closed one is to a request: with row security, and with no policy that opens a row.
+func withoutAPolicy(table string) string {
+	return "alter table " + table + " enable row level security; drop policy if exists " + EveryRowPolicy + " on " + table
+}
+
 func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 	t.Helper()
 	var err error

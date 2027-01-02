@@ -25,8 +25,8 @@ import (
 
 func closeRunCredentialsToRequests(t *testing.T, database *store.Store) {
 	t.Helper()
-	apitest.SeedExec(t, database, "let row security withhold the runs' grants from requests", `alter table going_run_grants enable row level security`)
-	apitest.SeedExec(t, database, "let row security withhold every personal token from requests", `alter table agent_tokens enable row level security`)
+	apitest.SeedExec(t, database, "let row security withhold the runs' grants from requests", storetest.WithoutAPolicy("going_run_grants"))
+	apitest.SeedExec(t, database, "let row security withhold every personal token from requests", storetest.WithoutAPolicy("agent_tokens"))
 }
 
 func TestARunsGrantIsReadOnlyUnderItsOwnerRule(t *testing.T) {

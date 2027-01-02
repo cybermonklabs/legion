@@ -34,15 +34,10 @@ func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPol
 	}
 	others := RowSecurityPolicy{Name: "dispatch_other_roles", Command: "ALL", Permissive: true,
 		Roles: []string{"public"}, Using: notARequest}
-	complete, limited, evidence := goingEvidenceConditions(name)
-	if evidence {
+	if complete, _, evidence := goingEvidenceConditions(name); evidence {
 		requests.Using = "(" + predicate + ") and (" + complete + ")"
 	}
 	policies := []RowSecurityPolicy{requests, others, openRolePolicy}
-	if evidence {
-		policies = append(policies, RowSecurityPolicy{Name: "dispatch_read_logins_evidence", Command: "SELECT",
-			Roles: []string{readRole, LimitedReaderRole}, Using: limited})
-	}
 	if name == "events" {
 		policies = append(policies, RowSecurityPolicy{Name: "dispatch_own_agent_mark_read", Command: "SELECT", Permissive: true,
 			Roles: []string{RequestRole}, Using: `"type" = 'user_agent_state.updated'
@@ -54,11 +49,9 @@ func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPol
 const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
 
 // goingEvidenceConditions are what a row of a run's evidence needs beside its keys, since it copies words of other rows:
-// a request reads it once its targets are known, or as a full member of every project. While a project is private, a
-// login with one of the two read roles reads it only to dump the database. A post needs its run as well, which the reader
-// sees by the rule of going_requests. The rule for the read roles asks the tables of dispatch_privacy_active() itself,
-// because the deployment's scripts refuse a read login that may run a function of the tables' owner. Those scripts find
-// the tables that a read login reads in part by the roles that a policy names.
+// a request reads it once its targets are known, or as a full member of every project. A post needs its run as well, which
+// the reader sees by the rule of going_requests. limited is the rule that the file of the content policies gives the two
+// read roles, and that of readLoginPolicy takes its place.
 func goingEvidenceConditions(name string) (complete, limited string, found bool) {
 	switch name {
 	case "going_request_sources", "going_request_posts", "going_events":
@@ -127,6 +120,10 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 	policies, err := rowSecurityPolicies(classes, name)
 	if err != nil {
 		return "", err
+	}
+	if _, limited, evidence := goingEvidenceConditions(name); evidence {
+		policies = append(policies, RowSecurityPolicy{Name: "dispatch_read_logins_evidence", Command: "SELECT",
+			Roles: []string{readRole, LimitedReaderRole}, Using: limited})
 	}
 	var sql strings.Builder
 	fmt.Fprintf(&sql, "alter table only %s enable row level security;\n", relation)

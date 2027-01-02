@@ -34,6 +34,21 @@ type RowSecurityMetadata struct {
 // RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key, provenance and policy metadata for
 // table.
 func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityMetadata, error) {
+	metadata, err := requestMetadataFor(classes, table)
+	if err != nil {
+		return RowSecurityMetadata{}, err
+	}
+	policy, ruled, err := classes.readLoginPolicy(table)
+	if err != nil {
+		return RowSecurityMetadata{}, err
+	}
+	if ruled {
+		metadata.Policies = append(metadata.Policies, policy)
+	}
+	return metadata, nil
+}
+
+func requestMetadataFor(classes RowSecurityList, table string) (RowSecurityMetadata, error) {
 	entry, found := classes[table]
 	if !found {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: unknown table %q", table)

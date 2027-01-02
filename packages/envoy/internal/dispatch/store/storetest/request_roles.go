@@ -118,6 +118,12 @@ func RequireRoleOf(t testing.TB, requests *store.Store, when, role string) {
 	roles.Require(t, when, role)
 }
 
+// WithoutAPolicy is the SQL that leaves a table to a request as a closed one is: with row security, and without the policy that opens each
+// row of a table that no other policy of a request judges.
+func WithoutAPolicy(table string) string {
+	return "alter table " + table + " enable row level security; drop policy if exists " + store.EveryRowPolicy + " on " + table
+}
+
 // HideFromRequests hides the rows of table that fit the condition rows from the role of requests. A statement that runs as the tables' owner
 // still finds them, the server's own access checks among them, so what is missing afterwards was read in the role of requests. rows names
 // columns of the table alone, and a test calls this once for each table. A table without row security gets it, open but for those rows.

@@ -129,6 +129,7 @@ func TestEveryViewReadsAsItsCaller(t *testing.T) {
 	}
 }
 
+// TestTheReadRoleReadsEveryIssueAndEveryViewBesideThePolicy reads first with a private project and then without one.
 func TestTheReadRoleReadsEveryIssueAndEveryViewBesideThePolicy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -136,6 +137,9 @@ func TestTheReadRoleReadsEveryIssueAndEveryViewBesideThePolicy(t *testing.T) {
 	seedIssuePolicy(t, system)
 	tx := readerTx(t, system)
 	role := readerProbeRole(t, tx)
+	readerSQL(t, tx, "set local role "+role)
+	policyIssueKeys(t, ctx, tx, []string{"PUB-1"})
+	readerSQL(t, tx, `reset role; update projects set visibility = 'public'; update row_security_switch set turned_on_at = null, seen_at = null`)
 	rows, err := tx.Query(ctx, `
 		select c.relname::text, string_agg(quote_ident(a.attname), ', ' order by a.attnum) filter (where has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT'))
 		from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped

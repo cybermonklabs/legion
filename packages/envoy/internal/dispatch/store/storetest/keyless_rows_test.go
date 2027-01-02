@@ -27,7 +27,7 @@ const requestTables = `
 		array(select quote_ident(a.attname) from pg_attribute a
 			where a.attrelid = c.oid and not a.attnotnull and a.attgenerated = '' and exists (
 				select from pg_policy p join pg_depend d on d.classid = 'pg_policy'::regclass and d.objid = p.oid
-				where p.polrelid = c.oid and d.refclassid = 'pg_class'::regclass and d.refobjid = c.oid and d.refobjsubid = a.attnum)
+				where p.polrelid = c.oid and to_regrole($1) = any(p.polroles) and d.refclassid = 'pg_class'::regclass and d.refobjid = c.oid and d.refobjsubid = a.attnum)
 			order by a.attnum),
 		(select quote_ident(a.attname) from pg_attribute a
 			where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a'

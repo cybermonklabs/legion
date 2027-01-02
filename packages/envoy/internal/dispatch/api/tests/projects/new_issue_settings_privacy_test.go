@@ -27,7 +27,7 @@ import (
 
 func closeNewIssueSettingsToRequests(t *testing.T, database *store.Store) {
 	t.Helper()
-	apitest.SeedExec(t, database, "let row security withhold the settings from requests", `alter table new_issue_settings enable row level security`)
+	apitest.SeedExec(t, database, "let row security withhold the settings from requests", storetest.WithoutAPolicy("new_issue_settings"))
 }
 
 func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {

@@ -20,25 +20,6 @@ const (
 	seededRows          = 100
 	mostSeedCombination = 250000
 
-	seedColumns = `
-		with recursive needed(oid) as (
-			select coalesce(pg_partition_root(c.oid)::oid, c.oid)
-			from pg_class c where c.relnamespace = 'public'::regnamespace and c.relrowsecurity
-			union
-			select coalesce(pg_partition_root(k.confrelid)::oid, k.confrelid)
-			from needed n join pg_constraint k
-				on k.contype = 'f' and coalesce(pg_partition_root(k.conrelid)::oid, k.conrelid) = n.oid
-		)
-		select c.relname::text, a.attname::text, a.attnotnull, a.attgenerated <> '', t.typname::text, t.typcategory::text,
-			format_type(a.atttypid, a.atttypmod), a.atttypmod, coalesce(pg_get_expr(d.adbin, d.adrelid), ''),
-			exists (select from pg_index i where i.indrelid = c.oid and i.indisunique and a.attnum = any(i.indkey))
-		from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-			join pg_type t on t.oid = a.atttypid
-			left join pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
-		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
-			and coalesce(pg_partition_root(c.oid)::oid, c.oid) in (select n.oid from needed n)
-		order by c.relname, a.attnum`
-
 	seedKeys = `
 		select k.conname::text, c.relname::text, p.relname::text,
 			array(select a.attname::text from unnest(k.conkey) with ordinality x(n, at)
@@ -67,12 +48,6 @@ const (
 			and pg_get_partition_constraintdef(c.oid) is not null
 		order by 2, 1`
 
-	protectedRelations = `
-		select c.relname::text from pg_class c
-		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and (c.relrowsecurity
-			or (select root.relrowsecurity from pg_class root where root.oid = pg_partition_root(c.oid)))
-		order by c.relname`
-
 	oneColumnKeyChecks = `
 		select c.relname::text, quote_ident(a.attname), pg_get_expr(k.conbin, k.conrelid)
 		from pg_index x join pg_class c on c.oid = x.indrelid
@@ -81,6 +56,33 @@ const (
 		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
 			and x.indisprimary and x.indisvalid and x.indnkeyatts = 1
 		order by c.relname, k.conname`
+)
+
+var (
+	seedColumns = `
+		with recursive needed(oid) as (
+			select coalesce(pg_partition_root(c.oid)::oid, c.oid)
+			from pg_class c where c.relnamespace = 'public'::regnamespace and ` + store.JudgesRequests("c") + `
+			union
+			select coalesce(pg_partition_root(k.confrelid)::oid, k.confrelid)
+			from needed n join pg_constraint k
+				on k.contype = 'f' and coalesce(pg_partition_root(k.conrelid)::oid, k.conrelid) = n.oid
+		)
+		select c.relname::text, a.attname::text, a.attnotnull, a.attgenerated <> '', t.typname::text, t.typcategory::text,
+			format_type(a.atttypid, a.atttypmod), a.atttypmod, coalesce(pg_get_expr(d.adbin, d.adrelid), ''),
+			exists (select from pg_index i where i.indrelid = c.oid and i.indisunique and a.attnum = any(i.indkey))
+		from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+			join pg_type t on t.oid = a.atttypid
+			left join pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
+		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+			and coalesce(pg_partition_root(c.oid)::oid, c.oid) in (select n.oid from needed n)
+		order by c.relname, a.attnum`
+
+	protectedRelations = `
+		select c.relname::text from pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and (` + store.JudgesRequests("c") + `
+			or exists (select from pg_class root where root.oid = pg_partition_root(c.oid) and ` + store.JudgesRequests("root") + `))
+		order by c.relname`
 )
 
 type keyCheck struct{ Table, Column, Expression string }

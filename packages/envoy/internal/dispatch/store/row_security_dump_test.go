@@ -15,23 +15,20 @@ import (
 
 // TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate counts the rows of every table with row security as the
 // tables' owner, whom no policy judges, and as each kind of login that reads or dumps the database. pg_dump
-// --enable-row-security leaves out the rows that a policy hides and names none of them.
+// --enable-row-security leaves out the rows that a policy hides and names none of them. TestTheReadLoginsRowsInEachState
+// adds the tables that requests read whole, and what a read login reads while something is private.
 func TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	tables := readNames(t, database.Pool, `select relname::text from pg_class where relnamespace = 'public'::regnamespace
-		and relkind in ('r', 'p') and relrowsecurity order by 1`)
+	tables := readNames(t, database.Pool, `select relname::text from pg_class held where relnamespace = 'public'::regnamespace
+		and relkind in ('r', 'p') and `+JudgesRequests("held"))
 	for _, asked := range []string{"projects", "project_privacy_preparations"} {
 		if !slices.Contains(tables, asked) {
-			t.Fatalf("%s has no row security, so this test does not show that a read login finds a private project past it", asked)
+			t.Fatalf("%s has no row security, so this test does not show that a dump finds a private project past it", asked)
 		}
 	}
 	seedContentProjects(t, database)
 	seedContentCatalog(t, database, tables)
-	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
-		select id, 9000 + ordinal, name, '{"kind":"issue","id":"KEYCASE-1"}'
-		from (select id from going_requests order by id limit 1) run, (values (1, 'item'), (2, 'run')) event(ordinal, name)`)
-
 	tx := rankReadersTx(t, database)
 	rankReadersExec(t, tx, `create role dispatch_dump_reader nologin`)
 	for _, direction := range []string{"down", "up"} {
@@ -47,6 +44,7 @@ func TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate(t *testing
 	logins := map[string][]string{
 		"wide": {reader}, "narrow": {limited}, "wide_dump": {reader, dump}, "narrow_dump": {limited, dump}, "other": nil,
 	}
+	rankReadersExec(t, tx, `grant execute on function public.`+readRulesOn+`(), public.`+readClosedOn+`() to `+limited+`, `+dump)
 	suffix := randomDatabaseSuffix(t)
 	for name, roles := range logins {
 		login := "counts_" + name + "_" + suffix
@@ -112,27 +110,18 @@ func TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate(t *testing
 				t.Errorf("%s: %s holds no row, so its count shows nothing", state.name, table)
 			}
 		}
-		var others int
-		if err := tx.QueryRow(t.Context(), `select count(*) from going_events where name <> 'item'`).Scan(&others); err != nil || others == 0 || others == held["going_events"] {
-			t.Fatalf("%s: %d of %d rows of going_events name no item (%v), want some of both", state.name, others, held["going_events"], err)
-		}
 		for _, name := range slices.Sorted(maps.Keys(logins)) {
-			var lost, want []string
+			if state.private && len(logins[name]) == 1 {
+				continue
+			}
+			var lost []string
 			for table, number := range count(name) {
 				if number != held[table] {
 					lost = append(lost, fmt.Sprintf("%s %d of %d", table, number, held[table]))
 				}
 			}
-			slices.Sort(lost)
-			if state.private && len(logins[name]) == 1 {
-				want = []string{fmt.Sprintf("going_events %d of %d", others, held["going_events"]),
-					fmt.Sprintf("going_request_posts 0 of %d", held["going_request_posts"]),
-					fmt.Sprintf("going_request_sources 0 of %d", held["going_request_sources"])}
-			}
-			if !slices.Equal(lost, want) {
-				t.Errorf("%s: a login with the roles %v reads less than the owner in %q, want %q. dispatch_read_logins_evidence asks projects and "+
-					"project_privacy_preparations with the rights of the login that reads, so a rule that hides a private project from a read role also ends the limit",
-					state.name, logins[name], lost, want)
+			if slices.Sort(lost); len(lost) != 0 {
+				t.Errorf("%s: a login with the roles %v reads less than the owner in %q", state.name, logins[name], lost)
 			}
 		}
 	}

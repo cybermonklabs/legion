@@ -463,8 +463,9 @@ func TestNoPolicyReadsItsOwnRowInASubquery(t *testing.T) {
 		return readNames(t, database.Pool, `select c.relname || ' ' || p.polname from pg_policy p join pg_class c on c.oid = p.polrelid
 			where c.relnamespace = 'public'::regnamespace and concat(p.polqual::text, p.polwithcheck::text) ~ ':varlevelsup [1-9]' order by 1`)
 	}
-	// A post asks for its run, and an opened hit for the search that it names. Neither table has a partition.
-	unpartitioned := []string{"going_request_posts dispatch_row_security", "search_opened_hits dispatch_search_opened_hits_insert", "search_opened_hits dispatch_search_opened_hits_read"}
+	// A post asks for its run, and an opened hit for the search that it names. The rule of the read login looks for names
+	// in the words of a comment or a message. None of these tables has a partition.
+	unpartitioned := []string{"comments dispatch_read_login", "going_request_posts dispatch_row_security", "messages dispatch_read_login", "search_opened_hits dispatch_search_opened_hits_insert", "search_opened_hits dispatch_search_opened_hits_read"}
 	if got := read(); !slices.Equal(got, unpartitioned) {
 		t.Errorf("policies that name a column of their own table in a subquery: %v, want %v", got, unpartitioned)
 	}

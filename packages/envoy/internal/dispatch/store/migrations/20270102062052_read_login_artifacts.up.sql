@@ -1,0 +1,4 @@
+-- The read login reads the public rows of artifacts alone while its rules are on.
+set local lock_timeout = '500ms';
+create policy dispatch_read_login on public.artifacts as restrictive for select to dispatch_reader, dispatch_row_limited
+  using ((select public.dispatch_reads_every_row()) or (public.dispatch_read_rules_planned() and ("artifacts"."subject_project" in (select unnest(((select public.dispatch_read_public_projects()))::text[])) or ("artifacts"."subject_project" is null and ((false) or ("artifacts"."owner" is not null and "artifacts"."parties" && (array[]::text[])::text[])))) and coalesce("artifacts"."project_key" = any((select public.dispatch_read_public_projects())::text[]), true) and coalesce(substring("artifacts"."issue_key" from '^(.+)-[0-9]+$') = any((select public.dispatch_read_public_projects())::text[]), true) and ("artifacts"."session_id" is null or public.dispatch_read_public_agent("artifacts"."session_id"))));
