@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -330,19 +329,22 @@ func TestMeInboxEntriesNameTheirIssuesLabels(t *testing.T) {
 	}
 }
 
-// TestMeInboxIsAConditionalRead: a re-read naming the answer's ETag is 304 and carries
-// Dispatch-As-Of; after a write it is 200.
+// TestMeInboxIsAConditionalRead: a re-read naming the answer's ETag is a 304 with the same tag and
+// Dispatch-As-Of, no body and no Content-Type; after a write it is 200.
 func TestMeInboxIsAConditionalRead(t *testing.T) {
 	t.Parallel()
 	handler := seedMeInbox(t)
 	_, first := getMeInbox(t, handler, "", false)
 	tag := first.Header().Get("ETag")
-	if tag == "" || first.Header().Get(contracts.DispatchAsOfHeader) == "" {
-		t.Fatalf("headers %v, want an ETag and Dispatch-As-Of", first.Header())
+	if tag == "" || first.Header().Get(contracts.DispatchAsOfHeader) == "" || first.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("headers %v, want an ETag, Dispatch-As-Of and the Content-Type application/json", first.Header())
 	}
 	again := readAs(t, handler, "/api/v2/me/inbox", false, tag)
-	if again.Code != http.StatusNotModified || again.Header().Get(contracts.DispatchAsOfHeader) == "" {
-		t.Fatalf("a re-read naming %s: status=%d headers %v, want 304 with Dispatch-As-Of", tag, again.Code, again.Header())
+	if again.Code != http.StatusNotModified || again.Header().Get(contracts.DispatchAsOfHeader) == "" || again.Header().Get("ETag") != tag {
+		t.Fatalf("a re-read naming %s: status=%d headers %v, want 304 with Dispatch-As-Of and the same tag", tag, again.Code, again.Header())
+	}
+	if stated, has := again.Result().Header["Content-Type"]; has || again.Body.Len() != 0 {
+		t.Errorf("the 304 has the Content-Type %q and %d bytes, want neither", stated, again.Body.Len())
 	}
 	issue := apitest.CreateIssueAsk(t, handler, "CORE-1", "Something new?")
 	if issue == "" {
@@ -375,7 +377,7 @@ func TestMeInboxRefusesUnknownKeys(t *testing.T) {
 	}
 }
 
-// TestMeInboxWritesWhatWriteJSONWrites holds writeMeInbox to WriteJSON's bytes for an answer of
+// TestMeInboxWritesWhatWriteJSONWrites holds the encoded Inbox to WriteJSON's bytes for an answer of
 // several chunks whose texts need escaping, to a 304 for a re-read naming its tag, and to another
 // tag once one byte of one chunk changes.
 func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
@@ -389,35 +391,31 @@ func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 			PriorityRank: map[bool]*inbox.MeInboxPriorityRankForTest{true: {ID: "p", Name: "P", Rank: "a0"}}[index%3 == 0],
 		})
 	}
-	write := func(body inbox.MeInboxForTest, ifNoneMatch string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodGet, "/api/v2/me/inbox", nil)
-		if ifNoneMatch != "" {
-			request.Header.Set("If-None-Match", ifNoneMatch)
+	answer := func(body inbox.MeInboxForTest, ifNoneMatch ...string) (status int, tag, encoded string) {
+		t.Helper()
+		output, err := inbox.ConditionalMeInboxForTest(t.Context(), body, ifNoneMatch)
+		if err != nil {
+			t.Fatal(err)
 		}
-		response := httptest.NewRecorder()
-		api.WithAPIVersionForTest(core.ApiV2ForTest, func(w http.ResponseWriter, r *http.Request) {
-			api.ServerWriteMeInboxForTest((&api.ServerForTest{Server: &core.Server{}}), w, r, body)
-		})(response, request)
-		return response
+		return output.Status, output.ETag, string(output.Body.([]byte))
 	}
 	want := httptest.NewRecorder()
 	core.WriteJSON(want, http.StatusOK, body)
-	first := write(body, "")
-	tag := first.Header().Get("ETag")
-	if first.Code != http.StatusOK || first.Body.String() != want.Body.String() || !apitest.StrongETag(tag) {
-		t.Fatalf("writeMeInbox answered %d with ETag %q and %d bytes, want 200, a strong tag and WriteJSON's %d bytes:\n%s\nwant\n%s",
-			first.Code, tag, first.Body.Len(), want.Body.Len(), first.Body.String(), want.Body.String())
+	status, tag, encoded := answer(body)
+	if status == http.StatusNotModified || encoded != want.Body.String() || !apitest.StrongETag(tag) {
+		t.Fatalf("the answer is %d with ETag %q and %d bytes, want no 304, a strong tag and WriteJSON's %d bytes:\n%s\nwant\n%s",
+			status, tag, len(encoded), want.Body.Len(), encoded, want.Body.String())
 	}
-	if again := write(body, tag); again.Code != http.StatusNotModified || again.Body.Len() != 0 || again.Header().Get("ETag") != tag {
-		t.Fatalf("a re-read naming %s answered %d with %d bytes and ETag %q, want 304, no body and the same tag", tag, again.Code, again.Body.Len(), again.Header().Get("ETag"))
+	if status, again, encoded := answer(body, `"another"`, tag); status != http.StatusNotModified || encoded != "" || again != tag {
+		t.Fatalf("a re-read naming %s is %d with %d bytes and ETag %q, want 304, no body and the same tag", tag, status, len(encoded), again)
 	}
 	changed := body
 	changed.Items = slices.Clone(body.Items)
 	thread := *changed.Items[2*inbox.MeInboxChunkEntriesForTest+1].Thread
 	thread.Subject += "!"
 	changed.Items[2*inbox.MeInboxChunkEntriesForTest+1].Thread = &thread
-	if moved := write(changed, tag); moved.Code != http.StatusOK || moved.Header().Get("ETag") == tag {
-		t.Fatalf("an answer with one byte more, read naming the tag before it, answered %d with ETag %q, want 200 and another tag", moved.Code, moved.Header().Get("ETag"))
+	if status, moved, _ := answer(changed, tag); status == http.StatusNotModified || moved == tag {
+		t.Fatalf("an answer with one byte more, read naming the tag before it, is %d with ETag %q, want no 304 and another tag", status, moved)
 	}
 }
 
