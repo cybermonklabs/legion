@@ -32,6 +32,8 @@ verdict=UNKNOWN said='' judged=''
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
 . "$root/scripts/e2e/lib/kind-broker.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-layer.sh
+. "$root/scripts/e2e/lib/kind-layer.sh"
 
 project=KIND
 token=kind
@@ -117,7 +119,7 @@ trap 'said="it was ended by a signal"; exit 2' INT TERM
 filled() {
   local text name
   text=$(<"$1")
-  for name in PODS_REACH LEGION_E2E_IMAGE PROJECT PASS_THROUGH BROKER_URL ACP_ROLES; do
+  for name in PODS_REACH LEGION_E2E_IMAGE PROJECT PASS_THROUGH BROKER_URL ACP_ROLES LEAK_CHECK_REPOSITORY LEAK_CHECK_SHA256; do
     text=${text//"\${$name}"/${!name}}
   done
   printf '%s\n' "$text"
@@ -157,9 +159,6 @@ if [ -z "$image" ]; then
   worker_image || fail "none of the last 150 commits has a worker image"
   image=$kind_sandbox_image
 fi
-docker pull --quiet "$image" >"$evidence/image-pull.log" 2>&1 &
-pull=$!
-children+=("$pull")
 
 if [ "$case" = disk-sizes ]; then
   truncate -s 12G "$work/disk.img"
@@ -169,9 +168,13 @@ if [ "$case" = disk-sizes ]; then
 fi
 note "the cluster"
 kind_sandbox_install_kind "$work"
-kind_sandbox_create "kind-case-$$" "$work" "$work/storage"
+case $run in silent-node*) agents_node=own ;; *) agents_node= ;; esac
+kind_sandbox_create "kind-case-$$" "$work" "$work/storage" "$agents_node"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
+(kind_sandbox_load_image "$image") >"$evidence/image-pull.log" 2>&1 &
+pull=$!
+children+=("$pull")
 reach=$(docker network inspect kind -f '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | grep -E '^[0-9.]+$' | sed -n 1p)
 [ -n "$reach" ] || fail "docker names no IPv4 gateway of the network kind"
 
@@ -198,22 +201,19 @@ bun "$standin" certificate --ca-cert "$work/github/ca.pem" --ca-key "$work/githu
   --out-cert "$work/github/tls.pem" --out-key "$work/github/tls.key" || fail "the certificate of the GitHub stand-in was not made"
 
 note "the image"
-wait "$pull" || fail "docker could not pull $image; see image-pull.log"
-mkdir "$work/image"
-cp -a "$work/system/legion" "$work/image/legion"
-cp "$work/github/ca.pem" "$work/image/ca.pem"
-laid=$(cd "$work/image/legion" && find . -mindepth 1 -maxdepth 1 -type d ! -name bin -printf '/opt/legion/%f ')
-printf 'FROM %s\nUSER root\nRUN rm -rf -- %s\nCOPY --chown=0:0 legion /opt/legion\nCOPY ca.pem /tmp/ca.pem\nRUN cat /tmp/ca.pem >>/etc/ssl/certs/ca-certificates.crt && rm /tmp/ca.pem\nUSER 1000:1000\n' \
-  "$image" "$laid" >"$work/image/Dockerfile"
-tag=legion-kind-case:$kind_cluster
-docker build --quiet --tag "$tag" "$work/image" >/dev/null || fail "docker could not lay the programs over $image"
-"$kind_bin" load docker-image "$tag" --name "$kind_cluster" >/dev/null || fail "kind could not load $tag"
-digest=$(docker exec "$kind_node" ctr -n k8s.io images ls | awk -v ref="docker.io/library/$tag" '$1 == ref { print $3 }')
-[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "the node's containerd has no digest of $tag"
-worker=docker.io/library/legion-kind-case@$digest
-docker exec "$kind_node" ctr -n k8s.io images tag "docker.io/library/$tag" "$worker" >/dev/null
-kind_sandbox_await_image "$kind_node" "$worker" || fail "the node does not know $worker"
-docker image rm "$tag" "$image" >/dev/null 2>&1 || true
+wait "$pull" || fail "the node could not pull $image; see image-pull.log"
+mkdir -p "$work/layer/opt/legion" "$work/layer/etc/ssl/certs"
+cp -a "$work/system/legion/." "$work/layer/opt/legion/"
+for replaced in "$work"/layer/opt/legion/*/; do
+  [ "$(basename "$replaced")" = bin ] || : >"$replaced/.wh..wh..opq"
+done
+kind_sandbox_deadline 300 docker exec "$kind_node" sh -c "mkdir -p /run/base-image && ctr -n k8s.io images mount '$image' /run/base-image >/dev/null &&
+  cat /run/base-image/etc/ssl/certs/ca-certificates.crt && ctr -n k8s.io images unmount --rm /run/base-image >/dev/null" \
+  >"$work/layer/etc/ssl/certs/ca-certificates.crt" || fail "the certificates of $image could not be read"
+sed -n p "$work/github/ca.pem" >>"$work/layer/etc/ssl/certs/ca-certificates.crt"
+# shellcheck disable=SC2086 # kind_agents_node is empty in a cluster of one node
+kind_layer_add "$work" "$image" "$work/layer" "legion-kind-case:$kind_cluster" "$kind_node" $kind_agents_node
+worker=$kind_layer_image
 
 note "the secrets broker"
 controller=legion-$token-controller
@@ -266,6 +266,10 @@ kind_k_within 60 -n legion create configmap agent-staging --from-file="$root/scr
 # shellcheck disable=SC2034 # filled reads each of these by its name
 PODS_REACH=$reach LEGION_E2E_IMAGE=$worker PROJECT=$project PASS_THROUGH=$pass_through BROKER_URL=$kind_broker_url \
   ACP_ROLES=${KIND_CASE_ACP_ROLES:-implementer}
+# shellcheck disable=SC2034
+LEAK_CHECK_REPOSITORY=$(grep -m1 '"leakCheck"' "$evidence/github.log" | jq -er .leakCheck.repository) &&
+  LEAK_CHECK_SHA256=$(grep -m1 '"leakCheck"' "$evidence/github.log" | jq -er .leakCheck.manifest_sha256) ||
+  fail "the GitHub stand-in names no leak check"
 filled "$root/scripts/e2e/kind-case/agent-staging.yaml" | kind_k_within 60 apply -f - >/dev/null
 
 note "the daemon"
@@ -315,9 +319,19 @@ export STAGING_RUN_TARGET=scratch STAGING_RUN_PROJECT=$project STAGING_RUN_REPOS
   STAGING_RUN_DISPATCH_URL=http://127.0.0.1:8766 STAGING_RUN_GITHUB_URL=http://127.0.0.1:8770
 STAGING_RUN_DISPATCH_BIN=$work/dispatch
 printf '#!/bin/sh\nexec bun %q "$@"\n' "$root/packages/envoy-client/bin/dispatch.ts" >"$STAGING_RUN_DISPATCH_BIN"
-chmod +x "$STAGING_RUN_DISPATCH_BIN"
+for move in stop=backlog back=todo; do
+  cat >"$work/${move%=*}" <<EOF
+#!/usr/bin/env bash
+# usage: ${move%=*} --issue KEY --expected-sequence N
+set -euo pipefail
+curl -fsS -X PATCH -H 'content-type: application/json' -H 'x-dispatch-user: $person' "http://127.0.0.1:8766/api/v2/issues/\$2" \
+  --data "{\"status\":\"${move#*=}\",\"expected_sequence\":\$4}"
+EOF
+done
+chmod +x "$STAGING_RUN_DISPATCH_BIN" "$work/stop" "$work/back"
 STAGING_RUN_SCRATCH_TOKEN=$(<"$(address .dispatch.token_file)")
 KIND_CASE_MODEL_LOG=$evidence/model.jsonl KIND_CASE_GITHUB_LOG=$evidence/github.jsonl KIND_CASE_NODE=$kind_node
+export STAGING_RUN_STOP_COMMAND=$work/stop STAGING_RUN_BACK_COMMAND=$work/back
 export STAGING_RUN_DISPATCH_BIN STAGING_RUN_SCRATCH_TOKEN KIND_CASE_MODEL_LOG KIND_CASE_GITHUB_LOG KIND_CASE_NODE
 
 answered=0

@@ -72,7 +72,7 @@ The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `canno
 On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets the plan `agent-restart-texts/plan.md` when it is made, so its architect only registers it.
 [`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases, one run a line, and `alone` in front of those six.
 `kind` stands in front of the seven runs that exist only on a copy in a kind cluster, and those run alone too.
-When the script ends early, it starts the daemon again, lets the controller go on and ends the fault.
+When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, lets the controller go on, ends the fault and moves an issue that is not done to `backlog`.
 
 For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
 It starts and ends the fault for one issue, and it reads what happened and who was told; the head of the script has its calls.

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, createHmac } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -22,6 +22,7 @@ let proxyUrl = "";
 let http = "";
 let implement = "";
 let review = "";
+let leakCheck = { repository: "", manifest_sha256: "" };
 
 const path = ["/usr/bin", "/bin", process.env.PATH ?? ""].join(delimiter);
 
@@ -143,7 +144,12 @@ beforeAll(async () => {
     if (done) throw new Error("the stand-in ended before it listened");
     said += Buffer.from(value).toString();
   }
-  const ports = JSON.parse(said) as { tlsPort: number; httpPort: number };
+  const ports = JSON.parse(said) as {
+    tlsPort: number;
+    httpPort: number;
+    leakCheck: typeof leakCheck;
+  };
+  leakCheck = ports.leakCheck;
   http = `http://127.0.0.1:${ports.httpPort}`;
   proxy = createServer((client) => {
     client.on("error", () => client.destroy());
@@ -389,6 +395,37 @@ test(
         ({ body }) => (body.repository as { full_name: string }).full_name === repository
       )
     ).toBe(true);
+  },
+  slow
+);
+
+test(
+  "the leak check's tarball has the digest that the first line names, and its program runs",
+  async () => {
+    const answer = await fetch(`${http}/repos/${leakCheck.repository}/tarball/leak-check-v72`);
+    expect(answer.status).toBe(200);
+    const unpacked = join(dir, "leak-check");
+    mkdirSync(unpacked);
+    writeFileSync(join(dir, "leak-check.tar.gz"), await answer.bytes());
+    await ok(
+      ["tar", "-xzf", join(dir, "leak-check.tar.gz"), "-C", unpacked, "--strip-components=1"],
+      ""
+    );
+    const check = join(unpacked, "leak-check");
+    const files = [
+      "public-leak-check.sh",
+      "public_leak_check.py",
+      "README.md",
+      "must-pass-lines.txt",
+      "gitleaks.toml",
+    ];
+    const sums = await ok(["sha256sum", ...files], "", check);
+    expect(createHash("sha256").update(sums).digest("hex")).toBe(leakCheck.manifest_sha256);
+    const help = await ok([join(check, "public-leak-check.sh"), "--help"], "");
+    expect(help).toContain("check-public-text");
+    expect(help).toContain("gh-guard");
+    await ok([join(check, "public-leak-check.sh"), "--build-bytecode"], "", check);
+    expect(readdirSync(check).sort()).toEqual(files.sort());
   },
   slow
 );
