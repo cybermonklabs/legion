@@ -88,7 +88,8 @@ Give that job the explicit `command` provider and list the desired stores in `to
 For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
 The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.
 On a new hub the listener makes the log after this job, and fan-out makes no reader itself.
-So run the job again once the log stands, with `pulumi up --replace <urn>`.
+So run the job again once the log stands, with `pulumi up --replace '<urn>'`.
+The quotes keep the shell from taking the `$command` in it for a variable.
 The `<urn>` is that of the command whose name ends in `-topology-apply`, which `pulumi stack --show-urns` shows.
 Set `topology.image` to a digest-pinned Envoy image that includes `envoy-infra`.
 Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.taskRoleArn`.
@@ -322,10 +323,17 @@ Where a server lacks one, fan-out writes a note at `sign.<slice>` in the bucket 
 No session of the native path gets mail then, and nothing is lost by the wait while the log still holds the messages, which is for 72 hours.
 The log line `fanout: a store shows a sign of loss, so every slice stops until an operator has looked` has the slice and the number.
 
-Nothing but `envoy-infra fanout sign` removes a note.
+`envoy-infra fanout sign` ends a note, and so does a recovery of the store that the note names, since its new identity leaves the note without a meaning.
 Do not delete one by hand: fan-out would go on over a loss.
 Restart no NATS server while a note stands.
 A server that starts again takes the messages of the one that leads, and can lose good ones that way.
+
+**A deployment without an operator,** such as one for tests whose messages may be lost, can't run this command.
+There, set up the servers of the mailboxes anew and empty, all of them together, and make their stores again with `envoy-infra topology apply --set native`.
+The log can stay.
+Where one set of servers holds everything, set up that one anew, with `--set one`.
+Fan-out then starts as after the loss of all three servers.
+Do not empty `envoy_fanout` alone: fan-out compares the copies in the mailboxes with the log again, and can stop once more.
 
 ### Run the command
 
@@ -390,9 +398,8 @@ Four things are different from a hub in Kubernetes:
   The note goes when this server shows the right messages, or shows that they ended by age.
   Where it shows a wrong message, [no server holds the messages](#no-server-holds-the-messages).
 - The command writes no entry, so the parts below on entries do not apply.
-  Where one server of three shows a wrong message and another the right one, it prints the name of the wrong one and leaves the note.
-  Give that server an empty store, wait until it has the same messages as the others, and run the command again.
-  Where it prints no name, every server keeps its store, since one of them can hold the last copy.
+  Where a line says `repair its store` of a server, give that server an empty store, wait until it has the same messages as the others, and run the command again.
+  Without such a line every server keeps its store, also one that showed a wrong message, since one of them can hold the last copy.
 - Each run asks every server again, also one that showed a wrong message before.
   At the end of a run a server that showed everything right leads.
   Where none did, or the run ended early, restart no server, and run the command again.
@@ -447,9 +454,9 @@ So the way out is yours:
 The command names no server where none is known to be better than the others.
 That is so where no server shows the right message, and where each one that answers lacks a message that another has.
 It also names none that can hold the last copy of another note's message.
-That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note.
-Repair no server then: every one keeps its disk until the command names it.
-Its own entry stays then.
+That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note or not tell which store it is about.
+Repair no server then, not even one that has an entry from an earlier run: every one keeps its disk until the command can read every note and names it.
+The command's own entry stays then.
 
 ### The command's own entry
 
