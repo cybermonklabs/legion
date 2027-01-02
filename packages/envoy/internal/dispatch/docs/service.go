@@ -199,13 +199,15 @@ type Service struct {
 	nextSettleTimer     atomic.Uint64
 	roomGenerations     atomic.Uint64
 	timerMu             sync.Mutex
-	timers              map[uint64]clock.Timer
+	timers              map[uint64]settleTimer
 	settleLines         settleLines
 	settleIssueWait     time.Duration
 	serving             context.Context
 	leave               context.CancelFunc
 	spaceWaits          context.Context
 	endSpaceWaits       context.CancelFunc
+	settling            context.Context
+	endSettling         context.CancelFunc
 	suppressMu          sync.Mutex
 	suppressed          map[string][]*suppressSlot
 	serviceOrigins      sync.Map
@@ -395,7 +397,7 @@ func New(deps Deps) *Service {
 		writerGrace:       store.IdleTransactionTimeout / 3,
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
-		timers:            make(map[uint64]clock.Timer),
+		timers:            make(map[uint64]settleTimer),
 		settleLines:       newSettleLines(),
 		settleIssueWait:   settleIssueWait,
 		unrecordedMarkTTL: unrecordedMarkTTL,
@@ -424,6 +426,7 @@ func New(deps Deps) *Service {
 	}
 	service.serving, service.leave = context.WithCancel(context.Background())
 	service.spaceWaits, service.endSpaceWaits = context.WithCancel(context.Background())
+	service.settling, service.endSettling = context.WithCancel(context.Background())
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "open_documents_limit_set", deps.OpenDocumentsLimit > 0,
 		"max_doc_connections", connectionCap)

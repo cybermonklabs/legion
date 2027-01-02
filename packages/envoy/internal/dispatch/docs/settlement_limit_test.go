@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -523,6 +524,59 @@ func TestASettlementThatWaitsForACopyKeepsTheTimeOfItsStart(t *testing.T) {
 	fake.Advance(time.Second)
 	if err := limit.ended(); !errors.Is(err, errSettlementDeadline) {
 		t.Fatalf("the settlement was ended by %v 60 s after its start, want %v", err, errSettlementDeadline)
+	}
+}
+
+func TestALoadGoesOnWhenItsSettlementIsStopped(t *testing.T) {
+	t.Parallel()
+	first := newSettledDocument(t)
+	first.settlesOnlyWhenTold()
+	first.edit(t, replaceRun("start", "start edited"))
+	l := newLimitedSettlement(t, storetest.SecondProcess(t, first.database), first.document, time.Now())
+	l.settlesOnlyWhenTold()
+	holdRoomsResident(t, l.service)
+	var loads atomic.Int32
+	loading, answers := make(chan struct{}, 1), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(answers) })
+	testcleanup.Add(t, answer)
+	l.service.afterLoadDeletesRead = func(string) {
+		loads.Add(1)
+		signal(loading)
+		<-answers
+	}
+	settled := make(chan settleOutcome, 1)
+	go func() { settled <- settleAtOnce(context.Background(), l.service, l.document) }()
+	testwait.Receive(t, "the settlement to load its document", loading)
+	l.fake.Advance(time.Minute)
+	if outcome := testwait.Receive(t, "the settlement to stop", settled); outcome.next != settleStopped {
+		t.Fatalf("the settlement ended with %+v, want it stopped at its limit", outcome)
+	}
+	answer()
+	testwait.Until(t, "the document to open with the same load", func() (string, bool) {
+		open := l.service.srv.GetDoc(l.document) != nil
+		return fmt.Sprintf("open %t", open), open
+	})
+	l.fake.Advance(time.Minute)
+	settleCurrentGeneration(t, l.service, l.document)
+	if loads.Load() != 1 {
+		t.Errorf("the document was loaded %d times, want once", loads.Load())
+	}
+	l.requireStoredOnce(t, "start", "edited")
+}
+
+func TestTheLastWriteOfASettlementHasTimeForEachOfItsBlocks(t *testing.T) {
+	t.Parallel()
+	l := newSettledDocument(t)
+	l.settlesOnlyWhenTold()
+	l.edit(t, appendBlocks(t, strings.Repeat("Text.\n\n", 300)))
+	blocks := len(liveRoomTree(t, l.service, l.document).Children)
+	l.service.afterSettleVersionWrite = func(string) error {
+		l.fake.AwaitArmedAt(t, fmt.Sprintf("the limit of a last write of %d blocks", blocks), l.fake.Now().Add(30*time.Second+time.Duration(blocks)*900*time.Microsecond))
+		return nil
+	}
+	settleNow(l.service, l.document)
+	if row := l.row(t); blocks <= 300 || row.owed {
+		t.Fatalf("the document of %d blocks still owes its settlement: %+v", blocks, row)
 	}
 }
 

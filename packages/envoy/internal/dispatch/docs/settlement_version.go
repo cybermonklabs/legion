@@ -75,10 +75,10 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 			return
 		}
 		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
-		state.settleNext = time.Time{}
 		if !st.overtakenLocked() {
 			state.settleFailures = 0
 		}
+		state.settleNext, st.unsettledSince = time.Time{}, time.Time{}
 	})
 	if err != nil {
 		return st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
@@ -91,7 +91,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 		s.scheduleSettle(copy)
 	}
 	if !st.issueClosed {
-		s.sweepUnrecordedMarks(room, st.versioned)
+		s.sweepUnrecordedMarks(room, st.generation, st.versioned)
 	}
 	if !st.gone && !st.isAwaited() {
 		st.letRebuildClose()
