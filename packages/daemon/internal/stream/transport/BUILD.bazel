@@ -14,10 +14,15 @@ go_library(
 go_test(
     name = "transport_test",
     size = "small",
-    srcs = ["wss_test.go"],
+    srcs = [
+        "carries_tls_test.go",
+        "wss_test.go",
+    ],
     embed = [":transport"],
     deps = [
+        "//packages/daemon/internal/shimwire",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "@com_github_gorilla_websocket//:websocket",
     ],
 )
