@@ -1,0 +1,11 @@
+Fault: A codegraph index whose status state is not complete (indexing) is read as complete, so the read passes on an incomplete index
+Expect: nextCodegraphStep\(true, false, false, 0, ".*\\"state\\":\\"indexing\\".*"\) = 0, want 2
+diff --git a/packages/daemon/internal/workspace/codegraph.go b/packages/daemon/internal/workspace/codegraph.go
+index bf32f722a36..7709a9385d9 100644
+--- a/packages/daemon/internal/workspace/codegraph.go
++++ b/packages/daemon/internal/workspace/codegraph.go
+@@ -589,3 +589,3 @@ func codegraphStatus(stdout string) (initialized, current bool) {
+ 	}
+-	return parsed.Initialized, parsed.Index.State == "complete" && (parsed.Index.BuiltWithVersion == "" || parsed.Index.BuiltWithVersion == parsed.Version)
++	return parsed.Initialized, parsed.Index.State != "" && (parsed.Index.BuiltWithVersion == "" || parsed.Index.BuiltWithVersion == parsed.Version)
+ }

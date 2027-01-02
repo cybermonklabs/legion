@@ -60,8 +60,13 @@ export default function (pi) {
               ? failure.baseLog
               : unsupported;
         case "enqueue":
-          if (!fixture.nativeQueue || target !== `${pr.baseRepository.nameWithOwner}#${pr.number}` ||
-              head !== pr.headRefOid || pr.reviewDecision !== "APPROVED" || pr.isDraft) {
+          if (
+            !fixture.nativeQueue ||
+            target !== `${pr.baseRepository.nameWithOwner}#${pr.number}` ||
+            head !== pr.headRefOid ||
+            pr.reviewDecision !== "APPROVED" ||
+            pr.isDraft
+          ) {
             return { error: "enqueue refused for this pull request and head" };
           }
           if (pr.queueEntry) {

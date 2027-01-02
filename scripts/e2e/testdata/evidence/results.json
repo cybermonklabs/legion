@@ -22,9 +22,7 @@
               "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             },
             "answer": "yes",
-            "results": [
-              "example-pass"
-            ]
+            "results": ["example-pass"]
           }
         ]
       },
@@ -80,9 +78,7 @@
               "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
             },
             "answer": "yes",
-            "results": [
-              "publisher-pass"
-            ]
+            "results": ["publisher-pass"]
           }
         ]
       },
