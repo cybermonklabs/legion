@@ -14,6 +14,7 @@ go_library(
         "compare.go",
         "doc.go",
         "input.go",
+        "internal_address.go",
         "list_page.go",
         "mount.go",
         "mount_nohooks.go",
