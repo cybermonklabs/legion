@@ -26,7 +26,7 @@ func TestAPostThatTheRoleServiceEndedSaysWhatIsKnown(t *testing.T) {
 				"To deliver it, find the agent that should hold this role, and send it the work again."},
 		{"stored, and no read was recorded", rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "expired"},
 			"No read of POST by the role `ROLE` was recorded. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
-				"no session confirmed it in time (`expired`). " + rolesend.MayHaveArrivedAdvice},
+				"no agent confirmed it in time (`expired`). " + rolesend.MayHaveArrivedAdvice},
 	} {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
