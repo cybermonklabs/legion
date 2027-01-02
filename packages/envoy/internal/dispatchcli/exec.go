@@ -68,6 +68,9 @@ func (x *commandExec) Step(ctx context.Context, name string, in StepInput, answe
 	if x.DryRun() && (step.Writes || !x.dryRunReads) {
 		return dispatchclient.Answer{}, clikit.Usage("--dry-run cannot send a Dispatch operation.")
 	}
+	if step.Writes && x.oneWrite && len(x.writes) != 0 {
+		return dispatchclient.Answer{}, clikit.Failure(clikit.Problem{Code: "SECOND_WRITE", Detail: fmt.Sprintf("%s sends one write a call, and it tried a second write, %q, which was not sent.", x.cmd.CommandPath(), name)})
+	}
 	if err := x.resolveClient(ctx); err != nil {
 		return dispatchclient.Answer{}, err
 	}
@@ -216,6 +219,9 @@ func (x *commandExec) prepareWrite(ctx context.Context, step tools.Step, request
 }
 
 func (x *commandExec) compoundWrite() bool {
+	if x.oneWrite {
+		return false
+	}
 	count := 0
 	for _, step := range x.declaration.Steps {
 		if step.Writes && (len(x.own) == 0 || slices.Contains(x.own, step.Name)) {
