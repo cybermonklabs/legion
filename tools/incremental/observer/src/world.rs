@@ -1167,7 +1167,7 @@ impl World {
     /// ([`World::moved`]). One that came since then did not find this answer, so then that look says nothing. Nor does it where one was on
     /// its way.
     fn look_with(&self, tid: i32, path: &[u8], there: Option<(Option<usize>, stat64)>) {
-        let (is_shut, is_dir) = (Cell::new(false), Cell::new(false));
+        let (is_refused, is_dir) = (Cell::new(false), Cell::new(false));
         self.ask(tid, path, FILE, &|_, had| {
             if had.file.is_some() || had.stamp.is_some() {
                 if matches!(&had.file, Some(Got::Found(what)) if what == answer::kind(S_IFDIR)) {
@@ -1179,7 +1179,10 @@ impl World {
                 Some((Some(moved), there)) if *moved == self.moved.load(SeqCst) => (Vec::new(), Ok(*there)),
                 _ => (self.moves_now(), answer::stat(&had.path, true)),
             };
-            is_shut.set(there.as_ref().is_err_and(|error| *error == EACCES));
+            is_refused.set(match &there {
+                Ok(there) => is_file_to_nobody(&had.path, there),
+                Err(error) => *error == EACCES,
+            });
             is_dir.set(there.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR));
             match &there {
                 // Another stamp can come from that call then, so what it holds says whether it is the same, and not the stamp.
@@ -1221,9 +1224,9 @@ impl World {
             had.is_by_way_of_proc = is_by_way_of_proc(&had.path, &there, true);
             by_way_of_proc(had.is_by_way_of_proc)
         });
-        // A file that may not be read has the same answer as one that nobody gets to.
-        if is_shut.get() {
-            self.right(tid, split(path).0, RUN);
+        // A file that may not be read has the same answer as one that nobody gets to, and only the first one is there for a look.
+        if is_refused.get() {
+            self.end_of(tid, path, true);
         }
         if is_dir.get() {
             self.which(tid, path);
@@ -1305,8 +1308,8 @@ impl World {
 
     /// The call says whether something is there, what it is, and whether the work may use it so. It tells nothing of what a file holds, nor
     /// its time or its size, so nobody opens it here.
-    fn may(&self, tid: i32, path: &[u8], how: u64) {
-        if self.itself(tid, path).is_some_and(|(_, there)| there.st_mode & S_IFMT == S_IFDIR) {
+    fn may(&self, tid: i32, path: &[u8], how: u64, follows: bool) {
+        if self.end_of(tid, path, follows).is_some_and(|there| there.st_mode & S_IFMT == S_IFDIR) {
             self.which(tid, path);
         }
         for (kind, bit) in [(READ, R_OK), (WRITE, W_OK), (RUN, X_OK)] {
@@ -1314,6 +1317,19 @@ impl World {
                 self.right(tid, path, kind);
             }
         }
+    }
+
+    /// Asks whether anything is where a path leads, and what: each link on the way says where it points, and the last look what is there.
+    /// Gives what is there where the look at that is a new one for the unit.
+    fn end_of(&self, tid: i32, path: &[u8], follows: bool) -> Option<stat64> {
+        let found = self.itself(tid, path).map(|(_, there)| there);
+        // The unit can have asked for the link itself before, or made it.
+        let there = found.or_else(|| answer::stat(path, false).ok());
+        if follows && there.is_some_and(|there| there.st_mode & S_IFMT == S_IFLNK) {
+            let to = self.way(tid, path, true);
+            return self.itself(tid, &to.name).map(|(_, there)| there);
+        }
+        found
     }
 
     /// The same for what was looked at. Where nothing is there, or for the read of a file, that look has the answer.
@@ -1358,10 +1374,12 @@ impl World {
 
     /// Asks what is at a path itself, not following a link at its end.
     fn look_at(&self, tid: i32, path: &[u8]) {
-        let Some(there) = self.itself(tid, path) else { return };
-        match there.1.st_mode & S_IFMT {
+        let found = self.itself(tid, path);
+        // Another call of the unit can have asked for that alone, such as whether anything is there.
+        let there = found.map(|(_, there)| there).or_else(|| answer::stat(path, false).ok());
+        match there.map_or(0, |there| there.st_mode & S_IFMT) {
             // The look told the file's time and size as well, and its content stands for those.
-            S_IFREG => self.look_with(tid, path, Some(there)),
+            S_IFREG => self.look_with(tid, path, found),
             S_IFDIR => self.which(tid, path),
             _ => {}
         }
@@ -2913,8 +2931,11 @@ impl World {
             });
         };
         let to_end = |dir: u64, path: u64, then: &dyn Fn(&[u8])| goes_on(dir, path, true, then);
-        let opens = |dir: u64, path: u64, flags: i32, then: &dyn Fn(&[u8])| {
-            goes_on(dir, path, flags & O_NOFOLLOW == 0 && flags & (O_CREAT | O_EXCL) != O_CREAT | O_EXCL, then);
+        // With a slash at the end the kernel goes through a link there, whatever the flags say.
+        let opens = |dir: u64, path: u64, flags: i32| {
+            goes_on(dir, path, flags & O_NOFOLLOW == 0 && flags & (O_CREAT | O_EXCL) != O_CREAT | O_EXCL, &|path| {
+                self.open(tid, path, if ends_in_slash.get() { flags & !O_NOFOLLOW } else { flags });
+            });
         };
         let follows = |flags: u64| flags & AT_SYMLINK_NOFOLLOW as u64 == 0;
         let look_as = |dir: u64, path: u64, follow: bool, then: &dyn Fn(&[u8])| {
@@ -2927,10 +2948,28 @@ impl World {
                 then(path);
             });
         };
+        // The rights come first: what the kernel refuses is undone as [`World::write`] found it.
+        let sets_rights = |dir: u64, path: u64, follow: bool| {
+            goes_on(dir, path, follow, &|path| {
+                if follow || ends_in_slash.get() {
+                    self.sets_rights(tid, path);
+                    self.write(tid, path);
+                    self.moves_link(path);
+                    return;
+                }
+                if answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT != S_IFLNK) {
+                    self.sets_rights(tid, path);
+                }
+                self.write_at(tid, path);
+            });
+        };
+        let may = |dir: u64, path: u64, how: u64, follow: bool| {
+            goes_on(dir, path, follow, &|path| self.may(tid, path, how, follow || ends_in_slash.get()));
+        };
         match call.nr as c_long {
-            SYS_open => opens(cwd, args[0], args[1] as i32, &|path| self.open(tid, path, args[1] as i32)),
+            SYS_open => opens(cwd, args[0], args[1] as i32),
             SYS_creat => to_end(cwd, args[0], &|path| self.open(tid, path, O_CREAT | O_WRONLY | O_TRUNC)),
-            SYS_openat => opens(args[0], args[1], args[2] as i32, &|path| self.open(tid, path, args[2] as i32)),
+            SYS_openat => opens(args[0], args[1], args[2] as i32),
             SYS_openat2 => match mem::words::<3>(tid, args[2]) {
                 // Its words are the flags, the mode and the rule. RESOLVE_IN_ROOT gives the path another root.
                 Ok(how) if how[2] & RESOLVE_IN_ROOT != 0 => {
@@ -2941,12 +2980,12 @@ impl World {
                     if how[2] != 0 {
                         with(args[0], args[1], &|path| ups(path).for_each(|at| self.look_at(tid, at)));
                     }
-                    opens(args[0], args[1], how[0] as i32, &|path| self.open(tid, path, how[0] as i32));
+                    opens(args[0], args[1], how[0] as i32);
                 }
                 Err(error) => self.unread(call, error),
             },
             SYS_stat => to_end(cwd, args[0], &|path| self.look(tid, path)),
-            SYS_access => to_end(cwd, args[0], &|path| self.may(tid, path, args[1])),
+            SYS_access => may(cwd, args[0], args[1], true),
             SYS_chdir => to_end(cwd, args[0], &|path| {
                 self.look(tid, path);
                 self.right_at(tid, path, RUN);
@@ -2965,15 +3004,18 @@ impl World {
             SYS_lstat | SYS_readlink => look_as(cwd, args[0], false, &|_| {}),
             SYS_newfstatat => look_as(args[0], args[1], follows(args[3]), &|_| {}),
             SYS_statx => look_as(args[0], args[1], follows(args[2]), &|_| {}),
-            SYS_faccessat2 => goes_on(args[0], args[1], follows(args[3]), &|path| self.may(tid, path, args[2])),
-            SYS_faccessat => to_end(args[0], args[1], &|path| self.may(tid, path, args[2])),
+            SYS_faccessat2 => may(args[0], args[1], args[2], follows(args[3])),
+            SYS_faccessat => may(args[0], args[1], args[2], true),
             SYS_readlinkat => look_as(args[0], args[1], false, &|_| {}),
-            SYS_inotify_add_watch => to_end(cwd, args[1], &|path| {
-                self.may(tid, path, R_OK as u64);
-                if args[2] as u32 & opens::INOTIFY != 0 {
-                    self.opens.are_heard_at(path);
-                }
-            }),
+            SYS_inotify_add_watch => {
+                let follow = args[2] as u32 & IN_DONT_FOLLOW == 0;
+                goes_on(cwd, args[1], follow, &|path| {
+                    self.may(tid, path, R_OK as u64, follow || ends_in_slash.get());
+                    if args[2] as u32 & opens::INOTIFY != 0 {
+                        self.opens.are_heard_at(path);
+                    }
+                });
+            }
             SYS_getdents | SYS_getdents64 => match self.held_in_turn(tid, args[0] as i32) {
                 Ok(path) => {
                     if let Some(path) = self.opened(tid, &path, b"").and_then(|path| self.own_view(tid, &path)) {
@@ -2991,7 +3033,13 @@ impl World {
                 }
             }),
             SYS_getxattr | SYS_lgetxattr | SYS_listxattr | SYS_llistxattr => {
+                // One of the user's own is as the content: who may not read that gets none. `ls` asks for others, at each file.
+                let is_to_read = matches!(call.nr as c_long, SYS_getxattr | SYS_lgetxattr)
+                    && mem::words::<1>(tid, args[1]).map_or(true, |[name]| name.to_ne_bytes().starts_with(b"user."));
                 look_as(cwd, args[0], matches!(call.nr as c_long, SYS_getxattr | SYS_listxattr), &|path| {
+                    if is_to_read {
+                        self.right_at(tid, path, READ);
+                    }
                     if !self.is_new(tid, path) && answer::has_attributes(path) {
                         self.gap_at(tid, "attribute", path, "an extended attribute of it");
                     }
@@ -3042,8 +3090,16 @@ impl World {
                         Ok(path) => self.exec(tid, &path, args[3]),
                         Err(error) => self.unread(call, error),
                     }
-                } else {
+                } else if follows(args[4]) {
                     to_end(args[0], args[1], &|path| self.exec(tid, path, args[3]));
+                } else {
+                    goes_on(args[0], args[1], false, &|path| {
+                        self.itself(tid, path);
+                        let is_link = answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK);
+                        if !is_link || ends_in_slash.get() {
+                            self.exec(tid, path, args[3]);
+                        }
+                    });
                 }
             }
             SYS_mkdir | SYS_mknod => with(cwd, args[0], &|path| self.make(tid, path, false)),
@@ -3060,6 +3116,7 @@ impl World {
                 let follows = call.nr as c_long == SYS_linkat && args[4] & AT_SYMLINK_FOLLOW as u64 != 0;
                 let is_link = Cell::new(false);
                 goes_on(from_dir, from, follows, &|path| {
+                    let follows = follows || ends_in_slash.get();
                     let there = answer::stat(path, false);
                     is_link.set(!follows && there.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK));
                     if !follows {
@@ -3101,44 +3158,35 @@ impl World {
             SYS_unlinkat => {
                 with(args[0], args[1], &|path| self.take_away(tid, path, args[2] as i32 & AT_REMOVEDIR != 0));
             }
-            // The rights come first: what the kernel refuses is undone as [`World::write`] found it.
-            SYS_lchown => with(cwd, args[0], &|path| {
-                self.sets_rights(tid, path);
-                self.write_at(tid, path);
-            }),
-            SYS_chmod | SYS_chown => to_end(cwd, args[0], &|path| {
-                self.sets_rights(tid, path);
-                self.write(tid, path);
-            }),
+            SYS_lchown => sets_rights(cwd, args[0], false),
+            SYS_chmod | SYS_chown => sets_rights(cwd, args[0], true),
             SYS_truncate | SYS_setxattr | SYS_removexattr => to_end(cwd, args[0], &|path| {
                 self.right_at(tid, path, WRITE);
                 self.write(tid, path);
             }),
-            SYS_lsetxattr | SYS_lremovexattr => with(cwd, args[0], &|path| {
+            SYS_lsetxattr | SYS_lremovexattr => goes_on(cwd, args[0], false, &|path| {
                 self.right_at(tid, path, WRITE);
-                self.write_at(tid, path);
+                if ends_in_slash.get() {
+                    self.write(tid, path);
+                } else {
+                    self.write_at(tid, path);
+                }
             }),
             SYS_utime | SYS_utimes => to_end(cwd, args[0], &|path| self.sets_times(tid, path)),
             // These change the descriptor's own file, whose opening was seen. A directory has no such opening.
             SYS_fchmod | SYS_fchown | SYS_fsetxattr | SYS_fremovexattr => self.stamps_held(tid, args[0]),
             SYS_utimensat | SYS_futimesat if args[1] == 0 => self.stamps_held(tid, args[0]),
-            SYS_utimensat if !follows(args[3]) => with(args[0], args[1], &|path| {
-                self.write_at(tid, path);
+            SYS_utimensat if !follows(args[3]) => goes_on(args[0], args[1], false, &|path| {
+                if ends_in_slash.get() {
+                    self.sets_times(tid, path);
+                } else {
+                    self.write_at(tid, path);
+                }
             }),
             SYS_utimensat | SYS_futimesat => to_end(args[0], args[1], &|path| self.sets_times(tid, path)),
-            SYS_fchmodat2 | SYS_fchownat if !follows(args[if call.nr as c_long == SYS_fchownat { 4 } else { 3 }]) => {
-                with(args[0], args[1], &|path| {
-                    if answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT != S_IFLNK) {
-                        self.sets_rights(tid, path);
-                    }
-                    self.write_at(tid, path);
-                });
-            }
-            SYS_fchmodat | SYS_fchmodat2 | SYS_fchownat => to_end(args[0], args[1], &|path| {
-                self.sets_rights(tid, path);
-                self.write(tid, path);
-                self.moves_link(path);
-            }),
+            SYS_fchmodat => sets_rights(args[0], args[1], true),
+            SYS_fchmodat2 => sets_rights(args[0], args[1], follows(args[3])),
+            SYS_fchownat => sets_rights(args[0], args[1], follows(args[4])),
             SYS_connect => self.peer(call, args[1], args[2]),
             SYS_sendto => {
                 if mem::sockaddr(tid, args[4], 2).is_ok_and(|family| family == (AF_NETLINK as u16).to_ne_bytes()) {
@@ -4304,6 +4352,14 @@ fn is_by_way_of_proc(path: &[u8], there: &There, follows: bool) -> bool {
 
 fn by_way_of_proc(is_so: bool) -> Option<(&'static str, String)> {
     is_so.then(|| ("process", "it leads through /proc/self by another way".to_owned()))
+}
+
+/// Whether this is a file that this user may not read. Nearly every file gives all that right, and then nobody asks.
+fn is_file_to_nobody(path: &[u8], there: &stat64) -> bool {
+    const ALL: u32 = S_IRUSR | S_IRGRP | S_IROTH;
+    there.st_mode & S_IFMT == S_IFREG
+        && there.st_mode & ALL != ALL
+        && right(READ).is_some_and(|read| answer::may(path, read) != Got::Found("yes".to_owned()))
 }
 
 /// Under what the open version of a path is kept, or of a right that a question of this kind is about. No path has a zero

@@ -13,6 +13,8 @@
 
 pub mod accept;
 pub mod answer;
+#[cfg(test)]
+mod at_path;
 mod cache;
 mod child;
 mod doings;

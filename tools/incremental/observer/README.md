@@ -170,10 +170,11 @@ without the right to write there: `{"may":["data.txt","write"]}`.
 
 - `write`: a file that was opened to write in any way, cut, or given an attribute, and a directory in which a name was made,
   taken away or moved.
-- `run`: a program that was started, and a directory that a process went into, or that refused a look at what is in it.
+- `run`: a program that was started, and a directory that a process went into.
 - `read`: a directory that was opened and not listed, or watched. What is read or listed is a question already.
 - `access` and its like, for the right that was asked for. They have the same answer where the right was missing and is given. They
-  tell nothing of what a file holds, so what it holds is no question for them.
+  tell nothing of what a file holds, so what it holds is no question for them. Whether anything is there is a question of its own (`link`),
+  for each link on the way and for where the last one leads.
 
 The kernel says it for this user (`faccessat2`), so a list of rights, a disk that nobody may write to and the capabilities of
 root all count, and the mode bits alone never do. Three things are no question. The right to write to a unit's own result:
@@ -237,12 +238,15 @@ work, and not how long the work is**. The aim is at most 10 % by the clock for e
 | 153 Go tests, each a unit, which start `git` and other programs, 30 at once | about 35,000 | 11.1 s | 88 s | 8 times as long |
 | 240 C files of one line and six headers, `gcc -O1 -c`, 8 at once | about 27,000 | 1.7 s | 9.4 s | 5.6 times as long |
 | 600 of them, 30 at once | about 27,000 | 1.5 s | 25 s | 17 times as long |
+| 248 tests under Bun that open many connections to addresses of the machine itself | not counted | 18 s | 90 s | 5 times as long |
 
 **So the aim is met for the first row alone.**
 
 - **Bun:** the stops are not what costs there. They take half a second of the 25 that the recorder adds. Under it the main threads of the
   program move from one processor to another 1,872 times and not 107 times, and why is not known yet. By `ptrace` the same work has
   2.9 % more processor time, and the 30 files take 9 % longer.
+- **Connections to the machine itself:** for each one the recorder reads the kernel's tables of sockets. Whether that is the cause, and what
+  to do about it, is being looked at.
 - **Lean:** of the 0.89 s of processor time that come on top, the stops take 0.27 s. Most of the rest is a fixed price: in a build that
   starts with an empty store, the 18 records take 590 ms, and 506 ms of them are the one read of 211 files of the toolchain with 619 MB.
   In a project of 22,340 units with 529 such steps all records together take 4.0 s of a build of 761 s.
@@ -323,7 +327,7 @@ How a signal ends no such call (`src/guard.rs`):
   more (`exit`, `exit_group`): one that is gone and did not was killed. A process that is killed right after such a call is taken for
   one whose call was given up, and its unit runs again without need.
 
-What a program gets in another way because it is watched. In each case its record has a gap, so no result of it is kept:
+What a program gets in another way because it is watched. In each of these cases its record has a gap, so no result of it is kept:
 
 - **By both ways of watching:** a seccomp filter of the program's own that stops a call for a tracer (`SECCOMP_RET_TRACE`). The kernel
   makes that call, which fails when nobody watches. It also refuses the program seccomp's strict mode. A filter that only refuses calls, or
@@ -333,6 +337,11 @@ What a program gets in another way because it is watched. In each case its recor
 - **Only by notification:** the kernel refuses the program a seccomp filter with a listener of its own
   (`SECCOMP_FILTER_FLAG_NEW_LISTENER`, `EBUSY`). Where the recorder traces, the program gets one, and the recorder does not see the calls
   that it answers. That is a gap too.
+
+One such thing is no gap: **what a process asks about itself.** `/proc/self/status` has the recorder in `TracerPid`, `Seccomp`,
+`Seccomp_filters` and `NoNewPrivs`, and `prctl` in `PR_GET_SECCOMP` and `PR_GET_NO_NEW_PRIVS`. Programs read that file for other things, such
+as the memory that they have, so a gap there would take the record from all of them. A program that does something else because somebody
+watches it gives the result of a watched run, and that one is kept.
 
 What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
 recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.
@@ -372,6 +381,13 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 kernel, and somebody else who writes there at each moment. What is right it asks of the kernel: the same calls, alone, at each start at
 which the record holds. A run takes the orders in which a planted fault was found, and a fixed share of the others.
 `REFUSED_PART=1/48 cargo test --lib refused::` takes the first of 48 parts of all orders, and of forty for each group of three calls.
+
+`src/at_path.rs` takes each call with a path, in each form in which it asks for something else, with each thing that can be at a path and on
+the way to it: nothing, files and directories with and without each right, and links to each of them, to nowhere and over one another. The
+record of each one is held against each other such tree, and where the kernel gives the call something else there, the record may not hold.
+It does the same for each call after another one at the same path. The list of calls is checked against the text of `src/world.rs`. The
+trees are in `src/at_path.txt`, one in each line, so that any other program that keeps results by what it asked of a path can go through
+them too. A run takes each call alone, the pairs in which a fault was found, and a fixed share of the others; `AT_PATH_PART=1/1 cargo test --lib at_path::` takes all.
 
 ## What it does not do
 
