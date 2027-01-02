@@ -42,6 +42,7 @@ func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRou
 	route.WritesContent = facts.Body.WritesContent
 	route.Columns, route.StoresNothing = true, policy.Kind == routing.KindComputation
 	if route.HumaReads = at.Reader == routing.ReadByHuma; route.HumaReads {
+		route.PassedOver = facts.PassedOver
 		for _, refusal := range humasRefusals {
 			if !slices.Contains(route.Refusals, refusal) {
 				route.Refusals = append(slices.Clip(route.Refusals), refusal)

@@ -91,6 +91,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/requestkit",
+        "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/app/humadoc/humadoctest",
