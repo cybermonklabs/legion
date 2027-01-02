@@ -5,6 +5,10 @@ package access_test
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -12,17 +16,22 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func holdLiveConnections(t *testing.T, pool *store.Pool) (release func()) {
@@ -145,4 +154,94 @@ func TestAnOpenPageIsServedWhileRequestsHoldEveryConnection(t *testing.T) {
 		r.next.Send(t, testserver.DeliverySubscribe("issue", core.DeliveryLiveView{Kind: core.LegionIssueViewForTest, Issue: apitest.IssueMember("HUB-4")}))
 		r.next.Snapshot(t, "issue")
 	}
+}
+
+func placesOf(pool *store.Pool) map[string]connwait.PlaceCounts {
+	places := map[string]connwait.PlaceCounts{}
+	for _, stats := range pool.Stats() {
+		if stats.Places != nil {
+			places[stats.Name] = *stats.Places
+		}
+	}
+	return places
+}
+
+// TestAnOpenPageTakesNoPlaceOfARequest has requests take every place at both pools that requests use, so no new one is let in.
+// The pages that were open before read on, a page whose upgrade needs no connection opens and reads too, and none of them
+// takes a place. A page whose upgrade needs a connection takes a place as any new request does, and has given it back once it
+// is open: when 150 such pages have connected at once, and all of them are open, no place is taken.
+func TestAnOpenPageTakesNoPlaceOfARequest(t *testing.T) {
+	t.Parallel()
+	const full, limited, build, reconnecting = "alice", "bob@example.com", "/assets/index-AbCd1234.js", 150
+	database := storetest.Open(t)
+	elsewhere, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	apitest.SeedLegionBoards(t, elsewhere, database, time.Now().UTC(), "HUB", "OTHER")
+	for _, project := range []string{"HUB", "OTHER"} {
+		testserver.SeedMember(t, database, deps, limited, "restricted", project)
+	}
+	notices := apitest.NewNoticeHub(database)
+	served := storetest.WithConnectionWaits(t, database, connwait.Bounds{First: 300 * time.Millisecond, Later: 10 * time.Second})
+	var requests *store.Store
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
+		Store: served, Notices: notices.Hub, Clock: clock.Real(),
+		Register: func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+			requests = storetest.RequestAsReleased(t, served)
+			deps.Requests = requests
+			return apptest.RegisterModules(mux, lifetime, deps)
+		},
+	}, nil)
+	notices.Run(t)
+	open := func(login string) *testserver.SocketClient {
+		page := rig.DialBuild(t, "dev", apitest.AsUser(login)).ServedBy(database)
+		page.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("HUB")))
+		page.Snapshot(t, "board")
+		return page
+	}
+	pages := []*testserver.SocketClient{open(full), open(limited)}
+
+	releases := []func(){holdAsRequests(t, served.Pool), holdAsRequests(t, requests.Pool)}
+	taken := placesOf(served.Pool)
+	if _, counted := taken["live"]; counted || len(taken) < len(releases) {
+		t.Errorf("places are counted at the pools %v, want the two of requests and never the live pages'", taken)
+	}
+	refused := httptest.NewRecorder()
+	rig.Handler.ServeHTTP(refused, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/issues/HUB-4", nil, full).WithContext(testwait.Context(t)))
+	apitest.RequireTryAgain(t, "control: a new request", refused.Result(), apicode.Overloaded)
+	if status := rig.RefusedBuild(t, build, apitest.AsUser(full)); status != apicode.Overloaded.Status() {
+		t.Errorf("control: the upgrade that needs a connection answered %d, want %d", status, apicode.Overloaded.Status())
+	}
+	pages = append(pages, open(full))
+	const title = "Changed while requests have every place"
+	apitest.ChangeIssue(t, elsewhere, "HUB-4", map[string]any{"title": title}, full)
+	for nth, page := range pages {
+		testserver.RequireBoardTitles(t, fmt.Sprintf("the delta of page %d", nth), page.Delta(t, "board").Set["columns"], map[string]string{"HUB-4": title})
+		page.Send(t, testserver.DeliverySubscribe("other", testserver.LegionView("OTHER")))
+		page.Snapshot(t, "other")
+	}
+	if now := placesOf(served.Pool); !maps.Equal(now, taken) {
+		t.Errorf("after the pages' reads the places are %v, want those before, %v", now, taken)
+	}
+	for _, release := range releases {
+		release()
+	}
+
+	var dials sync.WaitGroup
+	for range reconnecting {
+		dials.Go(func() {
+			for testwait.Context(t).Err() == nil {
+				conn, answer, err := apitest.DialLive(t, gws.DefaultDialer, testserver.LiveSocketOfBuild(rig, build), apitest.AsUser(full))
+				if err == nil {
+					testcleanup.Add(t, func() { _ = conn.Close() })
+					return
+				}
+				if answer == nil || answer.StatusCode != apicode.Overloaded.Status() {
+					t.Errorf("connect again: %v (%v)", err, answer)
+					return
+				}
+			}
+		})
+	}
+	dials.Wait()
+	rig.Sockets(t, len(pages)+reconnecting)
+	requirePlaces(t, fmt.Sprintf("with %d pages open", len(pages)+reconnecting), served.Pool, 0)
 }
