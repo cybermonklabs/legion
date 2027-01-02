@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch stores criteria in an issue's conversation tree. `POST /api/v2/issues/{key}/node-operations`
+  takes `create {kind: criterion, text, under, after}`: the writer's own words, kept as sent, under an
+  ask, a comment or a message of the issue that every reader sees, else 400 NODE_NEEDS_SOURCE. A
+  criterion is settled, unsettled, edited, moved, deleted and restored as a requirement is, and a
+  requirement's `under` may name a criterion of the issue that is not gone. `GET
+  /api/v2/issues/{key}/tree?view=conversation&include=criteria` lists each criterion under its post with
+  its author, words, state and revision, and the requirements under it. Without `include=criteria` no
+  criterion is listed and a node under one is listed under the criterion's own parent, so an issue with
+  no criterion reads the same either way. `node.changed` names a criterion with the kind `criterion`,
+  and the issue read's `conversation_nodes` counts a criterion as it counts a requirement or a check.
+time: 2027-01-02T10:01:45Z
+custom:
+  Issue: INFRA-6968

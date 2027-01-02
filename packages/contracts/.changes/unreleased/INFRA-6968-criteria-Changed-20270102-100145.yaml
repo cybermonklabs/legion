@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `NodeChangedEventPayloadSchema` takes the kind `criterion`, for a writer's own words under an ask or a
+  comment of an issue's conversation tree. A requirement may name a criterion in `under`.
+time: 2027-01-02T10:01:45Z
+custom:
+  Issue: INFRA-6968

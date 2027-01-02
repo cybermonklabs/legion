@@ -15,8 +15,8 @@ import (
 )
 
 var (
-	postSeenSQL  = seenByEveryReaderSQL(`$2::text`, `p.id::text`, `''`)
-	postShownSQL = seenByEveryReaderSQL(`$2::text`, `p.id::text`, `'`+graphstore.StateGone+`'`)
+	postSeenSQL  = graphstore.SeenByEveryReaderSQL(`$2::text`, `p.id::text`, `''`)
+	postShownSQL = graphstore.SeenByEveryReaderSQL(`$2::text`, `p.id::text`, `'`+graphstore.StateGone+`'`)
 )
 
 var movedPostSQL = map[string]string{
@@ -177,7 +177,7 @@ func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (node
 	}
 	return nodeKey{}, refuse(apicode.UnderInput,
 		"under names no node %[1]s of %[2]s can stand under: give the issue itself, dispatch://%[2]s, or the dispatch:// address of "+
-			"an ask, a comment, a requirement or a check of %[2]s that every reader of %[2]s sees; a deleted comment does not count",
+			"an ask, a comment, a requirement, a check or a criterion of %[2]s that every reader of %[2]s sees; a deleted comment does not count",
 		article(key.kind), b.issue)
 }
 

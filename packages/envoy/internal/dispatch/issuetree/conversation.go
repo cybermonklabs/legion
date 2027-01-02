@@ -31,18 +31,21 @@ const (
 // that start to its end (Listed). Found is false where the page was to start after a node the
 // issue's tree does not list for this reader, one it no longer holds or one the reader may not
 // see alike. Placement is the last sequence number of the tuples that place the issue's
-// requirements and checks (of_issue, part_of, rank): a page read after a page with another
-// Placement may lose or repeat nodes.
+// requirements, checks and criteria (of_issue, part_of, rank): a page read after a page with another
+// Placement may lose or repeat nodes. Criteria is whether the walk met a criterion: where it is
+// false, a read with criteria and one without list the same nodes.
 type ConversationPage struct {
 	Nodes     []displaymodel.IssueTreeNode
 	Listed    int
 	Found     bool
+	Criteria  bool
 	Placement int64
 }
 
 const (
 	conversationPostKinds   = `'ask', 'comment'`
-	conversationPlacedKinds = conversationPostKinds + `, '` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `'`
+	conversationSpecKinds   = `'` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `', '` + graphstore.KindCriterion + `'`
+	conversationPlacedKinds = conversationPostKinds + `, ` + conversationSpecKinds
 	conversationParentKinds = conversationPlacedKinds + `, '` + graphstore.KindConstraint + `'`
 	conversationUnderKinds  = `'` + graphstore.KindIssue + `', '` + graphstore.KindMessage + `', ` + conversationParentKinds
 )
@@ -52,23 +55,23 @@ func conversationNodeSeen(alias string) string {
 }
 
 func conversationNodeShown(alias string) string {
-	return conversationNodeSeen(alias) + ` and (` + alias + `.state <> '` + graphstore.StateGone + `' or ` + alias + `.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
+	return conversationNodeSeen(alias) + ` and (` + alias + `.state <> '` + graphstore.StateGone + `' or ` + alias + `.kind in (` + conversationSpecKinds + `)
 			and not ` + conversationWithdrawn(alias) + `)`
 }
 
-// ConversationHoldsNodeSQL is true where the conversation read of the issue bound at $1 lists a
-// requirement or a check for the reader whose credential is bound at $2 and whose viewer at $3: a
-// node of the issue's current, asserted of_issue that the read shows (conversationNodeShown). The
-// issue read answers it as conversation_nodes.
+// ConversationHoldsNodeSQL is true where the conversation read of the issue bound at $1, with
+// criteria, lists a requirement, a check or a criterion for the reader whose credential is bound at
+// $2 and whose viewer at $3: a node of the issue's current, asserted of_issue that the read shows
+// (conversationNodeShown). The issue read answers it as conversation_nodes.
 var ConversationHoldsNodeSQL = `exists (
 	select from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleOfIssue+`'
-		and t.from_kind in ('`+graphstore.KindRequirement+`', '`+graphstore.KindCheck+`')`) + `) o
+		and t.from_kind in (`+conversationSpecKinds+`)`) + `) o
 	join graph_nodes n on n.kind = o.from_kind and n.id = o.from_id
 	where o.asserted and ` + conversationNodeShown("n") + `)`
 
 func conversationNodeWithdrawn(alias string) string {
-	return `(case when ` + alias + `.state = '` + graphstore.StateGone + `' and ` + alias + `.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
+	return `(case when ` + alias + `.state = '` + graphstore.StateGone + `' and ` + alias + `.kind in (` + conversationSpecKinds + `)
 			then ` + conversationNodeSeen(alias) + ` and ` + conversationWithdrawn(alias) + ` else false end)`
 }
 
@@ -142,7 +145,7 @@ var conversationWalk = `with recursive owned as materialized (
 	select n.kind, n.id
 	from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleOfIssue+`'
-		and t.from_kind in ('`+graphstore.KindRequirement+`', '`+graphstore.KindCheck+`')`) + `) o
+		and t.from_kind in (`+conversationSpecKinds+`)`) + `) o
 	join graph_nodes n on n.kind = o.from_kind and n.id = o.from_id
 	where o.asserted and ` + conversationNodeSeen("n") + `
 ), up(kind, id) as (
@@ -186,7 +189,7 @@ var conversationWalk = `with recursive owned as materialized (
 		union all
 		select n.made_at, ` + conversationNodeShown("n") + `, ` + conversationNodeWithdrawn("n") + `
 		from graph_nodes n
-		where w.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `', '` + graphstore.KindConstraint + `') and n.kind = w.kind and n.id = w.id
+		where w.kind in (` + conversationSpecKinds + `, '` + graphstore.KindConstraint + `') and n.kind = w.kind and n.id = w.id
 	) held
 	left join lateral (
 		select case when v.asserted then v.to_id end as rank from graph_tuples v
@@ -200,7 +203,7 @@ var conversationWalk = `with recursive owned as materialized (
 		select max(p.seq) as seq from graph_tuples p
 		where p.from_kind = o.from_kind and p.from_id = o.from_id and p.kind in ('` + graphstore.TuplePartOf + `', '` + graphstore.AttributePlace + `')
 	) moved on true
-	where o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.kind = '` + graphstore.TupleOfIssue + `' and o.from_kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
+	where o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.kind = '` + graphstore.TupleOfIssue + `' and o.from_kind in (` + conversationSpecKinds + `)
 )
 select placement.mark, ` + conversationSuperseded + `, f.kind, f.id, f.parent_kind, f.parent_id, f.placed, f.shown, f.removed, ` + conversationKey("f") + `
 from placement
@@ -219,7 +222,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(n.attributes, '{}'::jsonb), coalesce(held.stated, '{}'::jsonb),
 	a.row_state, a.row_answer, a.node_answer, a.first_answered_at_text, a.resolution,
 	served.addresses, informed.addresses,
-	case when k.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
+	case when k.kind in (` + conversationSpecKinds + `) then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
 	case when k.kind = '` + graphstore.KindComment + `' and c.deleted_at is null then ` + refs.WordsRevisionSQL(refs.ItemComment, "c.id") + `
 		when k.kind = '` + graphstore.KindAsk + `' and a.kind <> 'approval' then ` + refs.WordsRevisionSQL(refs.ItemAsk, "a.id") + ` end,
 	coalesce(above.words, ''), above.author,
@@ -253,7 +256,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	left join lateral (
 		select jsonb_object_agg(v.kind, v.to_id) as stated from (
 			select distinct on (t.kind) t.kind, t.to_id, t.asserted from graph_tuples t
-			where k.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
+			where k.kind in (` + conversationSpecKinds + `)
 				and t.from_kind = k.kind and t.from_id = k.id and t.to_kind = '` + graphstore.KindValue + `'
 			order by t.kind, t.seq desc
 		) v where v.asserted
@@ -342,19 +345,23 @@ type ConversationProjection func(author model.Actor, text string) string
 // The walk starts at the roots of the tree and follows each node's children by their indexes, so
 // its cost follows the size of the tree and not of the issue. A root stands under the issue by a
 // current part_of, or is an ask or a root comment with no place of its own that a listed
-// requirement or check of the issue stands under, found upward from the issue's requirements and
-// checks. Below a node stand the asks, comments, requirements and checks whose current part_of
-// names it, and its replies by reply_to, answers and ask_id.
-// A requirement or a check its own writer withdrew, an ask that was retracted and a comment that
-// was deleted are listed while a listed node stands under them, and left out with nothing under
-// them. The roots, and the children of each node, stand in one order: by the rank
+// requirement, check or criterion of the issue stands under, found upward from the issue's
+// requirements, checks and criteria. Below a node stand the asks, comments, requirements, checks
+// and criteria whose current part_of names it, and its replies by reply_to, answers and ask_id.
+// A requirement, a check or a criterion its own writer withdrew, an ask that was retracted and a
+// comment that was deleted are listed while a listed node stands under them, and left out with
+// nothing under them. The roots, and the children of each node, stand in one order: by the rank
 // of each where its writer gave it a place, and by when it was made where it has none, compared
 // byte by byte.
+//
+// A criterion is listed only where criteria is true. Where it is false, no criterion is listed,
+// and each node under one is listed in its place under the criterion's own parent, so the page
+// reads as it did before the issue held any criterion.
 //
 // A supersession is no row. It is read, by a statement of its own, only where the issue has one, and
 // named on the rows of its branch. A row in several branches names one that holds before one that waits,
 // and then the one with the fewest rows, which is the nearest where one branch lies in the other.
-func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.IssueTreeEnd, limit int, project ConversationProjection) (ConversationPage, error) {
+func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.IssueTreeEnd, limit int, criteria bool, project ConversationProjection) (ConversationPage, error) {
 	rows, err := s.q.Query(ctx, conversationWalk, s.issue, s.actor, s.viewer)
 	if err != nil {
 		return ConversationPage{}, fmt.Errorf("walk the conversation of %s: %w", s.issue, err)
@@ -372,6 +379,7 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 		if kind == nil || id == nil || parentKind == nil || parentID == nil || key == nil {
 			continue
 		}
+		page.Criteria = page.Criteria || *kind == graphstore.KindCriterion
 		walked = append(walked, conversationWalked{kind: *kind, id: *id, parentKind: *parentKind, parentID: *parentID, key: *key,
 			placed: placed != nil && *placed, shown: shown != nil && *shown, removed: removed != nil && *removed})
 	}
@@ -379,7 +387,7 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 		return ConversationPage{}, err
 	}
 	rows.Close()
-	order := s.conversationOrder(walked)
+	order := s.conversationOrder(walked, criteria)
 	start := 0
 	page.Found = after == nil
 	if after != nil {
@@ -410,7 +418,7 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 	return page, err
 }
 
-func (s *StoreSource) conversationOrder(walked []conversationWalked) []conversationRow {
+func (s *StoreSource) conversationOrder(walked []conversationWalked, criteria bool) []conversationRow {
 	type end struct{ kind, id string }
 	below := map[end][]int{}
 	for index, node := range walked {
@@ -445,11 +453,12 @@ func (s *StoreSource) conversationOrder(walked []conversationWalked) []conversat
 	for index := len(visits) - 1; index >= 0; index-- {
 		visit := &visits[index]
 		node := walked[visit.node]
-		visit.listed = node.shown || node.removed && visit.holds
+		visit.listed = (node.shown || node.removed && visit.holds) && (criteria || node.kind != graphstore.KindCriterion)
 		if visit.parent >= 0 {
 			parent := &visits[visit.parent]
 			parent.holds = parent.holds || visit.listed || visit.holds
-			parent.spec = parent.spec || visit.spec || visit.listed && (node.kind == graphstore.KindRequirement || node.kind == graphstore.KindCheck)
+			parent.spec = parent.spec || visit.spec || visit.listed && (node.kind == graphstore.KindRequirement ||
+				node.kind == graphstore.KindCheck || node.kind == graphstore.KindCriterion)
 		}
 	}
 	order := make([]conversationRow, len(visits))
@@ -491,7 +500,7 @@ func ConversationAddress(issue, kind, id string) string {
 		return "dispatch://" + id
 	case graphstore.KindAsk, graphstore.KindComment:
 		return "dispatch://" + issue + "/" + kind + "/" + id
-	case graphstore.KindRequirement, graphstore.KindCheck:
+	case graphstore.KindRequirement, graphstore.KindCheck, graphstore.KindCriterion:
 		return "dispatch://" + kind + "/" + id
 	}
 	return ""

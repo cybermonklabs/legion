@@ -16,15 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// KindRequirement and KindCheck are the kinds of the spec nodes a conversation writes (POST
-// /api/v2/issues/{key}/node-operations): a node of either is its own supertag, project-visible, in
-// its issue's project, and proposed, settled or gone. Its text, rank and check fields are value
-// tuples; it stands under its source by part_of, names its issue by of_issue, which never moves,
-// a check names each requirement it serves by serves, and a requirement names each further node of
-// its issue that informed it by informed_by.
+// KindRequirement, KindCheck and KindCriterion are the kinds of the spec nodes a conversation
+// writes (POST /api/v2/issues/{key}/node-operations): a node of any of them is its own supertag,
+// project-visible, in its issue's project, and proposed, settled or gone. Its text, rank and check
+// fields are value tuples; it stands under its source by part_of, names its issue by of_issue, which
+// never moves, a check names each requirement it serves by serves, and a requirement names each
+// further node of its issue that informed it by informed_by. A criterion is a writer's own words
+// under an ask or a comment of its issue, and a requirement may stand under it.
 const (
 	KindRequirement = "requirement"
 	KindCheck       = "check"
+	KindCriterion   = "criterion"
 )
 
 // KindSupersession is the kind of the mark that supersedes a branch of an issue's conversation. It is
@@ -54,10 +56,10 @@ const (
 	AttributePlace  = "place"
 )
 
-// IsConversationKind reports whether kind is a requirement, a check or a supersession: the kinds
-// whose every write the rules of this file hold.
+// IsConversationKind reports whether kind is a requirement, a check, a criterion or a supersession:
+// the kinds whose every write the rules of this file hold.
 func IsConversationKind(kind string) bool {
-	return kind == KindRequirement || kind == KindCheck || kind == KindSupersession
+	return kind == KindRequirement || kind == KindCheck || kind == KindCriterion || kind == KindSupersession
 }
 
 // MaySettleConversationNode reports whether a writer makes a requirement's or a check's state as
@@ -117,11 +119,13 @@ func (e *ConversationMoveError) Error() string {
 }
 
 // ConversationLinkError refuses a part_of or a serves from a node IsConversationKind names to a node
-// it may not name. A supersession's part_of names its head, an ask or a comment of its issue. Any
-// other part_of names a source, an ask a person answered, a person's comment, an agent's that a
-// person replied to, a constraint every reader of the issue sees, or, for a check, a requirement of
-// the issue; a serves names a requirement of the issue that is not gone. A comment on the text of one
-// of the issue's documents, or in a thread that starts there,
+// it may not name. A supersession's part_of names its head, and a criterion's the post it stands
+// under, an ask or a comment of its issue that every reader of the issue sees (SeenByEveryReaderSQL),
+// whether a create, a move or a restore places it. Any other part_of names a source, an ask a person
+// answered, a person's comment, an agent's that a person replied to, a constraint every reader of
+// the issue sees, for a requirement a criterion of the issue that is not gone, or, for a check, a
+// requirement of the issue; a serves names a requirement of the issue that is not gone. A comment on
+// the text of one of the issue's documents, or in a thread that starts there,
 // is judged by the same rule as any other comment of the issue.
 type ConversationLinkError struct{ Kind, ID, Link, ToKind, ToID string }
 
@@ -129,13 +133,14 @@ func (e *ConversationLinkError) Error() string {
 	if e.Link == TupleServes {
 		return fmt.Sprintf("the check %s may serve only a requirement of its issue that is not gone, and %s/%s is none", e.ID, e.ToKind, e.ToID)
 	}
-	if e.Kind == KindSupersession {
-		return fmt.Sprintf("a supersession needs as under an ask or a comment of its own issue that every reader "+
-			"of the issue sees, and %s/%s is none; a deleted comment does not count", e.ToKind, e.ToID)
+	if e.Kind == KindSupersession || e.Kind == KindCriterion {
+		return fmt.Sprintf("a %s needs as under an ask or a comment of its own issue that every reader "+
+			"of the issue sees, and %s/%s is none; a deleted comment does not count", e.Kind, e.ToKind, e.ToID)
 	}
 	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment, "+
 		"on a document's text or not, an agent's comment a person replied to, a constraint every reader "+
-		"of the issue sees, or for a check a requirement it serves; a deleted comment does not count",
+		"of the issue sees, for a requirement a criterion of the issue that is not gone, or for a check a "+
+		"requirement it serves; a deleted comment does not count",
 		e.Kind, e.ID, e.ToKind, e.ToID)
 }
 
@@ -315,8 +320,9 @@ type conversationLink struct {
 }
 
 var conversationSourceKinds = map[string][]string{
-	KindRequirement:  {KindAsk, KindComment, KindMessage, KindConstraint},
+	KindRequirement:  {KindAsk, KindComment, KindMessage, KindConstraint, KindCriterion},
 	KindCheck:        {KindAsk, KindComment, KindMessage, KindConstraint, KindRequirement},
+	KindCriterion:    {KindAsk, KindComment, KindMessage},
 	KindSupersession: {KindAsk, KindComment, KindMessage},
 }
 
@@ -633,6 +639,23 @@ func personAuthoredSQL(author string) string {
 		and coalesce(` + author + `->'act'->>'agent', '') = '')`
 }
 
+// SeenByEveryReaderSQL is whether every reader of its issue sees the node of the kind and the id that
+// the two expressions name: its graph row is of the project's visibility, with no parties, and its
+// state is none that states names. A comment with no graph row is seen, as refs.VisibleKind reads
+// one: the copy of the moved posts writes comments before their nodes, and every comment that only
+// some readers see is written with its node. It reads no post: whether the node is there, is of the
+// issue and is not deleted, the caller asks.
+func SeenByEveryReaderSQL(kind, id, states string) string {
+	return `coalesce((select n.visibility = '` + VisibilityProject + `' and coalesce(cardinality(n.parties), 0) = 0
+		and n.state not in (` + states + `) from graph_nodes n where n.kind = ` + kind + ` and n.id = ` + id + `), ` + kind + ` = '` + KindComment + `')`
+}
+
+const postOfLinkedIssueSQL = `case
+			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
+			when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
+				select 1 from comments c where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null)
+		end`
+
 // RequirementsOfIssues answers which of ids name a requirement that is not deleted of the
 // conversation tree of one of issues: one of that issue's project, which every reader of the project
 // sees, whose newest of_issue to that issue is asserted.
@@ -663,13 +686,15 @@ func RequirementsOfIssues(ctx context.Context, q store.Queryer, issues, ids []st
 	return held, nil
 }
 
-var requirementOfIssueSQL = `exists (
+func nodeOfIssueSQL(kind string) string {
+	return `exists (
 		select 1 from graph_nodes q
-		where q.kind = '` + KindRequirement + `' and q.id = linked.to_id and q.state <> '` + StateGone + `'
+		where q.kind = '` + kind + `' and q.id = linked.to_id and q.state <> '` + StateGone + `'
 		  and exists (
 			select 1 from graph_tuples o
-			where o.from_kind = '` + KindRequirement + `' and o.from_id = q.id and o.kind = '` + TupleOfIssue + `'
+			where o.from_kind = '` + kind + `' and o.from_id = q.id and o.kind = '` + TupleOfIssue + `'
 			  and o.to_kind = '` + KindIssue + `' and o.to_id = issue.key and o.asserted))`
+}
 
 func conversationLinksFrom(linked string) string {
 	return `
@@ -679,12 +704,11 @@ func conversationLinksFrom(linked string) string {
 		select coalesce(nullif(linked.issue, ''), ` + storedIssueOfSQL("linked.kind", "linked.id") + `) as key
 	) issue
 	where not coalesce(case
-		when linked.kind = '` + KindSupersession + `' then case
-			when linked.to_kind = '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
-			when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (
-				select 1 from comments c where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null)
-		end
-		when linked.link = '` + TupleServes + `' or linked.to_kind = '` + KindRequirement + `' then ` + requirementOfIssueSQL + `
+		when linked.kind = '` + KindSupersession + `' then ` + postOfLinkedIssueSQL + `
+		when linked.kind = '` + KindCriterion + `' then ` + postOfLinkedIssueSQL + `
+			and ` + SeenByEveryReaderSQL(PostKindSQL(`linked.to_kind`), `linked.to_id`, `'`+StateGone+`'`) + `
+		when linked.link = '` + TupleServes + `' or linked.to_kind = '` + KindRequirement + `' then ` + nodeOfIssueSQL(KindRequirement) + `
+		when linked.to_kind = '` + KindCriterion + `' then ` + nodeOfIssueSQL(KindCriterion) + `
 		when linked.to_kind = '` + KindAsk + `' then exists (
 			select 1 from asks a
 			where a.id = linked.to_id::uuid and a.issue_key = issue.key and ` + model.AskRowNotOpenOf(`a`) + `
