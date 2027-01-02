@@ -27,6 +27,7 @@ E2E_READS = {
         "web/src/features/issue-page/FocusedNodeFacts.tsx",
         "web/src/features/issue-page/IssueComposer.tsx",
     ],
+    "e2e/issue-page-drawer.stub.e2e.ts": ["e2e/fixtures/details-census.json"],
     "e2e/layout-check.ts": ["e2e/fonts/**"],
     "e2e/sender-badge.e2e.ts": ["e2e/fonts/noto-emoji/**"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
