@@ -75,7 +75,7 @@ create trigger dispatch_recovery_rows_truncate_fence before truncate on dispatch
 create view published_dispatch_recovery_rows as
     select r.*, g.project
     from dispatch_recovery_rows r join dispatch_recovery_generations g on g.id = r.generation
-    where g.state = 'published';
+    where g.state in ('preparing', 'published');
 
 create function dispatch_mirror_rows(issue_keys text[])
 returns table (key text, project text, status text, blockers text[], dispatch_seq bigint,
