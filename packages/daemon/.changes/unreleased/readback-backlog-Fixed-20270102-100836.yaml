@@ -1,10 +1,12 @@
 kind: Fixed
 body: >-
-  When the daemon misses only the one Dispatch revision at which an issue's own Backlog, Icebox or
-  Triage move or label removal happened, for example because the move's notice was lost while the
-  broker connection was down, it now takes the stop from Dispatch's current facts: the workflow and
-  the issue row. It reads no event log for it, looks up no event by ID and records no receipt of the
-  missing event. When it misses more than one revision, it still reads the missed events first.
+  When the daemon misses only the one Dispatch revision at which a person, a session or the
+  controller moved an issue to Backlog, Icebox or Triage, for example because the move's notice was
+  lost while the broker connection was down, it now takes the stop from Dispatch's current facts:
+  the workflow, whose lifecycle names that move and its mover, and the issue row. The stop keeps
+  that mover. The daemon reads no event log for it, looks up no event by ID and records no receipt
+  of the missing event. A managing parent's park, an explicit stop, a label removal, or more than
+  one missed revision still read the missed events first.
 time: 2027-01-02T10:08:36Z
 custom:
     Issue: readback-backlog

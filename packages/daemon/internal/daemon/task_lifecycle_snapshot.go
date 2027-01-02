@@ -321,19 +321,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 	} else if !dispatch.CarriesLegionLabel(fact.Labels) {
 		fact.Labels = append(slices.Clone(fact.Labels), dispatch.LegionLabel)
 	}
-	fact.ControllerStatusMove = event.WriterRole == record.StopActorController
-	fact.StatusRole = claim.Role(event.WriterRole)
-	switch event.Actor.Kind {
-	case "user":
-		fact.PersonActor, fact.Requester = event.Actor.ID, record.RequesterPerson
-	case "session":
-		fact.ActorSession = event.Actor.ID
-	}
-	change := intake.TaskIssueLifecycle{Actor: record.StopActorOf(event.Actor.Kind, event.Actor.ID, fact.ControllerStatusMove)}
-	if held := snapshot.Lifecycle.Holding; held != nil && held.By == snapshot.Issue &&
-		event.By == held.By && held.Actor.Kind == "" && record.SessionStop(change.Actor) {
-		change.Actor = record.StopActorDispatch
-	}
+	change := intake.TaskIssueLifecycle{Actor: attributeLifecycleEvent(snapshot, event, &fact)}
 	switch event.Cause {
 	case "cancelled":
 		fact.Type, fact.Status, fact.CancelledCloseSeq = "issue.closed", record.DoneStatus, event.Seq
@@ -385,6 +373,23 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 	}
 	_, err := q.applyTaskLifecycleFact(ctx, shown, hint, change, fact, false, options)
 	return stop, err
+}
+
+func attributeLifecycleEvent(snapshot dispatch.WorkflowSnapshot, event *report.TaskLifecycleEvent, fact *intake.DispatchIssue) string {
+	fact.ControllerStatusMove = event.WriterRole == record.StopActorController
+	fact.StatusRole = claim.Role(event.WriterRole)
+	switch event.Actor.Kind {
+	case "user":
+		fact.PersonActor, fact.Requester = event.Actor.ID, record.RequesterPerson
+	case "session":
+		fact.ActorSession = event.Actor.ID
+	}
+	actor := record.StopActorOf(event.Actor.Kind, event.Actor.ID, fact.ControllerStatusMove)
+	if held := snapshot.Lifecycle.Holding; held != nil && held.By == snapshot.Issue &&
+		event.By == held.By && held.Actor.Kind == "" && record.SessionStop(actor) {
+		actor = record.StopActorDispatch
+	}
+	return actor
 }
 
 var errRootSnapshotNeedsHistory = errors.New("the root close and Todo need the ordered history")

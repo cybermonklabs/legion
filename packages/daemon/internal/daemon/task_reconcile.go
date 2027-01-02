@@ -2885,7 +2885,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 		}
 		return true, q.retryWaitingNotices(ctx, scan)
 	}
-	return q.takeStopFromRead(ctx, snapshot, fact, scan)
+	return q.takeStopFromRead(ctx, snapshot, fact, scan, nil)
 }
 
 func (q *taskIssueQueue) applyReadAfterMissedStops(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) error {
