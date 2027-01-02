@@ -1,6 +1,5 @@
 /** @stack real writes after load, counted reads and the server's event feed */
 import { writeFile } from "node:fs/promises";
-import { newDpopKey } from "@legion/cipher-client/dpop";
 import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits";
 
 import { BACKGROUND_REFILL_MS } from "../web/src/api/background-budget";
@@ -8,6 +7,7 @@ import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/api/credential-pending";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
+import { fakeBrokerSessionHeaders } from "./acceptance/broker-session";
 import { plannerSession, setLiveSessions } from "./agents";
 import {
   baseUrl,
@@ -32,7 +32,6 @@ import {
 } from "./api";
 import { apiPath, issueKeyOf } from "./api-path";
 import { blockId } from "./editor";
-import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
 import { putPlan } from "./issue-page-m";
@@ -244,25 +243,14 @@ test("milestone forecast: the outline timeline and priority table agree without 
   );
 
   await setLiveSessions([plannerSession]);
-  const key = await newDpopKey();
-  const accessToken = fakeBrokerToken({
-    active: true,
-    client_id: "dispatch-token-exchange",
-    exp: Math.floor(Date.now() / 1000) + 3600,
-    jkt: await jwkThumbprint(key.publicJwk),
-    person: "alice",
-    project_scope: "person",
-    projects: ["MNP"],
-    session: plannerSession.session_id,
-    valid_for: 8,
-  });
   const claimHolder = {
     actor: { id: plannerSession.session_id, kind: "session" as const },
     as: "agent" as const,
-    agentHeaders: async (method: string, url: string) => ({
-      Authorization: `DPoP ${accessToken}`,
-      DPoP: await key.proof({ accessToken, method, url }),
-    }),
+    agentHeaders: await fakeBrokerSessionHeaders(
+      plannerSession.session_id,
+      "alice",
+      claimed.project
+    ),
   };
   await putIssueClaim(claimed.key, claimHolder);
   const completed = ["prepare", "build", "check"];
@@ -326,9 +314,9 @@ test("milestone forecast: the outline timeline and priority table agree without 
     const plannedOnTimeline = timeline.locator('[data-timeline-milestone="piece-1"]');
     await expect(plannedOnTimeline).toContainText(noSpeed);
     await expect(plannedOnTimeline.getByText(/^At the speed so far:/u)).toHaveCount(0);
-    const date = timeline
-      .locator('[data-timeline-milestone="piece-3"]')
-      .getByText(/^At the speed so far:/u);
+    const claimedOnTimeline = timeline.locator('[data-timeline-milestone="piece-3"]');
+    await expect(claimedOnTimeline.getByText(/^Late: due /u)).toBeVisible();
+    const date = claimedOnTimeline.getByText(/^At the speed so far:/u);
     await expect(date).toHaveClass(/\btext-page-failed\b/u);
     await expect(date).toHaveText(
       `At the speed so far: ${finish.toLocaleDateString("en-US", dateStyle)}.`
