@@ -49,7 +49,6 @@ var (
 		"internal/dispatch/api/core/legionkit/task_dependent_notices.go",
 		"internal/dispatch/api/issues/task_launch_binding.go",
 		"internal/dispatch/api/task_tester_wait_notices.go",
-		"internal/dispatch/model/delivery_intent.go",
 		"internal/dispatch/outbox/backlog.go",
 		"internal/dispatch/outbox/intents.go",
 		"internal/dispatch/outbox/intents_adoption.go",
