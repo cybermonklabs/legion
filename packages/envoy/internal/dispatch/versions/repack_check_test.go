@@ -2,6 +2,7 @@ package versions_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -567,6 +568,44 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		if report.Versions != 30 || len(report.Differing) != 0 || report.DigestBefore == "" || report.DigestAfter != report.DigestBefore {
 			t.Errorf("the check copied %d versions, want 30, and its manifests read %q before and %q after, differing %v",
 				report.Versions, report.DigestBefore, report.DigestAfter, report.Differing)
+		}
+	})
+
+	t.Run("a version without its search words in the source gets them in the copy, so the pass ends", func(t *testing.T) {
+		t.Parallel()
+		waiting := storetest.Open(t)
+		document := seedDocument(t, waiting, "REPACK", "REPACK-1", 1, "waiting")
+		for n := 1; n <= 4; n++ {
+			insertWholeVersion(t, waiting, document, n, repackText("waiting", n), 1)
+		}
+		if _, err := waiting.Pool.Exec(ctx, `
+			alter table artifact_versions disable trigger user;
+			update artifact_versions set search = null where number in (2, 4);
+			alter table artifact_versions enable trigger user`); err != nil {
+			t.Fatalf("take the words of two versions out: %v", err)
+		}
+		lone := options
+		lone.MinVersions = 4
+		calls, without := 0, -1
+		report, err := check(t, waiting, lone, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+			return func(ctx context.Context) (versions.PassReport, error) {
+				if calls++; calls > 20 {
+					return versions.PassReport{}, errors.New("the pass still owes the document after 20 calls")
+				}
+				if err := scratch.Pool.QueryRow(ctx, `
+					select count(*) from artifact_versions
+					 where markdown is not null and search is distinct from document_version_words(markdown)`).Scan(&without); err != nil {
+					return versions.PassReport{}, err
+				}
+				return versions.Pass(ctx, scratch.Pool, store.ExecLockWait, docs.TryLockDocumentRoom, versions.DefaultPassLimits, logger)
+			}
+		})
+		if err != nil {
+			t.Fatalf("RepackCheck: %v", err)
+		}
+		if without != 0 || report.Changed == 0 || report.OldFormAfter != 0 || len(report.Differing) != 0 {
+			t.Errorf("%d copied versions stand without their words, the pass changed %d rows and left %d, differing %v; want every version with its words, each old-form row changed and none left",
+				without, report.Changed, report.OldFormAfter, report.Differing)
 		}
 	})
 

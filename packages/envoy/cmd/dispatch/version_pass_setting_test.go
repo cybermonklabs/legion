@@ -62,6 +62,7 @@ func seedVersionPassDocument(t *testing.T, database *store.Store, key string) {
 ')`, artifactID); err != nil {
 		t.Fatalf("seed %s's versions: %v", key, err)
 	}
+	storetest.MakeVersionWords(t, database)
 }
 
 func deltaVersions(t *testing.T, database *store.Store) []int {
