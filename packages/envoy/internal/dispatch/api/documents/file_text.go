@@ -29,8 +29,10 @@ const (
 
 // FileTextWakes are the wakes of the file text extractor's two lanes, registered on the process's
 // listener hub before the hub runs (cmd/dispatch's configureWakes): Fresh and Backlog each on
-// events.SearchQueueChannel, which events.LogWaker signals while the queue row of a version that owes
-// its text stands, and Membership on processes.MembershipChannel.
+// events.SearchQueueChannel, and Membership on processes.MembershipChannel. events.LogWaker signals
+// the first for each event and while the search items queue holds a row. The event counts: a version
+// commits with its event, and the search items worker can take the version's row before LogWaker
+// looks for it, so a version written without an event can wait for the next write.
 type FileTextWakes struct {
 	Fresh, Backlog <-chan struct{}
 	// kept for one release: file-search-roll-repair
@@ -191,6 +193,10 @@ func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan
 				if err := e.pause(ctx); err != nil {
 					return time.Time{}, err
 				}
+			}
+			// kept for one release: file-search-roll-repair
+			if membersChanged.Load() {
+				return e.clock.Now(), nil
 			}
 			result, err := e.database.RunFileTextBacklogTurn(ctx, e.open, since)
 			wrote, waitUntil = result.Texts, e.clock.Now().Add(fileTextBacklogItemWait)

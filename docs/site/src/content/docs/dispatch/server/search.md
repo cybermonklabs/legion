@@ -6,9 +6,10 @@ title: Search
 Remove ask blocks before `search_text` breaks underscore runs: removing them afterward can join runs that PostgreSQL rescans from each letter.
 `search_document_text` takes out each ask as the reader of stored documents reads it (`pmdoc.VersionSource`): from the line that opens it with three or more colons and `ask`, with or without attributes, after any quote, list or footnote markers and less than four columns of indent, to the line that closes it in the same quotes and list items, with as many colons as its opening or more.
 A fence, an opening or a quoted line of colons that the question holds does not end it, and an agent's reading inside it goes with it; an opening quoted in a sentence or standing in code is no ask.
-That reader refuses an opening with a label, such as `:::ask[Which one?]{}`, and an ask that no line closes outside any quote or list, so no stored document holds one; in an uploaded file's text such an opening takes nothing out.
+That reader refuses an opening with a label, such as `:::ask[Which one?]{}`, and an ask that no line closes outside any quote or list, so no stored document holds one; in the text of an uploaded file of at most 64 KiB such an opening takes nothing out.
 A test holds the function to that reader on its own cases and on the shared corpora of the block scanner and of fences, as written and as a write stores them.
 `search_document_text(markdown, true)` reads a text that a bound cut: it also takes out, to the end, each ask the cut leaves open and a last line that starts with three or more colons, which can be an opening whose attributes the cut ended.
+A search reads only the first 64 KiB of a longer file, so an ask that no line closes before the cut takes out the rest of that text.
 A search item, `issues.search`, the vector that each version stored and the keyword history keep the rule they were written under until their text is next written: the first two when their issue, document or file is next saved, a version or a history row never, and only a search at a past time reads a version's vector or a history row.
 The reranker calls the function itself, so it reads the new rule at once.
 Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR`, except on PostgreSQL 17 after a non-ASCII space, so that a prose question does not become an operator query.
@@ -103,7 +104,7 @@ The rebuild runs in the worker's ordinary batches while searches remain availabl
 Search can omit an item whose row is missing until its batch finishes.
 The new text of an edit can wait behind the rows queued before it.
 Repeat `select count(*) from search_items_queue;` until the queue is empty, then search for the item again.
-For a file, wait until `file_text_search_owed` is empty too, which takes days where thousands of files are stored; the newest file comes first.
+For a file, wait until `file_text_search_owed` is empty too, which takes about six hours for 200,000 files on a database that is not busy; the newest file comes first.
 Only `DISPATCH_FILE_SEARCH=all` rebuilds the files: at another value their rows stay in `file_text_search_owed` until a server runs with `all`, so do not wait for that table.
 On a database receiving writes, new queue entries can arrive during that wait.
 The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
@@ -120,6 +121,7 @@ on conflict (artifact_id) do nothing;
 ```
 
 The file text extractor then takes them at the same pace as in a rebuild.
+It begins at the next write to Dispatch, since this statement alone does not wake it.
 
 A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
 with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so before 1.6.0 a spill can move a row's rank without an edit.

@@ -44,8 +44,8 @@ var ExpectedItemsQuery = `
 	union all
 	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
 	       a.name, a.slug,
-	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(searched.text),
-	       search_vector('', search_document_text(searched.text))::text
+	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(searched.text, searched.cut),
+	       search_vector('', search_document_text(searched.text, searched.cut))::text
 	  from artifacts a
 	  cross join lateral (
 	    select v.number, v.created_at from artifact_versions v
@@ -53,7 +53,7 @@ var ExpectedItemsQuery = `
 	     order by v.number desc limit 1) latest
 	  join file_text f on f.artifact_id = a.id and f.number = latest.number and f.state = 'text'
 	  cross join lateral (
-	    select left(f.text, n) as text from generate_series(65536, 0, -1) n
+	    select left(f.text, n) as text, n < length(f.text) as cut from generate_series(65536, 0, -1) n
 	     where octet_length(left(f.text, n)) <= 65536 limit 1) searched
 	 where a.kind = 'file' and a.project_key is not null
 	union all

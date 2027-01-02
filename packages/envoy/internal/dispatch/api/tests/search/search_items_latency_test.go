@@ -33,7 +33,10 @@ func insertSearchFileVersion(artifact string, number int, text string) []searchI
 	return []searchItemsStatement{searchItemsSQL(`
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		values ($1, $2, convert_to($3, 'UTF8'), 'text/plain', octet_length($3), encode(sha256(convert_to($3, 'UTF8')), 'hex'), '[]')`,
-		artifact, number, text)}
+		artifact, number, text),
+		searchItemsSQL(`
+		insert into events (artifact_id, seq, type, actor, payload, notify)
+		values ($1, $2, 'artifact.version', $3, '{}', false)`, artifact, number, searchItemsAuthorJSON)}
 }
 
 func insertSearchFile(id, slug, text string) []searchItemsStatement {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -410,7 +411,8 @@ func TestFileSearchSaysWhichTextFilesTheSearchTableHolds(t *testing.T) {
 
 // TestTheBacklogLaneLeavesFilesOwedTheirItemsUnlessAllAreSearched: at off and at uploads a file left
 // in file_text_search_owed makes the backlog lane due never, its turn queues nothing for that file
-// and leaves its row, and a file stored before the lane started still gets its file text.
+// and leaves its row, and a file stored before the lane started still gets its file text. The turn counts
+// the 64 KiB of that text that a search reads, though it stores all of it.
 func TestTheBacklogLaneLeavesFilesOwedTheirItemsUnlessAllAreSearched(t *testing.T) {
 	t.Parallel()
 	for name, value := range map[string]FileSearch{"off": FileSearchOff, "uploads": FileSearchUploads} {
@@ -439,15 +441,16 @@ func TestTheBacklogLaneLeavesFilesOwedTheirItemsUnlessAllAreSearched(t *testing.
 			}
 
 			pending := seedFileTextArtifact(t, store, "file", "pending.log")
-			storeFileVersion(t, store, nil, pending, 1, []byte("a file whose text is owed\n"), true)
+			text := strings.Repeat("a file whose text is owed\n", 4000)
+			storeFileVersion(t, store, nil, pending, 1, []byte(text), true)
 			if !due() {
 				t.Error("the backlog lane is due never beside a file whose text is owed, want now")
 			}
 			result, err := store.RunFileTextBacklogTurn(ctx, nil, lane.Since)
-			if err != nil || !slices.Equal(result.Wrote, []string{pending}) {
-				t.Errorf("the backlog lane's turn wrote %v (%v), want the text of %s", result.Wrote, err, pending)
+			if err != nil || !slices.Equal(result.Wrote, []string{pending}) || result.TextBytes != 65_536 {
+				t.Errorf("the backlog lane's turn wrote %v with %d bytes of searched text (%v), want the text of %s with 65536", result.Wrote, result.TextBytes, err, pending)
 			}
-			requireFileText(t, store, "the file whose text was owed", pending, 1, "text", "a file whose text is owed\n")
+			requireFileText(t, store, "the file whose text was owed", pending, 1, "text", text)
 			if queued, err := store.DocumentItemsQueued(ctx, []string{owed}); err != nil || queued {
 				t.Errorf("the item of the file left owed is queued: %v (%v), want it left", queued, err)
 			}
