@@ -26,6 +26,7 @@ import {
   type Project,
 } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { COPY_HEARD_ATTRIBUTE } from "@legion/design/ui";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
@@ -13767,6 +13768,8 @@ test.each([
   }
 });
 
+const OUT_OF_THE_FLOW = `[data-base-ui-focus-guard], span[aria-owns], [${COPY_HEARD_ATTRIBUTE}]`;
+
 function flowAboveList(): string[] {
   const first = document.querySelector("[data-inbox-row]");
   if (first === null) throw new Error("the list draws no row");
@@ -13774,7 +13777,7 @@ function flowAboveList(): string[] {
   for (const element of document.body.querySelectorAll("*")) {
     if (element === first) break;
     if (first.contains(element) || element.contains(first)) continue;
-    if (element.matches("[data-base-ui-focus-guard], span[aria-owns]")) continue;
+    if (element.matches(OUT_OF_THE_FLOW)) continue;
     const marks = [...element.attributes]
       .filter((mark) => mark.name.startsWith("data-") || mark.name === "role")
       .map((mark) => `[${mark.name}=${mark.value}]`)
