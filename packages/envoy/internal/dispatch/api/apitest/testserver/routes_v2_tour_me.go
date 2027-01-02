@@ -134,6 +134,16 @@ func meTourSteps() []TourStep {
 			Setup: onToken(nil), Missing: tokenMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/tokens", Status: http.StatusCreated,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"name": "a token the tour mints", "scopes": []string{model.ScopePerson}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/tokens/{id}", Status: http.StatusOK,
+			Setup: onToken(map[string]any{"scopes": []string{model.ScopePerson}}), Missing: tokenMissing,
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Status: http.StatusOK,
 			Setup: onToken(map[string]any{"scopes": []string{model.ScopePerson}}), Missing: tokenMissing,
 		},

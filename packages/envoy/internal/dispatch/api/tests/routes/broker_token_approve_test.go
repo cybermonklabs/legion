@@ -25,7 +25,9 @@ var credentialCreationRows = map[string][]string{
 	"POST /api/v1/me/agent-tokens":                    nil,
 	"PATCH /api/v1/me/agent-tokens/{id}":              nil,
 	"POST /api/v2/me/agent-tokens":                    nil,
+	"POST /api/v2/tokens":                             nil,
 	"PATCH /api/v2/me/agent-tokens/{id}":              nil,
+	"PATCH /api/v2/tokens/{id}":                       nil,
 	"POST /api/v1/credential-requests/machine-lookup": nil,
 	"POST /api/v1/credential-requests/{id}/approve":   nil,
 	"POST /api/v1/credential-requests/{id}/deny":      nil,
@@ -76,7 +78,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 					if state != "" {
 						body["state"] = state
 					}
-					if strings.Contains(target, "agent-tokens") {
+					if strings.Contains(target, "tokens") {
 						target = strings.ReplaceAll(route.Pattern, "{id}", existing.ID)
 						body = map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}
 						if route.Method == http.MethodPost {

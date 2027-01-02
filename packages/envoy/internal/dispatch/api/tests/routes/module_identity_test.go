@@ -72,6 +72,7 @@ const callerNoBoxSession = "a session move is reserved by a session's own box si
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/machine-login-lookups": {postCall: noObject},
 	"POST /api/v2/me/agent-tokens":       {postCall: noObject},
+	"POST /api/v2/tokens":                {postCall: noObject},
 	"POST /api/v2/session-moves":         {postCall: noObject},
 	"POST /api/v2/session-moves/assign":  {postCall: noObject},
 	"POST /api/v2/session-moves/consume": {postCall: noObject},
