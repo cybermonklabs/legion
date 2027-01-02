@@ -49,6 +49,7 @@ This package has no `AGENTS.md`.
   It can then still wait for an earlier message here, and a Stop or a move back in that time asks the program for it as well.
   As the path goes back to the relay, the native host lets a Stop that is under way end, gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
   The relay's copy of such a message waits for that end (`untilEnded` of the session's transport) and then reads the record, and no other message waits.
+  A Stop on the relay therefore asks that host too (`stopUnfinished`), and the waiting copy counts as withdrawn only where the record says so.
   The next native path and the end of the session close that host first, and then the record decides as after a restart.
   A harness takes up an attempt that this session accepted before only where the host says so: the records hold no end, no Stop and no line of it, and no other copy of it is open.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
@@ -397,6 +398,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The agent then sees the removal as a message after the answer to its follow, and a later follow stays.
   Where the event names no readable time after 1970, the time at which its frame was stored counts.
   The two spellings of a topic share the later of their two times, and each task subagent's follow has its own.
+  Where Envoy ends one spelling and the session still follows the other, that time stays.
+  So a follow that Envoy refuses still counts as the agent's newer ask for the topic, and a person's removal from before that ask does not end it.
   The agent's own follow counts from its ask, also where the topic had a later time before, since the clock can have been set back.
   Where a start or a role follows the topic once more, the later of the two times counts, and one that lies ahead of the clock counts as now.
   A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
@@ -539,6 +542,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So the entry of a replaced session with that mark keeps the time also without a saved list, and the agent is told "since {time} or earlier": a line too many is better than a loss that nobody hears of.
   Until the session has handled its own mail, `missingSince` says "or earlier" by that mark, and for a replaced session by the one in its entry.
   Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
+  A new session starts also where the record of the replaced one cannot be read: its entry then has only its path and `connectedAt: "not-known"` (`chain` in `session-transport.ts`).
 
 - On the native path only a `save` of the library ends `wholeListAsked` (`wholeList: "over"`): by `listAskIsOver`, or by a list whose gap has `followsSlept`.
   A gap of a page does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
