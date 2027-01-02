@@ -90,7 +90,7 @@ else
   done
   if [[ -n "$upgrade_case" ]]; then
     [[ ("$cases" == upgrade || "$cases" == readers,upgrade) && -z "$control$history_input$archives" && "$seed" == writers ]] ||
-      refuse_input 'upgrade runs alone or after readers, with its two pinned writers'
+      refuse_input 'upgrade runs alone or beside readers, with its two pinned writers'
   fi
 fi
 if [[ -n "$history_input" && -z "$capture_early" ]]; then

@@ -15,7 +15,7 @@ const olderUpkeepRemovalMigration = 20270101203000
 
 // FinishOlderUpkeepRemoval leaves the empty database that an earlier build migrated as that build's server leaves it: search
 // upkeep is active and the older one is gone. This build refuses to migrate such a database once it holds content before that.
-// That build's server may serve the database meanwhile: a step that meets one of its locks runs again.
+// That build's server may serve the database meanwhile: a step that meets one of its locks, or a row that it wrote first, runs again.
 func FinishOlderUpkeepRemoval(t testing.TB, emptyOfEarlierBuild string) {
 	t.Helper()
 	if err := removeOlderUpkeep(t.Context(), emptyOfEarlierBuild); err != nil {
@@ -38,7 +38,7 @@ func removeOlderUpkeep(ctx context.Context, emptyOfEarlierBuild string) error {
 			continue
 		}
 		_, err := conn.Exec(ctx, m.SQL)
-		for store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected) && ctx.Err() == nil {
+		for store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected, pgerrcode.UniqueViolation) && ctx.Err() == nil {
 			_, err = conn.Exec(ctx, m.SQL)
 		}
 		if err != nil {
