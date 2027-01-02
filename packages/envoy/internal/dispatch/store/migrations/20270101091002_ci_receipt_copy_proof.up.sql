@@ -24,6 +24,32 @@ language sql immutable parallel safe as $$
     select case when copy_seq is null then raw_seq else nullif(copy_seq, 0) end
 $$;
 
+-- ci_receipt_withdrawals holds each withdrawal of a first receipt: where the listener stored a
+-- receipt before its copy and then stored no receipt of an accepted copy (the copy publish failed,
+-- the copy stream's epoch changed or could not be read after the acknowledgement, or that receipt was
+-- not stored), it stores a receipt marked withdrawn that names the first receipt's lower bound
+-- (raw_seq) and stream epoch. Main stores no receipt in each of those cases. The table takes rows
+-- alone: a withdrawal changes no ci_receipt_debts row, since the intake can apply it before the
+-- receipt it withdraws (one handed back and delivered again), and one debt row stands for every
+-- receipt of its delivery in its stream. Its rows go with the receipt rows, 72 hours after the
+-- withdrawal's publish (PruneAppliedDeliveries).
+create table ci_receipt_withdrawals (
+    repo text not null,
+    head_sha text not null,
+    kind text not null,
+    object_id bigint not null,
+    context text not null,
+    attempt integer not null,
+    stream_epoch bigint not null,
+    delivery_guid text not null,
+    raw_seq bigint not null,
+    received_at timestamptz not null,
+    receipt_seq bigint not null,
+    primary key (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid, raw_seq)
+);
+
+create index ci_receipt_withdrawals_received_at on ci_receipt_withdrawals (received_at);
+
 -- ci_receipt_uncovered names its columns and adds copy_seq as its last, so the repair can place an
 -- uncovered receipt in a loss range by its exact copy sequence (ci_receipt_exact_copy_seq). The rows
 -- it holds are as 20261224000932_ci_receipt_copy_stream made them. A row with no copy_seq names its
@@ -32,8 +58,15 @@ $$;
 -- one receipt, which main stores after the broker accepts the copy, holds it, so at the same position
 -- of the receipt stream the two hold the same contexts. Once the copy is accepted, the listener's
 -- receipt of it names the copy, and the row holds its context as main's receipt does.
--- Where the broker never accepts the copy, main stores no receipt and holds nothing. This is a named
--- limit of the release: the row leaves the view at the first of these.
+-- Where the broker never accepts the copy, main stores no receipt and holds nothing, and the listener
+-- withdraws the first receipt: a row holds nothing once a withdrawal of its delivery in its stream
+-- names a lower bound at or above the row's (ci_receipt_withdrawals). A row's lower bound is the
+-- lowest of the first receipts it took, and a later attempt's bound is not lower, since a stream's
+-- last sequence only grows; so a withdrawal ends the hold of the first receipt it names and of each
+-- later attempt's first receipt that the same row took: while no receipt of the row names an
+-- accepted copy, main holds nothing for any of them. A row that no withdrawal names (the listener
+-- ended between its two receipts, or the withdrawal was not stored) is a named limit of the release:
+-- it leaves the view at the first of these.
 -- - The receipt intake (dispatch-ci-receipts) has applied a receipt published more than 1 minute after
 --   this one: its position's applied_receipt_published_at is past received_at (this receipt's publish
 --   time) by more than that. The listener publishes the receipt of an accepted copy within 10 seconds
@@ -54,9 +87,10 @@ $$;
 -- While such a row holds, it is in no loss range (its exact copy sequence is null), so the loss
 -- recovery reads nothing for it, and need 12 leaves its context out as it leaves out main's receipt
 -- (20261230123000). A held row of another kind than status leaves its head's checks not whole, so the
--- merge bot lists the head's workflow runs and the GitHub proxy reads its check runs and workflow runs
--- from GitHub with the App's installation token, as main does for every head whose record is not
--- whole; ci-repair.md gives those counts. A receipt of the accepted copy that the intake applies after
+-- check selection reads its context as unread. The readers that choose between the record and GitHub
+-- answer past such a row from the record, as main, which holds no receipt there, does: the merge bot's
+-- stored runs (cievents.WorkflowRunsAt) and the GitHub proxy's stored facts (githubfacts.Store.Head)
+-- read no request for it. A receipt of the accepted copy that the intake applies after
 -- a later receipt (one handed back and delivered again, or left to be applied alone after its batch)
 -- lets the context serve until it is applied.
 -- A star would also take the columns that ci_receipt_debts got since, and then none of those could
@@ -74,7 +108,12 @@ where d.raw_seq > d.answered_through
         and not exists (
             select 1 from ci_event_positions r
             where r.durable = 'dispatch-ci-receipts' and r.worker = 0
-                and r.applied_receipt_published_at > d.received_at + interval '1 minute')))
+                and r.applied_receipt_published_at > d.received_at + interval '1 minute')
+        and not exists (
+            select 1 from ci_receipt_withdrawals w
+            where (w.repo, w.head_sha, w.kind, w.object_id, w.context, w.attempt, w.stream_epoch, w.delivery_guid) =
+                    (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
+                and w.raw_seq >= d.raw_seq)))
     and not exists (
         select 1 from applied_deliveries a
         where a.delivery_id = d.delivery_guid and a.effect = 'ci_' || d.kind
@@ -86,8 +125,9 @@ where d.raw_seq > d.answered_through
             and (l.stream_epoch, l.stream_seq) >= (d.stream_epoch, d.raw_seq));
 
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts and
--- ci_receipt_uncovered (20261224052013, 20270101091000); none holds a credential, a key or a token.
--- A grant takes no lock that a read or a write of the table waits on.
+-- ci_receipt_uncovered (20261224052013, 20270101091000), and every column of ci_receipt_withdrawals,
+-- which names what a receipt row names; none holds a credential, a key or a token. A grant takes no
+-- lock that a read or a write of the table waits on.
 do $$
 begin
     if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
@@ -97,5 +137,7 @@ begin
         on public.ci_receipt_debts to dispatch_reader;
     grant select (copy_seq) on public.ci_receipt_uncovered to dispatch_reader;
     grant select (applied_receipt_published_at) on public.ci_event_positions to dispatch_reader;
+    grant select (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid, raw_seq,
+        received_at, receipt_seq) on public.ci_receipt_withdrawals to dispatch_reader;
 end
 $$;

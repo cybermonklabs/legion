@@ -17,9 +17,13 @@ body: |-
   sequence, and only it shows where the copy lies. Every receipt of `ENVOY_CI_RECEIPTS` is marked
   `receipt_first`, and a receipt of a commit status also names that status's `created_at` and id
   (`status_created_at`, `status_id`); the receipt a session follower's copy reference carries is
-  unchanged. The receipt's new `receipt_first`, `copy_accepted`, `status_created_at` and
-  `status_id` fields are optional, so an earlier Dispatch decodes them, though it keeps its own
-  repair rules: roll Dispatch first.
+  unchanged. Where an attempt stores its first receipt and then no `copy_accepted` receipt (the
+  copy publish fails, the copy stream's identity is not confirmed after the acknowledgement, or the
+  second receipt is not stored), the listener stores a third receipt marked `receipt_first` and
+  `withdrawn` that names the first receipt's lower bound, within 1 s of its own, since an earlier
+  release stores no receipt there. The receipt's new `receipt_first`, `copy_accepted`, `withdrawn`,
+  `status_created_at` and `status_id` fields are optional, so an earlier Dispatch decodes them,
+  though it keeps its own repair rules: roll Dispatch first.
 time: 2026-12-25T05:53:18Z
 custom:
   Issue: INFRA-3663

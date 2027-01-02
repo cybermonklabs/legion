@@ -160,6 +160,11 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 						and (d.answered_status_created_at > sibling.status_created_at
 							or (d.answered_status_created_at = sibling.status_created_at and (sibling.status_id is null
 								or d.answered_status_id is null or sibling.status_id <= d.answered_status_id)))))
+		), withdrawals as (
+			-- A withdrawal goes 72 hours after its publish, as the receipt rows do: the first receipt it
+			-- names was published before it, so it has left ci_receipt_uncovered by then. The
+			-- statement's one snapshot judges the receipt rows above with these rows still in place.
+			delete from ci_receipt_withdrawals w where w.received_at < $2
 		)
 		select count(*) from removed`, before, receiptBefore).Scan(&pruned); err != nil {
 		return 0, err

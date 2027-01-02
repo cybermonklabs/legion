@@ -37,7 +37,13 @@ body: |-
   context as main's one receipt does, and need 12 leaves that context out, until the receipt
   intake applies a receipt published more than a minute after it, or for 72 hours on a receipt
   stream that carries no later receipt: a named limit, as main stores no receipt for a copy that
-  the broker never accepts. When the stream later accepts a copy of that delivery, the receipt
+  the broker never accepts. A receipt marked `withdrawn` ends that hold at once for the first
+  receipt of its delivery, object and copy stream whose lower bound is at or below its own: Dispatch
+  records it in the insert-only `ci_receipt_withdrawals`, in whichever order the intake applies the
+  two, and the commit that ends a hold marks the head's check states owed. The merge bot's stored
+  runs and the GitHub proxy answer a head past a first receipt with no accepted copy from the
+  record, with no request to GitHub, as main, which holds nothing there, does. When the stream
+  later accepts a copy of that delivery, the receipt
   owes the copy, as a copy-first listener's receipt does. Once the copy intake can
   no longer apply its copy it is set aside: `envoy_dispatch_ci_oldest_unread_head_seconds` and
   `envoy_dispatch_ci_receipts_set_aside` place each receipt at its exact copy, as the repair does. A

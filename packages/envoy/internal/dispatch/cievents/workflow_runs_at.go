@@ -75,7 +75,8 @@ const workflowRunsAtRows = `select w.run_id, w.run_attempt, w.head_branch, coale
 	order by w.run_id, w.run_attempt`
 
 const workflowRunsAtOwed = `select
-	exists (select 1 from ci_receipt_uncovered where repo = lower($1) and head_sha = $2 and kind = 'workflow_run'),
+	exists (select 1 from ci_receipt_uncovered where repo = lower($1) and head_sha = $2 and kind = 'workflow_run'
+		and coalesce(copy_seq, 1) <> 0),
 	exists (select 1 from ci_workflow_jobs j where lower(j.repo) = lower($1) and j.head_sha = $2
 		and not exists (select 1 from ci_workflow_runs w where w.run_id = j.run_id and w.run_attempt = j.run_attempt)),
 	(select coalesce(max(case when gave_up_at <= now() then 2 when need <> 9 then 1 else 0 end), 0)
@@ -102,7 +103,9 @@ const workflowRunsAtOwed = `select
 //   - a completed attempt with no conclusion (no_conclusion);
 //   - an attempt that is not its run's newest and is not completed (attempt_unfinished): GitHub
 //     starts a re-run only once the attempt before it completed;
-//   - an uncovered workflow_run receipt at the head (GapCICopyNotApplied);
+//   - an uncovered workflow_run receipt at the head (GapCICopyNotApplied), other than a first receipt
+//     with no accepted copy (copy_seq 0): main stores no receipt before the broker accepts the copy,
+//     so such a receipt stands where main holds nothing, and the runs answer past it as main's do;
 //   - a job at the head of an attempt the record holds no row of under any path or event
 //     (job_without_run);
 //   - a workflow-run repair at the head that gave up (GapRepairGaveUp), or one owed other than need
