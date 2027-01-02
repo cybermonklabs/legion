@@ -125,7 +125,12 @@ if [ "$no_base" = 0 ] && [ -z "$base_editor" ]; then
   bundleBase "$base_editor"
 fi
 
-rm -rf "$out/head" "$out/base" "$out/base-read" "$out/report.jsonl"
+for side in head base base-read; do
+  for file in shown editor back server; do
+    rm -f "$out/$side/$file.jsonl" "$out/$side/$file.jsonl".{log,in.*,out.*} "$out/$side/$file.log"
+  done
+done
+rm -f "$out/base-read/corpus.jsonl" "$out/report.jsonl"
 corpus=$out/corpus.jsonl
 : > "$corpus"
 if [ "$only_new_texts" = 0 ]; then

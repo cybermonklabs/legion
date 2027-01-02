@@ -899,6 +899,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - Dispatch's server (`internal/dispatch/pmdoc`) and the browser's editor (`packages/proof-editor`) each read and write Markdown with code of their own, and both must make the same document of a text: where they differ, a save changes words or marks that nobody touched.
   `internal/dispatch/pmdoc/gen/differential.sh` compares them on the fixed texts of `testdata` and on new texts, which it makes from a seed that the compared builds give, so that the same builds always get the same texts.
   It compares what each side reads, what the editor reads from the Markdown that the server writes, and what a page that only shows the text and a stored version hold.
+  The judge (`gen/judge.ts`) imports code of neither side: a rule that it took from one of them would excuse that side's own mistake.
   A change fails when it brings a difference that its comparison base does not have, or when it refuses a text that the base stores.
   A difference that the base has too passes, and CI shows it as a warning on the pull request.
   A full run of a commit on `main` compares `main` alone, and reports each difference that it finds.

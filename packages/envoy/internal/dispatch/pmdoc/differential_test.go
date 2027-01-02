@@ -29,7 +29,7 @@ type diffDump struct {
 }
 
 func (dump *diffDump) print(name string, doc *Node) json.RawMessage {
-	raw, err := diffJSON(doc)
+	raw, err := doc.JSON()
 	if err != nil {
 		dump.Unprinted = append(dump.Unprinted, name+": "+err.Error())
 		return nil

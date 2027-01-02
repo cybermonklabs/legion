@@ -64,8 +64,9 @@ function sorted(value: unknown): unknown {
   return Object.fromEntries(entries.map(([name, held]) => [name, sorted(held)]));
 }
 
-function canonical(node: DocumentNode, spacing: boolean): object {
-  const { blockId: _, ...attrs } = node.attrs ?? {};
+function canonical(node: DocumentNode, source: string, spacing: boolean): object {
+  const { blockId, ...attrs } = node.attrs ?? {};
+  if (typeof blockId === "string" && source.includes(blockId)) attrs.blockId = blockId;
   if (!spacing) delete attrs.spread;
   const marks = (node.marks ?? []).map((mark) => JSON.stringify(sorted(mark))).sort();
   return {
@@ -73,21 +74,56 @@ function canonical(node: DocumentNode, spacing: boolean): object {
     text: node.text,
     attrs: sorted(attrs),
     marks,
-    content: (node.content ?? []).map((child) => canonical(child, spacing)),
+    content: (node.content ?? []).map((child) => canonical(child, source, spacing)),
   };
 }
 
-function same(a: DocumentNode, b: DocumentNode, spacing = true): boolean {
-  return JSON.stringify(canonical(a, spacing)) === JSON.stringify(canonical(b, spacing));
+function same(a: DocumentNode, b: DocumentNode, source: string, spacing = true): boolean {
+  const [one, other] = [a, b].map((node) => JSON.stringify(canonical(node, source, spacing)));
+  return one === other;
 }
 
-function rowsFilled(node: DocumentNode): DocumentNode {
-  const content = node.content?.map(rowsFilled);
+const delimiterRow = /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?$/;
+
+function cellsOf(row: string): number {
+  const ends = [...row.matchAll(/\\[\\|]|\|/g)].filter(([found]) => found === "|");
+  const outer = [0, row.length - 1].filter((at) => ends.some(({ index }) => index === at));
+  return Math.max(1, ends.length + 1 - new Set(outer).size);
+}
+
+class ShortRows {
+  readonly #left = new Map<string, number>();
+
+  constructor(text: string) {
+    let columns = 0;
+    for (const line of text.split(/\r\n?|\n/)) {
+      const row = line.replace(/^[\s>]+/, "").trimEnd();
+      if (row === "") columns = 0;
+      else if (columns === 0 && delimiterRow.test(row)) columns = cellsOf(row);
+      else if (columns > 0) this.#add(columns, cellsOf(row), 1);
+    }
+  }
+
+  #add(columns: number, cells: number, count: number): number {
+    const key = `${columns}:${cells}`;
+    const left = (this.#left.get(key) ?? 0) + count;
+    this.#left.set(key, left);
+    return left;
+  }
+
+  take(columns: number, cells: number): boolean {
+    return this.#add(columns, cells, -1) >= 0;
+  }
+}
+
+function rowsFilled(node: DocumentNode, short: ShortRows): DocumentNode {
+  const content = node.content?.map((child) => rowsFilled(child, short));
   if (node.type !== "table" || !content) return { ...node, content };
   const header = content[0]?.content ?? [];
   const rows = content.map((row, index) => {
     const cells = row.content ?? [];
     if (index === 0 || cells.length === 0 || cells.length >= header.length) return row;
+    if (!short.take(header.length, cells.length)) return row;
     const added = header.slice(cells.length).map(
       (above): DocumentNode => ({
         type: "table_cell",
@@ -127,67 +163,83 @@ function answered(reading: Reading | null): boolean {
   return Boolean(reading?.pm || reading?.err);
 }
 
-function readingOf(reading: Reading | null): DocumentNode | undefined {
-  return reading?.pm && rowsFilled(reading.pm);
+function readingOf(reading: Reading | null, source: string): DocumentNode | undefined {
+  return reading?.pm && rowsFilled(reading.pm, new ShortRows(source));
 }
+
+const missing = {
+  server: "no answer from the server",
+  parse: "no answer from Parse",
+  editor: "no answer from the editor",
+  version: "no answer from the server's version read",
+  display: "no answer from the server's display read",
+  writer: "no answer from the server's writer",
+  editorOnText: "no answer from the editor on the server's text",
+  base: "no answer from the base's server",
+};
+const missingAnswers = new Set(Object.values(missing));
+const refusedByParse = "refused by Parse";
 
 export function judge(side: Side): string[] {
   const kinds: string[] = [];
-  const read = readingOf(side.editor);
-  if (!side.stored && !side.refusal) kinds.push("no answer from the server");
-  if (!side.parsed && !side.parseRefusal) kinds.push("no answer from Parse");
-  if (!answered(side.editor) || !answered(side.shown)) kinds.push("no answer from the editor");
+  const read = readingOf(side.editor, side.md);
+  if (!side.stored && !side.refusal) kinds.push(missing.server);
+  if (!side.parsed && !side.parseRefusal) kinds.push(missing.parse);
+  if (!answered(side.editor) || !answered(side.shown)) kinds.push(missing.editor);
   if (read) {
     const kept = side.stored ? pictureLinks(side.stored) : [];
     if (pictureLinks(read).some((link, index) => kept[index] !== link)) {
       kinds.push("picture's link");
     }
-    if (side.parsed && !same(read, side.parsed)) kinds.push("Parse's reading");
-  }
+    if (side.parsed && !same(read, side.parsed, side.md)) kinds.push("Parse's reading");
+  } else if (side.stored || side.parsed) kinds.push("no reading from the editor");
   if (side.stored) kinds.push(...judgeStored(side, side.stored, read));
+  if (side.stored && side.parseRefusal) kinds.push(refusedByParse);
   if (side.refusesOwnText) kinds.push("refused for the server's own text");
   if (side.editorRefused) kinds.push("server's schema");
   for (const step of side.panics) kinds.push(`panic in ${step}`);
+  for (const document of side.unprinted) kinds.push(`unprinted ${document.split(":", 1)[0]}`);
   return kinds;
 }
 
 function judgeStored(side: Side, stored: DocumentNode, read: DocumentNode | undefined): string[] {
   const kinds: string[] = [];
-  const shown = readingOf(side.shown);
-  const back = readingOf(side.textEditor);
-  if (!read) kinds.push("no reading from the editor");
-  else if (!same(read, stored)) kinds.push("reading");
-  if (!side.version) kinds.push("no answer from the server's version read");
-  else if (read && !same(read, side.version)) kinds.push("version");
-  if (!side.display) kinds.push("no answer from the server's display read");
+  const shown = readingOf(side.shown, side.md);
+  if (read && !same(read, stored, side.md)) kinds.push("reading");
+  if (!side.version) kinds.push(missing.version);
+  else if (read && !same(read, side.version, side.md)) kinds.push("version");
+  if (!side.display) kinds.push(missing.display);
   if (!shown) kinds.push("no display from the editor");
-  if (side.display && shown && !same(shown, side.display)) kinds.push("display");
-  if (!side.textStored && !side.textRefusal) kinds.push("no answer from the server's writer");
+  if (side.display && shown && !same(shown, side.display, side.md)) kinds.push("display");
+  if (!side.textStored && !side.textRefusal) kinds.push(missing.writer);
   if (side.text === null) return [...kinds, "no text from the server"];
-  if (!answered(side.textEditor)) kinds.push("no answer from the editor on the server's text");
-  const written = withoutComments(read ?? stored);
+  if (!answered(side.textEditor)) kinds.push(missing.editorOnText);
+  const back = readingOf(side.textEditor, side.text);
+  const written = withoutComments(side.editorRefused ? stored : (read ?? stored));
   const alike = (spacing: boolean) =>
-    [side.textStored, back].every((document) => document && same(written, document, spacing));
+    [side.textStored, back].every(
+      (document) => document && same(written, document, side.md, spacing)
+    );
   if (!alike(false)) kinds.push("server's text");
   else if (!alike(true)) kinds.push("spacing");
   return kinds;
 }
 
-function unanswered(kind: string): boolean {
-  return kind.startsWith("no answer");
+function serverAnswered({ stored, refusal, parsed, parseRefusal, unprinted }: Side): boolean {
+  return Boolean((stored || refusal) && (parsed || parseRefusal) && unprinted.length === 0);
 }
 
 export function verdicts(head: Side, base?: Side): Verdict[] {
   const before = base?.editor ? judge(base) : undefined;
   const found = judge(head).map((kind): Verdict => {
-    if (!before || unanswered(kind)) return { state: "FOUND", kind };
+    if (!before || missingAnswers.has(kind)) return { state: "FOUND", kind };
     return { state: before.includes(kind) ? "HELD" : "NEW", kind };
   });
-  if (base?.stored && !head.stored) found.push({ state: "NEW", kind: "refused" });
-  if (base?.parsed && !head.parsed) found.push({ state: "NEW", kind: "refused by Parse" });
-  if (base && ((!base.stored && !base.refusal) || (!base.parsed && !base.parseRefusal))) {
-    found.push({ state: "FOUND", kind: "no answer from the base's server" });
+  if (base?.stored && !head.stored && head.refusal) found.push({ state: "NEW", kind: "refused" });
+  if (base?.parsed && !head.stored && head.parseRefusal) {
+    found.push({ state: "NEW", kind: refusedByParse });
   }
+  if (base && !serverAnswered(base)) found.push({ state: "FOUND", kind: missing.base });
   return found;
 }
 
@@ -231,7 +283,7 @@ export function summarize(
     for (const verdict of verdicts(head, base)) {
       const { state, kind } = verdict;
       options.found?.(verdict, pair);
-      if (state === "NEW" || unanswered(kind)) failed = true;
+      if (state === "NEW" || missingAnswers.has(kind)) failed = true;
       if (state === "FOUND" && (base || options.failOnFound)) failed = true;
       const name = `${state} ${kind}`;
       const group = groups.get(name);
@@ -243,7 +295,7 @@ export function summarize(
       if (shorter(head, group.shortest)) group.shortest = head;
     }
     if (!base?.stored || judge(base.editor ? base : head).length > 0) continue;
-    if (!head.stored || !same(base.stored, head.stored)) changes.reads++;
+    if (!head.stored || !same(base.stored, head.stored, head.md)) changes.reads++;
     if (base.text !== head.text) {
       changes.writes++;
       if (base.text === base.md) changes.rewrites++;
