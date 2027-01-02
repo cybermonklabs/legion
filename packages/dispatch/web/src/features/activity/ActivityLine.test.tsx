@@ -732,3 +732,20 @@ test.each([
     }
   }
 });
+
+test("an event of a type this reader does not know draws the line Activity gives it", () => {
+  const event = {
+    ...base,
+    id: 9,
+    payload: {},
+    seq: 9,
+    type: "future.event",
+  } as unknown as DispatchEvent;
+  const { cleanup } = renderLine(event, ["did something new"]);
+
+  try {
+    expect(screen.getByText("did something new")).not.toBeNull();
+  } finally {
+    cleanup();
+  }
+});

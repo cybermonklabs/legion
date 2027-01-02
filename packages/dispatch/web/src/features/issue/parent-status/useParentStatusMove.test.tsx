@@ -9,7 +9,7 @@ import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 import { realClock, settle, tick } from "../../../__tests__/fake-clock";
 import { heldNotDisabled, pressHeld, tabComesBackTo } from "../../../__tests__/held-press";
@@ -71,8 +71,11 @@ function renderSurface() {
   let navigateTo: NavigateFunction | undefined;
   function Surface(): ReactNode {
     const parentStatus = useParentStatusMove();
-    current = parentStatus;
-    navigateTo = useNavigate();
+    const navigate = useNavigate();
+    useLayoutEffect(() => {
+      current = parentStatus;
+      navigateTo = navigate;
+    }, [navigate, parentStatus]);
     return (
       <>
         <output aria-label="Pending status">{parentStatus.pending?.status ?? ""}</output>
