@@ -35,8 +35,17 @@ func TestTheStartedIntakeKeepsItsSubscription(t *testing.T) {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	var client *envoybustest.Client
+	var authority *envoybustest.Client
 	stop, err := startIntakes(runCtx, tuningFor(t), IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
+			if name == authorityIntakeConnectionName {
+				if authority != nil {
+					return nil, fmt.Errorf("the intakes reopened the authority connection")
+				}
+				var err error
+				authority, err = envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+				return authority, err
+			}
 			if client != nil {
 				return nil, fmt.Errorf("the intakes opened a second connection, %s", name)
 			}
@@ -90,6 +99,9 @@ func TestTheStartedIntakeKeepsItsSubscription(t *testing.T) {
 	testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 	if !client.Conn.IsClosed() {
 		t.Error("the intake's client is open after stop")
+	}
+	if authority == nil || !authority.Conn.IsClosed() {
+		t.Error("the authority intake's connection did not open and close with the intakes")
 	}
 }
 

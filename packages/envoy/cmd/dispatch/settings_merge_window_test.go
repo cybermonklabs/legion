@@ -19,9 +19,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MERGE_BOT_PROFILES":                 TestMergeBotProfilesSetting,
 	"DISPATCH_MERGE_WINDOW_CI_GATE":               TestMergeWindowCIGateSetting,
 	"DISPATCH_CLOSE_PULL_REQUESTS":                TestTheCloseSettingIsOffUnlessOn,
+	"DISPATCH_AUTHORITY_ON_SHARED":                testAuthorityOnSharedSetting,
 	"DISPATCH_MERGE_BOT_CI":                       retiredMergeBotCISetting,
 	"DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS": TestMergeWindowRunningHolderLimitsSetting,
 })
+
+func testAuthorityOnSharedSetting(t *testing.T) {
+	const name = "DISPATCH_AUTHORITY_ON_SHARED"
+	if resolveWith(t, nil).AuthorityOnShared {
+		t.Fatal("the shared consumer applies authority events after the bypass without the setting")
+	}
+	if !resolveWith(t, map[string]string{name: "1"}).AuthorityOnShared {
+		t.Fatal("the rollback setting did not enable shared access handling")
+	}
+	refusedWith(t, map[string]string{name: "on"}, `DISPATCH_AUTHORITY_ON_SHARED must be unset or set to "1"`)
+}
 
 func retiredMergeBotCISetting(t *testing.T) {
 	log := &logtest.Recorder{}

@@ -39,7 +39,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	}
 	info, err := d.readDurable(ctx)
 	found := err == nil
-	if d.reportPullGrantDenial(err) {
+	if d.reportIntakeGrantDenial(err) {
 		return
 	}
 	if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
@@ -49,14 +49,33 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	if found && d.boundElsewhere(info) {
 		return
 	}
+	if d.blocksAuthorityScopeChange(info) {
+		d.reportStandby(d.name, authorityScopeNotDrained)
+		d.endWorkUnderHold()
+		hold := d.hold
+		d.hold, d.settled = nil, nil
+		d.releaseHold(hold, true)
+		return
+	}
 	stream, read := d.readStreamEnds(ctx)
 	if !read {
 		return
 	}
 	plan := createStart(d.recorded.start, stream.LastSeq)
-	if found {
+	switch {
+	case found && info.Config.Metadata[authorityScopeKey] != wanted.Metadata[authorityScopeKey] &&
+		bus.MetadataGeneration(info.Config.Metadata, consumerGenerationKey) <= consumerConfigGeneration:
+		plan = createStart(max(stream.FirstSeq, 1), stream.LastSeq)
+	case found:
 		plan = takeOverStart(info, d.recorded.start, stream.LastSeq)
-	} else if d.startAtFirstRetained && d.recorded.start == 0 {
+	case d.startWhenMissing != nil:
+		start, err := d.startWhenMissing(ctx, stream)
+		if err != nil {
+			d.tuning.log.Error("dispatch delivery: find the consumer's initial position", "name", d.name, "error", err)
+			return
+		}
+		plan = createStart(start, stream.LastSeq)
+	case d.recorded.start == 0 && d.startAtFirstRetained:
 		plan = createStart(max(stream.FirstSeq, 1), stream.LastSeq)
 	}
 	start, wentBack, settled := d.settleStart(ctx, plan, stream)
@@ -179,6 +198,9 @@ func (d *heldDurable) updateDurable(call context.Context, config natsgo.Consumer
 }
 
 func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.ConsumerConfig) bool {
+	if d.refreshPeer != nil {
+		d.refreshPeer(finish)
+	}
 	return d.retryHeld(finish, "bind NATS consumer", func(call context.Context) error {
 		handling, abandon, err := d.handlingContext(call)
 		if err != nil {
@@ -190,6 +212,10 @@ func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.Consum
 }
 
 func (d *heldDurable) handlingContext(call context.Context) (context.Context, context.CancelFunc, error) {
+	if d.holdWork != nil {
+		handling, abandon := context.WithCancel(d.holdWork)
+		return handling, abandon, nil
+	}
 	if !d.fencedHold {
 		handling, abandon := context.WithCancel(context.Background())
 		return handling, abandon, nil
@@ -204,6 +230,9 @@ func (d *heldDurable) handlingContext(call context.Context) (context.Context, co
 
 func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
 	bound := intakeHoldToken{subject: config.DeliverSubject, start: resumeAt}
+	if d.name == bus.DispatchAuthorityDurable {
+		bound.scope = authorityScope(d.tuning)
+	}
 	d.recorded.start = resumeAt
 	d.oldEnd.Forget()
 	if d.retryHeld(finish, "record the intake's deliver subject", func(call context.Context) error {
@@ -289,19 +318,28 @@ func (d *heldDurable) reconnected(finish context.Context, lost error) bool {
 }
 
 func (d *heldDurable) failedStep(doing string, err error, attributes []any) error {
-	if d.reportPullGrantDenial(err) {
+	if d.reportIntakeGrantDenial(err) {
 		return err
 	}
 	d.tuning.log.Error("dispatch delivery: "+doing, append(append([]any{"name", d.name}, attributes...), "error", err)...)
 	return err
 }
 
-func (d *heldDurable) reportPullGrantDenial(err error) bool {
-	if d.name != bus.DispatchPullRequestDurable || !errors.Is(err, bus.ErrPublishDenied) {
+func (d *heldDurable) reportIntakeGrantDenial(err error) bool {
+	if !errors.Is(err, bus.ErrPublishDenied) {
+		return false
+	}
+	var intake string
+	switch d.name {
+	case bus.DispatchPullRequestDurable:
+		intake = "pull request"
+	case bus.DispatchAuthorityDurable:
+		intake = "GitHub authority"
+	default:
 		return false
 	}
 	if !d.reportedGrantDenial {
-		d.tuning.log.Warn("dispatch delivery: the pull request intake is waiting for the NATS grant", "name", d.name, "error", err)
+		d.tuning.log.Warn("dispatch delivery: the "+intake+" intake is waiting for the NATS grant", "name", d.name, "error", err)
 		d.reportedGrantDenial = true
 	}
 	return true

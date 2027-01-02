@@ -393,10 +393,10 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), nil, NewAttributor())
 			in.pushes = &recordingPushes{}
 			return func(ctx context.Context) error {
-				_, failures := in.route(ctx, nil, &granted[0])
-				return joined(failures)
+				handling := context.WithValue(withDeliveryID(ctx, granted[0].SourceEventID), authorityRetryKey{}, true)
+				return in.applyGitHubAuthority(handling, &granted[0], "")
 			}
-		}, text(`select count(*)::text from applied_deliveries where effect = 'github_authority'`)},
+		}, text(`select count(*)::text from applied_deliveries where delivery_id = 'late' and effect = 'github_authority'`)},
 		{"a settlement over an unread one", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			exec(t, ctx, pool, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks, unread)
 				values ('acme/widgets', 7, 'h1', $1, '{build}', true)`, windowOlderBuildsView)
