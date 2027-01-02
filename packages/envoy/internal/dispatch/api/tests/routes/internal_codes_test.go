@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchops/deployment"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -34,6 +35,9 @@ func TestACodeOfTheInternalCallsAloneIsNotInThePublicDocument(t *testing.T) {
 				}
 			}
 		}
+	}
+	for _, refusal := range deployment.ForwardRUM.Policy.Refusals {
+		answered[refusal.Code.Name()] = true
 	}
 	for _, code := range apicode.All() {
 		_, ofAnInternalCall := internal.Components.RefusalCodes[code.Name()]
