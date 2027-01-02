@@ -40,7 +40,7 @@ import (
 // in natslayout.ClientsAccount. Ended says whether the operator has ended pod, or the tokens of account from
 // issued and before (ends.Store.IsEnded). It is asked about the token of a service, and about the token that a
 // session's token was traded for. Without it neither is asked about.
-// LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
+// LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each login with a drawn length;
 // it must be safe for concurrent calls.
 type Deps struct {
 	Introspect     func(ctx context.Context, token string) (oauthwire.Introspection, error)
@@ -76,6 +76,10 @@ type Deps struct {
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
+	// Stored is sessionpath.Store.Stored, set where these servers are the only ones. Then a login whose token
+	// was told a path that is not in LetsIn goes on to Paths if its session's stored path is in LetsIn, and a
+	// login that leaves Paths with another path is refused.
+	Stored func(ctx context.Context, login sessionpath.Login) (sessionpath.Standing, error)
 	// Program is who decides, as each decision's line in the log names it (signinlog.Line), and Hub the servers
 	// that it answers. Without Program no decision gets a line.
 	Program, Hub string
@@ -129,8 +133,9 @@ type Decision struct {
 	Owner    natsgrant.ConsumerOwner
 	Families natsgrant.FamilyGrant
 	Labels   []string
-	// The operator keeps its own limit, and topology's tool does not reconnect.
-	// Neither gets a drawn length.
+	// Drawn is whether the login gets a drawn part of the time that it has left (loginEnd), so that logins
+	// that began together do not all end together. The operator keeps its own limit, and topology's tool does
+	// not reconnect. Neither gets a drawn length. Expires is the end before the draw.
 	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
 	// places it in, the system account for the hold's census user and the connection-cut login, and ""
@@ -621,7 +626,7 @@ func sessionDecision(session string, layout natslayout.Layout) (Decision, error)
 	if len(session) > exchange.MaxSessionBytes {
 		return Decision{}, refuse(labelBadSessionID, fmt.Sprintf("session id is longer than %d bytes", exchange.MaxSessionBytes))
 	}
-	return Decision{Name: sessionNamePrefix + session, Grant: grant,
+	return Decision{Name: sessionNamePrefix + session, Grant: grant, Drawn: true,
 		Account: layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})}, nil
 }
 

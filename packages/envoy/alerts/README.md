@@ -144,7 +144,7 @@ The hub in this table is the servers that this session dials: those of `NATIVE_N
 | `result` and `code` | Where to look |
 | --- | --- |
 | `lost`, `unanswered` | The read service: whether a replica runs, and whether it is connected to the hub |
-| `lost`, `connection` | The hub, and the way from the probe to it; one such line about every ten minutes with `stands` right after it is the end of a login, and no fault |
+| `lost`, `connection` | The hub, and the way from the probe to it; one such line every few minutes, at most ten apart, with `stands` right after it is the end of a login, and no fault |
 | `lost`, `sign_in` | The broker: it gave the probe no usable answer |
 | `lost`, `unreadable` | The builds of the read service and of the probe: one does not understand the other |
 | `refused`, `unavailable` | The read service runs, and cannot write presences now |

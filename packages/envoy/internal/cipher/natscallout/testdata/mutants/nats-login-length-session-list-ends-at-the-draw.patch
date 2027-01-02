@@ -1,0 +1,15 @@
+# nats-login-length-session-list-ends-at-the-draw: the list of a session's login is held until a drawn end, so it can go while the login still lasts.
+# package: ./internal/cipher/natscallout/
+# must fail: TestLoginLengthOfASessionLeavesItsListAndItsLogLineWhole/the-shortest-draw
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -101,7 +101,8 @@
+ 	}
+ 	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), listLimit, answerReserve)
+ 	defer cancel()
+-	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
++	drawn, _ := loginEnd(deps.now(), deps.now(), Decision{Expires: ends}, deps.loginDraw())
++	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), drawn.Sub(deps.now()))
+ 	switch {
+ 	case err != nil:
+ 		return "", noRightsNow(answer.Session, err)

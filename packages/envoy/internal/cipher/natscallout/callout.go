@@ -442,7 +442,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		decision, refused = settle(req)
 	}
 	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now(), a.deps.loginDraw())
-	if refused == nil && decision.Drawn && decision.Expires.Sub(req.Received) < natscred.ShortestDrawnToken {
+	if refused == nil && kind == credentialService && decision.Drawn && decision.Expires.Sub(req.Received) < natscred.ShortestDrawnToken {
 		a.shortTokens.add("short_service_tokens", func() string { return decision.Name })
 	}
 	if refused != nil && a.refusalWork != nil {
