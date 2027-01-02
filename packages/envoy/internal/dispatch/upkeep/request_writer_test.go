@@ -310,3 +310,45 @@ func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 		}
 	})
 }
+
+// TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep: a change of a hidden issue leaves its former words in
+// search_term_queue, a mark of its title in search_upkeep_marks, and the text of its removed document in
+// search_upkeep_mark_texts; an age of a hidden window stands in search_upkeep_window_ages, and search_upkeep_state says
+// how far the upkeep is. Only functions that run as the tables' owner and the server's own workers use these tables, so a
+// request of a limited member or of an agent who sees only SEEN is refused each of them, whatever it asks.
+func TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep(t *testing.T) {
+	t.Parallel()
+	f, _, request, _ := openRequestWriter(t)
+	exec(t, f.Pool, `update issues set title = 'New title' where key = 'HIDDEN-1'`)
+	exec(t, f.Pool, `delete from artifact_versions where artifact_id = 'd0000000-0000-4000-8000-000000000002'`)
+	exec(t, f.Pool, `insert into search_upkeep_window_ages (kind, id, model, written_at) values ('comment_block', 'comment/hidden#b1', 'test-model', now())`)
+	planted := map[string]string{
+		"search_term_queue":         `select count(*) from search_term_queue where issue_key = 'HIDDEN-1'`,
+		"search_upkeep_marks":       `select count(*) from search_upkeep_marks where source = 'issue_text' and key = 'HIDDEN-1'`,
+		"search_upkeep_mark_texts":  `select count(*) from search_upkeep_mark_texts t join search_upkeep_marks m on m.id = t.mark_id where m.key = 'HIDDEN-1'`,
+		"search_upkeep_window_ages": `select count(*) from search_upkeep_window_ages where id = 'comment/hidden#b1'`,
+		"search_upkeep_state":       `select count(*) from search_upkeep_state`,
+	}
+	for table, read := range planted {
+		if number(t, f, read) == 0 {
+			t.Fatalf("%s holds no planted row, so a refusal of it proves nothing", table)
+		}
+	}
+	for name, viewer := range map[string]store.Viewer{
+		"a limited member": {Person: "limited@example.com", Sees: []string{"SEEN"}},
+		"an agent":         {Session: "agent-of-seen", Sees: []string{"SEEN"}},
+	} {
+		for table, read := range planted {
+			t.Run(name+"/"+table, func(t *testing.T) {
+				reader := store.WithViewer(t.Context(), viewer)
+				var count int
+				err := pgx.BeginFunc(reader, request, func(tx pgx.Tx) error {
+					return tx.QueryRow(reader, read).Scan(&count)
+				})
+				if err == nil || !strings.Contains(err.Error(), "permission denied") {
+					t.Errorf("%s reads %s and counts %d of its planted rows (%v), want permission denied", name, table, count, err)
+				}
+			})
+		}
+	}
+}
