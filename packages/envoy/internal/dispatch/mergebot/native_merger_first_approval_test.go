@@ -13,11 +13,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -89,10 +87,9 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch, so
 			apitest.ApproveVersion(t, fixture.Handler, verification.Artifact.ID, "alice", 1)
 			apitest.WantStatus(t, "require Verification approval at the project level", apitest.DispatchRequest(t, fixture.Handler,
 				http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"gated_steps": []string{"criteria"}}, "alice"), http.StatusOK)
-			apitest.WantStatus(t, "hold this issue for its Spec", apitest.DispatchRequest(t, fixture.Handler,
-				http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{
-					"design_gates": []map[string]any{{"step": "spec", "artifact_id": document, "holds": true}},
-				}, "alice"), http.StatusOK)
+			apitest.WantStatus(t, "publish the issue's Spec hold as its project daemon", fixture.Call(t, http.MethodPatch, "", fixture.Daemon, map[string]any{
+				"design_gates": []map[string]any{{"step": "spec", "artifact_id": document, "holds": true}},
+			}), http.StatusOK)
 			return
 		}
 		apitest.WantStatus(t, "require the first Spec approval", apitest.DispatchRequest(t, fixture.Handler,
@@ -165,7 +162,7 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch, so
 	}
 
 	t.Log("native approval fixture: exact merge binding read")
-	r.b.Results = apidelivery.NewGateReader(*api.ServerDepsForTest(fixture.Served), nil).ResultsAt
+	r.b.Results = fixture.MergeGateReader().ResultsAt
 	checks, err := r.b.Results(ctx, issue, head, stagingRepo, r.readiness.Snapshot.BaseSHA, number)
 	if err == nil {
 		t.Log("native approval fixture: results read")
@@ -210,10 +207,17 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch, so
 			t.Fatalf("first approval displaced the unrelated member %+v", member)
 		}
 	}
+	r.g.noRuns = true
 	r.step(t)
 	staging, _, staged, err := r.s.InFlightStaging(ctx, stagingRepo)
 	if err != nil || !staged || !slices.EqualFunc(staging.Members, after.Members, sameMember) {
-		t.Fatalf("the approved group did not start staging: staging=%+v found=%t error=%v", staging, staged, err)
+		history := r.all(t)
+		verdicts := make([]mergebot.StagingVerdict, len(history))
+		for i, recorded := range history {
+			verdicts[i] = recorded.Verdict
+		}
+		t.Fatalf("the approved group did not keep staging while CI was pending: found=%t members=%d want=%d error=%v recorded verdicts=%v",
+			staged, len(staging.Members), len(after.Members), err, verdicts)
 	}
 	draft := testserver.EditSpec(t, fixture.Handler, issue, []map[string]any{{
 		"op": "insert", "after": "end", "markdown": "Background for the person reading the Done question.",
@@ -324,12 +328,12 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch, so
 
 func submitProducerForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowRig, pull report.ResultPullRequest, head string, requireFirstApproval func()) string {
 	t.Helper()
-	team := testserver.ActivateTaskTeam(t, fixture)
-	architect := fixture.Worker(t, "session-architect")
 	artifact := apitest.UploadVersionsTo(t, fixture.Handler, fixture.Issue.Key, "plan.md",
 		":::plan_task{#work role=\"implementer\" merges=\"true\"}\nImplement the change.\n:::\n\n"+
 			fmt.Sprintf(":::plan_task{#review role=\"reviewer\" attests=%q}\nReview the produced change.\n:::\n",
 				"dispatch://"+fixture.Issue.Key+"/artifact/plan-md#b-work"))
+	team := testserver.ActivateTaskTeam(t, fixture)
+	architect := fixture.Worker(t, "session-architect")
 	apitest.WantStatus(t, "select the authored producer and independent review",
 		fixture.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), architect, map[string]any{
 			"source": "owner", "plan_group": "owner", "generation": 1, "artifact_id": artifact, "version": 1,
@@ -367,6 +371,12 @@ func submitReviewForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowR
 		t.Fatalf("the existing pull is not ready to bind: head=%+v error=%v", observed, err)
 	}
 	t.Log("native approval fixture: bindable existing pull")
+	var artifact string
+	if !opening {
+		artifact = apitest.UploadVersionsTo(t, fixture.Handler, fixture.Issue.Key, "plan.md",
+			fmt.Sprintf(":::plan_task{#accept role=\"acceptance\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
+				fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number)))
+	}
 	team := testserver.ActivateTaskTeam(t, fixture)
 	t.Log("native approval fixture: issue active")
 	worker := fixture.Worker(t, "session-architect")
@@ -374,9 +384,6 @@ func submitReviewForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowR
 		startDefaultOpeningReview(t, fixture, team, pull, head)
 	} else {
 		planID := uuid.NewString()
-		artifact := apitest.UploadVersionsTo(t, fixture.Handler, fixture.Issue.Key, "plan.md",
-			fmt.Sprintf(":::plan_task{#accept role=\"acceptance\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
-				fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number)))
 		apitest.WantStatus(t, "select the authored acceptance plan as the issue's architect",
 			fixture.Call(t, http.MethodPut, "/plans/"+planID, worker, map[string]any{
 				"source": "owner", "generation": 1, "plan_group": "owner", "artifact_id": artifact, "version": 1,
@@ -425,10 +432,16 @@ func submitReviewForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowR
 
 func startDefaultOpeningReview(t *testing.T, fixture testserver.TaskWorkflowRig, team string, pull report.ResultPullRequest, head string) {
 	t.Helper()
+	custody := testserver.ReadDependencyWorkflow(t, fixture).PlanCustody
+	if custody == nil || custody.Attempt == "" {
+		t.Fatalf("the opening team's plan task is not held: %+v", custody)
+	}
 	id := uuid.NewString()
 	apitest.WantStatus(t, "select the check-only opening default",
 		fixture.Call(t, http.MethodPut, "/plans/"+id, fixture.Daemon, map[string]any{
-			"source": "default", "generation": 1, "tasks": []map[string]any{
+			"source": "default", "plan_group": "default", "generation": 1,
+			"plan_attempt": custody.Attempt, "architect_session": "session-architect",
+			"tasks": []map[string]any{
 				{"id": "review", "role": "reviewer"},
 				{"id": "accept", "role": "acceptance", "needs": []string{"review"}, "merges": true,
 					"repository": pull.Repository, "pull_request": pull.Number},

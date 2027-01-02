@@ -139,34 +139,30 @@ func assertNativeMergerFirstApproval(t *testing.T, branch, kind string, restart 
 		source, database, number, pullID, head = reportNativeProducer(t, r, client, requireFirstApproval)
 	} else if kind != "carried" {
 		takeRefusalPlanGrant(r, client)
-		artifact := publishRefusalPlan(r, refusalPlanWriter(r), "", 1, fmt.Sprintf(
-			":::plan_task{#accept role=\"acceptance\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
-			fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number)))
-		if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-			t.Fatalf("the current architect could not select the authored acceptance plan: HTTP %d %s", status, body)
-		}
-		selected := readTypedPlan(t, client, r.key)
-		if plan := selected.Plan; plan == nil || plan.Source != "owner" || plan.ArtifactID == nil || *plan.ArtifactID != artifact ||
-			plan.Version == nil || *plan.Version != 1 || len(plan.Tasks) != 1 || plan.Tasks[0].Role != "acceptance" {
-			t.Fatalf("selected plan = %+v, want the architect's version 1 of the acceptance document", plan)
-		}
-		t.Log("native approval fixture: authored plan selected")
-		source = typedPlanSlot(t, selected, "accept").Key
+		role := claim.RoleReviewer
 		if kind == "opening" {
-			origin := selected.OpeningPullRequest
-			if origin == nil || origin.Repository != liveRepo || origin.Number != number ||
-				origin.RepositoryID != attestationRepositoryID || origin.PullID != pullID {
-				t.Fatalf("the opening pull lost its exact identity: %+v", origin)
-			}
+			role = "acceptance"
 		}
-		checker := takeAttestationTask(r, client, "accept", "acceptance", head, number)
-		t.Log("native approval fixture: launch confirmed")
-		result := checker.submit(t, client, report.Facts{
-			Summary: "Accepted the existing change.", Verdict: "pass", Commit: head,
-		})
-		checker.worker.endTurn()
-		if !result.ForLaunch(r.key, checker.start.Run, checker.start.Launch, checker.worker.session) {
-			t.Fatalf("acceptance did not report from the existing pull's confirmed launch: %+v", result)
+		artifact := publishRefusalPlan(r, refusalPlanWriter(r), "", 1, fmt.Sprintf(
+			":::plan_task{#accept role=%q merges=\"true\" pull_request=%q}\nReview the existing change.\n:::\n",
+			role, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number)))
+		status, body := r.registerPlan(artifact, 1)
+		selected := readTypedPlan(t, client, r.key)
+		if kind == "opening" {
+			if status != http.StatusConflict || !strings.Contains(body, `"PLAN_REFUSED"`) || !strings.Contains(body, "is already bound to") {
+				t.Fatalf("an authored task must not take the pull already bound by the default: HTTP %d %s", status, body)
+			}
+			source = reportNativeOpeningChecks(t, r, client, selected, number, pullID, head)
+		} else {
+			if status != http.StatusOK {
+				t.Fatalf("the current architect could not select the authored review plan: HTTP %d %s", status, body)
+			}
+			if plan := selected.Plan; plan == nil || plan.Source != "owner" || plan.ArtifactID == nil || *plan.ArtifactID != artifact ||
+				plan.Version == nil || *plan.Version != 1 || len(plan.Tasks) != 1 || plan.Tasks[0].Role != string(role) {
+				t.Fatalf("selected plan = %+v, want the architect's version 1 of the review plan", plan)
+			}
+			source = typedPlanSlot(t, selected, "accept").Key
+			reportNativePullCheck(t, r, client, "accept", role, head, number)
 		}
 		t.Log("native approval fixture: review saved")
 	}
@@ -293,7 +289,7 @@ func assertNativeMergerFirstApproval(t *testing.T, branch, kind string, restart 
 				t.Fatal(err)
 			}
 			legacyHeld.Store(false)
-			testwait.Eventually(t, "the daemon's open design-gate publication for the approved document", func() bool {
+			testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the daemon's open design-gate publication for the approved document", func() bool {
 				var open bool
 				err := database.QueryRow(t.Context(), `
 				select p.open_present and coalesce(p.open, false) and g.artifact_id::text = $2
@@ -303,7 +299,7 @@ func assertNativeMergerFirstApproval(t *testing.T, branch, kind string, restart 
 					t.Fatal(err)
 				}
 				return open
-			}, testwait.Span(5*time.Second))
+			})
 		})
 
 		writeUnrelatedMergerDraft(t, r)
@@ -312,15 +308,56 @@ func assertNativeMergerFirstApproval(t *testing.T, branch, kind string, restart 
 	if err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the daemon to apply the subsequent issue event", func() bool {
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the daemon to apply the subsequent issue event", func() bool {
 		return appliedSeqIn(t, r.st.Pool(), r.key) >= row.LastSeq
-	}, testwait.Span(5*time.Second))
+	})
 	replayTaskIssueEventsAfter(t, r, client, unapproved.LastSeq)
 	fresh := readTypedPlan(t, client, r.key)
 	kept := typedPlanSlot(t, fresh, before.ID)
 	if count := launchCount(); count != 1 || kept.Attempt != before.Attempt ||
 		len(attestationAttempt(t, fresh, before.Attempt).Launches) != 1 {
 		t.Fatalf("the unrelated draft and exact event replay changed the original merger attempt %s: current=%s, starts=%d", before.Attempt, kept.Attempt, count)
+	}
+}
+
+func reportNativeOpeningChecks(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, selected dispatch.WorkflowSnapshot, number int, pullID int64, head string) string {
+	t.Helper()
+	if origin := selected.OpeningPullRequest; origin == nil || origin.Repository != liveRepo || origin.Number != number ||
+		origin.RepositoryID != attestationRepositoryID || origin.PullID != pullID {
+		t.Fatalf("the opening pull lost its exact identity: %+v", origin)
+	}
+	if selected.Plan == nil || selected.Plan.Source != "default" {
+		t.Fatalf("the refused rebind displaced the opening pull's default plan: %+v", selected.Plan)
+	}
+	const acceptance = "acceptance"
+	i := slices.IndexFunc(selected.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.Role == acceptance })
+	if i < 0 {
+		t.Fatalf("the opening default has no owner acceptance: %+v", selected.Plan.Tasks)
+	}
+	owner := selected.Plan.Tasks[i]
+	if owner.Agent != "owner" || owner.Merges == nil || !*owner.Merges || owner.Repository != liveRepo || owner.PullRequest != number {
+		t.Fatalf("the opening default did not bind owner acceptance to the original pull: %+v", owner)
+	}
+	for _, task := range selected.Plan.Tasks[:i] {
+		role := claim.Role(task.Role)
+		if role != claim.RoleTester && role != claim.RoleReviewer {
+			t.Fatalf("the opening default must check the pull without producing work: %+v", task)
+		}
+		reportNativePullCheck(t, r, client, task.ID, role, head, number)
+	}
+	reportNativePullCheck(t, r, client, owner.ID, acceptance, head, number)
+	return typedPlanSlot(t, readTypedPlan(t, client, r.key), owner.ID).Key
+}
+
+func reportNativePullCheck(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, head string, number int) {
+	t.Helper()
+	checker := takeAttestationTask(r, client, id, role, head, number)
+	result := checker.submit(t, client, report.Facts{
+		Summary: "The existing change passed its check.", Verdict: "pass", Commit: head, Body: "{}",
+	})
+	checker.worker.endTurn()
+	if !result.ForLaunch(r.key, checker.start.Run, checker.start.Launch, checker.worker.session) {
+		t.Fatalf("the %s did not report from the existing pull's confirmed launch: %+v", role, result)
 	}
 }
 
