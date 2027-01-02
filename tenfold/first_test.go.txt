@@ -1,0 +1,27 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"fmt"
+	"testing"
+)
+
+// Scratch of the tester of INFRA-7364: the first index of a new document in which each block cites an issue of its own,
+// with as many links as production's largest document has and with the most.
+func init() {
+	for _, size := range []struct {
+		row   string
+		links int
+	}{{"K1", 11400}, {"K2", 0}} {
+		lockRows = append(lockRows, lockRow{name: size.row, probe: true, cites: mostCitingBlocks, run: func(h *lockHolds, t *testing.T, run int) {
+			links := size.links
+			if links == 0 {
+				links = most(mostCitingBlocks, func(count int) string { return paragraphs(count, citing("First")) })
+			}
+			document := h.written(t, h.service, fmt.Sprintf("first-%d-%d", links, run), paragraphs(links, citing("First")))
+			what := fmt.Sprintf("every block new, %d blocks that each cite their own issue", links)
+			h.passAlone(t, h.service, lockMeasurement{row: size.row, run: run, what: what, limit: lockHoldLimit}, document)
+		}})
+	}
+}
