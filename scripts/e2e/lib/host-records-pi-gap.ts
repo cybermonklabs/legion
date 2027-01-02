@@ -11,12 +11,14 @@ const SETTLE_MS = 10_000;
 const LOST = 3;
 
 const ways = {
+  /** The stream is another one when the session comes back. */
   async recreated({ relay }: PiScenarios, _host: PiHost, stream: string): Promise<void> {
     const { streams } = await jetstreamManager(relay.connection);
     const { config } = await streams.info(stream);
     await streams.delete(stream);
     await streams.add(config);
   },
+  /** The stream has lost messages for the session, and those before them. */
   async purged({ relay }: PiScenarios, host: PiHost, stream: string): Promise<void> {
     for (let count = 1; count <= LOST; count += 1)
       await relay.publish(host.id, piTag(`lost-${count}`));
@@ -25,6 +27,7 @@ const ways = {
   },
 };
 
+/** How often a session is told that mail is missing: when it comes back, and after one more restart. */
 async function toldOf(
   scenarios: PiScenarios,
   dir: string,
@@ -67,6 +70,7 @@ async function toldOf(
   return [onReturn, later];
 }
 
+/** Mail for a stopped session is lost, and the listener of the head tells the session when it comes back. */
 export async function toldOnReturn(scenarios: PiScenarios, dir: string): Promise<void> {
   if (!scenarios.rig.basePlugin)
     throw new Refusal("gap/told-on-return needs --base <40-hex commit>, whose plugin it compares");
