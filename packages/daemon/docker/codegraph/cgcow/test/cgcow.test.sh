@@ -32,12 +32,15 @@ test_smoke() {
         aarch64) arch=arm64 ;;
         *) printf '%s\n' 'No pinned CodeGraph Node binary for this architecture' >&2; exit 1 ;;
     esac
-    node="$work/node-bundle/node_modules/@colbymchenry/codegraph-linux-$arch/node"
+    bundle="$work/node-bundle/node_modules/@colbymchenry/codegraph-linux-$arch"
+    node="$bundle/node"
     env -u NODE_OPTIONS "$node" -e 'const { node, sqlite } = process.versions;
         console.log(`Worker Node ${node}, SQLite ${sqlite}`);
         if (node !== "24.22.1" || sqlite !== "3.53.4") process.exit(1);'
+    # The preload loads cgcow.so from its own directory, as the image installs the two.
+    cp -- "$src/../preload.cjs" "$work/prod/preload.cjs"
     env -u NODE_OPTIONS "$node" --disable-warning=ExperimentalWarning \
-        "$src/smoke.cjs" "$work/node-smoke" "$work/prod/cgcow.so"
+        "$src/smoke.cjs" "$work/node-smoke" "$work/prod/cgcow.so" "$bundle"
 }
 
 test_controls() {

@@ -2,11 +2,18 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const { spawnSync } = require("node:child_process");
-const { join } = require("node:path");
+const { dirname, join } = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
+const { promisify } = require("node:util");
 const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
 
 const fixtureMtime = 1700000000;
+const GiB = 1024 ** 3;
+// Above 1.25 GiB both stock readers change with the size: the WAL valve's soft limit (a quarter of the database,
+// 256 MB at least) and the resolver pool's memory per worker (a fifth of it, 256 MiB at least).
+const statBaseBytes = 1.5 * GiB;
+// resolvePoolSize's inputs: 8 CPUs cap the pool at 4 workers and this budget fits 4 workers of 256 MiB, 3 of 307 MiB.
+const poolInputs = { availableParallelism: 8, memoryBudget: 1.5 * GiB };
 
 function row(db) {
   return db.prepare("SELECT x FROM t").get().x;
@@ -258,7 +265,243 @@ function ordinaryOpenErrors(dir, extension, basePath) {
   assert.equal(cow.stderr, stock.stderr);
 }
 
-async function main(dir, extension) {
+async function attempt(read) {
+  try {
+    return await read();
+  } catch (error) {
+    return `error ${error.code} ${error.message}`;
+  }
+}
+
+function shown(stats) {
+  if (stats === undefined || typeof stats === "string") return String(stats);
+  const size = typeof stats.size === "bigint" ? `${stats.size}n` : stats.size;
+  return `${stats.constructor.name} ${size}`;
+}
+
+// Stock's getDbFileSizeBytes of each path in a worker thread, which gets NODE_OPTIONS as stock's workers do.
+function workerSizes(dbModule, paths) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(
+      `const { parentPort, workerData } = require("node:worker_threads");
+      const { DatabaseConnection } = require(workerData.dbModule);
+      const read = (dbPath) => DatabaseConnection.prototype.getDbFileSizeBytes.call({ dbPath });
+      parentPort.postMessage(workerData.paths.map(read));`,
+      { eval: true, workerData: { dbModule, paths } }
+    );
+    worker.once("message", resolve);
+    worker.once("error", reject);
+  });
+}
+
+// The child process of statSizes: each fs stat form and stock CodeGraph's own size readers on each path, as JSON. Mode
+// "preload" runs with the layer's preload in NODE_OPTIONS and loads it a second time, as a process that gets it twice
+// would; mode "direct" loads cgcow.so itself, with no stat wrap. opens counts the files that fs.statSync opened.
+async function statProbe(mode, layer, stock, paths) {
+  if (mode === "preload") {
+    const preload = require.resolve(join(layer, "preload.cjs"));
+    assert(require.cache[preload], "NODE_OPTIONS loaded the preload");
+    delete require.cache[preload];
+    require(preload);
+  } else {
+    const loader = new DatabaseSync(":memory:", { allowExtension: true });
+    loader.loadExtension(join(layer, "cgcow.so"));
+    loader.close();
+  }
+  const dist = join(stock, "lib", "dist");
+  const dbModule = join(dist, "db", "index.js");
+  const { DatabaseConnection } = require(dbModule);
+  const { resolveWalValveMb } = require(join(dist, "db", "wal-valve.js"));
+  const { ResolverPool } = require(join(dist, "resolution", "resolver-pool.js"));
+  const connection = DatabaseConnection.prototype;
+  const inWorker = await workerSizes(dbModule, paths);
+  const opened = [];
+  const openSync = fs.openSync;
+  fs.openSync = function (...args) {
+    opened.push(args[0]);
+    return Reflect.apply(openSync, this, args);
+  };
+  const viaCallback = (path, ...options) =>
+    new Promise((resolve, reject) =>
+      fs.stat(path, ...options, (error, stats) => (error ? reject(error) : resolve(stats)))
+    );
+  const out = {};
+  for (const [i, path] of paths.entries()) {
+    opened.length = 0;
+    const sync = shown(await attempt(() => fs.statSync(path)));
+    const opens = opened.length;
+    const stats = fs.statSync(path, { throwIfNoEntry: false });
+    const fileSize = connection.getDbFileSizeBytes.call({ dbPath: path });
+    out[path] = {
+      opens,
+      identity: stats && { ino: stats.ino, mode: stats.mode, blocks: stats.blocks },
+      sizes: {
+        sync,
+        syncBigint: shown(await attempt(() => fs.statSync(path, { bigint: true }))),
+        noEntry: shown(await attempt(() => fs.statSync(path, { throwIfNoEntry: false }))),
+        callback: shown(await attempt(() => viaCallback(path))),
+        callbackBigint: shown(await attempt(() => viaCallback(path, { bigint: true }))),
+        promise: shown(await attempt(() => fs.promises.stat(path))),
+        promiseBigint: shown(await attempt(() => fs.promises.stat(path, { bigint: true }))),
+        promisified: shown(await attempt(() => promisify(fs.stat)(path))),
+        getSize: await attempt(() => connection.getSize.call({ dbPath: path })),
+        fileSize,
+        worker: inWorker[i],
+        valveMb: resolveWalValveMb(undefined, fileSize),
+        poolSize: ResolverPool.resolvePoolSize({ ...poolInputs, dbSizeBytes: fileSize }),
+      },
+    };
+  }
+  fs.openSync = openSync;
+  process.stdout.write(JSON.stringify(out));
+}
+
+// With the preload, stock CodeGraph reads a pointer's size as its database's (preload.cjs); without it, as 4096.
+function statSizes(attach, dir, extension, stock) {
+  const root = join(dir, "stat-sizes");
+  const index = join(root, ".codegraph");
+  const crafted = join(root, "crafted");
+  fs.mkdirSync(index, { recursive: true });
+  fs.mkdirSync(crafted);
+  // A sealed base with a sparse tail: SQLite takes the page count from the header and never reads the tail.
+  const base = join(root, "base.db");
+  const sealed = new DatabaseSync(base);
+  sealed.exec(
+    "PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; CREATE TABLE t(x); INSERT INTO t VALUES (42)"
+  );
+  sealed.close();
+  fs.truncateSync(base, statBaseBytes);
+  const pointer = join(index, "codegraph.db");
+  assert.equal(JSON.parse(attach.get(pointer, base).receipt).logical_size, statBaseBytes);
+  const cow = new DatabaseSync(pointer);
+  assert.equal(row(cow), 42);
+  cow.close();
+  const onDisk = fs.statSync(base).blocks * 512;
+  assert(onDisk < 1024 * 1024, `the sparse base holds ${onDisk} bytes on disk`);
+  const onePage = join(root, "one-page.db");
+  const page = new DatabaseSync(onePage);
+  page.exec("PRAGMA page_size=4096; PRAGMA user_version=7");
+  page.close();
+  assert.equal(fs.statSync(onePage).size, 4096);
+  // Pointers made by hand: good names a valid container of logical size 7777, and each other one has one defect.
+  const id = (c) => c.repeat(32);
+  const file = (name, bytes) => {
+    fs.writeFileSync(join(crafted, name), bytes);
+    return join(crafted, name);
+  };
+  const pointerBlock = (name, identity, length = 4096) => {
+    const block = Buffer.alloc(length);
+    block.write(`CGCOW-POINTER-1\n${name}\n${identity}\n`, "latin1");
+    return block;
+  };
+  const header = (length = 4096, magic = "CGCOW-CONTAINER1") => {
+    const bytes = Buffer.alloc(4096);
+    bytes.write(magic, "latin1");
+    bytes.writeBigUInt64LE(7777n, 40);
+    return bytes.subarray(0, length);
+  };
+  const goodContainer = file(`good.db.cgcow-${id("a")}`, header());
+  const good = file("good.db", pointerBlock(`good.db.cgcow-${id("a")}`, id("a")));
+  file(`other-id.db.cgcow-${id("b")}`, header());
+  file(`bad-magic.db.cgcow-${id("d")}`, header(4096, "CGCOW-CONTAINER2"));
+  file(`short.db.cgcow-${id("e")}`, header(40));
+  fs.symlinkSync(goodContainer, join(crafted, `linked.db.cgcow-${id("f")}`));
+  file(`long.db.cgcow-${id("0")}`, header());
+  const defects = [
+    file("renamed.db", pointerBlock(`good.db.cgcow-${id("a")}`, id("a"))),
+    file("other-id.db", pointerBlock(`other-id.db.cgcow-${id("b")}`, id("9"))),
+    file("missing.db", pointerBlock(`missing.db.cgcow-${id("c")}`, id("c"))),
+    file("bad-magic.db", pointerBlock(`bad-magic.db.cgcow-${id("d")}`, id("d"))),
+    file("short.db", pointerBlock(`short.db.cgcow-${id("e")}`, id("e"))),
+    file("linked.db", pointerBlock(`linked.db.cgcow-${id("f")}`, id("f"))),
+    file("no-name.db", Buffer.concat([Buffer.from("CGCOW-POINTER-1\n"), Buffer.alloc(4080, "x")])),
+  ];
+  const long = file("long.db", pointerBlock(`long.db.cgcow-${id("0")}`, id("0"), 4097));
+  const absent = join(root, "absent.db");
+  const paths = [base, pointer, onePage, good, long, absent, ...defects];
+  const layer = dirname(extension);
+  const probe = (mode) => {
+    const run = spawnSync(
+      process.execPath,
+      [
+        "--disable-warning=ExperimentalWarning",
+        __filename,
+        "stat-probe",
+        mode,
+        layer,
+        stock,
+        ...paths,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          NODE_OPTIONS: mode === "preload" ? `--require="${join(layer, "preload.cjs")}"` : "",
+        },
+      }
+    );
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout);
+  };
+  const direct = probe("direct");
+  const wrapped = probe("preload");
+  const valve = (mb) => `${mb}/${mb * 2}/${mb * 4}`;
+  console.log(
+    `stat sizes: pointer ${direct[pointer].sizes.fileSize} B without the wrap, ${wrapped[pointer].sizes.fileSize} B with it, full database ${wrapped[base].sizes.fileSize} B; WAL valve soft/hard/file cap ${valve(direct[pointer].sizes.valveMb)} MB without, ${valve(wrapped[pointer].sizes.valveMb)} MB with; resolver pool ${direct[pointer].sizes.poolSize} without, ${wrapped[pointer].sizes.poolSize} with; sparse base ${onDisk} B on disk`
+  );
+  // CONTROL: without the wrap every reader sees the 4096-byte pointer, and the base's size moves both stock readers.
+  assert.deepEqual(direct[pointer].sizes, {
+    sync: "Stats 4096",
+    syncBigint: "BigIntStats 4096n",
+    noEntry: "Stats 4096",
+    callback: "Stats 4096",
+    callbackBigint: "BigIntStats 4096n",
+    promise: "Stats 4096",
+    promiseBigint: "BigIntStats 4096n",
+    promisified: "Stats 4096",
+    getSize: 4096,
+    fileSize: 4096,
+    worker: 4096,
+    valveMb: 256,
+    poolSize: 4,
+  });
+  assert.deepEqual(direct[base].sizes, {
+    sync: `Stats ${statBaseBytes}`,
+    syncBigint: `BigIntStats ${statBaseBytes}n`,
+    noEntry: `Stats ${statBaseBytes}`,
+    callback: `Stats ${statBaseBytes}`,
+    callbackBigint: `BigIntStats ${statBaseBytes}n`,
+    promise: `Stats ${statBaseBytes}`,
+    promiseBigint: `BigIntStats ${statBaseBytes}n`,
+    promisified: `Stats ${statBaseBytes}`,
+    getSize: statBaseBytes,
+    fileSize: statBaseBytes,
+    worker: statBaseBytes,
+    valveMb: 384,
+    poolSize: 3,
+  });
+  assert.equal(direct[good].sizes.sync, "Stats 4096");
+  assert.deepEqual(
+    wrapped[pointer].sizes,
+    wrapped[base].sizes,
+    "with the preload, stock reads the pointer as the full database"
+  );
+  assert.equal(wrapped[good].sizes.callbackBigint, "BigIntStats 7777n");
+  assert.equal(wrapped[good].sizes.fileSize, 7777);
+  // Every other file keeps the stats fs made, errors included.
+  const kept = ({ identity, sizes }) => ({ identity, sizes });
+  for (const path of [base, onePage, long, absent, ...defects])
+    assert.deepEqual(kept(wrapped[path]), kept(direct[path]), path);
+  // fs.statSync opens only a regular file of exactly 4096 bytes, then the container that a valid name in it names. The
+  // second load of the preload added no second wrap, which would open the one-page database twice.
+  assert.deepEqual(
+    paths.map((path) => wrapped[path].opens),
+    [0, 2, 1, 2, 0, 0, 1, 1, 2, 2, 2, 2, 1]
+  );
+}
+
+async function main(dir, extension, stock) {
+  assert(stock, "usage: smoke.cjs DIRECTORY CGCOW_SO CODEGRAPH_BUNDLE");
   const basePath = join(dir, "base.db");
   const pointer = join(dir, "codegraph.db");
   const base = new DatabaseSync(basePath);
@@ -275,6 +518,7 @@ async function main(dir, extension) {
   retiredRollback(attach, dir, basePath);
   relocatedLink(loader, attach, dir, basePath);
   batchedWalMirror(attach, dir, basePath);
+  statSizes(attach, dir, extension, stock);
   assert.throws(() => attach.get(pointer, extension), /SQLite/);
   const alias = join(dir, "symlink.db");
   fs.symlinkSync(basePath, alias);
@@ -392,17 +636,23 @@ async function main(dir, extension) {
   assert.equal(fs.existsSync(container), false);
   crossDevice(dir, extension);
   console.log(
-    "attach, pointer refusal, direct WAL open, worker, mirror, hard link and EXDEV, cleanup, format/hash/size refusals passed"
+    "attach, pointer refusal, direct WAL open, worker, mirror, hard link and EXDEV, cleanup, format/hash/size refusals, stat sizes passed"
   );
 }
 
-if (isMainThread)
-  main(process.argv[2], process.argv[3]).catch((err) => {
-    console.error(err);
-    process.exitCode = 1;
-  });
-else {
+if (!isMainThread) {
   const db = new DatabaseSync(workerData);
   parentPort.postMessage(row(db));
   db.close();
-}
+} else if (process.argv[2] === "stat-probe")
+  statProbe(process.argv[3], process.argv[4], process.argv[5], process.argv.slice(6)).catch(
+    (err) => {
+      console.error(err);
+      process.exitCode = 1;
+    }
+  );
+else
+  main(process.argv[2], process.argv[3], process.argv[4]).catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });

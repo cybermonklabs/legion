@@ -15,9 +15,9 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { indexReady } from "./check.mjs";
 import { loadConfig } from "./config.mjs";
+import { cowChildEnv, openDatabase } from "./cow.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
 import { ClassifyError, classify } from "./origin.mjs";
 import { EXIT, GITIGNORE, localSources, prepare, refreshSources, stateLine } from "./prepare.mjs";
@@ -174,8 +174,10 @@ function localOnly(indexDir) {
   fs.writeFileSync(file, "*\n");
 }
 
+// Runs stock CodeGraph with the shared-page layer preloaded where it is installed, as the image's launcher does, so it
+// reads and writes a pointer as the index it is.
 function passthrough(args, env) {
-  const result = spawnSync(codegraphCli(env), args, { stdio: "inherit", env });
+  const result = spawnSync(codegraphCli(env), args, { stdio: "inherit", env: cowChildEnv(env) });
   if (result.error) {
     process.stderr.write(`codegraph: cannot run CodeGraph's CLI: ${errorReason(result.error)}\n`);
     return 127;
@@ -195,13 +197,13 @@ function execStock(args, env) {
     return 127;
   }
   // process.execve (Node 22.15 and later) aborts this process when exec(2) fails, hence the check above.
-  if (typeof process.execve === "function") process.execve(cli, [cli, ...args], env);
+  if (typeof process.execve === "function") process.execve(cli, [cli, ...args], cowChildEnv(env));
   return passthrough(args, env);
 }
 
 function indexVersions(db) {
   try {
-    const handle = new DatabaseSync(db, { readOnly: true });
+    const handle = openDatabase(db, { readOnly: true });
     try {
       const extraction = handle
         .prepare("SELECT value FROM project_metadata WHERE key = 'indexed_with_extraction_version'")

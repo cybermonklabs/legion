@@ -1,6 +1,6 @@
 # Shared CodeGraph index pages
 
-The `cgcow` SQLite virtual filesystem reads unchanged pages from a sealed CodeGraph index and writes changed pages to a sparse container for the checkout. The worker's `codegraph` launcher loads `preload.cjs` before Node opens any index. The extension sends ordinary SQLite files to the unix virtual filesystem.
+The `cgcow` SQLite virtual filesystem reads unchanged pages from a sealed CodeGraph index and writes changed pages to a sparse container for the checkout. The worker's `codegraph` launcher loads `preload.cjs` before Node opens any index, and Node loads it again in each worker thread. The preload loads `cgcow.so` and gives a pointer its database's size in Node's `stat` calls. The extension sends ordinary SQLite files to the unix virtual filesystem.
 
 ## Files in the index directory
 
@@ -17,7 +17,9 @@ On the disk-backed gVisor `build-scratch` 9p mount, a checkout of a 64 MiB SQLit
 
 `cgcow_attach(checkout_path, base_path)` expects a base in SQLite `DELETE` journal mode with no `-wal` or `-journal` file. It returns the container name, logical size, base path and base reference type. The caller holds CodeGraph's write and full-build locks. Attach serializes publication in the index directory and recovers any hot journal or nonempty WAL on the previous plain database before publishing the pointer.
 
-`cgcow_info(checkout_path)` reports `plain` or `cow` mode. For cow files it includes the logical size, container bytes reported by `st_blocks * 512`, count of changed blocks and the real WAL size. CodeGraph's stock file-size display sees the 4 KiB pointer, and its default WAL valve uses the 256 MiB soft limit for that size.
+`cgcow_info(checkout_path)` reports `plain` or `cow` mode. For cow files it includes the logical size, container bytes reported by `st_blocks * 512`, count of changed blocks and the real WAL size.
+
+Stock CodeGraph reads the database size with `fs.statSync` of `codegraph.db` for its status DB size, its WAL valve limits and its resolver pool size. `preload.cjs` wraps `fs.statSync`, `fs.stat` and `fs.promises.stat`: for a pointer they report the logical size in the container header (offset 40), as for a full copy. Only a regular file of exactly 4,096 bytes costs a 16-byte read. A read error, a missing container or an invalid name gives the unchanged stats. A process that loads `cgcow.so` without the preload sees the 4 KiB pointer, and its WAL valve uses the 256 MiB soft limit.
 
 A full stock rebuild can replace the pointer with a plain SQLite file. The next writable open reaps obsolete generations while preserving generations with live handles. Old handles can still read their generation. SQLite returns a read-only error when a write transaction first attempts to write to a retired generation's WAL. A transaction whose first WAL write preceded retirement can finish in its old generation. Exclusive locking mode checks ownership on every WAL write. The last handle to a retired generation removes it and its base link.
 

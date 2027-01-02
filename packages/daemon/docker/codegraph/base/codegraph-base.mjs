@@ -115,6 +115,7 @@ const COMMANDS = {
   "gc-loop": async (args, env) => (await import("./lib/gc.mjs")).main(["gc-loop", ...args], env),
   "store-state": async (args, env) =>
     (await import("./lib/gc.mjs")).main(["store-state", ...args], env),
+  reader: lazy("./lib/reader.mjs"),
 };
 
 async function main() {

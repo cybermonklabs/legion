@@ -31,6 +31,28 @@ test("count-full-builds names each checkout by its place among the arguments, ne
     assert.ok(!counted.stdout.includes(checkout), `the census names no path: ${counted.stdout}`);
 });
 
+test("count-full-builds reads no staging directory as an index, also one a killed prepare left (PRCReview at 23523518)", () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  const checkout = checkoutAt(dir, commits[0]);
+  execFileSync(FAKE_CLI, ["init", checkout], { stdio: "ignore" });
+  for (const name of [
+    ".codegraph-staging-0123456789abcdef",
+    ".codegraph-staging-0123456789abcdef.init",
+  ]) {
+    fs.mkdirSync(path.join(checkout, name));
+    fs.writeFileSync(path.join(checkout, name, ".gitignore"), "*\n");
+  }
+  const since = new Date(Date.now() + 1000).toISOString();
+  const counted = run(["count-full-builds", "--since", since, checkout], e);
+  assert.equal(counted.code, 0, counted.stdout);
+  assert.deepEqual(
+    counted.json.checkouts.map((c) => c.fullBuilds),
+    [0],
+    counted.stdout
+  );
+});
+
 test("count-full-builds says UNKNOWN for a checkout with a discovered index directory that has no database", () => {
   const e = env();
   const { dir, commits } = repo(HISTORY);

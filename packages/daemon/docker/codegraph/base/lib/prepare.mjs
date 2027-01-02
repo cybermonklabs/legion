@@ -1,20 +1,22 @@
 // prepare: a new checkout of a listed repository starts from the newest usable base of its default branch that passes
 // the digest checks (R14); stock sync then parses the checkout's own differences. No local full build runs, whatever
-// happens. The content check is the check command's, not a gate here.
+// happens. Where the image installs the shared-page layer (cow.mjs), the index shares the stored base's unchanged pages
+// and the content check is a gate (spec v41 R8); in copy mode the content check is the check command's.
 import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
-import { alignStats, differences } from "./check.mjs";
+import { alignStats, contentCheck, differences, forceReindex } from "./check.mjs";
 import { bucketOrder, loadConfig } from "./config.mjs";
+import { cowAttach, cowChildEnv, cowEnabled, openDatabase } from "./cow.mjs";
 import { withDeadline } from "./deadline.mjs";
 import { copyDigest, digestFile } from "./digest.mjs";
-import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
+import { codegraphCli, engineRoot, loadEngine, readEngine } from "./engine.mjs";
 import { ensureGcLoop } from "./gc.mjs";
 import { metadataRegion } from "./gcs.mjs";
+import { isHeld, lockFile } from "./holds.mjs";
 import {
   indexName,
   manifestEngineHash,
@@ -27,12 +29,19 @@ import { classify } from "./origin.mjs";
 import {
   basesDir,
   claimCandidate,
+  forgetReader,
+  forgetReadersIn,
+  recordReader,
   removeTree,
+  removeUnreadBase,
   repositoryDir,
   storedBases,
+  storeLockPath,
   storeRoot,
   withLock,
 } from "./podstore.mjs";
+import { pointedContainer, reapContainers } from "./pointer.mjs";
+import { keepBase, markPending, markReader } from "./reader.mjs";
 import { errorReason } from "./reason.mjs";
 import { openBackend, readJson } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
@@ -372,17 +381,57 @@ async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
     if (raw.size !== entry.raw.size || raw.sha256 !== entry.raw.sha256)
       throw new Outcome("refused", { reason: "raw-digest" });
     fs.chmodSync(db, 0o400);
-    fs.writeFileSync(path.join(staging, "entry.json"), JSON.stringify({ entry, bucket }));
+    fs.writeFileSync(
+      path.join(staging, "entry.json"),
+      JSON.stringify({ entry, bucket, identity: { ...fileIdentity(db), sha256: raw.sha256 } })
+    );
     for (const name of ["codegraph.db", "manifest.json", "entry.json"])
       fsyncPath(path.join(staging, name));
     fsyncPath(staging);
     const final = path.join(bases, entry.generation);
+    const finalDb = path.join(final, "codegraph.db");
+    if (fs.existsSync(finalDb)) {
+      // The store holds this generation already, verified from a source that is not this candidate's (its record names
+      // the other bucket, which is down). Shared-page checkouts read that database by its path (base_ref "path") and
+      // hard links share its inode, so it is never removed here: a database with this raw size and digest is the same
+      // base, and only its records change, the record last; any other database stays and the candidate is refused.
+      let record = null;
+      try {
+        record = JSON.parse(fs.readFileSync(path.join(final, "entry.json"), "utf8"));
+      } catch {}
+      const held = record?.entry?.raw;
+      if (
+        held?.size !== entry.raw.size ||
+        held?.sha256 !== entry.raw.sha256 ||
+        fs.statSync(finalDb).size !== entry.raw.size
+      )
+        throw new Outcome("refused", { reason: "generation-conflict" });
+      // The new record keeps the stored database's identity only while the database is still that file; else the next
+      // shared-page install hashes it again (identityMatches).
+      fs.writeFileSync(
+        path.join(staging, "entry.json"),
+        JSON.stringify({
+          entry,
+          bucket,
+          ...(identityMatches(finalDb, record?.identity) ? { identity: record.identity } : {}),
+        })
+      );
+      fsyncPath(path.join(staging, "entry.json"));
+      await pausePoint("before-install-rename");
+      for (const name of ["manifest.json", "entry.json"]) {
+        fs.renameSync(path.join(staging, name), path.join(final, name));
+        fsyncPath(final);
+      }
+      removeTree(staging);
+      fsyncPath(bases);
+      return { dir: final, db: finalDb };
+    }
     removeTree(final);
     await pausePoint("before-install-rename");
     fs.renameSync(staging, final);
     await pausePoint("after-install-rename");
     fsyncPath(bases);
-    return { dir: final, db: path.join(final, "codegraph.db") };
+    return { dir: final, db: finalDb };
   } catch (error) {
     removeTree(staging);
     throw error;
@@ -517,6 +566,9 @@ function parseSync(stdout) {
 
 // The files of the index directory that belong to its database: stock CodeGraph's write-ahead log and its index (db/
 // index.js WAL_SIDECAR_SUFFIXES) and a rollback journal. Left beside a new database, SQLite would read them as its own.
+// The lock file a staging directory's prepare holds while it fills and publishes it (staged).
+const STAGING_OWNER = ".owner.lock";
+
 const SIDECARS = ["-wal", "-shm", "-journal"];
 
 // The sidecars that can hold what the database file does not: a write-ahead log and a rollback journal.
@@ -525,11 +577,12 @@ const LOGS = ["-wal", "-journal"];
 // Folds the logs of the database at file into it: when it exists and has a write-ahead log or a rollback journal,
 // opens it, reads it (which rolls a hot journal back) and checkpoints its write-ahead log into it (TRUNCATE), then
 // requires both logs to be absent or empty. So no committed row is only in a file that publication sets aside. Throws
-// an Outcome error with reason when the database does not open or a log stays.
-function foldLog(file, reason) {
+// an Outcome error with reason when the database does not open or a log stays. It opens the database through the
+// layer (openDatabase): a pointer needs it, and plain SQLite would apply a container's log over its header.
+function foldLog(file, reason, env) {
   if (!fs.existsSync(file) || !LOGS.some((suffix) => fs.existsSync(`${file}${suffix}`))) return;
   try {
-    const handle = new DatabaseSync(file);
+    const handle = openDatabase(file, {}, env);
     try {
       handle.prepare("SELECT count(*) FROM sqlite_master").get();
       handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -589,10 +642,14 @@ export function receiptFor(indexDir) {
 // gives the receipt of the database in place or null, never a receipt of another base, and the database in place
 // holds all its committed rows. When a rename fails, the old receipt (which a hard link in the staging directory
 // keeps until then) and the old database's sidecars go back. The index directory and the write holder in it stay at
-// their paths throughout.
+// their paths throughout. A shared-page index (cow.mjs) is a pointer that names its container: the container, with
+// its SQLite files and .base link, moves in first under its own names, so the pointer in place always names a container
+// that is there. After the commit, the containers that the new codegraph.db does not name are removed as the layer
+// removes them, except one that a handle still reads, and their reader records go. A shared-page index that names its
+// base by path gets its base-reader file (reader.mjs) before its pointer moves in.
 async function publishIndex(staging, indexDir, receipt, env) {
   const db = path.join(staging, "codegraph.db");
-  foldLog(db, "the staged database's log did not fold into it");
+  foldLog(db, "the staged database's log did not fold into it", env);
   const target = path.join(indexDir, "codegraph.db");
   const placed = path.join(indexDir, RECEIPT);
   let occupied = false;
@@ -600,13 +657,47 @@ async function publishIndex(staging, indexDir, receipt, env) {
     occupied = fs.lstatSync(placed).isDirectory();
   } catch {}
   if (occupied) throw new Outcome("error", { reason: "a directory holds the receipt's path" });
-  foldLog(target, "the index in place did not fold its log into it");
+  foldLog(target, "the index in place did not fold its log into it", env);
   const staged = path.join(staging, RECEIPT);
   const record = { ...receipt, database: databaseId(db) };
   const prior = receiptFor(indexDir);
   fs.writeFileSync(staged, `${JSON.stringify(prior ? { ...record, previous: prior } : record)}\n`);
   fsyncPath(staged);
   await pausePoint("publish", env);
+  // The pointer's rename is the commit and the last step that can fail: until it, the replaced index's pointer stays in
+  // place and names its container, and no rollback puts a pointer back. That container's record is rewritten at this
+  // path first, under its repository's store lock (reader.mjs keepBase; PagesLead's rule A): in a checkout that moved
+  // with no read since, the record still names the old path and keeps the base only for the grace period, and gc may
+  // run before the commit (PRCReview at 5ac387ad and 015d7508). The lock to take first is that of the receipt in place;
+  // where there is none, a read of the replaced container's header outside any lock only chooses it, and the header is
+  // read again under it. When the replaced index's repository is not the new one's (the checkout's origin changed), the
+  // publish holds both repositories' store locks, in keepBase's one global order (PagesLead, PRCReview at b94886c7).
+  // keepBase returns the base from the container's header, since reapContainers may remove the container after the
+  // commit. When it fails (an I/O error, a lock timeout, a container whose base is gone and that the layer therefore
+  // refuses), the records stay as they were and the publish goes on, since it replaces that index: the base-reader file
+  // then names no path (markPending), so a kill before the commit leaves the launcher a refresh to run on its next read
+  // (rule B).
+  const root = storeRoot(env);
+  let replaced = null;
+  let pending = false;
+  try {
+    replaced = await keepBase(target, env, {
+      lock: prior && { root, repo: prior.repo, repositoryId: prior.repositoryId },
+      also: { root, repo: receipt.repo, repositoryId: receipt.repositoryId },
+    });
+  } catch {
+    pending = true;
+  }
+  // A path-mode index gets its base-reader file before its pointer moves in, and after the replaced record was written,
+  // so every kill after the pointer's rename leaves the launcher the file that starts the refresh after a move
+  // (PRCReview at 7225c75f). A kill before it, or a rollback, leaves the file beside the index in place, whose record
+  // names this path.
+  if (pending) markPending(indexDir);
+  else if (pathMode(receipt)) markReader(indexDir, true);
+  // A container moved in before a failed rename stays unnamed; the next publish removes it (reapContainers).
+  for (const name of fs.readdirSync(staging))
+    if (name.startsWith("codegraph.db.cgcow-"))
+      fs.renameSync(path.join(staging, name), path.join(indexDir, name));
   const oldReceipt = path.join(staging, `${RECEIPT}.old`);
   const old = path.join(staging, "codegraph.db.old");
   let kept = false;
@@ -651,61 +742,321 @@ async function publishIndex(staging, indexDir, receipt, env) {
       fsyncPath(indexDir);
     } catch {}
   }
+  // After the commit, each step is best effort: one that fails leaves what it would remove (a container, a record that
+  // keeps a base longer, a base-reader file that starts one refresh after a move), and never acts on a read that failed.
+  try {
+    reapContainers(indexDir);
+    const current = pointedContainer(target);
+    forgetReadersIn(
+      storeRoot(env),
+      receipt.repo,
+      receipt.repositoryId,
+      indexDir,
+      current && path.join(indexDir, current)
+    );
+  } catch {}
+  // The replaced container's record, in the repository its header names: after a publish for another repository (the
+  // checkout's origin changed), forgetReadersIn does not see it.
+  try {
+    if (replaced) forgetReader(replaced.repoDir, replaced.container);
+    markReader(indexDir, pathMode(receipt));
+  } catch {}
 }
 
-// Installs the store's base where ({ dir, db }), of commit, into the checkout: copies where.db into a staging index
-// directory beside the index directory (a name of one component under .codegraph-, which CodeGraph's scan skips),
-// checking the copy's size and SHA-256 against raw, the entry's raw database (R14), aligns it, runs stock sync there
-// through CODEGRAPH_DIR, and publishes it in the index directory with the receipt that finish(fields) returns
-// (publishIndex). So the index directory holds no index or a ready one, never a base that sync has not
-// finished. A copy that is not the entry's bytes is refused (raw-digest), and the store's base where is deleted, since
-// it no longer holds the bytes its download verified. Returns the receipt, or throws an Outcome.
-async function install({ commit, where, raw, env, t, root, indexDir, finish }) {
+// Runs stock sync on the staged index directory name (CODEGRAPH_DIR), with the shared-page layer preloaded where it is
+// installed: { status, counts }.
+async function stockSync({ env, t, root, name }) {
+  const sync = await t.step("sync", () =>
+    spawnSync(codegraphCli(env), ["sync", root], {
+      cwd: root,
+      env: { ...cowChildEnv(env), CODEGRAPH_DIR: name },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 64 << 20,
+    })
+  );
+  return { status: sync.status ?? sync.signal, counts: parseSync(sync.stdout || "") };
+}
+
+// Fills a new staging index directory beside the index directory (a name of one component under .codegraph-, which
+// CodeGraph's scan skips) with fill(staging, name); when fill returns a receipt, writes it there and publishes the index
+// into the index directory (publishIndex). So the index directory holds no index or a ready one, never a base that sync
+// has not finished (review H5). The staging directory never outlives the call, and its owner lock (STAGING_OWNER, a
+// file in it) is held for all of it: the directory is made under a name ending ".init", which no cleanup reads, its
+// lock is taken, then it is renamed, so another prepare's cleanup (install) finds it only while the lock is held
+// (PRCReview at 23523518). The lock is a file, not the directory: the layer locks the index directory it attaches in.
+// A prepare killed before the rename leaves the .init directory, which count-full-builds does not read.
+async function staged(indexDir, env, fill) {
+  const name = `.codegraph-staging-${crypto.randomBytes(8).toString("hex")}`;
+  const staging = path.join(path.dirname(indexDir), name);
+  const init = `${staging}.init`;
+  let owner = null;
+  try {
+    fs.mkdirSync(init, { mode: 0o755 });
+    // The .gitignore first: Git then lists no file of the directory but it.
+    fs.writeFileSync(path.join(init, ".gitignore"), GITIGNORE);
+    owner = await lockFile(path.join(init, STAGING_OWNER), { waitSeconds: 10 });
+    if (!owner) throw new Outcome("error", { reason: "cannot lock the staging directory" });
+    fs.renameSync(init, staging);
+    const result = await fill(staging, name);
+    if (result.receipt) {
+      await publishIndex(staging, indexDir, result.receipt, env);
+      await pausePoint("published", env);
+    }
+    return result;
+  } finally {
+    fs.rmSync(init, { recursive: true, force: true });
+    fs.rmSync(staging, { recursive: true, force: true });
+    await owner?.release();
+  }
+}
+
+// The identity of a verified database file: device, inode, size and modification time in nanoseconds, as decimal
+// strings. Its ctime is left out, since a hard link (link mode) changes it.
+function fileIdentity(file) {
+  const s = fs.lstatSync(file, { bigint: true });
+  return {
+    dev: String(s.dev),
+    ino: String(s.ino),
+    size: String(s.size),
+    mtimeNs: String(s.mtimeNs),
+  };
+}
+
+// The identity that the store's record of the base in dir holds, or null.
+function storedIdentity(dir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, "entry.json"), "utf8")).identity ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Whether file is still the file whose identity the store recorded when its download verified its raw digest, and that
+// digest is sha256 (when given): a record whose digest changed since stands for no verified bytes.
+function identityMatches(file, identity, sha256 = identity?.sha256) {
+  if (!identity || identity.sha256 !== sha256) return false;
+  try {
+    const now = fileIdentity(file);
+    return ["dev", "ino", "size", "mtimeNs"].every((k) => now[k] === identity[k]);
+  } catch {
+    return false;
+  }
+}
+
+// Whether a receipt is of a shared-page index that names its base by the store's path, which a reader record keeps.
+function pathMode(receipt) {
+  return receipt?.mode === "cow" && receipt.baseRef === "path";
+}
+
+// Refuses a stored base whose bytes are not the candidate's raw database (raw-digest) and deletes it, unless a
+// path-mode checkout still reads it by its reader record: that index keeps working, and gc deletes the base once no
+// record reads it (PRCReview at 7225c75f).
+async function refuseRawDigest(storeLock, repoDir, generation) {
+  await removeUnreadBase(storeLock, repoDir, generation);
+  throw new Outcome("refused", { reason: "raw-digest" });
+}
+
+// Whether file has raw's size and SHA-256 (R14), read in chunks.
+function rawMatches(file, raw) {
+  if (fs.statSync(file).size !== raw.size) return false;
+  const fd = fs.openSync(file, "r");
+  const hash = crypto.createHash("sha256");
+  const buffer = Buffer.allocUnsafe(8 << 20);
+  try {
+    for (;;) {
+      const n = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (n === 0) break;
+      hash.update(buffer.subarray(0, n));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex") === raw.sha256;
+}
+
+function checkCounts(check) {
+  const {
+    ok,
+    scanned,
+    rows,
+    hashMismatches,
+    missingRows,
+    extraRows,
+    duplicateRows,
+    unreadable,
+    integrityErrors,
+  } = check;
+  return {
+    ok,
+    scanned,
+    rows,
+    hashMismatches,
+    missingRows,
+    extraRows,
+    duplicateRows,
+    unreadable,
+    integrityErrors,
+  };
+}
+
+// Cow mode: the staged codegraph.db becomes a pointer to a container over the stored base (cgcow_attach), and
+// alignStats and stock sync run through the layer. A container that names its base by the store path (the checkout and
+// the store on two filesystems) gets a reader record, so gc keeps that base (podstore's isRead); a fallback deletes it.
+// The content check is a gate (spec v41 R8): when it fails, the rows of the files it names get modified_at 0 and stock
+// sync runs again; when the check fails again, { fallback, forced } sends prepare to the full copy with those files
+// forced. Otherwise { receipt }.
+async function cowInstall(
+  { generation, where, raw, env, t, root, indexDir, repoDir, storeLock, d, finish },
+  staging,
+  name
+) {
+  const db = path.join(staging, "codegraph.db");
+  let recorded = null;
+  const fail = (reason, forced = new Set(), fields = {}) => {
+    if (recorded) forgetReader(repoDir, recorded);
+    return { fallback: { from: "cow", reason, forced: forced.size, ...fields }, forced };
+  };
+  let engine;
+  let attached;
+  let aligned;
+  // R14 before the store's base serves the checkout: its download verified its raw digest and recorded the database
+  // file's identity (fileIdentity) with that digest. While the file keeps that identity and the record that digest, it
+  // is those bytes; otherwise it is read once for SHA-256, and a base whose bytes changed at the same size is refused
+  // (raw-digest), as copyInstall refuses its copy. A same-size change with its mtime put back takes a deliberate
+  // utimensat by a process of the store's owner, which can as well write the container's pages or the engine, so a hash
+  // at attach would not stop it; every accidental write changes the mtime.
+  if (
+    !identityMatches(where.db, storedIdentity(where.dir), raw.sha256) &&
+    !rawMatches(where.db, raw)
+  )
+    await refuseRawDigest(storeLock, repoDir, generation);
+  try {
+    engine = loadEngine(engineRoot(env), env);
+    attached = await t.step("install", () => cowAttach(db, where.db, env));
+  } catch {
+    return fail("attach");
+  }
+  if (attached.base_ref === "path") {
+    recorded = path.join(indexDir, attached.container);
+    recordReader(repoDir, { generation, container: recorded });
+  }
+  // The files each content check names. The catch forces them too: after a check has named files, an exception (the
+  // second check cannot open the database, say) must not send the full copy out without them, since alignStats would
+  // then give their stale rows the files' current stats and sync would skip them.
+  const named = new Set();
+  const still = new Set();
+  try {
+    aligned = await t.step("install", () => alignStats({ db, root, differences: d }));
+    const first = await stockSync({ env, t, root, name });
+    if (first.status !== 0) return fail("sync");
+    let check = await t.step("check", () => contentCheck({ db, root, engine, named }));
+    const reindexed = named.size;
+    if (!check.ok) {
+      forceReindex(db, named);
+      if ((await stockSync({ env, t, root, name })).status !== 0) return fail("sync", named);
+      check = await t.step("check", () => contentCheck({ db, root, engine, named: still }));
+      if (!check.ok)
+        return fail("content-check", new Set([...named, ...still]), {
+          contentCheck: checkCounts(check),
+        });
+    }
+    return {
+      receipt: finish({
+        mode: "cow",
+        baseRef: attached.base_ref,
+        differences: d.size,
+        hidden: aligned.hidden,
+        aligned: aligned.aligned,
+        parsed: first.counts.added + first.counts.modified,
+        removed: first.counts.removed,
+        reindexed,
+        contentCheck: checkCounts(check),
+      }),
+    };
+  } catch {
+    return fail("error", new Set([...named, ...still]));
+  }
+}
+
+// Copy mode, and the fallback from cow mode: the stored base is copied, aligned with the forced files' rows
+// invalidated, and synced. After a fallback the receipt holds the content check of the copy; a copy that fails it is an
+// error, never a ready index, since no later step re-indexes the files it names.
+async function copyInstall(
+  { generation, where, raw, env, t, root, repoDir, storeLock, d, forced, fallback, finish },
+  staging,
+  name
+) {
+  const db = path.join(staging, "codegraph.db");
+  const aligned = await t.step("install", async () => {
+    const copied = copyDigest(where.db, db);
+    if (copied.size !== raw.size || copied.sha256 !== raw.sha256)
+      await refuseRawDigest(storeLock, repoDir, generation);
+    fs.chmodSync(db, 0o644);
+    return alignStats({ db, root, differences: d, forced });
+  });
+  const sync = await stockSync({ env, t, root, name });
+  if (sync.status !== 0) throw new Outcome("error", { reason: `stock sync exited ${sync.status}` });
+  const fields = {
+    mode: "copy",
+    differences: d.size,
+    hidden: aligned.hidden,
+    aligned: aligned.aligned,
+    parsed: sync.counts.added + sync.counts.modified,
+    removed: sync.counts.removed,
+  };
+  if (fallback) {
+    fields.fallback = fallback;
+    const engine = loadEngine(engineRoot(env), env);
+    fields.contentCheck = checkCounts(
+      await t.step("check", () => contentCheck({ db, root, engine }))
+    );
+    if (!fields.contentCheck.ok)
+      throw new Outcome("error", {
+        reason: "content check failed after the full copy",
+        fallback,
+        contentCheck: fields.contentCheck,
+      });
+  }
+  return { receipt: finish(fields) };
+}
+
+// Installs candidate c into the checkout, under the index's write holder: as shared pages where the layer is installed
+// (cowInstall), else, or when cow mode falls back, as a copy (copyInstall); each in a staging directory published by
+// staged. Returns the receipt that finish(fields) returns, or throws an Outcome.
+async function install(args) {
+  const { commit, env, t, root, indexDir } = args;
   const d = await t.step("differences", () => differences(root, commit));
   fs.mkdirSync(indexDir, { recursive: true });
   if (!fs.existsSync(path.join(indexDir, ".gitignore")))
     fs.writeFileSync(path.join(indexDir, ".gitignore"), GITIGNORE);
   const release = acquireWriteHolder(indexDir);
-  const name = `.codegraph-staging-${crypto.randomBytes(8).toString("hex")}`;
-  const staging = path.join(path.dirname(indexDir), name);
   try {
-    fs.mkdirSync(staging, { mode: 0o755 });
-    // The .gitignore first: Git then lists no file of the directory but it.
-    fs.writeFileSync(path.join(staging, ".gitignore"), GITIGNORE);
-    const aligned = await t.step("install", () => {
-      const db = path.join(staging, "codegraph.db");
-      const copied = copyDigest(where.db, db);
-      if (copied.size !== raw.size || copied.sha256 !== raw.sha256) {
-        removeTree(where.dir);
-        throw new Outcome("refused", { reason: "raw-digest" });
-      }
-      fs.chmodSync(db, 0o644);
-      return alignStats({ db, root, differences: d });
-    });
-    const sync = await t.step("sync", () =>
-      spawnSync(codegraphCli(env), ["sync", root], {
-        cwd: root,
-        env: { ...env, CODEGRAPH_DIR: name },
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        maxBuffer: 64 << 20,
-      })
+    // A prepare killed while it filled a staging directory (staged) leaves it beside the index directory, with its
+    // shared-page container: no gc pass removes it, and count-full-builds reads it as an index. Only one whose owner
+    // is gone goes: no process holds its owner lock (staged). A prepare of another index directory of this checkout
+    // (another CODEGRAPH_DIR, another engine) holds its own (PRCReview at 23523518).
+    const parent = path.dirname(indexDir);
+    for (const entry of fs.readdirSync(parent))
+      if (
+        /^\.codegraph-staging-[0-9a-f]{16}$/.test(entry) &&
+        !isHeld(path.join(parent, entry, STAGING_OWNER))
+      )
+        fs.rmSync(path.join(parent, entry), { recursive: true, force: true });
+    let fallback = null;
+    let forced = new Set();
+    if (cowEnabled(env)) {
+      const cow = await staged(indexDir, env, (staging, name) =>
+        cowInstall({ ...args, d }, staging, name)
+      );
+      if (cow.receipt) return cow.receipt;
+      ({ fallback, forced } = cow);
+    }
+    const copy = await staged(indexDir, env, (staging, name) =>
+      copyInstall({ ...args, d, forced, fallback }, staging, name)
     );
-    if (sync.status !== 0)
-      throw new Outcome("error", { reason: `stock sync exited ${sync.status ?? sync.signal}` });
-    const counts = parseSync(sync.stdout || "");
-    const receipt = finish({
-      differences: d.size,
-      hidden: aligned.hidden,
-      aligned: aligned.aligned,
-      parsed: counts.added + counts.modified,
-      removed: counts.removed,
-    });
-    await publishIndex(staging, indexDir, receipt, env);
-    await pausePoint("published", env);
-    return receipt;
+    return copy.receipt;
   } finally {
-    fs.rmSync(staging, { recursive: true, force: true });
     release();
   }
 }
@@ -815,12 +1166,15 @@ export async function prepare(dir, env = process.env) {
             const names = objectNames(where.repo, where.repositoryId, engine.hash, c.generation);
             const ready = await install({
               commit: c.commit,
+              generation: c.generation,
               where: stored,
               raw: c.entry.raw,
               env,
               t,
               root: where.root,
               indexDir: where.indexDir,
+              repoDir,
+              storeLock: storeLockPath(root, where.repo, where.repositoryId),
               finish: (fields) => {
                 Object.assign(receipt, {
                   state: "ready",

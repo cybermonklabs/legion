@@ -1,22 +1,26 @@
 // The f1/f2 instruments. count-full-builds reads CodeGraph's own record: a local full build re-indexes every file in
 // this pod, so min(files.indexed_at) is after it started; a base keeps the builder's indexed_at on every unchanged
 // file. An index it cannot read, and a run that enumerated no index at all, count UNKNOWN, never 0, and the command
-// then exits 1.
+// then exits 1. It reads a shared-page index through the layer (cow.mjs).
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "./cow.mjs";
 import { indexDirName } from "./origin.mjs";
 
 // The checkout's index directories: CODEGRAPH_DIR's when it is set, else every .codegraph or .codegraph-* that is a
 // directory or whose target the instrument cannot read (a link whose target is gone, say), with or without a database:
-// each that it cannot read counts UNKNOWN, since an index the instrument cannot read is not a zero.
+// each that it cannot read counts UNKNOWN, since an index the instrument cannot read is not a zero. A prepare's staging
+// directory (.codegraph-staging-<16 hex>, or with .init while it is made) is none, also one that a killed prepare left.
+const STAGING = /^\.codegraph-staging-[0-9a-f]{16}(\.init)?$/;
 function indexDirs(checkout, env) {
   if (env.CODEGRAPH_DIR?.trim()) return [path.join(checkout, indexDirName(env))];
   let names = [];
   try {
     names = fs
       .readdirSync(checkout)
-      .filter((name) => name === ".codegraph" || name.startsWith(".codegraph-"));
+      .filter(
+        (name) => (name === ".codegraph" || name.startsWith(".codegraph-")) && !STAGING.test(name)
+      );
   } catch {}
   return names
     .map((name) => path.join(checkout, name))
@@ -43,7 +47,7 @@ function countIndex(dir, since) {
   }
   if (!fs.existsSync(path.join(dir, "codegraph.db"))) return unknown("no database");
   try {
-    const handle = new DatabaseSync(path.join(dir, "codegraph.db"), { readOnly: true });
+    const handle = openDatabase(path.join(dir, "codegraph.db"), { readOnly: true });
     try {
       const row = handle
         .prepare("SELECT MIN(indexed_at) AS first, COUNT(*) AS files FROM files")

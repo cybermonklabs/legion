@@ -141,6 +141,7 @@ _TEST_ARGS = [
 ]
 
 _TEST_DATA = [
+    "preload.cjs",
     "test/crash.py",
     "test/faults.py",
     "test/publication.py",
