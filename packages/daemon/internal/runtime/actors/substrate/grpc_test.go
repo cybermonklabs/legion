@@ -198,10 +198,11 @@ func TestEachCallThroughAtefake(t *testing.T) {
 	}
 }
 
-// Each Client method reaches the server, CreateActor alone with the preview header, and no call of
-// the Client reads an actor: no GetActor and no ListActors reach the server, also not after a
-// refusal (spec-live 216: the owner reads no actor's state). Control: the client of before this
-// change read the actor around each policy write and after the NOT_FOUND of the last step.
+// Each Client method, and the Workers read of the client that New returns, reaches the server,
+// CreateActor alone with the preview header, and no call of the Client reads an actor: no GetActor
+// and no ListActors reach the server, also not after a refusal (spec-live 216: the owner reads no
+// actor's state). Control: the client of before this change read the actor around each policy
+// write and after the NOT_FOUND of the last step.
 func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 	t.Parallel()
 	type rpc struct {
@@ -219,7 +220,7 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 	}))
 	// The client interceptor runs on the goroutine that called the Client method, so the outermost
 	// Client method on its stack is the one that the test invoked and that sent the call.
-	client := reflect.TypeFor[Client]()
+	interfaces := []reflect.Type{reflect.TypeFor[Client](), reflect.TypeFor[Workers]()}
 	clientMethod := map[string]string{}
 	invoked := map[string]bool{}
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -240,13 +241,15 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	c := New(conn)
-	for i := range client.NumMethod() {
-		m, _ := reflect.TypeOf(c).MethodByName(client.Method(i).Name)
-		clientMethod[runtime.FuncForPC(m.Func.Pointer()).Name()] = m.Name
+	for _, methods := range interfaces {
+		for i := range methods.NumMethod() {
+			m, _ := reflect.TypeOf(c).MethodByName(methods.Method(i).Name)
+			clientMethod[runtime.FuncForPC(m.Func.Pointer()).Name()] = m.Name
+		}
 	}
 	ctx := t.Context()
 	var ref Ref
-	var version string
+	var version, worker string
 	// needs names the Control calls that show that a step reaches its case; the header check
 	// covers every call that arrives, and the check after the loop covers every Client method.
 	steps := []struct {
@@ -264,8 +267,16 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 			if err == nil && len(a.Volumes) != 1 {
 				err = fmt.Errorf("an actor from a template with an external volume resumed with volumes %q, want one", a.Volumes)
 			}
+			worker = a.Placement.Worker
 			return err
 		}, nil},
+		{"a read of the actor's worker", func() error {
+			w, err := c.(Workers).GetWorker(ctx, worker)
+			if err == nil && w.Name != worker {
+				err = fmt.Errorf("GetWorker %q answered the worker %q", worker, w.Name)
+			}
+			return err
+		}, []string{ateapi.Control_GetWorker_FullMethodName}},
 		{"a policy write with no policy held", func() error { return c.PutEgressPolicy(ctx, ref, []Rule{exchangeRule()}) },
 			[]string{ateapi.Control_CreateActorEgressPolicy_FullMethodName}},
 		{"a policy write over the held policy", func() error { return c.PutEgressPolicy(ctx, ref, nil) },
@@ -317,9 +328,11 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 			}
 		}
 	}
-	for i := range client.NumMethod() {
-		if name := client.Method(i).Name; !invoked[name] {
-			t.Errorf("no call from Client.%s reached the server, so its header goes unchecked", name)
+	for _, methods := range interfaces {
+		for i := range methods.NumMethod() {
+			if name := methods.Method(i).Name; !invoked[name] {
+				t.Errorf("no call from %s.%s reached the server, so its header goes unchecked", methods.Name(), name)
+			}
 		}
 	}
 }
