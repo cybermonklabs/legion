@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import type { CommentDelivery, MessageDelivery } from "@legion/contracts";
 import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import type { CommentDelivery, MessageDelivery } from "../../api/types";
 import { AgentParts } from "../refs/AgentName";
 import { StoredReplies, useUnsentReply } from "./reply-delivery";
 

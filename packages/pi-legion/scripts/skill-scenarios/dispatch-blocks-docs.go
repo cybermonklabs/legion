@@ -104,7 +104,7 @@ type SkillScenariosTokens struct {
 	Blocks   map[string]string `json:"blocks"`
 }
 
-func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
+func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens, removalNeedsToken bool) (EditOutcome, *pmdoc.Node, error) {
 	if len(ops) == 0 {
 		if precondition != nil {
 			if err := skillScenariosPrecondition(*precondition, tokens); err != nil {
@@ -113,7 +113,7 @@ func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 		}
 		return EditOutcome{}, live, nil
 	}
-	outcome, written, err := skillScenariosEdit(live, ops, precondition, tokens)
+	outcome, written, err := skillScenariosEdit(live, ops, precondition, tokens, removalNeedsToken)
 	if err != nil {
 		err = invalidBlockPointerOp(err)
 		if !isEditRefusal(err) {
@@ -124,7 +124,7 @@ func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 	return outcome, written, nil
 }
 
-func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
+func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens, removalNeedsToken bool) (EditOutcome, *pmdoc.Node, error) {
 	before, err := renderTree(live)
 	if err != nil {
 		return EditOutcome{}, nil, err
@@ -136,7 +136,11 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 		}
 	}
 	stampAskBlockIDs(start.node)
-	batch, err := skillScenariosBatch(start, ops)
+	apply := skillScenariosBatch
+	if removalNeedsToken && precondition == nil {
+		apply = skillScenariosJudgedBatch
+	}
+	batch, err := apply(start, ops)
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}

@@ -32,6 +32,7 @@ const (
 	ClientID                   = oauthwire.ClientID
 	ExchangeClientID           = oauthwire.ExchangeClientID
 	SubjectTokenTypeKubernetes = oauthwire.SubjectTokenTypeKubernetes
+	SubjectTokenTypeGoogle     = oauthwire.SubjectTokenTypeGoogle
 	ProjectScopeNamed          = oauthwire.ProjectScopeNamed
 	ProjectScopePerson         = oauthwire.ProjectScopePerson
 	ProjectScopeReadPerson     = oauthwire.ProjectScopeReadPerson

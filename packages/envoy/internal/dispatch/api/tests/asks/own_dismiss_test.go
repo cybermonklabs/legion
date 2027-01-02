@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+//nolint:paralleltest // parallel load pushed this case past the 60 s CI limit.
 func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *testing.T) {
-	t.Parallel()
 	f := testserver.NewOwnDismissFixture(t)
 	t.Run("I1: every write into a thread is listed with the route that reaches it, only a person's own answer, review or decline dismisses, and their own reply keeps the thread", func(t *testing.T) {
 		rows := testserver.OwnDismissInventory(f)

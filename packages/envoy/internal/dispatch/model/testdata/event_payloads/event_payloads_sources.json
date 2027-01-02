@@ -2579,8 +2579,8 @@
       "file": "decision.kept-writer.json",
       "event_type": "decision.kept",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/decisions.go",
-      "source_symbol": "server.keepDecisionNode"
+      "source_path": "packages/envoy/internal/dispatch/api/issues/issuekit/decisions.go",
+      "source_symbol": "server.WriteDecisionKeep"
     },
     {
       "file": "deploy.recorded-writer.json",
@@ -5531,7 +5531,7 @@
     {
       "event_type": "milestone.recorded",
       "files": ["milestone.recorded-writer.json"],
-      "payload_members": ["id", "issue", "removed"]
+      "payload_members": ["expected_change", "id", "issue", "removed"]
     },
     {
       "event_type": "node.changed",

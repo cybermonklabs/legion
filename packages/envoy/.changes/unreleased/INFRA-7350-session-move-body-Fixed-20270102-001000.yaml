@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `POST /api/v2/session-moves` answers `REQUEST_BODY_UNREADABLE` for a body whose read fails, such as
+  by a broken connection, where it answered `INVALID_JSON`. Both are a 400. A body that is not the JSON
+  the operation takes, one that ends in the middle of its JSON included, keeps `INVALID_JSON`.
+time: 2027-01-02T00:10:00Z
+custom:
+    Issue: INFRA-7350

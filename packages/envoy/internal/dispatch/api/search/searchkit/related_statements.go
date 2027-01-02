@@ -60,7 +60,7 @@ func relatedKeywordMatches(seen int) string {
   select s.kind, s.id, s.written_at, s.c as r
     from (` + relatedKeywordCoordination() + `) s, q
    where ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
-     and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
+     and ` + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
 )
 `
 }

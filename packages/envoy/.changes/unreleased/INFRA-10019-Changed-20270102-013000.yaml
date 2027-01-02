@@ -1,0 +1,5 @@
+kind: Changed
+body: A check or a task in a document points only at blocks that its writer may read.
+time: 2027-01-02T01:30:00.000000Z
+custom:
+  Issue: INFRA-10019
