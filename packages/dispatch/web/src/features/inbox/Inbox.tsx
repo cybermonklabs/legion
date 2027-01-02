@@ -1977,8 +1977,8 @@ function InboxBody({
   // credential requests stand under the bar, above the list they wait beside, and so does what a
   // refused or stopped **Mark all read** says. Nothing the reader can press here makes the
   // header taller: the bar is one line that
-  // never wraps, and the filter panel, the display menu and **More** are
-  // portalled over the page (`PanelPopover`), and the selection bar is drawn over the list. The
+  // never wraps, and the filter panel and the display menu (`PanelPopover`) and **More**
+  // (`MoreMenuBody`) are portalled over the page, and the selection bar is drawn over the list. The
   // drawer's bar has no search box, so it takes the narrow layout at every width.
   //
   // On a phone the head is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the

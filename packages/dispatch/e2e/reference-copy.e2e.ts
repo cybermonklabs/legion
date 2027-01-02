@@ -369,7 +369,7 @@ test("by touch every copy of a reference takes a 44 px press of its own beside t
       for (const [path, ...shown] of [
         [
           `/issues/${issue.key}/conversation`,
-          `dispatch://${issue.key}/message/${message.id}`,
+          `dispatch://${issue.key}/comment/${message.id}`,
           `dispatch://${issue.key}/comment/${thread}`,
         ],
         [`/issues/${issue.key}/artifacts`, `dispatch://${issue.key}/artifact/notes-md`],

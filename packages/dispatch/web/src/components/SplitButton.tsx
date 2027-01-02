@@ -1,10 +1,10 @@
-import { IconButton, PaletteScope, ToolbarButton } from "@legion/design/ui";
+import { IconButton, ToolbarButton } from "@legion/design/ui";
 import { type ComponentProps, type ReactNode, useId, useRef } from "react";
 
 import { CONTROL } from "./control-names";
 import { usePanelParts } from "./panel-parts-store";
-import type { SplitButtonItem } from "./split-button-item";
-import { useTooltips } from "./tooltips";
+import type { SplitButtonItem } from "./SplitButtonMenu";
+import { PagePalette } from "./tooltips";
 import { WaitingPanel } from "./WaitingPanel";
 
 const LABEL = "More actions";
@@ -36,7 +36,6 @@ export function SplitButton({
   onMenuOpenChange: (open: boolean) => void;
   wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
-  const tooltips = useTooltips();
   const parts = usePanelParts();
   const ownActionReasonId = useId();
   const groupRef = useRef<HTMLDivElement>(null);
@@ -69,7 +68,7 @@ export function SplitButton({
   const Menu = parts?.SplitButtonMenu;
   const arrow = menuOpen ? "chevron-up" : "chevron-down";
   return (
-    <PaletteScope name={tooltips ? null : "page"}>
+    <PagePalette>
       <div
         className="relative inline-flex shrink-0 gap-px"
         data-control={CONTROL.splitButton}
@@ -131,6 +130,6 @@ export function SplitButton({
           wordsMark={wordsMark}
         />
       )}
-    </PaletteScope>
+    </PagePalette>
   );
 }

@@ -1,4 +1,4 @@
-import { CARD_HEAD_LOOK } from "@legion/design/ui";
+import { CARD_HEAD_LOOK, CONTROL_FACE } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { dsGhostHoverOnHead, dsGhostRefused, tableFilterActive } from "../theme/classes";
@@ -16,9 +16,7 @@ export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed
 
 export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 
-export const dsSendHeight = "h-9 md:h-7";
-
-export const dsControlBox = `ds-control inline-flex ${dsSendHeight} items-center rounded-md px-3 text-sm`;
+export const dsControlBox = `ds-control inline-flex ${CONTROL_FACE} items-center rounded-md px-3 text-sm`;
 
 function StrokeIcon({ children, className }: { children: ReactNode; className?: string }) {
   return (

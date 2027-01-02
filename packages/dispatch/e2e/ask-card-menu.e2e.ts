@@ -817,6 +817,13 @@ test("by touch each half of the split button has a press area of its own, and th
         await page.keyboard.press("Escape");
         await expect(menu(page)).toHaveCount(0);
         await expect(card.locator("[data-ask-menu-button]")).toBeFocused();
+        if (width !== 1440) return;
+        const { y } = (await split.boundingBox()) ?? { y: 0 };
+        await page.setViewportSize({ height: Math.floor(y) - 8, width });
+        await expect(split, "UNKNOWN: the button stands in the low window").not.toBeInViewport();
+        await page.keyboard.press("Enter");
+        await expect(menu(page).locator("[data-ask-menu-item]:focus")).toHaveCount(1);
+        await expect.soft(menu(page), "the menu leaves the window").toBeInViewport({ ratio: 1 });
       });
     }
   } finally {

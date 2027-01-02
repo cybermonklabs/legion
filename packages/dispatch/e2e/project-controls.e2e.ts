@@ -84,10 +84,12 @@ for (const width of WIDTHS) {
           [...region.querySelectorAll("*")]
             .flatMap((element) => {
               const { bottom, top } = element.getBoundingClientRect();
-              const { borderBottomWidth, borderTopWidth } = getComputedStyle(element);
+              const style = getComputedStyle(element);
+              const seen = (width: string, colour: string) =>
+                Number.parseFloat(width) > 0 && colour !== "rgba(0, 0, 0, 0)";
               return [
-                ...(Number.parseFloat(borderTopWidth) > 0 ? [top] : []),
-                ...(Number.parseFloat(borderBottomWidth) > 0 ? [bottom] : []),
+                ...(seen(style.borderTopWidth, style.borderTopColor) ? [top] : []),
+                ...(seen(style.borderBottomWidth, style.borderBottomColor) ? [bottom] : []),
               ];
             })
             .filter((y) => y > from + 1 && y < to),

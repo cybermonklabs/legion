@@ -9,6 +9,7 @@ import { askNow, defineRule, keptRewrite, rewriteRule, selectWords } from "./ask
 import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 const PROJECT = "ASKS";
 
@@ -274,6 +275,59 @@ for (const [width, height] of [
     await expect(waits, "Contents marks the question again").toHaveCount(1);
     await page.waitForTimeout(300);
     await movedOnlyByNewRow(page, replied, "the session's reply");
+  });
+}
+
+for (const hasTouch of [false, true]) {
+  // SLOW(>=2s): one question answered in a wide tree and one in a narrow tree, each after a page load.
+  test(`tree-answer-room ${hasTouch ? "by touch" : "with a mouse"}: Answer, Ask back and Answering… stand clear of the answer's field in a wide tree and of the question's state in a narrow one`, async ({
+    browser,
+    page,
+  }) => {
+    const first = await seeded(page, "Room for the answer's button", ["On leave", "After a pause"]);
+    const second = await ask(first.key, `dispatch://${first.key}`, "Who saves a row?", [
+      "The writer",
+      "The server",
+    ]);
+    const context = await asUser(browser, "alice", {
+      hasTouch,
+      viewport: { height: 900, width: 1440 },
+    });
+    try {
+      const mine = await context.newPage();
+      await mine.route("**/api/v1/asks/*/answer", () => undefined);
+      for (const [id, width, beside] of [
+        [first.id, 1440, "[data-ask-answer]"],
+        [second, 390, "[data-tree-label] [data-node-state]"],
+      ] as const) {
+        await mine.setViewportSize({ height: 900, width });
+        await mine.goto(`/issues/${first.key}/conversation?conversation=tree`);
+        const question = rowOf(mine, `ask/${id}`);
+        const field = question.locator("[data-ask-answer]");
+        const split = question.locator('[data-control="split-button"]');
+        const action = split.locator("[data-ask-action]");
+        const room = async (words: string) => {
+          await expect(action).toHaveText(words);
+          const button = await split.boundingBox();
+          const other = await question.locator(beside).boundingBox();
+          if (button === null || other === null) throw new Error(`${words}: a part has no box`);
+          expect
+            .soft(
+              button.x - other.x - other.width,
+              `${words} beside ${beside} at ${width} px, ${button.width} px wide`
+            )
+            .toBeGreaterThanOrEqual(0);
+        };
+        await field.fill("Does a pause mean five seconds?");
+        await room("Ask back");
+        await field.fill("When the writer leaves the row.");
+        await room("Answer");
+        await action.click();
+        await room("Answering…");
+      }
+    } finally {
+      await context.close();
+    }
   });
 }
 

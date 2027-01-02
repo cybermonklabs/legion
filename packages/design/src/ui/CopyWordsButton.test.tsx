@@ -193,17 +193,3 @@ test("a copy button with words says its whole name on hover, and nothing where t
   rerender(<TooltipsOff>{button}</TooltipsOff>);
   expect(drawn().hasAttribute("title")).toBe(false);
 });
-
-test("a copy button with words stands as a menu item where its caller asks for one", () => {
-  render(
-    <CopyWordsButton
-      label="Copy session ID planner-0001"
-      role="menuitem"
-      text="planner-0001"
-      words="Session ID"
-    />
-  );
-  const item = screen.getByRole("menuitem", { name: "Copy session ID planner-0001" });
-  expect(item.tagName).toBe("BUTTON");
-  expect(item.textContent).toBe("Session ID");
-});

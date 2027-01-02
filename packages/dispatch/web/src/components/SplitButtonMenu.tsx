@@ -2,10 +2,17 @@ import { Kbd, MenuGroup, MenuItem, MenuSeparator } from "@legion/design/ui";
 import { Fragment, type ReactNode, type RefObject, useId, useState } from "react";
 
 import { MoreMenuBody } from "./MoreMenuBody";
-import type { SplitButtonItem } from "./split-button-item";
 import { useTooltips } from "./tooltips";
 
 const MARKS = { "data-ask-menu": "" } as const;
+
+export interface SplitButtonItem {
+  id: string;
+  label: string;
+  hotkey: string;
+  refused?: string;
+  run: () => void;
+}
 
 export interface SplitButtonMenuProps {
   readonly anchorRef: RefObject<HTMLButtonElement | null>;

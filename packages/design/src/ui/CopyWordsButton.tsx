@@ -5,12 +5,11 @@ import { Icon } from "./Icon";
 export interface CopyWordsButtonProps {
   readonly label: string;
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
-  readonly role?: "menuitem";
   readonly text: string;
   readonly words: string;
 }
 
-export function CopyWordsButton({ label, marks, role, text, words }: CopyWordsButtonProps) {
+export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonProps) {
   const { copy, failedText, status } = useCopy(text);
   const failed = status === "failed";
   return (
@@ -19,7 +18,6 @@ export function CopyWordsButton({ label, marks, role, text, words }: CopyWordsBu
         aria-label={label}
         onClick={copy}
         pending={status === "pending"}
-        role={role}
         square={false}
         title={label}
         variant="ghost"

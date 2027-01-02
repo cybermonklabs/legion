@@ -5,7 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { SplitButton as SharedSplitButton } from "./SplitButton";
-import type { SplitButtonItem } from "./split-button-item";
+import type { SplitButtonItem } from "./SplitButtonMenu";
 
 function SplitButton({
   actionRefusal = null,

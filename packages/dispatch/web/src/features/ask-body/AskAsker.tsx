@@ -1,8 +1,8 @@
 import type { Ask, AskRead } from "@legion/contracts";
-import { CONTROL_WRAP, CopyWordsButton, Icon, PaletteScope } from "@legion/design/ui";
+import { CONTROL_WRAP, CopyWordsButton, Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { PanelTrigger } from "../../components/PanelTrigger";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -48,7 +48,7 @@ export function AskAsker({
     <>
       {sessionAuthor === undefined ? null : (
         <div className={CONTROL_WRAP}>
-          <PaletteScope name={tooltips ? null : "page"}>
+          <PagePalette>
             <CopyWordsButton
               label={`Copy ${ASK_CARD_WORDS.copy_id_what} ${sessionAuthor.id}`}
               text={sessionAuthor.id}
@@ -68,7 +68,7 @@ export function AskAsker({
                 words={tmuxTarget}
               />
             )}
-          </PaletteScope>
+          </PagePalette>
         </div>
       )}
       {sessionAuthor === undefined ? null : (

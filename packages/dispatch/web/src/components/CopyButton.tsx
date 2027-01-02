@@ -1,11 +1,11 @@
-import { IconButton, PaletteScope } from "@legion/design/ui";
+import { IconButton } from "@legion/design/ui";
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
 import { focusOnDocument, watchFocusLeaving } from "../lib/roving";
 import { CopyNote } from "./CopyNote";
-import { useTooltips } from "./tooltips";
+import { PagePalette, useTooltips } from "./tooltips";
 
 export function CopyButton({
   className,
@@ -46,7 +46,7 @@ export function CopyButton({
       <span
         className={`inline-flex size-(--copy-box) shrink-0 items-center justify-center *:max-h-full *:max-w-full ${className ?? ""}`}
       >
-        <PaletteScope name={tooltips ? null : "page"}>
+        <PagePalette>
           <IconButton
             data-copy-mark={marked ? "" : undefined}
             icon={marked ? "check" : "copy"}
@@ -66,7 +66,7 @@ export function CopyButton({
             pending={copyOut}
             title={tooltips ? name : undefined}
           />
-        </PaletteScope>
+        </PagePalette>
       </span>
       {statusHost === null ? statusNote : createPortal(statusNote, statusHost)}
     </>

@@ -11,7 +11,7 @@ import { armAcceptedPress, pressOfWrite, type WritePress } from "../../component
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton } from "../../components/SplitButton";
-import type { SplitButtonItem } from "../../components/split-button-item";
+import type { SplitButtonItem } from "../../components/SplitButtonMenu";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import type { AskCardActions } from "../inbox/ask-card-keys";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
