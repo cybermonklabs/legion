@@ -145,7 +145,9 @@ export function SelectedWordsBar(): ReactNode {
       schedule();
     };
     redraws.add(read);
-    const stopWatching = onTextQuotable(schedule);
+    const stopWatching = onTextQuotable(() => {
+      if (quotableSelection() !== null) schedule();
+    });
     document.addEventListener("selectionchange", schedule);
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointerup", up, true);
