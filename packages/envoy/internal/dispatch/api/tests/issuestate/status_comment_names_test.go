@@ -93,7 +93,7 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 			if of.block {
 				return refs.BlockExcerpt(shown, origins)
 			}
-			return refs.ItemExcerpt(shown, origins)
+			return refs.ItemCut(shown).Head(origins)
 		}
 		requireNames := func(t *testing.T, answer []string, named []words) {
 			t.Helper()

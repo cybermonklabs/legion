@@ -2,11 +2,9 @@ package doctext
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
@@ -68,31 +66,9 @@ func (d *Display) InSnapshot() *DisplayReads {
 // (mentions.HeadRefs). A text that nothing reads in time is cut by length alone.
 func (r *DisplayReads) Heads(ctx context.Context, cuts []mentions.Cut, origins text.Origins) []string {
 	if r == nil || r.display == nil || r.display.codec.Writer() != EditorWriter {
-		heads := make([]string, len(cuts))
-		for index, cut := range cuts {
-			heads[index] = cut.Head(origins)
-		}
-		return heads
+		return goHeads(cuts, origins)
 	}
-	return mentions.Heads(cuts, origins, mentions.MarksReader{
-		Name: fmt.Sprintf("%d of schema %d", EditorWriter, pmdoc.ServedSchema().Serial()),
-		Read: func(windows []mentions.Window) []*mentions.Marks {
-			pieces := make([]Piece, len(windows))
-			for index, window := range windows {
-				pieces[index] = Piece{Markdown: window.Text, Source: Stored, Place: Whole}
-				if window.Piece {
-					pieces[index].Place = Inside
-				}
-			}
-			marks := make([]*mentions.Marks, len(windows))
-			for index, places := range r.places(ctx, pieces) {
-				if places != nil {
-					marks[index] = &mentions.Marks{Code: places.Code, Links: places.Links}
-				}
-			}
-			return marks
-		},
-	})
+	return editorHeads(cuts, origins, func(pieces []Piece) []*Places { return r.places(ctx, pieces) })
 }
 
 func (r *DisplayReads) places(ctx context.Context, pieces []Piece) []*Places {

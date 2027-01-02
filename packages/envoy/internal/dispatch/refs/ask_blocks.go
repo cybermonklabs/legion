@@ -348,11 +348,15 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 	if ask.Answer != nil {
 		answered = r.writtenBy(askAnswerer(*ask.Answer))
 	}
+	excerpts, err := blockExcerpts(r.ctx, r.texts, parts, r.origins)
+	if err != nil {
+		return itemBlockSource{}, err
+	}
 	return itemBlockSource{
-		blocks:  parts,
-		bodySum: sum,
-		origins: r.origins,
-		madeBy:  makers,
+		blocks:   parts,
+		bodySum:  sum,
+		excerpts: excerpts,
+		madeBy:   makers,
 		ids: func(stored []itemblocks.Stored, next []itemblocks.Block, _, counter int) ([]string, int, error) {
 			ids, counter := itemblocks.Align(stored, next, counter, []string{AskAnswerPart})
 			return ids, counter, nil

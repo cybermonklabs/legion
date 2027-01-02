@@ -173,8 +173,8 @@ type CarriedEdit struct {
 }
 
 // itemBlockSource is one reading of an item's blocks, which the index writes: the blocks in
-// order, the sum of the text they were read from (the state row's body_sha256), the server's
-// origins, whose dashboard URLs each block's excerpt is cut around, how each takes its id against the
+// order, the sum of the text they were read from (the state row's body_sha256), the excerpt of each
+// block, cut around the dashboard URLs of the server's origins, how each takes its id against the
 // blocks the item holds, the maker each records (made_by, for a kind whose blocks have one: nil,
 // or an entry per block, null where the item's own author made it), and the links the blocks hold
 // once their ids are known. The context the blocks are embedded with is not read here: the index
@@ -183,10 +183,11 @@ type CarriedEdit struct {
 type itemBlockSource struct {
 	blocks  []itemblocks.Block
 	bodySum string
-	origins text.Origins
-	ids     func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error)
-	madeBy  []*string
-	pairs   func(next []itemblocks.Block, ids []string) ([]blockPair, error)
+	// excerpts are those of blocks, in their order.
+	excerpts []string
+	ids      func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error)
+	madeBy   []*string
+	pairs    func(next []itemblocks.Block, ids []string) ([]blockPair, error)
 }
 
 // itemBodySource is the reading of an item's blocks that a body makes, which PlanItemIndex
@@ -202,10 +203,14 @@ func itemBodySource(
 	if err != nil {
 		return itemBlockSource{}, err
 	}
+	excerpts, err := blockExcerpts(ctx, texts, blocks, origins)
+	if err != nil {
+		return itemBlockSource{}, err
+	}
 	return itemBlockSource{
-		blocks:  blocks,
-		bodySum: bodySum,
-		origins: origins,
+		blocks:   blocks,
+		bodySum:  bodySum,
+		excerpts: excerpts,
 		ids: func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error) {
 			if carried != nil && kind == ItemComment && carried.BaseRevision == revision {
 				spans, err := itemblocks.ReadCarried(stored, body, carried.Blocks)
@@ -608,7 +613,7 @@ func planItemBlocks(
 	for position, block := range next {
 		row := itemBlockRow{
 			id: ids[position], position: position, nodeType: block.Type, sum: block.Hash,
-			excerpt: BlockExcerpt(block.Text, source.origins), text: block.Text,
+			excerpt: source.excerpts[position], text: block.Text,
 		}
 		if position < len(source.madeBy) {
 			row.madeBy = source.madeBy[position]

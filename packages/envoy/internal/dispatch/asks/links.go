@@ -37,7 +37,7 @@ func (u *Unsent) planText(ctx context.Context, ask Ask, previous *string, inBloc
 	found := text.Refs(located)
 	var edited []refs.Target
 	if previous != nil {
-		edited = refs.EditedTargets(indexed.Before(*previous), indexed.Question, u.origins, found)
+		edited = refs.EditedTargets(ctx, u.texts, indexed.Before(*previous), indexed.Question, u.origins, found)
 	}
 	question, _, err := u.planReferences(ctx, ask.ID, found, nil, nil, false)
 	if err != nil {

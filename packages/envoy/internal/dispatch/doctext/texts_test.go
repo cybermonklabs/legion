@@ -8,6 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 func TestTextsAsksOnceForAText(t *testing.T) {
@@ -88,5 +90,32 @@ func TestANilTextsReadsWithTheGoCode(t *testing.T) {
 	divided, err := texts.Divide(t.Context(), "# One")
 	if want := []doctext.Division{{Blocks: []doctext.TopBlock{{Type: "heading"}}}}; err != nil || !reflect.DeepEqual(divided, want) {
 		t.Fatalf("Divide = %+v, %v; want %+v", divided, err, want)
+	}
+}
+
+func TestTheHeadsOfAWriteAreReadAheadOrNotStored(t *testing.T) {
+	failure, calls := doctext.ErrUnavailable, 0
+	texts := doctext.NewTexts(doctexttest.Codec{WriterNumber: doctext.EditorWriter, PlacesFunc: func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Places, error) {
+		calls++
+		if failure != nil {
+			return nil, failure
+		}
+		return doctext.Go().Places(ctx, pieces)
+	}})
+	body, bodyHead, _ := linkAtTheCut(t.Name() + "1")
+	block, blockHead, _ := linkAtTheCut(t.Name() + "2")
+	block.Piece = true
+	cuts := []mentions.Cut{body, block}
+	if heads, err := texts.Heads(t.Context(), cuts, text.Origins{}); !errors.Is(err, doctext.ErrNoAnswer) || heads != nil {
+		t.Fatalf("Heads = %q, %v; want ErrNoAnswer and no head", heads, err)
+	}
+	failure = nil
+	if _, err := texts.Heads(t.Context(), cuts, text.Origins{}); err != nil {
+		t.Fatal(err)
+	}
+	failure, calls = doctext.ErrUnavailable, 0
+	heads, err := texts.Heads(t.Context(), cuts, text.Origins{})
+	if want := []string{bodyHead, blockHead}; err != nil || !reflect.DeepEqual(heads, want) || calls != 0 {
+		t.Errorf("what was read ahead gives %q, %v after %d calls; want %q after none", heads, err, calls, want)
 	}
 }

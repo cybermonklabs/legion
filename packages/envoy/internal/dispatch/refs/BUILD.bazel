@@ -98,6 +98,7 @@ go_library(
         "source_access.go",
         "stale_lenses.go",
         "status_comments.go",
+        "stored_excerpts.go",
         "target_nodes.go",
         "target_prefixes.go",
         "target_texts.go",

@@ -147,7 +147,7 @@ type Written struct {
 }
 
 func (a *Asks) readAhead(ctx context.Context, words model.Ask) error {
-	return a.Texts.ReadAhead(ctx, refs.AskTexts(words)...)
+	return refs.ReadAskAhead(ctx, a.Texts, words, a.Origins)
 }
 
 func (a *Asks) withDocuments(

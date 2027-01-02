@@ -23,7 +23,7 @@ func TestTheCommentLoaderReadsTheExcerptWindowAlone(t *testing.T) {
 	createReferenceIssue(t, tx, "WINDOW-1", "WINDOW")
 	const linkTail = "](dispatch://WINDOW-1)"
 	linkAtTheEdge := "[" + strings.Repeat("x", itemExcerptWindow-2-len(linkTail)) + linkTail + " and more"
-	if ItemExcerpt(linkAtTheEdge[:itemExcerptWindow-1], text.Origins{}) == ItemExcerpt(linkAtTheEdge, text.Origins{}) {
+	if ItemCut(linkAtTheEdge[:itemExcerptWindow-1]).Head(text.Origins{}) == ItemCut(linkAtTheEdge).Head(text.Origins{}) {
 		t.Fatal("a window one character shorter gives the link's body the same excerpt, so the body does not hold the window's length")
 	}
 	bodies := []string{

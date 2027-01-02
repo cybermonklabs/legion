@@ -30,10 +30,10 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 	})
 	t.Run("an edit that moves no head an edge shows", func(t *testing.T) {
 		lead := strings.Repeat("x", 231) + " "
-		if got := EditedTargets(lead+"CORE-1234 a", lead+"CORE-1294 b", text.Origins{}, []text.Ref{core}); got != nil {
+		if got := EditedTargets(t.Context(), nil, lead+"CORE-1234 a", lead+"CORE-1294 b", text.Origins{}, []text.Ref{core}); got != nil {
 			t.Fatalf("EditedTargets = %#v, want none: the head an edge shows did not move", got)
 		}
-		if got := EditedTargets("A first.", "A second.", text.Origins{}, []text.Ref{core}); len(got) != 1 {
+		if got := EditedTargets(t.Context(), nil, "A first.", "A second.", text.Origins{}, []text.Ref{core}); len(got) != 1 {
 			t.Fatalf("EditedTargets = %#v, want the cited target: the head moved", got)
 		}
 	})
