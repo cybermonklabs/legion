@@ -15,13 +15,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// The sandbox captures answer one question that no unit test can: does a container's
-// termination-message file reach the deleted Pod's final object under the runtime the pod ran in?
-// The fixtures come from one run on the protected cluster, one pod per runtime. Each pod has one
-// container per termination-file shape, each container runs the shipped writer
-// (legion-harness executor write-termination-evidence) twice in one container start, and the pod
-// is deleted while they run. scripts/e2e/pod-evidence-capture.sh makes the run and
-// scripts/e2e/pod-evidence-fixture.py turns its watch stream into these files.
+// The sandbox captures answer one question that no unit test can: does the executor's termination
+// file, in the exact place the issue pod ships it, reach the deleted Pod's final object under the
+// runtime the pod ran in? The fixtures come from one protected run, one bare Pod per runtime,
+// made by the staging check termination-evidence from Pods that scripts/e2e/pod-evidence-pods.py
+// derives from the daemon's own render of the issue pod. The release container keeps the shipping
+// container's termination path, policy, securityContext and the mounts that hold the file's
+// directory; it runs the shipped writer (legion-harness executor write-termination-evidence) twice
+// in one container start, and the Pod is deleted while it runs, under a precondition on its UID.
+// scripts/e2e/pod-evidence-fixture.py turns the check's watch stream into these files.
+//
+// The same Pod may carry diagnostic containers that put the file elsewhere. They are diagnostics:
+// this check reads only the release container, and no diagnostic can stand in for it. A
+// diagnostic's line serves here only as a negative control, a line the release container never
+// wrote.
 //
 // The fixtures carry no cluster identifier. The capture's own pod name, namespace, UID, node,
 // addresses and incarnation identifiers are substituted for this package's test constants, so the
@@ -32,12 +39,6 @@ import (
 // never a pass: nothing here skips.
 var sandboxRuntimes = []string{"gvisor", "microvm"}
 
-// sandboxShapes are where the termination file sits, one container each: the kubelet's default
-// path, and the executor-only directory of the issue pod's roles container on the container's own
-// filesystem, in a memory emptyDir and in a disk emptyDir. A runtime mounts a file inside another
-// mount differently from a file in /dev, so each shape is its own reading, and each must pass.
-var sandboxShapes = []string{"default", "run-dir", "memory-dir", "disk-dir"}
-
 // sandboxContainer is one container of the captured pod: its shape, its name, the path of its
 // termination file, and the incarnations its writer wrote in one container start.
 type sandboxContainer struct {
@@ -47,11 +48,13 @@ type sandboxContainer struct {
 	Incarnations []string `json:"incarnations"`
 }
 
-// sandboxCapture is one runtime's reading: the final object of the deleted pod and its containers.
+// sandboxCapture is one runtime's reading: the final object of the deleted pod, its release
+// container with the shipping mount, and any diagnostic containers.
 type sandboxCapture struct {
-	Runtime    string             `json:"runtime"`
-	Containers []sandboxContainer `json:"containers"`
-	Pod        json.RawMessage    `json:"pod"`
+	Runtime     string             `json:"runtime"`
+	Release     sandboxContainer   `json:"release"`
+	Diagnostics []sandboxContainer `json:"diagnostics"`
+	Pod         json.RawMessage    `json:"pod"`
 }
 
 func loadSandboxCapture(t *testing.T, runtime string) sandboxCapture {
@@ -60,9 +63,9 @@ func loadSandboxCapture(t *testing.T, runtime string) sandboxCapture {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("no capture for the %s runtime at %s: %v\n"+
-			"This check has no result without one. Run scripts/e2e/pod-evidence-capture.sh on the "+
-			"protected cluster and scripts/e2e/pod-evidence-fixture.py over its watch stream.",
-			runtime, path, err)
+			"This check has no result without one. Run the staging check termination-evidence with the "+
+			"Pods from scripts/e2e/pod-evidence-pods.py, and scripts/e2e/pod-evidence-fixture.py over "+
+			"its artifact.", runtime, path, err)
 	}
 	var capture sandboxCapture
 	if err := json.Unmarshal(body, &capture); err != nil {
@@ -71,19 +74,10 @@ func loadSandboxCapture(t *testing.T, runtime string) sandboxCapture {
 	if capture.Runtime != runtime {
 		t.Fatalf("%s names the runtime %q", path, capture.Runtime)
 	}
-	if len(capture.Containers) != len(sandboxShapes) {
-		t.Fatalf("%s holds %d containers, want one for each of the shapes %v",
-			path, len(capture.Containers), sandboxShapes)
-	}
-	for i, shape := range sandboxShapes {
-		c := capture.Containers[i]
-		if c.Shape != shape || c.Name == "" || c.Path == "" {
-			t.Fatalf("%s container %d is %+v, want the %s shape with its name and path", path, i, c, shape)
-		}
-		if len(c.Incarnations) != 2 {
-			t.Fatalf("%s %s holds %d incarnations, want the two its writer wrote in one container start",
-				path, shape, len(c.Incarnations))
-		}
+	r := capture.Release
+	if r.Shape != "shipping" || r.Name == "" || r.Path == "" || len(r.Incarnations) != 2 {
+		t.Fatalf("%s release container is %+v, want the shipping mount with its name, path and the two "+
+			"incarnations its writer wrote in one container start", path, r)
 	}
 	return capture
 }
@@ -118,7 +112,7 @@ func carriesNoClusterIdentifier(t *testing.T, c sandboxCapture) {
 	if len(pod.Status.PodIPs) != 0 || len(pod.Status.HostIPs) != 0 {
 		t.Fatalf("the %s capture still carries pod or host addresses", c.Runtime)
 	}
-	for _, container := range c.Containers {
+	for _, container := range append([]sandboxContainer{c.Release}, c.Diagnostics...) {
 		for _, incarnation := range container.Incarnations {
 			if _, err := uuid.Parse(incarnation); err != nil {
 				t.Fatalf("the %s capture's %s incarnation %q is no UUID: %v",
@@ -318,21 +312,20 @@ func sandboxContainerCases(t *testing.T, pod *corev1.Pod, container sandboxConta
 	})
 }
 
-// sandboxEvidence runs the pod controls once and every container's cases.
+// sandboxEvidence judges the release container alone: the pod controls once, then its own cases.
+// A diagnostic container's line, when the pod has one, serves only as the neighbour control.
 func sandboxEvidence(t *testing.T, c sandboxCapture) {
 	t.Helper()
 	pod := c.pod(t)
-	sandboxPodControls(t, pod, c.Containers[0])
-	for i, container := range c.Containers {
-		var neighbour *sandboxContainer
-		if len(c.Containers) > 1 {
-			neighbour = &c.Containers[(i+1)%len(c.Containers)]
-		}
-		t.Run(container.Shape, func(t *testing.T) {
-			t.Parallel()
-			sandboxContainerCases(t, pod, container, neighbour)
-		})
+	sandboxPodControls(t, pod, c.Release)
+	var neighbour *sandboxContainer
+	if len(c.Diagnostics) > 0 {
+		neighbour = &c.Diagnostics[0]
 	}
+	t.Run("release", func(t *testing.T) {
+		t.Parallel()
+		sandboxContainerCases(t, pod, c.Release, neighbour)
+	})
 }
 
 // TestTerminationMessageThroughTheSandbox reads each runtime's captured final object with the
@@ -370,10 +363,10 @@ func TestSandboxEvidenceControlsFireOnASyntheticPod(t *testing.T) {
 	}
 	capture := sandboxCapture{
 		Runtime: "synthetic",
-		Containers: []sandboxContainer{
-			{Shape: "synthetic", Name: podContainer, Path: "/dev/termination-log", Incarnations: lines[:2]},
-			{Shape: "synthetic-neighbour", Name: neighbour, Path: "/run/legion-executor/termination-log", Incarnations: lines[2:]},
-		},
+		Release: sandboxContainer{Shape: "shipping", Name: podContainer,
+			Path: "/run/legion-executor/termination-log", Incarnations: lines[:2]},
+		Diagnostics: []sandboxContainer{{Shape: "default", Name: neighbour,
+			Path: "/dev/termination-log", Incarnations: lines[2:]}},
 		Pod: body,
 	}
 	carriesNoClusterIdentifier(t, capture)
