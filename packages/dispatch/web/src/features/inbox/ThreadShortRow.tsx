@@ -176,6 +176,7 @@ export function ThreadShortRow({
   // subject (`HeldRefusal.alert`).
   // A remounted composer may announce instead. Later row and composer displays are plain text.
   const report = checkInReportLine(thread);
+  const marks = shortRowMarks(row);
   const replies = useInboxWrites(AskReplyWritesContext);
   const reply = replies.of(thread.thread_id);
   const replyRefused = useHeldRefusalOf(replies, replySubject(thread.thread_id));
@@ -198,7 +199,9 @@ export function ThreadShortRow({
   return (
     <ShortRowFrame
       age="relative"
-      {...shortRowMarks(row)}
+      {...marks}
+      // A check-in row's age is that of the agent's message whose words and name it shows.
+      at={report?.at ?? marks.at}
       context={!inIssue}
       group={groupKey}
       onRelease={onRelease}
@@ -243,10 +246,10 @@ export function ThreadShortRow({
             return phone && report !== undefined ? (
               <div data-inbox-check-in-report="">
                 <MarkdownPreview
-                  fullTitle={report}
+                  fullTitle={report.line}
                   lines={2}
                   linkLook="text"
-                  markdown={report}
+                  markdown={report.line}
                   surface="inbox-thread-title"
                   taskComments={EMPTY_CUT}
                 />
@@ -262,7 +265,7 @@ export function ThreadShortRow({
               return (
                 <>
                   <AgentName
-                    actor={thread.reply.author}
+                    actor={report.author}
                     className="min-w-0 grow truncate text-sm font-semibold"
                     kind="static"
                   />

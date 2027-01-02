@@ -11,6 +11,7 @@ import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceKind, textSourceOf } from "../refs/text-references";
+import type { CheckInRowReport } from "./check-ins/report-line";
 
 export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined {
   return textSourceOf(
@@ -66,10 +67,10 @@ export function ThreadTitle({
   className: string;
   href?: string;
   onOpen?: (event: MouseEvent<HTMLAnchorElement>["nativeEvent"]) => void;
-  /** On a check-in thread, the newest report's overall line, shown from its first word in place of
-   *  the thread's first message (`checkInReportLine`); the agent's name is its title and is read
-   *  first by a screen reader. */
-  report?: string | undefined;
+  /** On a check-in thread, the agent's newest message, whose sentence stands from its first word in
+   *  place of the thread's first message (`checkInReportLine`); its writer's name is its title and
+   *  is read first by a screen reader. */
+  report?: CheckInRowReport | undefined;
   thread: MyReplyRow;
 }): ReactNode {
   const agentText = useAgentText(thread.deleted_at, thread.deleted_by);
@@ -91,13 +92,13 @@ export function ThreadTitle({
   const line =
     deletedWords === undefined && report !== undefined ? (
       <span className="block min-w-0 truncate" data-inbox-check-in-report="">
-        <span className="sr-only">{`${agentText.author(thread.reply.author)}: `}</span>
+        <span className="sr-only">{`${agentText.author(report.author)}: `}</span>
         <MarkdownPreview
           className="inline"
-          fullTitle={agentText.author(thread.reply.author)}
+          fullTitle={agentText.author(report.author)}
           lines={1}
           linkLook="text"
-          markdown={report}
+          markdown={report.line}
           surface="inbox-thread-title"
           taskComments={EMPTY_CUT}
         />

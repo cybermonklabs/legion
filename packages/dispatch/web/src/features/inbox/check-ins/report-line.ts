@@ -1,15 +1,23 @@
-import type { MyReplyRow } from "@legion/contracts";
+import type { Actor, MyReplyRow } from "@legion/contracts";
 
 import { checkInSentence } from "./check-in-report";
 
+/** The agent's message that a check-in's Inbox row stands for: its sentence, who wrote it and
+ *  when, all three of the one message, so the row never names one writer beside another's words. */
+export interface CheckInRowReport {
+  readonly at: string;
+  readonly author: Actor;
+  readonly line: string;
+}
+
 /**
- * The words a check-in thread's Inbox row shows in place of the thread's first message: the
- * sentence of the agent's newest message, by the rule the head of its pane follows
+ * The message a check-in thread's Inbox row shows in place of the thread's first message: the
+ * agent's newest message, with its sentence by the rule the head of its pane follows
  * (`checkInSentence`). None where the thread has no check-in or no agent's answer. The row's
  * newest reply is the agent's newest message only while no person replied after it; a row that
  * carries the agent's newest message itself (`agent_reply`) keeps it after a person's reply.
  */
-export function checkInReportLine(thread: MyReplyRow): string | undefined {
+export function checkInReportLine(thread: MyReplyRow): CheckInRowReport | undefined {
   if (thread.kind !== "comment" || thread.check_in === undefined) return undefined;
   const newest = thread.reply;
   const message =
@@ -17,5 +25,5 @@ export function checkInReportLine(thread: MyReplyRow): string | undefined {
     (newest.id === thread.thread_id || newest.author.kind === "user" ? undefined : newest);
   if (message === undefined) return undefined;
   const line = checkInSentence({ firstLine: message.first_line, overall: undefined });
-  return line === "" ? undefined : line;
+  return line === "" ? undefined : { at: message.created_at, author: message.author, line };
 }

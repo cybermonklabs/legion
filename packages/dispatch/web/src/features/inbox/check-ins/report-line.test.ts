@@ -23,11 +23,13 @@ test("a check-in row's words are the newest report's first line without its Over
     "__Overall__: the proxy runs.",
     "  OVERALL :  the proxy runs.",
   ]) {
-    expect(checkInReportLine(checkIn(line)), line).toBe("the proxy runs.");
+    expect(checkInReportLine(checkIn(line))?.line, line).toBe("the proxy runs.");
   }
-  expect(checkInReportLine(checkIn("The proxy runs overall."))).toBe("The proxy runs overall.");
+  expect(checkInReportLine(checkIn("The proxy runs overall."))?.line).toBe(
+    "The proxy runs overall."
+  );
   expect(
-    checkInReportLine(checkIn("Overall the rollout is stopped. Roll back now.")),
+    checkInReportLine(checkIn("Overall the rollout is stopped. Roll back now."))?.line,
     "a free answer shows its first sentence as written, as the pane's head does"
   ).toBe("Overall the rollout is stopped.");
 });
@@ -49,14 +51,24 @@ test("a row has no report words where the thread has no check-in, is no comment 
   expect(checkInReportLine(checkIn("**Overall:**"))).toBeUndefined();
 });
 
-test("a row that carries the agent's newest message shows its sentence after a person's reply", () => {
+test("a row that carries the agent's newest message shows its sentence, its writer and its time after a person's reply", () => {
   const person = checkIn("What failed?");
+  const agent = { ...person.reply, first_line: "**Overall:** the proxy runs." };
   const answered = {
     ...person,
-    agent_reply: { ...person.reply, first_line: "**Overall:** the proxy runs." },
-    reply: { ...person.reply, author: { id: "alice", kind: "user" } },
+    agent_reply: agent,
+    reply: {
+      ...person.reply,
+      author: { id: "alice", kind: "user" },
+      created_at: "2027-01-01T09:00:00Z",
+      id: "comment-9",
+    },
   };
-  expect(checkInReportLine(answered)).toBe("the proxy runs.");
+  expect(checkInReportLine(answered)).toEqual({
+    at: agent.created_at,
+    author: agent.author,
+    line: "the proxy runs.",
+  });
 });
 
 test("a check-in thread draws an approval only once someone asked for it, and any other thread draws its approval as it stands", () => {

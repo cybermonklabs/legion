@@ -57,6 +57,20 @@ const CHECK_IN = {
   },
 } satisfies MyReplyThreadRow;
 
+// The agent reported at 01:00; a person answered it at 06:00, so the thread's newest reply is the
+// person's, and the agent's message comes on the row by itself (`agent_reply`).
+const ANSWERED_BY_A_PERSON = {
+  ...CHECK_IN,
+  agent_reply: CHECK_IN.reply,
+  reply: {
+    author: { id: "bob@example.test", kind: "user" },
+    created_at: "2026-10-12T06:00:00Z",
+    first_line: "Thanks, go on.",
+    id: "comment-3",
+    kind: "reply",
+  },
+} satisfies MyReplyThreadRow;
+
 function drawnRow(thread: MyReplyThreadRow, phone: boolean) {
   const never = new Promise<never>(() => {});
   restores.push(
@@ -99,6 +113,7 @@ function drawnRow(thread: MyReplyThreadRow, phone: boolean) {
     actions: container.querySelector("[data-inbox-row-actions]"),
     head,
     room: container.querySelectorAll("[data-inbox-row-context] [data-check-in-standing-room]"),
+    age: container.querySelector("time")?.getAttribute("datetime"),
     text: container.querySelector<HTMLElement>("[data-inbox-row-text]"),
     waiting: container.querySelector('[data-check-in-standing="waiting-on-you"]'),
   };
@@ -149,4 +164,21 @@ test("an ordinary comment row on a phone keeps its subject, its replied line, it
   expect(row.approval).toBe("not_requested");
   expect(row.actions).not.toBeNull();
   expect(row.room).toHaveLength(0);
+});
+
+test("after a person answers the agent's report, the row's author, its tooltip, its accessible name and its age are those of the agent's message whose sentence it shows", () => {
+  const wide = drawnRow(ANSWERED_BY_A_PERSON, false);
+  const report = wide.head.querySelector("[data-inbox-check-in-report]");
+  expect(report?.textContent).toContain("the proxy runs on staging.");
+  expect(report?.querySelector(".sr-only")?.textContent).toContain("architec");
+  expect(report?.querySelector("[title]")?.getAttribute("title")).toContain("architec");
+  expect(report?.textContent).not.toContain("bob");
+  expect(wide.age).toBe(CHECK_IN.reply.created_at);
+  cleanup();
+
+  const phone = drawnRow(ANSWERED_BY_A_PERSON, true);
+  expect(phone.head.querySelector("[data-agent-name]")?.textContent).toContain("architec");
+  expect(phone.head.textContent).not.toContain("bob");
+  expect(phone.text?.textContent).toContain("the proxy runs on staging.");
+  expect(phone.age).toBe(CHECK_IN.reply.created_at);
 });
