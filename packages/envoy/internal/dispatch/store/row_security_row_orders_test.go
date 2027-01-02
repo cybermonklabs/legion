@@ -18,7 +18,6 @@ import (
 
 var statementOrders = map[string][]string{
 	"artifact_version_forms":      {"artifact_id, number"},
-	"ask_followers":               {"ask_id, session_id"},
 	"asks":                        {"id", "created_at, id"},
 	"block_refs":                  {"artifact_id, block_id, to_kind, to_id, kind"},
 	"ci_check_runs":               {"check_run_id"},
@@ -84,12 +83,8 @@ type restampedRows struct {
 // while another transaction locks the two in their key order. Both finish. Without OrdersRestamp they deadlock.
 func TestAKeyMoveTakesRowsInTheirKeyOrder(t *testing.T) {
 	t.Parallel()
-	const (
-		moveDocument = `update artifacts set project_key = 'BETA' where id = $1`
-		moveQuestion = `update asks set issue_key = 'BETA-1' where id = $1`
-	)
+	const moveDocument = `update artifacts set project_key = 'BETA' where id = $1`
 	restamped := []restampedRows{
-		{"ask_followers", "session_id", `insert into ask_followers (ask_id, session_id) values (split_part($1, '#', 1)::uuid, $1)`, moveQuestion},
 		{"document_blocks", "block_id", `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, position)
 			values (split_part($1, '#', 1)::uuid, $1, $1, 'paragraph', 'sum', 'a block', 1, now(), right($1, 1)::int)`, moveDocument},
 		{"embeddings", "id", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('document_block', $1, 'a window', 'hash')`, moveDocument},

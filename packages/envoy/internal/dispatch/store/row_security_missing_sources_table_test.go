@@ -111,7 +111,6 @@ const (
 	heldByKey   = "a foreign key holds the item, and only this test drops it"
 	ownQuestion = "it is the person's own question and copies no item; the server checks only the form of the key"
 	storedFirst = "each writer stores the item first, in the same transaction"
-	tableLeaves = "a later release drops the table, no reader is answered from it, and a row lives for an hour"
 )
 
 var linksWithTheirOwnRule = []string{"block_refs", "graph_tuples", "refs", "workflow_tuples"}
@@ -270,11 +269,9 @@ func unstoredSources(tables []string) []unstoredSource {
 	for _, item := range []struct{ kind, id, source string }{{"issue", unstoredIssue, "issues"}, {"document", unstoredID, "artifacts"}, {"comment", unstoredID, "comments"}, {"ask", unstoredID, "asks"}, {"message", unstoredID, "messages"}} {
 		add("search_items", "its "+item.kind, columnValues{"kind": item.kind, "id": item.id}, item.source)
 		add("going_request_sources", "its "+item.kind, columnValues{"request_id": unstoredRowID(51), "kind": item.kind, "item_id": item.id}, item.source)
-		add("going_events", "the "+item.kind+" that it shows", columnValues{"request_id": unstoredRowID(51), "name": "item", "data": columnValues{"kind": item.kind, "id": item.id}}, item.source)
 	}
 	add("going_request_sources", "its session", columnValues{"request_id": unstoredRowID(51), "kind": "session", "item_id": unstoredAgent}, "agent_sessions").closedBeforeSource = true
 	add("going_request_sources", "its project", columnValues{"request_id": unstoredRowID(51), "kind": "project", "item_id": "KXC"}, "projects").closedBeforeSource = true
-	excused(add("going_events", "the sources of an answer", columnValues{"request_id": unstoredRowID(51), "name": "delta", "data": columnValues{"text": "words"}}, "going_request_sources"), tableLeaves)
 	for _, window := range []struct{ kind, owner, source string }{
 		{"document_block", unstoredID, "artifacts"}, {"comment_block", "comment/" + unstoredID, "comments"}, {"message_block", "message/" + unstoredID, "messages"}, {"ask_part", "ask/" + unstoredID, "asks"},
 	} {

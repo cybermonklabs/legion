@@ -128,6 +128,7 @@ var writtenAgainBy = map[string]string{
 	"20270101105524_search_text_versions_both_kinds.up.sql":      "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
 	"20270101125500_insert_pass.up.sql":                          "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 	"20270102002000_key_fill_leaves_followers_and_frames.up.sql": "each function passes the same keys on as before, and only leaves out two tables that a later release drops",
+	"20270102100100_drop_short_answer_copies.up.sql":             "the first form also reads the words of a request in the command bar, which this file drops, and gives a row the same keys",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.
