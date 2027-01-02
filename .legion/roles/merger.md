@@ -6,12 +6,27 @@
 | A required CI job fails, a merge group fails, or the train reports a failed check | Follow “Diagnosis” in the merger prompt and the route’s instructions below. |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
-- **For a pull request of cybermonklabs/legion whose trunk is `main`, read the pull request and the effective rules on each wake.**
+- **For a pull request of cybermonklabs/legion whose trunk is `main`, read the pull request and the effective rules in the first turn of your assignment and after a relaunch.**
   Its trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`.
   Read all pages of the rules with `gh api repos/cybermonklabs/legion/rules/branches/main`.
   If GitHub reports the pull request merged, follow “After GitHub confirms each merge” under “Working with Legion”.
   If the rules read fails, tell the architect what the read showed and end the turn.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
+
+- **Read each object once, then again only when an event names it.**
+  In the first turn of your assignment and after a relaunch, make each read this file asks for once.
+  After that, a wake makes a GitHub read that this file asks for only where its event names the object:
+  - the pull request’s event (`github.cybermonklabs.legion.pr.<number>`: a push, a base change, a merge or a close): the pull request;
+  - the checks-settled event whose `sha` is the current head (`github.cybermonklabs.legion.pr.<number>.checks`): that head’s checks;
+  - a review event (`github.cybermonklabs.legion.pr.<number>.review`): the head’s reviews;
+  - a ruleset’s readiness event (`github.cybermonklabs.legion.readiness`, or `github.cybermonklabs.~organization.readiness` for a ruleset of the organization): the rules;
+  - the deadline of a wait that no event ended: what the wait waits on;
+  - a message, or a comment that mentions your role: what it names.
+  Subscribe to both readiness topics beside the pull request’s topics.
+  Read no GitHub object again that no event changed since you last read it, such as the rules, or the checks and reviews of a head that has not moved.
+  On a wake that makes a write or a verdict, such as a `READY`, a hold, a pushed base merge, a return, a report or a notice to the architect, first read the pull request’s live head and the rules once, unless that wake already read them.
+  The issue’s comments are Dispatch’s, not GitHub’s: read them on each wake as the routes below say.
+  The merge bot’s departure comment mentions no role, so no event brings it.
 
 - **A base merge into an accepted pull request, on every route below.**
   Use the merger prompt's conflict worker classification to decide whether the planned attestations and acceptance stand.
@@ -67,7 +82,8 @@
   Leave every pull request on this route with the bot.
   Take no queue step and make no merge.
   Report on this route only a merge GitHub confirms, or return a failed required CI check as “Return” in the merger prompt describes.
-  On each wake, read the current head’s checks and reviews and the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
+  On each wake, read the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
+  Read the current head’s checks at its checks-settled event, and its reviews once at each new head and at each review event, as “Read each object once” says.
   For a failed required check other than `merge-bot` and the window’s check, follow “Diagnosis” and “Return”.
   Where `main` requires the window’s check, read it as “Route” in the merger prompt says: `Legion merge order` first, and `merge-window` only where the head has no `Legion merge order` run.
   A read of it that has not passed, such as a failed, pending or `action_required` run, or a head with no run of either name, is a hold of the merge window: wait on it, and return nothing for it.
