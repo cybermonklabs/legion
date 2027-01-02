@@ -633,6 +633,8 @@ const LAYOUT_DECLARATIONS = {
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node) error { return nil }",
   refuseIntroducedCIChecks:
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) error { return nil }",
+  refuseWithErrorCode:
+    "type errorCode int\nfunc refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) errorCode { return 1 }",
 } as const;
 
 function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
@@ -694,6 +696,12 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
   expect(() => layoutGlue(mix, commit)).toThrow(
     `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${path.join(mix, "internal", "dispatch", "docs")} declares of renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
   );
+  const withErrorCode = layoutModule(
+    "renderTreeWithLayout",
+    "adviseRemovedPreconditionBlock",
+    "refuseWithErrorCode"
+  );
+  expect(() => layoutGlue(withErrorCode, commit)).toThrow("no one form of its layout glue matches");
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[LAYOUT_GLUE.placed, source]], "docs"));
   for (const [module, answered] of [

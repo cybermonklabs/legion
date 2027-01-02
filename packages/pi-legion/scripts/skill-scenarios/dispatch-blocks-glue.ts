@@ -297,14 +297,16 @@ export const ASK_GLUE = {
     nodes: {
       source: "dispatch-blocks-docs-with-node-asks.go",
       declares: {
-        keptAskState: /^func keptAskState\(\w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
+        keptAskState:
+          /^func keptAskState\(\w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool\b/,
         servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
       },
     },
     ownType: {
       source: "dispatch-blocks-docs-with-own-ask-type.go",
       declares: {
-        keptAskState: /^func keptAskState\(\w+ asks\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
+        keptAskState:
+          /^func keptAskState\(\w+ asks\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool\b/,
         servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
       },
     },
@@ -327,7 +329,7 @@ export function askGlue(
   return formSource(ASK_GLUE, module, commit, docs);
 }
 
-const VALIDATE_WRITTEN_ASK_BLOCKS = /^func validateWrittenAskBlocks\(\w+ \*pmdoc\.Node\) error/;
+const VALIDATE_WRITTEN_ASK_BLOCKS = /^func validateWrittenAskBlocks\(\w+ \*pmdoc\.Node\) error\b/;
 
 export const WRITTEN_ASK_GLUE = {
   reads: "docs",
@@ -341,9 +343,10 @@ export const WRITTEN_ASK_GLUE = {
     reads: {
       source: "dispatch-blocks-docs-with-written-ask-reads.go",
       declares: {
-        readWrittenAskBlockStrictly: /^func readWrittenAskBlockStrictly\(\w+ \*pmdoc\.Node\) error/,
+        readWrittenAskBlockStrictly:
+          /^func readWrittenAskBlockStrictly\(\w+ \*pmdoc\.Node\) error\b/,
         validateWrittenAskBlocks: VALIDATE_WRITTEN_ASK_BLOCKS,
-        askRefusalInstead: /^func askRefusalInstead\(\w+ string, \w+ error\) error/,
+        askRefusalInstead: /^func askRefusalInstead\(\w+ string, \w+ error\) error\b/,
       },
     },
     blocks: {
@@ -370,9 +373,9 @@ export const LAYOUT_GLUE = {
         renderTreeWithLayout:
           /^func renderTreeWithLayout\(\w+ \*pmdoc\.Node\) \(string, \[\]pmdoc\.BlockOffset, \*pmdoc\.Layout, error\)/,
         adviseRemovedPreconditionBlock:
-          /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/,
+          /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error\b/,
         refuseCICheckBlocks:
-          /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error/,
+          /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error\b/,
       },
     },
     undeclared: { source: "dispatch-blocks-docs-without-layout.go", declares: {} },
@@ -400,7 +403,7 @@ export const READ_BACK_GLUE = {
       source: "dispatch-blocks-docs-with-rendered-read-back.go",
       declares: {
         "editBatch.readBack":
-          /^func \(\w+ editBatch\) readBack\(\w+ \*pmdoc\.Node, \w+ string, \w+ \[\]pmdoc\.BlockOffset\) string/,
+          /^func \(\w+ editBatch\) readBack\(\w+ \*pmdoc\.Node, \w+ string, \w+ \[\]pmdoc\.BlockOffset\) string\b/,
         "EditOutcome.Written": /^Written\s+string\b/,
       },
     },
@@ -416,7 +419,7 @@ export const SCHEMA_GLUE = {
   forms: {
     declared: {
       source: "dispatch-blocks-pmdoc-with-install.go",
-      declares: { Install: /^func Install\(\w+ BlockSchema\) error/ },
+      declares: { Install: /^func Install\(\w+ BlockSchema\) error\b/ },
     },
     undeclared: { source: "dispatch-blocks-pmdoc-without-install.go", declares: {} },
   },
@@ -527,17 +530,17 @@ const SPLIT_CORE_GLUE = {
         "Deps.Docs": /^Docs\s+docs\.API$/,
         WriteHandlerError:
           /^func \(\w+ \*Server\) WriteHandlerError\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ error\)/,
-        DecodeJSON: /^func DecodeJSON\(\w+ \*http\.Request, \w+ any\) error/,
+        DecodeJSON: /^func DecodeJSON\(\w+ \*http\.Request, \w+ any\) error\b/,
         DecodeJSONBody: /^func DecodeJSONBody\(\w+ \*http\.Request, \w+ any\) \(\[\]byte, error\)/,
         replaceFieldsRefusal:
-          /^func replaceFieldsRefusal\(\w+ \[\]model\.EditOp, \w+ \[\]byte\) error/,
+          /^func replaceFieldsRefusal\(\w+ \[\]model\.EditOp, \w+ \[\]byte\) error\b/,
         fileUnderRoleNameRefusal:
-          /^func fileUnderRoleNameRefusal\(\w+ ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error/,
-        createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error/,
+          /^func fileUnderRoleNameRefusal\(\w+ ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error\b/,
+        createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error\b/,
         blankWriteToADocumentThatExists:
-          /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error/,
+          /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error\b/,
         documentTextRefusal:
-          /^func documentTextRefusal\[(\w+) string \| \[\]byte\]\(\w+ \1, \w+ bool\) error/,
+          /^func documentTextRefusal\[(\w+) string \| \[\]byte\]\(\w+ \1, \w+ bool\) error\b/,
         PrepareArtifactUpload:
           /^func \(\w+ \*Server\) PrepareArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*ArtifactUploadPreparation, \w+ ArtifactUploadMedia\) \{/,
         readPreparedArtifactUpload:
@@ -598,7 +601,7 @@ const SPLIT_KITS_GLUE = {
         "server.*core.Server": /^\*core\.Server$/,
         WriteHandlerError:
           /^func \(\w+ \*Server\) WriteHandlerError\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ error\)/,
-        DecodeJSON: /^func DecodeJSON\(\w+ \*http\.Request, \w+ any\) error/,
+        DecodeJSON: /^func DecodeJSON\(\w+ \*http\.Request, \w+ any\) error\b/,
         DecodeJSONBody: /^func DecodeJSONBody\(\w+ \*http\.Request, \w+ any\) \(\[\]byte, error\)/,
         ...inputSignatures([
           "UpdateIssueInput",
@@ -612,18 +615,18 @@ const SPLIT_KITS_GLUE = {
           "ArtifactUploadInput",
         ]),
         ReplaceFieldsRefusal:
-          /^func ReplaceFieldsRefusal\(\w+ \[\]model\.EditOp, \w+ \[\]byte\) error/,
+          /^func ReplaceFieldsRefusal\(\w+ \[\]model\.EditOp, \w+ \[\]byte\) error\b/,
         DocumentTextRefusal:
-          /^func DocumentTextRefusal\[(\w+) string \| \[\]byte\]\(\w+ \1, \w+ bool\) error/,
+          /^func DocumentTextRefusal\[(\w+) string \| \[\]byte\]\(\w+ \1, \w+ bool\) error\b/,
         PrepareArtifactUpload:
           /^func \(\w+ \*Server\) PrepareArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*ArtifactUploadPreparation, \w+ ArtifactUploadMedia\) \{/,
         readPreparedArtifactUpload:
           /^func \(\w+ \*Server\) readPreparedArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*documentkit\.ArtifactUploadPreparation\) \(documentkit\.ArtifactUploadInput, bool\)/,
         FileUnderRoleNameRefusal:
-          /^func FileUnderRoleNameRefusal\(\w+ (?:core|sightkit)\.ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error/,
-        createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error/,
+          /^func FileUnderRoleNameRefusal\(\w+ (?:core|sightkit)\.ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error\b/,
+        createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error\b/,
         blankWriteToADocumentThatExists:
-          /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error/,
+          /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error\b/,
         AnswerMarkdownRoundTrip:
           /^func \(\w+ \*Server\) AnswerMarkdownRoundTrip\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ MarkdownRoundTripInput\)/,
         AnswerFileRoundTrip:
@@ -712,7 +715,7 @@ export const JSON_BODY_GLUE = {
       declares: {
         decodeJSONBody: /^func decodeJSONBody\(\w+ \*http\.Request, \w+ any\) \(\[\]byte, error\)/,
         replaceFieldsRefusal:
-          /^func replaceFieldsRefusal\(\w+ \[\]model\.EditOp, \w+ \[\]byte\) error/,
+          /^func replaceFieldsRefusal\(\w+ \[\]model\.EditOp, \w+ \[\]byte\) error\b/,
       },
     },
     undeclared: { source: "dispatch-blocks-api-without-json-body.go", declares: {} },
@@ -731,9 +734,9 @@ export const BLANK_UPLOAD_GLUE = {
     declared: {
       source: "dispatch-blocks-api-with-blank-refusals.go",
       declares: {
-        createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error/,
+        createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error\b/,
         blankWriteToADocumentThatExists:
-          /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error/,
+          /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error\b/,
       },
     },
     undeclared: { source: "dispatch-blocks-api-without-blank-refusals.go", declares: {} },
@@ -790,7 +793,7 @@ export const DOCUMENT_TEXT_GLUE = {
       source: "dispatch-blocks-api-with-document-text.go",
       declares: {
         documentTextRefusal:
-          /^func documentTextRefusal\[(\w+) string \| \[\]byte\]\(\w+ \1, \w+ bool\) error/,
+          /^func documentTextRefusal\[(\w+) string \| \[\]byte\]\(\w+ \1, \w+ bool\) error\b/,
       },
     },
     undeclared: { source: "dispatch-blocks-api-without-document-text.go", declares: {} },
@@ -888,7 +891,7 @@ export const BLOCK_ID_GLUE = {
       source: "dispatch-blocks-pmdoc-with-attribute-struct.go",
       declares: {
         Attrs: /^type Attrs struct \{/,
-        "Node.ID": /^func \(\w+ \*Node\) ID\(\) string/,
+        "Node.ID": /^func \(\w+ \*Node\) ID\(\) string\b/,
         "Node.SetID": /^func \(\w+ \*Node\) SetID\(\w+ string\)/,
       },
     },
@@ -905,7 +908,7 @@ export const FORK_COPY_GLUE = {
       source: "dispatch-blocks-pmdoc-with-update-holding.go",
       declares: {
         UpdateHolding:
-          /^func UpdateHolding\(\w+ \*crdt\.Transaction, \w+ \*crdt\.YXmlFragment, \w+, \w+ \*Node\) error/,
+          /^func UpdateHolding\(\w+ \*crdt\.Transaction, \w+ \*crdt\.YXmlFragment, \w+, \w+ \*Node\) error\b/,
       },
     },
     undeclared: { source: "dispatch-blocks-pmdoc-without-update-holding.go", declares: {} },
@@ -949,7 +952,7 @@ export const COVERAGE_GLUE = {
       source: "dispatch-blocks-docs-without-unguarded-blocks.go",
       declares: {
         requirePreconditionCoverage:
-          /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ string\) error/,
+          /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ string\) error\b/,
       },
     },
     nodeTree: {
