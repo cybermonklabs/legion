@@ -92,10 +92,12 @@ export async function commandsAroundAClear(session: NativeSession, model: Questi
 
 /** Under `ENVOY_SESSION_ID` the session's id at Envoy is not Claude Code's own. A command and a side question from Dispatch run there too. */
 export async function commandsUnderAnotherId(session: NativeSession, id: string, model: Questions): Promise<void> {
-  const { rig, command } = session;
-  if (command === undefined) throw new Refusal("This host has no command");
+  const { rig, command, terminal } = session;
+  if (command === undefined || terminal === undefined) throw new Refusal("This host has no command or no terminal");
   session.onRelay(true);
   await session.begin();
+  // The pod may use a name only once its deployment has registered that name for it.
+  await terminal.registers(id);
   await until("the relay to know the session under its other id", async () => ((await fetch(`${rig.listener}/v1/registry/${id}`, { signal: AbortSignal.timeout(10_000) })).status === 200 ? true : undefined), 180_000, session.log).catch((error: unknown) => {
     throw new Refusal(`The session does not run under the id of ENVOY_SESSION_ID: ${String(error).slice(0, 900)}`);
   });
