@@ -78,7 +78,7 @@ Form: `application/problem+json`, with `code`, `error`, `status` and more.
 | --- | --- |
 | `400 INVALID_INPUT` | A pair that the table above excludes; an unknown event type, or an empty item in a list of types |
 | `400 INVALID_QUERY` | A key with no value (see above); an id in `ids` that is no integer; another `sort`; a key given twice that takes one value |
-| `400 POSITION_INVALID` | `after`, `before` or `after_seq` is no integer of 0 or more, or `after_seq` is above 2147483647, the largest that the store holds (for `after` and `before` the largest is 9223372036854775807). In the whole log also: `after` is above the newest event's `id`. Equal to it is right, and gives an empty page |
+| `400 POSITION_INVALID` | `after`, `before` or `after_seq` is no integer of 0 or more, or `after_seq` is above 2147483647, the largest that the store holds (for `after` and `before` the largest is 9223372036854775807). In the whole log also: `after` is above the newest event's `id`. Equal to it is right, and gives an empty page. With `as_of`, an `after` above the newest event is an empty page too |
 | `400 INVALID_LIMIT`, `400 INVALID_OFFSET` | Outside the bounds above |
 | `400 CAP_EXCEEDED` | More than 50 items in `ids`, `types` or `exclude_types` |
 | `400 INVALID_AS_OF` | `as_of` is no such time |

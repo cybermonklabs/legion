@@ -5,11 +5,15 @@ import re,subprocess
 C='/legion/scratch/tmp/i10462/clone1'; W=open('/legion/scratch/tmp/i10462/f/events/WIP').read().strip()
 D='packages/envoy/internal/dispatch/'; A=D+'api/'
 P='packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fevents.json'
-MARK=re.compile(r'^<<<<<<< .*\n(.*?)^=======\n(.*?)^>>>>>>> .*\n',re.S|re.M)
-def mine(s):
-    s,n=MARK.subn(lambda m:m[2],s); assert n; return s
-def both(s):
-    s,n=MARK.subn(lambda m:''.join(sorted((m[1]+m[2]).splitlines(True))),s); assert n; return s
+MARK=re.compile(r'^<<<<<<< [^\n]*\n((?:(?!^=======$)[^\n]*\n)*?)^=======\n((?:(?!^>>>>>>> )[^\n]*\n)*?)^>>>>>>> [^\n]*\n',re.M)
+def solved(s,f):
+    """each conflict of s as f gives it, all of them and nothing beside them"""
+    marks=len(re.findall(r'^<<<<<<< ',s,re.M)); out,n=MARK.subn(f,s)
+    assert n and n==marks,(n,marks); assert not re.search(r'^(<<<<<<<|=======|>>>>>>>)( |$)',out,re.M)
+    return out
+def mine(s): return solved(s,lambda m:m[2])
+def theirs(s): return solved(s,lambda m:m[1])
+def both(s): return solved(s,lambda m:''.join(sorted((m[1]+m[2]).splitlines(True))))
 def subs(*pairs,first=lambda s:s):
     def f(s):
         s=first(s)
@@ -25,7 +29,34 @@ def without_func(name,first=lambda s:s,last=False):
         assert len(m)==(2 if last else 1),(name,len(m)); m=m[-1]
         return s[:m.start()].rstrip('\n')+'\n'+('\n'+s[m.end():] if s[m.end():].strip() else '')
     return f
+def callers(s):
+    """both entries of callerHandlerChecks: the line that closes one stands below the marks for the two of them"""
+    return solved(s,lambda m:m[1]+'\t\t}},\n'+m[2])
+def lists(s):
+    s=mine(s)
+    return subs(('	answers := map[string]answer{}\n	addresses := []struct {','	answers, past := map[string]answer{}, apitest.DatabaseCut(t, f.Rig.Database)\n	addresses := []struct {'),
+      ('			ids := fmt.Sprintf("%sids=%d,%d", address.join, answer.hidden, first)\n','''			if strings.HasPrefix(path, "/api/v2/") {
+				at := testserver.WithAsOf(t, path, past)
+				same(at, reader, read(at, reader), atACut(rows))
+			}
+			ids := fmt.Sprintf("%sids=%d,%d", address.join, answer.hidden, first)
+'''))(s)
 EDIT={
+ A+'tests/sight/event_lists_test.go':lists,
+ D+'asof/testdata/absent-fields.json':theirs,
+ A+'tests/routes/route_callers_vary_test.go':callers,
+ A+'apitest/testserver/module_api.go':subs(('''	{Route: "GET /api/v2/events", Reads: func(*AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/events"}, {Target: "/api/v2/events?after=3&limit=5&offset=2"}, {Target: "/api/v2/events?sort=-id&limit=5"},
+		}
+	}},
+''','')),
+ A+'apitest/testserver/module_platform.go':subs(('''		return []apitest.AsOfRead{{Target: "/api/v2/events?after=0"}, {Target: "/api/v2/events?issue=" + w.Parent}, {Target: "/api/v2/events?artifact=" + w.handbook}}
+''','''		return []apitest.AsOfRead{
+			{Target: "/api/v2/events"}, {Target: "/api/v2/events?after=3&limit=5&offset=2"}, {Target: "/api/v2/events?sort=-id&limit=5"},
+			{Target: "/api/v2/events?issue=" + w.Parent}, {Target: "/api/v2/events?artifact=" + w.handbook},
+		}
+''')),
  P:whole_mine(P),
  'packages/daemon/internal/dispatch/api_calls_test.go':both,
  A+'access/events.go':mine,

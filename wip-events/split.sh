@@ -16,5 +16,5 @@ step msg.registry $D/platform/routing/registry.go $D/platform/routing/registry_t
 step msg.op . ':(exclude)scripts/e2e'
 step msg.check scripts/e2e
 [ "$(git rev-parse $P^{tree})" = "$(git rev-parse $T^{tree} 2>/dev/null || echo $T)" ] || { echo "the trees differ"; exit 1; }
-echo $P > ../f/events/WIP; echo $B > ../f/events/MOUNT
+echo $P > ../f/events/${H:-WIP}; [ -n "$H" ] || echo $B > ../f/events/MOUNT
 git log -5 --shortstat --format='%h %s' $P | grep .; echo $P

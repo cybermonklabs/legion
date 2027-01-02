@@ -1,14 +1,14 @@
 #!/bin/bash
-# stand.sh <clean head> <its base>: a stand-in of main with #22047 and #23250, and the conflicted tree of the clean head on it.
+# stand.sh <clean head> <its base>: a stand-in of the group's tree (or of the ref in ON, such as main) with #23250 (its join on a group, or the ref in ASOF), and the conflicted tree of the clean head on it.
 # Writes STAND (a commit) and JOINED (a commit whose files hold the conflict marks), and conflicts.stand.
 cd /legion/scratch/tmp/i10462/clone1; O=../f/events; U=https://github.com/cybermonklabs/legion
-git fetch -q --no-tags $U refs/pull/22047/head:refs/scratch/pr22047 refs/pull/23250/head:refs/scratch/pr23250 main:refs/scratch/main || exit 1
+git fetch -q --no-tags $U ${ASOF:-INFRA-10462/scratch-asof-on-group}:refs/scratch/pr23250 ${ON:-refs/train/check/g0102-5b}:refs/scratch/main || exit 1
 c() { git -c user.name=x -c user.email=x@x commit-tree "$@"; }
 S=$(git rev-parse refs/scratch/main)
-for p in pr22047 pr23250; do
+for p in pr23250; do
   h=$(git rev-parse refs/scratch/$p)
   if git merge-base --is-ancestor $h $S; then echo "$p is on main"; continue; fi
-  R=$(git merge-tree --write-tree --name-only $S $h); e=$?; echo "$S + $p $h: $e"; [ $e = 0 ] || echo "$R" | sed -n '2,20p'
+  R=$(git merge-tree --write-tree --name-only ${ASOFBASE:+--merge-base=$ASOFBASE} $S $h); e=$?; echo "$S + $p $h: $e"; [ $e = 0 ] || { echo "$R" | sed -n '2,20p'; echo "the stand-in has conflicts: no STAND written"; exit 1; }
   S=$(c $(echo "$R" | head -1) -p $S -p $h -m "stand-in: $p")
 done
 echo $S > $O/STAND
