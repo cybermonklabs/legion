@@ -99,7 +99,6 @@ export const issueAskThreadsQuery = (key: string, author?: string) =>
 export function issueThreadLists(key: string): readonly QueryKey[] {
   return [
     ["comments", key, "threads", TAB_READ],
-    ["issue-messages", key, "threads", TAB_READ],
     ["asks", key, "threads", TAB_READ],
     handoffsQuery(key).queryKey,
     dashboardRepliesQuery(key).queryKey,

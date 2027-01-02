@@ -1,3 +1,4 @@
+import type { Actor, MessageDeliveryMode } from "@legion/contracts";
 import {
   DELIVERY_CAPABILITIES,
   type DeliveryAttemptState,

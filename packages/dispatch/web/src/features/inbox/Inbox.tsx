@@ -14,13 +14,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useCredentialRequests } from "../../api/credential-pending";
-import {
-  agentMessageThreadQuery,
-  askThreadQuery,
-  inboxKey,
-  inboxThreadsKey,
-  whoAmIQuery,
-} from "../../api/queries";
+import { askThreadQuery, inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
@@ -83,7 +77,7 @@ import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
-import { commentQuery, messageQuery } from "../refs/reference-target";
+import { commentQuery } from "../refs/reference-target";
 import {
   INBOX_ANSWERED_BY,
   INBOX_GROUP_BYS,
@@ -1887,7 +1881,7 @@ function InboxBody({
   );
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: rowId,
-    itemQuery: inboxItemQuery,
+    itemQuery: listRowItemQuery,
     lists: INBOX_LISTS,
   });
   const listPane = {
@@ -2987,21 +2981,13 @@ function InboxBody({
   );
 }
 
-export function listRowItemQuery(
-  row: InboxListRow,
-  issueKey: string | undefined
-): ItemQuery | undefined {
+export function listRowItemQuery(row: InboxListRow): ItemQuery | undefined {
   if (row.kind === "ask") return askThreadQuery(row.ask.id);
   if (row.kind === "answered") return askThreadQuery(row.answered.id);
   const thread = inboxThreadRow(row.thread);
-  if (thread.kind === "agent") return agentMessageThreadQuery(thread.session.id, thread.thread_id);
   if (thread.kind === "ask") return askThreadQuery(thread.thread_id);
-  if (thread.kind === "comment") return commentQuery(thread.thread_id);
-  if (thread.kind !== "message") return undefined;
-  const key = issueKey ?? thread.issue?.key;
-  return key === undefined ? undefined : messageQuery(key, thread.thread_id);
-}
-
-function inboxItemQuery(row: InboxListRow): ItemQuery | undefined {
-  return listRowItemQuery(row, undefined);
+  if (thread.kind === "agent" || thread.kind === "comment" || thread.kind === "message") {
+    return commentQuery(thread.thread_id);
+  }
+  return undefined;
 }

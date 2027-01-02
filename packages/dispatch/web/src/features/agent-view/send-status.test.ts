@@ -396,7 +396,7 @@ test.each([
   ],
   ["from another agent", [attempt()], reports, { author: { id: "x", kind: "session" } }, {}],
   ["to several agents", [attempt()], reports, { broadcast_id: "b1" }, {}],
-  ["to a role", [attempt()], reports, { target: "role:reviewer" }, {}],
+  ["to a role", [attempt({ target: "role:reviewer" })], reports, {}, {}],
   ["to an agent that does not report", [attempt()], {}, {}, {}],
 ] as const)(
   "a message that no agent reported as saved, %s",
