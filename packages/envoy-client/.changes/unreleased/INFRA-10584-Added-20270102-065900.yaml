@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    The native session's `unsettled()` takes an optional predicate over a message's identity and
+    leaves out a message it matches while no subagent the message was handed on to still holds it,
+    so a host can count the messages it still holds apart from the ones that only wait for the
+    host's next model request.
+time: 2027-01-02T06:59:00Z
+custom:
+    Issue: INFRA-10584

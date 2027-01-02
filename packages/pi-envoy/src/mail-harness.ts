@@ -30,6 +30,7 @@ import {
   STOP_WITHDREW,
   type StoppedUserTurn,
 } from "@legion/pi-shared/stop-told";
+import { dispatchByPerson } from "./card-room";
 import type { CardDelivery, TurnClaim, UnwrittenFrames } from "./unwritten-frames";
 
 type Content = string | readonly ContentBlock[];
@@ -119,7 +120,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     deliverAs: CardDelivery,
     prepare: () => PreparedContent | Promise<PreparedContent>,
     delivery?: DispatchDelivery,
-    begin?: () => Promise<void>
+    begin?: () => Promise<void>,
+    origin?: { readonly topic: string; readonly byPerson: boolean }
   ): Placed<DurableEffect> => {
     let tag: string = randomUUID();
     return place(
@@ -144,7 +146,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           claim,
           delivery,
           false,
-          { tag }
+          { tag, ...origin }
         );
         if (sent === "closed") return;
         work.hand();
@@ -174,7 +176,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         return { content: withLines(content, lines), pictures };
       },
       rendered.delivery,
-      begin
+      begin,
+      { topic: message.subject, byPerson: dispatchByPerson(rendered) }
     );
   };
 

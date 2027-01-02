@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
@@ -13,9 +14,22 @@ import {
   admissionAnswer as answer,
   admissionRequest as request,
 } from "../test/admission-socket-client";
-import { ConfirmedJournal, personMail, sessionMail } from "../test/confirmed-host";
+import {
+  ConfirmedJournal,
+  personMail,
+  RECORDED_SESSION,
+  sessionMail,
+} from "../test/confirmed-host";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
-import { ledgerSeam, rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
+import type { EnvoyModule } from "../test/envoy-module";
+import {
+  createPi,
+  ledgerSeam,
+  rowProbe,
+  sessionContext,
+  settle,
+  useExtensionHarness,
+} from "../test/extension-harness";
 import {
   inRow,
   response as jsonResponse,
@@ -30,6 +44,7 @@ useExtensionHarness();
 const socketScratch = temporaryDirectories("admit", {
   root: socketRoot("admission test", (root) => socketPathRefusal(join(root, "admit-XXXXXX", "s"))),
 });
+const fanoutScratch = temporaryDirectories("fanout");
 
 const ended: (() => void)[] = [];
 afterEach(() => {
@@ -819,4 +834,274 @@ describe("on Envoy's native path", () => {
       expect(host.shown("words moved")).toHaveLength(1);
     })
   );
+
+  test(
+    "inert cards that wait for a model request keep no idle session busy, and only a sent request frees room for more",
+    withAdmissionSocket(async (socket) => {
+      const { host, envoy } = await startAdmitted("inert-room");
+      expect((await request(socket, "status")).turn_running).toBe(false);
+      const names = Array.from(
+        { length: 82 },
+        (_, n) => `inert-room-${String(n).padStart(3, "0")}`
+      );
+      const payload = JSON.stringify("x".repeat(64_000));
+      for (const name of names) {
+        const raw = sessionMail(name, { source: "github", source_session: undefined, payload });
+        void envoy.library.give(name, raw, { mail: { handled_elsewhere: "yes" } });
+        await until(
+          `the hand-over of ${name}`,
+          rowProbe(() =>
+            host
+              .journal()
+              .rows.some(
+                (row) =>
+                  row.type === "custom" &&
+                  JSON.stringify(row).includes('"kind":"hand-over"') &&
+                  JSON.stringify(row).includes(`evt-${name}"`)
+              )
+          )
+        );
+      }
+      await settle();
+      const shownBytes = () =>
+        names.flatMap((name) =>
+          host.shown(`evt-${name}`).map(({ content }) => Buffer.byteLength(content))
+        );
+      const sum = (bytes: readonly number[]) => bytes.reduce((total, size) => total + size, 0);
+      const first = shownBytes();
+      expect(sum(first)).toBeLessThanOrEqual(131_072);
+      expect(first.length).toBeGreaterThan(1);
+      expect(first.length).toBeLessThan(names.length);
+
+      const running: boolean[] = [];
+      for (let beat = 0; beat < 4; beat++) {
+        await host.beat();
+        running.push((await request(socket, "status")).turn_running);
+      }
+      expect(running).toEqual([false, false, false, false]);
+      expect((await request(socket, "close")).turn_running).toBe(false);
+      await request(socket, "open");
+      expect(shownBytes()).toEqual(first);
+
+      for (let run = 0; run < 2; run++) {
+        await host.startTurn("not sent");
+        await host.abortTurn();
+        await host.beat();
+      }
+      expect(shownBytes()).toEqual(first);
+
+      await host.startTurn();
+      await host.endTurn();
+      await host.beat();
+      const second = shownBytes().slice(first.length);
+      expect(second.length).toBeGreaterThan(0);
+      expect(sum(second)).toBeLessThanOrEqual(131_072);
+      expect((await request(socket, "status")).turn_running).toBe(false);
+    })
+  );
+
+  for (const backlog of [0, 65]) {
+    test(
+      `a message waiting for its save keeps an idle session busy beside ${backlog} inert cards`,
+      withAdmissionSocket(async (socket) => {
+        const { host, envoy } = await startAdmitted(`inert-beside-${backlog}`);
+        const payload = JSON.stringify("x".repeat(64_000));
+        const handOver = (name: string) => (row: { readonly type?: unknown }) =>
+          row.type === "custom" &&
+          JSON.stringify(row).includes('"kind":"hand-over"') &&
+          JSON.stringify(row).includes(`evt-${name}"`);
+        for (let n = 0; n < backlog; n++) {
+          const name = `inert-beside-${String(n).padStart(3, "0")}`;
+          const raw = sessionMail(name, { source: "github", source_session: undefined, payload });
+          void envoy.library.give(name, raw, { mail: { handled_elsewhere: "yes" } });
+          await until(
+            `the hand-over of ${name}`,
+            rowProbe(() => host.journal().rows.some(handOver(name)))
+          );
+        }
+        await settle();
+        expect((await request(socket, "status")).turn_running).toBe(false);
+
+        const label = "normal-unsaved-card";
+        const isLabel = handOver(label);
+        host.journal().hold(isLabel);
+        try {
+          const raw = sessionMail(label, { source: "github", source_session: undefined, payload });
+          const word = envoy.library.give(label, raw);
+          await until(
+            "the card's hand-over to wait for its save",
+            rowProbe(() => host.journal().waiting().some(isLabel))
+          );
+          expect(host.shown(`evt-${label}`)).toHaveLength(0);
+          expect((await request(socket, "status")).turn_running).toBe(true);
+          host.journal().release();
+          await settled("the word on the card", word);
+        } finally {
+          host.journal().release();
+        }
+      })
+    );
+  }
+
+  for (const [budgetFull, childStep] of [
+    [false, "handed"],
+    [true, "handed"],
+    [true, "saving"],
+    [true, "cleared"],
+  ] as const) {
+    const step = {
+      handed: "has the card unwritten",
+      saving: "saves its line",
+      cleared: "drops the card at a clear, until the clear",
+    }[childStep];
+    test(
+      `a shared frame whose child ${step} keeps an idle session busy${budgetFull ? " when the parent's inert room is full" : ""}`,
+      withAdmissionSocket(async (socket) => {
+        const folder = fanoutScratch();
+        writeFileSync(join(folder, `${RECORDED_SESSION}.jsonl`), "");
+        mkdirSync(join(folder, RECORDED_SESSION));
+        const childFile = join(folder, RECORDED_SESSION, "Child.jsonl");
+        writeFileSync(childFile, "");
+        const { host, envoy } = await start(
+          `shared-${childStep}-${budgetFull}`,
+          new StandInEnvoy(),
+          {
+            sessionDirectory: folder,
+            pendingWork: idleWork,
+          }
+        );
+        const subject = "notifications.github.acme.widgets.pr.42.checks";
+        const pending: {
+          readonly details?: { readonly subagentIdentity?: { eventId?: string } };
+        }[] = [];
+        const rows: unknown[] = [];
+        const gate = Promise.withResolvers<void>();
+        let isSaving = false;
+        const child = createPi();
+        const base = sessionContext("ses_fanout_child");
+        const context = Object.assign(base, {
+          pendingWork: idleWork,
+          sessionManager: {
+            ...base.sessionManager,
+            getSessionFile: () => childFile,
+            getEntries: () => [...child.entries, ...rows],
+            getBranch: () => [...child.entries, ...rows],
+            flushSyncThenConfirm: async () => {
+              if (rows.length === 0) return;
+              isSaving = true;
+              await gate.promise;
+            },
+          },
+        });
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?fanout-child");
+        await envoyExtension({
+          ...child.pi,
+          sendMessage: (message) => {
+            const shown = message as (typeof pending)[number];
+            if (shown.details?.subagentIdentity !== undefined) pending.push(shown);
+          },
+        });
+        await child.handlers.get("session_start")?.({}, context);
+        const handOver = (name: string) => (row: { readonly type?: unknown }) =>
+          row.type === "custom" &&
+          JSON.stringify(row).includes('"kind":"hand-over"') &&
+          JSON.stringify(row).includes(`evt-${name}"`);
+        const payload = JSON.stringify("x".repeat(64_000));
+        try {
+          expect((await host.follow(subject)).isError).toBeFalsy();
+          const follow = child.tools.find(({ name }) => name === "envoy_subscribe");
+          const followed = await follow?.execute(
+            "",
+            { topics: [subject] },
+            undefined,
+            undefined,
+            context
+          );
+          expect(followed?.isError).toBeFalsy();
+          let passive = 0;
+          for (let n = 0; budgetFull && passive === 0 && n < 65; n++) {
+            const name = `inert-fill-${String(n).padStart(3, "0")}`;
+            const raw = sessionMail(name, { source: "github", source_session: undefined, payload });
+            void envoy.library.give(name, raw, { mail: { handled_elsewhere: "yes" } });
+            await until(
+              `the hand-over of ${name}`,
+              rowProbe(() => host.journal().rows.some(handOver(name)))
+            );
+            await settle();
+            if (host.shown(`evt-${name}`).length === 0) passive += 1;
+          }
+          expect(passive).toBe(budgetFull ? 1 : 0);
+          expect((await request(socket, "status")).turn_running).toBe(false);
+
+          const label = `shared-${childStep}`;
+          const raw = sessionMail(label, {
+            source: "github",
+            source_session: undefined,
+            payload,
+            topic: subject,
+          });
+          let wire = "pending";
+          void envoy.library
+            .give(label, raw, { mail: { handled_elsewhere: "yes" } })
+            .then((answer) => {
+              wire = answer;
+            });
+          await until(
+            "the child to be handed the card",
+            rowProbe(() =>
+              pending.some(({ details }) => details?.subagentIdentity?.eventId === `evt-${label}`)
+            )
+          );
+          await until(
+            `the hand-over of ${label}`,
+            rowProbe(() => host.journal().rows.some(handOver(label)))
+          );
+          if (childStep === "saving") {
+            for (const message of pending) {
+              rows.push({ type: "custom_message", ...message });
+              await child.handlers.get("message_end")?.(
+                { message: { role: "custom", ...message } },
+                context
+              );
+            }
+            await until(
+              "the child's save to start",
+              rowProbe(() => isSaving)
+            );
+          }
+          const status = await request(socket, "status");
+          const closed = await request(socket, "close");
+          await request(socket, "open");
+          expect(wire).toBe("pending");
+          expect(status.turn_running).toBe(true);
+          expect(closed.turn_running).toBe(true);
+          if (childStep === "cleared") {
+            pending.splice(0);
+            rows.push({
+              type: "reset_boundary",
+              id: "child-reset-1",
+              parentId: null,
+              timestamp: new Date().toISOString(),
+            });
+            await child.handlers.get("session_clear")?.({}, context);
+            const answer = {
+              role: "assistant",
+              content: [{ type: "text", text: "A later answer in the same child." }],
+              stopReason: "stop",
+            };
+            rows.push({ type: "message", message: answer });
+            await child.handlers.get("message_end")?.({ message: answer }, context);
+            for (let n = 0; n < 30; n++) await settle();
+            expect((await request(socket, "status")).turn_running).toBe(false);
+            expect(wire).toBe("not-now");
+            expect((await request(socket, "close")).turn_running).toBe(false);
+            await request(socket, "open");
+          }
+        } finally {
+          gate.resolve();
+          await child.handlers.get("session_shutdown")?.({}, context);
+        }
+      })
+    );
+  }
 });
