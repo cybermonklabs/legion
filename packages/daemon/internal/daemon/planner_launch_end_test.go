@@ -45,20 +45,7 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession(t *testing.T
 
 func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *testing.T) {
 	t.Parallel()
-	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
-		tune := r.tune
-		r.tune = func(o *overrides) {
-			if tune != nil {
-				tune(o)
-			}
-			r.rt.OnSpawn = func(ctx context.Context) error {
-				if _, task := taskLaunchFrom(ctx); task {
-					return runtime.ErrNoProcessStarted
-				}
-				return nil
-			}
-		}
-	})
+	r, client := newConfiguredAttestationRig(t, refuseTaskSpawns)
 	approveTypedPlan(r)
 	planner := awaitPlannerLaunch(r, client, "default/planner", "default", false)
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
@@ -70,6 +57,46 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *t
 		saved.ScopeEnd == nil || saved.ScopeEnd.Kind != "not_started" || !saved.ScopeEnd.At.Equal(*ended.ScopeEndedAt) ||
 		saved.ExecutionEndedAt != nil {
 		t.Fatalf("Dispatch holds the planner's launch as %+v, the daemon as %+v, want the no-start the daemon recorded", ended, saved)
+	}
+}
+
+func TestAPlanWithoutThePlannerRetiresThePlannerLaunchAnOlderDaemonEndedWithNoObservedTime(t *testing.T) {
+	t.Parallel()
+	r, client := newConfiguredAttestationRig(t, refuseTaskSpawns)
+	approveTypedPlan(r)
+	planner := awaitPlannerLaunch(r, client, "default/planner", "default", false)
+	binding := savedPlannerLaunch(r, planner).BindingID
+	tag, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set ended_at = statement_timestamp(), process_generation = 0, prepared_pod = null
+		where binding_id = $1::uuid and session = '' and ended_at is null and execution_ended_at is null and scope_end is null`, binding)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("end the planner's launch as an older daemon did at a checkout mismatch: %d rows, %v", tag.RowsAffected(), err)
+	}
+	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
+		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
+	}
+	ended := awaitPlannerLaunchEnd(r, client, planner)
+	if !ended.Retired || ended.EndResult != "" || ended.EndedAt != nil || ended.ScopeEndedAt != nil {
+		t.Fatalf("Dispatch holds the planner's launch as %+v, want it retired with no end", ended)
+	}
+	var queued int
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from outbox where kind = $1 and payload->'execution'->>'binding_id' = $2`,
+		string(record.OutboxKindTaskLaunchExecution), binding).Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("the daemon queued %d ends of the planner's launch (%v), want none: it has no observed end time", queued, err)
+	}
+}
+
+func refuseTaskSpawns(r *tasksRig) {
+	tune := r.tune
+	r.tune = func(o *overrides) {
+		if tune != nil {
+			tune(o)
+		}
+		r.rt.OnSpawn = func(ctx context.Context) error {
+			if _, task := taskLaunchFrom(ctx); task {
+				return runtime.ErrNoProcessStarted
+			}
+			return nil
+		}
 	}
 }
 

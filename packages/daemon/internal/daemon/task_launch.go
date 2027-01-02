@@ -1926,9 +1926,6 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 	var retired []claim.TaskLaunch
 	for _, launch := range local {
 		gone, err := w.endGrantLaunch(ctx, launch)
-		if err == nil && !gone {
-			gone, err = w.retireUnrecordedTaskEnd(ctx, launch)
-		}
 		if err != nil {
 			return nil, err
 		}
@@ -1937,23 +1934,6 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 		}
 	}
 	return retired, nil
-}
-
-func (w *workflowRuntime) retireUnrecordedTaskEnd(ctx context.Context, launch store.SavedTaskLaunch) (bool, error) {
-	if isOutsideTaskLaunch(launch) {
-		return false, nil
-	}
-	saved, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
-	if err != nil {
-		return false, err
-	}
-	if saved.EndedAt == nil || saved.Session != "" || saved.ExecutionEndedAt != nil || saved.ScopeEnd != nil {
-		return false, nil
-	}
-	if _, open, err := w.openDispatchTaskLaunch(ctx, saved); err != nil || !open {
-		return false, err
-	}
-	return w.retireTaskLaunchInDispatch(ctx, saved)
 }
 
 func (w *workflowRuntime) closedTaskGrantWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (string, error) {
