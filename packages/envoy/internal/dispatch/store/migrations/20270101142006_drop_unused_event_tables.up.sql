@@ -20,3 +20,5 @@ drop table public.merge_bot_runner_event_positions;
 -- legion-envoy-v79.0.0 stopped using ci_loss_interior_scan.
 -- squawk-ignore ban-drop-table
 drop table public.ci_loss_interior_scan;
+drop table public.doc_conditional_edit_queue;
+drop table public.ci_workflow_jobs cascade;

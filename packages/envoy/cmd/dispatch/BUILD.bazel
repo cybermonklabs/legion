@@ -2557,6 +2557,213 @@ dispatch_build_test(
 
 # keep
 dispatch_build_test(
+    name = "zz_tester_conversation_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 1500,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestZZTesterAConversationFileMovesInOneStep",
+)
+
+# keep
+dispatch_build_test(
+    name = "zz_tester_locks_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 1500,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestZZTesterTablesGoUnderHeldLocks",
+)
+
+# keep
+dispatch_build_test(
+    name = "zz_tester_killed_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 1500,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestZZTesterAMigrateStepKilledHalfWay",
+)
+
+# keep
+dispatch_build_test(
+    name = "zz_tester_read_token_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 1500,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestZZTesterAReadOnlyTokenWritesNowhere",
+)
+
+# keep
+dispatch_build_test(
+    name = "zz_tester_fresh_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 1500,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestZZTesterANewDatabaseMovesADocument",
+)
+
+# keep
+dispatch_build_test(
+    name = "zz_tester_keyfill_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 1500,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestZZTesterKeyFillOfAnEarlierBuildAfterTheDrop",
+)
+
+# keep
+dispatch_build_test(
+    name = "zz_tester_runningfill_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 1500,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestZZTesterTheChangeMeetsARunningKeyFill",
+)
+
+# keep
+dispatch_build_test(
+    name = "zz_tester_threewaits_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 1500,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestZZTesterThreeWindowsInARow",
+)
+
+# keep
+dispatch_build_test(
+    name = "zz_tester_events_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 1500,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestZZTesterGitHubEventsAfterTheDrop",
+)
+
+# keep
+dispatch_build_test(
     name = "dispatch_previous_schema_test",
     size = "small",
     builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
