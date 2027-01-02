@@ -6,9 +6,14 @@ import "time"
 // whole scope, which are the bucket the window is divided into, in milliseconds, how many buckets
 // it holds, the totals over every issue of the scope, and the density, which is the activity of
 // the whole scope in each bucket. Every row of the page counts its activity in those buckets. The
-// totals and the density are the same on every page of one scope and window. Every other reader
-// leaves it nil, and the answer leaves it out.
+// totals and the density are the same on every page of one scope and window. ObservedAt is the
+// cut every figure of the answer is read through: a reader of the issue's roles, a role's
+// sessions, the issue's marks or a session's detail passes it back as cut, so that what the row
+// opens agrees with the row. Coverage holds the claim of each source the answer read. Every other
+// reader leaves it nil, and the answer leaves it out.
 type TimelinePage struct {
+	ObservedAt     time.Time        `json:"observed_at"`
+	Coverage       []Coverage       `json:"coverage" nullable:"false"`
 	BucketMs       int64            `json:"bucket_ms"`
 	Buckets        int              `json:"buckets"`
 	Totals         TimelineTotals   `json:"totals"`

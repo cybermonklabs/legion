@@ -13,6 +13,7 @@ import (
 // role and the hours measure all of their sessions, on every page. Where the store cannot prove
 // which sessions worked on the issue, Items is empty and Total is null beside an Unknown.
 type IssueRoles struct {
+	ObservedAt        time.Time           `json:"observed_at"`
 	Items             []RoleRow           `json:"items" nullable:"false"`
 	Total             *int                `json:"total"`
 	TotalUnknown      *activity.Unknown   `json:"total_unknown"`
@@ -70,6 +71,7 @@ type AgentHours struct {
 // then by host and session ID; Total over every such session; and the bucket the window is divided
 // into. A role with no session of the issue in the window is refused, not answered empty.
 type RoleSessions struct {
+	ObservedAt   time.Time           `json:"observed_at"`
 	Items        []RoleSession       `json:"items" nullable:"false"`
 	Total        *int                `json:"total"`
 	TotalUnknown *activity.Unknown   `json:"total_unknown"`
@@ -120,14 +122,15 @@ type CutCoverage struct {
 // session ID, by time and then identity, and Total over every such event. A lane of the Timeline
 // draws at most one of them in each bucket; a reader opens this list to see the others.
 type IssueMarks struct {
-	Items     []activity.TimelineMark `json:"items" nullable:"false"`
-	Total     int                     `json:"total"`
-	Limit     int                     `json:"limit"`
-	Offset    int                     `json:"offset"`
-	Window    activity.Window         `json:"window"`
-	BucketMs  int64                   `json:"bucket_ms"`
-	Buckets   int                     `json:"buckets"`
-	Telemetry activity.Telemetry      `json:"telemetry"`
+	ObservedAt time.Time               `json:"observed_at"`
+	Items      []activity.TimelineMark `json:"items" nullable:"false"`
+	Total      int                     `json:"total"`
+	Limit      int                     `json:"limit"`
+	Offset     int                     `json:"offset"`
+	Window     activity.Window         `json:"window"`
+	BucketMs   int64                   `json:"bucket_ms"`
+	Buckets    int                     `json:"buckets"`
+	Telemetry  activity.Telemetry      `json:"telemetry"`
 }
 
 // ReasonSessionNotInScope is the reason of a figure of a session below this one that no issue of

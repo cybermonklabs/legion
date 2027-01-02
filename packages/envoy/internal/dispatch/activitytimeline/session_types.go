@@ -7,6 +7,13 @@
 // activity: a figure that is not known is null beside an Unknown that says why, never 0; the
 // window is half-open and at most activity.MaxWindow; the viewer's access is read again before
 // each further read of the store and before the answer.
+//
+// The reads that a row of the Timeline opens (an issue's roles, a role's sessions, an issue's
+// marks and a session's detail) take the query keys from, to and root of the Timeline, and cut,
+// the ObservedAt of the Timeline answer whose row they open; without cut they read through the
+// request's own clock. Each answers the cut it read through as ObservedAt, and a cut after the
+// request's clock is refused. A session whose rows the store replaced or still loads after the
+// cut carries a CutCoverage that says so, as the prototype's generations did.
 package activitytimeline
 
 import (
@@ -16,6 +23,11 @@ import (
 )
 
 const (
+	// ReachLink is the Reach of a session that a link of an issue of the scope ties.
+	ReachLink = "link"
+	// ReachVisit is the Reach of a session that no link ties and a stage visit of an issue of the
+	// scope names.
+	ReachVisit = "visit"
 	// IncludeToolCalls asks the session reader for the session's tool calls.
 	IncludeToolCalls = "tool_calls"
 	// IncludeIntervals asks the session reader for the session's time by activity.
@@ -30,11 +42,16 @@ const (
 // SessionDetail is the activity of one session inside the window: who it is, the issues of the
 // viewer's scope it is tied to, the sessions below it, the time it spent, and the parts the
 // request asked for. A part the request did not ask for is null; a part the store cannot give is
-// an empty list beside an Unknown of the same name. A session that the viewer reaches through no
-// issue of a scope it reads is refused, never answered in part.
+// an empty list beside an Unknown of the same name. The viewer reaches a session through a link
+// of an issue of its scope, or through a stage visit of such an issue inside the window that
+// names the session when no link ties it; Reach says which, and Issues holds those issues. A
+// session that the viewer reaches neither way is refused, never answered in part. ObservedAt is
+// the cut the answer is read through, the request's cut or else its clock.
 type SessionDetail struct {
 	Host               string              `json:"host"`
 	SessionID          string              `json:"session_id"`
+	Reach              string              `json:"reach" enum:"link,visit"`
+	ObservedAt         time.Time           `json:"observed_at"`
 	ParentSession      *string             `json:"parent_session"`
 	Role               *string             `json:"role"`
 	WorkerRole         string              `json:"worker_role"`
