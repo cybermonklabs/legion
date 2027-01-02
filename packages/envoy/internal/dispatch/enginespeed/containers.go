@@ -191,7 +191,7 @@ func (s *subject) afterAList(block int, next *pmdoc.Node) bool {
 
 // changeInside makes a change of a typed block in the blocks of it that the change touches.
 func changeInside(engine *mdengine.Engine, op string, given blockGiven, notes []string, c *clock) (writtenBlock, bool) {
-	if given.change.Uncut {
+	if given.change.uncut {
 		return writtenBlock{}, false
 	}
 	h := holderOf(engineReader{engine}, given.block, given.text, notes)

@@ -18,12 +18,24 @@ import (
 
 type changedBlock struct {
 	Block     json.RawMessage `json:"block"`
-	Markdown  string          `json:"markdown"`
 	Changes   []oneChange     `json:"changes"`
 	Footnotes []string        `json:"footnotes,omitempty"`
-	Uncut     bool            `json:"uncut,omitempty"`
-	PieceOnly bool            `json:"pieceOnly,omitempty"`
 	Inside    *inside         `json:"inside,omitempty"`
+
+	// uncut asks for the whole block, and piecesOnly for nothing if no windows hold the changes.
+	uncut      bool
+	piecesOnly bool
+}
+
+// ask adds a change of a block to the request: as the tree and the new words, or as the new text.
+func (r *request) ask(op string, block *pmdoc.Node, text string, change changedBlock) {
+	if op == "upload blocks" {
+		r.Op = "upload"
+		r.Parts = append(r.Parts, part{Markdown: changedText(text, change.Changes), Footnotes: change.Footnotes, Inside: change.Inside})
+		return
+	}
+	r.Op, change.Block = op, blockJSON(block)
+	r.Blocks = append(r.Blocks, change)
 }
 
 // ends is where the first of the changes starts and the last one ends.
@@ -44,19 +56,6 @@ var (
 	errReadsOtherwise = errors.New("the engine's text reads back otherwise")
 	errSeveralBlocks  = errors.New("the engine answers several blocks for one")
 )
-
-type rangeOf struct {
-	From int `json:"from"`
-	To   int `json:"to"`
-}
-
-type cutPiece struct {
-	Start    int               `json:"start"`
-	Inner    rangeOf           `json:"inner"`
-	Written  rangeOf           `json:"written"`
-	Markdown string            `json:"markdown"`
-	Content  []json.RawMessage `json:"content"`
-}
 
 func blockJSON(block *pmdoc.Node) json.RawMessage {
 	out, err := pmdoc.ValidDocument{}.BlockJSON(block)
@@ -293,43 +292,37 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 		first   int
 	}
 	shares := make([]share, len(given))
-	r := request{Op: op}
+	out, failures := make([]writtenBlock, len(given)), make([]error, len(given))
+	r, asked := request{}, 0
 	c.part("find the windows", func() {
 		for index, one := range given {
-			shares[index] = share{windowsOf(one, op), len(r.Blocks)}
+			shares[index] = share{windowsOf(one, op), asked}
 			for _, w := range shares[index].windows {
-				r.Blocks = append(r.Blocks, w.given(one))
+				paragraph, text := w.cut(one.text)
+				own := &inside{Starts: w.starts, Ends: w.ends, Nested: w.nested, Cell: w.p.inCell, Markdown: text, Signs: w.signs, Marks: w.marks}
+				if op == "upload blocks" {
+					own.Block = blockJSON(paragraph)
+				}
+				r.ask(op, paragraph, text, changedBlock{Changes: w.changes, Footnotes: one.change.Footnotes, Inside: own})
 			}
-			if shares[index].windows == nil {
-				r.Blocks = append(r.Blocks, one.handed())
-			}
+			asked += len(shares[index].windows)
 		}
 	})
-	got, err := askChanged(engine, r, c)
-	if err != nil {
-		return nil, nil, err
-	}
-	out, failures := make([]writtenBlock, len(given)), make([]error, len(given))
 	var again []int
+	var got []writtenPart
+	if asked > 0 {
+		var err error
+		if got, err = askChanged(engine, r, c); err != nil {
+			return nil, nil, err
+		}
+	}
 	c.part("place", func() {
 		for index, one := range given {
 			own := shares[index]
-			answered := got[own.first]
-			if own.windows != nil {
-				answered = writtenPart{Same: true}
-				for at, w := range own.windows {
-					part := got[own.first+at]
-					if len(part.Pieces) != 1 {
-						answered.Pieces = nil
-						break
-					}
-					answered.Pieces = append(answered.Pieces, w.moved(part.Pieces[0]))
-				}
-			}
-			switch {
-			case len(answered.Pieces) > 0 || own.windows == nil && !one.change.PieceOnly:
-				out[index], failures[index] = one.placed(answered)
-			case !one.change.PieceOnly:
+			answered := got[min(own.first, len(got)):min(own.first+len(own.windows), len(got))]
+			if len(own.windows) > 0 && !slices.ContainsFunc(answered, func(part writtenPart) bool { return !part.Same }) {
+				out[index] = one.withWindows(own.windows, answered)
+			} else if !one.change.piecesOnly {
 				again = append(again, index)
 			}
 		}
@@ -337,30 +330,25 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 	if len(again) == 0 {
 		return out, failures, nil
 	}
-	c.count("asked again")
-	r.Blocks = nil
+	if asked > 0 {
+		c.count("asked again")
+	}
+	r = request{}
 	c.part("hand over", func() {
 		for _, index := range again {
-			r.Blocks = append(r.Blocks, given[index].handed())
+			r.ask(op, given[index].block, given[index].text, given[index].change)
 		}
 	})
-	got, err = askChanged(engine, r, c)
+	got, err := askChanged(engine, r, c)
 	if err != nil {
 		return nil, nil, err
 	}
 	c.part("place", func() {
 		for at, index := range again {
-			out[index], failures[index] = given[index].placed(got[at])
+			out[index], failures[index] = placed(got[at])
 		}
 	})
 	return out, failures, nil
-}
-
-// handed is the change with its whole block.
-func (g blockGiven) handed() changedBlock {
-	out := g.change
-	out.Block, out.Markdown = blockJSON(g.block), g.text
-	return out
 }
 
 func askChanged(engine *mdengine.Engine, r request, c *clock) ([]writtenPart, error) {
@@ -383,43 +371,27 @@ func askChanged(engine *mdengine.Engine, r request, c *clock) ([]writtenPart, er
 	return got.Parts, nil
 }
 
-func (g blockGiven) placed(written writtenPart) (writtenBlock, error) {
-	out := writtenBlock{}
+func placed(written writtenPart) (writtenBlock, error) {
 	if !written.Same {
-		return out, errReadsOtherwise
+		return writtenBlock{}, errReadsOtherwise
 	}
-	if len(written.Pieces) == 0 {
-		blocks := blocksOf(written.Content)
-		if len(blocks) != 1 {
-			return out, errSeveralBlocks
-		}
-		out.block, out.text = blocks[0], written.Markdown
-		return out, nil
+	blocks := blocksOf(written.Content)
+	if len(blocks) != 1 {
+		return writtenBlock{}, errSeveralBlocks
 	}
-	out.cut, out.pieces, out.block = true, len(written.Pieces), g.block
-	changes := make([]oneChange, len(written.Pieces))
-	for index, p := range slices.Backward(written.Pieces) {
-		changes[index] = oneChange{p.Written.From, p.Written.To, p.Markdown}
-		out.block = replaceInline(out.block, p.Start, p.Inner.From, p.Inner.To, inlineOf(p.Content))
-	}
-	out.text = changedText(g.text, changes)
-	return out, nil
+	return writtenBlock{block: blocks[0], text: written.Markdown}, nil
 }
 
-func inlineOf(content []json.RawMessage) []*pmdoc.Node {
-	if len(content) == 0 {
-		return nil
+// withWindows puts what the engine answers for each window in its place.
+func (g blockGiven) withWindows(windows []*window, written []writtenPart) writtenBlock {
+	out := writtenBlock{cut: true, pieces: len(windows), block: g.block}
+	changes := make([]oneChange, len(windows))
+	for index, w := range slices.Backward(windows) {
+		changes[index] = oneChange{w.written.from, w.written.to, written[index].Markdown}
+		out.block = replaceInline(out.block, w.p.start, w.inner.from, w.inner.to, blocksOf(written[index].Content)[0].Children)
 	}
-	var paragraph strings.Builder
-	paragraph.WriteString(`{"type":"paragraph","content":[`)
-	for index, node := range content {
-		if index > 0 {
-			paragraph.WriteByte(',')
-		}
-		paragraph.Write(node)
-	}
-	paragraph.WriteString("]}")
-	return blocksOf([]json.RawMessage{json.RawMessage(paragraph.String())})[0].Children
+	out.text = changedText(g.text, changes)
+	return out
 }
 
 func toUnits(text string, at int) int {
@@ -487,7 +459,9 @@ var typedKinds = []struct {
 }
 
 func (w *writer) newText() string {
-	switch w.random.IntN(17) {
+	switch w.random.IntN(21) {
+	case 17, 18, 19, 20:
+		return closingAlone[w.random.IntN(len(closingAlone))]
 	case 0, 1, 2:
 		return w.word()
 	case 3, 4:
@@ -518,6 +492,13 @@ func (w *writer) newText() string {
 		return oddWords[w.random.IntN(len(oddWords))]
 	}
 }
+
+// openAlone and closingAlone are signs that are nothing by themselves, for a stored text and for a
+// change of it.
+var (
+	openAlone    = []string{"[gate", "<b gate", "<gate", "~gate", "~5", "~~gate", "*gate", "**gate", "_gate", "`gate", "gate*", "gate~", "gate~~", "gate]", "gate](u)", "![gate", ":x[gate", "a*b", "\"<"}
+	closingAlone = []string{"road](https://example.com/u)", " road>", "road~", "road~~", "road*", "road**", "road_", "road`", "\">", " -> ", "a*b", "a**b**", "a~~b~~", " `road` ", " ~5 ", " gone~ ", " *road", " ~road", " ~~road", " [road", " <road", "a~b"}
+)
 
 // openAndClose are texts of which one opens what the other closes, each of them nothing by itself.
 var openAndClose = [][2]string{
@@ -554,23 +535,103 @@ func (w *writer) changesIn(within span) []oneChange {
 	return out
 }
 
+// withLoneSigns puts a few lone signs between the words of a text.
+func (w *writer) withLoneSigns(text string) string {
+	for range 1 + w.random.IntN(2) {
+		at := w.random.IntN(len(text))
+		if blank := strings.IndexByte(text[at:], ' '); blank > 0 && !strings.Contains(text[max(at+blank-3, 0):at+blank], "\n") {
+			at += blank
+			text = text[:at] + " " + openAlone[w.random.IntN(len(openAlone))] + text[at:]
+		}
+	}
+	return text
+}
+
+// misplace moves a border of a window by a few letters, on both sides alike or not.
+func (w *writer) misplace(at border, flat, text string) border {
+	by := w.random.IntN(41) - 20
+	moved := border{at.inner + by, at.written + by}
+	if w.random.IntN(3) == 0 {
+		moved.written += w.random.IntN(21) - 10
+	}
+	moved.inner, moved.written = min(max(moved.inner, 0), len(flat)-1), min(max(moved.written, 0), len(text)-1)
+	if w.random.IntN(3) > 0 {
+		if blank := strings.IndexByte(flat[moved.inner:], ' '); blank >= 0 {
+			moved.inner += blank
+		}
+		if blank := strings.IndexByte(text[moved.written:], ' '); blank >= 0 {
+			moved.written += blank
+		}
+	}
+	for moved.inner > 0 && !utf8.RuneStart(flat[moved.inner]) {
+		moved.inner--
+	}
+	for moved.written > 0 && !utf8.RuneStart(text[moved.written]) {
+		moved.written--
+	}
+	return moved
+}
+
+// misplaced moves the borders of the edges, and says whether the change of the tree or of the text
+// still stands between them.
+func (w *writer) misplaced(e *edges, text string, change span, upload bool) bool {
+	if !e.starts {
+		e.first = w.misplace(e.first, e.p.flat, text)
+	}
+	if !e.ends {
+		e.last = w.misplace(e.last, e.p.flat, text)
+	}
+	if e.first.inner > e.last.inner || e.first.written > e.last.written {
+		return false
+	}
+	if upload {
+		return e.first.written < change.from && change.to <= e.last.written
+	}
+	return e.first.inner < change.from && change.to <= e.last.inner
+}
+
 // compareBlocks changes generated blocks at any place, inside marks too, and holds what the engine
-// answers from a piece against what it answers from the whole block.
-func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int) {
+// answers from a piece against what it answers from the whole block. Half of the blocks are stored in
+// the Go copy's spelling. If moved, the borders of the windows are put where they do not belong.
+func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, moved bool) {
 	holdersFrom, windowsFrom = 1, 1
 	w := &writer{random: rand.New(rand.NewPCG(seed, 11))}
+	if moved {
+		moveBorders = w.misplaced
+	}
+	canonical := func(text string, footnotes []string) (writtenBlock, error) {
+		got, err := ask(engine, request{Op: "upload", Parts: []part{{Markdown: text, Footnotes: footnotes}}})
+		if err != nil {
+			return writtenBlock{}, err
+		}
+		return placed(got.Parts[0])
+	}
 	type tally struct{ changes, cut, several, differ, refused int }
 	tallies := map[string]*tally{}
 	notes := []string{"note"}
 	type refusal struct{ refused, goTakes int }
 	refusals := map[string]*refusal{}
 	for range count {
-		got, err := ask(engine, request{Op: "upload", Parts: []part{{Markdown: w.richBlock(), Footnotes: notes}}})
-		if err != nil || len(got.Parts[0].Content) != 1 || !got.Parts[0].Same {
+		made := w.richBlock()
+		if w.random.IntN(3) > 0 {
+			made = w.withLoneSigns(made)
+		}
+		first, err := canonical(made, notes)
+		if err != nil {
 			continue
 		}
-		text := got.Parts[0].Markdown
-		block := blocksOf(got.Parts[0].Content)[0]
+		text, block, goSpelled := first.text, first.block, w.random.IntN(2) == 0
+		if goSpelled {
+			spelled := goReader{}.read(text+"\n\n[^note]: z", newClock())
+			if spelled.err != nil || len(spelled.texts) != 2 {
+				continue
+			}
+			text = spelled.texts[0]
+			again, err := canonical(text, notes)
+			if err != nil || !again.block.Equal(block) {
+				continue
+			}
+		}
 		for _, op := range []string{"edit blocks", "upload blocks"} {
 			for range 6 {
 				within := span{0, len(text)}
@@ -600,6 +661,9 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int) {
 				if strings.Contains(text, "[^note]") || strings.Contains(fmt.Sprint(change.Changes), "[^") {
 					key += ", with a footnote"
 				}
+				if goSpelled {
+					key += ", Go's spelling"
+				}
 				if call := strings.Index(text, "[^note]"); op == "upload blocks" && call >= 0 && w.random.IntN(6) == 0 {
 					change.Changes = []oneChange{{toUnits(text, call), toUnits(text, call+len("[^note]")), ""}}
 				}
@@ -613,7 +677,7 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int) {
 					t.changes++
 					continue
 				}
-				change.Uncut = true
+				change.uncut = true
 				whole, wholeErr := changeBlock(engine, op, block, text, change, newClock())
 				t.changes++
 				if cutErr != nil && wholeErr != nil {
@@ -637,8 +701,15 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int) {
 				if cut.pieces > 1 {
 					t.several++
 				}
-				if cutErr == nil && wholeErr == nil && whole.text == cut.text && whole.block.Equal(cut.block) {
-					continue
+				if cutErr == nil && wholeErr == nil {
+					same := cut.text == whole.text
+					if goSpelled {
+						as, err := canonical(cut.text, notes)
+						same = err == nil && as.text == whole.text && as.block.Equal(whole.block)
+					}
+					if same && whole.block.Equal(cut.block) {
+						continue
+					}
 				}
 				t.differ++
 				if t.differ <= show {

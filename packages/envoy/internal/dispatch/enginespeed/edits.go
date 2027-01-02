@@ -129,7 +129,7 @@ func (s *subject) changeOf(ch change, uncut bool) changedBlock {
 	for _, child := range block.Children {
 		if at := strings.Index(child.Text, ch.find); at >= 0 && len(child.Marks) == 0 {
 			from := position + units(child.Text[:at])
-			return changedBlock{Changes: []oneChange{{from, from + units(ch.find), ch.with}}, Uncut: uncut}
+			return changedBlock{Changes: []oneChange{{from, from + units(ch.find), ch.with}}, uncut: uncut}
 		}
 		position += sizeOf(child)
 	}

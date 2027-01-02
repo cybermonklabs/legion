@@ -23,6 +23,7 @@ type part struct {
 	Whole     bool     `json:"whole,omitempty"`
 	From      int      `json:"from,omitempty"`
 	To        int      `json:"to,omitempty"`
+	Inside    *inside  `json:"inside,omitempty"`
 }
 
 type request struct {
@@ -40,7 +41,6 @@ type writtenPart struct {
 	Content  []json.RawMessage `json:"content"`
 	Open     bool              `json:"open"`
 	Same     bool              `json:"same"`
-	Pieces   []cutPiece        `json:"pieces"`
 }
 
 type answer struct {
@@ -87,7 +87,6 @@ func idsFor(r request) []string {
 		opened += strings.Count(p.Markdown, ":::") + strings.Count(p.With, ":::")
 	}
 	for _, b := range r.Blocks {
-		opened += strings.Count(b.Markdown, ":::")
 		for _, change := range b.Changes {
 			opened += strings.Count(change.With, ":::")
 		}

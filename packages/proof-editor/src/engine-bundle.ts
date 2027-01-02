@@ -9,7 +9,7 @@ type Ops = Readonly<Record<string, Op>>;
 async function engineHostOps(blockSchema: BlockSchema): Promise<Ops> {
   const host = await EngineHost.create(blockSchema);
   const call = (request: EngineRequest, began: number) => host.call(request, began);
-  return { read: call, write: call, upload: call, "edit blocks": call, "upload blocks": call };
+  return { read: call, write: call, upload: call, "edit blocks": call };
 }
 
 const MODULES: readonly ((blockSchema: BlockSchema) => Promise<Ops>)[] = [engineHostOps];

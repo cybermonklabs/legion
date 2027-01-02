@@ -90,7 +90,7 @@ func compareAnswers(engine *mdengine.Engine, testdata, script, file string, edit
 			continue
 		}
 		from := start + w.random.IntN(size+1)
-		change := changedBlock{Block: blockJSON(block), Markdown: got.Parts[0].Markdown, Changes: []oneChange{{from, min(from+w.random.IntN(24), start+size), w.words(1 + w.random.IntN(3))}}, Footnotes: []string{"note"}}
+		change := changedBlock{Block: blockJSON(block), Changes: []oneChange{{from, min(from+w.random.IntN(24), start+size), w.words(1 + w.random.IntN(3))}}, Footnotes: []string{"note"}}
 		all = append(all, asked{"a generated edit", encodeRequest(request{Op: "edit blocks", Blocks: []changedBlock{change}}), nil})
 		made++
 	}

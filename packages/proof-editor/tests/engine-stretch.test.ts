@@ -1,0 +1,393 @@
+import { beforeAll, describe, expect, test } from "bun:test";
+import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/prose/model";
+import { type DocumentJSON, documentFromJSON } from "../src/document-json.js";
+import {
+  type Change,
+  EngineHost,
+  type EngineRequest,
+  type Inside,
+  sameTree,
+  type WrittenPart,
+} from "../src/engine-host.js";
+import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
+import { serverBlockSchema } from "./block-schema-fixture";
+
+const ids = Array.from({ length: 64 }, (_, index) => `b-new-${index}`);
+
+let host: EngineHost;
+let editor: HeadlessProofEditor;
+
+beforeAll(async () => {
+  host = await EngineHost.create(serverBlockSchema);
+  editor = await createHeadlessProof({ blockSchema: serverBlockSchema });
+});
+
+interface Stored {
+  readonly markdown: string;
+  readonly doc: ProseMirrorNode;
+}
+
+function stored(text: string): Stored {
+  const read = host.call({ op: "read", markdown: text, ids }) as { doc: DocumentJSON };
+  const { markdown } = host.call({ op: "write", doc: read.doc }) as { markdown: string };
+  return { markdown, doc: documentFromJSON(editor.schema, read.doc) };
+}
+
+interface Range {
+  readonly from: number;
+  readonly to: number;
+}
+
+interface Written {
+  readonly markdown: string;
+  readonly block: ProseMirrorNode;
+}
+
+const WORDS = ["gate", "road", "the", "a", "who", "river", "early", "1.", "-", "#", "and,", "2"];
+
+const NEW = [
+  "gate",
+  "",
+  "**",
+  "`",
+  "the early road",
+  "[",
+  "*a*",
+  "~~",
+  "1. ",
+  "# ",
+  "_",
+  "\\",
+  "| ",
+];
+
+const PAIRS: readonly (readonly [string, string])[] = [
+  [" **gate ", " road** "],
+  [" *gate ", " road* "],
+  [" `gate ", " road` "],
+  [" ~~gate ", " road~~ "],
+  [" [gate ", " road](https://example.test) "],
+  [" <a ", " b> "],
+  [" <!-- gate ", " road --> "],
+];
+
+const MARKED: readonly ((words: string) => string)[] = [
+  (words) => `**${words}**`,
+  (words) => `~~${words}~~`,
+  (words) => `*${words}*`,
+  (words) => `\`${words}\``,
+  (words) => `[${words}](https://example.test/the "a road")`,
+];
+
+const BLOCKS: readonly ((line: () => string) => string)[] = [
+  (line) => line(),
+  (line) => `## ${line()}`,
+  (line) => `- ${line()}\n- ${line()}\n\n  ${line()}`,
+  (line) => `1. ${line()}\n2. ${line()}`,
+  (line) => `> ${line()}\n>\n> ${line()}`,
+  (line) => `:::callout{kind="note" title="T"}\n${line()}\n:::`,
+  (line) => `| ${line()} | b |\n| --- | --- |\n| ${line()} | ${line()} |`,
+];
+
+type Pick = <Item>(items: readonly Item[]) => Item;
+
+function blockOf(pick: Pick, mark: () => string): string {
+  const line = () =>
+    Array.from({ length: 3 }, () => {
+      const last = pick(WORDS.slice(0, 7));
+      const marked = pick(MARKED)(`${pick(WORDS.slice(0, 7))} ${last}`);
+      return `${mark()} ${pick(WORDS)} ${marked} ${last} ${pick(WORDS)} ${mark()} ${pick(WORDS)}`;
+    }).join(" ");
+  return pick(BLOCKS)(line);
+}
+
+function generator(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+}
+
+const textWith = (markdown: string, changes: readonly Change[]) =>
+  changes.reduceRight(
+    (text, { from, to, with: by }) => text.slice(0, from) + by + text.slice(to),
+    markdown
+  );
+
+function answer(request: EngineRequest): WrittenPart {
+  const { parts } = host.call({ ids, ...request }) as { parts: readonly WrittenPart[] };
+  return parts[0] as WrittenPart;
+}
+
+const nodesOf = (content: readonly unknown[]) => Fragment.fromJSON(editor.schema, content);
+
+interface Stretch {
+  readonly line: ProseMirrorNode;
+  readonly start: number;
+  readonly inner: Range;
+  readonly written: Range;
+  readonly inside: Inside;
+}
+
+function stretchOf({ markdown, doc }: Stored, first: string, last: string): Stretch {
+  const block = doc.child(0);
+  const found: Stretch[] = [];
+  doc.descendants((node, position) => {
+    if (!node.isTextblock) return;
+    const flat = node.textBetween(0, node.content.size, undefined, "\ufffc");
+    const between = (text: string) => ({
+      from: text.indexOf(`${first} `) + first.length,
+      to: text.indexOf(` ${last}`) + 1,
+    });
+    if (!flat.includes(`${first} `)) return;
+    const inside = {
+      starts: false,
+      ends: false,
+      nested: block.type.name !== "paragraph",
+      cell: block.type.name === "table",
+      markdown: "",
+      signs: [],
+      marks: [],
+    };
+    const [inner, written] = [between(flat), between(markdown)];
+    found.push({ line: node, start: position + 1, inner, written, inside });
+  });
+  return found[0] as Stretch;
+}
+
+function changeInside(
+  op: "edit blocks" | "upload",
+  { markdown, doc }: Stored,
+  { inner, inside, line, start, written }: Stretch,
+  changes: readonly Change[]
+): Written | undefined {
+  const moved = (by: number) =>
+    changes.map((change) => ({ ...change, from: change.from - by, to: change.to - by }));
+  const old = markdown.slice(written.from, written.to);
+  const block = editor.schema.nodes["paragraph"]
+    ?.create(null, line.content.cut(inner.from, inner.to))
+    .toJSON() as DocumentJSON;
+  const got =
+    op === "edit blocks"
+      ? answer({
+          op,
+          blocks: [
+            {
+              block,
+              changes: moved(start + inner.from - 1),
+              inside: { ...inside, markdown: old },
+            },
+          ],
+        })
+      : answer({
+          op,
+          parts: [
+            {
+              markdown: textWith(old, moved(written.from)),
+              inside: { ...inside, markdown: old, block },
+            },
+          ],
+        });
+  if (!got.same) return undefined;
+  const { content } = nodesOf(got.content).child(0);
+  return {
+    markdown: markdown.slice(0, written.from) + got.markdown + markdown.slice(written.to),
+    block: doc.replace(start + inner.from, start + inner.to, new Slice(content, 0, 0)).child(0),
+  };
+}
+
+function changeWhole(
+  op: "edit blocks" | "upload",
+  { markdown, doc }: Stored,
+  changes: readonly Change[]
+): Written | undefined {
+  const block = doc.child(0).toJSON() as DocumentJSON;
+  const got =
+    op === "edit blocks"
+      ? answer({ op, blocks: [{ block, changes }] })
+      : answer({ op, parts: [{ markdown: textWith(markdown, changes) }] });
+  return got.same ? { markdown: got.markdown, block: nodesOf(got.content).child(0) } : undefined;
+}
+
+function changesIn(within: Range, count: number, pick: Pick, random: () => number): Change[] {
+  const places = Array.from(
+    { length: count },
+    () => within.from + Math.floor(random() * (within.to - within.from))
+  ).sort((a, b) => a - b);
+  const pair = count > 1 ? pick([...PAIRS, undefined, undefined]) : undefined;
+  return places.map((from, index) => {
+    const end = places[index + 1] ?? within.to;
+    const to = Math.min(from + pick([0, 0, 1, 4, 9, 20]), end);
+    const paired = index === 0 ? pair?.[0] : index === count - 1 ? pair?.[1] : undefined;
+    return { from, to, with: paired ?? pick(NEW) };
+  });
+}
+
+const paragraphOf = (text: string): DocumentJSON => ({
+  type: "paragraph",
+  content: [{ type: "text", text }],
+});
+
+const inside = (given: Partial<Inside>): Inside => ({
+  starts: false,
+  ends: false,
+  nested: true,
+  cell: false,
+  markdown: " one ",
+  block: paragraphOf(" one "),
+  signs: [],
+  marks: [],
+  ...given,
+});
+
+describe("a stretch of a paragraph", () => {
+  test.each([
+    ["edit blocks", { starts: false, ends: true }, " and [more", " the road and \\[more."],
+    ["upload", { starts: false, ends: true }, " and **more**", " the road and **more**."],
+    ["edit blocks", { starts: true, ends: false }, "# two", "\\# two road "],
+    ["upload", { starts: true, ends: false }, "two", "two road "],
+  ] as const)("keeps its open ends: %s, %p", (op, open, by, markdown) => {
+    const text = open.starts ? "one road " : " the road.";
+    const at = open.starts ? { from: 0, to: 3 } : { from: 9, to: 9 };
+    const block = paragraphOf(text);
+    const own = inside({ ...open, markdown: text, block });
+    const got =
+      op === "edit blocks"
+        ? answer({
+            op,
+            blocks: [{ block, changes: [{ from: at.from + 1, to: at.to + 1, with: by }], inside: own }],
+          })
+        : answer({ op, parts: [{ markdown: textWith(text, [{ ...at, with: by }]), inside: own }] });
+    expect(got).toMatchObject({ same: true, markdown, content: [{ type: "paragraph" }] });
+    expect(nodesOf(got.content).child(0).textContent).toBe(
+      markdown.replace("\\", "").replaceAll("**", "")
+    );
+  });
+
+  test.each([
+    ["a line break in a heading", " one\ntwo ", { nested: true }],
+    ["the border of a cell", " one | two ", { nested: true, cell: true }],
+    ["a list", "- one ", { nested: true, starts: true }],
+    ["a lone code sign", " the `road ", {}],
+    ["the end of a link", " the road](u) ", {}],
+  ])("is not taken by itself with %s", (_, markdown, given) => {
+    const own = inside({ nested: false, ...given });
+    expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(false);
+  });
+
+  test.each([
+    [" a https://road b ", [" [a"], ["a] ", " *a"]],
+    [" a word> ", [" <a", " <."], [" [a", " <0", " < "]],
+    [" ~5 minutes ", ["a~ "], [" ~0", " ~ ", " *a"]],
+    [" gone~ ", [" ~0"], ["a~ ", " ~ "]],
+    [" *word ", ["a* "], [" *a", "a_ "]],
+    [" a~~word~~ ", [" ~0", ".~a"], ["a~ ", "a~.", " *a"]],
+    [" a**word** ", [" *a"], ["a* ", "a_a"]],
+    [" (**`word`**) ", [" *a"], ["a* "]],
+  ])("is taken unless a sign in it may pair with one outside it: %s", (markdown, pair, others) => {
+    const same = (sign: string) =>
+      answer({ op: "upload", parts: [{ markdown, inside: inside({ signs: [sign] }) }] }).same;
+    expect(pair.filter(same)).toEqual([]);
+    expect(others.filter(same)).toEqual(others);
+  });
+
+  test.each([
+    [" *word ", "strong", false],
+    [" *word ", "strike_through", true],
+    [" a *word* ", "strong", true],
+  ])("is taken unless a lone sign may pair with a mark outside it: %s, %s", (markdown, mark, is) => {
+    const own = inside({ marks: [mark] });
+    expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(is);
+  });
+
+  test.each([
+    [" one **two ", " one two "],
+    [" one ", " two "],
+    [" one\ntwo ", " one two "],
+  ])("is not taken if its stored text %p does not read as its stored tree", (markdown, text) => {
+    const block = paragraphOf(text);
+    const changes = [{ from: 2, to: 2, with: "a" }];
+    const own = inside({ markdown, block });
+    expect(answer({ op: "upload", parts: [{ markdown: " a ", inside: own }] }).same).toBe(false);
+    expect(answer({ op: "edit blocks", blocks: [{ block, changes, inside: own }] }).same).toBe(
+      false
+    );
+  });
+
+  test("may hold an upright line in a list", () => {
+    const markdown = " `a | b` ";
+    expect(answer({ op: "upload", parts: [{ markdown, inside: inside({}) }] })).toMatchObject({
+      same: true,
+      markdown,
+    });
+  });
+
+  test("gives the same block as the whole one, wherever the changes stand", () => {
+    const random = generator(20270102);
+    const pick: Pick = (items) =>
+      items[Math.floor(random() * items.length)] as (typeof items)[number];
+    let marks = 0;
+    const mark = () => `m${++marks}`;
+    const taken = { "edit blocks": 0, upload: 0 };
+    for (let round = 0; round < 90; round++) {
+      marks = 0;
+      const on = stored(blockOf(pick, mark));
+      const line = Math.floor(random() * (marks / 6)) * 6;
+      const stretch = stretchOf(on, `m${line + 1}`, `m${line + 6}`);
+      const { inner, start, written } = stretch;
+      for (let turn = 0; turn < 3; turn++) {
+        const edits = { from: start + inner.from + 1, to: start + inner.to - 1 };
+        const uploads = { from: written.from + 1, to: written.to - 1 };
+        for (const [op, within] of [
+          ["edit blocks", edits],
+          ["upload", uploads],
+        ] as const) {
+          const changes = changesIn(within, pick([1, 1, 2, 3]), pick, random);
+          const cut = changeInside(op, on, stretch, changes);
+          if (cut === undefined) continue;
+          taken[op]++;
+          const whole = changeWhole(op, on, changes);
+          const about = `${op} ${JSON.stringify(changes)} in ${on.markdown}`;
+          expect({ about, markdown: cut.markdown }).toEqual({
+            about,
+            markdown: whole?.markdown as string,
+          });
+          const same = whole !== undefined && sameTree(cut.block, whole.block);
+          expect({ about, same }).toEqual({ about, same: true });
+        }
+      }
+    }
+    expect(taken["edit blocks"]).toBeGreaterThan(200);
+    expect(taken.upload).toBeGreaterThan(80);
+  });
+});
+
+describe("the ids of new blocks", () => {
+  const typed = ':::callout{kind="note" title="T"}\nInside.\n\n- one\n:::\n\nAfter it.';
+
+  const read = (given?: readonly string[]) =>
+    documentFromJSON(
+      editor.schema,
+      (host.call({ op: "read", markdown: typed, ids: given }) as { doc: DocumentJSON }).doc
+    );
+
+  test("come from the request, for the blocks whose Markdown holds one", () => {
+    const found: [string, unknown][] = [];
+    read(["c-1", "c-2"]).descendants((node) => {
+      if (node.isBlock) found.push([node.type.name, node.attrs.blockId]);
+    });
+    expect(found).toEqual([
+      ["callout", "c-1"],
+      ["paragraph", null],
+      ["bullet_list", null],
+      ["list_item", null],
+      ["paragraph", null],
+      ["paragraph", null],
+    ]);
+  });
+
+  test("are not made up when the request brings too few", () => {
+    expect(() => read()).toThrow("the request brings 0 block ids, and needs more");
+  });
+});

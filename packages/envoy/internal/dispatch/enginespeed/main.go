@@ -31,6 +31,7 @@ func main() {
 	heap := flag.Uint64("heap", 128, "the heap limit of one instance in MiB")
 	instances := flag.Int("instances", 6, "how many instances of V8 the engine keeps")
 	warmth := flag.Int("warm", 40, "how many uploads, readings and edits each instance makes before the first call that counts")
+	cpu := flag.Duration("cpu", 33*time.Second, "the processor time that one call may take")
 	documents := flag.String("documents", "", "the running numbers of the generated documents to upload, or all")
 	every := flag.Bool("every", false, "take the newest versions with all that they changed")
 	table := flag.String("table", "", "the file of uploads for the mode table")
@@ -54,7 +55,7 @@ func main() {
 		choose(os.Stdin, *every)
 		return
 	}
-	engine := newEngine(mdengine.Config{Instances: *instances, HeapLimit: *heap << 20, CPULimit: 5 * time.Minute, Clock: true})
+	engine := newEngine(mdengine.Config{Instances: *instances, HeapLimit: *heap << 20, CPULimit: *cpu, Clock: true})
 	defer engine.Close()
 	switch *mode {
 	case "paragraph":
@@ -127,7 +128,9 @@ func main() {
 		engine.Close()
 		measureHeap()
 	case "blocks":
-		compareBlocks(engine, *count, *seed, *show)
+		compareBlocks(engine, *count, *seed, *show, false)
+	case "borders":
+		compareBlocks(engine, *count, *seed, *show, true)
 	default:
 		panic("no such mode " + *mode)
 	}

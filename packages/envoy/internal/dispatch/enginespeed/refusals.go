@@ -140,9 +140,9 @@ func shapeOf(text string) string {
 // whyRefused gives how the block that the engine makes of a change differs from the one that its text
 // reads as, and whether the Go copy takes the same change.
 func whyRefused(engine *mdengine.Engine, op string, block *pmdoc.Node, text string, change changedBlock) (why, where string, goTakes bool) {
-	change.Uncut = true
-	change.Block, change.Markdown = blockJSON(block), text
-	got, err := ask(engine, request{Op: op, Blocks: []changedBlock{change}})
+	r := request{}
+	r.ask(op, block, text, change)
+	got, err := ask(engine, r)
 	if err != nil {
 		return "an error: " + err.Error(), "", false
 	}

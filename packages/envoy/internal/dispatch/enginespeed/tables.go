@@ -34,7 +34,7 @@ func withChildren(node *pmdoc.Node, children ...*pmdoc.Node) *pmdoc.Node {
 // tableOf divides a change inside a table, unless it touches the heading.
 func tableOf(given blockGiven, op string) (*tableParts, bool) {
 	table := given.block
-	if table.Type != "table" || given.change.Uncut || len(table.Children) < 3 {
+	if table.Type != "table" || given.change.uncut || len(table.Children) < 3 {
 		return nil, false
 	}
 	lines := strings.Split(given.text, "\n")
@@ -117,7 +117,7 @@ func (t *tableParts) upload(lines []string) bool {
 	flush := func() {
 		if len(lone) > 0 {
 			text := strings.Join(slices.Concat(lines[:headLines], lone), "\n")
-			t.ask(blockGiven{&pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "z"}}}, "z", changedBlock{Changes: []oneChange{{0, 1, text}}, Uncut: true}})
+			t.ask(blockGiven{&pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "z"}}}, "z", changedBlock{Changes: []oneChange{{0, 1, text}}, uncut: true}})
 			lone = nil
 		}
 	}

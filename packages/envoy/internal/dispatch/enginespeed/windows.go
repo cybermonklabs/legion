@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"unicode"
@@ -13,30 +14,44 @@ import (
 // the end of the paragraph, or a blank between words whose letters are the same in the tree and in the
 // text and stand in the text only once. So no text needs to be read to find it.
 type window struct {
-	textblock *pmdoc.Node
-	start     int
-	inner     span
-	written   span
-	starts    bool
-	ends      bool
-	nested    bool
-	changes   []oneChange
+	p       *paragraphAt
+	inner   span
+	written span
+	starts  bool
+	ends    bool
+	nested  bool
+	changes []oneChange
+	signs   []string
+	marks   []string
 }
 
 type inside struct {
 	Starts bool `json:"starts"`
 	Ends   bool `json:"ends"`
 	Nested bool `json:"nested"`
+	Cell   bool `json:"cell"`
+	// Markdown and Block are what is stored of the stretch. An edit brings the block itself.
+	Markdown string          `json:"markdown"`
+	Block    json.RawMessage `json:"block,omitempty"`
+	// Signs are the signs that stand as text in the rest of the paragraph, each with the kind of the
+	// character on each side of it. Marks are the kinds of marks there.
+	Signs []string `json:"signs"`
+	Marks []string `json:"marks"`
 }
 
 // windowsFrom is the size in bytes of a block from which its changes are handed over in windows.
 var windowsFrom = smallBlock
 
+// moveBorders moves the borders that were found, for a comparison with wrong ones.
+var moveBorders func(e *edges, text string, change span, upload bool) bool
+
 const (
-	// tried is how many blanks are looked at on each side of a change.
-	tried = 64
+	// tried is how many blanks are looked for in the text on each side of a change.
+	tried = 128
 	// wordsBeside is how many letters beside a blank are looked for in the text.
 	wordsBeside = 24
+	// shortest is how many bytes of words are enough to look for.
+	shortest = 5
 )
 
 // paragraphAt is a paragraph of a block and its place.
@@ -77,12 +92,12 @@ func paragraphOf(node *pmdoc.Node, start int, inCell bool) *paragraphAt {
 	return p
 }
 
-// paragraphsIn gives the paragraphs of a block, or only the one that holds the position.
+// paragraphsIn gives the paragraphs and headings of a block, or only the one that holds the position.
 func paragraphsIn(block *pmdoc.Node, position int) []*paragraphAt {
 	var out []*paragraphAt
 	var walk func(node *pmdoc.Node, at int, inCell bool)
 	walk = func(node *pmdoc.Node, at int, inCell bool) {
-		if node.Type == "paragraph" {
+		if node.Type == "paragraph" || node.Type == "heading" {
 			out = append(out, paragraphOf(node, at+1, inCell))
 			return
 		}
@@ -141,30 +156,24 @@ func (p *paragraphAt) plainAt(at int) (span, bool) {
 	return p.runs[index].at, true
 }
 
-// asItIs says whether the character before the byte is one that is written as it is anywhere.
-func asItIs(char rune, before string) bool {
-	switch {
-	case unicode.IsLetter(char), char >= '0' && char <= '9':
-		return true
-	case char == '.' || char == ')':
-		return before != "" && !strings.ContainsRune("0123456789wW", rune(before[len(before)-1]))
-	}
-	return strings.ContainsRune(" ,;/'\"(", char)
+// isWord says whether the character is one of a word, a blank or a comma.
+func isWord(char rune) bool {
+	return unicode.IsLetter(char) || char >= '0' && char <= '9' || char == ' ' || char == ','
 }
 
-// wordsAt is the stretch around a blank whose letters are all written as they are.
+// wordsAt is the words around a blank.
 func wordsAt(text string, at int, within span) span {
 	out := span{at, at + 1}
 	for out.from > within.from && at-out.from < wordsBeside {
 		char, size := utf8.DecodeLastRuneInString(text[within.from:out.from])
-		if !asItIs(char, text[within.from:out.from-size]) {
+		if !isWord(char) {
 			break
 		}
 		out.from -= size
 	}
 	for out.to < within.to && out.to-at < wordsBeside {
 		char, size := utf8.DecodeRuneInString(text[out.to:within.to])
-		if !asItIs(char, text[:out.to]) {
+		if !isWord(char) {
 			break
 		}
 		out.to += size
@@ -178,7 +187,7 @@ func once(text, key string) (int, bool) {
 }
 
 // blanks gives the lone blanks of a text from a place on, in one direction.
-func blanks(text string, from, step int, yield func(at int) bool) {
+func blanks(text string, from, step int, yield func(at int) (searched, goOn bool)) {
 	seen := 0
 	if step > 0 {
 		from = max(from, 1)
@@ -189,9 +198,12 @@ func blanks(text string, from, step int, yield func(at int) bool) {
 		if text[at] != ' ' || text[at-1] == ' ' || text[at+1] == ' ' || text[at-1] == '\n' || text[at+1] == '\n' {
 			continue
 		}
-		seen++
-		if !yield(at) {
+		searched, goOn := yield(at)
+		if !goOn {
 			return
+		}
+		if searched {
+			seen++
 		}
 	}
 }
@@ -201,19 +213,19 @@ type border struct{ inner, written int }
 
 // fromTree looks in the text for the words around a blank of the paragraph.
 func (p *paragraphAt) fromTree(text string, from, step int) (found border, ok bool) {
-	blanks(p.flat, from, step, func(at int) bool {
+	blanks(p.flat, from, step, func(at int) (bool, bool) {
 		plain, is := p.plainAt(at)
-		if !is || plain.to-plain.from < 3 {
-			return true
+		if !is {
+			return false, true
 		}
-		key := wordsAt(p.flat, at, span{plain.from + 1, plain.to - 1})
-		if key.to-key.from < 5 {
-			return true
+		key := wordsAt(p.flat, at, plain)
+		if key.to-key.from < shortest {
+			return false, true
 		}
 		if place, lone := once(text, p.flat[key.from:key.to]); lone {
 			found, ok = border{at, place + at - key.from}, true
 		}
-		return !ok
+		return true, !ok
 	})
 	return found, ok
 }
@@ -227,14 +239,14 @@ func fromText(all []*paragraphAt, text string, from, step int) (p *paragraphAt, 
 	if end := strings.IndexByte(text[line.from:], '\n'); end >= 0 {
 		line.to = line.from + end
 	}
-	blanks(text, from, step, func(at int) bool {
+	blanks(text, from, step, func(at int) (bool, bool) {
 		key := wordsAt(text, at, line)
-		if key.to-key.from < 5 {
-			return true
+		if key.to-key.from < shortest {
+			return false, true
 		}
 		words := text[key.from:key.to]
 		if _, lone := once(text, words); !lone {
-			return true
+			return true, true
 		}
 		var holds *paragraphAt
 		for _, one := range all {
@@ -242,23 +254,22 @@ func fromText(all []*paragraphAt, text string, from, step int) (p *paragraphAt, 
 				continue
 			}
 			if holds != nil {
-				return true
+				return true, true
 			}
 			holds = one
 		}
 		if holds == nil {
-			return true
+			return true, true
 		}
 		place, lone := once(holds.flat, words)
 		if !lone {
-			return true
+			return true, true
 		}
-		plain, is := holds.plainAt(place)
-		if !is || place <= plain.from || place+len(words) >= plain.to {
-			return true
+		if plain, is := holds.plainAt(place); !is || place+len(words) > plain.to {
+			return true, true
 		}
 		p, found = holds, border{place + at - key.from, at}
-		return false
+		return true, false
 	})
 	return p, found
 }
@@ -269,11 +280,11 @@ func (p *paragraphAt) opening(text string) (border, bool) {
 	if !is {
 		return border{}, false
 	}
-	if char, _ := utf8.DecodeRuneInString(p.flat); !asItIs(char, "") || char == ' ' {
+	if char, _ := utf8.DecodeRuneInString(p.flat); !isWord(char) || char == ' ' {
 		return border{}, false
 	}
 	key := wordsAt(p.flat, 0, span{0, plain.to})
-	if key.to < 5 {
+	if key.to < shortest {
 		return border{}, false
 	}
 	place, lone := once(text, p.flat[:key.to])
@@ -299,8 +310,10 @@ type edges struct {
 	starts, ends bool
 }
 
+// close takes the ends of the paragraph where no words stand on a side of the change. Those of a
+// heading and of a cell are written otherwise, so no window ends there.
 func (e *edges) close(text string, nested bool, first, last bool) bool {
-	if e.p.inCell && !(first && last) {
+	if (e.p.inCell || e.p.node.Type == "heading") && !(first && last) {
 		return false
 	}
 	if !first {
@@ -369,7 +382,7 @@ func edgesOfUpload(given blockGiven, all []*paragraphAt, from, to int) (*edges, 
 // windowsOf gives the windows that hold the changes of a block, or nothing if one of them stands in
 // none.
 func windowsOf(given blockGiven, op string) []*window {
-	if given.change.Uncut || len(given.text) < windowsFrom {
+	if given.change.uncut || len(given.text) < windowsFrom {
 		return nil
 	}
 	nested := given.block.Type != "paragraph"
@@ -394,6 +407,15 @@ func windowsOf(given blockGiven, op string) []*window {
 		} else {
 			e, ok = edgesOfEdit(given, change)
 		}
+		if ok && moveBorders != nil {
+			at := span{change.From, change.To}
+			if op == "upload blocks" {
+				at.from, at.to = bytesAt(given.text, at.from, at.to)
+			} else {
+				at = span{e.p.byteAt(at.from - e.p.start), e.p.byteAt(at.to - e.p.start)}
+			}
+			ok = moveBorders(e, given.text, at, op == "upload blocks")
+		}
 		if !ok {
 			return nil
 		}
@@ -401,14 +423,17 @@ func windowsOf(given blockGiven, op string) []*window {
 		if !e.ends {
 			last = border{last.inner + 1, last.written + 1}
 		}
-		w := &window{textblock: e.p.node, start: e.p.start, inner: span{first.inner, last.inner}, written: span{first.written, last.written}, starts: e.starts, ends: e.ends, nested: nested, changes: []oneChange{change}}
-		if before := len(out) - 1; before >= 0 && out[before].written.to > w.written.from {
-			if !out[before].join(w) {
+		w := &window{p: e.p, inner: span{first.inner, last.inner}, written: span{first.written, last.written}, starts: e.starts, ends: e.ends, nested: nested, changes: []oneChange{change}}
+		for last := len(out) - 1; last >= 0 && out[last].written.to > w.written.from; last-- {
+			if !out[last].join(w) {
 				return nil
 			}
-			continue
+			w, out = out[last], out[:last]
 		}
 		out = append(out, w)
+	}
+	for _, w := range out {
+		w.signs, w.marks = w.outside(out)
 	}
 	for _, w := range out {
 		w.count(given.text, ascii, op)
@@ -418,7 +443,7 @@ func windowsOf(given blockGiven, op string) []*window {
 
 // join takes a later window that begins before this one ends.
 func (w *window) join(next *window) bool {
-	if w.textblock != next.textblock || next.inner.to < w.inner.to || next.written.to < w.written.to {
+	if w.p.node != next.p.node || next.inner.to < w.inner.to || next.written.to < w.written.to {
 		return false
 	}
 	if next.written.from < w.written.from {
@@ -431,15 +456,14 @@ func (w *window) join(next *window) bool {
 
 // count turns the window's places into units, and those of its changes into places in the window.
 func (w *window) count(text string, ascii bool, op string) {
-	p := paragraphOf(w.textblock, w.start, false)
-	w.inner = span{p.unitsAt(w.inner.from), p.unitsAt(w.inner.to)}
+	w.inner = span{w.p.unitsAt(w.inner.from), w.p.unitsAt(w.inner.to)}
 	if !ascii {
 		from := units(text[:w.written.from])
 		w.written = span{from, from + units(text[w.written.from:w.written.to])}
 	}
 	by := w.written.from
 	if op == "edit blocks" {
-		by = w.start + w.inner.from - 1
+		by = w.p.start + w.inner.from - 1
 	}
 	w.changes = slices.Clone(w.changes)
 	for index := range w.changes {
@@ -448,23 +472,87 @@ func (w *window) count(text string, ascii bool, op string) {
 	}
 }
 
-// given is the window as a block of its own.
-func (w *window) given(whole blockGiven) changedBlock {
-	from, to := w.written.from, w.written.to
-	if !isASCII(whole.text) {
-		from, to = bytesAt(whole.text, from, to)
+// sides are the kinds of characters beside a sign: a letter, a digit, a blank, and any other.
+const sides = "a0 ."
+
+func sideOf(char rune) byte {
+	switch {
+	case char >= '0' && char <= '9':
+		return 1
+	case unicode.IsSpace(char):
+		return 2
+	case unicode.IsPunct(char), unicode.IsSymbol(char):
+		return 3
 	}
-	paragraph := &pmdoc.Node{Type: "paragraph", Children: cutRuns(w.textblock, placeAt(w.textblock, w.inner.from), placeAt(w.textblock, w.inner.to))}
-	return changedBlock{
-		Block: blockJSON(paragraph), Markdown: whole.text[from:to], Changes: w.changes, Footnotes: whole.change.Footnotes,
-		PieceOnly: true, Inside: &inside{w.starts, w.ends, w.nested},
+	return 0
+}
+
+// signs are the signs found in some texts, each with the kind of the character on each side of it.
+type signs [utf8.RuneSelf][len(sides) * len(sides)]bool
+
+// in takes the signs of a text, but those that stand from one byte to another.
+func (s *signs) in(text string, but span) {
+	for at := range len(text) {
+		char := text[at]
+		if char >= utf8.RuneSelf || char <= ' ' || sideOf(rune(char)) != 3 || at >= but.from && at < but.to {
+			continue
+		}
+		before, after := byte(3), byte(3)
+		if at > 0 {
+			last, _ := utf8.DecodeLastRuneInString(text[:at])
+			before = sideOf(last)
+		}
+		if at+1 < len(text) {
+			next, _ := utf8.DecodeRuneInString(text[at+1:])
+			after = sideOf(next)
+		}
+		s[char][int(before)*len(sides)+int(after)] = true
 	}
 }
 
-// moved gives a piece of the window its place in the block.
-func (w *window) moved(p cutPiece) cutPiece {
-	p.Start = w.start
-	p.Inner = rangeOf{p.Inner.From + w.inner.from, p.Inner.To + w.inner.from}
-	p.Written = rangeOf{p.Written.From + w.written.from, p.Written.To + w.written.from}
-	return p
+func (s *signs) all() []string {
+	out := []string{}
+	for char := range s {
+		for side, is := range s[char] {
+			if is {
+				out = append(out, string([]byte{sides[side/len(sides)], byte(char), sides[side%len(sides)]}))
+			}
+		}
+	}
+	return out
+}
+
+// outside gives the signs and the kinds of marks that stand in the window's paragraph outside the
+// window, with the signs that the changes in the other windows bring.
+func (w *window) outside(others []*window) ([]string, []string) {
+	found, marks := &signs{}, []string{}
+	for _, one := range w.p.runs {
+		if one.at.from < w.inner.from || one.at.to > w.inner.to {
+			for _, mark := range one.node.Marks {
+				if !slices.Contains(marks, mark.Type) {
+					marks = append(marks, mark.Type)
+				}
+			}
+		}
+		if one.node.Type == "text" && !pmdoc.HasMark(one.node, "inlineCode") {
+			found.in(one.node.Text, span{w.inner.from - one.at.from, w.inner.to - one.at.from})
+		}
+	}
+	for _, other := range others {
+		if other != w {
+			for _, change := range other.changes {
+				found.in(change.With, span{})
+			}
+		}
+	}
+	return found.all(), marks
+}
+
+// cut gives the window's stretch of the tree, as a paragraph, and of the text.
+func (w *window) cut(text string) (*pmdoc.Node, string) {
+	from, to := w.written.from, w.written.to
+	if !isASCII(text) {
+		from, to = bytesAt(text, from, to)
+	}
+	return &pmdoc.Node{Type: "paragraph", Children: cutRuns(w.p.node, placeAt(w.p.node, w.inner.from), placeAt(w.p.node, w.inner.to))}, text[from:to]
 }

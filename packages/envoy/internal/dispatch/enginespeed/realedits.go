@@ -385,7 +385,7 @@ func (r *realRun) sameEdit(p plannedEdit, read uploaded) word {
 		got.text += " "
 	}
 	uncut := p.plan.change
-	uncut.Uncut = true
+	uncut.uncut = true
 	whole, err := changeBlock(r.engine, p.plan.op, p.was, p.old, uncut, newClock())
 	switch {
 	case err != nil:

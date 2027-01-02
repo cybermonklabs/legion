@@ -188,7 +188,7 @@ func (s *subject) insideBlock(text string, place stretch) (blockGiven, bool) {
 		return blockGiven{}, false
 	}
 	old := s.text(place.first)
-	change := changedBlock{Changes: textChanges(old, next), Footnotes: s.notesOf(next), PieceOnly: true}
+	change := changedBlock{Changes: textChanges(old, next), Footnotes: s.notesOf(next), piecesOnly: true}
 	return blockGiven{s.tree.Children[place.first], old, change}, true
 }
 
