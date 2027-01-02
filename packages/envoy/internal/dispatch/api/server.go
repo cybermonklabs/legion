@@ -992,6 +992,11 @@ func routeLayerTable() []routeLayer {
 		{applies: core.ApiRoute.Decoded, wrap: (*server).refuseOwnerlessCommentAfterDecoder, judge: func(s *server, ctx apicontext.Context, q core.Queryer, arg2 core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeOwnerlessComment(ctx, q, arg2, step, arg4)
 		}},
+		{applies: usecases.StatesOwner, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return usecases.Of(s.Server).GateOwner(route, next)
+		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
+			return usecases.Of(s.Server).JudgeOwner(ctx, q, caller, step, body)
+		}},
 		{applies: core.ApiRoute.Decoded, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).ReadV2Body(usecases.MustV2Decoder(route), next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
@@ -1100,8 +1105,8 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCallerScopes(arg0, arg1, caller, step, arg4)
 		}},
-		{applies: func(route core.ApiRoute) bool { return route.Judge != nil && route.Decoded() }, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-			return apiissues.Of(s.Server).HoldJudgeToQueries(route.Judge, usecases.MustV2Decoder(route).ReadQuery, next)
+		{applies: func(route core.ApiRoute) bool { return route.Judge != nil && route.Columns }, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return apiissues.Of(s.Server).HoldJudgeToQueries(route.Judge, usecases.QueryReaderOf(route), next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
