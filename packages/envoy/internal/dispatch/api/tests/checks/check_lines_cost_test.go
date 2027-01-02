@@ -130,10 +130,22 @@ func TestTheStatementsOfCheckLinesDoNotGrowWithTheResults(t *testing.T) {
 	testserver.IssueInRepository(t, r.Handler, apitest.AfterMergeProject, linesRepo, "The first issue")
 	apitest.PostDeploy(t, r.Handler, apitest.DeployBody("gateway", linesLanded), http.StatusCreated)
 	number := 10
-	for _, base := range []string{"main", "side"} {
+	for _, merge := range []struct {
+		base, name string
+		landed     bool
+	}{{"main", "main", false}, {"side", "side", false}, {"main", "main that carries the commit of every result", true}} {
+		base := merge.base
 		counts := map[string][]int{}
 		for _, results := range []int{10, 100} {
-			shape := linesShape{name: fmt.Sprintf("%d results of each check after a merge on %s", results, base), before: 1, live: 1, landed: 1, trunk: 1, results: 4 * results, commits: 4*results + 2}
+			shape := linesShape{name: fmt.Sprintf("%d results of each check after a merge on %s", results, merge.name), before: 1, live: 1, landed: 1, trunk: 1, results: 4 * results, commits: 4*results + 2}
+			if merge.landed {
+				landed := make([]string, shape.commits-2)
+				for index := range landed {
+					landed[index] = fmt.Sprintf("%s%x", strings.Repeat("f", 36), index+4096)
+				}
+				r.Github.Carry(base, landed...)
+				r.Github.Hold(landed...)
+			}
 			issue := seedLinesShape(t, r, number, shape)
 			apitest.SeedExec(t, r.Database, "merge it on "+base, `update pull_request_heads set base_ref = $1 where number = $2`, base, 200+number)
 			number++
@@ -142,10 +154,10 @@ func TestTheStatementsOfCheckLinesDoNotGrowWithTheResults(t *testing.T) {
 				counts[form] = append(counts[form], count)
 			}
 		}
-		t.Logf("the statements for ten results of each check and for a hundred, after a merge on %s: %v", base, counts)
+		t.Logf("the statements for ten results of each check and for a hundred, after a merge on %s: %v", merge.name, counts)
 		for form, count := range counts {
 			if count[0] == 0 || count[0] != count[1] {
-				t.Errorf("after a merge on %s the lines %s of ten results take %d statements and those of a hundred %d, want as many", base, form, count[0], count[1])
+				t.Errorf("after a merge on %s the lines %s of ten results take %d statements and those of a hundred %d, want as many", merge.name, form, count[0], count[1])
 			}
 		}
 	}

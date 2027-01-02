@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -421,6 +422,28 @@ func TestACheckWithHeadsHoldsEachMemberOfACheckButItsResults(t *testing.T) {
 	slices.Sort(want)
 	if got := members(reflect.TypeFor[displaymodel.CheckWithHeads]()); !slices.Equal(got, want) {
 		t.Errorf("a check with heads holds\n\t%v\nwant\n\t%v", got, want)
+	}
+}
+
+func TestACheckOfAnIssueWithNoPullRequestSaysThatNothingWasCompared(t *testing.T) {
+	t.Parallel()
+	r := newLinesRig(t, nil)
+	issue := testserver.IssueInRepository(t, r.Handler, apitest.AfterMergeProject, linesRepo, "Work that is not in review").Key
+	apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue, "verification.md", linesDocument([2]string{"alone"}))
+	if _, heads := r.beside(t, issue, "", false, nil); heads["alone"].ComparedNothing == "" {
+		t.Errorf("the check of an issue with no pull request does not say why nothing was compared: %+v", heads["alone"])
+	}
+	path := "/api/v2/issues/" + issue + "?include=checks,check_heads&as_of=" + url.QueryEscape(pastNow().Format(time.RFC3339Nano))
+	response := apitest.WantStatus(t, "GET "+path, apitest.DispatchRequest(t, r.Handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+	absent := apitest.AbsentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
+	for _, place := range []string{
+		"/checks/0/version", "/checks/0/repo", "/checks/0/pass_stands",
+		"/check_heads/0/version", "/check_heads/0/sha256", "/check_heads/0/repo", "/check_heads/0/compared_with",
+		"/check_heads/0/compared_nothing", "/check_heads/0/pass_stands",
+	} {
+		if !apitest.NamedAbsent(absent, place) {
+			t.Errorf("the read at a past time names %q as left out, which does not name %s", absent, place)
+		}
 	}
 }
 

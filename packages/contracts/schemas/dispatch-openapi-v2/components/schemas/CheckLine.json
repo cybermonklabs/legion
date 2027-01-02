@@ -19,10 +19,7 @@
       "items": {
         "$ref": "#/components/schemas/DecidingResult"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "pass_stands": {
       "$ref": "#/components/schemas/CheckPassStands",
