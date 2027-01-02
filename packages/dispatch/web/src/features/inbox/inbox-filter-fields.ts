@@ -183,8 +183,6 @@ export function inboxFilterFields({
       chosen
     );
     const count = (value: string) => counts.get(fieldKey(field, value)) ?? 0;
-    // Done reads its rows a page at a time and narrows them by label on the server, so a count of
-    // a label over the pages read so far would be short: Done counts no label.
     const countsOption = (value: string): boolean =>
       counted &&
       !(done && field === "label") &&
