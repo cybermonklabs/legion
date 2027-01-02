@@ -2339,7 +2339,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The database holds what each read learned, because a process that knew it alone could stop before it asks again.
   Each route that runs the related-item check or the near-copy check declares `store.OwnerWeighsRelatedTerms`, because those checks weigh the words of the caller's text by the counts of `search_items`, which no request may read; the read takes only those words, in a project that the caller reads.
 
-- Each route that answers the state of a check, records or carries a result, or reads the checks for a close or for a plan declares `store.OwnerJudgesChecks`, because a result that the caller may not see counts toward the state for everyone; the answer leaves out that result, its issue and its writer.
+- Each route that answers the state of a check, records or carries a result, names a result in its path, or reads the checks for a close or for a plan declares `store.OwnerJudgesChecks`, because a result that the caller may not see counts toward the state for everyone; the answer leaves out that result, its issue and its writer.
   A carried pass repeats the run, the surface and the negative control of the pass that it was carried from, so a reader sees it only where they also see an earlier pass with the same words.
   That rule is `WithheldResults` in `internal/dispatch/api/core/sightkit/result_sight.go`.
   The lists of results ask it through `core.SeenResults`, and each route that names a result by its id applies it to the result itself, to the project that the write belongs to and to the result that `supersedes` or `supersession` names.
