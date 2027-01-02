@@ -30,7 +30,10 @@ describe.skipIf(!dispatchStackEnabled)(
 
     beforeAll(async () => {
       useRowGuard(600_000);
-      stack = await startDispatchStack({ work: directories.stack });
+      stack = await startDispatchStack({
+        work: directories.stack,
+        env: { DISPATCH_RECIPIENTS_AT_COMMIT: "on" },
+      });
       await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
     }, 600_000);
     afterAll(async () => {
@@ -52,6 +55,8 @@ describe.skipIf(!dispatchStackEnabled)(
     test("prints each item of a list of more than one page once, newest first, now and at a past time", async () => {
       const issue = await createIssue(PROJECT, "Write more than one page to a session");
       await asPerson("PATCH", `/api/v2/issues/${issue.key}`, { route: `session:${SESSION}` });
+      const known = await runAs(SESSION, "comment", ["--issue", issue.key, "--body", "I begin."]);
+      expect(known.code, known.stderr + known.stdout).toBe(0);
       const written: string[] = [];
       for (let index = 0; index < COMMENTS; index += 1) {
         const { created_at } = await asPerson<{ created_at: string }>(
