@@ -215,6 +215,7 @@ func refreshedTables(t *testing.T, store *telemetrytest.Store, refreshes []strin
 var unreachableStores = map[string]string{
 	"issue_blocker_wait_rows":    "it holds an issue's waits on the issues its blocked_by names, and NAPRIV-1's names none",
 	"issue_blocked_by_edge_rows": "it holds the edges of an issue's blocked_by and of its pull requests' waits, and NAPRIV-1 has neither",
+	"issue_ci_parts":             "it holds the parts of an issue whose CI rows pass the CI refresh's run budget of 1,500,000, and NAPRIV-1 has no CI row",
 }
 
 // The conversation tree's events of a private project's issue reach no view legion_reader reads,

@@ -179,9 +179,9 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 		if payload["kind"] != report.Kind {
 			t.Errorf("the %s report's payload says kind %v", report.Kind, payload["kind"])
 		}
-		if item.EventID != id.Keyed(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
-			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
-				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
+		if want := id.Keyed(key); item.EventID != want || item.DedupeKey != want || message.Header.Get(nats.MsgIdHdr) != want {
+			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want %q, which is made of %q",
+				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), want, key)
 		}
 		if report.Kind == wakeKindFollowed && (payload["topic"] != report.Topic || payload["session"] != report.Session) {
 			t.Errorf("followed-topic payload = %v, want topic %s and session %s", payload, report.Topic, report.Session)
@@ -278,7 +278,7 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	}
 	client.Close()
 	keeper := newTestReportKeeper(t, clocktest.New(time.Unix(0, 0)))
-	reporter := newWakeReporter(keeper, client)
+	reporter := newWakeReporter(keeper, client, wakeStore{})
 	logs := &lockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
 	decide := make(chan struct{})
@@ -477,7 +477,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 				reportRoleWake(rig.deps, rig.deps.delivery.logger, role, false)
 				awaitNoWakeInFlight(t, rig.deps.wakes)
 				requireOneWakeOnEachSubject(t, role, storedWakeCopies(t, client, wakeKindRole, role),
-					wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
+					wakeRaised{kind: wakeKindRole, name: role}, wakeRowProjectSubject)
 			})
 		}
 	})
@@ -485,7 +485,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	t.Run("wake.go startListenerReadyReports: the report at the start and each at its interval on the shared subject alone", func(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
-		startListenerReadyReports(ctx, newWakeReporter(newTestReportKeeper(t, clock.Real()), client), logging.New("test"), 10*time.Millisecond)
+		startListenerReadyReports(ctx, newWakeReporter(newTestReportKeeper(t, clock.Real()), client, wakeStore{}), logging.New("test"), 10*time.Millisecond)
 		testwait.Until(t, "the report at the start and one at the interval to be stored", func() (int, bool) {
 			stored := len(storedWakeCopies(t, client, wakeKindReady, "")[bus.LegionWakeTopic])
 			return stored, stored >= 2
@@ -502,7 +502,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		role := rig.role(wakeRowProject)
 		held, withheld := rig.projectCopyHeld(t, role)
 		reportClock := clocktest.New(time.Unix(0, 0))
-		reporter := newWakeReporter(newTestReportKeeper(t, reportClock), held)
+		reporter := newWakeReporter(newTestReportKeeper(t, reportClock), held, wakeStore{})
 		routeWakes := rig.deps.wakes
 		rig.deps.wakes = reporter
 		t.Cleanup(func() { rig.deps.wakes = routeWakes })
@@ -521,7 +521,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		reportClock.Set(retry)
 		awaitNoWakeInFlight(t, reporter)
 		requireOneWakeOnEachSubject(t, "the retried route report", storedWakeCopies(t, client, wakeKindRole, role),
-			wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}, wakeRowProjectSubject)
+			wakeRaised{kind: wakeKindRole, name: role}, wakeRowProjectSubject)
 	})
 
 	sentBackUntilStored := func(t *testing.T, cfg listenerDeliveryHandlerConfig, consumerOf string, item contracts.Envelope, kind, name string) {

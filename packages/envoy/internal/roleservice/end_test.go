@@ -139,7 +139,7 @@ func letter(t *testing.T, raw []byte, event, id string, expired bool) {
 	if expired {
 		summary, dropped = "Envoy dropped your message to role ACME.reviewer: no read was recorded in 72 hours.", start.Add(72*time.Hour)
 	}
-	if got.Topic != "notifications.agent.ses_sender" || got.SourceEventID != event || got.DedupeKey != id || got.PayloadSummary != summary || got.IssuedAt != dropped.UnixMilli() {
+	if got.Topic != "notifications.agent._.ses_sender" || got.SourceEventID != event || got.DedupeKey != id || got.PayloadSummary != summary || got.IssuedAt != dropped.UnixMilli() {
 		t.Errorf("the letter is %+v", got)
 	}
 	for _, part := range []string{"The first line of the message is: the text of publish.m-1", "Envoy kept the message at 2026-12-27T12:00:00Z", "The key of the message is m-1."} {
@@ -209,6 +209,84 @@ func TestAGapLosesNoOtherWriteOfTheLease(t *testing.T) {
 	}
 }
 
+func TestAnOldMessageEndsWhereTheListenerServes(t *testing.T) {
+	s := plainScene(t)
+	s.send(sender, "m-1", nil)
+	s.world.Pass(72 * time.Hour)
+	began := s.world.Now()
+	for _, row := range []struct {
+		what         string
+		group        roleservice.Group
+		copies, told int
+	}{
+		{"nobody serves", roleservice.Group{}, 1, 0},
+		{"the group moves", roleservice.Group{Side: roleservice.SideMoving, StartedAt: began}, 1, 0},
+		{"the service serves, and the move is not finished", roleservice.Group{Side: roleservice.SideService, StartedAt: began}, 1, 0},
+		{"a listener serves, and the move is not finished", roleservice.Group{Side: roleservice.SideListener, StartedAt: began}, 1, 0},
+		{"a listener serves", roleservice.Group{Side: roleservice.SideListener}, 0, 1},
+		{"the next pass", roleservice.Group{Side: roleservice.SideListener}, 0, 1},
+	} {
+		s.world.Serve(roleservice.Groups{Small: row.group, Rest: row.group})
+		if err := s.world.Engine().Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if copies, told := waiting(t, s), len(notices(s)); copies != row.copies || told != row.told {
+			t.Errorf("%s: %d copies are left and the sender heard %d times, want %d and %d", row.what, copies, told, row.copies, row.told)
+		}
+	}
+	if record(t, &s.world.Leases, "ACME.reviewer").Found {
+		t.Error("the end wrote a lease of a listener's role")
+	}
+	back := roleservice.Group{Side: roleservice.SideService}
+	s.world.Serve(roleservice.Groups{Small: back, Rest: back})
+	s.engine = s.world.Engine()
+	if again := s.send(sender, "m-1", nil); again.Result != rolelease.SendEnded || again.Reason != "expired" || waiting(t, s) != 0 {
+		t.Errorf("the sender's repeat, once the service serves again, = %+v with %d copies, want ended and none", again, waiting(t, s))
+	}
+}
+
+func TestTheSenderIsToldWhicheverReleaseStoredTheText(t *testing.T) {
+	complete := func(more string) string {
+		return `{"event_id":"e-1","source":"agent","source_event_id":"source-1","topic":"notifications.role.ACME.reviewer","dedupe_key":"m-1",` +
+			`"payload_summary":"hello","trace_id":"trace-1",` + more + `}`
+	}
+	for _, row := range []struct {
+		what, text string
+		supported  bool
+	}{
+		{"a text without the fields that this release requires", `{"event_id":"e-1","payload":"hello"}`, false},
+		{"a time in a form that a plain decoder refuses", complete(`"issued_at":1e3`), true},
+		{"a second member whose name differs in case", complete(`"issued_at":1000,"Event_id":"other"`), true},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			if supported := native.StatedEnvelope([]byte(row.text)) != nil; supported != row.supported {
+				t.Fatalf("this release takes %s: %t, want %t", row.text, supported, row.supported)
+			}
+			s := plainScene(t)
+			s.send(sender, "m-1", nil)
+			subject := s.world.Mail.Stored()[0]
+			c, err := s.world.Mail.Read(t.Context(), subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.world.Mail.End(t.Context(), subject, c.Sequence); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.world.Mail.Put(t.Context(), subject, c.Meta, []byte(row.text)); err != nil {
+				t.Fatal(err)
+			}
+			s.world.Pass(72 * time.Hour)
+			if err := s.engine.Pass(t.Context()); err != nil || waiting(t, s) != 0 || len(notices(s)) != 1 {
+				t.Fatalf("Pass = %v with %d copies left and %d notices, want none and one", err, waiting(t, s), len(notices(s)))
+			}
+			var told contracts.Envelope
+			if err := json.Unmarshal(notices(s)[0].Body, &told); err != nil || told.SourceEventID != "e-1" {
+				t.Errorf("the letter is about the message %q (%v), want e-1", told.SourceEventID, err)
+			}
+		})
+	}
+}
+
 // Nobody can say who sent it, so it stays, and an alarm is raised by its count. A pass that failed for it
 // would fail each minute, and hide every other failure.
 func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {
@@ -222,7 +300,7 @@ func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, bad := range map[string]rolemailbox.Copy{
-		"1": {Meta: map[string]string{"Envoy-Role-Copy": `{"v":2}`}, Body: good.Body}, "2": {Body: good.Body}, "3": {Meta: good.Meta, Body: []byte("no JSON")},
+		"1": {Meta: map[string]string{"Envoy-Role-Record": `{"v":2}`}, Body: good.Body}, "2": {Body: good.Body}, "3": {Meta: good.Meta, Body: []byte("no JSON")},
 	} {
 		if err := s.world.Mail.Put(t.Context(), box+strings.Repeat(id, 64), bad.Meta, bad.Body); err != nil {
 			t.Fatal(err)

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch search reads the first 64 KiB of an uploaded text file, where `DISPATCH_FILE_SEARCH` lets
+  files into the search, and no longer its first 1 MiB. So a word further back in a longer file is
+  not found, and the texts of files need much less of the database's memory. The answer of a search
+  that reads files says so in the new member `file_bytes_searched`, and so does each hit in a longer
+  file; the search palette shows a line for each. Dispatch still stores the first 1 MiB of each file.
+  A row written before with more stays until its file gets a new version, a new name or another
+  place; the search guide has a statement that writes such rows again. With `all`, the files
+  stored before go in several at a time, at most 250,000 bytes of searched text a second, and no
+  longer one at a time with a pause of 30 s for each MiB. That work also pauses while
+  `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a transaction.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-9261

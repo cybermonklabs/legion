@@ -9,6 +9,7 @@ import {
   ProjectDocumentsMovedError,
 } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
+import { normalizeUUID } from "../uuid";
 import { orLeftOut, type Reading } from "./as-of";
 import {
   type OwnerResolution,
@@ -17,7 +18,6 @@ import {
   type ResolvedArtifact,
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
-import { normalizeUUID } from "./refs";
 import { newestVersion, versionsOf } from "./uploaded-file";
 
 function artifactByReference(

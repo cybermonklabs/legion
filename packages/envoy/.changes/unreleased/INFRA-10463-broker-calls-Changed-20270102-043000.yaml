@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The secrets broker makes its three reads of access at Dispatch's internal addresses: a person's member kind at
+  `GET /api/internal/access/person`, who sees a project at `GET /api/internal/projects/{key}/membership`, and a
+  project's repositories at `GET /api/internal/projects/{key}/repositories`. Its decisions stay as they are.
+
+  This broker needs a Dispatch that has #21580. Do not start it before production's Dispatch serves the three addresses.
+  While it runs, do not take production's Dispatch back to a build without #21580: such a Dispatch does not serve the
+  three, and the broker then decides as for any other answer that it cannot read.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-10463

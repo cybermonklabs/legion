@@ -57,7 +57,7 @@ func TestEditNoticeRestart(t *testing.T) {
 func waitForDocumentText(t *testing.T, process *dispatchProcess, artifactID, want string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the room to hold %q", want), func() (withOutput[string], bool) {
-		answer := process.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK)
+		answer := process.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", http.StatusOK)
 		var document struct {
 			Markdown string `json:"markdown"`
 		}

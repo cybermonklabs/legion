@@ -968,8 +968,8 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 		t.Fatalf("this build's fence registration beside a fence: %v", err)
 	}
 	if _, err := thisBuild.Exec(ctx, `
-		insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
-		values ($1, 'c1', 1, 1)`, checking); err != nil {
+		insert into server_processes (instance, commit, owner_lock_protocol)
+		values ($1, 'c1', 1)`, checking); err != nil {
 		_ = thisBuild.Rollback(ctx)
 		t.Fatalf("this build's registration beside a fence: %v, want it admitted", err)
 	}
@@ -1443,8 +1443,8 @@ type fenceRouteWrite struct {
 // store, which no row names. The marked status write at /api/v2 also runs under a key, with a fresh
 // write_id and the issue's current sequence. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
-// stores nothing, its read-only transaction counted nowhere. Each write that the daemon's
-// documentedCalls lists in place (daemonClientWrites) has a row, and so has each address of a write
+// stores nothing, its read-only transaction counted nowhere. Each write that the daemon's client
+// sends to Dispatch (daemonClientWrites) has a row, and so has each address of a write
 // under /api/internal that is for the daemon, other than the call that raises the fence. The row of a
 // route with a second address is sent there first, where it is refused too and stores nothing
 // (withSecondAddresses). Each other write moves the request
@@ -1484,7 +1484,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 				name := route.Method + " " + route.Pattern
 				raises := core.CallerKindFactsOfForTest(route.Caller.Kind).FenceRefuses != nil
 				forDaemon := route.AtInternal() && slices.Contains(route.Internal.Programs, core.LegionDaemon)
-				if name == daemonDirectReplies || forDaemon && route.Method != http.MethodGet && !raises {
+				if forDaemon && route.Method != http.MethodGet && !raises {
 					client[name] = true
 				}
 			}
@@ -1744,7 +1744,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+mention+"/replies", 2,
 				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
-		{route: daemonDirectReplies, before: writeToTheDaemon, request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v2/comments/{id}/direct-replies", before: writeToTheDaemon, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+direct+"/direct-replies", 2,
 				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
@@ -2279,7 +2279,7 @@ func TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack(t *testing.T) {
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
 	edit := func(epoch int64, with string) *http.Request {
-		return rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", epoch, map[string]any{
+		return rig.daemonWrite(t, http.MethodPost, "/api/v2/artifacts/"+notes+"/edits", epoch, map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": "before", "with": with}},
 			"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Token},
 			"actor":        apitest.DaemonSessionOf(fenceTestProject),

@@ -132,10 +132,10 @@ var headsAttributedQuery = `
 // every case spelling of its repository: the one whose repository sorts first, the order the CI
 // reconcile and check_states_owe_pull_request read one pull request's rows in, so every reader of
 // a pull request stored under two spellings reads the same row. It reads pull_request_heads as h
-// and its other rows as other.
+// and its other rows as other, which it finds as linkedHeadJoin does.
 const HeadWinsItsSpellings = `not exists (
-				select 1 from pull_request_heads other
-				where lower(other.repo) = lower(h.repo) and other.number = h.number and other.repo < h.repo)`
+				select 1 from (select stored.repo from pull_request_heads stored where stored.number = h.number offset 0) other
+				where lower(other.repo) = lower(h.repo) and other.repo < h.repo)`
 
 var (
 	headsAttributedWriterRead   = "with recursive " + linkedPullRequestTerms() + ",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
@@ -162,17 +162,19 @@ var (
 // own and reads the stored rows with them laid on.
 // A proposed basis instead previews the edit against stored heads only.
 //
-// sharedCommits restricts the read to the first pull request, by repository and number, that held
-// both commits as heads. Current and former heads share one statement because a push can move a
-// commit between them. This stored-only evidence takes no request answers or proposed basis.
-func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, sharedCommits *[2]string) ([]AttributedHead, error) {
+// shared restricts the read to the first pull request, by repository and number, that held both
+// commits as heads. Current and former heads share one statement because a push can move a commit
+// between them. This stored-only evidence takes no request answers or proposed basis.
+func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, shared *SharedCommits) ([]AttributedHead, error) {
 	var rows pgx.Rows
 	var err error
 	switch {
-	case sharedCommits != nil && (proposed != nil || !answers.empty()):
+	case shared != nil && (proposed != nil || !answers.empty()):
 		return nil, fmt.Errorf("read the pull request heads of %s: shared commits are read from stored rows alone, with no answers and no proposed basis", issueKey)
-	case sharedCommits != nil:
-		rows, err = q.Query(ctx, sharedPullRequestHeadRepoQuery, issueKey, sharedCommits[0], sharedCommits[1])
+	case shared != nil && shared.Targets != nil:
+		rows, err = q.Query(ctx, sharedPullRequestItemQuery, issueKey, shared.From, shared.To)
+	case shared != nil:
+		rows, err = q.Query(ctx, sharedPullRequestHeadRepoQuery, issueKey, shared.From, shared.To)
 	case proposed != nil:
 		var urls []string
 		if proposed.Links != nil {
@@ -184,11 +186,26 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	default:
 		rows, err = q.Query(ctx, headsAttributedAnsweredRead, append([]any{issueKey}, answers.args()...)...)
 	}
-	return scanAttributedHeads(rows, err, issueKey)
+	var targets *[]string
+	if shared != nil {
+		targets = shared.Targets
+	}
+	return scanAttributedHeads(rows, err, issueKey, targets)
 }
 
-var sharedPullRequestHeadRepoQuery = "with attributed as (" + headsAttributedWriterRead + `)
-	select h.* from attributed h
+// SharedCommits names two commits that one pull request held as heads. Where Targets is not nil,
+// the read skips each pull request that q's viewer may not read, and stores there the project keys
+// that a copy of the one it finds requires. That check knows a pull request under one name of its
+// repository alone, so until it knows the names that a rename leaves, no production caller may set
+// Targets.
+type SharedCommits struct {
+	From, To string
+	Targets  *[]string
+}
+
+var sharedPullRequestHeadsBegin = "with attributed as (" + headsAttributedWriterRead + `)`
+
+const sharedPullRequestHeadsMatch = `
 	where (h.head_sha = $2 or exists (
 		select from pull_request_former_heads f
 		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
@@ -197,9 +214,20 @@ var sharedPullRequestHeadRepoQuery = "with attributed as (" + headsAttributedWri
 		select from pull_request_former_heads f
 		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
 		  and f.number = h.number and f.head_sha = $3
-	))
+	))`
+
+const sharedPullRequestHeadsOrder = `
 	order by repo, number
 	limit 1`
+
+var sharedPullRequestHeadRepoQuery = sharedPullRequestHeadsBegin + `
+	select h.* from attributed h` + sharedPullRequestHeadsMatch + sharedPullRequestHeadsOrder
+
+var sharedPullRequestItemQuery = sharedPullRequestHeadsBegin + `
+	select h.*, a.target_project_keys from attributed h
+	cross join lateral public.pull_request_item_admission(coalesce(nullif(h.pull_repo, ''), h.repo), h.number) a` +
+	sharedPullRequestHeadsMatch + `
+	and a.admitted` + sharedPullRequestHeadsOrder
 
 var headsAttributedAfterRead = "with recursive " + linkedPullsTerm("\n\t"+storedIssueLinkURLs+` and not $3::boolean
 	union all
@@ -213,7 +241,7 @@ type ProposedHeadBasis struct {
 	Links *[]string
 }
 
-func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]AttributedHead, error) {
+func scanAttributedHeads(rows pgx.Rows, err error, issueKey string, targets *[]string) ([]AttributedHead, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 	}
@@ -221,8 +249,12 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 	var heads []AttributedHead
 	for rows.Next() {
 		var head AttributedHead
-		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.CIReadWholeSHA, &head.CIReadWholeAsks); err != nil {
+		into := []any{&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
+			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.CIReadWholeSHA, &head.CIReadWholeAsks}
+		if targets != nil {
+			into = append(into, targets)
+		}
+		if err := rows.Scan(into...); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)
@@ -256,6 +288,13 @@ type NewestHead struct {
 // The read uses pull_request_heads_issue_head's leading column, as HeadsAttributedTo's does, and
 // takes the caller's request's answers as HeadsAttributedTo takes them.
 func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) (NewestHead, bool, error) {
+	head, _, found, err := NewestPullRequestItemHead(ctx, q, issueKey, answers)
+	return head, found, err
+}
+
+// NewestPullRequestItemHead retains the canonical pull request identity separately from the
+// repository used to read its checks, so a parent's read_via cannot select a fork's claims.
+func NewestPullRequestItemHead(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) (NewestHead, PullRequestKey, bool, error) {
 	var row pgx.Row
 	if answers.empty() {
 		row = q.QueryRow(ctx, newestPullRequestHeadWriterRead, issueKey)
@@ -263,18 +302,20 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 		row = q.QueryRow(ctx, newestPullRequestHeadAnsweredRead, append([]any{issueKey}, answers.args()...)...)
 	}
 	var head NewestHead
-	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA)
+	var key PullRequestKey
+	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &key.Repo)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return NewestHead{}, false, nil
+		return NewestHead{}, PullRequestKey{}, false, nil
 	}
 	if err != nil {
-		return NewestHead{}, false, fmt.Errorf("read the newest pull request head of %s: %w", issueKey, err)
+		return NewestHead{}, PullRequestKey{}, false, fmt.Errorf("read the newest pull request head of %s: %w", issueKey, err)
 	}
-	return head, true, nil
+	key.Number = head.Number
+	return head, key, true, nil
 }
 
 const newestPullRequestHeadQuery = `
-	select coalesce(read_via, repo), number, head_sha from pull_request_heads
+	select coalesce(read_via, repo), number, head_sha, repo from pull_request_heads
 	where issue_key = $1 and state in ('open', 'merged')
 	order by state = 'open' desc, ` + NewestMergeFirst + `
 	limit 1`
@@ -314,10 +355,9 @@ var newestPullRequestHeadAnsweredRead = "with recursive " + answeredHeadsRelatio
 // repository (`Acme/Widgets`), while the results read is passed the lowercased spelling an issue's
 // own repository and a project's default repository are stored under (refs.ExternalRepo), so an
 // exact comparison would answer "no row" for a repository whose owner writes their name with
-// capitals. The read is one index lookup on pull_request_heads_repo_head (migration
-// 20261105112616), which is built on `(lower(repo), head_sha)` for that reason:
-// pull_request_heads_issue_head is partial on `issue_key is not null` and keyed on the issue, so it
-// serves no lookup by repository and head commit.
+// capitals. The read finds the rows of the commit through pull_request_heads_commit and compares
+// the repository after it: a policy keeps lower(repo) out of a request's search, and a commit is
+// the head of few pull requests.
 //
 // answers is the caller's request's, as HeadsAttributedTo takes them: a head an earlier
 // read-through of a read-only caller's request learned holds that read off GitHub, as the row a
@@ -343,8 +383,8 @@ func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey 
 const headStoredAtQuery = `
 	select count(*) > 0,
 		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
-	from pull_request_heads
-	where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')`
+	from (select repo, state, attribution_complete, issue_key from pull_request_heads where head_sha = $2 offset 0) head
+	where lower(repo) = lower($1) and state in ('open', 'merged')`
 
 const headStoredAtWriterRead = storedHeadsWith + headStoredAtQuery
 
@@ -353,4 +393,5 @@ var headStoredAtAnsweredRead = "with recursive " + answeredHeadsRelation(4, head
 const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha = $2
 	or (lower(answer.repo), answer.number) in (` + headsStoredAtCommit + `)`
 
-const headsStoredAtCommit = `select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
+const headsStoredAtCommit = `select lower(repo), number from (
+	select repo, number from public.pull_request_heads where head_sha = $2 offset 0) head where lower(repo) = lower($1)`

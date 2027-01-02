@@ -211,6 +211,7 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 	}
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
+		// arch: receives id=frontdoor-dispatch at="Dispatch server" from="Other outside services" via="HTTP reverse proxy, including WebSocket upgrades" crosses="Forwarded page requests, API requests, socket upgrades, and health probes" direction="two-way" when="listener or publicOrigin"
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("dispatch: serve", "error", err)
 			serveErr <- err
