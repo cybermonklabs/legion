@@ -42,7 +42,7 @@ func runChangeGroup(ctx context.Context, args, environ []string, stdout, stderr 
 		fmt.Fprintf(stderr, "%s %s: %v\n", name, changeGroup, err)
 		return 2
 	}
-	conn, err := server.ConnectStores(values, slog.New(slog.NewTextHandler(stderr, nil)))
+	conn, err := server.ConnectStores(ctx, values, slog.New(slog.NewTextHandler(stderr, nil)))
 	if err != nil {
 		fmt.Fprintf(stderr, "%s %s: nothing is written: %v\n", name, changeGroup, err)
 		return 1

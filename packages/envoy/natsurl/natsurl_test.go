@@ -126,6 +126,7 @@ func TestShared(t *testing.T) {
 		{"in capitals and with the dot of a whole name", todays, []string{"nats://HUB-B.:4223"}, 1},
 		{"by the name localhost", todays, []string{"nats://LocalHost:4222"}, 1},
 		{"by the longer form of its number", todays, []string{"nats://[::ffff:7f00:1]:4222"}, 1},
+		{"with a zero before its port", todays, []string{"nats://127.0.0.1:04222"}, 1},
 		{"by the port of a secure websocket", []string{"wss://hub-a", "hub-b"}, []string{"wss://hub-c", "hub-b:443"}, 2},
 		{"by the port of a websocket", []string{"ws://hub-a"}, []string{"ws://hub-a:80"}, 1},
 	} {
