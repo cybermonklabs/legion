@@ -66,6 +66,11 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	return checks, nil, nil
 }
 
+func checksUnreadPastBound(s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string, now time.Time) bool {
+	return pr.Number != 0 && pr.Head == member.Head && checksUnread(pr, seen.snapshot, base) &&
+		!windowHolds(seen.evaluation, member) && checksUnreadWaitOver(s, now)
+}
+
 func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest) (func(context.Context) error, error) {
 	repo := l.s.Repo
 	numbers := make([]int, len(rest))

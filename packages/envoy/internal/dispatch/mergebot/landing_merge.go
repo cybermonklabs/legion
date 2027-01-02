@@ -62,6 +62,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	var readinessErr error
 	for _, m := range rest {
 		pr := prs[m.Number]
+		if len(unready) > 0 {
+			if checksUnreadPastBound(l.s, seen, m, pr, bases[pr.BaseRef], l.now) {
+				checksFact, _ := readinessFact(notRead(LeftOutFactChecks))
+				fact, cause := unreadyFact(m, unreadyf("member #%d is not ready: %s", m.Number, checksFact))
+				unready = append(unready, landingRefusal{member: m, named: []int{}, fact: fact, cause: cause})
+			}
+			continue
+		}
 		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef], l.now)
 		if errors.Is(err, errPeerReadPending) {
 			readinessErr = errPeerReadPending
