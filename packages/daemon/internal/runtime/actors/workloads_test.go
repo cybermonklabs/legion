@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -167,11 +168,13 @@ func TestTheDaemonLeavesASameNameRoleBindingThatItDidNotWrite(t *testing.T) {
 	t.Parallel()
 	g, kube := workloadRig(t)
 	bindings := kube.RbacV1().RoleBindings(workloadNamespace)
-	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
 		t.Fatal(err)
 	}
 	owner := g.owner(testIssue)
 	g.rolesConnected(owner.UID)
+	g.stopRole(loc)
 	if err := bindings.Delete(g.ctx, owner.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +196,7 @@ func TestTheDaemonLeavesASameNameRoleBindingThatItDidNotWrite(t *testing.T) {
 			t.Fatalf("%s: the hand-made RoleBinding is %+v %+v, want it unchanged: %+v %+v", when, held.Labels, held.Subjects, manual.Labels, manual.Subjects)
 		}
 	}
-	err := g.r.bindActor(g.ctx, owner)
+	err = g.r.bindActor(g.ctx, owner)
 	if err == nil || !strings.Contains(err.Error(), "is not the daemon's") || !strings.Contains(err.Error(), owner.Name) {
 		t.Errorf("the write of the actor's RoleBinding over a hand-made one = %v, want a refusal that names %s", err, owner.Name)
 	}
@@ -221,13 +224,17 @@ func TestARestartedDaemonDeletesTheGrantOfAnActorItDeletedAndRestoresALiveActors
 		})
 	})
 	bindings := kube.RbacV1().RoleBindings(workloadNamespace)
+	locs := map[string]runtime.Locator{}
 	for _, issue := range []string{testIssue, otherIssue} {
-		if _, err := g.r.Spawn(g.ctx, g.spec(issue, claim.RoleTester, 1)); err != nil {
+		loc, err := g.r.Spawn(g.ctx, g.spec(issue, claim.RoleTester, 1))
+		if err != nil {
 			t.Fatal(err)
 		}
+		locs[issue] = loc
 		g.rolesConnected(g.owner(issue).UID)
 	}
 	deleted, live := g.owner(testIssue), g.owner(otherIssue)
+	g.stopRole(locs[testIssue])
 	refuse.Store(true)
 	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil {
 		t.Fatal("the delete of an actor whose RoleBinding delete fails succeeded, want it to fail")
@@ -265,7 +272,8 @@ func TestAnActorsDeleteDeletesItsRoleBindingAndTheSweepDeletesOnlyOrphans(t *tes
 	t.Parallel()
 	g, kube := workloadRig(t)
 	bindings := kube.RbacV1().RoleBindings(workloadNamespace)
-	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
 		t.Fatal(err)
 	}
 	owner := g.owner(testIssue)
@@ -273,6 +281,7 @@ func TestAnActorsDeleteDeletesItsRoleBindingAndTheSweepDeletesOnlyOrphans(t *tes
 	if _, err := bindings.Get(g.ctx, owner.Name, metav1.GetOptions{}); err != nil {
 		t.Fatalf("the RoleBinding of the started actor: %v", err)
 	}
+	g.stopRole(loc)
 	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
 		t.Fatal(err)
 	}
