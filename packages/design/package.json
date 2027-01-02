@@ -16,7 +16,9 @@
     "./ui": "./src/ui/index.ts",
     "./ui/deferred-tooltip": "./src/ui/DeferredTooltip.tsx",
     "./checks/built-css-tokens": "./checks/built-css-tokens.ts",
-    "./checks/contrast": "./checks/contrast.ts"
+    "./checks/contrast": "./checks/contrast.ts",
+    "./checks/css-source": "./checks/css-source.ts",
+    "./checks/raw-color-pattern": "./checks/raw-color-pattern.ts"
   },
   "scripts": {
     "typecheck": "bun x --no-install tsgo --noEmit",

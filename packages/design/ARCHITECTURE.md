@@ -53,7 +53,7 @@ This package has no `AGENTS.md`.
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.
   They use TypeScript to read source, Tailwind's scanner and compiler to resolve utilities, and PostCSS to parse stylesheets.
-  The built stylesheet token reader and contrast helpers also have separate entry points at `@legion/design/checks/built-css-tokens` and `@legion/design/checks/contrast`.
+  The built stylesheet token reader, the contrast helpers, the CSS source reader and the raw colour pattern also have separate entry points, so that a test that needs one of them does not load the rest: `@legion/design/checks/built-css-tokens`, `@legion/design/checks/contrast`, `@legion/design/checks/css-source` and `@legion/design/checks/raw-color-pattern`.
 
 - The consumer page is a standalone Vite app that exercises the public exports by rendering each control and composition in both schemes for the browser tests.
 
