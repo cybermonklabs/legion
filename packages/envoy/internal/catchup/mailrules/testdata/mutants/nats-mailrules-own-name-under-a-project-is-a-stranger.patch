@@ -3,11 +3,11 @@
 # must fail: TestRefusedTopics
 --- a/packages/envoy/internal/catchup/mailrules/topics.go
 +++ b/packages/envoy/internal/catchup/mailrules/topics.go
-@@ -55,6 +55,9 @@
- 	parts := strings.Split(topic, ".")
+@@ -64,6 +64,9 @@
+ 	}
  	ownMergeState := f.Session != "" && subset(topic, native.GithubMergeStatePrefix+f.Session+".>")
  	follow := native.FollowRefusal(f.Session, topic)
-+	if len(parts) > 3 && subset(topic, "notifications.agent.>") {
++	if strings.Count(topic, ".") > 2 && subset(topic, "notifications.agent.>") {
 +		follow = native.Refusal{Kind: native.NothingToday, Reason: native.SessionTopicReasonNameOfAnotherSession}
 +	}
  	if ownMergeState && f.Member == "full" || !ownMergeState && follow.Kind == native.Direct {

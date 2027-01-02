@@ -5,8 +5,8 @@
 # must fail: TestRefusedTopics/own_merge_state_of_a_limited_member
 --- a/packages/envoy/internal/catchup/mailrules/topics.go
 +++ b/packages/envoy/internal/catchup/mailrules/topics.go
-@@ -55,7 +55,7 @@
- 	parts := strings.Split(topic, ".")
+@@ -64,7 +64,7 @@
+ 	}
  	ownMergeState := f.Session != "" && subset(topic, native.GithubMergeStatePrefix+f.Session+".>")
  	follow := native.FollowRefusal(f.Session, topic)
 -	if ownMergeState && f.Member == "full" || !ownMergeState && follow.Kind == native.Direct {
@@ -14,7 +14,7 @@
  		out.Omit = true
  		return out
  	}
-@@ -63,7 +63,7 @@
+@@ -72,7 +72,7 @@
  		out.Reason = follow.Reason
  		return out
  	}

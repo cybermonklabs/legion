@@ -677,6 +677,34 @@ func TestPGDiskAtOrOverTheFloorChangesNothing(t *testing.T) {
 	})
 }
 
+func TestPGDiskServingAsksTheBuiltInPrivilegeCheckBeforeOneOnTheLoginsSearchPath(t *testing.T) {
+	t.Parallel()
+	r := newPGDiskRig(t)
+	inDatabase := append(r.superuserSocket()[:6:6], "-d", "legion_test")
+	for _, sql := range []string{
+		"create schema shadow authorization legion_test",
+		"create function shadow.has_parameter_privilege(text, text) returns boolean language sql as 'select false'",
+		"alter role legion_test set search_path = shadow, pg_catalog",
+	} {
+		if _, err := r.psql(sql, inDatabase...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := r.psql("select has_parameter_privilege('deadlock_timeout', 'SET')", r.dsn); err != nil || got != "f" {
+		t.Fatalf("the login's unqualified privilege check answered %q (%v), want \"f\" from shadow.has_parameter_privilege", got, err)
+	}
+	if got, err := r.psql("select pg_catalog.has_parameter_privilege('deadlock_timeout', 'SET')", r.dsn); err != nil || got != "t" {
+		t.Fatalf("the built-in privilege check answered %q (%v), want \"t\"", got, err)
+	}
+	r.log.Reset()
+	if err := r.ensure(); err != nil {
+		t.Fatalf("ensure with shadow.has_parameter_privilege first on the login's search path: %v\n%s", err, r.log)
+	}
+	if out := r.log.String(); !strings.Contains(out, "a server already serves") {
+		t.Errorf("ensure did not find the running server serving: %q, want a line holding \"a server already serves\"", out)
+	}
+}
+
 func pgDiskHolder(t *testing.T, cmd *exec.Cmd) (release func()) {
 	t.Helper()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

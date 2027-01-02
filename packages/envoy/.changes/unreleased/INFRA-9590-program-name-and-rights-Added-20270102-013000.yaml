@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Envoy can name a program that follows topics after its own service account, from its token alone, and has a grant for it that reaches the read service and nothing else. The layout of the new NATS servers gives such programs an account of their own. Nothing signs a program in yet.
+time: 2027-01-02T01:30:00Z
+custom:
+  Issue: INFRA-9590

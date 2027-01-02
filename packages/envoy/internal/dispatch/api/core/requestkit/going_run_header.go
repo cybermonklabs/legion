@@ -30,7 +30,8 @@ func GoingRunNamed(named []string) (string, bool) {
 }
 
 // GoingRunRefused is a request whose run WithinGoingRun refused and left to its Idempotency-Key,
-// key, which login's key row held an answer for when WithinGoingRun looked: the key layer answers
+// key, which login's key row or the route (KeepsDecision) held an answer for when WithinGoingRun
+// looked: the key layer answers
 type GoingRunRefused struct {
 	Login, Key string `json:"-" dispatch:"private"`
 }

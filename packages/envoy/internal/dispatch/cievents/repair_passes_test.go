@@ -9,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
 )
 
 const gitHubGraphQLCeiling = 6875
@@ -45,11 +48,34 @@ func (rig *budgetRig) passesBegun() int {
 
 func (rig *budgetRig) oldestPassBegan(ago time.Duration) {
 	rig.t.Helper()
-	if _, err := rig.pool.Exec(rig.t.Context(), `update ci_repair_passes
-		set started_at = clock_timestamp() - $1::bigint * interval '1 microsecond'
-		where started_at = (select min(started_at) from ci_repair_passes)`, ago.Microseconds()); err != nil {
+	ctx := rig.t.Context()
+	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update ci_repair_passes
+			set started_at = clock_timestamp() - $1::bigint * interval '1 microsecond'
+			where started_at = (select min(started_at) from ci_repair_passes)`, ago.Microseconds()); err != nil {
+			return err
+		}
+		var oldest, now time.Time
+		if err := tx.QueryRow(ctx, `select min(minute), date_trunc('minute', clock_timestamp()) from github_send_allowances where share = $1`,
+			passShare.Key).Scan(&oldest, &now); err != nil {
+			return err
+		}
+		if err := githubsend.GiveBack(ctx, tx, oldest, passShare); err != nil {
+			return err
+		}
+		return githubsend.Count(ctx, tx, now.Add(-ago), passShare)
+	}); err != nil {
 		rig.t.Fatal(err)
 	}
+}
+
+func (rig *budgetRig) usesOf(share githubsend.Share) (uses int) {
+	rig.t.Helper()
+	if err := rig.pool.QueryRow(rig.t.Context(), `select coalesce(sum(used), 0) from github_send_allowances where share = $1`, share.Key).
+		Scan(&uses); err != nil {
+		rig.t.Fatal(err)
+	}
+	return uses
 }
 
 func (rig *budgetRig) pass(ctx context.Context) []string {
@@ -281,11 +307,82 @@ func TestATokenForTheReadingOfTheCountsTakesPlaces(t *testing.T) {
 	}
 }
 
+// Passes count in two tables while two releases of Dispatch serve side by side: an older process writes
+// ci_repair_passes alone. With 17 passes in either table alone the next pass sends nothing, and it adds
+// no use to the other. With 4 passes in either table alone that read statuses one by one, the next pass
+// asks for several and, once that fails, for none alone. A pass that sends is counted in both tables.
+func TestAPassCountsForTheOldAndTheNewProcess(t *testing.T) {
+	t.Parallel()
+	const installation = 101
+	old := func(passes int, alone ...int64) func(*testing.T, *budgetRig) {
+		return func(t *testing.T, rig *budgetRig) {
+			t.Helper()
+			if _, err := rig.pool.Exec(t.Context(), `insert into ci_repair_passes (started_at, statuses_alone)
+				select clock_timestamp() - n * interval '1 minute', coalesce($2::bigint[], '{}') from generate_series(1, $1::integer) n`,
+				passes, alone); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	shared := func(share githubsend.Share) func(*testing.T, *budgetRig) {
+		return func(t *testing.T, rig *budgetRig) {
+			t.Helper()
+			if _, err := rig.pool.Exec(t.Context(), `insert into github_send_allowances (share, minute, used)
+				select $1, date_trunc('minute', clock_timestamp()) - n * interval '1 minute', 1 from generate_series(1, $2::bigint) n`,
+				share.Key, share.Limit); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, row := range []struct {
+		name                       string
+		before                     func(*testing.T, *budgetRig)
+		together, alone            int
+		old, passes, statusesAlone int
+	}{
+		{name: "no pass before", before: old(0), together: 1, alone: CIRepairReadsPerPass - 1, old: 1, passes: 1, statusesAlone: 1},
+		{name: "17 passes of an older process", before: old(CIRepairPassesPerHour), old: CIRepairPassesPerHour},
+		{name: "17 passes in the shared table", before: shared(passShare), passes: CIRepairPassesPerHour},
+		{name: "4 passes of an older process with statuses alone", before: old(passesWithStatusesAlone, installation),
+			together: 1, old: passesWithStatusesAlone + 1, passes: 1},
+		{name: "4 passes in the shared table with statuses alone", before: shared(statusesAloneShare(installation)),
+			together: 1, old: 1, passes: 1, statusesAlone: passesWithStatusesAlone},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newBatchRig(t, 2*CIRepairReadsPerPass, everyStatus, nil, nil)
+			rig.setGitHub(func(g *budgetGitHub) { g.failQuery = func([]string) bool { return true } })
+			row.before(t, rig)
+			rig.pass(t.Context())
+			var together, alone int
+			for _, asked := range rig.queries() {
+				if len(asked) == 1 {
+					alone++
+				} else {
+					together++
+				}
+			}
+			if together != row.together || alone != row.alone {
+				t.Errorf("the pass sent %d queries for several statuses and %d for one, want %d and %d", together, alone, row.together, row.alone)
+			}
+			if got := rig.passesBegun(); got != row.old {
+				t.Errorf("ci_repair_passes holds %d passes, want %d", got, row.old)
+			}
+			if got := rig.usesOf(passShare); got != row.passes {
+				t.Errorf("github_send_allowances holds %d passes, want %d", got, row.passes)
+			}
+			if got := rig.usesOf(statusesAloneShare(installation)); got != row.statusesAlone {
+				t.Errorf("github_send_allowances holds %d passes that read statuses alone, want %d", got, row.statusesAlone)
+			}
+		})
+	}
+}
+
 // No 65 minutes hold more than 17 passes that send. 17 passes run, three of them cut in the middle
 // of a read and repeated at once by a new process. Each pass that is not cut sends all its requests, and
 // each reads the oldest objects that were not read. The 18th sends nothing of any kind, says so, and
 // leaves the stored place. While the oldest pass is 64 minutes old the next one is refused too. Once
-// it is past 65, one pass goes on at the stored place, and the one after it is refused again. The
+// it is past 66, one pass goes on at the stored place, and the one after it is refused again. The
 // objects that were on their way at a cut are read a second time once their claims lapse, and no
 // other object is read twice.
 func TestNoHourHoldsMoreThanSeventeenPasses(t *testing.T) {
@@ -351,14 +448,14 @@ func TestNoHourHoldsMoreThanSeventeenPasses(t *testing.T) {
 	refused("as the 18th")
 	rig.oldestPassBegan(64 * time.Minute)
 	refused("with the oldest pass 64 minutes old")
-	rig.oldestPassBegan(CIRepairPassWindow)
+	rig.oldestPassBegan(passShareWindow)
 	want := rig.oldestUnread(acme.objects, CIRepairReadsPerPass, nil)
 	if read := rig.pass(t.Context()); len(read) == 0 || !slices.Equal(read, want[:len(read)]) {
-		t.Fatalf("once the oldest pass is past 65 minutes the next one read %v, want the oldest that were not read, %v", read, want)
+		t.Fatalf("once the oldest pass is past 66 minutes the next one read %v, want the oldest that were not read, %v", read, want)
 	}
 	refused("right after it")
 	rig.ageClaims(CIRepairClaimLease)
-	rig.oldestPassBegan(CIRepairPassWindow)
+	rig.oldestPassBegan(passShareWindow)
 	read := rig.pass(t.Context())
 	if len(read) < len(cut) || !slices.Equal(read[:len(cut)], cut) {
 		t.Errorf("once the claims lapsed the next pass read %v, want first %v, which were on their way at a cut", read, cut)

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Every role can run Codex through the launcher of its pod: `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` and `controller`.
+  Name the role in `acp_roles` and set it to `codex` in `worker_backends`.
+  It needs Kubernetes, `LEGION_CODEX_BASE_URL`, `LEGION_CODEX_MODEL` and `NATS_AUTH: broker` in the environment of the pods, and a key for the model gateway: `model_key_command` or the projected token.
+  It needs no microVM and no kept volume, because the launcher saves the conversation in the session database.
+  Only Envoy's own program brings Codex its messages, so a start in a pod that cannot run that program is refused.
+  A conversation that the daemon's own bridge to Codex began does not move: the role starts a new one and is told so.
+  Nothing changes for a role on Codex that `acp_roles` does not name.
+time: 2027-01-02T03:48:40Z
+custom:
+  Issue: INFRA-8609

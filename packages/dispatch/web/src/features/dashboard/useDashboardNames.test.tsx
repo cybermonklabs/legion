@@ -1,10 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import type { IssueDetails, ReferenceTarget } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { api } from "../../api/client";
-import type { IssueDetails, ReferenceTarget } from "../../api/types";
 import issueBody from "./fixtures/issue.json";
 import { type DashboardNameSources, useDashboardNames } from "./useDashboardNames";
 

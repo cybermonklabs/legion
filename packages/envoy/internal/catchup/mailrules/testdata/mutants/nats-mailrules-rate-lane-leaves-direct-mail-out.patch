@@ -5,8 +5,8 @@
 # must fail: TestRefusedTopics/topic_of_the_rate_lane
 --- a/packages/envoy/internal/catchup/mailrules/topics.go
 +++ b/packages/envoy/internal/catchup/mailrules/topics.go
-@@ -120,7 +120,7 @@
- 	if overlap(topic, "notifications.github.*.*.ci.>") {
+@@ -121,7 +121,7 @@
+ 	if events := "notifications.github.*.*.ci.>"; overlap(topic, events) && !subset(topic, events) {
  		out.LeavesOut = append(out.LeavesOut, "ci_events")
  	}
 -	if !strings.HasPrefix(topic, rateLane) && (overlap(topic, "notifications.agent.*") || slices.ContainsFunc(closedLanes, func(lane string) bool { return overlap(topic, lane+">") })) {

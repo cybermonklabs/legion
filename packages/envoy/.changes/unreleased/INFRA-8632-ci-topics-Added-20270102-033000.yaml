@@ -2,11 +2,14 @@ kind: Added
 body: |-
   A session on Envoy's new message path can follow the CI events of a repository, by a topic such as
   `notifications.github.<owner>.<repo>.ci.>`. Until now the read service refused it with `ci_not_yet`. The
-  session gets each event in full, or a reference to it where the store of these events does not answer.
+  session gets each event in full, or a reference to it with the reason: the store of these events does not
+  answer, the text is too large, or it has ended. The store keeps a text for 12 hours and the log a reference
+  for 72, so an agent that was away overnight can get references alone.
   `envoy-admin session move` moves a session with such a topic too, and its reason `only_old_path` is gone.
   Roll out in this order: each listener that takes GitHub's webhooks, at the release that counts the followers
-  on the new path too, then the read service, then `envoy-admin`. With an earlier release of the listener a
-  session on the new path gets no CI event, and nothing says so.
+  on the new path too, then every replica of the read service, then `envoy-admin`. Without that release of the
+  listener a session on the new path gets only the events that somebody on the old path follows too, and
+  nothing says so.
 time: 2027-01-02T03:30:00Z
 custom:
   Issue: INFRA-8632
