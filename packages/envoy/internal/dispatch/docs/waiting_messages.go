@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type messageSize struct{ growth, visible, hidden, repeated int64 }
@@ -34,6 +33,8 @@ type messageAccounting struct {
 	waiting      []*waitingMessage
 	judged       *messageSize
 	shown        int
+	bound        textBound
+	shownMarkIn  map[*crdt.YXmlText]bool
 	origin       any
 	pageApplies  *sync.Map
 	checked      bool
@@ -328,7 +329,7 @@ func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
 				most.hidden, most.repeated = max(most.hidden, message.size.hidden), max(most.repeated, message.size.repeated)
 			}
 		}
-		if r.textBytes()+measured.visible > pmdoc.MaxDocumentBytes || most.with(measured).overflows() {
+		if most.with(measured).overflows() || !r.fitTogether(view, landing) {
 			return holdMessages(waiting)
 		}
 		r.acceptLanding(messages, landing)

@@ -41,9 +41,19 @@ func (write *refusalWrite) previous() *refusalWrite {
 	return nil
 }
 
-func (write *refusalWrite) awaitCause(cause error) error {
+func (s *Service) awaitCause(write *refusalWrite, decision refusalDecision) error {
+	if write.instance == nil {
+		return nil
+	}
+	if decision.follows > 0 {
+		ctx, cancel := s.clock.WithDeadline(context.Background(), s.clock.Now().Add(s.storeDelivery))
+		defer cancel()
+		if _, err := s.awaitStored(ctx, write.instance, decision.follows); err != nil {
+			return err
+		}
+	}
 	var again *refusedSuffixError
-	if write.instance == nil || !errors.As(cause, &again) {
+	if !errors.As(decision.cause, &again) {
 		return nil
 	}
 	for earlier := write.previous(); earlier != nil; earlier = write.previous() {
@@ -98,8 +108,11 @@ func (s *Service) storeRefusal(room string, write *refusalWrite, decision refusa
 	}
 	go func() {
 		defer s.refusals.Done()
-		if err := write.awaitCause(decision.cause); err != nil {
-			s.log().Info("dispatch: stored no refusal that follows from one that was not stored", "room", room, "error", LoggedFault(err))
+		if err := s.awaitCause(write, decision); err != nil {
+			s.log().Info("dispatch: stored no refusal, since the document did not store what it follows from", "room", room, "error", LoggedFault(err))
+			if write.instance.deliveryFailure() == nil {
+				s.failRefusal(room, write.instance, err)
+			}
 			write.end()
 			done <- err
 			s.serviceSeams.runAfterGuardedRefusal(room, nil, err)
