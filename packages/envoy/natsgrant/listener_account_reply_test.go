@@ -13,9 +13,9 @@ import (
 
 // The entries of all grants that reach a listener's reply subjects, _INBOX_envoy.listener.<machine id>.>,
 // are of three kinds. That machine's own listener grants subscribe its account replies, one entry for
-// each store account's word. Its RoleListener grant subscribes the role service's answers under its own
-// context. And the role service publishes those answers, to every listener, below the word roles, which
-// no store account has. No other grant reaches one. A dotted machine id is one token.
+// each store account's word. Its RoleListener or RoleDispatchListener grant subscribes the role service's
+// answers under its own context. And the role service publishes those answers, to every listener, below the
+// word roles, which no store account has. No other grant reaches one. A dotted machine id is one token.
 func TestOnlyAListenersOwnGrantReachesItsAccountReplies(t *testing.T) {
 	t.Parallel()
 	const dotted = "host.example"
@@ -35,12 +35,16 @@ func TestOnlyAListenersOwnGrantReachesItsAccountReplies(t *testing.T) {
 			t.Run(name+"/"+machine, func(t *testing.T) {
 				t.Parallel()
 				builder, _, _ := strings.Cut(name, "(")
-				context, isRoleListener := strings.CutPrefix(name, "RoleListener("+machine+", ")
+				caller, isRoleListener := strings.CutPrefix(name, "RoleDispatchListener(")
+				if !isRoleListener {
+					caller, isRoleListener = strings.CutPrefix(name, "RoleListener(")
+				}
+				context, isThisMachines := strings.CutPrefix(caller, machine+", ")
 				var subscribes, publishes []string
 				switch {
 				case slices.Contains(listeners, builder) && name == builder+"("+machine+")":
 					subscribes = own
-				case isRoleListener:
+				case isRoleListener && isThisMachines:
 					subscribes = []string{prefix + ".roles." + strings.TrimSuffix(context, ")") + ".>"}
 				case name == "RoleService()":
 					publishes = []string{natsgrant.ReplyRoot + ".listener.*.roles.>"}

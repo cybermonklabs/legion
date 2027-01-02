@@ -334,9 +334,9 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_session_hidden(text,jsonb)", "u"},
 		{"public.dispatch_session_visible(text)", "u"},
 		{"public.dispatch_session_content_visible(text)", "u"},
-		{"public.session_clause_visible(text,jsonb,boolean)", "u"},
-		{"public.session_content_visible(text,jsonb)", "u"},
-		{"public.session_addressed_visible(text,jsonb)", "u"},
+		{"public.session_clause_visible(text,jsonb,boolean)", "s"},
+		{"public.session_content_visible(text,jsonb)", "s"},
+		{"public.session_addressed_visible(text,jsonb)", "s"},
 		{"public.dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])", "u"},
 	} {
 		var parallel string

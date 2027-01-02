@@ -336,6 +336,12 @@ def fetch_go_module_proxy(rctx, directory, who):
     if result.return_code:
         fail("%s: %s%s" % (who, result.stdout, result.stderr))
 
+def _without_sibling_modules(text):
+    """A go.mod without its requirements of modules that it replaces by a directory outside its own."""
+    lines = text.split("\n")
+    siblings = [line.split(" ")[1] for line in lines if line.startswith("replace ") and " => ../" in line]
+    return "\n".join([line for line in lines if not [word for word in line.strip().split(" ") if word in siblings]])
+
 def _pinned_go_module_proxy_impl(rctx):
     if rctx.attr.base_state:
         if rctx.attr.srcs or not rctx.attr.base_module:
@@ -351,7 +357,7 @@ def _pinned_go_module_proxy_impl(rctx):
         srcs = [rctx.path(src) for src in rctx.attr.srcs]
 
     for src in srcs:
-        rctx.file("input/" + src.basename, rctx.read(src), executable = False)
+        rctx.file("input/" + src.basename, _without_sibling_modules(rctx.read(src)), executable = False)
     fetch_go_module_proxy(rctx, ".", "pinned_go_module_proxy " + rctx.name)
     rctx.file("BUILD.bazel", """\
 load("@@//bazel/go:module_proxy.bzl", "extract_go_module_proxy")

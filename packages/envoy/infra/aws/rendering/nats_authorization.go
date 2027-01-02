@@ -80,6 +80,9 @@ func (a *NatsAuthorization) Core() (*core.Authorization, error) {
 	if err != nil {
 		return nil, core.InputErrorf("authorization", "authorization: %w", err)
 	}
+	if a.Callout != nil && a.NoAuthUser != "" {
+		return nil, core.InputErrorf("authorization", "authorization: noAuthUser beside callout lets in a client that presents no credential, and the auth service never sees it: remove noAuthUser, and give each client that uses it a credential")
+	}
 	if auth.Layout, err = natslayout.ParseStep(a.AccountLayout); err != nil {
 		return nil, core.InputErrorf("authorization", "authorization.accountLayout: %w", err)
 	}

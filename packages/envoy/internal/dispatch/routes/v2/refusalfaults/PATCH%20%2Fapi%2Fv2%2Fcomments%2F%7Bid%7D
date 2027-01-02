@@ -1,6 +1,7 @@
 DECISION_BLOCK_IN_BODY decision block in a body
 INVALID_COMMENT comment input invalid
 INVALID_MARKDOWN document's block pointer breaks a rule
+MENTION_INPUT mentions invalid
 NODE_CHANGED words revision moved
 NOT_FOUND document of the comment's anchor missing
 POST_DELETED post deleted

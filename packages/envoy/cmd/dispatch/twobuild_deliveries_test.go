@@ -234,8 +234,9 @@ func (l *intentListener) await(r *http.Request) bool {
 
 func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
+	previousWritesComments := builds.previousWritesComments(t)
+	dispatchSlots.reserve(t, 2)
 	listener := startIntentListener(t)
 	previous := builds.startPrevious(t, listener.quickSweepEnv())
 	current := builds.startCurrent(t, listener.quickSweepEnv())
@@ -361,7 +362,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 			if again.status >= http.StatusInternalServerError {
 				t.Errorf("the comment's keyed repeat on the %s answered %s", builds.previousName(), again)
 			}
-		case builds.previousWritesComments(t):
+		case previousWritesComments:
 			if again.status != http.StatusCreated || replayed != "?1" || decodeErr != nil || first.ID != repeat.first {
 				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the first post %s replayed",
 					repeat.what, builds.previousName(), again, replayed, repeat.first)
@@ -389,7 +390,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	}
 	sentByPrevious, sentInTheEnd := onIssue, slices.Concat(onIssue, copies)
 	switch {
-	case builds.previousWritesComments(t):
+	case previousWritesComments:
 		sentByPrevious = sentInTheEnd
 	case !guarded:
 		sentInTheEnd = onIssue
@@ -435,8 +436,8 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 
 func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	listener := startIntentListener(t)
 	env := listener.env()
 	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()

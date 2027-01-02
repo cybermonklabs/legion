@@ -17,9 +17,9 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:      routing.SightPath,
-		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerFindsMovedRankOrders, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
+		Method:     http.MethodPut, Pattern: "/issues/{key}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Set an issue's state, recording an optional reason in the same write as the state " +
 			"and any option moves, a bearer naming its session in actor. state: backlog puts it on the " +
 			"backlog; state: done closes it, withdrawing open asks and releasing its claim; every state " +
@@ -44,7 +44,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}}},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal, ParentLoopRefusal,
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal, ParentLoopRefusal,
 			core.IssueStatusInvalidRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
 			conversationkit.MessageInvalidRefusal, conversationkit.MessageInputRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},

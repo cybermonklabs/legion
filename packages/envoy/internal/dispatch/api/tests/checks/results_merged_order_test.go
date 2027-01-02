@@ -60,21 +60,6 @@ func (p *mergedOrderPulls) Serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-func mergedPull(issue string, number int, head, merge, mergedAt string) map[string]any {
-	const repo = "acme/widgets"
-	repositoryID, pullID := apitest.TestPullIDs(repo, number)
-	repository := map[string]any{"id": repositoryID, "full_name": repo}
-	return map[string]any{
-		"id": pullID, "number": number, "title": issue + ": a change", "body": "",
-		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
-		"user":     map[string]any{"login": "alice"}, "labels": []any{},
-		"state": "closed", "merged": true, "merged_at": mergedAt, "merge_commit_sha": merge,
-		"created_at": "2026-11-20T09:00:00Z", "updated_at": mergedAt,
-		"head": map[string]any{"ref": "legion/" + issue, "sha": head, "repo": repository},
-		"base": map[string]any{"ref": "main", "repo": repository},
-	}
-}
-
 func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head, issueKey string) {
 	t.Helper()
 	attributed := issueKey
@@ -112,9 +97,9 @@ func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RESMO", "acme/widgets", "Two merges").Key
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", mergedOrderVerification)
-	pulls.Set(71, mergedPull(issue, 71, mergedOrderF71, mergedOrderM71, mergedOrderT1))
+	pulls.Set(71, apitest.MergedPull(issue, 71, mergedOrderF71, mergedOrderM71, mergedOrderT1))
 	if !seventyGone {
-		pulls.Set(70, mergedPull(issue, 70, mergedOrderF70, mergedOrderM70, mergedOrderT2))
+		pulls.Set(70, apitest.MergedPull(issue, 70, mergedOrderF70, mergedOrderM70, mergedOrderT2))
 	}
 	writeMergeWithNoTime(t, database, 70, mergedOrderF70, issue)
 	writeMergeWithNoTime(t, database, 71, mergedOrderF71, issue)

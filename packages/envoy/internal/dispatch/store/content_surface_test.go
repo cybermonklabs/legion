@@ -794,6 +794,8 @@ func contentSeedOverrides(table string) map[string]string {
 		"check_states":                        {"check_artifact_id": artifact},
 		"check_state_sets":                    {"check_artifact_id": artifact},
 		"push_waits":                          {"ask_id": ask},
+
+		"github_repository_observations": {"source": "'repository_authority_rest'", "repository": "''", "previous_repository": "''", "queried_repository": "'acme/widgets'", "action": "''"},
 	}
 	row := overrides[table]
 	if row == nil {

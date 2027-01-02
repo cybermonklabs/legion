@@ -1,0 +1,41 @@
+{
+  "report": {
+    "overall": "The full proxy is forecast for 3 January, about 36 hours late. The proofs and several remaining features still need approved guarantees about what the proxy must do.",
+    "finished": "The merged test now checks the Linux proxy against Envoy’s recorded answers for 1,395 requests.",
+    "doing": "Hawk’s one full test is underway, with results expected today. The first guarantees, about which connections the proxy allows and what it logs, go to you after we check the final edits.",
+    "blocked": [
+      {
+        "what": "Later features and proofs",
+        "cause": "Request rewriting, traffic limits, monitoring and proofs wait for us to finish the guarantees and for you to approve each relevant piece."
+      },
+      {
+        "what": "Per-sandbox proxy",
+        "cause": "Integration needs the reviewed seL4 build, passing log checks and confirmation from the sandbox lead that its design is approved."
+      },
+      {
+        "what": "Standalone container",
+        "cause": "The draft waits for the Hawk tester and reviewer to finish."
+      }
+    ],
+    "from_you": "Nothing.",
+    "tasks": [
+      {
+        "task": "gateway",
+        "line": "Emulator tests passed, and testing on hardware is pending. Before merging, we’ll recheck that the model gateway binary is identical on both platforms."
+      },
+      {
+        "task": "hawk",
+        "line": "The test still needs to measure processor time for decrypted traffic after the Arm speed fix."
+      },
+      {
+        "task": "logkinds",
+        "line": "The Linux test must write to cloud log storage and confirm that the checker rejects an end entry with no matching start."
+      },
+      {
+        "task": "statements",
+        "line": "The third reader found no blocking flaw. The edits include clarifying what gets logged when a connection ends."
+      }
+    ]
+  },
+  "stray": []
+}

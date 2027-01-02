@@ -71,3 +71,26 @@ test("a search field inside a page's palette carries the palette's mark, and non
   );
   expect(mark()).toBe("page");
 });
+
+test("a search field in a row of controls is one named search box that tells its key", () => {
+  const ref = createRef<HTMLInputElement>();
+  render(<SearchField hint="f" inRow label="Search asks" onChange={() => {}} ref={ref} value="" />);
+  const field = screen.getByRole("searchbox", { name: "Search asks" });
+  expect(ref.current as HTMLElement | null).toBe(field);
+  expect(field.getAttribute("aria-keyshortcuts")).toBe("f");
+  expect(screen.getByText("f").closest('[aria-hidden="true"]')).not.toBeNull();
+});
+
+test("a hidden search field hides its frame in a row of controls too", () => {
+  const { container, rerender } = render(<SearchField hidden label="Author" />);
+  expect(container.firstElementChild?.hasAttribute("hidden")).toBe(true);
+  rerender(<SearchField hidden inRow label="Author" />);
+  expect(container.firstElementChild?.tagName).toBe("SPAN");
+  expect(container.firstElementChild?.hasAttribute("hidden")).toBe(true);
+});
+
+test("only a search field in a row of controls takes a key hint, because only its frame has room", () => {
+  // @ts-expect-error a field outside a row would say the key and not draw it
+  const hinted = <SearchField hint="f" label="Author" />;
+  expect(hinted.props).toEqual({ hint: "f", label: "Author" });
+});

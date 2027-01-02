@@ -11,7 +11,7 @@ import (
 
 var _ = declareTool(4800, DispatchTool{
 	Name:        "dispatch_issues",
-	Description: "Without a project, list all projects' issues by board rank. With project, list that project's issues by status, then rank. Both break ties by creation time and key. Rows include status, resolved priority, parent, labels, open asks and progress on spec tasks and direct children. Text rows show a route only if it has no live holder or its status is unknown. Use --json for all routes. Use dispatch search to find issues by keyword or phrase. For a paged read, use the total and offsets to continue. Changes between pages can skip or repeat issues. Use --all when you need every matching issue in one read.",
+	Description: "Without a project, list all projects' issues by board rank. With project, list that project's issues by status, then rank. Both break ties by creation time and key. Rows include status, resolved priority, parent, labels, open asks and progress on spec tasks and direct children. Text rows show a route only if it has no live holder or its status is unknown. Use --json for all routes. Use dispatch search to find issues by keyword or phrase. For a paged read, use the total and offsets to continue. Changes between pages can skip or repeat issues. Use --all for every matching issue. It reads pages and refuses the list if it changes during each of three readings.",
 	Arguments: []ToolField{
 		{Name: "project", Kind: ToolFieldString, Description: "Project key. Omit it to find board neighbors across projects before moving an issue with dispatch issue-update."},
 		{Name: "status", Kind: ToolFieldEnum, Description: "Optional lifecycle status filter.", Values: model.IssueStatuses},
@@ -22,7 +22,7 @@ var _ = declareTool(4800, DispatchTool{
 		{Name: "route_status", Kind: ToolFieldEnum, Description: "List open issues with this route status. live means a running session holds the route. holder_unresponsive means the holder missed heartbeats and messages wait for it. no_holder means the role has no holder or the routed session is gone. unknown means Envoy did not answer. The session list can be up to five seconds old. Check again after ten minutes before treating a missing holder as gone.", Values: []string{"live", "holder_unresponsive", "no_holder", "unknown"}},
 		{Name: "limit", Kind: ToolFieldNumber, Description: "Maximum rows, 1-250; default 50.", Min: new(float64(1)), Max: new(float64(250))},
 		{Name: "offset", Kind: ToolFieldNumber, Description: "Rows to skip before the page; nonnegative integer; default 0.", Min: new(float64(0))},
-		{Name: "all", Kind: ToolFieldBoolean, Description: "Read all matching issues at once. Dispatch refuses --limit or --offset with this flag."},
+		{Name: "all", Kind: ToolFieldBoolean, Description: "Read every matching issue in pages. Dispatch refuses --limit or --offset with this flag, and refuses the list if it changes during each of three readings."},
 		{Name: "json", Kind: ToolFieldBoolean, Description: "Print one complete JSON object: {issues, total, offset, limit}. Each row includes priority, resolved_priority and priority_from."},
 	},
 	Example: json.RawMessage("{\"project\":\"PROJ\",\"limit\":250,\"offset\":250}"),

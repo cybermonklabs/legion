@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -85,6 +86,47 @@ func TestATextFilesTextIsADocumentItemOfTheSearchTable(t *testing.T) {
 	drainSearchItems(t, store)
 	if text, _, ok := readSearchItemOf(t, store, file); ok {
 		t.Fatalf("the file whose latest version is not text keeps the search item %q", text)
+	}
+}
+
+// TestTheSearchItemOfALongFileHoldsItsFirst64KiB: the search item of a file holds the first 65,536
+// bytes of its file text, cut back to the end of the last whole character, and a text of no more bytes
+// whole. file_text keeps the longer text, and the oracle expects the same rows.
+func TestTheSearchItemOfALongFileHoldsItsFirst64KiB(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	ids := map[string]string{}
+	rows := []struct{ name, held, rest string }{
+		{"whole.log", strings.Repeat("wombat ", 9362) + "ab", ""},
+		{"one-past.log", strings.Repeat("wombat ", 9362) + "ab", "c"},
+		{"two-bytes.log", strings.Repeat("wombat ", 9362) + "a", "é and the numbat"},
+		{"three-bytes.log", strings.Repeat("wombat ", 9362), "€ and the numbat"},
+		{"four-bytes.log", strings.Repeat("wombat ", 9361) + "quoll ", "🦘 and the numbat"},
+		{"ends-with-four-bytes.log", strings.Repeat("wombat ", 9361) + "quol 🦘", " and the numbat"},
+	}
+	for _, row := range rows {
+		ids[row.name] = seedFileTextArtifact(t, store, "file", row.name)
+		storeFileVersion(t, store, nil, ids[row.name], 1, []byte(row.held+row.rest), true)
+	}
+	for extractFileTexts(t, store, nil) > 0 {
+	}
+	drainSearchItems(t, store)
+	for _, row := range rows {
+		requireFileText(t, store, row.name, ids[row.name], 1, "text", row.held+row.rest)
+		var want string
+		if err := store.Pool.QueryRow(context.Background(),
+			`select search_text($1) || ' ' || search_text($1) || E'\n' || search_document_text($2)`, row.name, row.held).Scan(&want); err != nil {
+			t.Fatal(err)
+		}
+		if text, _, ok := readSearchItemOf(t, store, ids[row.name]); !ok || text != want {
+			t.Errorf("the search item of %s (there: %v) holds %d bytes that end with %q, want %d that end with %q", row.name, ok,
+				len(text), text[max(0, len(text)-20):], len(want), want[len(want)-20:])
+		}
+	}
+	stored, expected := storedSearchItems(t, store), expectedSearchItems(t, store)
+	if !maps.Equal(stored, expected) {
+		t.Errorf("the search table holds %d items and its oracle expects %d, or one of them differs", len(stored), len(expected))
 	}
 }
 

@@ -159,7 +159,8 @@ const (
 	// LeftOutCheckNotPassed is a head at which a check the repository requires, named in
 	// LeftOut.Check, has not passed.
 	LeftOutCheckNotPassed LeftOutReason = "check_not_passed"
-	// LeftOutNotMergeable is a head GitHub does not answer MERGEABLE: CONFLICTING, or UNKNOWN.
+	// LeftOutNotMergeable is a head GitHub answers CONFLICTING at its base. A staged member leaves
+	// for it only where Dispatch's worker also finds its head in conflict with that base.
 	LeftOutNotMergeable LeftOutReason = "not_mergeable"
 	// LeftOutHeld is a pull request the merge window holds.
 	LeftOutHeld LeftOutReason = "held"
@@ -314,6 +315,12 @@ const (
 	StagingNotReady        StagingVerdict = "not_ready"
 	StagingStalled         StagingVerdict = "stalled"
 	StagingRetryUnproven   StagingVerdict = "retry_unproven"
+	// StagingWorkflowsRefused is a staging whose push GitHub refused for the workflows permission
+	// also with the _WORKFLOWS profile, whose build or push needed that profile where the broker's
+	// policy denied the _WORKFLOWS grant, or whose push GitHub refused without that profile and the
+	// bot could not send with it within the push's send budget. It tells no issue, and its members
+	// wait out the infrastructure cooldown, as after a stall.
+	StagingWorkflowsRefused StagingVerdict = "workflows_refused"
 )
 
 // Reasons a member leaves a staging.
