@@ -18,11 +18,11 @@ import (
 // the priority, one event of each issue read by the unique (issue_key, seq) of events, and it is
 // null when none of those issues has an event.
 type PriorityWork struct {
-	ByStatus        map[string]int `json:"by_status"`
-	Claimed         int            `json:"claimed"`
-	OpenAsks        int            `json:"open_asks"`
-	ClosedLast7Days int            `json:"closed_last_7_days"`
-	NewestEventAt   *time.Time     `json:"newest_event_at"`
+	ByStatus        map[string]int `json:"by_status" doc:"The open issues in each lifecycle status."`
+	Claimed         int            `json:"claimed" doc:"The open issues that a session holds now."`
+	OpenAsks        int            `json:"open_asks" doc:"The open asks on the open issues."`
+	ClosedLast7Days int            `json:"closed_last_7_days" doc:"The issues closed in the last seven days."`
+	NewestEventAt   *time.Time     `json:"newest_event_at" doc:"When the newest event of any of these issues was written, and null where none has one."`
 }
 
 // WorkUnderNoPriority is the first fault: an open issue in `in_progress`, `testing`,

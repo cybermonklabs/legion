@@ -217,11 +217,19 @@ func (g *GateReads) watched(by string, handler http.HandlerFunc) http.HandlerFun
 	}
 }
 
+// Serve serves the routes of served with a watch around each route's handler and one around its layers.
+// An operation has the outer one alone: its answer begins once its handler has returned, when only a
+// timer that the handler never stopped is still open, and the outer watch sees that timer too.
 func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
+		name := route.Method + " " + route.Pattern
+		if route.Ref.NamesOperation() {
+			mux.Handle(name, api.ServerMountedForTest(served))
+			continue
+		}
 		route.Handler = g.watched("its handler", route.Handler)
-		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
+		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
 	}
 	return g.watched("a layer of its route", mux.ServeHTTP)
 }

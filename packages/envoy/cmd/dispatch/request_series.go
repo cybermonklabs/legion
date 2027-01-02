@@ -4,12 +4,12 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 func mountedMethods() []string {
 	var methods []string
-	for _, route := range api.DeclaredRoutes() {
+	for _, route := range app.DeclaredRoutes() {
 		if route.Method != "" && !slices.Contains(methods, route.Method) {
 			methods = append(methods, route.Method)
 		}

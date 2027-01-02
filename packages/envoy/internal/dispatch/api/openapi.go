@@ -408,6 +408,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
 		openAPIAllowNullEnum(p.PropertySchema)
+		openAPIAllowNullArms(p.PropertySchema)
 		if p.PropertySchema != nil && p.Field.Tag.Get("nullable") == "false" {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
@@ -420,6 +421,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 			}
 			openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
 			openAPIAllowNullEnum(p.PropertySchema)
+			openAPIAllowNullArms(p.PropertySchema)
 		} else if !openAPIStatesItsSchema(p.Field.Type) {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
@@ -584,6 +586,17 @@ func openAPIAllowNullEnum(schema *jsonschema.Schema) {
 		return
 	}
 	schema.Enum = append(schema.Enum, nil)
+}
+
+func openAPIAllowNullArms(schema *jsonschema.Schema) {
+	if schema == nil || len(schema.AnyOf) == 0 || schema.Type == nil || schema.Type.SimpleTypes == nil || *schema.Type.SimpleTypes != jsonschema.Null {
+		return
+	}
+	stated := jsonschema.Schema{Description: schema.Description, AnyOf: schema.AnyOf}
+	null := jsonschema.Schema{}
+	null.AddType(jsonschema.Null)
+	schema.Type, schema.Description, schema.AnyOf = nil, nil, nil
+	schema.WithAnyOf(stated.ToSchemaOrBool(), null.ToSchemaOrBool())
 }
 
 func (e *openAPIEmitter) rawFieldKey(p jsonschema.InterceptPropParams) (bool, rawFieldKeyOf) {
