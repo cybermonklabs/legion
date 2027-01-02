@@ -1,0 +1,29 @@
+{
+ "runner": {
+  "script_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "agent_infra_commit": "unknown"
+ },
+ "test_run": {
+  "commit": "cccccccccccccccccccccccccccccccccccccccc",
+  "labels": [
+   "//packages/daemon/internal/daemon:daemon_test_shard_1",
+   "//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1"
+  ],
+  "flags": [
+   "--config=ci",
+   "--nocache_test_results",
+   "--build_metadata=COMMIT_SHA=cccccccccccccccccccccccccccccccccccccccc",
+   "--build_event_json_file=/work/out/ordinary/bep.json",
+   "--nobuild_event_json_file_path_conversion"
+  ],
+  "exit": 0,
+  "evidence": {
+   "object": "gs://theorem-build-io-us-central1/results/legion/20270102T120000Z-cccccccccccc-f1x7/artifacts.tar.gz",
+   "sha256": "filled-in-by-the-test"
+  },
+  "job": {
+   "name": "legion-rt-fixture",
+   "namespace": "builds"
+  }
+ }
+}
