@@ -29,8 +29,8 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	var foreignCreated struct {
 		Key string `json:"key"`
 	}
-	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "FOREIGN", "title": "Other project's live issue"}, &foreignCreated)
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": "FOREIGN", "title": "Other project's live issue", "force": true}, &foreignCreated)
 	if !claim.KeyOfProject("FOREIGN", foreignCreated.Key) {
 		t.Fatalf("other project's scratch issue = %q", foreignCreated.Key)
 	}

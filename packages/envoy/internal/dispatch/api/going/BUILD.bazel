@@ -63,7 +63,10 @@ go_library(
         "write_credential.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/going",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/clock",
@@ -128,7 +131,10 @@ go_library(
 go_test(
     name = "going_test",
     size = "small",  # keep
-    srcs = ["going_plan_refusal_test.go"],
+    srcs = [
+        "going_agent_call_test.go",
+        "going_plan_refusal_test.go",
+    ],
     embed = [":going"],
     deps = [
         "//packages/envoy/going/agentwire",

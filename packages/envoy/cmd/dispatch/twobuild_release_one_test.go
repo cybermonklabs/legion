@@ -121,7 +121,7 @@ func releaseOneBaseWrites(
 	requireReleaseOneStatus(t, "alice dismisses the direct thread on the base", releaseOneCall(t, base, http.MethodPatch, "/api/v2/me/marks/message/"+sent,
 		map[string]any{"dismissed": true, "newest_reply": answered, "unread_replies": []string{answered}}, asReleaseOnePerson()), http.StatusOK)
 	if releaseOneCount(t, roll.database, "read the comment side of the dismissal",
-		`select count(*) from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2::uuid`, dispatchTestLogin, sent) != 1 {
+		`select count(*) from user_threads where login = $1 and thread_id = $2::uuid and dismissed_at is not null`, dispatchTestLogin, sent) != 1 {
 		t.Errorf("right after the base's dismissal of %s the comment side does not hold it", sent)
 	}
 

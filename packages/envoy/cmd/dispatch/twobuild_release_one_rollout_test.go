@@ -169,7 +169,7 @@ func TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone(t *testing.T) {
 			t.Errorf("%s: the second answer %s is %d replies of %s, want one", when, second, replies, posts.answered)
 		}
 		if dismissed := releaseOneCount(t, roll.database, "read the dismissal",
-			`select count(*) from user_agent_comment_thread_dismissed where comment_id = $1::uuid`, posts.answered); dismissed != 0 {
+			`select count(*) from user_threads where thread_id = $1::uuid and dismissed_at is not null`, posts.answered); dismissed != 0 {
 			t.Errorf("%s: S's answer on the base left the conversation %s dismissed", when, posts.answered)
 		}
 	})

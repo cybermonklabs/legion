@@ -36,8 +36,6 @@ func (rig seenRig) replyAgain(t *testing.T, project, root string) string {
 	return reply
 }
 
-// conversationsListed is what each list says of the reader's conversations with the agent of the public project, one line for
-// each list that names the conversation.
 func (rig seenRig) conversationsListed(t *testing.T) (listed map[string][]string, unread int) {
 	t.Helper()
 	session := seenSessions[countsPublicProject]
@@ -178,8 +176,6 @@ func TestEachListAgreesOnWhatIsUnread(t *testing.T) {
 
 const narrowReader = "a token that sees the public project alone"
 
-// conversation begins one of the reader with the agent of the public project, which the sessions writers then reply to, and
-// answers its first post and the replies, each a minute after the one before.
 func (rig seenRig) conversation(t *testing.T, writers ...string) (root string, replies []string) {
 	t.Helper()
 	begun := testserver.DatabaseNow(t, rig.database.Pool).Add(-time.Hour)
@@ -194,7 +190,6 @@ func (rig seenRig) conversation(t *testing.T, writers ...string) (root string, r
 	return root, replies
 }
 
-// narrowToken is the reader through a token that reads the public project alone.
 func (rig seenRig) narrowToken(t *testing.T) seenRig {
 	t.Helper()
 	token := rig.personalToken(t)

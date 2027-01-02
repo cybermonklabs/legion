@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	conversationsVersion     = 20270102062003
-	conversationsLastVersion = 20270102062005
+	conversationsVersion     = 20270102112002
+	conversationsLastVersion = 20270102112005
 )
 
 func writeConversation(t *testing.T, database *store.Store, statement string, args ...any) {
@@ -59,6 +59,7 @@ func TestDismissedConversationsMoveIntoThreads(t *testing.T) {
 		writeConversation(t, database, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ($1, $2, $3)`,
 			dismissed.login, dismissed.root, dismissed.at)
 	}
+	writeConversation(t, database, `update user_agent_comment_thread_dismissed set uncovered = array[comment_id, gen_random_uuid()] where login = 'bob'`)
 	older := queryOne[[]string](t, ctx, database, "the older rows", `select array_agg(to_jsonb(d)::text order by d.comment_id) from user_agent_comment_thread_dismissed d`)
 	threads := queryOne[[]string](t, ctx, database, "the threads", `select array_agg((to_jsonb(u) || '{"agent_session_id":null}')::text order by u.thread_id) from user_threads u`)
 	if err := storetest.MigrateThrough(ctx, database, conversationsLastVersion); err != nil {
@@ -122,6 +123,10 @@ const (
 		select $1, 's1', wanted.reply_id
 		from (select id as reply_id from comments where reply_to = any($3::uuid[]) and created_at = $2::text::timestamptz) wanted
 		on conflict do nothing`
+	olderLeaveOut = `
+		update user_agent_comment_thread_dismissed
+		set uncovered = array(select id from comments where reply_to = comment_id and created_at = $2::text::timestamptz)
+		where login = $1 and comment_id = any($3::uuid[])`
 
 	newerReadThrough = `
 		insert into user_threads as held (login, thread_id, kind, agent_session_id, read_through)
@@ -134,20 +139,26 @@ const (
 		on conflict (login, thread_id) do update set dismissed_at = excluded.dismissed_at
 		  where held.dismissed_at is null or held.dismissed_at < excluded.dismissed_at`
 	newerRestore = `
-		update user_threads set dismissed_at = null
+		update user_threads set dismissed_at = null, uncovered = null
 		where login = $1 and thread_id = any($3::uuid[]) and agent_session_id is not null
 		  and dismissed_at <= coalesce($2::text::timestamptz, 'infinity')`
+	newerLeaveOut = `
+		update user_threads
+		set uncovered = array(select id from comments where reply_to = thread_id and created_at = $2::text::timestamptz)
+		where login = $1 and thread_id = any($3::uuid[]) and agent_session_id is not null`
 )
 
 func conversationHeld(t *testing.T, database *store.Store, root string) string {
 	t.Helper()
 	return queryOne[string](t, t.Context(), database, "the conversation "+root, `
-		select format('read to %s, dismissed %s, in the list %s',
+		select format('read to %s, dismissed %s, in the list %s%s',
 			coalesce((select to_char(read_through at time zone 'UTC', 'HH24') from user_threads where login = 'alice' and thread_id = $1), '-'),
 			coalesce((select to_char(dismissed_at at time zone 'UTC', 'DD') from user_threads where login = 'alice' and thread_id = $1), '-'),
 			coalesce((select string_agg(to_char(reply.created_at at time zone 'UTC', 'HH24'), ' ' order by reply.created_at)
 				from user_agent_reply_read listed join comments reply on reply.id = listed.reply_id
-				where listed.login = 'alice' and listed.session_id = 's1' and reply.reply_to = $1), '-'))`, root)
+				where listed.login = 'alice' and listed.session_id = 's1' and reply.reply_to = $1), '-'),
+			(select ', without ' || string_agg(to_char(reply.created_at at time zone 'UTC', 'HH24'), ' ' order by reply.created_at)
+				from user_threads held join comments reply on reply.id = any(held.uncovered) where held.login = 'alice' and held.thread_id = $1))`, root)
 }
 
 func TestEachWriteOfAConversationReachesTheOtherSide(t *testing.T) {
@@ -186,6 +197,8 @@ func TestEachWriteOfAConversationReachesTheOtherSide(t *testing.T) {
 		{"the older build restores it", olderRestore, "second", nil, "read to 09, dismissed -, in the list -"},
 		{"the newer build reads a conversation without a row", newerReadThrough, "third", "2026-12-01 12:00Z", "read to 12, dismissed -, in the list 10 11 12"},
 		{"the older build dismisses it", olderDismiss, "third", "2026-12-05Z", "read to 12, dismissed 05, in the list 10 11 12"},
+		{"the older build leaves a reply out", olderLeaveOut, "third", "2026-12-01 10:00Z", "read to 12, dismissed 05, in the list 10 11 12, without 10"},
+		{"the newer build leaves another out", newerLeaveOut, "third", "2026-12-01 11:00Z", "read to 12, dismissed 05, in the list 10 11 12, without 11"},
 		{"the newer build restores it", newerRestore, "third", nil, "read to 12, dismissed -, in the list 10 11 12"},
 		{"the newer build dismisses it again", newerDismiss, "third", "2026-12-06Z", "read to 12, dismissed 06, in the list 10 11 12"},
 		{"the agent replies", "", "third", "2026-12-01 13:00Z", "read to 12, dismissed -, in the list 10 11 12"},
@@ -208,7 +221,9 @@ func TestEachWriteOfAConversationReachesTheOtherSide(t *testing.T) {
 		table, trigger, before, statement, at string
 	}{
 		{"user_agent_comment_thread_dismissed", "user_threads_of_conversation_dismissal", "", olderDismiss, "2026-12-02Z"},
+		{"user_agent_comment_thread_dismissed", "user_threads_of_conversation_dismissal", olderDismiss, olderLeaveOut, "2026-12-01 10:00Z"},
 		{"user_threads", "user_threads_to_conversation_dismissal", "", newerDismiss, "2026-12-02Z"},
+		{"user_threads", "user_threads_to_conversation_dismissal", newerDismiss, newerLeaveOut, "2026-12-01 10:00Z"},
 		{"user_threads", "user_threads_to_reply_read_insert", "", newerReadThrough, "2026-12-01 11:00Z"},
 		{"user_threads", "user_threads_to_reply_read_update", newerDismiss, newerReadThrough, "2026-12-01 11:00Z"},
 	} {
@@ -224,6 +239,39 @@ func TestEachWriteOfAConversationReachesTheOtherSide(t *testing.T) {
 		if apart := storetest.ConversationsApart(t, database); !slices.Equal(apart, want) {
 			t.Errorf("after a write without the trigger %s the two sides differ for %q, want %q", control.trigger, apart, want)
 		}
+	}
+}
+
+func TestAReadReplyOfASecondAgentStaysReadOnBothBuilds(t *testing.T) {
+	t.Parallel()
+	const (
+		olderReadOfTheSecond = `insert into user_agent_reply_read (login, session_id, reply_id) values ('alice', 's2', $1) on conflict do nothing`
+		olderReadAgent       = `insert into user_agent_read (login, session_id, read_through) values ('alice', 's2', $1)
+			on conflict (login, session_id) do update set read_through = greatest(user_agent_read.read_through, excluded.read_through)`
+		olderPrune = `
+			delete from user_agent_reply_read r
+			using comments m
+			where r.login = 'alice' and r.session_id = 's2' and m.id = r.reply_id
+			  and m.created_at <= (select read_through from user_agent_read where login = 'alice' and session_id = 's2')`
+	)
+	database := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	seedConversationAgent(t, database)
+	writeConversation(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ('s2', 'TALKS', true)`)
+	root := firstPostOf(t, database, "alice")
+	second := queryOne[string](t, t.Context(), database, "the reply of the second agent", `insert into comments (direct_session_id, author, body, reply_to, created_at)
+		values ('s1', '{"kind":"session","id":"s2"}', 'Another answer.', $1, '2026-12-01 10:00Z') returning id::text`, root)
+	replyAt(t, database, root, "2026-12-01 11:00Z")
+
+	writeConversation(t, database, olderReadOfTheSecond, second)
+	writeConversation(t, database, newerReadThrough, "alice", "2026-12-01 11:00Z", []string{root})
+	writeConversation(t, database, olderReadAgent, "2026-12-01 12:00Z")
+	writeConversation(t, database, olderPrune)
+	if apart := storetest.ConversationsApart(t, database); len(apart) != 0 {
+		t.Errorf("after the older build's read of the second agent, the two sides differ for %q", apart)
+	}
+	replyAt(t, database, root, "2026-12-01 09:30Z")
+	if held, want := conversationHeld(t, database, root), "read to 09, dismissed -, in the list 10 11"; held != want {
+		t.Errorf("after a reply that is stored late, the conversation is %s, want %s", held, want)
 	}
 }
 

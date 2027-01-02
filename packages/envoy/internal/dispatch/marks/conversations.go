@@ -21,36 +21,32 @@ func ReadConversationsSQL(reads string) string {
 	returning thread_id::text, agent_session_id`
 }
 
-// DismissedConversation is a conversation with an agent that a write dismissed.
-type DismissedConversation struct {
-	Root string
-	// Newly is true where the conversation was not dismissed before.
-	Newly bool
-}
-
-// DismissConversations dismisses the conversations that the posts roots begin, up to through or up to now, and answers each
-// one that it changed. A later dismissal stays.
-func DismissConversations(ctx context.Context, tx pgx.Tx, login string, through *string, roots []string) ([]DismissedConversation, error) {
+// DismissConversations dismisses the conversations that the posts roots begin, up to through or up to now, and answers the
+// first post of each. Every element of uncovered is a reply that the caller may not read, and the element of uncoveredRoots at
+// the same place is its conversation's first post. The dismissal leaves that reply out. What a dismissal before covers stays
+// covered, and a later one keeps its time.
+func DismissConversations(
+	ctx context.Context, tx pgx.Tx, login string, through *string, roots, uncoveredRoots, uncovered []string,
+) ([]string, error) {
 	rows, err := tx.Query(ctx, `
-		with prior as materialized (
-			select thread_id, dismissed_at from user_threads where login = $1 and thread_id = any($3::uuid[])
-		), written as (
-			insert into user_threads as held (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
-			select $1, root.id, 'comment', root.direct_session_id, root.created_at, least($2::text::timestamptz, now())
-			from comments root
-			where root.id = any($3::uuid[]) and root.direct_session_id is not null
-			order by root.id
-			on conflict (login, thread_id) do update set dismissed_at = excluded.dismissed_at
-			  where held.dismissed_at is null or held.dismissed_at < excluded.dismissed_at
-			returning thread_id
-		)
-		select written.thread_id::text, prior.dismissed_at is null from written left join prior using (thread_id)
-		order by written.thread_id
-	`, login, through, roots)
+		insert into user_threads as held (login, thread_id, kind, agent_session_id, read_through, dismissed_at, uncovered)
+		select $1, root.id, 'comment', root.direct_session_id, root.created_at, least($2::text::timestamptz, now()), missed.replies
+		from comments root
+		left join (
+			select root, array_agg(reply) as replies from unnest($4::uuid[], $5::uuid[]) as named(root, reply) group by root
+		) missed on missed.root = root.id
+		where root.id = any($3::uuid[]) and root.direct_session_id is not null
+		order by root.id
+		on conflict (login, thread_id) do update set
+		  dismissed_at = greatest(held.dismissed_at, excluded.dismissed_at),
+		  uncovered = case when held.dismissed_at is null then excluded.uncovered
+		    else nullif(array(select unnest(held.uncovered) intersect select unnest(excluded.uncovered)), '{}') end
+		returning thread_id::text
+	`, login, through, roots, uncoveredRoots, uncovered)
 	if err != nil {
 		return nil, fmt.Errorf("dismiss conversations with agents: %w", err)
 	}
-	dismissed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[DismissedConversation])
+	dismissed, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("dismiss conversations with agents: %w", err)
 	}
@@ -61,7 +57,7 @@ func DismissConversations(ctx context.Context, tx pgx.Tx, login string, through 
 // posts. A dismissal that is later than through stays. Without through, each one ends.
 func RestoreConversations(ctx context.Context, tx pgx.Tx, login string, through *string, roots []string) ([]string, error) {
 	rows, err := tx.Query(ctx, `
-		update user_threads set dismissed_at = null
+		update user_threads set dismissed_at = null, uncovered = null
 		where login = $1 and thread_id = any($3::uuid[]) and agent_session_id is not null
 		  and dismissed_at <= coalesce($2::text::timestamptz, 'infinity')
 		returning thread_id::text

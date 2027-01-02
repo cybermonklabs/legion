@@ -10,6 +10,7 @@ go_library(
         "conversations.go",
         "documents.go",
         "issues.go",
+        "mutes.go",
         "snoozes.go",
         "threads.go",
     ],
@@ -29,6 +30,7 @@ go_test(
     srcs = [
         "agents_test.go",
         "conversations_test.go",
+        "mutes_test.go",
         "snoozes_test.go",
     ],
     deadline = 60,

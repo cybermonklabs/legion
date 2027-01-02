@@ -11,10 +11,22 @@ const ConversationMarks = `
 	),`
 
 // UnreadReply passes the row reply, which an agent wrote in a conversation of the person $1, where the person has not read
-// it: it is later than agentAt, up to which they read or cleared the agent's conversations, and than conversationAt, up to
-// which they read this one.
-func UnreadReply(reply, agentAt, conversationAt string) string {
-	return reply + `.created_at > coalesce(greatest(` + agentAt + `, ` + conversationAt + `), '-infinity'::timestamptz)`
+// it. It is later than agentAt, up to which they read or cleared the agent's conversations, and than conversationAt, up to
+// which they read this one, and no dismissal covers it. dismissal is the time of the person's dismissal of the conversation,
+// also of one that has ended for a viewer (AgentDismissals).
+func UnreadReply(reply, agentAt, conversationAt, dismissal string) string {
+	return reply + `.created_at > coalesce(greatest(` + agentAt + `, ` + conversationAt + `), '-infinity'::timestamptz)
+			  and ` + notCovered(reply, dismissal)
+}
+
+// ReplyLeftOut passes the row reply of a dismissed conversation of the person $1 where the dismissal leaves it out. It covers
+// each other one: the database adds every reply that comes later to the list, or ends the dismissal.
+func ReplyLeftOut(reply string) string {
+	return reply + `.id in (select unnest(uncovered) from user_threads where login = $1 and uncovered is not null)`
+}
+
+func notCovered(reply, dismissal string) string {
+	return `(` + dismissal + ` is null or ` + ReplyLeftOut(reply) + `)`
 }
 
 // ConversationReads selects how far the person $1 has read each conversation with an agent of roots, an expression of
@@ -23,10 +35,10 @@ func UnreadReply(reply, agentAt, conversationAt string) string {
 // its conversation as the row root.
 //
 // at is the time of the last reply that the person saw before the first one that they missed. They missed a reply that the
-// request did not show, where the conversation's own agent wrote it, or where it is hidden from viewer, which binds what the
-// request may read. An older reply of a second agent that the request may read is passed over: the page shows it, and no
-// write names it. So is a reply that the person may not read at their own sign-in. A statement of a person who sees every
-// row names no viewer.
+// request did not show and that no dismissal covers, where the conversation's own agent wrote it, or where it is hidden from
+// viewer, which binds what the request may read. An older reply of a second agent that the request may read is passed over:
+// the page shows it, and no write names it. So is a reply that the person may not read at their own sign-in. A statement of a
+// person who sees every row names no viewer.
 //
 // The caller holds the first posts, in a statement before this one: a reply that is stored while it waits for them is missed.
 func ConversationReads(roots, shown, viewer string) string {
@@ -42,13 +54,14 @@ func ConversationReads(roots, shown, viewer string) string {
 	return MyAgentMarks + viewers + `
 	root as (
 		select root.id, root.direct_session_id as session_id,
-		       greatest(held.read_through, ` + agentMarkOf("root.direct_session_id") + `) as read_through
+		       greatest(held.read_through, ` + agentMarkOf("root.direct_session_id") + `) as read_through, held.dismissed_at
 		from comments root
 		left join user_threads held on held.login = $1 and held.thread_id = root.id
 		where root.id = any(` + roots + `) and root.direct_session_id is not null and root.reply_to is null
 		  and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1
 	), written as (
-		select root.id as root_id, root.session_id, reply.created_at, not (` + shown + `) as unseen,
+		select root.id as root_id, root.session_id, reply.created_at,
+		       not (` + shown + `) and ` + notCovered("reply", "root.dismissed_at") + ` as unseen,
 		       reply.author->>'id' = root.session_id` + missable + ` as missable
 		from root join comments reply on reply.reply_to = root.id
 		where reply.author->>'kind' = 'session'

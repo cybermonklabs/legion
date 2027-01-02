@@ -675,6 +675,18 @@ func agreeBesideEachOther(t *testing.T, build previousBuild) {
 		s.requireShown(t, "after "+login+" took back the agreement with pair", older, newer)
 	}
 
+	elsewhere := uniqueProjectKey(t, "AGM")
+	older.createProject(t, elsewhere, "Where the document goes")
+	migrateSQL(t, b.database, `update artifacts set project_key = $1 where id = $2`, elsewhere, s.document)
+	s.requireShown(t, "after the document moved to another project", older, newer)
+	agree(older, ada, "pair", postKeep)
+	agree(older, bela, "pair", postKeep)
+	agree(newer, cleo, "pair", postKeep)
+	for _, login := range []string{"cleo", "bela", "ada"} {
+		s.takeBack(t, login, "pair")
+		s.requireShown(t, "after "+login+" took back the agreement with pair in the other project", older, newer)
+	}
+
 	stop(t, older, newer)
 	older = b.startPrevious(t, nil)
 	s.requireShown(t, "with the older build alone", older)
@@ -695,8 +707,6 @@ func TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce(t *testing.T) {
 	agreeOverHTTPAtOnce(t, openRollbackFloorBuild(t))
 }
 
-// watchDeadlocks counts the deadlocks of the database from a moment before its servers start. What it answers reports any,
-// once the servers have stopped.
 func watchDeadlocks(t *testing.T, database *store.Store) func(what string) {
 	t.Helper()
 	const deadlocks = `select deadlocks from pg_stat_database where datname = current_database()`

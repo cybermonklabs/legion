@@ -1407,7 +1407,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
   const api = "/api/v1";
-  const referenceReads = `${api}/reference-reads`;
+  const referenceReads = "/api/v2/reference-reads";
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const specDocument = `/api/v2/artifacts/${data.specArtifactId}`;
   const picture = versionPath({ id: data.pictureId });
@@ -1772,7 +1772,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await measure("Conversation");
 
   await page.goto(DONE);
-  const answers = (await listMyAnswers()).rows ?? [];
+  const answers = (await listMyAnswers()).items ?? [];
   for (const [part, id] of all) {
     const count = answers.filter((answer) => answer.ask_id === id).length;
     if (count === 0) continue;

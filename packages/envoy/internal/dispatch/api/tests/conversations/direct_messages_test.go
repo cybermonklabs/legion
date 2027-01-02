@@ -301,10 +301,26 @@ func TestAgentRepliesToADirectMessageAreUnreadForItsSenderUntilRead(t *testing.T
 		t.Fatalf("after a stale mark: %#v, want it still read through %s", got, second.CreatedAt)
 	}
 
+	unreadConversations := func(when string, want int) {
+		t.Helper()
+		for _, path := range []string{"/api/v2/agents/s1/comments?unread=true", "/api/v2/me/threads?kind=agent&state=unread"} {
+			answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			if answer.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", path, answer.Code, answer.Body.String())
+			}
+			if got := len(apitest.DecodeBody[struct {
+				Items []any `json:"items"`
+			}](t, answer).Items); got != want {
+				t.Errorf("%s, GET %s lists %d conversations, want %d", when, path, got, want)
+			}
+		}
+	}
+
 	third := apitest.DecodeBody[model.Message](t, reply("Also: the old URL redirects."))
 	if got := testserver.UnreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 1 {
 		t.Fatalf("after a third reply: %#v, want one unread reply", got)
 	}
+	unreadConversations("after a third reply", 1)
 	if cleared := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
 		"cleared_before": third.CreatedAt,
 	}, "alice"); cleared.Code != http.StatusOK {
@@ -315,21 +331,15 @@ func TestAgentRepliesToADirectMessageAreUnreadForItsSenderUntilRead(t *testing.T
 		!apitest.ParseTimestamp(t, *got.ReadThrough).Equal(second.CreatedAt) {
 		t.Fatalf("after a Clear: %#v, want nothing unread, cleared before %s, still read through %s", got, third.CreatedAt, second.CreatedAt)
 	}
+	unreadConversations("after a Clear", 0)
 }
 
-// Three things turn this red and nothing else does: the read-mark write's model.CanonicalLogin
-// (state.go:307), direct_marks' deliberate canonical/raw split, and the arguments the shared read
-// path builds (unreadDirectRepliesArgs). It never calls the conversation window, so it is not
-// window coverage; deleting it as redundant would take all three guards away with every other
-// test still green.
-//
 // It exercises GET /me/agents/state and the read-mark write; it never reads the conversation
 // window.
 //
 // A viewer is one person however their identity source spells their login: the replies to the
 // direct messages they sent count unread under any casing of it, and a read mark written under
-// one casing clears them under another. The Clear is keyed the other way and is
-// TestClearIsKeyedOnTheRawActorID's.
+// one casing clears them under another. The Clear is TestClearIsKeyedOnTheCanonicalPerson's.
 func TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin(t *testing.T) {
 	t.Parallel()
 	handler, _, _, reply, _ := testserver.DirectConversationFrom(t, "Alice")
@@ -451,22 +461,28 @@ func seedConversations(t *testing.T, database *store.Store, count int, issueKey 
 	t.Helper()
 	author := fmt.Sprintf(`{"kind":"user","id":%q}`, login)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select $2, $3::jsonb, $4 || ' question ' || n, 'session:s1', null
+		insert into comments (issue_key, direct_session_id, author, body, moved)
+		select $2::text, case when $2::text is null then 's1' end, $3::jsonb, $4 || ' question ' || n, true
 		from generate_series(1, $1) as n
 	`, count, issueKey, author, tag); err != nil {
 		t.Fatalf("seed %s roots: %v", tag, err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		select id, 1, 'btw', 's1', 'sent' from messages where in_reply_to is null and body like $1 || ' question %'
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		select id, 'session:s1', 'btw', 's1' from comments where reply_to is null and body like $1 || ' question %'
+	`, tag); err != nil {
+		t.Fatalf("seed %s roots' mentions: %v", tag, err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+		select id, 'session:s1', 1, 'btw', 's1', 'sent', true from comments where reply_to is null and body like $1 || ' question %'
 	`, tag); err != nil {
 		t.Fatalf("seed %s roots' attempts: %v", tag, err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $1 || ' answer', target, id
-		from messages where in_reply_to is null and body like $1 || ' question %'
+		insert into comments (issue_key, direct_session_id, author, body, reply_to, answers, answer_target, moved)
+		select issue_key, direct_session_id, '{"kind":"session","id":"s1"}'::jsonb, $1 || ' answer', id, id, 'session:s1', true
+		from comments where reply_to is null and body like $1 || ' question %'
 	`, tag); err != nil {
 		t.Fatalf("seed %s replies: %v", tag, err)
 	}
@@ -521,7 +537,7 @@ func TestTheWindowReturnsEveryUnreadConversationBesideTheFiftyMostActive(t *test
 	}
 }
 
-// The count and the window read one definition of an unread reply (unreadDirectRepliesCTE), so
+// The count (agentStatesQuery) and the window read one definition of an unread reply, so
 // for every session the count equals the number of unread replies the window shows. The login is
 // mixed-case on purpose: with a login whose raw and canonical forms are the same, a call site
 // passing the raw one would pass this test while the window read zero roots.
@@ -535,15 +551,15 @@ func TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession(t *testing.T) {
 	first := apitest.DecodeBody[model.Message](t, reply("The first answer."))
 	seedConversations(t, database, 2, nil, login, "direct")
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select null, '{"kind":"user","id":"Alice"}'::jsonb, 'To another session', 'session:s2', null
+		insert into comments (direct_session_id, author, body, moved)
+		values ('s2', '{"kind":"user","id":"Alice"}'::jsonb, 'To another session', true)
 	`); err != nil {
 		t.Fatalf("seed s2: %v", err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select null, '{"kind":"session","id":"s2"}'::jsonb, 'An answer from s2', target, id
-		from messages where body = 'To another session'
+		insert into comments (direct_session_id, author, body, reply_to, answers, answer_target, moved)
+		select 's2', '{"kind":"session","id":"s2"}'::jsonb, 'An answer from s2', id, id, 'session:s2', true
+		from comments where body = 'To another session'
 	`); err != nil {
 		t.Fatalf("seed s2 reply: %v", err)
 	}
@@ -684,21 +700,24 @@ func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) 
 	issue := apitest.CreateInteractionIssue(t, handler, "ROLE", "A role's question", "A spec")
 	var rootID string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		values ($2, $1::jsonb, 'A role question the session answered', 'role:planner', null)
+		insert into comments (issue_key, author, body, moved)
+		values ($2, $1::jsonb, 'A role question the session answered', true)
 		returning id::text
 	`, `{"kind":"user","id":"`+login+`"}`, issue.Key).Scan(&rootID); err != nil {
 		t.Fatalf("seed the role-targeted root: %v", err)
 	}
+	apitest.SeedExec(t, database, "its mention of the role", `
+		insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, 'role:planner', 'aside')
+	`, rootID)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1::uuid, 1, 'aside', 's1', 'sent')
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+		values ($1::uuid, 'role:planner', 1, 'aside', 's1', 'sent', true)
 	`, rootID); err != nil {
 		t.Fatalf("seed its delivery to s1: %v", err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		values ($2, '{"kind":"session","id":"s1"}'::jsonb, 'The session answered it.', 'role:planner', $1::uuid)
+		insert into comments (issue_key, author, body, reply_to, answers, answer_target, moved)
+		values ($2, '{"kind":"session","id":"s1"}'::jsonb, 'The session answered it.', $1::uuid, $1::uuid, 'role:planner', true)
 	`, rootID, issue.Key); err != nil {
 		t.Fatalf("seed its reply: %v", err)
 	}
@@ -971,12 +990,12 @@ func seedDirectAnswer(t *testing.T, database *store.Store, login, sessionID stri
 	var answer string
 	if err := database.Pool.QueryRow(context.Background(), `
 		with root as (
-			insert into messages (issue_key, author, body, target, in_reply_to)
-			values (null, jsonb_build_object('kind', 'user', 'id', $1::text), 'A question', 'session:' || $2, null)
-			returning id, target
+			insert into comments (direct_session_id, author, body, moved)
+			values ($2::text, jsonb_build_object('kind', 'user', 'id', $1::text), 'A question', true)
+			returning id
 		)
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select null, jsonb_build_object('kind', 'session', 'id', $2::text), 'An answer', target, id from root
+		insert into comments (direct_session_id, author, body, reply_to, answers, answer_target, moved)
+		select $2::text, jsonb_build_object('kind', 'session', 'id', $2::text), 'An answer', id, id, 'session:' || $2::text, true from root
 		returning id::text
 	`, login, sessionID).Scan(&answer); err != nil {
 		t.Fatalf("seed %s's answer to %s: %v", sessionID, login, err)

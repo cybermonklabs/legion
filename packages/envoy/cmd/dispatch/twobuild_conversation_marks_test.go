@@ -426,9 +426,6 @@ func TestConversationMarksOfTheReleaseBeforeCrossTheMigration(t *testing.T) {
 		}
 		step(server, root, "a read of the whole Inbox", c.tryReadInbox(server), conversationMarks{})
 	}
-	if apart := storetest.ConversationsApart(t, c.builds.database); len(apart) != 0 {
-		t.Errorf("the older tables differ from user_threads for %q", apart)
-	}
 }
 
 func (c *conversationsOfAda) awaitDelivered(t *testing.T, post string) {
@@ -440,8 +437,7 @@ func (c *conversationsOfAda) awaitDelivered(t *testing.T, post string) {
 }
 
 // TestBothBuildsMarkConversationsAtOnce: one person marks their conversations on both builds at once while the agents reply, and
-// each mark is stored within the bound, with no deadlock, in the tables of both builds. The person answers an agent on the newer
-// build alone: the release before locks the post that an answer names before the marks of its person, which is the other order.
+// each mark is stored within the bound, with no deadlock, and both builds answer the same.
 func TestBothBuildsMarkConversationsAtOnce(t *testing.T) {
 	t.Parallel()
 	const clients, agents = 8, 2
@@ -476,7 +472,7 @@ func TestBothBuildsMarkConversationsAtOnce(t *testing.T) {
 		case 3:
 			return c.tryDismissInbox(server)
 		case 4:
-			return c.tryAnswer(c.newer, on.agent, on.root)
+			return c.tryAnswer(server, on.agent, on.root)
 		}
 		rows, err := c.tryList(server, "inbox")
 		if err != nil || len(rows) == 0 {
@@ -511,9 +507,6 @@ func TestBothBuildsMarkConversationsAtOnce(t *testing.T) {
 	}
 
 	c.requireSameAnswers(t, "after the marks of both builds at once")
-	if apart := storetest.ConversationsApart(t, c.builds.database); len(apart) != 0 {
-		t.Errorf("after the marks of both builds at once, the older tables differ from user_threads for %q", apart)
-	}
 	stop(t, servers...)
 	c.requireNoDeadlocks("the marks of both builds at once")
 }

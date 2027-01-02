@@ -106,7 +106,7 @@ func readDismissedScaleAgentThreads(t *testing.T, shape *apitest.DismissedScaleS
 		insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
 		select $1, root.id, 'comment', $2, reply.created_at
 		from comments reply
-		join comments root on root.id = reply.reply_to
+		join comments root on root.id = reply.answers
 		where root.direct_session_id = $2 and root.body like $3
 		order by root.created_at
 		limit $4::int

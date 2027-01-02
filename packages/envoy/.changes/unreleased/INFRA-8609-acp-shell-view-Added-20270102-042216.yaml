@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The live view of an agent that runs behind the launcher shows a person's `!` command in the person's own row:
+  the command while it runs, and what it printed and how it ended once it has ended.
+time: 2027-01-02T04:22:16Z
+custom:
+    Issue: INFRA-8609

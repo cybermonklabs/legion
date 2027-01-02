@@ -316,7 +316,7 @@ test("a title is the accessible name of both the trigger and the panel it opens"
   const user = userEvent.setup();
   const view = render(
     <PanelTrigger
-      appearance={{ className: "px-2", kind: "class" }}
+      appearance={{ kind: "text" }}
       label={<span aria-hidden="true">▾</span>}
       onOpenChange={() => undefined}
       open={false}
@@ -329,7 +329,7 @@ test("a title is the accessible name of both the trigger and the panel it opens"
     expect(screen.getByRole("button", { name: "Filter Status" })).toBeTruthy();
     view.rerender(
       <PanelTrigger
-        appearance={{ className: "px-2", kind: "class" }}
+        appearance={{ kind: "text" }}
         label={<span aria-hidden="true">▾</span>}
         onOpenChange={() => undefined}
         open
