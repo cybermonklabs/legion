@@ -157,7 +157,25 @@ test.skipIf(skip).each([
     await session.until("the foreground tool to reach its gate", () =>
       releaseTool.reached() ? true : undefined
     );
-    const next = await session.nextTurn("the native deadline result while the tool is still held");
+    const following = session.turns.indexOf(first) + 1;
+    const after = await session.until(
+      "a model request after the native deadline or the turn to end",
+      async () => {
+        if (session.turns[following] !== undefined) {
+          return { next: await session.nextTurn("the native deadline result") };
+        }
+        return (await session.state()).isSettled ? { next: undefined } : undefined;
+      }
+    );
+    expect({
+      session: (await session.state()).sessionId,
+      afterTheDeadline:
+        after.next === undefined
+          ? "the turn ended with no further model request"
+          : "the model got the deadline result",
+    }).toEqual({ session: before, afterTheDeadline: "the model got the deadline result" });
+    const next = after.next;
+    if (next === undefined) return;
     expect(conversation(next.request)).toContain(
       `did not finish within its deadline of ${HELD_CALL_BOUND_MS} ms`
     );
@@ -242,13 +260,31 @@ test.skipIf(skip)(
     bash.replyBlocks([
       { type: "tool_use", name: "bash", input: { command: "sleep infinity", timeout: 0 } },
     ]);
-    const afterBash = await session.nextTurn("first request after the cancelled Bash call");
-    const recovered = conversation(afterBash.request);
+    const followingBash = session.turns.indexOf(bash) + 1;
+    const afterBash = await session.until(
+      "a model request after the cancelled Bash call or the turn to end",
+      async () => {
+        if (session.turns[followingBash] !== undefined) {
+          return { next: await session.nextTurn("first request after the cancelled Bash call") };
+        }
+        return (await session.state()).isSettled ? { next: undefined } : undefined;
+      }
+    );
+    const recovered = afterBash.next === undefined ? "" : conversation(afterBash.next.request);
+    const keyPattern = new RegExp(`(?<![A-Z0-9-])${record.key}(?![0-9])`);
+    expect({
+      requestAfterTheCancelledCall: afterBash.next === undefined ? "none" : "sent",
+      dispatchRecordInIt: [
+        ...(keyPattern.test(recovered) ? [`the key ${record.key}`] : []),
+        ...(recovered.includes(record.title) ? [`the title ${record.title}`] : []),
+      ],
+      listReads,
+    }).toEqual({ requestAfterTheCancelledCall: "sent", dispatchRecordInIt: [], listReads: 0 });
     expect(recovered).toContain(`did not finish within its deadline of ${CALL_BOUND_MS} ms`);
-    expect(recovered).not.toContain(record.title);
-    expect(listReads).toBe(0);
+    const recoveredTurn = afterBash.next;
+    if (recoveredTurn === undefined) return;
     expect((await session.state()).sessionId).toBe(beforeBash);
-    afterBash.reply("Board review complete.");
+    recoveredTurn.reply("Board review complete.");
     await session.until("the board check to settle", async () =>
       (await session.state()).isSettled ? true : undefined
     );
