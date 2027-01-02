@@ -216,7 +216,7 @@ func TestAnAnswerThatDoesNotFitIsNoAnswer(t *testing.T) {
 		"nodes in the wrong order":      `{"is":"settled","steps":[{"guard":{},"put":[{"where":{"is":"blocks","from":1,"to":2},"nodes":[]},{"where":{"is":"blocks","from":0,"to":1},"nodes":[]}]}],"settled":[]}`,
 		"words of a paragraph":          `{"is":"settled","steps":[{"guard":{},"put":[{"where":{"is":"content","of":[0],"from":0,"to":1},"nodes":[]}]}],"settled":[]}`,
 		"a document without a block":    `{"is":"settled","steps":[{"guard":{},"put":[{"where":{"is":"blocks","from":0,"to":2},"nodes":[]}]}],"settled":[]}`,
-		"a node that no document holds": swapped(`"type":"table"`, `"type":"chart"`),
+		"a node that no document holds": strings.ReplaceAll(settled, `"type":"table"`, `"type":"chart"`),
 		"an unknown attribute":          swapped(`"attrs":{`, `"attrs":{"tint":"red",`),
 		"a text of a part of a block":   `{"is":"settled","steps":[{"guard":{},"put":[]}],"settled":[` + `{"put":{"where":{"is":"children","of":[1],"from":1,"to":2},"nodes":[]},"markdown":"","starts":[],"offsets":[],"grew":{"elements":0,"nodes":0,"cells":0},"same":true}` + `]}`,
 		"a start less":                  swapped(`"starts":[0]`, `"starts":[]`),

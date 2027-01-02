@@ -325,26 +325,26 @@ func (r editorRun) edit(answer *editorAnswer) (*editorEdit, error) {
 }
 
 func (r editorRun) refusedRead(change int, read []json.RawMessage, tree *pmdoc.Node) (refusal, broken error) {
+	if read == nil {
+		return nil, nil
+	}
 	blocks, err := editorNodes(read)
-	if err != nil || len(blocks) == 0 {
+	if err != nil {
 		return nil, err
 	}
 	refused := pmdoc.RefuseUncreatable(&pmdoc.Node{Type: "doc", Children: blocks}, tree)
-	if refused == nil {
-		return nil, nil
-	}
-	switch r.ops[change].Op {
-	case "insert":
-		if blocks[0].Type == "table_row" {
-			return invalidSchemaOp("markdown", refused), nil
-		}
+	switch op := r.ops[change].Op; {
+	case op == "insert" && len(blocks) > 0 && blocks[0].Type == "table_row":
+		return invalidSchemaOp("markdown", refused), nil
+	case op == "insert":
 		return invalidMarkdownOp("markdown", uploadRefusal(refused)), nil
-	case "replace":
+	case op == "replace":
 		return invalidMarkdownOp("with", uploadRefusal(refused)), nil
-	case "retype":
+	case op == "retype":
 		return invalidSchemaOp("attributes", refused), nil
+	default:
+		return nil, fmt.Errorf("a %q reads no text", op)
 	}
-	return nil, fmt.Errorf("the change %d is a %q, which reads no text", change, r.ops[change].Op)
 }
 
 func (r editorRun) refusedChange(refused *editorRefused, tree *pmdoc.Node) (*refusedChange, error) {
