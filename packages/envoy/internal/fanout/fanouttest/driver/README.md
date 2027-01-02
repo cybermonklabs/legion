@@ -164,7 +164,7 @@ Where the answer also has `failed`, the driver could not write its record or rea
 Let no more than 256 messages wait for one session, and no more than 100,000 in all. For more, the read service needs its [setting for old mail](../../../../cmd/catchup/README.md#old-mail).
 
 `play` needs a program that writes the day's mail to these servers meanwhile.
-[`pace play`](../README.md#beside-services-that-run-already) is one. It also judges fan-out's copies, by the drivers' records.
+[`pace play`](../README.md#beside-services-that-run-already) is one. `pace judge` then judges fan-out's copies by its record and the drivers'.
 `pace run` is no such program, since it starts servers and a replica of fan-out of its own, and stops them at its end. The test shows `play` with a day of one second.
 
 A session that ends on the day has ended only once the read service has said that its list is gone.
@@ -208,7 +208,7 @@ A length of time is in nanoseconds too.
 | `words.tsv` | each event of a session beside its mail, such as a lost connection, a refused topic, [a sign-in that fails](#sign-in-at-the-auth-service) or `not ended` | the session, when, what, and about what |
 | `late.tsv` | each second | the end of the second, and the longest time by which the driver woke up too late in it |
 | `clocks.jsonl` | each comparison of clocks, every ten seconds | for each address of `-clocks`, in `ahead` the seconds by which its clock was ahead of the driver's (negative where it was behind), and in `unknown` how wrong that can be |
-| `machine.json` | the whole run | how busy the driver's container and its machine were |
+| `machine.json` | the whole run | how busy the driver's container and its machine were. It is written last, once every other table is whole |
 | `library.jsonl` | each warning of the library | |
 | `build.txt` | the whole run | which commit the driver carries, or that it carries none |
 
