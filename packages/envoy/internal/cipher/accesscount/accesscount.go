@@ -29,6 +29,9 @@ func Person(login string) Name { return Name{Kind: "person", Name: fold.Login(lo
 
 func Project(key string) Name { return Name{Kind: "project", Name: key} }
 
+// AgentToken is an agent token of Dispatch's, by its id. Its count goes up once, as it is revoked.
+func AgentToken(id string) Name { return Name{Kind: "agent_token", Name: id} }
+
 // Question is what Dispatch's answer about project rests on: the losses of project and, where the
 // question names a person, of person.
 func Question(project, person string) []Name {

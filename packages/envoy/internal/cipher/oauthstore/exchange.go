@@ -308,6 +308,9 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, from s
 	var prior string
 	err = serviceends.Admit(ctx, tx, from, serviceends.Origin{Pod: podUID})
 	if err == nil {
+		err = s.LockSessionName(txCtx, session)
+	}
+	if err == nil {
 		prior, err = s.bindPodSessionName(txCtx, registrar, session)
 	}
 	moves := movesSession(verified.Account, prior)

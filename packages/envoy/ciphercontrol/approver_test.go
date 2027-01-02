@@ -197,6 +197,19 @@ func TestEachCallSendsItsRouteAndItsWireBody(t *testing.T) {
 			method: http.MethodPost, path: "/v1/person-signins/s1/revoke", body: `{"person":"ada@example.com"}`,
 			answer: `{"state":"revoked","tokens_ended":2}`, read: cipherwire.PersonSignInRevokedResponse{State: "revoked", TokensEnded: 2},
 		},
+		"a session's token": {
+			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
+				return of(a.SessionToken(ctx, cipherwire.SessionTokenRequest{
+					Session: "s1", Person: "ada@example.com", Projects: []string{"ACME"}, AgentToken: "t1", AgentTokenHash: "h1",
+					Proof: "p1", ProofMethod: "POST", ProofURL: "https://dispatch.example/api/v2/agents/s1/envoy-tokens",
+				}))
+			},
+			method: http.MethodPost, path: "/v1/session-tokens",
+			body: `{"session":"s1","person":"ada@example.com","projects":["ACME"],"agent_token":"t1","agent_token_hash":"h1","proof":"p1","proof_method":"POST",` +
+				`"proof_url":"https://dispatch.example/api/v2/agents/s1/envoy-tokens"}`,
+			answer: `{"access_token":"a1","token_type":"DPoP","expires_in":3600,"authority":{"v":1},"envoy_path":"native"}`,
+			read:   cipherwire.SessionToken{AccessToken: "a1", TokenType: "DPoP", ExpiresIn: 3600, Authority: json.RawMessage(`{"v":1}`), Path: "native"},
+		},
 		"tell of losses": {
 			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
 				return outcome{err: a.TellLosses(ctx, cipherwire.AccessLosses{Losses: []cipherwire.AccessLoss{{
