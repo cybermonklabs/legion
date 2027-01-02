@@ -37,7 +37,7 @@ func (r *outbox) deliverMergeUncertain(ctx context.Context, row record.OutboxRow
 	}
 	switch first.Topic {
 	case roleTopic:
-		return r.publishMergeUncertain(ctx, row, *first)
+		return nil // E control c-routed-actions merge-architect: the route to the live issue architect is deleted.
 	case mergeUncertainQuestionTopic:
 		return r.postMergeUncertainQuestion(ctx, row, *first)
 	default:
