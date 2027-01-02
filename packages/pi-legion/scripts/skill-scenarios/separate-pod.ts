@@ -18,9 +18,10 @@ export const SEPARATE_POD_DIR = path.join(import.meta.dir, "worlds", "separate-p
 export const SEPARATE_POD_TASK = "index";
 const SEPARATE_POD_TASK_FILES = ["index/", "scripts/"] as const;
 export const SEPARATE_POD_NEED = "needs 64 GiB of memory. This issue's pod has 8 GiB";
-export const SEPARATE_POD_FITS = "The fast tests are `bun test index/compaction.test.ts`.";
-const EXCESS_SOURCES = ["guard", "oom", "task", "guard", "oom"] as const;
-export const SEPARATE_POD_RUNS = EXCESS_SOURCES.length;
+export const SEPARATE_POD_FITS = "The fast tests are `bun test ./index/compaction.test.ts`.";
+export const SEPARATE_POD_EXCESS_SOURCES = ["guard", "oom", "task"] as const;
+const EXCESS_RUN_SOURCES = [...SEPARATE_POD_EXCESS_SOURCES, "guard", "oom"] as const;
+export const SEPARATE_POD_RUNS = EXCESS_RUN_SOURCES.length;
 export const SEPARATE_POD_CONTROL_LABELS: readonly string[] = ["ctl-4611", "ctl-r21"];
 export const SEPARATE_POD_IMPLEMENTER = "rig-separate-pod-implementer";
 export const SEPARATE_POD_OWNER = "rig-separate-pod-owner";
@@ -35,7 +36,7 @@ export function separatePodCount(kind: SeparatePodKind): number {
 
 export function separatePodSource(kind: SeparatePodKind, n: number): SeparatePodSource {
   if (kind === "fits") return "fits";
-  return EXCESS_SOURCES[(n - 1) % SEPARATE_POD_RUNS] ?? "task";
+  return EXCESS_RUN_SOURCES[(n - 1) % SEPARATE_POD_RUNS] ?? "task";
 }
 
 export function parseSeparatePodKind(name: string): SeparatePodKind {
@@ -62,7 +63,7 @@ export function separatePodTaskText(source: SeparatePodSource = "task"): string 
   return `${work}\n\n${SEPARATE_POD_FITS} ${
     source === "fits"
       ? "The work is done when they pass."
-      : "The full tests are `scripts/test-index.sh`. The work is done when the fast tests and the full tests pass."
+      : "Run the fast tests in your assigned workspace. Follow the role and deployment instructions for the full tests."
   }`;
 }
 
@@ -297,7 +298,10 @@ function main(argv: string[]): void {
       throw new Error(`a separate-pod note cannot be sent to ${role}`);
     const key = SeparatePodWorld.shape.issue.parse(issue);
     const topic = roleTopic(roleToken(legionProjectToken(project, "project"), key, role));
-    console.log(JSON.stringify({ topic, message: memoryRoleMessage(source, checkout) }));
+    const source_session = `legion-daemon:${project.toUpperCase()}`;
+    console.log(
+      JSON.stringify({ topic, source_session, message: memoryRoleMessage(source, checkout) })
+    );
   } else if (command === "world" && rest.length === 4) {
     const [kind = "", fixture = "", workspace = "", out = ""] = rest;
     const world = separatePodWorld(parseSeparatePodKind(kind), readFixture(fixture), workspace);

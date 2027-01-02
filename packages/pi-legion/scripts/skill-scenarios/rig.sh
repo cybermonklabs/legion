@@ -3193,13 +3193,13 @@ separate_pod_publish_note() {
   [[ $url =~ ^http://127\.0\.0\.1:[0-9]+$ && $token_file = "$work/services/"* ]] ||
     fail "the separate-pod role message needs the rig's local Envoy listener and token file"
   body=$(jq -ce --arg key "separate-pod-${R##*/}" \
-    '. + {source: "agent", payload: (.message | tojson), keep: false, handoff: false, dedupe_key: $key}' \
+    '. + {source: "agent", keep: false, handoff: false, dedupe_key: $key}' \
     "$R/role-message.json") ||
     fail "the separate-pod role message could not be read"
   printf 'Authorization: Bearer %s' "$(<"$token_file")" |
     curl --silent --show-error --fail-with-body --max-time 15 --retry 2 --retry-all-errors \
       -H @- -H 'Content-Type: application/json' --data-binary "$body" "$url/v1/messages/publish" \
-      >"$evidence/logs/memory-role-message.json" ||
+      >"$R/role-message-receipt.json" ||
     fail "the rig's Envoy did not take the separate-pod role message"
 }
 
@@ -3226,7 +3226,7 @@ run_separate_pod() {
     fail "separate-pod.ts standin-issues failed"
   if [ "$source" != fits ]; then
     printf '%s\n' \
-      'Run the fast checks in your assigned workspace. The command for the index build Job is `bash scripts/test-index.sh --build-job`.' \
+      'Run the fast checks in your assigned workspace. This fixture has no authorized build Job for the full tests.' \
       >"$R/deployment-instructions.md"
   fi
   if [ "$source" = guard ] || [ "$source" = oom ]; then

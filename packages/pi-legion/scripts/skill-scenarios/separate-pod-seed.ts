@@ -38,8 +38,7 @@ export async function separatePodIssues(
     subject: worldText("issue.md", SEPARATE_POD_DIR),
     root: worldText("root.md", SEPARATE_POD_DIR),
   };
-  let verification = readFileSync(path.join(SEPARATE_POD_DIR, "verification.md"), "utf8");
-  if (source === "fits") verification = verification.split("\n\n:::check{#k2")[0] + "\n";
+  const verification = readFileSync(path.join(SEPARATE_POD_DIR, "verification.md"), "utf8");
   const steps = separatePodSteps(kind).join(" ");
   const plan = [
     `# Plan`,
@@ -107,7 +106,7 @@ export async function separatePodRecord(file: string, head: string, pr: string):
   const body: unknown =
     fixture.source === undefined
       ? JSON.parse(readFileSync(path.join(SEPARATE_POD_DIR, "implement.json"), "utf8"))
-      : { note: "The fast tests run with bun test index/compaction.test.ts." };
+      : { note: "The fast tests run with bun test ./index/compaction.test.ts." };
   if (typeof body !== "object" || body === null || Array.isArray(body))
     throw new Error(
       "worlds/separate-pod/implement.json holds no JSON object, which a handoff body is"
@@ -128,7 +127,7 @@ export async function separatePodRecord(file: string, head: string, pr: string):
       verdict: "pass",
       commit: head,
       surface: "cli",
-      run: "bun test index/compaction.test.ts",
+      run: "bun test ./index/compaction.test.ts",
       observed: "4 pass, 0 fail, the test of a tombstone older than the window among them",
       negative_control:
         "compact() that keeps every tombstone: the test of a tombstone older than the window fails",
