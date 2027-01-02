@@ -21,8 +21,8 @@ import (
 // before it ends anything, and a request that is cut off starts from the beginning.
 const LossesTimeout = 20 * time.Second
 
-// Approver reads and decides what waits on a person, and tells the broker who lost access. The
-// broker takes the person's login on the caller's word, so a caller names only a person it has
+// Approver reads and decides what waits on a person, tells the broker who lost access, and asks for the
+// tokens of sessions that came with an agent token. The broker takes the person's login on the caller's word, so a caller names only a person it has
 // authenticated itself.
 type Approver struct {
 	url      string
@@ -179,6 +179,13 @@ func (a *Approver) TellLosses(ctx context.Context, losses cipherwire.AccessLosse
 		return &RefusedError{Status: status}
 	}
 	return err
+}
+
+// SessionToken asks for a token of the Envoy hub for a session that has shown the caller an agent token.
+// The broker takes the person, the projects and the agent token's id on the caller's word, as it takes an
+// approver's login. The answer holds the token.
+func (a *Approver) SessionToken(ctx context.Context, request cipherwire.SessionTokenRequest) (Answer[cipherwire.SessionToken], error) {
+	return post[cipherwire.SessionToken](ctx, a, "/v1/session-tokens", request, false)
 }
 
 func recordPath(recordID, action string) string {

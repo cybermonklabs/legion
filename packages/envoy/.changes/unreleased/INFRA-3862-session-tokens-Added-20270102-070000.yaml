@@ -1,0 +1,30 @@
+kind: Added
+body: |-
+  Dispatch can ask the broker for a token of the Envoy hub for a session that runs on a person's own machine and
+  has shown Dispatch an agent token of that person: the new route `POST /v1/session-tokens`. The session then
+  gets its messages from the hub itself. The token opens the hub and nothing else: no secret, no grant, no
+  approval and no trade for another token. It carries the projects of the agent token, each of which the person
+  must see at that moment, it is bound to the session's own key, and it is good for an hour at most and never
+  longer than the agent token.
+
+  A loss at `POST /v1/access-losses` can now also be that of an agent token that was revoked
+  (`agent_token`). It ends each token that was given for that agent token, cuts their connections at the hub
+  as for every other loss, and no token is given for it again. An older broker refuses a note with such a
+  loss with 400, so Dispatch tells one only for an agent token for which it asked this release for a token.
+
+  The route gives tokens only on a stack that offers the native path (`BROKER_NATS_SESSION_PROFILES` is `legacy,native`), whichever
+  sessions the stack names for it.
+
+  The route is off until `BROKER_AGENT_TOKEN_SESSIONS=true`, which needs `BROKER_PROJECT_ACCESS_URL`. Until then
+  it gives no token: a request with a body that it can read, for a person whom Dispatch does not hold, gets 409
+  `NATIVE_PATH_REQUIRED`. The operator's guide says what has to hold before you turn it on. One key holds a
+  session: while it has a live token or a live enrollment of the session, a request with another key is refused
+  409 `SESSION_TAKEN`, also for the same person.
+
+  Migrations 0093, 0094 and 0095 come with this release. An older release starts on the migrated database, but it
+  refuses each note of losses that tells of an agent token, with every other loss in it. So once Dispatch tells
+  of agent tokens that end, do not go back to an older release, also not an hour after you turned the setting
+  off: keep a broker that takes such a loss, and repair a fault in a newer release.
+time: 2027-01-02T07:00:00Z
+custom:
+    Issue: INFRA-3862

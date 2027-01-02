@@ -4261,6 +4261,33 @@ func TestProjectAccessSettingsComeTogether(t *testing.T) {
 	}
 }
 
+func TestAgentTokenSessionsIsOffUntilItIsSetAndNeedsDispatch(t *testing.T) {
+	const setting = "BROKER_AGENT_TOKEN_SESSIONS"
+	withDispatch := func() map[string]string {
+		e := validEnv()
+		e["BROKER_PROJECT_ACCESS_URL"] = "http://dispatch.internal.example:8766"
+		e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/secrets/dispatch-access/token"
+		return e
+	}
+	for value, want := range map[string]bool{"": false, "false": false, "true": true} {
+		e := withDispatch()
+		e[setting] = value
+		if cfg, err := Load(env(e)); err != nil || cfg.AgentTokenSessions != want {
+			t.Errorf("Load(%s=%q) = (%t, %v); want %t", setting, value, cfg.AgentTokenSessions, err, want)
+		}
+	}
+	e := withDispatch()
+	e[setting] = "example"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), setting+" must be true or false") {
+		t.Errorf("Load(%s=example) = %v; want a refusal that names the setting", setting, err)
+	}
+	e = validEnv()
+	e[setting] = "true"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_URL is not set") {
+		t.Errorf("Load(%s=true) with no Dispatch to ask = %v; want a refusal that names both settings", setting, err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestHoldRequiresDeadlineIsAnOnOffSetting(t *testing.T) {
 	withHold := func() map[string]string {

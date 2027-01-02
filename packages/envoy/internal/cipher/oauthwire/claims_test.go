@@ -18,7 +18,7 @@ var storedClaims = []string{
 	"introspectors", "person_pod", "sandbox_uid", "instance", "prior_registration",
 	"owner", "binding_generation", "legion_owner",
 	"envoy_path", "envoy_path_problem", "envoy_paths", "envoy_member",
-	"person_signin_id", "session_registration",
+	"person_signin_id", "session_registration", "agent_token",
 }
 
 type claimRow struct {
@@ -187,6 +187,13 @@ func claimRows() []claimRow {
 			Registration: `["pod","pod-uid-1","implementer-g1"]`},
 		stored: `{"session":"ada-box-1","person_signin_id":"33333333-4444-4555-8666-777777777777",` +
 			`"session_registration":"[\"pod\",\"pod-uid-1\",\"implementer-g1\"]"}`,
+	}, {
+		name:   "a token that Dispatch asked for, for an agent token of its own",
+		claims: []string{"agent_token"},
+		typed: oauthwire.Claims{Session: "ada-laptop-1", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopePerson,
+			Projects: []string{"ACME"}, AgentToken: "44444444-5555-4666-8777-888888888888"},
+		stored: `{"session":"ada-laptop-1","person":"ada@example.com","service":"","project_scope":"person","projects":"ACME",` +
+			`"agent_token":"44444444-5555-4666-8777-888888888888"}`,
 	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},

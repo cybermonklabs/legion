@@ -269,6 +269,61 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 	}
 }
 
+// A session that has no way to legacy starts on native on a stack that offers native at all, also where the
+// stack names other sessions. Nothing but the stack's offer starts it there, and a stored path stays.
+func TestASessionOfNativeAloneStartsThereWhereverTheStackOffersIt(t *testing.T) {
+	s := fixture(t)
+	named := []string{"example-named"}
+	for name, c := range map[string]struct {
+		rules Rules
+		want  Path
+	}{
+		"offered to every session":             {Rules{Offer: Offered}, Native},
+		"offered to another session":           {Rules{Offer: Offered, OfferedTo: named}, Native},
+		"offered, with new sessions on legacy": {Rules{Offer: Offered, OfferedTo: named, NewSessions: Legacy}, Native},
+		"not offered":                          {Rules{Offer: NotOffered, OfferedTo: named, NewSessions: Native}, Legacy},
+		"unset":                                {Rules{}, Legacy},
+	} {
+		request := TokenRequest{Session: "example-session", Holder: owner, Programs: []Path{Native}, NativeAlone: true}
+		if told := tell(t, s, c.rules, request); told.Path != c.want {
+			t.Errorf("%s: Tell = %+v, want %s", name, told, c.want)
+		}
+		request.NativeAlone = false
+		if told := tell(t, s, c.rules, request); told.Path != Legacy {
+			t.Errorf("%s: for a session that can also run legacy Tell = %+v, want legacy", name, told)
+		}
+	}
+	admit(t, s, Rules{Offer: Offered}, Login{Session: "example-stored", Holder: owner, Told: Told{Path: Legacy}, Programs: both})
+	request := TokenRequest{Session: "example-stored", Holder: owner, Programs: []Path{Native}, NativeAlone: true}
+	if told := tell(t, s, Rules{Offer: Offered}, request); told.Path != Legacy {
+		t.Errorf("for a session that is on legacy Tell = %+v, want legacy", told)
+	}
+}
+
+// A request whose token can still be refused leaves the session's row as it is. The first login by the
+// token then says who holds the session and what its program can run.
+func TestARequestThatStoresNothingLeavesThePathAsItIs(t *testing.T) {
+	s, rules := fixture(t), Rules{Offer: Offered, NewSessions: Native}
+	admit(t, s, rules, Login{Session: "example-session", Holder: "service:example-service", Told: Told{Path: Native}, Programs: both})
+	row := func() (row string) {
+		t.Helper()
+		if err := s.Pool.QueryRow(t.Context(), `select holder || ' ' || programs::text from session_paths where session = 'example-session'`).Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	before := row()
+	request := TokenRequest{Session: "example-session", Holder: owner, Programs: []Path{Native}, NativeAlone: true, StoresNothing: true}
+	told := tell(t, s, rules, request)
+	if after := row(); told.Path != Native || after != before {
+		t.Errorf("Tell = %+v and the row is %q, want native and the row as before, %q", told, after, before)
+	}
+	admit(t, s, rules, Login{Session: "example-session", Holder: owner, Told: told, Programs: []Path{Native}})
+	if after := row(); after != owner+" {native}" {
+		t.Errorf("after the first login the row is %q, want %q", after, owner+" {native}")
+	}
+}
+
 func TestATokenFromBeforeTheOfferStoresThePathThatItSays(t *testing.T) {
 	s := fixture(t)
 	request := TokenRequest{Session: "Example-Session", Holder: owner, Programs: both}

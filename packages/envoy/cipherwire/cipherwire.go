@@ -32,6 +32,8 @@ const MaxAccessLosses = wire.MaxAccessLosses
 type (
 	AccessLoss                  = wire.AccessLoss
 	AccessLosses                = wire.AccessLosses
+	SessionTokenRequest         = wire.SessionTokenRequest
+	SessionToken                = wire.SessionToken
 	ApproverGrantResp           = wire.ApproverGrantResp
 	ApproverGrantsResponse      = wire.ApproverGrantsResponse
 	DecideRequest               = wire.DecideRequest

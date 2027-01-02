@@ -307,9 +307,9 @@ func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, erro
 }
 
 // Tell answers the path that a token names. It stores what the request says of its program and its
-// holder where the session has a path, also while rules say Restoring, and stores no path: the first login
-// or a listener's word does (Admit, Serves). A request that names no program gets neither field, but an
-// actor's always gets them.
+// holder where the session has a path, also while rules say Restoring, unless the request is one that
+// StoresNothing. It stores no path: the first login or a listener's word does (Admit, Serves). A request that
+// names no program gets neither field, but an actor's always gets them.
 func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, error) {
 	programs := knownOf(r.Programs)
 	now, err := s.noteRequest(ctx, r, programs)
@@ -341,7 +341,7 @@ func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, err
 func (s Store) noteRequest(ctx context.Context, r TokenRequest, programs []Path) (rowAndNewestChange, error) {
 	for {
 		now, err := s.rowAndNewestChange(ctx, r.Session, r.Holder, r.Replaces)
-		if err != nil || !now.found {
+		if err != nil || !now.found || r.StoresNothing {
 			return now, err
 		}
 		if noted, err := s.note(ctx, r.Session, now.row, r.Holder, programs, r.Actor, false); err != nil || noted {
@@ -393,6 +393,9 @@ func (s Store) write(ctx context.Context, alone keyQueryer, session, statement s
 }
 
 func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
+	if r.NativeAlone && rules.Offer == Offered && native.ValidNativeSessionID(r.Session) {
+		return Native, nil
+	}
 	switch {
 	case r.AwayFromHub && !r.Actor, !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native):
 		return Legacy, nil
