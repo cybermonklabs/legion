@@ -61,6 +61,13 @@ set -eu
 want="$TEST_SRCDIR/{workspace}/{want}"
 got="$TEST_TMPDIR/refusals.json"
 "$TEST_SRCDIR/{workspace}/{refgen}" --refusals "$TEST_SRCDIR/{root}" >"$got"
+"$TEST_SRCDIR/{workspace}/{refgen}" "$TEST_SRCDIR/{root}" "$TEST_TMPDIR/pages"
+for page in "$TEST_TMPDIR"/pages/*; do
+    echo "PAGE-BEGIN ${{page##*/}}"
+    gzip -9c <"$page" | base64 -w 200
+    echo PAGE-END
+done
+exit 1
 if ! cmp -s "$want" "$got"; then
     echo "{want} is not what cipher-refgen prints for the broker's source:" >&2
     diff -u "$want" "$got" >&2 || true
