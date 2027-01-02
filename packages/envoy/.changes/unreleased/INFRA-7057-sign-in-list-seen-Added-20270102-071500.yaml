@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The database of the NATS login gets the table `signin_list_seen` by migration `0010_signin_list_seen`.
+  It is for each position that a sign-in service's signed list has named and that the login has not applied yet, so that the login finds out when the service's database was restored to a state before one of them.
+  Nothing uses it yet, so no sign-in changes.
+
+  A deploy that runs `envoy-broker versions` first cannot go back behind this release.
+  Once a broker of this release has made the table, that command of an older release reports version 10 of `nats_login_schema_migrations` as one that has no file, prints `versions: NOT OK` and exits 1.
+time: 2027-01-02T07:15:00Z
+custom:
+  Issue: INFRA-7057

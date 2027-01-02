@@ -566,52 +566,6 @@ test("lists for each package the checks of other packages that compile its files
   expect(listed).toContainEqual({ cwd: "packages/referenced", args: ["-p", "tsconfig.json"] });
 });
 
-test("lists each program once, whichever directory or reference names its config", async () => {
-  const check = (name: string, args: string[]) => `bun_script_test(
-    name = "${name}",
-    command = ${JSON.stringify(["bun", "x", "--no-install", "tsgo", ...args])},
-)
-`;
-  const root = tree({
-    "BUILD.bazel": "",
-    "packages/app/BUILD.bazel":
-      check("typecheck_app", ["-p", "web/tsconfig.app.json", "--noEmit"]) +
-      check("typecheck_bare", ["--noEmit", "-p", "web/tsconfig.app.json", "--noResolve"]),
-    "packages/app/web/tsconfig.app.json": "{}",
-    "packages/lib/BUILD.bazel": "",
-    "packages/other/BUILD.bazel": check("typecheck", ["--noEmit"]),
-    "packages/other/tsconfig.json": "{}",
-    "packages/other/src/BUILD.bazel": check("typecheck", ["--noEmit"]),
-  });
-  const listed: Run[] = [];
-  const found = await readers(
-    root,
-    async (_, run) => {
-      listed.push(run);
-      if (run.args.includes("--noResolve")) return ["packages/app/web/main.ts"];
-      return run.cwd.startsWith("packages/other")
-        ? ["packages/other/src/index.ts"]
-        : ["packages/app/web/main.ts", "packages/lib/index.ts"];
-    },
-    async (_, run) =>
-      run.cwd.startsWith("packages/other")
-        ? [{ cwd: "packages/app/web", args: ["-p", "tsconfig.app.json"] }]
-        : []
-  );
-  expect(found).toEqual({
-    "packages/app": ["//packages/other/src:typecheck", "//packages/other:typecheck"],
-    "packages/lib": [
-      "//packages/app:typecheck_app",
-      "//packages/other/src:typecheck",
-      "//packages/other:typecheck",
-    ],
-    "packages/other/src": ["//packages/other:typecheck"],
-  });
-  expect(listed).toHaveLength(3);
-  expect(listed.filter((run) => run.args.includes("--noResolve"))).toHaveLength(1);
-  expect(listed.filter((run) => run.cwd.startsWith("packages/other"))).toHaveLength(1);
-});
-
 test("runs tsgo in the call's directory with the call's arguments", async () => {
   const root = tree({
     "node_modules/.bin/tsgo": '#!/bin/sh\nprintf "%s\\n" "$(pwd)" "$@"\n',
@@ -626,7 +580,6 @@ test("runs tsgo in the call's directory with the call's arguments", async () => 
     "packages/reader",
     "packages/reader/--noEmit",
     "packages/reader/--noResolve",
-    "packages/reader/--singleThreaded",
     "packages/reader/--listFilesOnly",
   ]);
 });

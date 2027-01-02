@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -137,14 +136,13 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 		t.Errorf("the create of the document holding an ask block left no pending-settlement row")
 	}
 
-	deadline := time.Now().Add(roomWait(t))
-	if err := service.settleOwedNow(ctx, plain.ID, deadline); err != nil {
+	if err := service.settleOwedNow(ctx, plain.ID, &settlementWait{left: roomWait(t)}); err != nil {
 		t.Errorf("settle the plain document now: %v", err)
 	}
 	if f.takes(plain.ID) != 0 || service.roomHeld(plain.ID) {
 		t.Errorf("settleOwedNow took the plain document's room %d times (held %t), want none", f.takes(plain.ID), service.roomHeld(plain.ID))
 	}
-	if err := service.settleOwedNow(ctx, asking.ID, deadline); err != nil {
+	if err := service.settleOwedNow(ctx, asking.ID, &settlementWait{left: roomWait(t)}); err != nil {
 		t.Errorf("settle the document holding an ask block now: %v", err)
 	}
 	var opened int
@@ -253,8 +251,8 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 				t.Helper()
 				if _, err := database.Pool.Exec(ctx, `
 					insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
-					values ('DOC-1', 'DOC-1', $1, 'c1', 2, $2, 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')
-				`, document, checkTextSumOf(t, "# Checks\n\n"+ciCheckOf("c1", ciCheckKept), "c1")); err != nil {
+					values ('DOC-1', 'DOC-1', $1, 'c1', 2, 'digest', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')
+				`, document); err != nil {
 					t.Fatalf("record a result against c1: %v", err)
 				}
 			},
@@ -305,7 +303,7 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 				test.meanwhile(t, document.ID)
 			}
 
-			if err := service.settleOwedNow(ctx, document.ID, time.Now().Add(roomWait(t))); err != nil {
+			if err := service.settleOwedNow(ctx, document.ID, &settlementWait{left: roomWait(t)}); err != nil {
 				t.Errorf("settle the document now: %v", err)
 			}
 			if f.takes(document.ID) != 1 || f.owed(t, document.ID) {

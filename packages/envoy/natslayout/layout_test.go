@@ -1089,6 +1089,7 @@ func TestTheRecordsOfMovesCrossAsTheMoveToolsCallsAndTheListenersTwoReadsAlone(t
 		"$JS.API.STREAM.INFO.KV_envoy_session_consumers":    "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers": "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_interests":         "KV_envoy_interests",
+		"$JS.API.STREAM.INFO.KV_envoy_known_sessions":       "KV_envoy_known_sessions",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions":    "KV_envoy_known_sessions",
 		"$JS.API.STREAM.INFO.KV_envoy_fanout":               "KV_envoy_fanout",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_fanout":            "KV_envoy_fanout",
@@ -1392,7 +1393,11 @@ func TestEachRightOfAListenerOnTheRoleServiceHasARouteAtEveryStep(t *testing.T) 
 				t.Parallel()
 				scope, err := natsgrant.RoleListenerScope(machine, projects == nil, projects)
 				require.NoError(t, err)
-				rights, err := natsgrant.RoleListener(machine, scope)
+				callsOf := natsgrant.RoleListener
+				if kind == natsgrant.KindDispatchListener {
+					callsOf = natsgrant.RoleDispatchListener
+				}
+				rights, err := callsOf(machine, scope)
 				require.NoError(t, err)
 				entry, err := natsgrant.ListenerEntry(kind, machine, StoreAccountWords(), projects == nil, projects)
 				require.NoError(t, err)

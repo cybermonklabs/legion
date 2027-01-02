@@ -5,14 +5,27 @@ package core
 import (
 	"context"
 	"sync/atomic"
+	"time"
 )
 
 type issuesTestHooks struct {
 	NewIssueOverride atomic.Pointer[NewIssueSettings] `json:"-" dispatch:"private"`
 
+	TimelineOptionalBudget atomic.Int64 `json:"-" dispatch:"private"`
+
 	AfterIssueLoad        func(ctx context.Context, key string) `json:"-" dispatch:"private"`
 	AfterCloseSettlement  func(ctx context.Context, key string) `json:"-" dispatch:"private"`
 	StatusChangeAfterStep func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
+}
+
+// TimelineOptionalBudgetOf answers the budget of a timeline's optional reads: the one a test stored in
+// TimelineOptionalBudget, where it stored one, and budget otherwise. A negative one puts their
+// deadline in the past.
+func (h *issuesTestHooks) TimelineOptionalBudgetOf(budget time.Duration) time.Duration {
+	if set := h.TimelineOptionalBudget.Load(); set != 0 {
+		return time.Duration(set)
+	}
+	return budget
 }
 
 func (h *issuesTestHooks) AfterIssueLoadForAPI(ctx context.Context, key string) {

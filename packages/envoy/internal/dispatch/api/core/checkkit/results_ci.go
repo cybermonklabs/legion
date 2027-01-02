@@ -87,13 +87,10 @@ func (g *CiGate) noteAbsent(check string, ciOK bool) {
 func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (map[string]map[CiHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	for index := range checks {
-		if !docs.CarriesCICheck(docs.CheckAttributesOfBlock(checks[index])) {
-			continue
-		}
-		if err := reader.words.Annotate(ctx, s.Deps.Store.Pool, &checks[index]); err != nil {
-			return nil, err
-		}
 		if ValidCICheck(checks[index], HasOrdinaryResult(checks[index].Results)) {
+			if err := reader.words.Annotate(ctx, s.Deps.Store.Pool, &checks[index]); err != nil {
+				return nil, err
+			}
 			attributes := docs.CheckAttributesOfBlock(checks[index])
 			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: CiRepoScopeOf(attributes.CIRepo)})
 		}

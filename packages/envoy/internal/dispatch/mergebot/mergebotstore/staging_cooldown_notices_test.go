@@ -89,6 +89,44 @@ func TestAHeadThatComesBackStartsANewRowOfWaits(t *testing.T) {
 	}
 }
 
+// TestWorkflowsRefusedEndingsClimbTheCooldownLadder: a workflows_refused ending is an
+// infrastructure ending. #1 ends workflows_refused at head one in one group after another, with
+// other members and once stalled between: its wait after each ending is 30 minutes, 1 hour, 2
+// hours, then 4 hours, and stays at 4 hours. At a new head, #1 has no wait until it ends there, and
+// then the row starts again at 30 minutes.
+//
+// It fails where a workflows_refused ending does not count in the member's row of endings.
+func TestWorkflowsRefusedEndingsClimbTheCooldownLadder(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	at := func(head string) []mergebot.Member { return []mergebot.Member{{Number: 1, Head: head}} }
+	for i, c := range []struct {
+		members, verdict string
+		want             time.Duration
+	}{
+		{`[{"number":1,"head":"one"},{"number":2,"head":"two"}]`, "workflows_refused", 30 * time.Minute},
+		{`[{"number":1,"head":"one"}]`, "workflows_refused", time.Hour},
+		{`[{"number":3,"head":"three"},{"number":1,"head":"one"}]`, "stalled", 2 * time.Hour},
+		{`[{"number":1,"head":"one"},{"number":4,"head":"four"}]`, "workflows_refused", 4 * time.Hour},
+		{`[{"number":1,"head":"one"}]`, "workflows_refused", 4 * time.Hour},
+	} {
+		last := insertEnding(t, p, "acme/widgets", c.members, c.verdict, 1, time.Duration(60-10*i)*time.Minute)
+		waits, err := s.StagingMemberCooldowns(t.Context(), "acme/widgets", at("one"))
+		if w := waits[1]; err != nil || !w.Until.Equal(last.Add(c.want)) {
+			t.Fatalf("after ending %d (%s), #1's wait at head one = %+v %v; want until %v, %v after that ending", i+1, c.verdict, waits, err, last.Add(c.want), c.want)
+		}
+	}
+	waits, err := s.StagingMemberCooldowns(t.Context(), "acme/widgets", at("two"))
+	if w := waits[1]; err != nil || w.Active || !w.Until.IsZero() {
+		t.Fatalf("#1's wait at a new head before any ending there = %+v %v; want none", waits, err)
+	}
+	last := insertEnding(t, p, "acme/widgets", `[{"number":1,"head":"two"}]`, "workflows_refused", 1, time.Minute)
+	waits, err = s.StagingMemberCooldowns(t.Context(), "acme/widgets", at("two"))
+	if w := waits[1]; err != nil || !w.Active || !w.Until.Equal(last.Add(30*time.Minute)) {
+		t.Fatalf("#1's wait after its first ending at a new head = %+v %v; want until %v", waits, err, last.Add(30*time.Minute))
+	}
+}
+
 // cooldown_count decides no wait of this build. The release before reads it while this release
 // rolls out, so this build still writes it: the number of such endings in a row of the staging's
 // exact members, at most 4. It counts the endings, whatever count each stored: a build that no

@@ -195,7 +195,7 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	parent := apitest.CreateInteractionIssue(t, handler, "RES", "Parent", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", apitest.TwoChecks)
-	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "RES", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 
 	const run = "go test ./... -run 'Before|After' -count=1"
@@ -586,7 +586,7 @@ func TestClosedIssueTakesAnAfterMergeResultAndStillRefusesADocumentWrite(t *test
 	issue := apitest.CreateInteractionIssue(t, handler, "RESX", "Closed", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.TwoChecks)
-	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, owner,
+	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key,
 		map[string]any{"status": "done"}, "alice")
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close the issue: status=%d body=%s", closed.Code, closed.Body.String())
@@ -1400,7 +1400,7 @@ func TestAfterMergeResultDoesNotBorrowANeighboursMerge(t *testing.T) {
 		return "diverged"
 	})
 	neighbour := testserver.IssueInRepository(t, handler, "RESP", "acme/widgets", "Merged into an integration branch")
-	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "RESP", "title": "Still open", "spec": "A spec\n"}, "alice"))
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	apitest.WriteHeadOnBase(t, database, "acme/widgets", 43, apitest.NewHeadCommit, "merged", neighbour.Key, "integration/x")
@@ -1458,7 +1458,7 @@ func TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository(t *testing.T
 	handler, database := testserver.ResultsGitHub(t, map[string]bool{}, func(string, string) string { return "behind" })
 	apitest.CreateTestProject(t, handler, "RESU")
 	testserver.SetDefaultRepository(t, handler, "RESU", "acme/hidden")
-	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "RESU", "title": "Unreadable", "spec": "A spec\n"}, "alice"))
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
 	apitest.WriteHeadOnBase(t, database, "acme/hidden", 70, apitest.HeadCommit, "merged", issue.Key, "")
@@ -1865,7 +1865,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 	})
 	apitest.CreateTestProject(t, handler, "REST")
 	testserver.SetDefaultRepository(t, handler, "REST", "acme/widgets")
-	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "REST", "title": "Read through", "spec": "A spec\n"}, "alice"))
 	issueKey = issue.Key
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
@@ -1971,7 +1971,7 @@ func TestChildsResultAgainstAnAncestorsCheckStandsAtNoBasisAtTheChildsHead(t *te
 		func(string, string) string { return "diverged" })
 	parent := testserver.IssueInRepository(t, handler, "RESX", "acme/widgets", "Parent")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", siblingChecks)
-	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "RESX", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 	apitest.WriteHead(t, database, "acme/widgets", 21, apitest.HeadCommit, "open", child.Key)
 	apitest.WriteHead(t, database, "acme/widgets", 22, apitest.NewHeadCommit, "open", parent.Key)
@@ -2028,16 +2028,13 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 	})
 	apitest.CreateTestProject(t, handler, "RESR")
 	testserver.SetDefaultRepository(t, handler, "RESR", "acme/widgets")
-	parent := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	parent := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "RESR", "title": "Parent", "spec": "A spec\n"}, "alice"))
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", siblingChecks)
-	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "RESR", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 	childKey = child.Key
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key,
-		map[string]any{"repo": "acme/gadgets"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("give the child its own repository: status=%d body=%s", response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, child.Key, map[string]any{"repo": "acme/gadgets"}, "alice")
 
 	recorded := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, child.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 
@@ -2291,7 +2288,7 @@ func TestAChildsResultOnTheParentsTabAsksGitHubNothing(t *testing.T) {
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, "acme/widgets")
 	parent := testserver.IssueInRepository(t, handler, "RESN", "acme/widgets", "Parent")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", siblingChecks)
-	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "RESN", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 	apitest.WriteHead(t, database, "acme/widgets", 98, apitest.HeadCommit, "open", child.Key)
 
@@ -2350,7 +2347,7 @@ func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *test
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, "acme/widgets")
 	parent := testserver.IssueInRepository(t, handler, "RESY", "acme/widgets", "Parent")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", siblingChecks)
-	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "RESY", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 
 	atHead := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, parent.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
@@ -2521,12 +2518,7 @@ func TestAResolveThatDidNotAnswerIsUnknownAndNotAVerdict(t *testing.T) {
 		func(string, string) string { return "diverged" })
 
 	merged := testserver.IssueInRepository(t, handler, "NONR", "acme/widgets", "Merged, then looped")
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "NONR", "title": "No pull request, then looped", "spec": "A spec\n"}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the second issue of NONR: status=%d body=%s", created.Code, created.Body.String())
-	}
-	unheld := apitest.DecodeBody[model.Issue](t, created)
+	unheld := apitest.CreateIssue(t, handler, map[string]any{"project": "NONR", "title": "No pull request, then looped", "spec": "A spec\n"}, "alice")
 	for _, issue := range []string{merged.Key, unheld.Key} {
 		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
 	}
@@ -2733,12 +2725,14 @@ func TestResultAgainstACheckWithUnconfirmedCIIsRefused(t *testing.T) {
 	}
 }
 
-// A browser's write gives a ci_check to a check already holding a result recorded by hand, and the
-// same ci_check to its sibling, which holds none. The settlement that stores the browser's words
-// keeps both ci_checks and appends no block.invalid. Both checks then read as CI's from that
-// version: c1 lists its earlier result, recorded against its words from before the ci_check, as
-// moved, and a further result against either check needs proof that the named CI job is absent.
-func TestACICheckABrowserGivesACheckHoldingAResultMakesItCIs(t *testing.T) {
+// A result and a ci_check written against one block at once can both commit, and the block then
+// holds a recorded result, so it is no check CI proves. Crafted here as a browser's write that
+// gives a ci_check to a check already holding a result, before any settlement: the results read
+// shows it as an ordinary check carrying its ci_check and its recorded result, and it takes a
+// further result. Its sibling, given the same ci_check and holding no result, needs proof that its named CI job is absent. The next
+// settlement takes the inert ci_check off the block holding results, with one block.invalid
+// naming the fourth rule, and keeps its sibling's.
+func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 	t.Parallel()
 	documents, handler, _ := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESCR", "Raced", "A spec\n")
@@ -2748,29 +2742,37 @@ func TestACICheckABrowserGivesACheckHoldingAResultMakesItCIs(t *testing.T) {
 	if first.Code != http.StatusCreated {
 		t.Fatalf("record a result against c1: status=%d body=%s", first.Code, first.Body.String())
 	}
-	result := apitest.DecodeBody[apitest.RecordedResult](t, first).Result.ID
 	apitest.WriteBrowserDocument(t, documents, verification.Artifact.ID, apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+apitest.CiCheckBlock("c2", apitest.CiCheckKept))
+
+	held := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
+	if held.CICheck != apitest.CiCheckRun || len(held.Results) != 1 || held.Results[0].ID != apitest.DecodeBody[apitest.RecordedResult](t, first).Result.ID {
+		t.Fatalf("c1 reads %+v, want its ci_check and the result recorded against it", held)
+	}
+	if again := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody("c1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})); again.Code != http.StatusCreated {
+		t.Fatalf("a further result against c1: status=%d body=%s, want 201", again.Code, again.Body.String())
+	}
+	if results := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1").Results; len(results) != 2 {
+		t.Fatalf("c1 holds %+v, want both results", results)
+	}
+
+	refused := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("c2", "pass", apitest.HeadCommit, nil))
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+		t.Fatalf("a result against c2: status=%d body=%s, want 409 CHECK_PROVED_BY_CI", refused.Code, refused.Body.String())
+	}
 
 	if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the issue's documents: %v", err)
 	}
-	if got := ciCheckRefusalEvents(t, handler, issue.Key); len(got) != 0 {
-		t.Fatalf("block.invalid events = %+v, want none", got)
-	}
 	settled := apitest.ReadResults(t, handler, issue.Key)
-	held := apitest.CheckOf(t, settled, "c1")
-	if held.CICheck != apitest.CiCheckRun || len(held.Results) != 1 || held.Results[0].ID != result ||
-		held.Results[0].CheckWordsMoved == nil || !*held.Results[0].CheckWordsMoved {
-		t.Fatalf("c1 once settled reads %+v, want its ci_check %q kept and the result recorded against its earlier words listed, moved", held, apitest.CiCheckRun)
+	if c1 := apitest.CheckOf(t, settled, "c1"); c1.CICheck != "" || len(c1.Results) != 2 {
+		t.Fatalf("c1 once settled reads %+v, want it without its ci_check and holding both results", c1)
 	}
 	if c2 := apitest.CheckOf(t, settled, "c2"); c2.CICheck != apitest.CiCheckRun {
 		t.Fatalf("c2 once settled reads %+v, want its ci_check %q kept", c2, apitest.CiCheckRun)
 	}
-	for _, id := range []string{"c1", "c2"} {
-		refused := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody(id, "fail", apitest.NewHeadCommit, map[string]any{"failed": 1}))
-		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
-			t.Fatalf("a result against %s: status=%d body=%s, want 409 CHECK_PROVED_BY_CI", id, refused.Code, refused.Body.String())
-		}
+	want := []ciCheckRefusalEvent{{BlockID: "c1", Reason: ciCheckRecordedRule, BlockType: "check"}}
+	if got := ciCheckRefusalEvents(t, handler, issue.Key); !slices.Equal(got, want) {
+		t.Fatalf("block.invalid events = %+v, want %+v", got, want)
 	}
 }
 
@@ -3095,12 +3097,7 @@ func TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames(t *testing.T
 	keys := []string{testserver.IssueInRepository(t, handler, "RESCP", "acme/widgets", "Padded 0").Key}
 	for index, padded := range []string{" " + apitest.CiCheckRun, apitest.CiCheckRun + " ", "\t" + apitest.CiCheckRun + " "} {
 		if index > 0 {
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-				map[string]any{"project": "RESCP", "title": fmt.Sprintf("Padded %d", index), "spec": "A spec\n"}, "alice")
-			if created.Code != http.StatusCreated {
-				t.Fatalf("create issue %d: status=%d body=%s", index, created.Code, created.Body.String())
-			}
-			keys = append(keys, apitest.DecodeBody[model.Issue](t, created).Key)
+			keys = append(keys, apitest.CreateIssue(t, handler, map[string]any{"project": "RESCP", "title": fmt.Sprintf("Padded %d", index), "spec": "A spec\n"}, "alice").Key)
 		}
 		issue := model.Issue{Key: keys[index]}
 		attributes := `negative_control="` + apitest.CiCheckNegativeControl + `" ci_check="` + padded + `"`

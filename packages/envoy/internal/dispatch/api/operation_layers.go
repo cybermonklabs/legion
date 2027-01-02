@@ -1,10 +1,12 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
@@ -28,11 +30,16 @@ func (s *server) operationChain(facts routing.OperationFacts) func(http.Handler)
 }
 
 func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
-	if check := route.Hooks.AuthorizeRequestKey; check != nil {
-		route.AuthorizeRequestKey = func(w http.ResponseWriter, r *http.Request) bool {
+	authorized := func(check func(context.Context, *routing.Request) error) func(http.ResponseWriter, *http.Request) bool {
+		if check == nil {
+			return nil
+		}
+		return func(w http.ResponseWriter, r *http.Request) bool {
 			return humaserve.Authorize(s.Server, w, r, check, s.answersBrokerLookup)
 		}
 	}
+	route.AuthorizeBeforeRun = authorized(route.Hooks.AuthorizeBeforeRun)
+	route.AuthorizeRequestKey = authorized(route.Hooks.AuthorizeRequestKey)
 	if check := route.Hooks.AuthorizeStoredSuccess; check != nil {
 		route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) (answer []byte, allowed bool) {
 			allowed = humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
@@ -42,11 +49,45 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			return answer, allowed
 		}
 	}
+	if keeps := route.Hooks.KeepsDecision; keeps != nil {
+		route.KeepsDecision = func(r *http.Request, owner, key string) (bool, error) {
+			return keeps(r.Context(), s.requestValue(r), owner, key)
+		}
+	}
+	if decision := route.Hooks.BeforeClaim; decision != nil {
+		route.Recovery.Keyed.ReplayBeforeClaim = s.replayDecision(route.Shape.Status, decision)
+	}
 	return route
 }
 
+// replayDecision answers a keyed write from the decision that its module keeps, with status where the decision
+// states none, and reports whether it answered.
+func (s *server) replayDecision(
+	status int, decision func(ctx context.Context, request *routing.Request, owner, key, digest string) (routing.Recovered, bool, error),
+) func(w http.ResponseWriter, r *http.Request, owner, key, digest string) bool {
+	return func(w http.ResponseWriter, r *http.Request, owner, key, digest string) bool {
+		var answer routing.Recovered
+		var kept bool
+		allowed := humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
+			answer, kept, err = decision(ctx, request, owner, key, digest)
+			if !kept {
+				return err
+			}
+			if sent, present, unreadable := core.RequestKeyHeader(r); present && unreadable == nil {
+				sent.Echo(w)
+			}
+			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+			return err
+		}, s.answersBrokerLookup)
+		if allowed && kept {
+			routing.WriteJSON(w, cmp.Or(answer.Status, status), answer.Body)
+		}
+		return !allowed || kept
+	}
+}
+
 // OperationNeeds is the hooks that the layers of an operation read, by its policy. facts are as the
-// operation's module declares them, and every operation is served at /api/v2.
+// operation's module declares them, and every operation is served at version 2.
 func OperationNeeds(facts routing.OperationFacts) routing.HookNeeds {
 	route, _ := humaserve.RouteAt(facts, core.ApiV2)
 	return humaserve.NeedsOf(route, usecases.HoldsHiddenDocuments(route))

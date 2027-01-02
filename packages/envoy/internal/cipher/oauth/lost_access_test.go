@@ -105,22 +105,30 @@ func (f *signInFixture) projectSignInForm(t *testing.T, session string) url.Valu
 
 // lateTrade is a trade whose person loses the project while Dispatch's answer about it is on its way.
 // With limited they become a limited member then, and the broker remembers from before the trade that
-// they are a full one.
+// they are a full one. With turned the project turns private for everybody, and a trade for it goes on
+// without it.
 type lateTrade struct {
 	store   *oauthstore.Store
 	person  string
 	trade   func() (int, map[string]any)
 	refused string
 	limited bool
-	// lives is the most that the token of a limited member may live, 0 for no such limit.
-	lives time.Duration
+	turned  bool
 }
 
 func machineLoginTrade(t *testing.T, d *holdDispatch) lateTrade {
+	d.standIn.SetRow(project, publicFor(person))
 	f, key := newExchangeFixture(t, d.configure), newKey(t)
 	d.keepsIn(f.fixture)
 	token := f.devBoxToken(t, key, person)
-	return lateTrade{store: f.store, person: person, trade: func() (int, map[string]any) { return f.machineTrade(t, token, project, key) }, refused: "invalid_request", lives: exchange.RestrictedLifetime}
+	return lateTrade{store: f.store, person: person, trade: func() (int, map[string]any) { return f.machineTrade(t, token, project, key) }, turned: true}
+}
+
+func limitedMembersMachineLoginTrade(t *testing.T, d *holdDispatch) lateTrade {
+	d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+	late := machineLoginTrade(t, d)
+	late.turned, late.refused = false, "invalid_request"
+	return late
 }
 
 func podEntryTrade(t *testing.T, d *holdDispatch) lateTrade {
@@ -143,10 +151,10 @@ func limitedIn(prepare func(*testing.T, *holdDispatch) lateTrade) func(*testing.
 func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 	t.Parallel()
 	for name, prepare := range map[string]func(*testing.T, *holdDispatch) lateTrade{
-		"a machine login": machineLoginTrade,
-		"a pod's entry":   podEntryTrade,
+		"a machine login of a full member":          machineLoginTrade,
+		"a machine login of a limited member":       limitedMembersMachineLoginTrade,
+		"a pod's entry":                             podEntryTrade,
 		"a pod's entry, once its person is limited": limitedIn(podEntryTrade),
-		"a machine login whose approver is limited": limitedIn(machineLoginTrade),
 		"a person's sign-in": func(t *testing.T, d *holdDispatch) lateTrade {
 			f := newSignInFixtureWith(t, d.configure)
 			d.keepsIn(f.fixture)
@@ -179,6 +187,9 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 			late := prepare(t, d)
 			d.pastCache()
 			loss, change := wire.AccessLoss{Person: late.person, Project: project}, func() { d.standIn.SetRow(project, privateFor()) }
+			if late.turned {
+				loss, change = wire.AccessLoss{Project: project}, func() { d.standIn.SetRow(project, privateFor(late.person)) }
+			}
 			if late.limited {
 				loss, change = wire.AccessLoss{Person: late.person, Limited: true}, func() { d.standIn.SetMemberKind(late.person, projectaccess.MemberRestricted) }
 				if kind, err := d.access.MemberKind(t.Context(), late.person); err != nil || kind != projectaccess.MemberFull {
@@ -200,6 +211,14 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 				t.Fatalf("the trade answered %d %v and asked Dispatch nothing about %s", status, body, project)
 			}
 			expectTrade(t, "the trade that the loss overtook", status, body, http.StatusServiceUnavailable, "temporarily_unavailable", lostWhileDecided)
+			if late.turned {
+				status, body = late.trade()
+				expectTrade(t, "the next trade", status, body, http.StatusOK, "", "")
+				if named, told := body["projects"].([]any); !told || len(named) != 0 {
+					t.Errorf("the next trade's token names %v, want no project", body["projects"])
+				}
+				return
+			}
 			if !late.limited {
 				status, body = late.trade()
 				expectTrade(t, "the next trade", status, body, http.StatusBadRequest, late.refused, "")
@@ -213,11 +232,6 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 			if questions := d.askedAboutPeople() - before; questions != 1 {
 				t.Errorf("after the note the next trade asked Dispatch %d times about its person, want 1: the remembered answer is from before the note", questions)
 			}
-			if late.lives > 0 && !t.Failed() {
-				if lives := expiresIn(t, body); lives > late.lives {
-					t.Errorf("the limited member's token lives %s, want at most %s", lives, late.lives)
-				}
-			}
 		})
 	}
 }
@@ -229,12 +243,16 @@ type memberWordTrade struct {
 	dispatch *holdDispatch
 	trade    func() (int, map[string]any)
 	refused  string
+	lives    time.Duration
 }
 
 func (m memberWordTrade) knowsTheLimit(t *testing.T, what string) {
 	t.Helper()
 	if m.refused == "" {
-		m.says(t, what, "limited")
+		token := m.says(t, what, "limited")
+		if lives := time.Until(time.Unix(m.introspectedAs(t, token).ExpiresAt, 0)); m.lives > 0 && lives > m.lives {
+			t.Errorf("%s: the limited member's token lives %s, want at most %s", what, lives, m.lives)
+		}
 		return
 	}
 	status, body := m.trade()
@@ -263,6 +281,13 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 			form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
 			form.Set(oauthwire.FormMember, "true")
 			return memberWordTrade{fixture: f.fixture, dispatch: d, trade: func() (int, map[string]any) { return f.exchange(t, form, newKey(t)) }}
+		},
+		"a machine login": func(t *testing.T) memberWordTrade {
+			d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: publicFor(person)}, person)
+			f, key := newExchangeFixture(t, d.configure), newKey(t)
+			form := withProjects(exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), project)
+			form.Set(oauthwire.FormMember, "true")
+			return memberWordTrade{fixture: f.fixture, dispatch: d, trade: func() (int, map[string]any) { return f.exchange(t, form, key) }, lives: exchange.RestrictedLifetime}
 		},
 		"a machine under the name that its person enrolled": func(t *testing.T) memberWordTrade {
 			b := newBoxUnder(t, adasMachine)
@@ -532,7 +557,6 @@ func TestWithoutContactNoTokenNamesThePrivateProject(t *testing.T) {
 		name  string
 		trade func() (int, map[string]any)
 	}{
-		{"a machine login", func() (int, map[string]any) { return f.machineTrade(t, machine, project, key) }},
 		{"a pod's entry", func() (int, map[string]any) { return f.exchange(t, pod, newKey(t)) }},
 		{"a person's sign-in", func() (int, map[string]any) {
 			return f.exchange(t, f.projectSignInForm(t, "ada-box-1"), newKey(t))
@@ -545,6 +569,8 @@ func TestWithoutContactNoTokenNamesThePrivateProject(t *testing.T) {
 	awaitKept(t, d)
 	d.standIn.SetDown(true)
 	d.pastCache()
+	status, body := f.machineTrade(t, machine, project, key)
+	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, nil)
 	before := f.count(t, "oauth_access_tokens")
 	for _, c := range trades {
 		status, body := c.trade()

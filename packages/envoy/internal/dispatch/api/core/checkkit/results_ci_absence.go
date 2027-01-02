@@ -18,17 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// HasOrdinaryResult reports whether any of results is an OrdinaryResult.
 func HasOrdinaryResult(results []displaymodel.CheckResult) bool {
-	return slices.ContainsFunc(results, OrdinaryResult)
-}
-
-// OrdinaryResult reports whether result makes its check ordinary: a result that is not a CI
-// absence, recorded against the check's words as they stand. A result whose check words moved is
-// the check's history, so a check that gained ci_check after it reads as CI. A result whose words
-// were not compared counts as recorded against the words as they stand.
-func OrdinaryResult(result displaymodel.CheckResult) bool {
-	return !result.CIAbsent && (result.CheckWordsMoved == nil || !*result.CheckWordsMoved)
+	for i := range results {
+		if !results[i].CIAbsent {
+			return true
+		}
+	}
+	return false
 }
 
 func HasCIAbsenceAt(check *displaymodel.CheckBlock, repo, sha string) bool {

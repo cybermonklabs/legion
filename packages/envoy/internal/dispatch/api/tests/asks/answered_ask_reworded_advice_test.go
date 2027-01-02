@@ -51,7 +51,7 @@ func TestAnAgentsEditAnswersWithTheAnsweredAskWhoseWordsComeBack(t *testing.T) {
 					settled: strings.Replace(decided, "Context.", "Background.", 1),
 				},
 			} {
-				path := "/api/v1/artifacts/" + artifact + "/edits"
+				path := "/api/v2/artifacts/" + artifact + "/edits"
 				body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": edit.find, "with": edit.with}}}
 				var answer *httptest.ResponseRecorder
 				if edit.person {

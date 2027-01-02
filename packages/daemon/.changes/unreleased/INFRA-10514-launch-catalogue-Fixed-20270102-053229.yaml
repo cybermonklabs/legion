@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The daemon no longer downloads and decodes the whole of Dispatch's API description, over 3 MB, before each confirmation of a launch.
+  It still asks Dispatch each time whether the description that it read last stands, and reads it again once it has changed.
+time: 2027-01-02T05:32:29Z
+custom:
+  Issue: INFRA-10514
