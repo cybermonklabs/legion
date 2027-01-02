@@ -8,7 +8,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/dispatchwire/issues"
-	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatchref"
 )
 
 type issueEventPayload struct {
@@ -148,7 +148,7 @@ func eventTextHead(value string) string {
 	flat := strings.Join(strings.FieldsFunc(value, func(r rune) bool {
 		return (unicode.IsSpace(r) && r != '\u0085') || r == '\ufeff'
 	}), " ")
-	head, cut := dispatchtext.HeadUnits16(flat, 120)
+	head, cut := dispatchref.HeadUnits16(flat, 120)
 	if cut {
 		return head + "…"
 	}

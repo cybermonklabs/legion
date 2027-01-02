@@ -3023,6 +3023,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/text/nuljson$"
             - "github.com/sjawhar/envoy/internal/dispatch/text/units16cases$"
             - "github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$"
+            - "github.com/sjawhar/envoy/internal/dispatchref$"
             - "github.com/sjawhar/envoy/internal/logtest$"
             - "github.com/sjawhar/envoy/internal/prtext$"
             - "github.com/sjawhar/envoy/internal/stacktest$"
