@@ -156,10 +156,10 @@ func look(address string) {
 	}
 	var version int
 	var changes, vectors, safe, done, queued bool
-	var large, small, items, listed int64
+	var large, small, items, listed, notes int64
 	if err := db.QueryRow(ctx, `select current_setting('server_version_num')::int, to_regclass('public.search_word_changes') is not null, to_regclass('public.meaning_vectors') is not null,
 		(select bool_and(proparallel = 's') from pg_proc where pronamespace = 'public'::regnamespace and proname in ('session_clause_visible', 'session_content_visible')),
-		exists (select from public.search_items_queue)`).Scan(&version, &changes, &vectors, &safe, &queued); err != nil {
+		exists (select from public.search_items_queue), (select count(*) from (select from public.search_items_unwritten limit 5001) noted)`).Scan(&version, &changes, &vectors, &safe, &queued, &notes); err != nil {
 		leave(4, "read what the database has: %s", code(err))
 	}
 	if err := db.QueryRow(ctx, `select count(*) filter (where items >= $1), count(*) filter (where items between 1 and $1 - 1), coalesce(sum(items), 0), count(*) filter (where listed) from public.search_word_projects`, core.SearchKeywordListWideRows).Scan(&large, &small, &items, &listed); err != nil {
@@ -167,7 +167,7 @@ func look(address string) {
 	}
 	commit := os.Getenv("LOADTEST_CLUSTER_COMMIT")
 	say("head", "at", time.Now().UTC().Format(time.RFC3339), "commit", commit[:min(12, len(commit))]+map[bool]string{true: "-"}[commit == ""], "server_version", version)
-	say("projects", "one_large", large, "one_small", small, "counted_items", items, "counts_not_ready", listed, "rows_wait_to_be_indexed", flagged(queued))
+	say("projects", "one_large", large, "one_small", small, "counted_items", items, "counts_not_ready", listed, "rows_wait_to_be_indexed", flagged(queued), "rows_noted_unwritten", notes)
 	say("has", "name", "search_word_changes", "there", flagged(changes))
 	say("has", "name", "session_rule_parallel_safe", "there", flagged(safe))
 	environment := append(os.Environ(), "SINGLE_LOOKED=1")
