@@ -87,6 +87,7 @@ typedef struct {
     uint8_t allocated_bitmap[BITMAP_BYTES / BLOCK / 8];
     bool readonly;
     char *mirror;
+    int mirror_fd;
 #ifdef CGCOW_TEST_HOOKS
     char *checkpoint_wal;
 #endif
@@ -346,6 +347,7 @@ static int wrapped_close(sqlite3_file *file) {
     if (f->base_fd >= 0) close(f->base_fd);
     int rc = f->real->pMethods->xClose(f->real);
     if (f->mapping && release_mapping(f->mapping, &rc)) reap_retired(f->path);
+    if (f->mirror_fd >= 0) close(f->mirror_fd);
     sqlite3_free(f->mirror);
 #ifdef CGCOW_TEST_HOOKS
     sqlite3_free(f->checkpoint_wal);
@@ -787,25 +789,30 @@ static int mirror_size(CowFile *f, bool wrote) {
     int rc = f->real->pMethods->xFileSize(f->real, &size);
     if (rc != SQLITE_OK) return rc;
     struct stat st;
-    time_t now = time(NULL);
-    if (lstat(f->mirror, &st) == 0) {
-        if (!S_ISREG(st.st_mode) || st.st_nlink != 1) return SQLITE_IOERR_WRITE;
-        if (st.st_size == size && (!wrote || st.st_mtim.tv_sec == now)) return SQLITE_OK;
+    if (f->mirror_fd >= 0) {
+        if (fstat(f->mirror_fd, &st)) return SQLITE_IOERR_WRITE;
+        if (st.st_nlink == 0) {
+            close(f->mirror_fd);
+            f->mirror_fd = -1;
+        }
     }
-    char retired[PATH_MAX];
-    size_t path_len = strlen(f->path);
-    if (path_len >= 4 && path_len - 4 + sizeof(".retired") <= sizeof(retired)) {
-        memcpy(retired, f->path, path_len - 4);
-        strcpy(retired + path_len - 4, ".retired");
-        if (lstat(retired, &st) == 0) return SQLITE_OK;
+    if (f->mirror_fd < 0) {
+        char retired[PATH_MAX];
+        size_t path_len = strlen(f->path);
+        if (path_len >= 4 && path_len - 4 + sizeof(".retired") <= sizeof(retired)) {
+            memcpy(retired, f->path, path_len - 4);
+            strcpy(retired + path_len - 4, ".retired");
+            if (lstat(retired, &st) == 0) return SQLITE_OK;
+        }
+        f->mirror_fd = open(f->mirror, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+        if (f->mirror_fd < 0 || fstat(f->mirror_fd, &st)) return SQLITE_IOERR_WRITE;
     }
-    int fd = open(f->mirror, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
-    if (fd < 0) return SQLITE_IOERR_WRITE;
-    int err = fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1;
-    if (!err && st.st_size != size) err = ftruncate(fd, (off_t)size);
-    else if (!err && wrote && st.st_mtim.tv_sec != now) err = futimens(fd, NULL);
-    close(fd);
-    return err ? SQLITE_IOERR_WRITE : SQLITE_OK;
+    if (!S_ISREG(st.st_mode) || st.st_nlink != 1) return SQLITE_IOERR_WRITE;
+    if (st.st_size != size)
+        return ftruncate(f->mirror_fd, (off_t)size) ? SQLITE_IOERR_WRITE : SQLITE_OK;
+    if (wrote && st.st_mtim.tv_sec != time(NULL))
+        return futimens(f->mirror_fd, NULL) ? SQLITE_IOERR_WRITE : SQLITE_OK;
+    return SQLITE_OK;
 }
 
 static int sidecar_read(sqlite3_file *file, void *buf, int count, sqlite3_int64 offset) {
@@ -980,7 +987,9 @@ static int cow_open(sqlite3_vfs *vfs, const char *path, sqlite3_file *file, int 
     }
 
     CowFile *f = (CowFile *)file;
-    *f = (CowFile){ .real = (sqlite3_file *)(f + 1), .kind = kind, .base_fd = -1, .path = path };
+    *f = (CowFile){
+        .real = (sqlite3_file *)(f + 1), .kind = kind, .base_fd = -1, .mirror_fd = -1, .path = path,
+    };
     int opened_flags = flags;
     int rc = unix_vfs->xOpen(unix_vfs, path, f->real, flags, &opened_flags);
     if (rc != SQLITE_OK) {
