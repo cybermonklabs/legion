@@ -25,6 +25,8 @@ import (
 
 const startedLimitControl = "started-limit-blame-any-error"
 const startedTargetsError = "started-limit rehearsal failed-target artifacts unavailable"
+const startedBoundReadError = "started-limit rehearsal bound run read unavailable"
+const startedHeldReadError = "started-limit rehearsal held bound run read unavailable"
 
 func init() {
 	runtimeControls[startedLimitControl] = runtimeControl{"started-limit", "jobs", "server", []runtimeMutation{
@@ -73,8 +75,9 @@ func (f *startedRunFaults) serve(_ *mergeBotRuntime, r *http.Request, _ []byte, 
 			case <-r.Context().Done():
 				f.expiredOnce.Do(func() { close(f.expired) })
 			}
+			return githubMessage(http.StatusServiceUnavailable, startedHeldReadError)
 		}
-		return githubMessage(http.StatusServiceUnavailable, "started-limit rehearsal bound run read unavailable")
+		return githubMessage(http.StatusServiceUnavailable, startedBoundReadError)
 	}
 	f.mu.Unlock()
 	if run != 0 && mode == "targets" {
@@ -287,14 +290,14 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	t.Logf("throttled stamp for run %d stayed %s through two more good reads (%s)", first.Run, after, time.Since(started))
 
 	started = time.Now()
-	faults.phase("all")
-	ageStartedPush(h, s.ID, 1, "6 hours 29 minutes", "31 minutes")
-	_, failures, _ := faults.counts()
-	waitStartedRefusals(t, faults, 0, failures[0]+1)
+	faults.age(h, s.ID, 1, "6 hours 29 minutes", "31 minutes", "all")
+	waitStartedLog(h, primary, startedBoundReadError)
 	stillOnlyStartedPush(h, s.ID, "send younger than 6h30m with an expired stamp")
+	before := strings.Count(primary.Output.String(), startedBoundReadError)
 	ageStartedPush(h, s.ID, 1, "6 hours 31 minutes", "29 minutes")
-	_, failures, _ = faults.counts()
-	waitStartedRefusals(t, faults, 0, failures[0]+1)
+	testwait.Eventually(t, "a failed bound-run pass after the second database age", func() bool {
+		return strings.Count(primary.Output.String(), startedBoundReadError) > before
+	})
 	stillOnlyStartedPush(h, s.ID, "send older than 6h30m with a stamp younger than 30m")
 	t.Logf("both pre-limit controls held run %d at aged send/read 6h29m/31m and 6h31m/29m (%s)", first.Run, time.Since(started))
 
@@ -304,6 +307,7 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	}})
 	h.broker.Upstream(secondary.Listener.Addr().String(), secondary.Config.Handler)
 	peer := h.startServerAt(secondary.URL)
+	_, beforeRace, _ := faults.counts()
 	aged = faults.age(h, s.ID, 1, "6 hours 31 minutes", "31 minutes", "race")
 	if _, ok := testwait.Within[struct{}](faults.entered, 20*time.Second); !ok {
 		t.Fatal("primary did not reach the bound-run HTTP gate")
@@ -316,13 +320,12 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 		t.Fatal("primary HTTP read expired before the peer stamped the push")
 	default:
 	}
-	faults.phase("one")
 	unblockPrimary()
-	_, failures, _ = faults.counts()
-	waitStartedRefusals(t, faults, 0, failures[0]+1)
+	waitStartedLog(h, primary, startedHeldReadError)
+	faults.phase("one")
 	stillOnlyStartedPush(h, s.ID, "late peer stamp on a separate replica")
-	reads, failures, _ = faults.counts()
-	if reads[1] == 0 || failures[1] != 0 {
+	reads, failures, _ := faults.counts()
+	if reads[1] == 0 || failures[1] != beforeRace[1] {
 		t.Fatalf("peer did not successfully read the run: reads=%v refusals=%v", reads, failures)
 	}
 	t.Logf("two replicas held run %d after the peer stamped %s while the primary HTTP read was held (%s)", first.Run, refreshed, time.Since(started))
@@ -330,7 +333,7 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	started = time.Now()
 	// First establish the second replica's failed read with a fresh stamp, then expire both ages.
 	faults.phase("all")
-	waitStartedRefusals(t, faults, 1, 1)
+	waitStartedRefusals(t, faults, 1, failures[1]+1)
 	ageStartedPush(h, s.ID, 1, "6 hours 31 minutes", "31 minutes")
 	lost := waitStartedRow(h, s.ID, "the old push to record the started-test loss", func(row mergebot.Staging) bool {
 		return slices.Contains(row.Pushes[0].Cancelled, "workflow (no result within its limit)")

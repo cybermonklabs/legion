@@ -32,7 +32,6 @@ func TestMergeBotRehearsalBuildJournal(t *testing.T) {
 		started := time.Now()
 		s := seedStartedBuild(h, records, i)
 		examples = append(examples, s)
-		appendEvent(s.ID, mergebot.BuildEvent{Kind: mergebot.BuildJobIntent, Job: "late", Role: mergebot.BuildRolePart})
 		appendEvent(s.ID, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: outcome, TargetReportsDigest: strings.Repeat("a", 64)})
 		const missingTester = "the bot has no build-service tester"
 		before := strings.Count(h.process.Output.String(), missingTester)
@@ -42,11 +41,12 @@ func TestMergeBotRehearsalBuildJournal(t *testing.T) {
 		})
 		stillOnlyStartedPush(h, s.ID, "no build tester with a "+outcome+" journal result")
 		events, err := records.BuildEvents(t.Context(), runtimeRepo, s.ID, 1)
-		if err != nil || len(events) != 5 || events[4].Kind != mergebot.BuildResult || events[4].Result != outcome {
+		if err != nil || len(events) != 4 || events[3].Kind != mergebot.BuildResult || events[3].Result != outcome {
 			t.Fatalf("build journal after a bot pass: %v %+v", err, events)
 		}
 		t.Logf("PROXY staging %s/1 kept its %s journal result with no tester after aging the push (%s)", s.ID, outcome, time.Since(started))
 		startedSQL(t, h, `update merge_bot_marks set claimed_at=now()+interval '1 hour' where repo=$1 and kind='staging'`, runtimeRepo)
+		appendEvent(s.ID, mergebot.BuildEvent{Kind: mergebot.BuildJobIntent, Job: "late", Role: mergebot.BuildRolePart})
 		verdict := mergebot.StagingPassed
 		if outcome == "failed" {
 			verdict = mergebot.StagingUnknown
