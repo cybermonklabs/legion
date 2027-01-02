@@ -49,6 +49,15 @@ type options struct {
 	warm    bool
 	all     string
 	rawRate int
+
+	olds     []string
+	messages int
+	tries    int
+	sizes    string
+	hows     string
+	delay    time.Duration
+	pace     time.Duration
+	answerIn time.Duration
 }
 
 const project = "ZZP"
@@ -78,7 +87,18 @@ func main() {
 	set.BoolVar(&o.warm, "warm", true, "")
 	set.StringVar(&o.all, "all", "", "")
 	set.IntVar(&o.rawRate, "rawrate", 10, "")
+	olds := set.String("olds", "nats://127.0.0.1:4321,nats://127.0.0.1:4322,nats://127.0.0.1:4323", "")
+	set.IntVar(&o.messages, "messages", 60000, "")
+	set.IntVar(&moveHolders, "held", 500, "")
+	set.IntVar(&moveAwake, "awake", 300, "")
+	set.IntVar(&o.tries, "tries", 10, "")
+	set.StringVar(&o.sizes, "sizes", "10,50,200", "")
+	set.StringVar(&o.hows, "hows", "one,16,many", "")
+	set.DurationVar(&o.delay, "delay", 0, "")
+	set.DurationVar(&o.pace, "pace", 0, "")
+	set.DurationVar(&o.answerIn, "answerin", 250*time.Millisecond, "")
 	_ = set.Parse(os.Args[2:])
+	o.olds = strings.Split(*olds, ",")
 	o.urls, o.monitors = strings.Split(*urls, ","), strings.Split(*monitors, ",")
 	for i := range o.urls {
 		o.stores = append(o.stores, filepath.Join(o.dir, fmt.Sprintf("n%d", i+1)))
@@ -95,6 +115,10 @@ func main() {
 		err = lead(o)
 	case "drop":
 		err = drop(o)
+	case "moveseed":
+		err = moveSeed(o)
+	case "move":
+		err = move(o)
 	case "note":
 		err = note(o)
 	case "ladder":
