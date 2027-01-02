@@ -35,7 +35,7 @@ const (
 	longestReply = 16 << 20
 )
 
-var abilities = []string{"aside", "steer"}
+var abilities = []string{"steer"}
 
 // Settings is what the program knows before it joins the agent. StateDir keeps what must outlive the program, and
 // an empty one keeps nothing. Login is the session's login at Envoy's listener and Dispatch, and at the hub.
@@ -108,6 +108,9 @@ func Run(ctx context.Context, s Settings) error {
 	session, err := conversation.Session(ctx)
 	if err != nil {
 		return <-ended
+	}
+	if s.Title == "" {
+		s.Title = fmt.Sprintf("%s %.8s", filepath.Base(s.Dir), session)
 	}
 	transport, options, err := s.Login(session)
 	if err != nil {
