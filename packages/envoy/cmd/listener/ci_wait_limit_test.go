@@ -58,6 +58,41 @@ func TestCIWaitRefusesACallerPastItsLimitWhileAnotherCallerIsAdmitted(t *testing
 	testwait.Receive(t, "ada's first wait to end", first)
 }
 
+// The sign-in service renews a broker token's kept answer while the token waits: the renewed answer
+// names another session, key, projects and projects check time (ProjectsCheckedAt), and the same
+// person. The person's next wait counts against the same limit, so renewal opens no new one.
+func TestCIWaitCountsARenewedTokensWaitsAgainstItsPersonsLimit(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	var answers atomic.Int64
+	routes := ciWaitLimitRoutesAs(client, newCheckWaitLimits(1, 8), func(*http.Request) ciphertoken.Caller {
+		n := answers.Add(1)
+		return ciphertoken.Caller{
+			Person: "ada@example.com", Session: fmt.Sprintf("ses_renewed_%d", n), KeyThumbprint: fmt.Sprintf("key-%d", n),
+			Projects: []string{fmt.Sprintf("project-%d", n)}, IssuedProjects: []string{fmt.Sprintf("project-%d", n)},
+			ProjectsCheckedAt: time.Now().Add(time.Duration(n) * time.Minute).Unix(),
+		}
+	})
+	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+
+	first, endFirst := startCIWaitLimitRequest(t, routes, "", 42, "20s")
+	testwait.Until(t, "ada's first wait to pull its settlement", func() (string, bool) {
+		return pendingCIWaitConsumer(t, client, ciWaitLimitSubject(42))
+	})
+	renewed := askCIWaitLimit(routes, "", 43, "3s")
+	requireCIWaitRefusal(t, "ada's wait with her renewed token", renewed, http.StatusTooManyRequests, listenerwire.CodeCheckWaitsCallerFull)
+	if got := answers.Load(); got != 2 {
+		t.Fatalf("the listener read %d broker answers, want one for each of ada's two waits", got)
+	}
+
+	endFirst()
+	testwait.Receive(t, "ada's first wait to end", first)
+	admitted := askCIWaitLimit(routes, "", 43, "3s")
+	if admitted.Code != http.StatusOK || strings.TrimSpace(admitted.Body.String()) != settled {
+		t.Fatalf("ada's renewed wait after her first ended answered HTTP %d %s, want HTTP 200 %s", admitted.Code, admitted.Body, settled)
+	}
+}
+
 func TestCIWaitRefusesAWaitPastTheListenersLimit(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -222,10 +257,18 @@ const ciWaitLimitPersonHeader = "Test-Ci-Wait-Person"
 // ciWaitLimitRoutes serves the check wait under limits, each request as the broker token of the
 // person ciWaitLimitPersonHeader names, whose recheck (checkWaitCredentialRefreshKey) passes.
 func ciWaitLimitRoutes(client *bus.Client, limits *checkWaitLimits) http.Handler {
+	return ciWaitLimitRoutesAs(client, limits, func(r *http.Request) ciphertoken.Caller {
+		return ciphertoken.Caller{Person: r.Header.Get(ciWaitLimitPersonHeader)}
+	})
+}
+
+// ciWaitLimitRoutesAs serves the check wait under limits, each request as the broker token caller
+// names, whose recheck (checkWaitCredentialRefreshKey) passes.
+func ciWaitLimitRoutesAs(client *bus.Client, limits *checkWaitLimits, caller func(*http.Request) ciphertoken.Caller) http.Handler {
 	mux := http.NewServeMux()
 	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: limits}, "ci-wait-limit", logging.New("ci-wait-limit"))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := withBrokerCaller(r.Context(), ciphertoken.Caller{Person: r.Header.Get(ciWaitLimitPersonHeader)})
+		ctx := withBrokerCaller(r.Context(), caller(r))
 		ctx = context.WithValue(ctx, checkWaitCredentialRefreshKey{}, func(context.Context) error { return nil })
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})

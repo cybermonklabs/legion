@@ -27,6 +27,7 @@ _CI_WAIT_CLIS = [
 _CI_WAIT = [
     "TestCIWaitChecksTheCurrentAttemptBeforeReturningRetainedSettlement",
     "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
+    "TestCIWaitCountsARenewedTokensWaitsAgainstItsPersonsLimit",
     "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
     "TestCIWaitDrainsHTTPWhenAnAccountReadStalls",
     "TestCIWaitFreesTheConsumerOfAWaitWhoseClientGoesAway",
