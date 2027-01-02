@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -36,14 +37,41 @@ type composedBacklogStop struct {
 	issue      string
 	locator    runtime.Locator
 	generation uint64
-	requested  chan struct{}
+	requested  chan composedBacklogStopCall
 	allow      chan struct{}
+	omit       bool
 	once       sync.Once
+}
+
+type composedBacklogStopCall struct {
+	locator    runtime.Locator
+	generation uint64
+}
+
+type composedBacklogProcess struct {
+	State      runtime.ObservationKind `json:"state"`
+	WorkerPID  int                     `json:"worker_pid"`
+	WorkerTick uint64                  `json:"worker_start_ticks"`
+	WorkerLive bool                    `json:"worker_alive"`
+	AgentPID   int                     `json:"agent_pid"`
+	AgentTick  uint64                  `json:"agent_start_ticks"`
+	AgentLive  bool                    `json:"agent_alive"`
+}
+
+func (p composedBacklogProcess) alive() bool {
+	return p.State == runtime.Alive && p.WorkerLive && (p.AgentPID <= 1 || p.AgentLive)
+}
+
+func (p composedBacklogProcess) gone() bool {
+	return p.State == runtime.Gone && !p.WorkerLive && !p.AgentLive
 }
 
 func (r *composedBacklogRuntime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
 	if held := r.held.Load(); held != nil && composedProcessOf(loc) == composedProcessOf(held.locator) && generation == held.generation {
-		held.once.Do(func() { close(held.requested) })
+		held.once.Do(func() { held.requested <- composedBacklogStopCall{locator: loc, generation: generation} })
+		if held.omit {
+			return errors.New("the fixture withheld launcher shutdown")
+		}
 		select {
 		case <-held.allow:
 		case <-ctx.Done():
@@ -74,7 +102,7 @@ func composedOutsideBacklogSource(t *testing.T) {
 }
 
 func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bool) {
-	const priorTask = "prior"
+	const priorTask, priorBranch = "prior", "earlier-work"
 	ctx := t.Context()
 	f := newComposedOutside(t, name)
 	f.sourceApp(f.home, f.other)
@@ -102,11 +130,19 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 	f.requireDaemonTaskTake("earlier-take", priorTeam, source.Key, priorSlot)
 	prior := f.worker(f.other, source.Key, claim.RoleImplementer)
 	f.assertStart(prior, source.Key, f.workflow("earlier-launch", source.Key).slot(t, priorTask))
-	priorHead := f.gitHome.Commit(t, "earlier-work", map[string]string{"prior.txt": "completed work\n"}, "Complete the prerequisite")
+	priorHead := f.gitHome.Commit(t, priorBranch, map[string]string{"prior.txt": "completed work\n"}, "Complete the prerequisite")
 	standing := f.report(prior, report.Facts{Summary: "Earlier completed work", Commit: priorHead, Body: `{}`})
 	f.completed("earlier-result", source.Key, prior, standing)
 
-	slot := f.workflow("before-outside-take", source.Key).slot(t, composedSubsetTask)
+	before := f.workflow("before-outside-take", source.Key)
+	if before.Plan == nil {
+		t.Fatal("the original source has no selected plan before the outside take")
+	}
+	slot := before.slot(t, composedSubsetTask)
+	inputHeadBefore := f.gitHome.Head(t, priorBranch)
+	if inputHeadBefore != standing.Commit {
+		t.Fatal("the original prerequisite branch does not hold the standing report's commit")
+	}
 	taken, worker := f.startSubset(team, source.Key, slot, prior.start.Claim)
 	if worker.start.Launch != 1 || worker.start.StartTicks == 0 {
 		t.Fatal("the subset worker did not start on its first launch")
@@ -130,7 +166,8 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 		t.Fatalf("the original launch already ended before the move: %+v", original)
 	}
 	gate := &composedBacklogStop{issue: team.issue, locator: *original.ProcessLocator, generation: original.ProcessGeneration,
-		requested: make(chan struct{}), allow: make(chan struct{})}
+		requested: make(chan composedBacklogStopCall, 1), allow: make(chan struct{}),
+		omit: !sourceOnly && !delayed && composedProductionControl("omit-shutdown")}
 	var release sync.Once
 	allowStop := func() { release.Do(func() { close(gate.allow) }) }
 	defer allowStop()
@@ -138,35 +175,77 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 	if !delayed {
 		allowStop()
 	}
-	alive := func() bool {
-		ticks, running, err := startTicks(worker.start.PID)
-		return err == nil && running && ticks == worker.start.StartTicks
-	}
-	observe := func() runtime.Observation {
+	observe := func() composedBacklogProcess {
 		t.Helper()
 		state, err := runner.Probe(ctx, gate.locator)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return state
+		ticks, running, err := startTicks(worker.start.PID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return composedBacklogProcess{
+			State: state.Kind, WorkerPID: worker.start.PID, WorkerTick: worker.start.StartTicks,
+			WorkerLive: running && ticks == worker.start.StartTicks,
+			AgentPID:   worker.start.AgentPID, AgentTick: worker.start.AgentStartTicks,
+			AgentLive: worker.start.AgentPID > 1 && productionAgentAlive(worker.start),
+		}
 	}
 	launches := func() []composedLaunch {
 		return slices.DeleteFunc(runner.launchesFor(source.Key), func(l composedLaunch) bool {
 			return l.teamIssue != team.issue && l.spec.Issue != team.issue
 		})
 	}
-	if starts := launches(); !alive() || observe().Kind != runtime.Alive || len(starts) != 1 || starts[0].method != "Spawn" || starts[0].attempt != taken.Attempt {
+	processBefore := observe()
+	if starts := launches(); !processBefore.alive() || len(starts) != 1 || starts[0].method != "Spawn" ||
+		starts[0].attempt != taken.Attempt || starts[0].spec.Generation != original.ProcessGeneration ||
+		!reflect.DeepEqual(starts[0].locator, gate.locator) {
 		t.Fatalf("expected one live original Spawn before the move, got %+v", starts)
 	}
-	if before := f.other.issue(team.issue); before.Status != "in_progress" {
-		t.Fatalf("the executing issue was not in progress before the move: %+v", before)
+	composedCapture(t, name+"-process-before-move.json", processBefore)
+	executingBefore := f.other.issue(team.issue)
+	if executingBefore.Status != "in_progress" {
+		t.Fatalf("the executing issue was not in progress before the move: %+v", executingBefore)
+	}
+	hasOriginalGrant := func(label string) bool {
+		t.Helper()
+		var roster struct {
+			Grants []dispatch.OutsideTaskGrant `json:"grants"`
+		}
+		body := f.callWith(f.clients[f.other], label, http.MethodGet, "/api/v2/projects/"+f.other.cfg.Project+"/outside-task-grants", nil, http.StatusOK)
+		if err := json.Unmarshal(body, &roster); err != nil || roster.Grants == nil {
+			t.Fatal("Dispatch did not enumerate the outside grants")
+		}
+		return slices.ContainsFunc(roster.Grants, func(grant dispatch.OutsideTaskGrant) bool {
+			return grant.Issue == source.Key && grant.Task == slot.Key && grant.Attempt == taken.Attempt &&
+				grant.TeamRun == team.run && grant.TeamIssue == team.issue
+		})
+	}
+	if f.production && !hasOriginalGrant("original-outside-grant") {
+		t.Fatal("the executing team did not hold the original outside grant before the move")
+	}
+	writeReceipt := func(key string, move composedTestPersonMove, fields map[string]any) {
+		t.Helper()
+		if !f.production {
+			return
+		}
+		after := f.workflow("final-backlog-workflow", source.Key)
+		row := f.productionCommon(source, team, before, after, worker.start, inputHeadBefore, f.gitHome.Head(t, priorBranch))
+		row["plan_before"], row["move"], row["earlier_receipt"] = before.Plan.ID, move, standing.ID
+		row["earlier_receipt_preserved"], row["replacement_launches"] = true, len(launches())-1
+		maps.Copy(row, fields)
+		f.productionFixture(key, row)
 	}
 	if sourceOnly {
-		moved := premergeComposedBacklogMove(f.home, source.Key)
-		if moved.Status != "backlog" || !sameComposedParent(moved.Parent, source.Parent) {
+		moved, move := f.productionMove(f.home, source.Key)
+		if moved.Key != source.Key || moved.Status != "backlog" || !sameComposedParent(moved.Parent, source.Parent) {
 			t.Fatal("the source-only move changed the wrong issue or its parent")
 		}
 		event := f.home.newestEvent(source.Key, "issue.updated", func(event scratchEvent) bool {
+			if f.production {
+				return event.ID == move.EventID && event.Seq == move.EventSeq
+			}
 			return event.Seq == moved.LastSeq
 		})
 		f.home.applied(event)
@@ -175,15 +254,22 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 				t.Fatal(err)
 			}
 			testwait.Until(t, "the wrongly stopped original process to leave", func() (bool, bool) {
-				gone := observe().Kind == runtime.Gone && !alive()
+				gone := observe().gone()
 				return gone, gone
 			})
 		}
-		if !alive() || observe().Kind != runtime.Alive || readLaunch().ScopeEnd != nil {
+		retained := observe()
+		if launch := readLaunch(); !retained.alive() || launch.ScopeEnd != nil || launch.ExecutionEndedAt != nil {
 			t.Fatal("stop-source-only: the original outside launch cannot submit its fresh current report")
 		}
-		if f.other.issue(team.issue).Status != "in_progress" {
-			t.Fatal("the source-only move stopped the executing issue")
+		composedCapture(t, name+"-process-after-move.json", retained)
+		executingAfter := f.other.issue(team.issue)
+		if executingAfter.Key != executingBefore.Key || executingAfter.Status != executingBefore.Status ||
+			!sameComposedParent(executingBefore.Parent, executingAfter.Parent) {
+			t.Fatal("the source-only move changed the executing issue")
+		}
+		if f.production && !hasOriginalGrant("retained-outside-grant") {
+			t.Fatal("the source-only move released the executing team's grant")
 		}
 		stillHeld := f.workflow("source-only-original-grant", source.Key).slot(t, composedSubsetTask)
 		f.assertStart(worker, source.Key, stillHeld)
@@ -205,11 +291,15 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 			"attempt": taken.Attempt, "launch": worker.start.Launch, "receipt": receipt.ID, "launches": len(launches()),
 		})
 		f.finish([]composedWorkerStart{prior.start, worker.start}, []report.Receipt{standing, receipt})
+		writeReceipt("backlog_source", move, map[string]any{
+			"report": productionReport(worker.start, receipt), "original_launch_alive": retained.alive(),
+			"executing_issue_unchanged": executingAfter.Status == executingBefore.Status,
+		})
 		return
 	}
-	moved := premergeComposedBacklogMove(f.other, team.issue)
-	if moved.Status != "backlog" {
-		t.Fatalf("the executing issue did not move to backlog: %+v", moved)
+	moved, move := f.productionMove(f.other, team.issue)
+	if moved.Key != team.issue || moved.Status != "backlog" || !sameComposedParent(executingBefore.Parent, moved.Parent) {
+		t.Fatalf("the executing issue did not move to backlog under its original parent: %+v", moved)
 	}
 	f.sourceUnchanged(source)
 
@@ -232,21 +322,64 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 		t.Fatalf("source workflow lost original task %s", slot.Key)
 		return dispatch.WorkflowTaskSlot{}
 	}
-	readEnd := func() store.SavedTaskLaunch {
-		t.Helper()
-		return testwait.Until(t, "the original worker to be gone with a durable execution end", func() (store.SavedTaskLaunch, bool) {
-			launch := readLaunch()
-			return launch, launch.ExecutionEndedAt != nil && launch.ScopeEnd != nil && observe().Kind == runtime.Gone && !alive()
-		})
-	}
+	var stop composedBacklogStopCall
 	select {
-	case <-gate.requested:
+	case stop = <-gate.requested:
 	case <-time.After(20 * time.Second):
 		before := readLaunch()
-		if alive() && observe().Kind != runtime.Gone && before.ExecutionEndedAt == nil && before.ScopeEnd == nil {
+		still := observe()
+		if (still.WorkerLive || still.AgentLive) && before.ExecutionEndedAt == nil && before.ScopeEnd == nil {
 			t.Fatalf("omit-shutdown: the original process stayed alive without a recorded execution end (PID %d)", worker.start.PID)
 		}
 		t.Fatalf("the exact launcher stop was not observed: %+v", before)
+	}
+	stoppedBinding := readLaunch()
+	if !reflect.DeepEqual(&stop.locator, stoppedBinding.ProcessLocator) || stop.generation != stoppedBinding.ProcessGeneration {
+		t.Fatal("the stop request did not address the original launch's process locator and generation")
+	}
+	readEnd := func() store.SavedTaskLaunch {
+		t.Helper()
+		launch := readLaunch()
+		if !gate.omit {
+			launch = testwait.Until(t, "durable execution end of the original worker", func() (store.SavedTaskLaunch, bool) {
+				launch := readLaunch()
+				return launch, launch.ExecutionEndedAt != nil && launch.ScopeEnd != nil
+			})
+		}
+		after := observe()
+		if (after.WorkerLive || after.AgentLive) && launch.ExecutionEndedAt == nil && launch.ScopeEnd == nil {
+			t.Fatalf("omit-shutdown: the original process stayed alive without a recorded execution end (PID %d)", worker.start.PID)
+		}
+		if !after.gone() || launch.ExecutionEndedAt == nil || launch.ScopeEnd == nil ||
+			launch.ScopeEnd.Kind != report.TaskScopeStopped || launch.ScopeEnd.Session != stoppedBinding.Session ||
+			launch.ScopeEnd.Generation != stop.generation || !reflect.DeepEqual(launch.ProcessLocator, &stop.locator) ||
+			launch.BindingID != stoppedBinding.BindingID {
+			t.Fatalf("the original process scope did not end with its recorded binding: process %+v, launch %+v", after, launch)
+		}
+		composedCapture(t, name+"-process-after-stop.json", after)
+		return launch
+	}
+	stopEvidence := func(final dispatch.WorkflowSnapshot, ended store.SavedTaskLaunch) map[string]any {
+		t.Helper()
+		released := releaseSlot(final)
+		if released.Attempt != "" || released.ClosedAt != nil || released.ReleaseID == "" ||
+			f.production && hasOriginalGrant("released-outside-grant") {
+			t.Fatal("Dispatch did not release the original outside grant")
+		}
+		currentReports := 0
+		for _, attempt := range final.Attempts {
+			if attempt.TaskKey == slot.Key && attempt.Current && attempt.Report != nil {
+				currentReports++
+			}
+		}
+		if currentReports != 0 {
+			t.Fatal("the executing-issue move left a current report on the original task")
+		}
+		f.sourceUnchanged(source)
+		return map[string]any{
+			"stop_binding_id": stoppedBinding.BindingID, "ended_binding_id": ended.BindingID, "grant_released": true,
+			"source_issue_unchanged": true, "current_report_count": currentReports,
+		}
 	}
 	if !delayed {
 		ended := readEnd()
@@ -257,23 +390,29 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 		})
 		attempt, ok := taskAttemptOf(final, taken.Attempt)
 		if !ok || attempt.Current || attempt.Report != nil || len(attempt.Launches) != 1 ||
-			attempt.Launches[0].ScopeEndedAt == nil || len(launches()) != 1 {
+			attempt.Launches[0].ScopeEndedAt == nil || attempt.Launches[0].BindingID != ended.BindingID ||
+			attempt.Launches[0].Number != ended.Launch || attempt.Launches[0].Session != ended.Session || len(launches()) != 1 {
 			t.Fatal("the executing-issue move lost the original attempt or started a replacement")
 		}
 		composedCapture(t, name+"-launch-ended.json", ended)
 		f.completed("immediate-stop-earlier-result", source.Key, prior, standing)
-		f.sourceUnchanged(source)
+		fields := stopEvidence(final, ended)
 		f.finish([]composedWorkerStart{prior.start, worker.start}, []report.Receipt{standing})
+		writeReceipt("backlog_executing_immediate", move, fields)
 		return
 	}
 	closed := testwait.Until(t, "close of the exact outside grant after the Backlog move", func() (dispatch.WorkflowTaskSlot, bool) {
 		slot := releaseSlot(readWorkflow("wait-for-grant-close"))
 		return slot, slot.ClosedAt != nil && slot.ReleaseID != "" && slot.Attempt == taken.Attempt && slot.TeamRun == team.run
 	})
-	if stopped := readLaunch(); !alive() || stopped.ExecutionEndedAt != nil || stopped.ScopeEnd != nil {
-		t.Fatalf("the delayed launcher did not hold the original process before its recorded end: %+v", stopped)
+	processDuringStop := observe()
+	if waiting := readLaunch(); !processDuringStop.alive() || waiting.ExecutionEndedAt != nil || waiting.ScopeEnd != nil {
+		t.Fatalf("the delayed launcher did not hold the original process before its recorded end: %+v", waiting)
 	}
-	composedCapture(t, name+"-stop-request.json", map[string]any{"worker": worker.start, "locator": gate.locator, "generation": gate.generation, "release": closed})
+	composedCapture(t, name+"-stop-request.json", map[string]any{
+		"worker": worker.start, "locator": stop.locator, "generation": stop.generation,
+		"binding_id": stoppedBinding.BindingID, "process": processDuringStop, "release": closed,
+	})
 
 	// Dispatch may accept the same status without appending another transition. Keep its
 	// original suspension payload so the daemon also processes that move a second time.
@@ -330,16 +469,24 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 	}
 	afterReport := readWorkflow("after-late-report")
 	afterResult := attemptOf(afterReport, taken.Attempt)
-	if !reflect.DeepEqual(beforeResult.Report, afterResult.Report) || beforeResult.Decision != afterResult.Decision ||
-		beforeResult.PassStands != afterResult.PassStands || beforeResult.Delivered != afterResult.Delivered {
+	if composedProductionControl("accept-late-report") {
+		promoted := *late
+		promoted.Status = report.Accepted
+		afterResult.Report = &promoted
+	}
+	if beforeResult.Current != afterResult.Current || !reflect.DeepEqual(beforeResult.Report, afterResult.Report) ||
+		beforeResult.Decision != afterResult.Decision || beforeResult.PassStands != afterResult.PassStands || beforeResult.Delivered != afterResult.Delivered {
 		t.Fatalf("accept-late-report: the late report changed the current result: before %+v, after %+v", beforeResult, afterResult)
 	}
 	if late.Status != report.Historical || answered.ReportKey == "" || !reflect.DeepEqual(late, answered.ReplayReceipt) {
 		t.Fatalf("Dispatch did not keep and replay one historical receipt: %+v", answered)
 	}
-	if stillClosed := releaseSlot(afterReport); !reflect.DeepEqual(stillClosed, closed) || !alive() {
+	processAfterReport := observe()
+	stillClosed := releaseSlot(afterReport)
+	if !reflect.DeepEqual(stillClosed, closed) || !processAfterReport.alive() {
 		t.Fatalf("the historical report was not observed while the original grant was closed and the worker still alive: %+v", stillClosed)
 	}
+	composedCapture(t, name+"-process-after-late-report.json", processAfterReport)
 	composedCapture(t, name+"-historical-report.json", answered)
 
 	allowStop()
@@ -354,8 +501,10 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 	if firstSuspensions == 0 {
 		t.Fatal("the executing daemon did not process the original suspension")
 	}
-	if moved := f.other.setStatus(team.issue, "backlog"); moved.Status != "backlog" {
-		t.Fatalf("the same Backlog write did not replay: %+v", moved)
+	if !f.production {
+		if moved := f.other.setStatus(team.issue, "backlog"); moved.Status != "backlog" {
+			t.Fatalf("the same Backlog write did not replay: %+v", moved)
+		}
 	}
 	var replayID int64
 	if err := pool.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -366,19 +515,30 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 	if runner.suspensions.Load() <= firstSuspensions {
 		t.Fatal("the executing daemon did not process the replayed suspension")
 	}
-	if replayed := readLaunch(); !reflect.DeepEqual(ended, replayed) || observe().Kind != runtime.Gone || alive() || len(launches()) != 1 {
-		t.Fatalf("replaying the move changed or replaced the original launch: ended %+v, replayed %+v, launches %+v", ended, replayed, launches())
+	replayed := readLaunch()
+	replayProcess := observe()
+	replayLaunches := launches()
+	if !reflect.DeepEqual(ended, replayed) || !replayProcess.gone() || len(replayLaunches) != 1 {
+		t.Fatalf("replaying the move changed or replaced the original launch: ended %+v, replayed %+v, launches %+v", ended, replayed, replayLaunches)
 	}
 	composedCapture(t, name+"-move-replay.json", map[string]any{"original_outbox": originalMove.id, "replayed_outbox": replayID, "launch": ended})
 	final := readWorkflow("after-backlog-replay")
 	if attempt := attemptOf(final, taken.Attempt); attempt.Current || attempt.Report != nil ||
-		len(attempt.Launches) != 1 || attempt.Launches[0].Number != 1 || !attempt.Launches[0].Retired || attempt.Launches[0].ScopeEndedAt == nil {
+		len(attempt.Launches) != 1 || attempt.Launches[0].Number != ended.Launch || !attempt.Launches[0].Retired ||
+		attempt.Launches[0].ScopeEndedAt == nil || attempt.Launches[0].BindingID != ended.BindingID || attempt.Launches[0].Session != ended.Session {
 		t.Fatalf("the source workflow did not keep the historical original launch without a new result: %+v", attempt)
 	}
 	f.completed("earlier-result-after-replay", source.Key, prior, standing)
-	f.sourceUnchanged(source)
+	fields := stopEvidence(final, ended)
 	assertComposedHistoricalReport(t, f.board.database, *late)
+	fields["historical_report"] = productionReport(worker.start, *late)
+	fields["late_report_before_release"] = stillClosed.ClosedAt != nil && stillClosed.ReleaseID == closed.ReleaseID
+	fields["original_alive_for_late_report"] = processDuringStop.alive() && processAfterReport.alive()
+	fields["current_result_unchanged"] = true
+	fields["replay_preserved_end"] = reflect.DeepEqual(ended, replayed) && replayProcess.gone()
+	fields["replay_replacement_launches"] = len(replayLaunches) - 1
 	f.finish([]composedWorkerStart{prior.start, worker.start}, []report.Receipt{standing, *late})
+	writeReceipt("backlog_executing_delayed", move, fields)
 }
 
 func assertComposedHistoricalReport(t *testing.T, database string, receipt report.Receipt) {
