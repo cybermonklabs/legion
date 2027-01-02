@@ -199,7 +199,7 @@ func (l *PG) StopStatus(ctx context.Context, sid uuid.UUID) (StopStatus, error) 
 				and acknowledged.body ->> 'child_request_seq' = child.value ->> 'child_request_seq') order by 1)`, sid, head.StopPending)).Scan(&status.Awaiting); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, pg.Read(`select array(select id from sessions where quarantined
+		if err := tx.QueryRow(ctx, pg.Read(`select array(select id from sessions where `+effectiveQuarantine+`
 			and (id = $1 or $1 = any(held_by)) order by id)`, sid)).Scan(&status.Quarantined); err != nil {
 			return err
 		}
