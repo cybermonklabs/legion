@@ -1742,6 +1742,66 @@ describe("losses that the agent has not read of", () => {
     expect(world.read).toHaveLength(2);
   });
 
+  const catchUp = (issues: string): string =>
+    ` To see what happened in ${issues}, run \`dispatch read --ref dispatch://<KEY>/log --events 50\` for each of them. It prints the newest events, oldest first. If the first one is later than the time above, run it again with a larger number.`;
+  const issueTopic = (key: string): string => `notifications.dispatch.issue.ACME.${key}.>`;
+  const pullRequest = (repo: string, number: number | string): string =>
+    `notifications.github.acme.${repo}.pr.${number}.>`;
+  const keys = Array.from({ length: 16 }, (_, index) => `ACME-${101 + index}`);
+  const link = (number: number): string => `https://github.com/acme/widgets/pull/${number}`;
+  test.each([
+    {
+      of: "three issues and two pull requests",
+      topics: [
+        ...keys.slice(0, 3).map(issueTopic),
+        ...[41, 42].map((n) => pullRequest("widgets", n)),
+      ],
+      reads: `${catchUp("ACME-101, ACME-102, ACME-103")} Look also at these pull requests on GitHub: ${link(41)}, ${link(42)}.`,
+    },
+    {
+      of: "sixteen issues",
+      topics: keys.map(issueTopic),
+      reads: catchUp(`${keys.slice(0, 10).join(", ")} and 6 more issues`),
+    },
+    {
+      of: "twelve pull requests",
+      topics: keys.slice(0, 12).map((_, index) => pullRequest("widgets", 101 + index)),
+      reads: ` Look also at these pull requests on GitHub: ${keys
+        .slice(0, 10)
+        .map((_, index) => link(101 + index))
+        .join(", ")} and 2 more.`,
+    },
+    {
+      of: "one issue in two topics, one of them in the older form",
+      topics: [issueTopic("ACME-7"), "notifications.dispatch.issue.ACME-7.comment.created"],
+      reads: catchUp("ACME-7"),
+    },
+    {
+      of: "an issue and a pull request whose repository can have another name",
+      topics: [issueTopic("ACME-7"), pullRequest("widgets_js", 41)],
+      reads: catchUp("ACME-7"),
+    },
+    {
+      of: "a pull request, and a wildcard in place of an issue and of a number",
+      topics: [
+        "notifications.dispatch.issue.ACME.*.>",
+        pullRequest("gears", "*"),
+        pullRequest("widgets", 41),
+      ],
+      reads: ` Look also at these pull requests on GitHub: ${link(41)}.`,
+    },
+    {
+      of: "neither an issue nor a pull request",
+      topics: ["notifications.team.deploys", "notifications.github.acme.widgets.ci.>"],
+      reads: "",
+    },
+  ])("the line of topics that slept says how to catch up with $of", async ({ topics, reads }) => {
+    const world = new World(follows(...topics));
+    await (await world.start()).handle(gap({ followsSlept: true }));
+    const again = "This session follows them again from now on.";
+    expect(world.read.map((text) => text.slice(text.indexOf(again)))).toEqual([again + reads]);
+  });
+
   test("topics that slept and direct messages that were lost are one line, from the earlier time", async () => {
     const world = new World(follows("deploys", "alerts"));
     const process = await busy(world);
