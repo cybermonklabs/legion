@@ -3,9 +3,9 @@
 # must fail: TestTheServiceTakesAHubRequestThatNamesNoTime/without_its_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -410,9 +410,7 @@
- 		ServerTags: claims.Server.Tags,
- 		Received:   received.now,
+@@ -426,9 +426,7 @@
+ 		Received:    received.now,
+ 		attribution: &answer.Attribution{},
  	}
 -	if claims.IssuedAt > 0 {
 -		req.IssuedAt = time.Unix(claims.IssuedAt, 0)

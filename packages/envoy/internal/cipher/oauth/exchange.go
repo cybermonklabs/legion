@@ -1345,8 +1345,8 @@ func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType, prin
 		return holder, person, nil
 	case hold.Held:
 		slog.WarnContext(ctx, "broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds",
-			append(answer.FromContext(ctx).RefusalFields(oauthwire.MembershipHeld),
-				"session", name, "holder", holder, "holder_person", person, "principal", principal, "enrollment", enrollment)...)
+			append(answer.FromContext(ctx).RefusalFieldsFor(person, oauthwire.MembershipHeld),
+				"session", name, "holder", holder, "principal", principal, "enrollment", enrollment)...)
 		return "", "", nil
 	case hold.BrokerRefused:
 		return "", "", refusedByDispatch(v.Err)
