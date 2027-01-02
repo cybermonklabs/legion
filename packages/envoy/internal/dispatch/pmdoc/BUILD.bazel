@@ -984,6 +984,7 @@ filegroup(
         "testdata/corpus/**",
         "testdata/corpus-display/**",
     ]) + [
+        "testdata/ask-block-scanner.json",
         "testdata/fixtures.json",
         "testdata/plan-with-pull-request.md",
         "testdata/span-escape.json",

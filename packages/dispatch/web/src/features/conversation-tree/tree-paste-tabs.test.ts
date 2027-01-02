@@ -6,6 +6,7 @@ import { IDS } from "./tree-fixtures";
 import { resetTreeLineStores } from "./tree-line-store";
 import { newLineKey } from "./tree-lines";
 import {
+  crash,
   onIssue,
   onLaggingStorage,
   type Server,
@@ -84,3 +85,27 @@ for (const answerMs of [100, 6_000]) {
       })
     ));
 }
+
+test("a tab open before the paste takes it over when the tab of the paste closes in the middle, and with no read of the tree stores the rest in order, each row once", () =>
+  onIssue(async (server, tab) => {
+    server.state.network = "hold";
+    const first = tab();
+    const second = tab();
+    pasteIn(first);
+    await tick(5);
+    second.hear();
+    server.held.shift()?.land();
+    await tick(5);
+    second.hear();
+    server.held.shift()?.landUnheard();
+    await tick(5);
+    crash(first);
+    second.hear();
+    server.state.network = "up";
+    for (let turn = 0; turn < 60; turn += 1) {
+      await tick(1_000);
+      second.hear();
+    }
+    expect(storedText(server)).toEqual(WORDS);
+    expect(keysOf(server)).toEqual(WORDS.map(() => 1));
+  }));

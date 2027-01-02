@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
-import { type PastedRow, pastedRows } from "./paste-rows";
+import { type PastedAsk, type PastedRow, pastedRows } from "./paste-rows";
 import type { LineKind } from "./tree-lines";
 
 type Drawn = string | readonly [string, ...Drawn[]];
@@ -74,6 +75,11 @@ const TABLE: readonly {
     says: "an item's second paragraph stays in its row, and a list after it stands under it",
     pasted: "- One\n\n  More of one.\n\n  - Under one\n\n  After the list.\n- Two",
     rows: [["One\n\nMore of one.", "Under one", "After the list."], "Two"],
+  },
+  {
+    says: "an item's lines indented by a tab are its own, and one whose words start below its mark is read",
+    pasted: "- One\n\n\tMore of one.\n-\n  Two\n  - Under two\n-\n   *\n\t\tThree",
+    rows: ["One\n\nMore of one.", ["Two", "Under two"], "Three"],
   },
   {
     says: "a table, a code block and a quote each stay one row as written",
@@ -170,8 +176,64 @@ const TABLE: readonly {
   },
   {
     says: "an ask with no end, and one in a code block, are words",
-    pasted: `${ASK}\nWhich?\n\n~~~\n${ASK}\nWhy?\n:::\n~~~`,
-    rows: [`${ASK}\nWhich?`, `~~~\n${ASK}\nWhy?\n:::\n~~~`],
+    pasted: `~~~\n${ASK}\nWhy?\n:::\n~~~\n\n${ASK}\nWhich?`,
+    rows: [`~~~\n${ASK}\nWhy?\n:::\n~~~`, `${ASK}\nWhich?`],
+  },
+  {
+    says: "an opening line may stand in by three spaces, and a longer line closes its block",
+    pasted: "   :::requirement{#r-1}\nThe log keeps its order.\n::::\n\nDone.",
+    rows: ["#requirement The log keeps its order.", "Done."],
+  },
+  {
+    says: "a line that only starts like a code fence opens none",
+    pasted: "``` a ` b\n\n:::requirement{#r-1}\nThe log keeps its order.\n:::",
+    rows: ["``` a ` b", "#requirement The log keeps its order."],
+  },
+  {
+    says: "a block inside an HTML comment is words of the comment",
+    pasted: "Intro.\n\n<!--\n:::requirement{#r-1}\nThe old order.\n:::\n-->",
+    rows: ["Intro.", "<!--\n:::requirement{#r-1}\nThe old order.\n:::\n-->"],
+  },
+  {
+    says: "an empty block, heading or list item makes no row",
+    pasted:
+      ':::callout{#c-1}\n:::\n\nA\n\n:::requirement{#r-1}\n:::\n\n:::check{#k-1 serves="dispatch://CORE-1/spec#b-r-1" negative_control="Skip one."}\n:::\n\n:::ask{#q-1 state="open"}\n:::\n\n:::ask{#q-2 state="answered"}\n:::\n\n##\n\n- B\n\n  :::callout{#c-2}\n  :::\n-',
+    rows: ["A", "B"],
+  },
+  {
+    says: "an empty block beside one paragraph leaves that paragraph's row, with no markup",
+    pasted: "Kept.\n\n:::callout{#c-1}\n:::",
+    rows: ["Kept."],
+  },
+  {
+    says: "a code block written with four spaces is a fenced block, wherever its row starts with it",
+    pasted:
+      "    ping @reviewer\n    ```\n\n:::requirement{#r-1}\n    make test\n:::\n\n- Run:\n\n      make lint",
+    rows: [
+      "````\nping @reviewer\n```\n````",
+      "#requirement ```\nmake test\n```",
+      "Run:\n\n```\nmake lint\n```",
+    ],
+  },
+  {
+    says: "a footnote's later paragraph is part of the footnote, and no code",
+    pasted: "Kept.[^1]\n\n[^1]: A note.\n\n    More of the note.",
+    rows: ["Kept.[^1]", "[^1]: A note.\n\n    More of the note."],
+  },
+  {
+    says: "a check that serves several requirements stands under the first that it names",
+    pasted:
+      ':::requirement{#r-1}\nOne.\n:::\n\n:::requirement{#r-2}\nTwo.\n:::\n\n:::check{#k-1 serves="dispatch://CORE-1/spec#b-r-2 dispatch://CORE-1/spec#b-r-1" negative_control="Skip one."}\nRead it back.\n:::',
+    rows: [
+      "#requirement One.",
+      ["#requirement Two.", "#check Read it back. | fails when Skip one."],
+    ],
+  },
+  {
+    says: "a requirement pasted under a requirement is a post of its words",
+    kinds: ["post", "question", "check"],
+    pasted: ":::requirement{#r-1}\nThe log keeps its order.\n:::\n\nDone.",
+    rows: ["The log keeps its order.", "Done."],
   },
   {
     says: "Windows line ends are line ends",
@@ -217,4 +279,72 @@ test("paste: each word of the source stands once in the rows, and what is added 
       `${says}: added words`
     ).toEqual([]);
   }
+});
+
+const ANSWERED =
+  ':::ask{#q-3 state="answered" answered_by="alice" answered_at="2027-01-02T03:04:05Z"}\nHow many?\n:::';
+
+test("paste: an answered ask that holds no answer takes the page's, asked by its id, time and answerer", () => {
+  const asked: PastedAsk[] = [];
+  const rows = pastedRows(`${ANSWERED}\n\nDone.`, ANY, (ask) => {
+    asked.push(ask);
+    return "Five\n\nHalf of them.";
+  });
+  expect(rows?.map(drawn)).toEqual([["How many?", "Five\n\nHalf of them."], "Done."]);
+  expect(asked).toEqual([{ answeredAt: "2027-01-02T03:04:05Z", answeredBy: "alice", id: "q-3" }]);
+});
+
+test("paste: an answered ask with no answer anywhere is a post of its question with nothing under it", () => {
+  const asked: PastedAsk[] = [];
+  const rows = pastedRows(`${ANSWERED}\n\n:::ask{state="resolved"}\nWhy?\n:::`, ANY, (ask) => {
+    asked.push(ask);
+    return undefined;
+  });
+  expect(rows?.map(drawn)).toEqual(["How many?", "Why?"]);
+  expect(asked.map(({ id }) => id)).toEqual(["q-3"]);
+});
+
+test("paste: an answered ask that holds its answer keeps that one over the page's", () => {
+  const rows = pastedRows(
+    ':::ask{#q-3 state="answered" answer="Half of them."}\nHow many?\n:::\n\nDone.',
+    ANY,
+    () => "Another."
+  );
+  expect(rows?.map(drawn)).toEqual([["How many?", "Half of them."], "Done."]);
+});
+
+const SCANNER_ROWS: readonly {
+  readonly name: string;
+  readonly lines: readonly string[];
+  readonly ids: readonly string[];
+}[] = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../../../../envoy/internal/dispatch/pmdoc/testdata/ask-block-scanner.json",
+      import.meta.url
+    ),
+    "utf8"
+  )
+);
+
+function closedAfterEachOpener(line: string): readonly string[] {
+  const fence = /:{3,}(?=ask\{)/u.exec(line);
+  if (fence === null) return [line];
+  const inside = line
+    .slice(0, fence.index)
+    .replaceAll("\ufeff", "")
+    .replace(/\[\^(?:\\.|[^\]\\])*\]:[ \t]*/gu, "    ")
+    .replace(/(?:[-*+]|\d{1,9}[.)])(?=[ \t])/gu, (mark) => " ".repeat(mark.length));
+  return [line, `${inside}${fence[0]}`];
+}
+
+test.each([...SCANNER_ROWS])("paste: reads the asks the shared scanner reads: $name", (row) => {
+  const pasted = `${row.lines.flatMap(closedAfterEachOpener).join("\n")}\n\nEnd.`;
+  const words = (pastedRows(pasted, ANY) ?? []).flatMap(everyWord).join("\n");
+  const openers = row.lines.join("\n").matchAll(/:{3,}ask\{#([^\s}]+)/gu);
+  const read = [...openers]
+    .map(([, id]) => id)
+    .filter((id) => !words.includes(`ask{#${id} `) && !words.includes(`ask{#${id}}`));
+  expect(words).toContain("End.");
+  expect(read).toEqual([...row.ids]);
 });

@@ -669,8 +669,10 @@ marked.
 
 Several paragraphs or blocks pasted into a line of the tree become one row each, in their places.
 A heading holds what stands under it, an indented list item stands under its item, and a question
-with its options, a requirement or a check becomes a row of that kind where one may stand; an
-answered question brings its answer under it and is not asked again.
+with its options, a requirement or a check becomes a row of that kind where one may stand.
+An answered question is not asked again: it becomes a row of its words, with its answer under it
+when the pasted block or a question of this issue holds that answer; otherwise the answer stays
+where it was given. An empty block, heading or list item makes no row.
 An empty line becomes the first row, and a line with words keeps them, with the rows after it.
 `Ctrl+Shift+V` (`⌘+Shift+V` on a Mac) puts everything into the one line, and so does a paste into a
 line that is already a question, a requirement or a check.

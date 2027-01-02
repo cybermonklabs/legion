@@ -1,9 +1,10 @@
 kind: Changed
 body: |-
   Several blocks pasted into a line of the conversation become rows: a heading holds what stands
-  under it, each list item is a row, and a question, a requirement or a check is a row of its kind.
-  One Undo takes the whole paste back. Ctrl+Shift+V, or Cmd+Shift+V, pastes the text into the one
-  line as before.
+  under it, each list item with words is a row, and a question, a requirement or a check is a row
+  of its kind where one may stand. An answered question brings its answer only when the block or
+  a question of the issue holds it. One Undo takes the whole paste back. Ctrl+Shift+V, or
+  Cmd+Shift+V, pastes the text into the one line as before.
 time: 2027-01-01T07:23:07Z
 custom:
     Issue: INFRA-1253

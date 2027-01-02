@@ -1,34 +1,42 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import type { IssueAskRow } from "@legion/contracts";
+import { act, screen, waitFor } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { onBrowserLocks } from "../../__tests__/browser-locks";
 import { answerRequests } from "../../__tests__/network";
-import { ApiError, api, type WriteRequest } from "../../api/client";
-import { DispatchQueryClient } from "../../api/query-client";
-import { KeymapProvider } from "../../components/KeymapProvider";
+import { ApiError, type WriteRequest } from "../../api/client";
+import { issueAsksQuery } from "../../api/queries";
 import { SendStoppedError } from "../writes/keyed-write";
-import ConversationTreeTab from "./ConversationTreeTab";
+import { isRemoved } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
 import { linesOfPaste, pastedRows } from "./paste-rows";
 import {
   answered,
-  conversationPage,
+  IDS,
   KEY,
   nodeId,
-  READ_MARK_ANSWERS,
-  READER as READS,
+  READER,
+  sampleAsks,
   treeNode,
   withShortWait,
 } from "./tree-fixtures";
-import { resetTreeLineStores } from "./tree-line-store";
-import { keepLines, newLineKey, readLines } from "./tree-lines";
+import { RETRY_MS, resetTreeLineStores } from "./tree-line-store";
+import { keepLines, type Line, newLineKey, readLines } from "./tree-lines";
+import {
+  editRow,
+  leavePage,
+  openTree,
+  rest,
+  rowOf,
+  type Server,
+  stores,
+  type Tree,
+  withServer,
+} from "./tree-row-edit-fixtures";
 import { WATCHER_MARGIN_MS, WATCHER_SETTLE_MS } from "./tree-tab-life";
 import { TREE_WORDS } from "./tree-words";
-
-const READER = "alice";
 
 const SPEC = `# Photo log
 
@@ -80,145 +88,101 @@ afterEach(() => {
 
 type Body = Readonly<Record<string, unknown>>;
 
-interface Sent {
-  readonly body: Body;
-  readonly key: string;
-  readonly path: string;
-  readonly words: string;
-}
-
 type Outcome = "stored" | "no answer" | "stored, no answer" | "held" | "refused";
 
-const opOf = (body: Body): Body => (body.ops as readonly Body[] | undefined)?.[0] ?? body;
-const wordsIn = (body: Body): string => {
-  const { body: post, question, text } = opOf(body);
+const wordsOf = ({ body }: WriteRequest): string => {
+  const given = (body ?? {}) as Body;
+  const { body: post, question, text } = (given.ops as readonly Body[] | undefined)?.[0] ?? given;
   return String(post ?? question ?? text ?? "");
 };
-const idIn = (address: unknown): string => String(address).split("/").at(-1) ?? "";
 
-function issueOf(first: readonly ConversationNode[] = []) {
-  const nodes = [...first];
-  const sent: Sent[] = [];
-  const held: (() => void)[] = [];
-  const byKey = new Map<string, unknown>();
-  const state: { outcome: (words: string) => Outcome; reads: number } = {
-    outcome: () => "stored",
-    reads: 0,
-  };
-  const create = ({ body, path }: WriteRequest): unknown => {
-    const { after, under, ...given } = opOf(body as Body);
-    const kind = path.endsWith("/asks")
-      ? "ask"
-      : path.endsWith("/comments")
-        ? "comment"
-        : (given.kind as "requirement" | "check");
-    const id = nodeId(100 + byKey.size);
-    const parent = nodes.find((node) => node.id === idIn(under)) ?? null;
-    const node = treeNode(
-      { author: [READS], id, kind, revision: "1", text: wordsIn(body as Body) },
-      parent
-    );
-    const above = nodes.findIndex((each) => each.id === idIn(after));
-    nodes.splice(above === -1 ? (after === undefined ? nodes.length : 0) : above + 1, 0, node);
-    return kind === "comment" || kind === "ask"
-      ? { id }
-      : { nodes: [{ address: `dispatch://${kind}/${id}`, revision: "1" }] };
-  };
-  const write = (request: WriteRequest, key: string): unknown => {
-    if (byKey.has(key)) return byKey.get(key);
-    const op = opOf(request.body as Body);
-    const isGone =
-      request.method === "DELETE" || request.path.endsWith("/resolve") || op.op === "delete";
-    let answer: unknown;
-    if (isGone) {
-      const id = op.op === "delete" ? idIn(op.node) : (request.path.split("/")[4] ?? "");
-      const at = nodes.findIndex((node) => node.id === id);
-      if (at === -1) throw new Error(`nothing to delete at ${request.path}`);
-      nodes.splice(at, 1);
-      answer = op.op === "delete" ? { nodes: [] } : {};
-    } else answer = create(request);
-    byKey.set(key, answer);
-    return answer;
-  };
-  const send = async (request: WriteRequest, { key }: { readonly key: string }) => {
-    const body = (request.body ?? {}) as Body;
-    const words = wordsIn(body);
-    sent.push({ body, key, path: `${request.method} ${request.path}`, words });
-    const outcome = state.outcome(words);
-    if (outcome === "no answer") throw new SendStoppedError();
-    if (outcome === "refused") {
-      throw new ApiError(400, { code: "BAD_REQUEST", error: "These words cannot be saved." });
-    }
-    if (outcome === "held") {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      held.push(resolve);
-      await promise;
-    }
-    const answer = write(request, key);
-    if (outcome === "stored, no answer") throw new SendStoppedError();
-    return answer;
-  };
-  const rows = () => {
-    const under = (parent: string | undefined, depth: number): string[] =>
-      nodes
-        .filter((node) => node.parent?.id === parent)
-        .flatMap((node) => [
-          `${"  ".repeat(depth)}${node.kind} ${node.text}`,
-          ...under(node.id, depth + 1),
-        ]);
-    return under(undefined, 0);
-  };
-  const times = (words: string) => sent.filter((each) => each.words === words).length;
-  return { held, nodes, rows, send, sent, state, times };
+function rowsUnder(nodes: readonly ConversationNode[], parent?: string, depth = 0): string[] {
+  return nodes
+    .filter((node) => node.parent?.id === parent && !isRemoved(node.state))
+    .flatMap((node) => [
+      `${"  ".repeat(depth)}${node.kind} ${node.text}`,
+      ...rowsUnder(nodes, node.id, depth + 1),
+    ]);
 }
 
-type Issue = ReturnType<typeof issueOf>;
+const rowWith = (words: string) =>
+  [...document.querySelectorAll<HTMLElement>("[data-tree-row]")].find((each) =>
+    each.textContent.includes(words)
+  );
+const unsavedNote = (words: string) =>
+  rowWith(words)?.querySelector("[data-tree-unsaved]")?.textContent ?? "";
+const unsavedWords = () =>
+  readLines(READER.id, KEY)
+    .filter((line) => line.stored === undefined)
+    .map((line) => line.text);
+const deletes = ({ sent }: Server) => sent.filter(({ request }) => request.method === "DELETE");
 
 interface Page {
-  readonly field: () => HTMLElement;
+  readonly field: () => HTMLTextAreaElement;
+  readonly held: ((outcome?: Outcome) => void)[];
   readonly openLine: () => Promise<void>;
   readonly reload: () => Promise<void>;
-  readonly row: (words: string) => HTMLElement;
-  readonly user: ReturnType<typeof userEvent.setup>;
+  readonly replyWith: (outcome: (words: string) => Outcome) => void;
+  readonly rows: () => string[];
+  readonly server: Server;
+  readonly times: (words: string) => number;
+  readonly tree: () => Tree;
+  readonly user: UserEvent;
 }
 
-const withPage = (issue: Issue, body: (page: Page) => Promise<void>) =>
-  onBrowserLocks(() => onPage(issue, body));
+interface Opening {
+  readonly asks?: readonly IssueAskRow[];
+  readonly first?: readonly ConversationNode[];
+  readonly kept?: readonly Line[];
+}
 
-async function onPage(issue: Issue, body: (page: Page) => Promise<void>): Promise<void> {
-  answerRequests(
-    ...READ_MARK_ANSWERS,
-    http.get("/api/v1/issues/:key/asks", () => Response.json([])),
-    http.get("/api/v1/issues/:key/collaborators", () => Response.json([]))
-  );
-  const get = spyOn(api, "get").mockImplementation((async (path: string) => {
-    if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
-    issue.state.reads += 1;
-    return conversationPage([...issue.nodes]);
-  }) as never);
-  const send = spyOn(api, "send").mockImplementation(issue.send as never);
-  const open = async () => {
-    const client = new DispatchQueryClient({
-      defaultOptions: { mutations: { retry: false }, queries: { retry: false, retryDelay: 0 } },
-    });
-    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER });
-    const view = render(
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <ConversationTreeTab isClosed={false} issueKey={KEY} />
-        </KeymapProvider>
-      </QueryClientProvider>
+const withPage = (body: (page: Page) => Promise<void>, opening?: Opening) =>
+  onBrowserLocks(() => onPage(body, opening));
+
+function onPage(
+  body: (page: Page) => Promise<void>,
+  { asks, first = [], kept = [] }: Opening = {}
+): Promise<void> {
+  return withServer(async (server) => {
+    server.nodes = [...first];
+    answerRequests(
+      http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
+      ...(asks === undefined
+        ? []
+        : [http.get("/api/v1/issues/:key/asks", () => Response.json(asks))])
     );
-    await waitFor(() => expect(document.querySelector("[role=tree]")).not.toBeNull());
-    await act(() => Bun.sleep(5));
-    return view;
-  };
-  let view = await open();
-  const user = userEvent.setup();
-  const field = () => screen.getByRole("textbox", { name: TREE_WORDS.fieldLabel });
-  try {
+    let outcome: (words: string) => Outcome = () => "stored";
+    const held: Page["held"] = [];
+    server.reply = async (_, request) => {
+      const asked = outcome(wordsOf(request));
+      const release = Promise.withResolvers<Outcome | undefined>();
+      if (asked === "held") held.push(release.resolve);
+      const then = asked === "held" ? ((await release.promise) ?? "stored") : asked;
+      if (then === "no answer") throw new SendStoppedError();
+      if (then === "refused") {
+        throw new ApiError(400, { code: "BAD_REQUEST", error: "These words cannot be saved." });
+      }
+      const answer = await stores(server, request);
+      if (then === "stored, no answer") throw new SendStoppedError();
+      return answer;
+    };
+    if (kept.length > 0) keepLines(READER.id, KEY, kept);
+    const open = async () => {
+      const opened = await openTree(READER.id, undefined, null);
+      if (server.reads !== undefined) return opened;
+      await waitFor(() =>
+        expect(opened.view.container.querySelector("[role=tree]")).not.toBeNull()
+      );
+      await rest(5);
+      return opened;
+    };
+    let tree = await open();
+    const user = userEvent.setup();
+    const field = () =>
+      screen.getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.fieldLabel });
     await body({
       field,
+      held,
       openLine: async () => {
         if (screen.queryByRole("textbox", { name: TREE_WORDS.fieldLabel }) === null) {
           await user.click(screen.getByRole("button", { name: TREE_WORDS.blankLine }));
@@ -226,25 +190,20 @@ async function onPage(issue: Issue, body: (page: Page) => Promise<void>): Promis
         await waitFor(() => expect(document.activeElement).toBe(field()));
       },
       reload: async () => {
-        view.unmount();
+        leavePage(tree);
         resetTreeLineStores();
-        view = await open();
+        tree = await open();
       },
-      row: (words) => {
-        const found = [...document.querySelectorAll<HTMLElement>("[data-tree-row]")].find((each) =>
-          each.textContent.includes(words)
-        );
-        if (found === undefined) throw new Error(`the tree draws no row with "${words}"`);
-        return found;
+      replyWith: (next) => {
+        outcome = next;
       },
+      rows: () => rowsUnder(server.nodes),
+      server,
+      times: (words) => server.sent.filter(({ request }) => wordsOf(request) === words).length,
+      tree: () => tree,
       user,
     });
-  } finally {
-    view.unmount();
-    await act(() => Bun.sleep(0));
-    get.mockRestore();
-    send.mockRestore();
-  }
+  });
 }
 
 const SHORT_MS = 20;
@@ -264,248 +223,350 @@ async function onShortWaits(
   }
 }
 
-const unsavedWords = () =>
-  readLines(READER, KEY)
-    .filter((line) => line.stored === undefined)
-    .map((line) => line.text);
-const noteOf = (row: HTMLElement) => row.querySelector("[data-tree-unsaved]")?.textContent ?? "";
-
-test("a Spec pasted into an empty line becomes rows, each stored once in its place, a question with its options", async () => {
-  const issue = issueOf();
-  await withPage(issue, async ({ openLine, user }) => {
+test("a Spec pasted into an empty line becomes rows, each stored once in its place, a question with its options", () =>
+  withPage(async ({ openLine, rows, server, user }) => {
     await openLine();
     await user.paste(SPEC);
-    await waitFor(() => expect(issue.nodes).toHaveLength(SPEC_ROWS.length));
-    expect(issue.rows()).toEqual(SPEC_ROWS);
-    expect(issue.sent).toHaveLength(SPEC_ROWS.length);
-    expect(issue.sent.find(({ path }) => path.endsWith("/asks"))?.body.options).toEqual([
+    await waitFor(() => expect(server.nodes).toHaveLength(SPEC_ROWS.length));
+    expect(rows()).toEqual(SPEC_ROWS);
+    expect(server.sent).toHaveLength(SPEC_ROWS.length);
+    expect(
+      server.sent.find(({ request }) => request.path.endsWith("/asks"))?.request.body
+    ).toHaveProperty("options", [
       { description: "It was taken first.", label: "Oldest" },
       { label: "Newest" },
     ]);
     await waitFor(() => expect(unsavedWords()).toEqual([]));
     expect(screen.queryByText(/:::/u), "no row shows raw markup").toBeNull();
-  });
-});
+  }));
 
-test("a pasted paragraph that is only the name of a kind is words, and holds up nothing", async () => {
-  const issue = issueOf();
-  await withPage(issue, async ({ openLine, user }) => {
+test("a pasted paragraph that is only the name of a kind is words, and holds up nothing", () =>
+  withPage(async ({ openLine, rows, user }) => {
     await openLine();
     await user.paste("First.\n\n#question\n\nLast.");
     await waitFor(() =>
-      expect(issue.rows()).toEqual(["comment First.", "comment #question", "comment Last."])
+      expect(rows()).toEqual(["comment First.", "comment #question", "comment Last."])
     );
-  });
-});
+  }));
 
-test("the rows of a paste stand in sight before the first of them is saved, the question with its options", async () => {
-  const issue = issueOf();
-  issue.state.outcome = () => "held";
-  await withPage(issue, async ({ openLine, row, user }) => {
+test("the rows of a paste stand in sight before the first of them is saved, the question with its options", () =>
+  withPage(async ({ openLine, replyWith, server, user }) => {
+    replyWith(() => "held");
     await openLine();
     await user.paste(SPEC);
-    await waitFor(() => expect(issue.sent).toHaveLength(1));
+    await waitFor(() => expect(server.sent).toHaveLength(1));
     for (const each of SPEC_ROWS) {
       const words = each.trim().replace(/^\w+ /u, "");
-      expect(row(words), words).toBeTruthy();
+      expect(rowWith(words), words).toBeDefined();
     }
     expect(
-      [...row("Which photo comes first?").querySelectorAll("[data-tree-options] li")].map(
-        (each) => each.textContent
-      )
+      [
+        ...(rowWith("Which photo comes first?")?.querySelectorAll("[data-tree-options] li") ?? []),
+      ].map((each) => each.textContent)
     ).toEqual(["Oldest: It was taken first.", "Newest"]);
-    expect(issue.nodes).toEqual([]);
-  });
-});
+    expect(server.nodes).toEqual([]);
+  }));
 
-test("rows pasted into a line with words follow it, and one Undo takes them back and leaves that line", async () => {
-  const issue = issueOf();
-  await withPage(issue, async ({ openLine, user }) => {
-    await openLine();
-    await user.keyboard("My own words.");
-    await user.paste(FIVE);
-    await waitFor(() => expect(issue.nodes).toHaveLength(6));
-    expect(issue.rows()).toEqual(["comment My own words.", ...FIVE_ROWS]);
-    await user.keyboard("{Control>}z{/Control}");
-    await waitFor(() => expect(issue.rows()).toEqual(["comment My own words."]));
-    await act(() => Bun.sleep(20));
-    expect(issue.sent.filter(({ path }) => path.startsWith("DELETE"))).toHaveLength(5);
-    await user.keyboard("{Control>}z{/Control}");
-    await waitFor(() => expect(issue.rows()).toEqual([]));
-  });
-});
+for (const [what, typed] of [
+  ["words", "My own words."],
+  ["only a word after #", "#topic"],
+] as const) {
+  test(`rows pasted into a line with ${what} follow it, and one Undo takes them back and leaves that line`, () =>
+    withPage(async ({ openLine, rows, server, user }) => {
+      await openLine();
+      await user.keyboard(typed);
+      await user.paste(FIVE);
+      await waitFor(() => expect(unsavedWords()).toEqual([]));
+      expect(rows()).toEqual([`comment ${typed}`, ...FIVE_ROWS]);
+      await user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(rows()).toEqual([`comment ${typed}`]));
+      await rest(20);
+      expect(deletes(server)).toHaveLength(5);
+      await user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(rows()).toEqual([]));
+    }));
+}
 
-test("rows pasted while a stored row is written stand after that row, which keeps its words", async () => {
+test("rows pasted while a stored row is written stand after that row, which keeps its words", () => {
   const mine = treeNode({
-    author: [READS],
+    author: [READER],
     id: nodeId(1),
     kind: "comment",
     text: "Stored before.",
     words_revision: "1",
   });
-  const last = treeNode({ author: [READS], id: nodeId(2), kind: "comment", text: "Last row." });
-  const issue = issueOf([mine, last]);
-  await withPage(issue, async ({ row, user }) => {
-    const stored = () => row("Stored before.");
-    act(() => stored().focus());
-    await waitFor(() => expect(stored().getAttribute("aria-selected")).toBe("true"));
-    await user.keyboard("e");
-    await waitFor(() =>
-      expect(stored().querySelector("textarea")).toBe(document.activeElement as HTMLTextAreaElement)
-    );
-    await user.paste(FIVE);
-    await waitFor(() => expect(issue.nodes).toHaveLength(7));
-    expect(issue.rows()).toEqual(["comment Stored before.", ...FIVE_ROWS, "comment Last row."]);
-    expect(issue.sent).toHaveLength(5);
-  });
+  const last = treeNode({ author: [READER], id: nodeId(2), kind: "comment", text: "Last row." });
+  return withPage(
+    async ({ rows, server, tree, user }) => {
+      const box = await editRow(tree(), rowOf(mine));
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      await user.paste(FIVE);
+      await waitFor(() => expect(server.nodes).toHaveLength(7));
+      expect(rows()).toEqual(["comment Stored before.", ...FIVE_ROWS, "comment Last row."]);
+      expect(server.sent).toHaveLength(5);
+    },
+    { first: [mine, last] }
+  );
 });
 
-test("Ctrl+Shift+V, and a paste into a line already made a question, put the text in the one line", async () => {
-  const issue = issueOf();
-  await withPage(issue, async ({ field, openLine, user }) => {
+test("Ctrl+Shift+V, and a paste into a line already made a question, put the text in the one line", () =>
+  withPage(async ({ field, openLine, server, user }) => {
     await openLine();
     await user.keyboard("{Control>}{Shift>}v{/Shift}{/Control}");
     await user.paste(FIVE);
-    expect((field() as HTMLTextAreaElement).value).toBe(FIVE);
+    expect(field().value).toBe(FIVE);
     await user.clear(field());
     await user.keyboard("#question ");
     await user.paste(FIVE);
-    expect((field() as HTMLTextAreaElement).value).toBe(FIVE);
-    expect(issue.sent).toEqual([]);
+    expect(field().value).toBe(FIVE);
+    expect(server.sent).toEqual([]);
+  }));
+
+test("paragraphs pasted into the reader's own stored open question while it is written stay words in it, and no row is sent", () => {
+  const mine = treeNode({
+    author: [READER],
+    id: nodeId(3),
+    kind: "ask",
+    text: "Which photo comes first?",
+    words_revision: "1",
   });
+  return withPage(
+    async ({ rows, server, tree, user }) => {
+      const box = await editRow(tree(), rowOf(mine));
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      await user.paste(FIVE);
+      expect(box.value).toBe(`Which photo comes first?${FIVE}`);
+      await rest(50);
+      expect(server.sent.filter(({ request }) => request.method === "POST")).toEqual([]);
+      expect(rows()).toEqual(["ask Which photo comes first?"]);
+    },
+    { first: [mine] }
+  );
 });
 
-test("a pasted row that is refused stays in sight with its words and its reason, the rows after it are saved, and a reload sends nothing twice", async () => {
-  const issue = issueOf();
-  issue.state.outcome = (words) => (words === "Second." ? "refused" : "stored");
-  const others = FIVE_ROWS.filter((words) => words !== "comment Second.");
-  await withPage(issue, async ({ openLine, reload, row, user }) => {
+const ANSWERED_AT = "2026-12-20T11:00:00Z";
+const blockAsk = (at: string): IssueAskRow[] =>
+  sampleAsks([
+    answered(treeNode({ id: "a-ask-9", kind: "ask", text: "Which photo comes first?" }), {
+      at,
+      by: { id: "bob", kind: "user" },
+      selected: ["Oldest"],
+      text: "It was taken first.",
+    }),
+  ]).map((ask) => ({ ...ask, block_id: "q-9" }));
+
+for (const [says, asks, answer] of [
+  [
+    "its answer from the page's asks stands under it",
+    blockAsk(ANSWERED_AT),
+    ["Oldest\n\nIt was taken first."],
+  ],
+  ["with no ask of that block it stands alone", [], []],
+  [
+    "an ask of that block answered at another time gives it no answer",
+    blockAsk("2026-12-21T09:00:00Z"),
+    [],
+  ],
+] as const) {
+  test(`a pasted answered question whose block holds no answer: ${says}`, () =>
+    withPage(
+      async ({ openLine, rows, tree, user }) => {
+        await waitFor(() =>
+          expect<unknown>(tree().client.getQueryData(issueAsksQuery(KEY).queryKey)).toEqual(asks)
+        );
+        await openLine();
+        await user.paste(
+          `The log keeps each photo.\n\n:::ask{#q-9 state="answered" answered_by="bob" answered_at="${ANSWERED_AT}"}\nWhich photo comes first?\n:::`
+        );
+        await waitFor(() => expect(unsavedWords()).toEqual([]));
+        expect(rows()).toEqual([
+          "comment The log keeps each photo.",
+          "comment Which photo comes first?",
+          ...answer.map((words) => `  comment ${words}`),
+        ]);
+      },
+      { asks }
+    ));
+}
+
+test("a pasted row that is refused stays in sight with its words and its reason, the rows after it are saved, and a reload sends nothing twice", () =>
+  withPage(async ({ openLine, reload, replyWith, rows, server, user }) => {
+    replyWith((words) => (words === "Second." ? "refused" : "stored"));
+    const others = FIVE_ROWS.filter((words) => words !== "comment Second.");
     await openLine();
     await user.paste(FIVE);
-    await waitFor(() => expect(issue.nodes).toHaveLength(4));
-    expect(issue.rows()).toEqual(others);
-    expect(noteOf(row("Second."))).toContain("These words cannot be saved.");
-    issue.state.outcome = () => "stored";
+    await waitFor(() => expect(server.nodes).toHaveLength(4));
+    expect(rows()).toEqual(others);
+    expect(unsavedNote("Second.")).toContain("These words cannot be saved.");
+    replyWith(() => "stored");
     await reload();
-    expect(noteOf(row("Second."))).toContain("These words cannot be saved.");
-    expect(issue.rows()).toEqual(others);
-    expect(issue.sent).toHaveLength(5);
+    expect(unsavedNote("Second.")).toContain("These words cannot be saved.");
+    expect(rows()).toEqual(others);
+    expect(server.sent).toHaveLength(5);
     expect(unsavedWords()).toEqual(["Second."]);
-  });
-});
+  }));
 
 for (const [words, outcome] of [
   ["First.", "stored, no answer"],
   ["Second.", "stored, no answer"],
   ["Second.", "no answer"],
 ] as const) {
-  test(`the pasted row "${words}" with "${outcome}" holds the rows after it in sight, and after a reload each row stands once in its place`, async () => {
-    const issue = issueOf();
-    const at = FIVE_ROWS.indexOf(`comment ${words}`);
-    issue.state.outcome = (each) => (each === words ? outcome : "stored");
-    await withPage(issue, async ({ openLine, reload, row, user }) => {
+  test(`the pasted row "${words}" with "${outcome}" holds the rows after it in sight, and after a reload each row stands once in its place`, () =>
+    withPage(async ({ held, openLine, reload, replyWith, rows, server, user }) => {
+      const at = FIVE_ROWS.indexOf(`comment ${words}`);
+      replyWith((each) => (each === words ? outcome : "stored"));
       await openLine();
       await user.paste(FIVE);
-      await waitFor(() => expect(noteOf(row(words))).not.toBe(""));
-      expect(issue.sent.map((each) => `comment ${each.words}`)).toEqual(FIVE_ROWS.slice(0, at + 1));
-      for (const each of FIVE_ROWS) expect(row(each.replace("comment ", ""))).toBeTruthy();
-      issue.state.outcome = (each) => (each === words ? "held" : "stored");
+      await waitFor(() => expect(unsavedNote(words)).not.toBe(""));
+      expect(server.sent.map(({ request }) => `comment ${wordsOf(request)}`)).toEqual(
+        FIVE_ROWS.slice(0, at + 1)
+      );
+      for (const each of FIVE_ROWS) expect(rowWith(each.replace("comment ", ""))).toBeDefined();
+      replyWith((each) => (each === words ? "held" : "stored"));
       await onShortWaits(async () => {
         await reload();
-        await act(() => Bun.sleep(SHORT_MS * 6));
-        expect(issue.rows().filter((each) => FIVE_ROWS.indexOf(each) > at)).toEqual([]);
-        issue.state.outcome = () => "stored";
-        for (const release of issue.held) release();
+        await rest(SHORT_MS * 6);
+        expect(rows().filter((each) => FIVE_ROWS.indexOf(each) > at)).toEqual([]);
+        replyWith(() => "stored");
+        for (const release of held) release();
         await waitFor(() => expect(unsavedWords()).toEqual([]));
       });
-      expect(issue.rows()).toEqual(FIVE_ROWS);
-      const keys = issue.sent.filter((each) => each.words === words).map(({ key }) => key);
+      expect(rows()).toEqual(FIVE_ROWS);
+      const keys = server.sent
+        .filter(({ request }) => wordsOf(request) === words)
+        .map(({ key }) => key);
       expect(keys.length, "the row is asked for again").toBeGreaterThan(1);
       expect(new Set(keys).size, "with the key it had").toBe(1);
-    });
-  });
+    }));
 }
 
 for (const [browser, on] of [
   ["", withPage],
   [", in a browser without locks", onPage],
 ] as const) {
-  test(`a reload in the middle of a paste loses no row and stores none twice${browser}`, async () => {
-    const issue = issueOf();
-    let answers = 0;
-    issue.state.outcome = () => {
-      answers += 1;
-      return answers < 4 ? "stored" : answers === 4 ? "stored, no answer" : "held";
-    };
-    await on(issue, async ({ openLine, reload, user }) => {
+  test(`a reload in the middle of a paste loses no row and stores none twice${browser}`, () =>
+    on(async ({ openLine, reload, replyWith, rows, server, user }) => {
+      let answers = 0;
+      replyWith(() => {
+        answers += 1;
+        return answers < 4 ? "stored" : answers === 4 ? "stored, no answer" : "held";
+      });
       await openLine();
       await user.paste(SPEC);
       await waitFor(() => expect(answers).toBeGreaterThanOrEqual(5));
-      const before = issue.nodes.length;
-      expect(before).toBeLessThan(SPEC_ROWS.length);
-      issue.state.outcome = () => "stored";
+      expect(server.nodes.length).toBeLessThan(SPEC_ROWS.length);
+      replyWith(() => "stored");
       await onShortWaits(async () => {
         await reload();
         await waitFor(() => expect(unsavedWords()).toEqual([]));
       });
-      expect(issue.nodes).toHaveLength(SPEC_ROWS.length);
-      expect(issue.rows()).toEqual(SPEC_ROWS);
-    });
-  });
+      expect(server.nodes).toHaveLength(SPEC_ROWS.length);
+      expect(rows()).toEqual(SPEC_ROWS);
+    }));
 }
 
-test("with no network a paste asks for one row, and after a reload with a network all of them are stored in order", async () => {
-  const issue = issueOf();
-  issue.state.outcome = () => "no answer";
-  await withPage(issue, async ({ openLine, reload, user }) => {
+test("rows pasted under a stored row wait after a reload for a late first read of the tree, and then all stand under it in order", () => {
+  const needs = treeNode({
+    id: IDS.r1,
+    kind: "requirement",
+    revision: "1",
+    state: "settled",
+    text: "The log keeps its order.",
+  });
+  return withPage(
+    async ({ field, reload, replyWith, rows, server, tree, user }) => {
+      act(() => tree().row(rowOf(needs)).focus());
+      await waitFor(() =>
+        expect(tree().row(rowOf(needs)).getAttribute("aria-selected")).toBe("true")
+      );
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(document.activeElement).toBe(field()));
+      replyWith((words) => (words === "First." ? "no answer" : "stored"));
+      await user.paste(FIVE);
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      const firstKey = server.sent[0]?.key;
+      replyWith(() => "stored");
+      const late = Promise.withResolvers<void>();
+      server.reads = late.promise;
+      await onShortWaits(async () => {
+        await reload();
+        await rest(SHORT_MS * 10);
+        expect(
+          server.sent.filter(({ key }) => key !== firstKey),
+          "nothing new is sent before the tree comes"
+        ).toEqual([]);
+        expect(readLines(READER.id, KEY).flatMap(({ failed }) => failed ?? [])).toEqual([]);
+        server.reads = undefined;
+        late.resolve();
+        await waitFor(() => expect(unsavedWords()).toEqual([]));
+      });
+      expect(screen.queryByText(TREE_WORDS.notes.nowhere)).toBeNull();
+      expect(rows()).toEqual([
+        "requirement The log keeps its order.",
+        ...FIVE_ROWS.map((each) => `  ${each}`),
+      ]);
+    },
+    { first: [needs] }
+  );
+});
+
+test("with no network a paste asks for one row, and after a reload with a network all of them are stored in order", () =>
+  withPage(async ({ openLine, reload, replyWith, rows, server, user }) => {
+    replyWith(() => "no answer");
     await openLine();
     await user.paste(FIVE);
-    await act(() => Bun.sleep(50));
-    expect(new Set(issue.sent.map(({ words }) => words))).toEqual(new Set(["First."]));
+    await rest(50);
+    expect(new Set(server.sent.map(({ request }) => wordsOf(request)))).toEqual(
+      new Set(["First."])
+    );
     expect(unsavedWords()).toEqual(["First.", "Second.", "Third.", "Fourth.", "Fifth."]);
-    issue.state.outcome = () => "stored";
+    replyWith(() => "stored");
     const waits = await onShortWaits(async () => {
       await reload();
       await waitFor(() => expect(unsavedWords()).toEqual([]));
     });
-    expect(issue.rows()).toEqual(FIVE_ROWS);
+    expect(rows()).toEqual(FIVE_ROWS);
     expect(waits, "the page waits once for the whole paste").toEqual({
       forEachRow: 0,
       forThePaste: 1,
     });
-  });
-});
+  }));
 
 test("rows of a paste that no request was made for yet are sent when the page opens", async () => {
-  const issue = issueOf();
   const typed = { at: Date.now(), by: "closed", left: true } as const;
-  const rows = pastedRows(FIVE, ["post"]) ?? [];
-  const lines = linesOfPaste(rows, { after: null, parent: null }, newLineKey);
-  keepLines(
-    READER,
-    KEY,
-    lines.map((line) => ({ ...line, pasted: "line:closed", typed }))
+  const pasted = linesOfPaste(
+    pastedRows(FIVE, ["post"]) ?? [],
+    { after: null, parent: null },
+    newLineKey
   );
   await onShortWaits(() =>
-    withPage(issue, () => waitFor(() => expect(unsavedWords()).toEqual([])))
+    withPage(
+      async ({ rows }) => {
+        await waitFor(() => expect(unsavedWords()).toEqual([]));
+        expect(rows()).toEqual(FIVE_ROWS);
+      },
+      { kept: pasted.map((line) => ({ ...line, pasted: "line:closed", typed })) }
+    )
   );
-  expect(issue.rows()).toEqual(FIVE_ROWS);
 });
 
-test("one Undo takes back every row of a paste but a question that was answered, a row that someone wrote under, and what holds them", async () => {
-  const issue = issueOf();
-  await withPage(issue, async ({ openLine, user }) => {
+test("one Undo takes back every row of a paste but a question that was answered, a row that someone wrote under, and what holds them", () =>
+  withPage(async ({ openLine, rows, server, user }) => {
     await openLine();
     await user.paste(SPEC);
     await waitFor(() => expect(unsavedWords()).toEqual([]));
-    const at = (words: string) => issue.nodes.findIndex((node) => node.text === words);
+    const at = (words: string) => server.nodes.findIndex((node) => node.text === words);
     const asked = at("Which photo comes first?");
-    issue.nodes[asked] = answered(issue.nodes[asked] as ConversationNode, { selected: ["Oldest"] });
-    const item = issue.nodes[at("by the time it was taken")] as ConversationNode;
-    issue.nodes.push(treeNode({ id: nodeId(900), kind: "comment", text: "By whose clock?" }, item));
+    server.nodes[asked] = answered(server.nodes[asked] as ConversationNode, {
+      selected: ["Oldest"],
+    });
+    const item = server.nodes[at("by the time it was taken")] as ConversationNode;
+    server.nodes.push(
+      treeNode({ id: nodeId(900), kind: "comment", text: "By whose clock?" }, item)
+    );
     await user.keyboard("{Control>}z{/Control}");
     await waitFor(() =>
-      expect(issue.rows()).toEqual([
+      expect(rows()).toEqual([
         "comment Photo log",
         "  comment Needs",
         "    comment Oldest first",
@@ -514,23 +575,53 @@ test("one Undo takes back every row of a paste but a question that was answered,
         "    ask Which photo comes first?",
       ])
     );
-  });
-});
+  }));
 
-test("an Undo while the rows of a paste are still going out sends no more of them and takes back the one on its way", async () => {
-  const issue = issueOf();
-  issue.state.outcome = (words) => (words === "Third." ? "held" : "stored");
-  await withPage(issue, async ({ openLine, user }) => {
+test("an Undo while the rows of a paste are still going out sends no more of them and takes back the one on its way", () =>
+  withPage(async ({ held, openLine, replyWith, rows, server, times, user }) => {
+    replyWith((words) => (words === "Third." ? "held" : "stored"));
     await openLine();
     await user.paste(FIVE);
-    await waitFor(() => expect(issue.held).toHaveLength(1));
+    await waitFor(() => expect(held).toHaveLength(1));
     await user.keyboard("{Control>}z{/Control}");
-    await waitFor(() => expect(issue.rows()).toEqual([]));
-    issue.held[0]?.();
-    await waitFor(() => expect(issue.times("Third.")).toBe(1));
+    await waitFor(() => expect(rows()).toEqual([]));
+    held[0]?.();
+    await waitFor(() => expect(times("Third.")).toBe(1));
     await waitFor(() => expect(unsavedWords()).toEqual([]));
-    await waitFor(() => expect(issue.rows()).toEqual([]));
-    expect(issue.times("Fourth.") + issue.times("Fifth.")).toBe(0);
-    expect(issue.sent.filter(({ path }) => path.startsWith("DELETE"))).toHaveLength(3);
-  });
-});
+    await waitFor(() => expect(rows()).toEqual([]));
+    expect(times("Fourth.") + times("Fifth.")).toBe(0);
+    expect(deletes(server)).toHaveLength(3);
+  }));
+
+test("an Undo while a pasted row on its way is then refused leaves that row out of sight", () =>
+  withPage(async ({ held, openLine, replyWith, rows, times, user }) => {
+    replyWith((words) => (words === "Third." ? "held" : "stored"));
+    await openLine();
+    await user.paste(FIVE);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(rows()).toEqual([]));
+    held[0]?.("refused");
+    await rest(SHORT_MS * 5);
+    expect(rowWith("Third."), "the refused row").toBeUndefined();
+    expect(unsavedWords()).toEqual([]);
+    expect(times("Fourth.") + times("Fifth.")).toBe(0);
+  }));
+
+test("an Undo while a pasted row's answer was lost takes that row back too once it turns out stored", () =>
+  withPage(async ({ held, openLine, replyWith, rows, times, user }) => {
+    replyWith((words) => (words === "Third." ? "held" : "stored"));
+    await withShortWait(RETRY_MS[0], SHORT_MS * 15, async () => {
+      await openLine();
+      await user.paste(FIVE);
+      await waitFor(() => expect(held).toHaveLength(1));
+      replyWith(() => "stored");
+      held[0]?.("stored, no answer");
+      await rest(SHORT_MS);
+      expect(unsavedNote("Third."), "the answer is lost").not.toBe("");
+      await user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(rows()).toEqual([]), { timeout: 2_000 });
+    });
+    expect(times("Third."), "the row is asked for again").toBe(2);
+    expect(unsavedWords()).toEqual([]);
+  }));

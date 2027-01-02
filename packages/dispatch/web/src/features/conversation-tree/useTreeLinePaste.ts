@@ -1,8 +1,8 @@
+import type { IssueAskRow } from "@legion/contracts";
 import { type RefObject, useCallback, useEffect, useRef } from "react";
-
-import { type AssembledTree, isProposalKind } from "./assemble";
+import type { AssembledTree } from "./assemble";
 import { rowLineKey } from "./kept-lines";
-import { linesOfPaste, pastedRows } from "./paste-rows";
+import { linesOfPaste, type PastedAsk, type PastedRow, pastedRows } from "./paste-rows";
 import { ROW_ATTRIBUTE } from "./row-name";
 import type { MadeRow } from "./take-back";
 import type { LinePlace } from "./tree-line-store";
@@ -13,7 +13,6 @@ import type { TreeLines } from "./useTreeLines";
 interface Paste {
   readonly keys: readonly string[];
   readonly made: MadeRow[];
-  isUndone: boolean;
 }
 
 interface PastePlace {
@@ -24,21 +23,60 @@ interface PastePlace {
   readonly place: LinePlace;
 }
 
+type Made = (key: string, stored: StoredNode) => void;
+
+export interface PasteSteps {
+  add(keys: readonly string[], leaves: string | undefined): void;
+  madeOr(other: Made): Made;
+}
+
 interface Page {
-  readonly acts: Pick<NodeActs, "remember" | "takeBackAll">;
+  readonly asks: readonly IssueAskRow[] | undefined;
   readonly focusRowSoon: (id: string) => void;
   readonly itemOf: ReadonlyMap<string, { readonly parent: string | null }>;
   readonly kindsAt: (parent: string | null) => readonly LineKind[];
-  readonly lines: Pick<TreeLines, "leave" | "paste" | "store" | "takeOut">;
+  readonly lines: Pick<TreeLines, "leave" | "paste" | "store">;
   readonly list: HTMLElement | null;
   readonly setSelected: (id: string) => void;
+  readonly steps: PasteSteps;
   readonly treeNow: RefObject<AssembledTree>;
 }
 
-type Made = (key: string, stored: StoredNode) => void;
-
-export interface TreePaste {
-  madeOr(other: Made): Made;
+export function usePasteSteps(page: {
+  readonly acts: Pick<NodeActs, "remember" | "takeBackAll">;
+  readonly lines: Pick<TreeLines, "store" | "takeOut">;
+}): PasteSteps {
+  const now = useRef(page);
+  now.current = page;
+  const pastes = useRef<Paste[]>([]).current;
+  return useRef<PasteSteps>({
+    add: (keys, leaves) => {
+      const paste: Paste = { keys, made: [] };
+      pastes.push(paste);
+      now.current.acts.remember({
+        addresses: [],
+        back: () => {
+          now.current.lines.takeOut(paste.keys);
+          now.current.acts.takeBackAll(paste.made);
+          return true;
+        },
+        kind: "paste",
+        rows: [],
+        ...(leaves === undefined ? {} : { leaves }),
+      });
+    },
+    madeOr: (other) => (key, stored) => {
+      const { acts, lines } = now.current;
+      const made = { ...stored, line: key };
+      if (lines.store.snapshot().lines.some((each) => each.key === key && each.undone === true)) {
+        acts.takeBackAll([made]);
+        return;
+      }
+      const paste = pastes.find(({ keys }) => keys.includes(key));
+      if (paste === undefined) other(key, stored);
+      else paste.made.push(made);
+    },
+  }).current;
 }
 
 function placeIn(
@@ -46,8 +84,10 @@ function placeIn(
   { itemOf, kindsAt, lines, treeNow }: Page
 ): PastePlace | undefined {
   const row = treeNow.current.rows.get(box.dataset.treeEditor ?? "");
+  const key = box.closest("[data-tree-line]")?.getAttribute(ROW_ATTRIBUTE);
+  const line = lines.store.snapshot().lines.find((each) => each.key === key);
+  if ((row?.kind ?? line?.kind) !== "post") return undefined;
   if (row !== undefined) {
-    if (isProposalKind(row.kind)) return undefined;
     return {
       kinds: kindsAt(row.parent),
       leftKey: rowLineKey(row.id),
@@ -55,9 +95,7 @@ function placeIn(
       ...(box.value.trim() === row.text.trim() ? {} : { leaves: row.id }),
     };
   }
-  const key = box.closest("[data-tree-line]")?.getAttribute(ROW_ATTRIBUTE);
-  const line = lines.store.snapshot().lines.find((each) => each.key === key);
-  if (line?.kind !== "post") return undefined;
+  if (line === undefined) return undefined;
   const isBlank = holdsNoWords(line) && line.stored === undefined && line.create === undefined;
   return {
     kinds: kindsAt(itemOf.get(line.key)?.parent ?? null),
@@ -67,51 +105,58 @@ function placeIn(
   };
 }
 
-function useHands(
-  list: HTMLElement | null,
-  page: RefObject<Page>,
-  pastes: Map<string, Paste>,
-  undo: (id: string) => boolean
-): void {
+function answerIn(asks: Page["asks"], { answeredAt, answeredBy, id }: PastedAsk) {
+  const answer = asks?.find(
+    (ask) =>
+      ask.block_id === id &&
+      ask.answer?.user === answeredBy &&
+      Date.parse(ask.answer?.at ?? "") === Date.parse(answeredAt ?? "")
+  )?.answer;
+  const words = [(answer?.selected ?? []).join(", "), answer?.text ?? ""];
+  return words.filter((each) => each !== "").join("\n\n") || undefined;
+}
+
+export function useTreeLinePaste(page: Page): void {
+  const now = useRef(page);
+  now.current = page;
+  const { list } = page;
   const asText = useRef(false);
   const onKeyDown = useCallback((event: KeyboardEvent) => {
     asText.current =
       event.key.toLowerCase() === "v" && event.shiftKey && (event.ctrlKey || event.metaKey);
   }, []);
-  const onPaste = useCallback(
-    (event: ClipboardEvent) => {
-      const isText = asText.current;
-      asText.current = false;
-      const box = event.target;
-      if (isText || !(box instanceof HTMLTextAreaElement)) return;
-      const at = placeIn(box, page.current);
-      if (at === undefined) return;
-      const rows = pastedRows(event.clipboardData?.getData("text/plain") ?? "", at.kinds);
-      const [first, ...rest] = rows === undefined ? [] : linesOfPaste(rows, at.place, newLineKey);
-      if (first === undefined) return;
-      event.preventDefault();
-      const { acts, focusRowSoon, lines, setSelected } = page.current;
-      const { leaves, over, place } = at;
-      const pasted = [
-        over?.respondsTo === undefined ? first : { ...first, respondsTo: over.respondsTo },
-        ...rest,
-      ];
-      pastes.set(first.key, { isUndone: false, keys: pasted.map(({ key }) => key), made: [] });
-      acts.remember({
-        addresses: [],
-        back: () => undo(first.key),
-        kind: "paste",
-        rows: [],
-        ...(leaves === undefined ? {} : { leaves }),
-      });
-      lines.paste(pasted, over?.key);
-      if (over === undefined) lines.leave(at.leftKey);
-      const last = pasted.filter(({ parent }) => parent === place.parent).at(-1) ?? first;
-      setSelected(last.key);
-      focusRowSoon(last.key);
-    },
-    [page, pastes, undo]
-  );
+  const onPaste = useCallback((event: ClipboardEvent) => {
+    const isText = asText.current;
+    asText.current = false;
+    const box = event.target;
+    if (isText || !(box instanceof HTMLTextAreaElement)) return;
+    const at = placeIn(box, now.current);
+    if (at === undefined) return;
+    const { asks, focusRowSoon, lines, setSelected, steps } = now.current;
+    const rows = pastedRows(event.clipboardData?.getData("text/plain") ?? "", at.kinds, (ask) =>
+      answerIn(asks, ask)
+    );
+    if (rows === undefined) return;
+    const { leaves, over, place } = at;
+    const words = over?.text.trim() ?? "";
+    const kept: PastedRow[] = words === "" ? [] : [{ children: [], kind: "post", text: words }];
+    const [first, ...rest] = linesOfPaste([...kept, ...rows], place, newLineKey);
+    if (first === undefined) return;
+    event.preventDefault();
+    const pasted = [
+      over?.respondsTo === undefined ? first : { ...first, respondsTo: over.respondsTo },
+      ...rest,
+    ];
+    steps.add(
+      pasted.slice(kept.length).map(({ key }) => key),
+      kept.length === 0 ? leaves : first.key
+    );
+    lines.paste(pasted, over?.key);
+    if (over === undefined) lines.leave(at.leftKey);
+    const last = pasted.filter(({ parent }) => parent === place.parent).at(-1) ?? first;
+    setSelected(last.key);
+    focusRowSoon(last.key);
+  }, []);
   useEffect(() => {
     if (list === null) return;
     list.addEventListener("keydown", onKeyDown, true);
@@ -121,38 +166,4 @@ function useHands(
       list.removeEventListener("paste", onPaste, true);
     };
   }, [list, onKeyDown, onPaste]);
-}
-
-export function useTreeLinePaste(page: Page): TreePaste {
-  const now = useRef(page);
-  now.current = page;
-  const pastes = useRef(new Map<string, Paste>()).current;
-
-  const undo = useCallback(
-    (id: string) => {
-      const held = pastes.get(id);
-      if (held === undefined || held.isUndone) return true;
-      held.isUndone = true;
-      now.current.lines.takeOut(held.keys);
-      now.current.acts.takeBackAll(held.made);
-      return true;
-    },
-    [pastes]
-  );
-
-  useHands(page.list, now, pastes, undo);
-
-  const madeOr = useCallback(
-    (other: Made): Made =>
-      (key, stored) => {
-        const held = [...pastes.values()].find(({ keys }) => keys.includes(key));
-        const created = { ...stored, line: key };
-        if (held === undefined) other(key, stored);
-        else if (held.isUndone) now.current.acts.takeBackAll([created]);
-        else held.made.push(created);
-      },
-    [pastes]
-  );
-
-  return useRef({ madeOr }).current;
 }

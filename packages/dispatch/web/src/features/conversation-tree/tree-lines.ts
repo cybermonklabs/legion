@@ -4,6 +4,7 @@ import { type AssembledTree, isRemoved, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
 import { rowIdOf } from "./row-id";
+import { TREE_WORDS } from "./tree-words";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -56,6 +57,7 @@ export interface Line {
   readonly options?: readonly LineOption[];
   readonly multiple?: boolean;
   readonly pasted?: string;
+  readonly undone?: true;
   readonly create?: FrozenWrite;
   readonly stored?: StoredNode;
   readonly edit?: FrozenEdit;
@@ -463,6 +465,22 @@ export function afterAddress(
   return underAddress(issueKey, after, tree);
 }
 
+export function waitsForAbove(
+  { after, key }: Line,
+  lineOf: (key: string) => Line | undefined
+): boolean {
+  const seen = new Set([key]);
+  for (let id = after; id !== null && isLineKey(id) && !seen.has(id); ) {
+    seen.add(id);
+    const above = lineOf(id);
+    if (above === undefined || above.stored !== undefined) return false;
+    if (above.failed === TREE_WORDS.notes.savedElsewhere) return false;
+    if (above.failed === undefined || above.create !== undefined) return true;
+    id = above.after;
+  }
+  return false;
+}
+
 export function respondsToAddress(
   issueKey: string,
   line: Line,
@@ -498,7 +516,13 @@ export function createRequest(
       };
     case "question":
       return {
-        body: { question: text, ...place, ...responds },
+        body: {
+          question: text,
+          ...place,
+          ...responds,
+          ...(line.options === undefined ? {} : { options: line.options }),
+          ...(line.multiple === true ? { multiple: true } : {}),
+        },
         method: "POST",
         path: `/api/v2/issues/${issue}/asks`,
       };

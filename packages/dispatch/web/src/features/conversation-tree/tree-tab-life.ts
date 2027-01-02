@@ -12,6 +12,7 @@ export interface TabLife {
   readonly heldBy: (line: Line) => string | undefined;
   readonly awaitGone: (by: string) => void;
   readonly holdNameless: (names: ReadonlySet<string>) => void;
+  readonly holdToEnd: (name: string, granted?: () => void) => Promise<unknown> | undefined;
   readonly end: () => void;
 }
 
@@ -67,6 +68,11 @@ export function tabLife(onGone: (by: string) => void): TabLife {
         ? undefined
         : typed.by,
     holdNameless,
+    holdToEnd: (name, granted) =>
+      locks?.request(lockName(name), () => {
+        granted?.();
+        return life.promise;
+      }),
     isWatched: ({ typed }) => typed !== undefined && typed.by !== tab,
     leftMark: () => ({ at: Date.now(), by: tab, left: true }),
     tab,

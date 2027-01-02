@@ -14,6 +14,7 @@ import {
   conversationPage,
   IDS,
   KEY,
+  nodeId,
   READ_MARK_ANSWERS,
   READER,
   sampleAsks,
@@ -41,6 +42,14 @@ interface Op {
   readonly op: string;
   readonly text?: string;
   readonly revision?: string;
+}
+
+interface Placed {
+  readonly after?: string;
+  readonly kind?: "requirement" | "check";
+  readonly op?: string;
+  readonly text?: string;
+  readonly under?: string;
 }
 
 export interface Sent {
@@ -134,7 +143,48 @@ export function answerOf(server: Server, sent: Sent | undefined): Promise<unknow
   return server.answers.get(sent?.key ?? "")?.answer;
 }
 
+let made = 100;
+
+const idIn = (address: unknown): string => String(address).split("/").at(-1) ?? "";
+
+function created(server: Server, { body, method, path }: WriteRequest): unknown {
+  const given = body as Placed & {
+    readonly body?: string;
+    readonly ops?: readonly Placed[];
+    readonly question?: string;
+  };
+  const op = given.ops?.[0];
+  const route = /\/(comment|ask)s$/u.exec(path)?.[1] as "comment" | "ask" | undefined;
+  const kind = route ?? (op?.op === "create" ? op.kind : undefined);
+  if (method !== "POST" || kind === undefined) return undefined;
+  const { after, under } = route === undefined ? (op ?? {}) : given;
+  const id = nodeId(made++);
+  const parent = server.nodes.find((node) => node.id === idIn(under)) ?? null;
+  const text = given.body ?? given.question ?? op?.text ?? "";
+  const node = treeNode({ author: [READER], id, kind, revision: "1", text }, parent);
+  const above = server.nodes.findIndex((each) => each.id === idIn(after));
+  const at = above === -1 ? (after === undefined ? server.nodes.length : 0) : above + 1;
+  server.nodes = [...server.nodes.slice(0, at), node, ...server.nodes.slice(at)];
+  return route === undefined
+    ? { nodes: [{ address: `dispatch://${kind}/${id}`, revision: "1" }] }
+    : { id };
+}
+
+function takenBack(server: Server, { method, path }: WriteRequest): boolean {
+  const gone = /^\/api\/(?:v2\/comments\/([^/]+)|v1\/asks\/([^/]+)\/resolve)$/u.exec(path);
+  if (gone === null || method !== (gone[1] === undefined ? "POST" : "DELETE")) return false;
+  const id = decodeURIComponent(gone[1] ?? gone[2] ?? "");
+  if (!server.nodes.some((node) => node.id === id)) {
+    throw new ApiError(404, { code: "NOT_FOUND", error: "No such node." });
+  }
+  server.nodes = server.nodes.filter((node) => node.id !== id);
+  return true;
+}
+
 async function written(server: Server, request: WriteRequest): Promise<unknown> {
+  const creation = created(server, request);
+  if (creation !== undefined) return creation;
+  if (takenBack(server, request)) return {};
   const body = request.body as {
     readonly body?: string;
     readonly question?: string;
@@ -242,7 +292,7 @@ export function treeClient(login: string): QueryClient {
 export async function openTree(
   login: string = READER.id,
   client = treeClient(login),
-  shows: string = POST
+  shows: string | null = POST
 ): Promise<Tree> {
   const view = render(
     <QueryClientProvider client={client}>
@@ -257,7 +307,7 @@ export async function openTree(
     if (found === null) throw new Error(`the tree draws no row ${id}`);
     return found;
   };
-  await waitFor(() => expect(row(shows)).toBeTruthy());
+  if (shows !== null) await waitFor(() => expect(row(shows)).toBeTruthy());
   return { client, row, user: userEvent.setup(), view };
 }
 

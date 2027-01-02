@@ -17,14 +17,7 @@ import {
   madeRowOf,
   onKeptLinesSignedOut,
 } from "./kept-lines";
-import {
-  asPasted,
-  freedByRefusal,
-  isToBeSent,
-  pasteTurns,
-  waitsForAbove,
-  withPastedOptions,
-} from "./pasted-lines";
+import { asPasted, isToBeSent, pasteTurns } from "./pasted-lines";
 import { mayGoAgain, refusalWords } from "./refused-by-closing";
 import { withAnswered } from "./tree-answered";
 import {
@@ -67,6 +60,7 @@ import {
   storedRowId,
   underAddress,
   unsaved,
+  waitsForAbove,
   withOpened,
   withoutLine,
   withoutRested,
@@ -258,7 +252,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     }
   });
   const { awaitGone, heldBy, holdNameless, leftMark, tab, watchMs } = life;
-  const turns = pasteTurns((paste) => {
+  const turns = pasteTurns(life, (paste) => {
     if (ended) return;
     sync();
     for (const line of lines()) {
@@ -416,6 +410,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       const own = lineOf(line.key);
       if (own === line) continue;
       awaitHolder(line);
+      if (isToBeSent(line)) turns.maySend(line);
       if (isLeftElsewhere(line, own)) startPause(line.key, 0);
       if (isUnreadSave(line, own)) {
         waits.set(line.key, { again: false, readAt: page()?.readAt ?? 0 });
@@ -515,6 +510,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     patch(key, ({ guess }) => ({
       ...change,
       pasted: undefined,
+      undone: undefined,
       ...(guess === undefined ? {} : { guess: typedOver(guess, change) }),
       typed: { at: Date.now(), by: tab },
     }));
@@ -554,6 +550,7 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const createOf = (line: Line): FrozenWrite | undefined => {
     if (line.create !== undefined) return line.create;
+    if (line.pasted !== undefined && (page()?.readAt ?? lastReadAt) === 0) return undefined;
     const place = placeOf(line);
     if (place === undefined) return undefined;
     if (waitsForAbove(line, lineOf)) return undefined;
@@ -575,7 +572,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const create = {
       key: crypto.randomUUID(),
       negative: line.negative,
-      request: withPastedOptions(line, built),
+      request: built,
       text: line.text,
     };
     patch(line.key, { create, refused: undefined });
@@ -924,6 +921,12 @@ function createStore(login: string, issueKey: string): HeldStore {
     for (const each of waiting) save(each.key);
   };
 
+  const sendPasted = () => {
+    for (const line of lines()) {
+      if (line.create === undefined && isToBeSent(line)) save(line.key, true);
+    }
+  };
+
   const goOn = (key: string, askedAgain: boolean) => {
     if (!isLive(key)) putBack(key);
     const held = lineOf(key);
@@ -951,6 +954,11 @@ function createStore(login: string, issueKey: string): HeldStore {
     askedAgain: boolean
   ) => {
     const outright = refusedOutright(error);
+    if (creating && outright && lineOf(key)?.undone === true) {
+      remove(key);
+      sendPasted();
+      return;
+    }
     const changed = nodeChangedOf(error);
     const before = creating ? undefined : (frozen as FrozenEdit).clashed;
     const heldBack = (line: Line): Partial<Line> =>
@@ -985,9 +993,7 @@ function createStore(login: string, issueKey: string): HeldStore {
         ? { refusedOver: (frozen as FrozenEdit).over }
         : {}),
     }));
-    if (creating && outright) {
-      for (const each of freedByRefusal(key, lines(), isLive)) save(each.key);
-    }
+    if (creating && outright) saveBelow(key);
     if (pages.size === 0) return;
     const newer = lineOf(key);
     const isNext =
@@ -1251,6 +1257,7 @@ function createStore(login: string, issueKey: string): HeldStore {
         if (each.stored === undefined && !isLive(each.key)) save(each.key);
       }
     }
+    if (readAt > 0) sendPasted();
   };
 
   const leaveAll = () => {
@@ -1283,6 +1290,9 @@ function createStore(login: string, issueKey: string): HeldStore {
         else waits.set(line.key, { again: false, readAt: held.current.readAt });
       }
       if (waits.size > 0) held.current.readAgain();
+      for (const { key, stored, undone } of lines()) {
+        if (undone === true && stored !== undefined) held.current.onCreated?.(key, stored);
+      }
       for (const line of lines()) {
         const { key, stored } = line;
         if (stored === undefined || !isLive(key) || !savesAtPause(line) || !unsaved(line)) continue;
@@ -1313,7 +1323,6 @@ function createStore(login: string, issueKey: string): HeldStore {
       emptied();
       ended = true;
       life.end();
-      turns.end();
       pages.clear();
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("pagehide", leaveAll);
@@ -1336,6 +1345,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (line === undefined) return;
       if (holdsNoWords(line) && line.stored === undefined && line.create === undefined) {
         remove(key);
+        sendPasted();
         return;
       }
       if (mayGoAgain(line)) patch(key, { refused: undefined });
@@ -1369,12 +1379,13 @@ function createStore(login: string, issueKey: string): HeldStore {
     remove,
     restartPause,
     takeOut: (keys) => {
-      const out = keys.filter((key) => lineOf(key)?.stored === undefined && !flying.has(key));
-      for (const key of out) {
-        stopTimersOf(key);
-        again.delete(key);
+      for (const key of keys) {
+        const line = lineOf(key);
+        if (line === undefined || line.stored !== undefined) continue;
+        if (line.create === undefined) remove(key);
+        else patch(key, { undone: true });
       }
-      commit((before) => out.reduce(withoutLine, before));
+      sendPasted();
     },
     setKind: (key, kind, text, place) => {
       const line = lineOf(key);
