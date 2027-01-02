@@ -72,6 +72,7 @@ type mixReplayOptions struct {
 	searchProfile        *searchProfileInput
 	searchReplaceMissing bool
 	searchPoolPath       string
+	agentSessionsPath    string
 	served               routeSet
 }
 
@@ -96,6 +97,7 @@ type mixFlags struct {
 	searchProfile          *string
 	searchReplaceMissing   *bool
 	searchPoolPath         *string
+	agentSessionsPath      *string
 }
 
 func registerMixFlags(fs *flag.FlagSet) *mixFlags {
@@ -131,6 +133,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 	}
 	f.brokerKeyFile = fs.String(mixBrokerKeyFlag, "", "file holding the PEM (EC PRIVATE KEY or PRIVATE KEY) of the P-256 key -broker-token-file's token is bound to, which signs each request's DPoP proof")
 	f.daemonBrokerTokensFile = fs.String(mixDaemonTokensFlag, "", "JSON object mapping each copy project to its daemon's broker token, bound to -broker-key-file; required for daemon-only session writes that the mix names under broker-token")
+	f.agentSessionsPath = fs.String(mixAgentSessionsFlag, "", mixAgentSessionsHelp)
 	f.scheduleStart = fs.Int("schedule-start-minute", 0, "with -schedule: the source minute, 0 to 59, the measured window starts at (default 0); warm-up stays at the hour's mean rate")
 	f.meanRate = fs.Bool(mixMeanRateFlag, false, "for a step after the measured hour, which has no schedule: send the whole window at the mean rate of -mix-hour, "+
 		"also where -mix is a load by agents that names the measured hour's schedule. Refused with -schedule, -phase-copies and -mix-hour day; loadgen judge -floors "+floorsTenfold+" refuses the step")
@@ -147,6 +150,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 	o.searchProfilePath = *f.searchProfile
 	o.searchReplaceMissing = *f.searchReplaceMissing
 	o.searchPoolPath = *f.searchPoolPath
+	o.agentSessionsPath = *f.agentSessionsPath
 	o.rosterSessionsPath = *f.rosterSessionsPath
 	for kind, path := range f.credentialFiles {
 		o.credentialFiles[kind] = *path
@@ -184,7 +188,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 
 func mixFlagNames() []string {
 	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "share", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
-	names = append(names, "roster-sessions")
+	names = append(names, "roster-sessions", mixAgentSessionsFlag)
 	names = append(names, "mix-top-up", mixMeanRateFlag, mixItemsFlag)
 	names = append(names, "search-profile", "search-replace-missing", "search-pools")
 	for _, c := range mixCredentialFiles {
