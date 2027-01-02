@@ -15,6 +15,7 @@ import (
 
 const (
 	hubServiceTokenDir  = "/var/run/secrets/envoy-nats"
+	hubServiceTokenFile = hubServiceTokenDir + "/token"
 	hubServiceTaskRole  = "-task-role"
 	hubServiceExecution = "-execution-role"
 )
@@ -181,7 +182,7 @@ func (s hubService) containers(natsURLs []string, logGroup, region string) (stri
 	if err := core.CheckTokenURLs("natsUrls", natsURLs); err != nil {
 		return "", err
 	}
-	env, err := s.environment(natsURLs, hubServiceTokenDir+"/token")
+	env, err := s.environment(natsURLs, hubServiceTokenFile)
 	if err != nil {
 		return "", err
 	}
@@ -192,6 +193,7 @@ func (s hubService) containers(natsURLs []string, logGroup, region string) (stri
 		{Key: "entryPoint", Value: []string{"/usr/local/bin/" + s.program}},
 		{Key: "environment", Value: env},
 		{Key: "mountPoints", Value: []core.Object{mountAt(s.tokenContainer(), hubServiceTokenDir, true)}},
+		{Key: "dependsOn", Value: []core.Object{{{Key: "containerName", Value: s.tokenContainer()}, {Key: "condition", Value: "HEALTHY"}}}},
 		{Key: "healthCheck", Value: core.Object{
 			{Key: "command", Value: []string{"CMD-SHELL", s.health()}},
 			{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 300},
@@ -201,7 +203,11 @@ func (s hubService) containers(natsURLs []string, logGroup, region string) (stri
 	if s.stopSeconds != 0 {
 		service = append(service, core.Field{Key: "stopTimeout", Value: s.stopSeconds})
 	}
-	writer := awsRoleTokenWriter(s.image, region, logGroup, s.tokenContainer(), hubServiceTokenDir, s.audience, true)
+	writer := append(awsRoleTokenWriter(s.image, region, logGroup, s.tokenContainer(), hubServiceTokenDir, s.audience, true),
+		core.Field{Key: "healthCheck", Value: core.Object{
+			{Key: "command", Value: []string{"CMD-SHELL", "test -s " + hubServiceTokenFile}},
+			{Key: "interval", Value: 5}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 10}, {Key: "startPeriod", Value: 60},
+		}})
 	return core.PyJSON([]core.Object{service, writer}, core.PyJSONOptions{EnsureASCII: true}), nil
 }
 
