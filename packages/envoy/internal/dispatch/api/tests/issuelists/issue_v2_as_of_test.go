@@ -711,3 +711,70 @@ func pageOf(t *testing.T, body string) issuePageAtCut {
 	}
 	return page
 }
+
+func TestAProjectsIssueListAtACutAnswersByTheProjectsOfThatTime(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	const before, later, hidden, missing = apitest.BrokerTestProject, "LATER", apitest.PrivateTestProject, "NEVER"
+	kept := rig.Issue(t, before, "Made before the cut", nil)
+	testserver.SettleServed(t, rig.Served)
+	cut := apitest.DatabaseCut(t, rig.Database)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": later, "name": "Made after the cut"}, apitest.BrokerTestPerson)
+	made := rig.Issue(t, later, "Made after the cut", nil)
+	testserver.SettleServed(t, rig.Served)
+
+	const notServed = "400 " + contracts.DispatchAsOfNotServed
+	for _, reader := range []struct {
+		name, person string
+		prepare      func(*testing.T)
+		seesHidden   bool
+	}{
+		{name: "a caller who sees every row", person: apitest.BrokerTestPerson, prepare: func(*testing.T) {}, seesHidden: true},
+		{name: "a caller with limited sight", person: apitest.UnlistedPerson, prepare: rig.MakePrivate},
+	} {
+		reader.prepare(t)
+		read := func(target string) string {
+			answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, reader.person)
+			switch answer.Code {
+			case http.StatusNotFound:
+				return fmt.Sprintf("404 %v %s", answer.Header(), answer.Body)
+			case http.StatusBadRequest:
+				return "400 " + refusalCodeOf(answer.Body.Bytes())
+			}
+			page := apitest.DecodeBody[issuePageAtCut](t, answer)
+			return fmt.Sprintf("200 %v of %d", page.keys(), page.Total)
+		}
+		listOf := func(project, query string) string { return "/api/v2/projects/" + project + "/issues" + query }
+		notFoundThen, notFoundNow := read(testserver.WithAsOf(t, listOf(missing, ""), cut)), read(listOf(missing, ""))
+		for _, answer := range []string{notFoundThen, notFoundNow} {
+			if !strings.HasPrefix(answer, "404 ") || !strings.Contains(answer, `"PROJECT_NOT_FOUND"`) {
+				t.Fatalf("the issue list of no project by %s answers %s, want 404 PROJECT_NOT_FOUND", reader.name, answer)
+			}
+		}
+		hiddenThen, hiddenNow, hiddenRefused := "200 [] of 0", "200 [] of 0", notServed
+		if !reader.seesHidden {
+			hiddenThen, hiddenNow, hiddenRefused = notFoundThen, notFoundNow, notFoundThen
+		}
+		for _, row := range []struct{ target, then, now string }{
+			{listOf(before, ""), "200 [" + kept + "] of 1", "200 [" + kept + "] of 1"},
+			{listOf(later, ""), notFoundThen, "200 [" + made + "] of 1"},
+			{listOf(hidden, ""), hiddenThen, hiddenNow},
+			{listOf(missing, ""), notFoundThen, notFoundNow},
+			{listOf(before, "?claim=unclaimed"), notServed, "200 [" + kept + "] of 1"},
+			{listOf(later, "?claim=unclaimed"), notFoundThen, "200 [" + made + "] of 1"},
+			{listOf(hidden, "?claim=unclaimed"), hiddenRefused, hiddenNow},
+			{listOf(missing, "?claim=unclaimed"), notFoundThen, notFoundNow},
+			{"/api/v2/issues?project=" + later, "200 [] of 0", "200 [" + made + "] of 1"},
+			{"/api/v2/issues?project=" + missing, "200 [] of 0", "200 [] of 0"},
+		} {
+			if then := read(testserver.WithAsOf(t, row.target, cut)); then != row.then {
+				t.Errorf("GET %s as of the cut by %s answers %s, want %s", row.target, reader.name, then, row.then)
+			}
+			if now := read(row.target); now != row.now {
+				t.Errorf("GET %s by %s answers %s, want %s", row.target, reader.name, now, row.now)
+			}
+		}
+	}
+}

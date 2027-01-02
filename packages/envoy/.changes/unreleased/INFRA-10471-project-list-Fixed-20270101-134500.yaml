@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/projects/{key}/issues` at a past time answers `404 PROJECT_NOT_FOUND` for a project that
+  did not exist at that time, as for one that does not exist. Before, it answered `200` with no items, or
+  `400 AS_OF_NOT_SERVED` where the request also had a filter that no past time answers.
+  `GET /api/v2/issues?project=KEY` still lists nothing for such a project.
+time: 2027-01-01T13:45:00Z
+custom:
+  Issue: INFRA-10471

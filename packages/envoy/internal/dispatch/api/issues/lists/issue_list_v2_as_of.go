@@ -20,17 +20,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// IssueListAtACutText says what the /api/v2 issue lists answer at a past time and what they refuse there.
-const IssueListAtACutText = "At a cut the route lists the issues that existed then, each as it stood then, and the filters, the order " +
-	"and total read the same state. Each page is a read of its own: follow next, which keeps as_of, or send the " +
-	"same as_of with every offset, and the pages are parts of one list, whatever is written after the cut. A write that began before the cut and " +
-	"is stored only after it reads as made when it began, so it can still change the list between two pages. An " +
-	"issue made after the cut is in no page. What the reader may read is what they may read now, at every " +
-	"cut. A project made after the cut lists nothing. last_event_id " +
-	"is absent, since it is the cursor of changed_after, which reads the present alone. Each of these is 400 " +
-	"AS_OF_NOT_SERVED at a cut, and the refusal names it: route_status, claim=takeable, pinned=true, unread=true, " +
-	"changed_after, continuation=true, the page_token of a continued list, include=steps, include=plan_facts, " +
-	"include=billing_owner_email, include=check_in, check_in, q, open_asks=true, roots=true, claim=unclaimed and ancestor."
+// IssueListAtACutText says what an /api/v2 issue list answers at a past time and what it refuses there.
+// laterProject is its sentence on a project that did not exist then.
+func IssueListAtACutText(laterProject string) string {
+	return "At a cut the route lists the issues that existed then, each as it stood then, and the filters, the order " +
+		"and total read the same state. Each page is a read of its own: follow next, which keeps as_of, or send the " +
+		"same as_of with every offset, and the pages are parts of one list, whatever is written after the cut. A write that began before the cut and " +
+		"is stored only after it reads as made when it began, so it can still change the list between two pages. An " +
+		"issue made after the cut is in no page. What the reader may read is what they may read now, at every " +
+		"cut. " + laterProject + " last_event_id " +
+		"is absent, since it is the cursor of changed_after, which reads the present alone. Each of these is 400 " +
+		"AS_OF_NOT_SERVED at a cut, and the refusal names it: route_status, claim=takeable, pinned=true, unread=true, " +
+		"changed_after, continuation=true, the page_token of a continued list, include=steps, include=plan_facts, " +
+		"include=billing_owner_email, include=check_in, check_in, q, open_asks=true, roots=true, claim=unclaimed and ancestor."
+}
 
 const issueRefAtACutText = " ref= follows the links of that time."
 
