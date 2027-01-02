@@ -1103,6 +1103,9 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 				}
 			}
 			apitest.WantStatus(t, "select the plan of the open pull request", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, plan), http.StatusOK)
+			if !tc.opened {
+				observeSignedFixturePull(t, rig, repo, 73)
+			}
 			read := func() workflowstore.TaskWorkflow {
 				t.Helper()
 				return apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the task workflow",

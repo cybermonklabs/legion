@@ -1527,7 +1527,6 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull+2)
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2, strings.Repeat("c", 40), "open", f.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2)
-	apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2)
 	f.SetPlan(t,
 		map[string]any{"id": "a", "role": "implementer", "merges": false},
 		map[string]any{"id": "b", "role": "implementer", "merges": false},
@@ -1566,6 +1565,7 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 		}
 	}
 	unmerged := inputs[2]
+	observeSignedFixturePull(t, f.TaskWorkflowRig, apitest.SettlementRepo, unmerged.pull)
 	attempt := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := confirmTaskAt(t, f, attempt, tester, unmerged.pull, unmerged.head)
@@ -1627,6 +1627,7 @@ func TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges(t *test
 	k := publishTaskWork(t, f, implementer, "k", kPull, apitest.LifecycleNextHead).Run
 	mergeTaskPull(t, f, kPull, apitest.LifecycleNextHead, kMerge)
 	work := publishTaskWork(t, f, implementer, "f", apitest.SettlementPull, apitest.TaskWorkflowHead).Run
+	observeSignedFixturePull(t, f.TaskWorkflowRig, apitest.SettlementRepo, apitest.SettlementPull)
 	if before := f.Workflow(t); !apitest.TaskAttemptIn(t, before, k).Delivered || apitest.TaskAttemptIn(t, before, work).Delivered {
 		t.Fatalf("UNKNOWN: setup wants K delivered by its outside merge and F open: %+v", before.Attempts)
 	}

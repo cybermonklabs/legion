@@ -357,6 +357,29 @@ func TestExistingPullLaunchRequiresItsSignedObservation(t *testing.T) {
 
 const signedPullBase = "0000000000000000000000000000000000000001"
 
+func observeSignedFixturePull(t *testing.T, rig testserver.TaskWorkflowRig, repo string, number int) {
+	t.Helper()
+	var repositoryID, pullID int64
+	var head, branch, base string
+	var at time.Time
+	err := rig.Database.Pool.QueryRow(t.Context(), `
+		select pull_repository_id, pull_request_id, head_sha, head_ref, coalesce(nullif(base_sha, ''), $3), event_at
+		from pull_request_heads
+		where repo = $1 and number = $2 and state = 'open' and base_ref = 'main'
+	`, repo, number, signedPullBase).Scan(&repositoryID, &pullID, &head, &branch, &base, &at)
+	if err != nil {
+		t.Fatalf("read the open pull fixture %s#%d: %v", repo, number, err)
+	}
+	observe := signedPullConsumer(t, rig, false, base)
+	observe(repo, number, repositoryID, pullID, at, "synchronize", "Dispatch: "+rig.Issue.Key, func(fields map[string]any) {
+		fields["sha"], fields["ref"] = head, branch
+	})
+	stored, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, repo, number)
+	if err != nil || !stored.SignedLaunchObservation {
+		t.Fatalf("signed webhook did not confirm the open pull fixture %s#%d: %+v, %v", repo, number, stored, err)
+	}
+}
+
 func startSignedPullIntake(t *testing.T, rig testserver.TaskWorkflowRig) func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body string, changeHead ...func(map[string]any)) {
 	t.Helper()
 	return startSignedPullIntakeWithWindow(t, rig, false)
@@ -446,7 +469,7 @@ func signedPullConsumer(t *testing.T, rig testserver.TaskWorkflowRig, window boo
 		pull := map[string]any{
 			"id": pullID, "number": number, "state": "open", "title": "Add widget support",
 			"body": body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
-			"user": map[string]any{"login": "example-author"}, "updated_at": at.Format(time.RFC3339),
+			"user": map[string]any{"login": "example-author"}, "updated_at": at.Format(time.RFC3339Nano),
 			"head": head,
 			"base": map[string]any{"sha": base, "ref": "main", "repo": repository},
 		}
