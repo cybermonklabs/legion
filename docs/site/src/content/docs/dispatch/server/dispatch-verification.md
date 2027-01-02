@@ -69,7 +69,12 @@ The decision asks the worker once for every such range, through the forward-merg
 The base is the repository's default branch at the commit that Dispatch holds for it (the merge window's `base_sha`, unless a newer pushed tip of that branch is kept), or, for a pull request whose base is another branch, the stored head of the one open pull request of the same repository whose head branch is that branch and whose head repository Dispatch has proven, where no newer push of that branch is kept.
 A carried record names the earlier commit in `carried.from` and the answer in `carried.answer`: `forward_merge_only` for clean merges of the base, or `base_merges_only` where a merge of the base resolved a conflict.
 A task's report on a joined input counts only where the worker's answer carries it to the head.
-The decision reads no joined head or merge candidate from GitHub, so a joined delivery whose evidence needs its merge candidate's tree reads that content missing.
+The decision reads no joined head or merge candidate from GitHub, and it does not ask for the merge candidate's tree that the merge gate compares with a joined delivery's inputs: the worker's answer alone decides whether a joined input's report counts.
+Only attestations and acceptances carry.
+A passing report of a checking task that attests nothing counts as a check only at the commit it reports: at a later head it is missing, as no check's pass carries.
+An acceptance carries only where its report or its launch names the pull request.
+An acceptance that names no pull request counts only at the head it reports, where its attempt took the work that binds the pull request.
+Where the delivery task's report does not reach the head, the decision still judges every other report, so each missing item is named.
 An ordinary commit carries nothing.
 A carry that the worker refuses, leaves unanswered or cannot read, an answer that lacks `conflict_merges`, an older worker's answer that is not a clean merge, no worker, and a base that Dispatch cannot read all carry nothing, and the missing item names why, such as `the carry of the attestation from 1111111111 to 2222222222 is unread: the base main is unread: Dispatch holds no commit of main`.
 Dispatch asks the worker nothing when it cannot read the base.

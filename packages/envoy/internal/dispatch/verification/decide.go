@@ -113,18 +113,23 @@ type Reader interface {
 // Under a task plan it reads the task evidence the merge gate reads (TaskWorkflow.MergeEvidence),
 // and counts a report only where the merge gate counts it: at the head, or at an earlier commit
 // where the conflict worker's answer carries it to the head, a joined component's report included.
-// It reads nothing from GitHub (spec R32), so a joined delivery whose evidence needs the tree of its
-// protected merge candidate reads that content missing. A checking task's report other than an
-// acceptance is missing where its attempt was made for another
-// role or type than its task has now, where the attempt did not have as attested inputs the work
-// its task attests now, or where the report or its launch names another pull request (spec R25: a
-// run that names another pull request decides nothing for it). Only a testing or review task attests
-// (spec R25 (2)), so only its report counts as an attestation; any other checking task's report that
-// passes counts as a check. An acceptance task's report counts where its attempt was made for its
-// task's role and type, neither it nor its launch names another pull request, and it or its launch
-// names pr or, where neither names one, its attempt took an attempt of the task whose attempt binds
-// pr as an input, directly or through the attempts it took: the inputs saved when it was made, not
-// the plan read now, matched by task, so a later attempt of that task, such as a CI fix, keeps it.
+// It reads nothing from GitHub (spec R32), so it does not ask for the tree of the protected merge
+// candidate that the gate compares with a joined delivery's components: that is the gate's read,
+// and the worker's carry alone decides whether a component's report counts at the head (spec R41).
+// Where the delivery report does not reach the head it still decides each other report, so each
+// missing item is named (spec R25). A checking task's report other than an acceptance is missing
+// where its attempt was made for another role or type than its task has now, where the attempt did
+// not have as attested inputs the work its task attests now, or where the report or its launch
+// names another pull request (spec R25: a run that names another pull request decides nothing for
+// it). Only a testing or review task attests (spec R25 (2)), so only its report counts as an
+// attestation; any other checking task's report that passes counts as a check at the head, and is
+// missing at an earlier commit, since no check's pass is carried (spec R41). An acceptance task's
+// report counts where its attempt was made for its task's role and type, neither it nor its launch
+// names another pull request, and it or its launch names pr or, where neither names one and the
+// report is at the head, its attempt took an attempt of the task whose attempt binds pr as an
+// input, directly or through the attempts it took: the inputs saved when it was made, not the plan
+// read now, matched by task, so a later attempt of that task, such as a CI fix, keeps it. Only an
+// acceptance that names pr carries to a later head (spec R24 (3)).
 // Each other acceptance report the gate counted is missing, whether or not another counts. A work
 // task that no testing or review task attests is missing, and an acceptance task's report must
 // accept the head: with none, an item says no acceptance names pr, and, where the gate decided the
@@ -427,9 +432,11 @@ func (d *decider) attestation(sessions map[string]string, want wantedAttestation
 		d.miss(KindAttestation, "task %s: %s: %s", task, step, d.noCarry("the attestation", at))
 		return
 	}
-	source := "step " + newest.Step
+	// The source names the plan generation as well as the step, so a read of the stored decision
+	// identifies the record after the plan changes (spec R31).
+	source := "step " + newest.Step + ", plan generation " + strconv.FormatInt(newest.Generation, 10)
 	if session := sessions[newest.Step]; session != "" {
-		source = "session " + session + " (step " + newest.Step + ")"
+		source = "session " + session + " (" + source + ")"
 	}
 	d.count(Record{Kind: KindAttestation, ID: id, Commit: at, Source: source,
 		Detail: fmt.Sprintf("task %s, %s, %s", task, step, newest.Verdict), Carried: carried})
@@ -513,6 +520,7 @@ func (d *decider) countAcceptance(step workflowstore.Step, commit string) {
 	if step.Session != "" {
 		source += ", acting through " + step.Session
 	}
+	source += fmt.Sprintf(" (task %s, plan generation %d)", orNone(step.Task), step.Generation)
 	d.count(Record{Kind: KindAcceptance, ID: step.ID, Commit: commit, Source: source,
 		Detail: "role " + step.Role + ", " + step.Result, Carried: carried})
 }

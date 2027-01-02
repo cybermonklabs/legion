@@ -10,7 +10,12 @@ body: |-
   that the worker refuses or cannot read, or that has a base that Dispatch cannot read, counts
   nothing, and the missing item says why. A task's report on a joined input also counts only where
   the worker carries it: the decision no longer reads the joined head or the merge candidate from
-  GitHub. A check's pass still needs a result at the head.
+  GitHub, nor asks for the merge candidate's tree. A check's pass still needs a result at the head:
+  a passing report of a checking task that attests nothing does not carry. An acceptance carries
+  only where its report or launch names the pull request. Where the delivery task's report does
+  not reach the head, the decision still names every other missing item. Each task report's
+  source names its plan and version and its launch; each step record's source names its plan
+  generation.
 time: 2027-01-02T06:25:47Z
 custom:
   Issue: INFRA-4843

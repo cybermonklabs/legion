@@ -173,8 +173,10 @@ func (d *decider) addPair(pairs []conflicts.ForwardMergePair, commit string) []c
 // R41 alone: a report at an earlier commit counts at the head only where the conflict worker's answer
 // for the range from its commit to the head carries it, a joined component's report included. It
 // makes none of the merge gate's GitHub reads of the joined head and its merge candidate (spec R32),
-// so it answers no joined tree. With record set, it answers each carry read true and records its
-// range, so a first pass of MergeEvidence names every range the decision can ask, for one Carries call.
+// so it answers no joined tree, and Decide does not ask for one (taskEvidence). It is EachItemReads,
+// so a delivery report that does not reach the head does not hide the other items (spec R25). With
+// record set, it answers each carry read true and records its range, so a first pass of
+// MergeEvidence names every range the decision can ask, for one Carries call.
 type taskReads struct {
 	d      *decider
 	record bool
@@ -195,6 +197,8 @@ func (t *taskReads) JoinedContains(_ context.Context, _, _, commit string) (bool
 func (t *taskReads) JoinedTree(context.Context, string, string, []workflowstore.JoinedContentScope) (string, error) {
 	return "", nil
 }
+
+func (t *taskReads) EachItem() {}
 
 func (t *taskReads) carries(commit string) bool {
 	if t.record {
