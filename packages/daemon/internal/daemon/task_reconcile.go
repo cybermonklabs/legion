@@ -4520,7 +4520,7 @@ func passingOverMarker(body string) (int64, string) {
 
 func taskIssueStopped(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
 	managed := snapshot.Labeled || snapshot.Parent != nil
-	return local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && snapshot.Status != "done"
+	return dispatch.Parked(snapshot.Status) || !managed && snapshot.Status != "done"
 }
 
 func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
