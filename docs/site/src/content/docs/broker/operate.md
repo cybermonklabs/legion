@@ -6274,6 +6274,20 @@ prints as `NOTHING CHECKED`: a check of the wrong database must not read as a cl
 table of the login that records nothing is no fault: the next start makes those tables. The last line
 is the verdict over both.
 
+### The NATS login's tables without the broker
+
+The broker makes the tables of the NATS login at its start. A setup that runs no broker makes them with
+`envoy-login migrate`, and runs it again with each new release. The command reads
+`BROKER_NATS_LOGIN_DATABASE_URL` and no other setting, signs in to that database as the broker does, and
+makes the tables that are missing. Several may run at once.
+
+Its only line on stdout is the database's id, which each later run prints again. Its log goes to stderr.
+It exits 1 where it cannot reach the database, and where a recorded version would stop the broker's start.
+
+Where a later release has already changed the database, the command changes nothing. If all tables of its own
+release are there, it warns, prints the id and exits 0, so an older release can come back. If one of
+them is missing, it exits 1 and names it: run the command of the later release.
+
 ## After a restore of the broker's database
 
 Dispatch tells the broker once when a person loses a project or becomes a restricted member, or when a project turns private.
