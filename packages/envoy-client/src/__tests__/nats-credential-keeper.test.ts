@@ -167,12 +167,11 @@ describe("keepNatsCredential", () => {
     const opens = spyOn(fsPromises, "open").mockImplementation((async (
       ...args: Parameters<typeof fsPromises.open>
     ) => {
-      inFlight += 1;
+      for (let i = 0; i < 20; i++) await new Promise<void>((resolve) => setImmediate(resolve));
       let handle: fsPromises.FileHandle;
       try {
         handle = await realOpen(...args);
       } catch (error) {
-        inFlight -= 1;
         throw error;
       }
       const realClose = handle.close.bind(handle);
@@ -181,7 +180,6 @@ describe("keepNatsCredential", () => {
         try {
           await realClose();
         } finally {
-          if (open) inFlight -= 1;
           open = false;
         }
       };
