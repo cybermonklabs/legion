@@ -364,7 +364,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	})
 
 	t.Run("the runs and the plans read back through the workflow store", func(t *testing.T) {
-		runs, err := workflowstore.IssuesStepReads(ctx, database.Pool, worked)
+		runs, err := workflowstore.IssuesRuns(ctx, database.Pool, worked, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -58,10 +58,12 @@ export function newestRun(steps: IssueSteps): StepRecord | undefined {
   let newest: StepRecord | undefined;
   for (const task of steps.tasks ?? []) {
     for (const run of task.steps ?? []) {
+      const generation = run.generation ?? 0;
+      const held = newest?.generation ?? 0;
       if (
         newest === undefined ||
-        run.generation > newest.generation ||
-        (run.generation === newest.generation &&
+        generation > held ||
+        (generation === held &&
           newestTimeFirst(
             run.started_at ?? run.ended_at ?? "",
             newest.started_at ?? newest.ended_at ?? ""

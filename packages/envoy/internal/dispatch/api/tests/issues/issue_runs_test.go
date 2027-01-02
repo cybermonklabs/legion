@@ -128,7 +128,7 @@ func TestTheRunsOfAnIssueAreWholeAndKeepTheirOrder(t *testing.T) {
 	}
 	want := []place{{"work", 1}, {"later", 1}, {"aside", 1}, {"later", 2}, {"later", 2}, {"work", 2}}
 	for index, run := range before.Runs {
-		if got := (place{run.Task, run.Generation}); got != want[index] {
+		if got := (place{run.Task, *run.Generation}); got != want[index] {
 			t.Errorf("the run %s is of %+v, want %+v", run.ID, got, want[index])
 		}
 	}
@@ -360,7 +360,7 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 	}
 	planner := before.Runs[0]
 	same("a planning run", member{"task", planner.Task, "@plan"}, member{"step", planner.Step, 1}, member{"kind", planner.Kind, "step"},
-		member{"role", planner.Role, "planner"}, member{"generation", planner.Generation, int64(0)},
+		member{"role", planner.Role, "planner"}, member{"generation", planner.Generation, (*int64)(nil)},
 		member{"plan", planner.PlanDocument, (*model.StepPlanDocument)(nil)}, member{"session", planner.Session, ""})
 
 	rig.SetPlan(t, apitest.GraphTask("work"), apitest.GraphTask("again"))
@@ -405,7 +405,7 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 	} {
 		stage.act()
 		run := runOf(stage.name, work)
-		same(stage.name, member{"task", run.Task, "work"}, member{"step", run.Step, 1}, member{"generation", run.Generation, int64(1)},
+		same(stage.name, member{"task", run.Task, "work"}, member{"step", run.Step, 1}, member{"generation", run.Generation, new(int64(1))},
 			member{"attempt", run.Attempt, 1}, member{"session", run.Session, stage.session}, member{"result", run.Result, stage.result})
 		if stage.session == "" {
 			continue
@@ -433,7 +433,7 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 		`update workflow_task_attempts set plan_id = $2 where issue_key = $1 and id = $3`, rig.Issue.Key, uuid.NewString(), work)
 	unplanned := runOf("a run of a plan that is not held", work)
 	same("a run of a plan that is not held", member{"task", unplanned.Task, "work"}, member{"role", unplanned.Role, "implementer"},
-		member{"generation", unplanned.Generation, int64(0)}, member{"plan", unplanned.PlanDocument, (*model.StepPlanDocument)(nil)},
+		member{"generation", unplanned.Generation, (*int64)(nil)}, member{"plan", unplanned.PlanDocument, (*model.StepPlanDocument)(nil)},
 		member{"session", unplanned.Session, second.Token})
 
 	apitest.SeedExec(t, rig.Database, "store a run without a role",
@@ -852,13 +852,29 @@ func TestThePullRequestOfAHiddenRunIsTheOneOfTheLaunchThatIsShown(t *testing.T) 
 	}
 	var kept []workflowstore.StepPullRequest
 	seen, _, err := workflowstore.IssueNativeSteps(t.Context(), rig.Database.Pool, rig.Issue.Key, plans[rig.Issue.Key].Versions,
-		func(project string) bool { return project != hidden }, func(model.StepRecord) {},
-		func(_ string, pull workflowstore.StepPullRequest) { kept = append(kept, pull) })
+		func(project string) bool { return project != hidden },
+		func(run workflowstore.StepRead) { kept = append(kept, *run.PullRequest) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []workflowstore.StepPullRequest{{Repo: apitest.SettlementRepo, Number: 7}}; len(seen) != 0 || !reflect.DeepEqual(kept, want) {
 		t.Errorf("for a reader who does not see the team the read shows %v and keeps back the pull requests %v, want no run and %v", seen, kept, want)
+	}
+}
+
+func TestAnImportedRunThatItsTaskLetGoBeforeAnyStartHasStopped(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	id := uuid.NewString()
+	rig.WriteStep(t, rig.Issue, id, apitest.WithFields(apitest.TourTaskStart("work", 1), map[string]any{"started_at": formDay}))
+	apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{ID: id, Issue: rig.Issue.Key, TaskKey: "default/work", Role: "implementer", Type: "implementation", Started: formDay})
+	read := readsOfRun(t, rig, id, "alice")["the runs"]
+	if run := read(); run["result"] != "" || run["ended_at"] != nil {
+		t.Fatalf("while its task holds it the run has the result %v and the end %v, want neither", run["result"], run["ended_at"])
+	}
+	apitest.SeedExec(t, rig.Database, "the task lets the run go", `update workflow_task_slots set attempt = null where attempt = $1`, id)
+	if run := read(); run["result"] != "stopped" {
+		t.Errorf("after its task let it go the run has the result %v, want stopped", run["result"])
 	}
 }
 

@@ -170,8 +170,5 @@ func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, listed
 		result.Sessions = append(result.Sessions, goingRosterRow{AgentResponse: core.AgentResponse{Session: envoy.Session{SessionID: id, Title: titles[id], State: envoy.StateGone}}, Claims: claims[id]})
 	}
 	answer.Body, err = json.Marshal(result)
-	if len(answer.Body) > agentwire.CallBodyLimit {
-		answer.Body, answer.Cut = answer.Body[:agentwire.CallBodyLimit], true
-	}
-	return answer, err
+	return withinCallBody(answer), err
 }

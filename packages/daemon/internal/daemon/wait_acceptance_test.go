@@ -96,8 +96,8 @@ func newAcceptedTaskWaitsWithClock(t *testing.T, now func() time.Time, ids ...st
 	cfg.EnvoyURL = envoy.URL
 	scratchProject(t, board.base, cfg.Project, "acme/widgets")
 	var issue scratchIssue
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": cfg.Project, "title": "Independent checks with deadlines", "labels": []string{"legion"}}, &issue)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues",
+		map[string]any{"force": true, "project": cfg.Project, "title": "Independent checks with deadlines", "labels": []string{"legion"}}, &issue)
 	walk.issue = issue.Key
 	walk.dispatchDB = board.database
 	walk.held.hold(walk.issue, record.OutboxKindWaitDue)

@@ -886,7 +886,7 @@ func (h *Harness) RequireChecks(names ...string) {
 }
 
 // PinChecks makes the fake GitHub's rules take each of names from app alone (GitHub.PinCheck), and
-// records those rules in Repo's row, which a running holder's limit starts by, with no merge queue.
+// records those rules in Repo's row, with no merge queue.
 func (h *Harness) PinChecks(app int64, names ...string) {
 	h.t.Helper()
 	h.GitHub.mu.Lock()
@@ -1330,11 +1330,7 @@ func (h *Harness) Settle(n int, head string, failed ...string) {
 func (h *Harness) SettleAsRecorded(n int, head string) {
 	h.t.Helper()
 	window := delivery.CIWindow{Repos: []string{Repo}}
-	ctx := h.t.Context()
-	if h.readsOnClock {
-		ctx = h.forTest(h.windowReconcile()).ReadAt(ctx)
-	}
-	if err := window.RecordHead(ctx, h.Store.Pool, h.CI, Repo, head); err != nil {
+	if err := window.RecordHead(h.t.Context(), h.Store.Pool, h.CI, Repo, head); err != nil {
 		h.t.Fatalf("record the window's view of #%d at %s: %v", n, head, err)
 	}
 	h.refreshReadiness(n, head)
@@ -1428,7 +1424,6 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 
 type testWindow interface {
 	WithClock(clock.Clock) *delivery.WindowReconcile
-	ReadAt(context.Context) context.Context
 	RecordEnvelope(ctx context.Context, payload string) (bool, error)
 	CaughtUp() *delivery.WindowReconcile
 }

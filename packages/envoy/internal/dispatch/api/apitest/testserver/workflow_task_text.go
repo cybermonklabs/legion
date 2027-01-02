@@ -99,7 +99,7 @@ func (rig TaskTextRig) Eligibility(t *testing.T) report.TaskLaunchEligibility {
 func (rig TaskTextRig) SavedRows(t *testing.T) int {
 	t.Helper()
 	var rows int
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_launch_task_texts where issue_key = $1`, rig.Issue.Key).Scan(&rows); err != nil {
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_launches where issue_key = $1 and task_text is not null`, rig.Issue.Key).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	return rows
