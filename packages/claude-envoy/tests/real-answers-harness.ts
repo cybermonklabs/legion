@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect } from "bun:test"
+import { expect } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { appendFileSync, mkdirSync, readFileSync, type Stats, statSync } from "node:fs"
 import { lstat, readdir, readFile, utimes, writeFile } from "node:fs/promises"
@@ -8,21 +8,7 @@ import { sessionDirectory } from "@legion/envoy-client/dispatch-session-director
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { renderSessionAnswers, SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
-import {
-  NATS_START_HOOK_MS,
-  NATS_STOP_HOOK_MS,
-  natsHookDeadline,
-  natsServer,
-  useNatsServerDirectory,
-} from "@legion/envoy-client/test/nats-server"
-import {
-  deleteRelayCapturingStreams,
-  deliveryFor,
-  sendRelayFrame,
-} from "@legion/pi-shared/test/omp-harness"
 import { until } from "@legion/test-fixtures/wait"
-import { headers } from "@nats-io/nats-core"
-import { connect } from "@nats-io/transport-node"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { readRecordedTakesFile } from "../src/recorded-takes"
@@ -36,6 +22,8 @@ import {
   takenMessagesDirectory,
 } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
+import type { NativeLink } from "./codex-native-link"
+import type { NativePost } from "./native-post"
 
 export type Cleanup = (() => Promise<void>)[]
 export type ReferenceItem = SessionAnswer
@@ -421,7 +409,6 @@ export function referenceRoutes(
         machine_id: "real-reference-host",
         dir: work,
         topics: [],
-        ...deliveryFor(url.pathname, body, id),
       })
     }),
   }
@@ -470,86 +457,47 @@ export function dispatchEnvelope(
   })
 }
 
-export function referenceNats(skip: boolean): () => string {
-  const named = process.env["LEGION_TEST_NATS_URL"]
-  if (named !== undefined && named !== "") return () => named
-  let started = false
-  afterAll(async () => {
-    if (started) await server.stop(natsHookDeadline(NATS_STOP_HOOK_MS))
-  }, 310_000)
-  const server = natsServer(useNatsServerDirectory())
-  beforeAll(async () => {
-    if (skip) return
-    started = true
-    await server.start(natsHookDeadline(NATS_START_HOOK_MS))
-  }, 510_000)
-  return () => server.url
-}
+const GIVEN_AGAIN_MS = 250
 
-export async function heldRelay(session: string, cleanup: Cleanup, url: string) {
-  const inboxPrefix = `_INBOX.held-relay-${randomUUID()}`
-  const connection = await connect({ servers: url, inboxPrefix })
-  cleanup.push(() => connection.close())
-  const answers = await connect({ servers: url })
-  cleanup.push(() => answers.close())
-  await deleteRelayCapturingStreams(connection)
-  let seq = 0
-  let refusals = 0
-  answers.subscribe(`${inboxPrefix}.>`, {
-    callback: (error, answer) => {
-      if (error) throw error
-      if (answer.string() === "nak") refusals += 1
-    },
-  })
-  await answers.flush()
+export function heldMail(session: string, post: NativePost) {
   const released: string[] = []
+  const give = (link: NativeLink, payload: string): void => {
+    const frame = link.give(session, payload, {}, () => {
+      if (!frame.isGivenBack()) return
+      setTimeout(() => {
+        if (link.isReady) give(link, payload)
+      }, GIVEN_AGAIN_MS)
+    })
+  }
+  const release = async (id: string, payload: string): Promise<void> => {
+    released.push(id)
+    give(await post.opened(session), payload)
+  }
   return {
     released,
-    refusals: () => refusals,
     hold(
       message: PersonMessage,
       mode: "steer" | "aside" | "btw" = "steer",
       issue: boolean | string = false,
       target?: string,
     ) {
-      const payload = new TextEncoder().encode(
-        dispatchEnvelope(session, message, mode, issue, target),
-      )
-      return {
-        async release() {
-          released.push(message.id)
-          await sendRelayFrame({
-            connection,
-            newHeaders: headers,
-            sessionID: session,
-            subject: `notifications.agent.${session}`,
-            payload,
-            seq: ++seq,
-          })
-        },
-      }
+      const payload = dispatchEnvelope(session, message, mode, issue, target)
+      return { release: () => release(message.id, payload) }
     },
     async send(body: string) {
       const id = randomUUID()
-      released.push(id)
-      await sendRelayFrame({
-        connection,
-        newHeaders: headers,
-        sessionID: session,
-        subject: `notifications.agent.${session}`,
-        payload: new TextEncoder().encode(
-          JSON.stringify({
-            dedupe_key: `agent-${id}`,
-            event_id: `agent-${id}`,
-            issued_at: Date.now(),
-            payload_summary: body,
-            source: "agent",
-            source_session: "real-reference-peer",
-            topic: `notifications.agent.${session}`,
-          }),
-        ),
-        seq: ++seq,
-      })
+      await release(
+        id,
+        JSON.stringify({
+          dedupe_key: `agent-${id}`,
+          event_id: `agent-${id}`,
+          issued_at: Date.now(),
+          payload_summary: body,
+          source: "agent",
+          source_session: "real-reference-peer",
+          topic: `notifications.agent.${session}`,
+        }),
+      )
     },
   }
 }

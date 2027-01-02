@@ -107,16 +107,12 @@ test("bin/dispatch started by a relative path from the plugin's directory runs u
   })
 }, 30_000)
 
-test.each([
-  { path: "native", other: "relay" },
-  { path: "relay", other: "native" },
-] as const)("the built channel server dials the $path server as its token says", async (row) => {
+test("the built channel server dials the server of Envoy's native path", async () => {
   useRowGuard(30_000)
   const entry = join(copy, "dist", "envoy-channel.js")
-  const answer = { envoy_path: row.path === "native" ? "native" : "legacy" }
+  const answer = { envoy_path: "native" }
   await withPathsServer({ entry, answer, hasNativeServer: true }, async (session) => {
-    await session.untilServed("the dial", () => session[row.path].connects.length > 0)
-    expect(session[row.other].connects).toEqual([])
+    await session.untilServed("the dial", () => session.native.connects.length > 0)
   })
 })
 

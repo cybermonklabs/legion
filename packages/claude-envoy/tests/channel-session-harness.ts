@@ -409,7 +409,7 @@ export function recordingClient(calls: string[], overrides: Partial<FakeClient> 
   }
 }
 
-const noMod = () =>
+export const noMod = () =>
   modSession({
     link: {
       connected: () => false,

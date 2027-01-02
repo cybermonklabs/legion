@@ -1,11 +1,8 @@
 import { rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { pathGrant } from "@legion/envoy-client/test/native-modules"
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
-import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
@@ -22,12 +19,11 @@ const LOADED = /^native module (\S+)$/gm
 
 export interface PathsServer {
   readonly asked: readonly (string | null)[]
-  readonly relay: FakeNatsServer
   readonly native: FakeNatsServer
   readonly modules: () => readonly string[]
+  readonly stderr: () => string
   readonly told: () => readonly string[]
   readonly untilServed: (what: string, probe: () => boolean | Promise<boolean>) => Promise<void>
-  readonly untilOnRelay: () => Promise<void>
 }
 
 export async function withPathsServer(
@@ -54,18 +50,10 @@ export async function withPathsServer(
     port: 0,
     hostname: loopbackHost(),
     async fetch(request) {
-      if (request.method === "DELETE") return new Response(null, { status: 200 })
-      if (new URL(request.url).pathname !== "/v1/interests/subscribe") {
-        return Response.json({ error: "not found" }, { status: 404 })
-      }
-      const read = await readStandinBody(request)
-      if (read.refusal !== undefined) return read.refusal
-      const { session_id, topics } = read.body as { session_id: string; topics: string[] }
-      const delivery = consumerDelivery(session_id)
-      return Response.json({ session_id, machine_id: "test", dir: "/tmp", topics, delivery })
+      await request.text()
+      return Response.json({ error: "not found" }, { status: 404 })
     },
   })
-  const relay = new FakeNatsServer({ nonce: "fake-nonce" })
   const native = new FakeNatsServer({ nonce: "fake-nonce" })
   const directory = await modSocketScratch("claude-envoy-paths-")
   const tokenFile = join(directory, "projected-token")
@@ -78,7 +66,6 @@ export async function withPathsServer(
     env: {
       PATH: process.env["PATH"] ?? "",
       HOME: directory,
-      ENVOY_NATS_URL: relay.url,
       ...(server.hasNativeServer === true ? { ENVOY_NATIVE_NATS_URL: native.url } : {}),
       ...(server.isLinkedLate === true ? { [MOD_POLL_HOLD_VARIABLE]: "250" } : {}),
       ENVOY_URL: listener.url.origin,
@@ -135,15 +122,11 @@ export async function withPathsServer(
     try {
       await run({
         asked,
-        relay,
         native,
         modules: () => [...stderr.matchAll(LOADED)].map(([, module = ""]) => module),
+        stderr: () => stderr,
         told: () => mod.madeOf("session.message").map(({ message }) => message.text),
         untilServed,
-        untilOnRelay: () =>
-          untilServed("the session's relay to open", () =>
-            relay.subscribed.includes(deliverSubject(SESSION)),
-          ),
       })
     } finally {
       await mod.stop()
@@ -152,7 +135,7 @@ export async function withPathsServer(
     await client.close().catch(() => undefined)
     listener.stop(true)
     tokens.stop(true)
-    await Promise.all([relay.stop(), native.stop()])
+    await native.stop()
     await rm(directory, { recursive: true, force: true })
   }
 }

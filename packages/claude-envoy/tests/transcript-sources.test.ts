@@ -22,7 +22,7 @@ import {
   statedSources,
 } from "../src/transcript-sources"
 import { waitFor } from "./channel-session-harness"
-import { type ReopenServer, startReopenServer, startSessionMod } from "./reopen-server"
+import { type NativeServer, startNativeServer, startSessionMod } from "./native-server"
 import { rowReleases } from "./row-release"
 import {
   expectStated,
@@ -90,18 +90,17 @@ async function claudeHome(name: string) {
     )
     await writeRows(transcript, rows)
   }
-  const serve = async (session: string, pod?: string): Promise<ReopenServer> => {
-    const run = await startReopenServer({
-      sessionId: pod ?? session,
+  const serve = async (session: string): Promise<NativeServer> => {
+    const run = await startNativeServer({
+      host: "claude",
       env: (stateDirectory) => ({
         CLAUDE_CODE_SESSION_ID: session,
         CLAUDE_CONFIG_DIR: config,
         CLAUDE_PLUGIN_DATA: stateDirectory,
-        ...(pod === undefined ? {} : { ENVOY_SESSION_ID: pod }),
       }),
       releases,
     })
-    const { mod } = await startSessionMod(run, session)
+    const mod = await startSessionMod(run, session)
     releases.push(mod.stop)
     return run
   }
@@ -109,7 +108,7 @@ async function claudeHome(name: string) {
 }
 
 test.each(["2.1.311", "2.1.358"])(
-  "a Claude Code %s session names every session that its transcript comes from, in its registration and in each answer",
+  "a Claude Code %s session names every session that its transcript comes from, in each answer and frame",
   async (version) => {
     const { begin, serve, starts } = await claudeHome(`claude/forks-${version}.json`)
     const [first, fork, branch] = starts
@@ -129,11 +128,6 @@ test.each(["2.1.311", "2.1.358"])(
       sessions: [fork.session_id, first.session_id],
     }
     await begin(branch, { pluginData: forked.stateDirectory })
-    await waitFor(
-      async () => forked.sessions.includes(branch.session_id),
-      "the running server to take the session that /branch began",
-      forked.state,
-    )
     await expectStated(forked, branch.session_id, chain)
 
     await begin({ ...branch, source: "resume" }, { argv: ["--resume", branch.session_id] })
@@ -1120,15 +1114,15 @@ test("the hook removes a kept list whose transcript is gone for 30 days, and no 
 })
 
 test("a Claude Code transcript that goes on under another Envoy session names the one it was served as", async () => {
-  const { begin, serve, starts } = await claudeHome("claude/forks-2.1.358.json")
+  const { begin, config, starts } = await claudeHome("claude/forks-2.1.358.json")
   const [first] = starts
 
   await begin(first, { argv: first.argv.slice(1), pod: "pod-before" })
-  await expectStated(await serve(first.session_id, "pod-before"), "pod-before", { kind: "none" })
+  expect(claudeTranscriptSources(config)(first.session_id, "pod-before")).toEqual({ kind: "none" })
 
   const resumed = { argv: ["--resume", first.session_id], pod: "pod-after" }
   await begin({ ...first, source: "resume" }, resumed)
-  await expectStated(await serve(first.session_id, "pod-after"), "pod-after", {
+  expect(claudeTranscriptSources(config)(first.session_id, "pod-after")).toEqual({
     kind: "sessions",
     sessions: ["pod-before"],
   })

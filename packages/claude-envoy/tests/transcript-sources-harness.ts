@@ -1,12 +1,9 @@
 import { expect } from "bun:test"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-import { isDeepStrictEqual } from "node:util"
 import {
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_PROTOCOL,
-  agentStreamControlSubject,
-  agentStreamFramesSubject,
   type TranscriptSources,
 } from "@legion/contracts"
 import { settled } from "@legion/test-fixtures/wait"
@@ -16,8 +13,7 @@ import {
   statedSources,
   type TranscriptStart,
 } from "../src/transcript-sources"
-import { waitFor } from "./channel-session-harness"
-import type { ReopenServer } from "./reopen-server"
+import { answerOf, type NativeServer, openedFor, whileServing } from "./native-server"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const hooks = resolve(import.meta.dir, "..", "hooks")
@@ -58,56 +54,34 @@ export async function runHook(
 }
 
 export async function expectStated(
-  run: ReopenServer,
+  run: NativeServer,
   session: string,
   sources: TranscriptSources,
 ): Promise<void> {
-  const { broker, state } = run
-  const control = agentStreamControlSubject(session)
-  await waitFor(
-    async () => broker.subscribed.includes(control),
-    "the live view's control subject",
-    state,
+  await openedFor(run, session)
+  const replay = await answerOf(run, session, { type: "replay", v: AGENT_STREAM_PROTOCOL })
+  await run.native.call(
+    "order",
+    session,
+    JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }),
   )
-  await waitFor(
-    async () =>
-      isDeepStrictEqual(
-        run.registrations.findLast((body) => body["session_id"] === session)?.[
-          "transcript_sources"
-        ],
-        sources,
-      ),
-    `a registration of ${session} that states ${JSON.stringify(sources)}`,
-    state,
-  )
-  const frames = () =>
-    broker.published
-      .filter(({ subject }) => subject === agentStreamFramesSubject(session))
-      .map(({ payload }) => JSON.parse(payload))
-  const ask = async (request: object, reply: string) => {
-    const answers = () => broker.published.filter(({ subject }) => subject === reply)
-    await waitFor(
-      async () => {
-        broker.deliver(control, JSON.stringify({ v: AGENT_STREAM_PROTOCOL, ...request }), reply)
-        return answers().length > 0
-      },
-      `the answer on ${reply}`,
-      state,
-    )
-    return JSON.parse(answers()[0]?.payload ?? "null")
-  }
-  broker.deliver(control, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
-  const replay = await ask({ type: "replay" }, `_INBOX.replay-${session}`)
-  const history = await ask(
-    { before: AGENT_STREAM_HISTORY_PROBE, type: "history" },
-    `_INBOX.history-${session}`,
-  )
-  await waitFor(async () => frames().length > 0, "a frame of the session's state", state)
+  const history = await answerOf(run, session, {
+    before: AGENT_STREAM_HISTORY_PROBE,
+    type: "history",
+    v: AGENT_STREAM_PROTOCOL,
+  })
+  let frames: readonly string[] = []
+  await whileServing(run, "a frame of the session's state", async () => {
+    frames = await run.native.call("frames", session)
+    return frames.length > 0
+  })
 
-  expect(replay.transcriptSources).toEqual(sources)
-  expect(history.transcriptSources).toEqual(sources)
+  expect(replay["transcriptSources"]).toEqual(sources)
+  expect(history["transcriptSources"]).toEqual(sources)
   const rowKinds = ["message", "tool-result", "conversation-cleared"]
-  const stateFrames = frames().filter(({ kind }) => !rowKinds.includes(kind))
+  const stateFrames = frames
+    .map((frame) => JSON.parse(frame))
+    .filter(({ kind }) => !rowKinds.includes(kind))
   expect(stateFrames).not.toBeEmpty()
   for (const frame of stateFrames) expect(frame.transcriptSources).toEqual(sources)
 }

@@ -5,18 +5,6 @@
     "2 * TRADE_ATTEMPT_MS",
     60000
   ],
-  [
-    "packages/claude-envoy/tests/agent-stream-reply-grant.test.ts",
-    "hook",
-    "NATS_START_HOOK_MS",
-    510000
-  ],
-  [
-    "packages/claude-envoy/tests/agent-stream-reply-grant.test.ts",
-    "hook",
-    "NATS_STOP_HOOK_MS",
-    310000
-  ],
   ["packages/claude-envoy/tests/answers-hook.test.ts", "row", "timeout", 60000],
   ["packages/claude-envoy/tests/channel-fatal-exit.test.ts", "default", "ROW_GUARD_MS", 120000],
   [
@@ -25,8 +13,6 @@
     "DIAL_TIMEOUT_MS + 1_000 + ROW_GUARD_MS",
     131000
   ],
-  ["packages/claude-envoy/tests/channel-relay.test.ts", "default", "HANG_GUARD_MS", 120000],
-  ["packages/claude-envoy/tests/codex-reopen.test.ts", "row", "ROW_TIMEOUT_MS", 600000],
   ["packages/claude-envoy/tests/codex-shared.test.ts", "default", "ROW_TIMEOUT_MS", 600000],
   [
     "packages/claude-envoy/tests/envoy-channel-lifecycle.test.ts",
@@ -41,14 +27,7 @@
     600000
   ],
   ["packages/claude-envoy/tests/envoy-channel-mcp.test.ts", "row", "ROW_TIMEOUT_MS", 600000],
-  ["packages/claude-envoy/tests/envoy-channel-reopen.test.ts", "row", "ROW_TIMEOUT_MS", 600000],
   ["packages/claude-envoy/tests/envoy-channel-server.test.ts", "default", "ROW_GUARD_MS", 120000],
-  [
-    "packages/claude-envoy/tests/envoy-channel-start-reopen.test.ts",
-    "row",
-    "ROW_TIMEOUT_MS",
-    600000
-  ],
   ["packages/claude-envoy/tests/envoy-channel-stop-gates.test.ts", "row", "ROW_TIMEOUT_MS", 600000],
   ["packages/claude-envoy/tests/envoy-send-url.test.ts", "default", "ROW_GUARD_MS", 120000],
   ["packages/claude-envoy/tests/legion-claim.test.ts", "default", "HANG_GUARD_MS", 120000],
@@ -801,18 +780,6 @@
     65000
   ],
   ["packages/envoy-client/src/__tests__/secret-file.test.ts", "default", "HANG_GUARD_MS", 120000],
-  [
-    "packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
-    "hook",
-    "NATS_START_HOOK_MS",
-    510000
-  ],
-  [
-    "packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
-    "hook",
-    "STOP_HOOK_MS",
-    315000
-  ],
   [
     "packages/envoy-client/src/__tests__/session-settings.test.ts",
     "default",

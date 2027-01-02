@@ -3,17 +3,14 @@ import { mkdir, rm, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
-  agentStreamControlSubject,
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled } from "@legion/test-fixtures/wait"
 import { codexSources } from "../src/codex/codex-transcript-sources"
 import { readKeptSourcesSync, statedSources } from "../src/transcript-sources"
-import { waitFor } from "./channel-session-harness"
 import type { HistoryBase } from "./codex-record-fixture"
-import { type ReopenServer, startReopenServer } from "./reopen-server"
+import { answerOf, type NativeServer, openedFor, startNativeServer, whileServing } from "./native-server"
 import { rowReleases } from "./row-release"
 import {
   expectStated,
@@ -95,21 +92,20 @@ async function codexHome(version: string) {
       },
       { CODEX_HOME: home, HOME: stateDirectory, PLUGIN_DATA: stateDirectory, ...env },
     )
-  const serve = async (start: CodexStart): Promise<ReopenServer> => {
+  const serve = async (start: CodexStart): Promise<NativeServer> => {
     await writeRows(rolloutOf(start), rollouts[start.rollout] ?? [])
-    return startReopenServer({
-      args: ["--host", "codex"],
+    return await startNativeServer({
+      host: "codex",
       env: (stateDirectory) => ({ CODEX_HOME: home, PLUGIN_DATA: stateDirectory }),
       prepare: (stateDirectory) => begin(start, stateDirectory),
       releases,
-      sessionId: start.session_id,
     })
   }
   return { begin, home, rolloutOf, rollouts, serve, starts }
 }
 
 test.each(["0.171.0", "0.180.0"])(
-  "a Codex %s session names every session that its transcript comes from, in its registration and in each answer",
+  "a Codex %s session names every session that its transcript comes from, in each answer and frame",
   async (version) => {
     const { begin, rolloutOf, serve, starts } = await codexHome(version)
     const [first, fork, second, , resumed] = starts
@@ -545,7 +541,7 @@ test("a Codex fork whose parent cannot tell, or to which its client gave words b
   expect(await begun(fork, [head, ...rows])).toEqual(named)
 })
 
-test("a Codex pod speaks for the rollout that its live view follows, also where a new thread comes as the server starts", async () => {
+test("a Codex pod speaks for the rollout that its live view follows, also where a new thread comes before its path opens", async () => {
   const { begin, home, rolloutOf, rollouts, starts } = await codexHome("0.180.0")
   const [first] = starts
   const [header] = (first && rollouts[first.rollout]) ?? []
@@ -601,15 +597,8 @@ plugin({
   if (/\s/.test(preload)) throw new Error("the record observer's preload path has whitespace")
   await writeRows(rolloutOf(first), [header, TURN])
   await writeRows(rolloutOf(next), [changed(header, { id }), TURN])
-  const control = agentStreamControlSubject(pod)
-  const answers: TranscriptSources[] = []
-  const completed = Promise.withResolvers<void>()
-  void completed.promise.catch(() => undefined)
-  let failed: { readonly error: unknown } | undefined
-  let asked = false
-  let stateOf = (): string => ""
-  const run = await startReopenServer({
-    args: ["--host", "codex"],
+  const run = await startNativeServer({
+    host: "codex",
     env: (stateDirectory) => ({
       ...env,
       CODEX_ENVOY_POD_REGISTRATION_PID: String(process.pid),
@@ -617,77 +606,29 @@ plugin({
       BUN_OPTIONS: `--preload=${preload}`,
       PLUGIN_DATA: stateDirectory,
     }),
-    waitForStart: (what, probe) =>
-      waitFor(async () => {
-        if (failed !== undefined) throw failed.error
-        return probe()
-      }, what),
-    onRequest: async (_method, path, broker) => {
-      if (path !== "/v1/interests/subscribe") return
-      if (asked) return completed.promise
-      asked = true
-      try {
-        await waitFor(
-          async () => Bun.file(installed).exists(),
-          "the server to install its real record watcher",
-          () => "",
-        )
-        await waitFor(
-          async () => broker.subscribed.includes(control),
-          "the live view's control subject",
-          () => "",
-        )
-        for (const phase of ["before", "after"] as const) {
-          if (phase === "after") {
-            await begin(next, stateOf(), env)
-            await waitFor(
-              async () => Bun.file(observed).size > 0,
-              "the record watcher to finish taking the next thread while registration is held",
-              () => "",
-            )
-            expect(await Bun.file(observed).text()).toBe(id)
-          }
-          const reply = `_INBOX.starting-${phase}`
-          const request = JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL })
-          broker.deliver(control, request, reply)
-          await waitFor(
-            async () => broker.published.some(({ subject }) => subject === reply),
-            `the starting thread's replay on ${reply}`,
-            () => "",
-          )
-          const answer = broker.published.find(({ subject }) => subject === reply)
-          if (answer === undefined) throw new Error(`the replay on ${reply} disappeared`)
-          answers.push(JSON.parse(answer.payload).transcriptSources)
-        }
-        completed.resolve()
-      } catch (error) {
-        failed = { error }
-        completed.reject(error)
-        throw error
-      }
-    },
-    prepare: async (stateDirectory) => {
-      stateOf = () => stateDirectory
-      await begin({ ...first, source: "resume" }, stateDirectory, env)
-    },
+    prepare: (stateDirectory) => begin({ ...first, source: "resume" }, stateDirectory, env),
     releases,
-    sessionId: pod,
   })
-  await settled("both source replays while the startup registration is held", completed.promise)
+  await run.native.call("holdTokens")
+  await whileServing(run, "the server to install its real record watcher", () =>
+    Bun.file(installed).exists(),
+  )
+  await begin(next, run.stateDirectory, env)
+  await whileServing(
+    run,
+    "the record watcher to take the next thread",
+    async () => Bun.file(observed).size > 0,
+  )
+  expect(await Bun.file(observed).text()).toBe(id)
+  await run.native.call("releaseTokens")
+  await openedFor(run, pod)
   expect(readKeptSourcesSync(rolloutOf(next))?.complete).toBe(true)
-  expect(answers).toEqual([
-    { kind: "incomplete", sessions: [] },
-    { kind: "incomplete", sessions: [] },
-  ])
-  await waitFor(
-    async () => {
-      const reply = "_INBOX.started"
-      const request = JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL })
-      run.broker.deliver(control, request, reply)
-      const answer = run.broker.published.findLast(({ subject }) => subject === reply)
-      return JSON.parse(answer?.payload ?? "{}").transcriptSources?.kind === "none"
-    },
+  await whileServing(
+    run,
     "the statement of the new thread, once the live view follows it",
-    run.state,
+    async () => {
+      const replay = await answerOf(run, pod, { type: "replay", v: AGENT_STREAM_PROTOCOL })
+      return (replay["transcriptSources"] as TranscriptSources).kind === "none"
+    },
   )
 })

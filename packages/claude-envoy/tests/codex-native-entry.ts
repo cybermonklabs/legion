@@ -12,6 +12,7 @@ import { pathToken } from "@legion/envoy-client/test/path-token"
 import type { GivenItem } from "@legion/envoy-client/test/stand-in-library"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { runCodexEnvoyServer, runCodexEnvoyStandby } from "../src/codex/codex-server"
+import { runEnvoyChannelServer } from "../src/envoy-channel-server"
 import { exitProcess } from "../src/process-exit"
 import { StandInLibrary } from "./stand-in-library"
 import { askAllTheTime, WatchedService } from "./watched-service"
@@ -23,6 +24,7 @@ type MailNotice = Parameters<SessionMailOpening["host"]["tellSession"]>[0]
 export interface NativeSettings {
   readonly path: "native" | "legacy"
   readonly events?: string
+  readonly calls?: string
 }
 
 export interface NativeEvent {
@@ -30,6 +32,7 @@ export interface NativeEvent {
   readonly pid: number
   readonly process: string
   readonly session: string
+  readonly capabilities?: readonly string[]
   readonly dir?: string
   readonly plugin?: string
   readonly title?: string
@@ -130,6 +133,18 @@ const calls = {
       },
     })
   },
+  async ask(session: string, order: string): Promise<string> {
+    const answered = Promise.withResolvers<string>()
+    libraryOf(session).order(new TextEncoder().encode(order), (answer) => {
+      answered.resolve(new TextDecoder().decode(answer))
+      return true
+    })
+    return await answered.promise
+  },
+  async order(session: string, order: string): Promise<void> {
+    libraryOf(session).order(new TextEncoder().encode(order), undefined)
+  },
+  frames: async (session: string): Promise<readonly string[]> => libraryOf(session).frames,
   takeOff: (session: string, topic: string): Promise<void> =>
     libraryOf(session).save({ takenOff: [{ topic, reason: "not_allowed" }] }),
   async holdClose(session: string): Promise<void> {
@@ -207,8 +222,8 @@ const build: NativeBuild = {
     libraries.push(library)
     const { session, process } = opening
     queueMicrotask(() => {
-      const { dir, plugin, title } = opening.presence()
-      note({ kind: "opened", process, session, dir, plugin, title })
+      const { capabilities, dir, plugin, title } = opening.presence()
+      note({ kind: "opened", process, session, capabilities, dir, plugin, title })
     })
     return library
   },
@@ -234,17 +249,25 @@ const build: NativeBuild = {
   },
 }
 
+function take({ id, name, args }: NativeCall, answer: (said: NativeAnswer) => void): void {
+  const run = calls[name] as (...given: readonly unknown[]) => Promise<unknown>
+  run(...args).then(
+    (value) => answer({ id, value }),
+    (error: unknown) => answer({ id, error: messageFor(error) }),
+  )
+}
+
 function takeCalls(): void {
-  process.on("message", (message) => {
-    const { id, name, args } = message as NativeCall
-    const run = calls[name] as (...given: readonly unknown[]) => Promise<unknown>
+  if (settings.calls === undefined) {
     const answer = (said: NativeAnswer): void => void process.send?.(said)
-    run(...args).then(
-      (value) => answer({ id, value }),
-      (error: unknown) => answer({ id, error: messageFor(error) }),
-    )
-  })
-  process.send?.({ id: 0 } satisfies NativeAnswer)
+    process.on("message", (message) => take(message as NativeCall, answer))
+    answer({ id: 0 })
+    return
+  }
+  const socket = new WebSocket(settings.calls)
+  const answer = (said: NativeAnswer): void => socket.send(JSON.stringify(said))
+  socket.addEventListener("open", () => answer({ id: 0 }))
+  socket.addEventListener("message", ({ data }) => take(JSON.parse(String(data)), answer))
 }
 
 const args = process.argv.slice(2)
@@ -253,10 +276,10 @@ try {
     await runCodexEnvoyStandby(Number(args[1]), args[2] ?? "", args[3] === "--from-hook", build)
   } else {
     takeCalls()
-    await runCodexEnvoyServer(build)
+    await (args[0] === "--claude" ? runEnvoyChannelServer : runCodexEnvoyServer)(build)
   }
   await exitProcess(0)
 } catch (error) {
-  process.stderr.write(`Codex native test server failed: ${messageFor(error)}\n`)
+  process.stderr.write(`Native test server failed: ${messageFor(error)}\n`)
   await exitProcess(1)
 }

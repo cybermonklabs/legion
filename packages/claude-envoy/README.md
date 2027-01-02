@@ -759,8 +759,7 @@ Bazel and the worker image both use those pinned npm `dist.integrity` values.
 `bun_test_codex` also supplies `LEGION_TEST_CODEX` to the role server test for parent approval and delegated caller refusal.
 The tool controls `//bazel/tools:tool_codex_test` and `//bazel/tools:tool_codex_x86_64_test` use the same variable.
 Without `LEGION_TEST_CODEX`, the two real plugin test files fail on GitHub Actions and skip in a local run.
-Their reference cases also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
-The SessionStart/inbox, side-question and Stop rows need neither.
+The cases that deliver a message (`over NATS`) run the built plugin with a stand-in for the library of Envoy's native path, so they need no NATS server.
 Run both files with the guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
 
 ```bash
@@ -1724,20 +1723,7 @@ at startup, on `--resume`, after `/compact` and in a subagent. It skips without 
 except on GitHub Actions, where `bun_test_alone`'s declared `claude` tool (`bazel/tools/defs.bzl`)
 names the pin.
 
-The reference cases (`real references: …`) need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
-The startup, resume, compaction and subagent cases need neither.
-The Legion bridge case also needs `LEGION_TEST_LEGION` to name a `legion` built from this checkout: the one installed in the machine's image is not this checkout's.
-Without the variable only that case skips; a value that resolves to no executable fails the file.
-
-`tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
-with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
-directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
-`(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
-set as the target sets it: that script is the command of `//packages/claude-envoy:bun_test_stall`,
-which CI runs in the `test-arm64` leg after that leg's prepare step has built natsd and the
-listener once and set `LEGION_ENVOY_STACK_BIN` to their directory, with the one guard of that
-command, its `--timeout`, under the target's `deadline = 900`, and the row-deadline preload,
-where a bare `bun test` of the file gets Bun's 5 s.
+The cases that deliver a message (`over NATS`) run the built plugin with a stand-in for the library of Envoy's native path, so they need no NATS server.
 
 To run `tests/answers-claude.test.ts` locally:
 

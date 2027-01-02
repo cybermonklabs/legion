@@ -29,6 +29,7 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { type CodexTranscriptEvent, transcriptReader } from "../src/codex/codex-transcript"
 import { readForkedFrom, readSessionHandoff } from "../src/session-identity"
 import { recordedTakes } from "./codex-recorded-takes"
+import { nativePost } from "./native-post"
 import { buildPlugin } from "./plugin-build"
 import {
   type Cleanup,
@@ -36,7 +37,7 @@ import {
   expectReference,
   fileContaining,
   HELD_ROLE,
-  heldRelay,
+  heldMail,
   ISSUE,
   messageItem,
   newestReference,
@@ -46,7 +47,6 @@ import {
   providerTexts,
   recordedReferenceScenario,
   recordReferenceEvidence,
-  referenceNats,
   referenceRoutes,
 } from "./real-answers-harness"
 
@@ -105,6 +105,7 @@ function codexTests(group: "exec" | "terminal"): void {
   let respond:
     | ((body: ModelRequest) => Promise<Record<string, unknown>[]> | Record<string, unknown>[])
     | undefined
+  const post = nativePost(false)
   const cleanup: Cleanup = []
   afterEach(async () => {
     respond = undefined
@@ -228,6 +229,7 @@ function codexTests(group: "exec" | "terminal"): void {
     const manifest = join(pluginDir, ".codex-plugin", "plugin.json")
     if (released === undefined) {
       buildPlugin(pluginDir, "--codex-out")
+      post.standIn(pluginDir, "codex")
       const launcher = join(import.meta.dir, "real-answers-process.ts")
       const definition = JSON.parse(readFileSync(manifest, "utf8"))
       definition.mcpServers.envoy.args.unshift(launcher, processLog)
@@ -598,8 +600,6 @@ function codexTests(group: "exec" | "terminal"): void {
   }
 
   describe("over NATS", () => {
-    const natsUrl = referenceNats(false)
-
     async function realSetUp() {
       const directory = join(root, `reference-${randomUUID()}`)
       mkdirSync(directory, { recursive: true })
@@ -617,13 +617,14 @@ function codexTests(group: "exec" | "terminal"): void {
           envoy: {
             enabled: true,
             url: listener.url.origin,
-            natsUrls: [natsUrl()],
           },
           dispatch: { enabled: true, serverUrl: listener.url.origin, token: fixtureSecret("dsp") },
         }),
       )
       const env = {
         ...environment(),
+        ...post.env(),
+        ENVOY_URL: listener.url.origin,
         XDG_CONFIG_HOME: config,
         DISPATCH_STATE_DIR: join(directory, "dispatch-state"),
       }
@@ -890,9 +891,9 @@ function codexTests(group: "exec" | "terminal"): void {
         afterExcluded.delete(send.id)
         afterExcluded.delete(card.id)
         setup.routes.register(send)
-        const relay = await heldRelay(setup.session, cleanup, natsUrl())
-        const sendFrame = relay.hold(send)
-        const cardFrame = relay.hold(card, "steer", recorded?.cardIssue ?? true)
+        const mail = heldMail(setup.session, post)
+        const sendFrame = mail.hold(send)
+        const cardFrame = mail.hold(card, "steer", recorded?.cardIssue ?? true)
         const firstReply = Promise.withResolvers<Record<string, unknown>[]>()
         const secondReply = Promise.withResolvers<Record<string, unknown>[]>()
         const lastReply = Promise.withResolvers<Record<string, unknown>[]>()
@@ -910,7 +911,7 @@ function codexTests(group: "exec" | "terminal"): void {
           "Codex's first resumed provider payload",
           () => requests[resumed.from],
         )
-        expect(relay.released).toEqual([])
+        expect(mail.released).toEqual([])
         await sendFrame.release()
         await cardFrame.release()
         const sendName = await waitingItem(setup.session, send.id)
@@ -998,8 +999,8 @@ function codexTests(group: "exec" | "terminal"): void {
         const beforeExcluded = recorded?.pending ?? new Set([role.id])
         const afterExcluded = new Set(beforeExcluded)
         afterExcluded.delete(role.id)
-        const relay = await heldRelay(setup.session, cleanup, natsUrl())
-        const roleFrame = relay.hold(
+        const mail = heldMail(setup.session, post)
+        const roleFrame = mail.hold(
           role,
           "steer",
           recorded?.roleIssue ?? ISSUE.key,
@@ -1020,7 +1021,7 @@ function codexTests(group: "exec" | "terminal"): void {
           "Codex's first resumed provider payload",
           () => requests[resumed.from],
         )
-        expect(relay.released).toEqual([])
+        expect(mail.released).toEqual([])
         await roleFrame.release()
         const roleName = await waitingItem(setup.session, role.id)
         firstReply.resolve(tool("echo role-card-tool", "role-card"))
@@ -1093,7 +1094,7 @@ function codexTests(group: "exec" | "terminal"): void {
         setup.routes.items = items
         setup.routes.register(aside, "aside")
         setup.routes.register(command)
-        const relay = await heldRelay(setup.session, cleanup, natsUrl())
+        const mail = heldMail(setup.session, post)
         const held = Promise.withResolvers<Record<string, unknown>[]>()
         const afterTool = Promise.withResolvers<Record<string, unknown>[]>()
         cleanup.push(async () => {
@@ -1105,7 +1106,7 @@ function codexTests(group: "exec" | "terminal"): void {
         const running = setup.start("Hold the Aside running turn.", true)
         await running.record()
         await until("the running Codex provider payload", () => requests[running.from])
-        await relay.hold(aside, "aside").release()
+        await mail.hold(aside, "aside").release()
         const name = await waitingItem(setup.session, aside.id)
         held.resolve(tool("echo aside-tool", "aside"))
         await takesRecorded(setup.session, aside)
@@ -1128,7 +1129,7 @@ function codexTests(group: "exec" | "terminal"): void {
         const sideTurn = setup.start("Hold the side-reply turn.", true)
         await sideTurn.record()
         await until("the side-reply parent request", () => requests[sideTurn.from])
-        await relay.hold(command).release()
+        await mail.hold(command).release()
         await until("Codex's real final command refusal", () =>
           setup.routes.requests.find(
             (request) =>
@@ -1136,7 +1137,7 @@ function codexTests(group: "exec" | "terminal"): void {
               request.body["command_outcome"] === "refused",
           ),
         )
-        await relay.hold(btw, "btw").release()
+        await mail.hold(btw, "btw").release()
         await until("Codex's actual BTW answer posted", () =>
           setup.routes.requests.find(
             (request) =>
@@ -1180,7 +1181,7 @@ function codexTests(group: "exec" | "terminal"): void {
         setup.routes.items = items
         setup.routes.register(idle)
         setup.routes.register(swept)
-        const relay = await heldRelay(setup.session, cleanup, natsUrl())
+        const mail = heldMail(setup.session, post)
         const idleReply = Promise.withResolvers<Record<string, unknown>[]>()
         cleanup.push(async () => {
           idleReply.resolve(answer({ input: [] }))
@@ -1193,7 +1194,7 @@ function codexTests(group: "exec" | "terminal"): void {
           }
           return answer({ input: [] })
         }
-        await relay.hold(idle).release()
+        await mail.hold(idle).release()
         const idleRequest = await until("the idle codex queue user's real provider payload", () =>
           requests
             .slice(from + 1)
@@ -1205,7 +1206,7 @@ function codexTests(group: "exec" | "terminal"): void {
             .flatMap((line) => readLine(line))
             .find((event) => takeOf(event, idle.body)),
         )
-        await relay.hold(swept).release()
+        await mail.hold(swept).release()
         const sweptName = await waitingItem(setup.session, swept.id)
         idleReply.resolve(answer({ input: [] }))
         const sweptRequest = await until("the swept queue user's real provider payload", () =>
@@ -1259,9 +1260,9 @@ function codexTests(group: "exec" | "terminal"): void {
           work,
           "Establish the idle terminal.",
         ])
-        const relay = await heldRelay(setup.session, cleanup, natsUrl())
+        const mail = heldMail(setup.session, post)
         const firstBody = `CODEX-BEFORE-ARCHIVE-${randomUUID()}`
-        await relay.send(firstBody)
+        await mail.send(firstBody)
         await until("the Envoy turn before archiving ends in the rollout", async () => {
           running()
           let sawFirst = false
@@ -1278,7 +1279,7 @@ function codexTests(group: "exec" | "terminal"): void {
         const body = `CODEX-IDLE-${randomUUID()}`
         const from = requests.length
         const sentAt = performance.now()
-        await relay.send(body)
+        await mail.send(body)
         const woke = await withScreen(
           until("the idle terminal's turn with the Envoy message", () => {
             running()
@@ -1437,8 +1438,8 @@ function codexTests(group: "exec" | "terminal"): void {
         ]
         setup.routes.items = items
         setup.routes.register(send)
-        const relay = await heldRelay(setup.session, cleanup, natsUrl())
-        await relay.hold(send).release()
+        const mail = heldMail(setup.session, post)
+        await mail.hold(send).release()
         const name = await waitingItem(setup.session, send.id)
         const events = (await readFile(record.transcript_path as string, "utf8"))
           .split("\n")
@@ -1497,11 +1498,11 @@ function codexTests(group: "exec" | "terminal"): void {
           "the concurrent-writer parent request",
           () => requests[running.from],
         )
-        const relay = await heldRelay(setup.session, cleanup, natsUrl())
-        await relay.hold(hookMessage).release()
+        const mail = heldMail(setup.session, post)
+        await mail.hold(hookMessage).release()
         const inboxName = await waitingItem(setup.session, hookMessage.id)
         const releaseAccept = setup.routes.holdAccept(serverMessage.id)
-        await relay.hold(serverMessage).release()
+        await mail.hold(serverMessage).release()
         await until("the MCP server's accept, after it recorded the attempt", () =>
           setup.routes.requests.find((request) =>
             request.path.endsWith(`/messages/${serverMessage.id}/deliveries/1/accept`),
@@ -1629,8 +1630,8 @@ function codexTests(group: "exec" | "terminal"): void {
         ]
         setup.routes.register(send)
         setup.routes.items = items
-        const relay = await heldRelay(setup.session, cleanup, natsUrl())
-        await relay.hold(send).release()
+        const mail = heldMail(setup.session, post)
+        await mail.hold(send).release()
         const inbox = await waitingItem(setup.session, send.id)
         held.resolve(tool("echo real-retention-take", "retention"))
         await takesRecorded(setup.session, send)
