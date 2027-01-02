@@ -3,7 +3,12 @@ import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { decideDelivery, type HandledIdentity, namesOf } from "@legion/envoy-client/host/identity"
+import {
+  decideDelivery,
+  type HandledIdentity,
+  namesOf,
+  postOf,
+} from "@legion/envoy-client/host/identity"
 import {
   computeLegacyTakeover,
   legacyCardIdentity,
@@ -17,6 +22,7 @@ import {
   hostRecord,
   type LegacyEvidence,
   type LegacySourcePosition,
+  type ProjectedCompletion,
   projectRecords,
   type RecordView,
   type RowReference,
@@ -101,12 +107,25 @@ export function personIdentity(
   }
 }
 
+function endsOf(view: RecordView, identity: HandledIdentity): readonly ProjectedCompletion[] {
+  return namesOf(identity).flatMap(({ rule, text }) =>
+    rule === "event" ? (view.completionsByName.get(text) ?? []) : [],
+  )
+}
+
 function hasStopEnd(view: RecordView, identity: HandledIdentity): boolean {
-  return namesOf(identity).some(({ rule, text }) => {
-    if (rule !== "event") return false
-    const ends = view.completionsByName.get(text) ?? []
-    return ends.some(({ outcome: { kind } }) => kind === "withdrawn" || kind === "stop-not-known")
-  })
+  return endsOf(view, identity).some(
+    ({ outcome: { kind } }) => kind === "withdrawn" || kind === "stop-not-known",
+  )
+}
+
+function isPostUnnamed(view: RecordView, identity: HandledIdentity): boolean {
+  const ends = endsOf(view, identity)
+  return (
+    identity.postId !== undefined &&
+    ends.length > 0 &&
+    ends.every(({ identity: end }) => postOf(end) === undefined && end.postId === undefined)
+  )
 }
 
 interface EarlierRow {
@@ -227,7 +246,8 @@ export async function takeOverClaudeRecords(options: {
     ): Promise<Exclude<HostRead<readonly HostRecord[]>, { kind: "absent" }>> => {
       const unhandled = rows.filter(
         ({ identity }) =>
-          decideDelivery(view, identity, undefined, now).kind !== "handled" &&
+          (decideDelivery(view, identity, undefined, now).kind !== "handled" ||
+            isPostUnnamed(view, identity)) &&
           !hasStopEnd(view, identity),
       )
       if (unhandled.length === 0) return { kind: "found", value: [] }
