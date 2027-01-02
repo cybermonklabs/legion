@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,7 +52,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	next.ask.EditedAt = timestamp(&editedAt)
 	if err := u.queueOpen(ctx, "reword", id, `
 		update asks set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
-		where id = $1 and state = 'open'
+		where id = $1 and state = '`+rows.StateOpen+`'
 	`, wording.Question, options, wording.Multiple, wording.Urgency, editedAt); err != nil {
 		return Ask{}, nil, err
 	}
