@@ -104,21 +104,30 @@ func (r *StoreWriterRig) DecisionKeep(t *testing.T, ctx context.Context) apitest
 		t.Fatalf("read the decision d1 of %s: found %t, %v", name, found, err)
 	}
 	return apitest.StoreWriter{
-		Name: "keepDecisionNode",
+		Name: "WriteDecisionKeep",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			{
-				Name: "the keeper's node", Order: apitest.NodeStep,
-				Hold: apitest.HoldNewNode, At: apitest.NodeWriteStatement,
-				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
-			},
-			{
-				Name: "the Keep's row", Order: apitest.ProjectionStep, Names: "the keeper's node",
-				Hold: holdTableWrites(r, "decision_keeps"), At: "insert into decision_keeps (",
-				Takes: []apitest.TableLock{{Table: "decision_keeps", Mode: apitest.RowExclusiveMode}},
+				Name: "the agreement", Order: apitest.ProjectionStep,
+				Hold: holdTableWrites(r, "agreements"), At: "with before as (select token_id, session, agreed_at from agreements",
+				Takes: []apitest.TableLock{{Table: "agreements", Mode: apitest.RowExclusiveMode}},
 			},
 			r.eventAppendStep(),
-			r.plainTupleAppendStep(),
+			{
+				Name: "the row that an older build reads", Order: apitest.ProjectionStep,
+				Hold: holdTableWrites(r, "decision_keeps"), At: "commit",
+				Takes: []apitest.TableLock{{Table: "decision_keeps", Mode: apitest.RowExclusiveMode}},
+			},
+			{
+				Name: "the links that an older build reads", Order: apitest.TupleStep, Caused: true,
+				Hold: holdTableWrites(r, "graph_tuples"), At: "commit",
+				Takes: []apitest.TableLock{{Table: "graph_tuples", Mode: apitest.RowExclusiveMode}},
+			},
+			{
+				Name: "the keeper's node", Order: apitest.NodeStep,
+				Hold: apitest.HoldNewNode, At: "commit",
+				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
+			},
 		},
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			login := r.fresh("lock-keeper")

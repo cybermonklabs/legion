@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -16,6 +17,7 @@ import {
   replayPendingTaskReports,
   taskReportWaitPublisher,
 } from "./legion-phase-ops";
+import type * as TaskReportStoreModule from "./task-report-store";
 import {
   type TaskReportIdentity,
   TaskReportStore,
@@ -61,7 +63,7 @@ function receiptFor(session: string) {
     commit,
     body,
     pull_request: pull,
-    status: "accepted",
+    status: "accepted" as const,
   };
 }
 
@@ -129,6 +131,7 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     restart: { now: () => clock, sleep },
   };
   return {
+    ops,
     sent,
     waits,
     told,
@@ -359,7 +362,7 @@ test("a refusal that comes after the call answered reaches the agent once, also 
   await expect(session.report()).rejects.toThrow("RUN_REPORT_CONFLICT: the run ended");
 });
 
-test("a refusal that no message can carry ends the wait, answers a repeat, and is told when the inbox is back", async () => {
+test("a delayed refusal notice leaves a resend pending until its receipt arrives", async () => {
   const session = reporting("ses_untold");
   await session.report();
   expect(taskReportWaits("ses_untold", "task-1")).toBe(true);
@@ -381,13 +384,97 @@ test("a refusal that no message can carry ends the wait, answers a repeat, and i
 
   session.inboxOpen(true);
   session.wake();
-  await until("the refused report to end", () => session.rows("refused_reports") === 1);
-  late.resolve(refused());
-  await settled("the last replay to end", replayed);
-  expect(session.told).toEqual([expect.stringContaining("RUN_REPORT_CONFLICT: the run ended")]);
+  await until("the refusal to be told", () => session.told.length > 0);
+  await setImmediate();
+  expect(session.rows("pending_reports")).toBe(1);
+  expect(session.rows("refused_reports")).toBe(0);
+  session.answers(() => Response.json(session.receipt));
+  late.reject(new Error("lost response"));
+  await settled("the last replay to release its caller", replayed);
+  await until("the resent report to settle", () => session.rows("settled_reports") === 1);
+  expect(session.told).toEqual([
+    expect.stringContaining("RUN_REPORT_CONFLICT: the run ended"),
+    expect.stringContaining("Dispatch took it"),
+  ]);
   expect(session.rows("pending_reports")).toBe(0);
   await session.replay();
-  expect(session.sent).toHaveLength(11);
+  expect(session.sent).toHaveLength(12);
+  expect(session.sent[11]).toEqual(session.sent[10]);
+});
+
+const MERGE_NOT_RECORDED = "Dispatch has not recorded the assigned pull request's merge yet";
+const notRecorded = () =>
+  Response.json({ code: "RUN_REPORT_CONFLICT", error: MERGE_NOT_RECORDED }, { status: 409 });
+
+function keptDecisions(session: ReturnType<typeof reporting>) {
+  const refusedKeys = new Set<string>();
+  let recorded = false;
+  session.answers(() => {
+    const key = session.sent.at(-1)?.key;
+    if (!key) throw new Error("The task report is missing its Idempotency-Key.");
+    if (recorded && !refusedKeys.has(key)) return Response.json(session.receipt);
+    refusedKeys.add(key);
+    return notRecorded();
+  });
+  return {
+    record() {
+      recorded = true;
+    },
+  };
+}
+
+test("two kept conflicts ask under three distinct keys with the same report body", async () => {
+  const session = reporting("ses_refused_then_recorded");
+  const dispatch = keptDecisions(session);
+  await expect(session.report()).rejects.toThrow(MERGE_NOT_RECORDED);
+  await expect(session.report()).rejects.toThrow(MERGE_NOT_RECORDED);
+  dispatch.record();
+
+  expect(await session.report()).toEqual(session.receipt);
+  expect(session.sent).toHaveLength(3);
+  expect(new Set(session.sent.map(({ body }) => body)).size).toBe(1);
+  expect(new Set(session.sent.map(({ key }) => key)).size).toBe(3);
+});
+
+test("a refusal told after the call answered leaves a repeat of the same report to ask again under a new key", async () => {
+  const session = reporting("ses_told_then_recorded");
+  expect(await session.report()).toMatchObject({ status: "pending" });
+  await session.holding();
+  const waited = session.sent.length;
+  const dispatch = keptDecisions(session);
+  session.wake();
+  await until("the refusal to be told", () => session.rows("refused_reports") === 1);
+  expect(session.told).toEqual([expect.stringContaining(MERGE_NOT_RECORDED)]);
+  await expect(session.report()).rejects.toThrow(MERGE_NOT_RECORDED);
+  dispatch.record();
+
+  expect(await session.report()).toEqual(session.receipt);
+  expect(session.sent).toHaveLength(waited + 3);
+  expect(session.sent.at(-1)?.body).toBe(session.sent[0]?.body);
+  expect(session.sent.at(-1)?.key).not.toBe(session.sent[0]?.key);
+  expect(session.sent.at(-1)?.key).not.toBe(session.sent.at(-2)?.key);
+  expect(session.rows("settled_reports")).toBe(1);
+});
+
+test("an in-flight key keeps a background report pending under the same key", async () => {
+  const session = reporting("ses_report_in_flight");
+  expect(await session.report()).toMatchObject({ status: "pending" });
+  await session.holding();
+  session.answers(() =>
+    Response.json({ code: IDEMPOTENCY_KEY_IN_FLIGHT, error: "still running" }, { status: 409 })
+  );
+  session.wake();
+  await session.holding();
+  expect(session.told).toEqual([]);
+  expect(session.rows("pending_reports")).toBe(1);
+
+  session.answers(() => Response.json(session.receipt));
+  session.wake();
+  await until(
+    "the in-flight report's receipt to settle",
+    () => session.rows("settled_reports") > 0
+  );
+  expect(new Set(session.sent.map(({ key }) => key))).toEqual(new Set([session.sent[0]?.key]));
 });
 
 test("a restart sends a saved report through the same sender: the call answers at once and a refusal reaches the agent", async () => {
@@ -461,15 +548,362 @@ function savedReport(session: string) {
       db.close();
     }
   };
-  const dispatch = (answer: () => Response | Promise<Response>) =>
+  const dispatch = (answer: (key: string | null) => Response | Promise<Response>) =>
     new DispatchClient("http://dispatch.test", bearerCredential("session-token"), (async (
       _input,
-      _init
-    ) => answer()) as typeof fetch);
+      init
+    ) => answer(new Headers(init?.headers).get("Idempotency-Key"))) as typeof fetch);
   const saved = save();
   const requestKey = String(JSON.parse(saved.submission).request_key);
   return { env, store, identity, saved, save, open, dispatch, requestKey };
 }
+
+test("a late conflict cannot discard the key another sender used for an unanswered report", async () => {
+  const session = "ses_late_report_conflict";
+  const fixture = savedReport(session);
+  const otherModule = "./task-report-store.ts?copy";
+  const copy: typeof TaskReportStoreModule = await import(otherModule);
+  expect(copy.TaskReportStore).not.toBe(TaskReportStore);
+  const other = new copy.TaskReportStore(fixture.env, session);
+  const sent: Array<string | null> = [];
+  const ready = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<Response>();
+  const oldAttempt = other.send(fixture.saved, "agent", {
+    dispatch: async () =>
+      fixture.dispatch((key) => {
+        sent.push(key);
+        ready.resolve();
+        return late.promise;
+      }),
+    signal: undefined,
+    tellAgent: undefined,
+  });
+  await settled("the other sender to put its report on the wire", ready.promise);
+
+  let acceptedKey: string | null = null;
+  const send = (answer: (key: string | null) => Response) =>
+    fixture.store.send(fixture.saved, "agent", {
+      dispatch: async () =>
+        fixture.dispatch((key) => {
+          sent.push(key);
+          return answer(key);
+        }),
+      signal: undefined,
+      tellAgent: undefined,
+    });
+  try {
+    await expect(send(notRecorded)).rejects.toThrow(MERGE_NOT_RECORDED);
+    await expect(
+      send((key) => {
+        acceptedKey = key;
+        throw new Error("lost acceptance");
+      })
+    ).rejects.toThrow("Dispatch did not confirm the task report");
+  } finally {
+    late.resolve(notRecorded());
+    await expect(settled("the old refusal", oldAttempt)).rejects.toThrow(MERGE_NOT_RECORDED);
+  }
+
+  await expect(
+    send((key) => {
+      if (key !== acceptedKey) throw new Error("Dispatch has no kept acceptance under this key");
+      return Response.json(receiptFor(session));
+    })
+  ).resolves.toEqual({ receipt: receiptFor(session) });
+  expect(acceptedKey).toEqual(expect.any(String));
+  expect(acceptedKey).not.toBe(fixture.requestKey);
+  expect(sent).toEqual([fixture.requestKey, fixture.requestKey, acceptedKey, acceptedKey]);
+});
+
+for (const restart of [false, true]) {
+  test(`a corrected report after a refusal told in the call is the one sent${restart ? ", also after a restart" : ""}`, async () => {
+    const session = reporting(`ses_corrected_after_conflict_${restart}`);
+    const dispatch = keptDecisions(session);
+    await expect(session.report("The login works.")).rejects.toThrow(MERGE_NOT_RECORDED);
+    dispatch.record();
+    if (restart) await session.replay();
+    await session.report("The login breaks.");
+    expect(JSON.parse(session.sent.at(-1)?.body ?? "{}").summary).toBe("The login breaks.");
+  });
+}
+
+const tested = (session: ReturnType<typeof reporting>, verdict: "pass" | "fail") =>
+  settled(
+    "the answer to handoff_complete",
+    executePhaseOp(
+      { ...session.ops, claim: { ...session.ops.claim, role: "tester" } },
+      {
+        op: "handoff_complete",
+        summary: `The checks ${verdict}.`,
+        verdict,
+        report: JSON.stringify({ head: commit }),
+        task_report: {
+          run,
+          launch: 1,
+          binding_id: "00000000-0000-4000-8000-000000000302",
+          phase: "testing",
+          report_write_route: "reports",
+        },
+      }
+    )
+  );
+
+test("a pass that a restart gets taken is told, and a later fail learns that the pass stands", async () => {
+  const session = reporting("ses_restart_then_fail");
+  const refusedKeys = new Set<string | null>();
+  let ready = false;
+  let held: string | undefined;
+  session.answers(() => {
+    const { key, body: sentBody } = session.sent.at(-1) ?? { key: null, body: "{}" };
+    if (!ready || refusedKeys.has(key)) {
+      refusedKeys.add(key);
+      return notRecorded();
+    }
+    const { verdict } = JSON.parse(sentBody);
+    held ??= verdict;
+    return held === verdict ? Response.json(session.receipt) : conflict();
+  });
+  await expect(tested(session, "pass")).rejects.toThrow(MERGE_NOT_RECORDED);
+  ready = true;
+  await session.replay();
+  expect(held).toBe("pass");
+  await until("the agent to be told that its report was taken", () => session.told.length === 1);
+  expect(session.told[0]).toContain("pass");
+
+  const answer = await tested(session, "fail").then(
+    () => "taken",
+    (error: Error) => error.message
+  );
+  expect(answer).toContain("pass");
+  expect(answer).not.toContain("No further report is needed");
+});
+
+test("a fail does not hear that nothing more is needed while the verdict Dispatch took is unknown", async () => {
+  const session = reporting("ses_lost_pass_then_fail");
+  session.answers(notRecorded);
+  await expect(tested(session, "pass")).rejects.toThrow(MERGE_NOT_RECORDED);
+  session.answers(() => {
+    const { verdict } = JSON.parse(session.sent.at(-1)?.body ?? "{}");
+    if (verdict === "pass") throw new Error("lost response");
+    return conflict();
+  });
+  const replayed = session.replay();
+  await session.holding();
+  const answer = await tested(session, "fail").then(
+    () => "taken",
+    (error: Error) => error.message
+  );
+  expect(answer).toContain("write to the architect of LEGION-208");
+  expect(answer).not.toContain("No further report is needed");
+  session.wake();
+  await settled("the replay to end", replayed);
+});
+
+test("a restart sends only the newest report of a launch", async () => {
+  const session = reporting("ses_newest_after_restart");
+  expect(await session.report("The login works.")).toMatchObject({ status: "pending" });
+  await session.holding();
+  keptDecisions(session);
+  session.wake();
+  await until("the refusal to be told", () => session.rows("refused_reports") === 1);
+  session.answers(() => {
+    throw new Error("lost answer");
+  });
+  await expect(session.report("The login works.")).rejects.toThrow("did not confirm");
+  await expect(session.report("The login breaks.")).rejects.toThrow("did not confirm");
+  const before = session.sent.length;
+  session.answers(() => Response.json(session.receipt));
+  await session.replay();
+  const summaries = session.sent.slice(before).map(({ body }) => JSON.parse(body).summary);
+  expect(summaries).toEqual(["The login breaks."]);
+});
+
+test("a newer report stops the send loop of a refused report that the agent repeated", async () => {
+  const session = "ses_newer_stops_loop";
+  const fixture = savedReport(session);
+  await fixture.store.replay({
+    dispatch: async () => fixture.dispatch(notRecorded),
+    signal: undefined,
+    tellAgent: () => {},
+    warn: () => {},
+  });
+  await until("the refusal to be told", () => !fixture.store.hasReplayablePending());
+  let now = 0;
+  let asks = 0;
+  const keys: Array<string | null> = [];
+  const paused = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const askedAgain = Promise.withResolvers<void>();
+  const repeat = await fixture.store.send(fixture.save(), "agent", {
+    dispatch: async () => {
+      asks += 1;
+      if (asks === 2) askedAgain.resolve();
+      return fixture.dispatch((key) => {
+        keys.push(key);
+        now += 120_000;
+        return keys.length === 1 ? unconfirmed() : Response.json(receiptFor(session));
+      });
+    },
+    signal: undefined,
+    tellAgent: undefined,
+    now: () => now,
+    sleep: async () => {
+      paused.resolve();
+      await resume.promise;
+    },
+  });
+  expect(repeat).toMatchObject({ unconfirmed: { reason: expect.stringContaining(UNCONFIRMED) } });
+  await settled("the repeated report to wait before its next send", paused.promise);
+
+  fixture.store.save(
+    fixture.identity,
+    "reports",
+    "Corrected.",
+    { launch: 1, binding_id: binding, summary: "Corrected.", pull_request: pull },
+    0
+  );
+  resume.resolve();
+  await settled("the repeated report's loop to go on", askedAgain.promise);
+  await setImmediate();
+  expect(keys).toHaveLength(1);
+  expect(fixture.open((db) => db.query("SELECT 1 FROM settled_reports").all())).toEqual([]);
+});
+
+test("shutdown after a parsed conflict leaves startup replay a fresh key", async () => {
+  const session = "ses_shutdown_after_conflict";
+  const fixture = savedReport(session);
+  const stop = new AbortController();
+  await expect(
+    fixture.store.send(fixture.saved, "agent", {
+      dispatch: async () =>
+        fixture.dispatch(() => {
+          stop.abort(new Error("session stopped"));
+          return notRecorded();
+        }),
+      signal: stop.signal,
+      tellAgent: undefined,
+    })
+  ).rejects.toThrow("session stopped");
+
+  const restartModule = "./task-report-store.ts?restart";
+  const copy: typeof TaskReportStoreModule = await import(restartModule);
+  expect(copy.TaskReportStore).not.toBe(TaskReportStore);
+  const restarted = new copy.TaskReportStore(fixture.env, session);
+  await restarted.replay({
+    dispatch: async () =>
+      fixture.dispatch((key) => {
+        expect(key).toEqual(expect.any(String));
+        expect(key).not.toBe(fixture.requestKey);
+        return Response.json(receiptFor(session));
+      }),
+    signal: undefined,
+    tellAgent: undefined,
+    warn: (message) => {
+      throw new Error(message);
+    },
+  });
+  expect(restarted.hasReplayablePending()).toBe(false);
+});
+
+test.each(["lost answer", "503", "archived report's lost answer"] as const)(
+  "startup replay keeps a renewed report key after %s",
+  async (mode) => {
+    const session = `ses_report_restart_${mode.replaceAll(/[^a-z0-9]/g, "_")}`;
+    const fixture = savedReport(session);
+    const sent: Array<string | null> = [];
+    const dispatch = (answer: () => Response) => async () =>
+      fixture.dispatch((key) => {
+        sent.push(key);
+        return answer();
+      });
+    const send = (answer: () => Response) =>
+      fixture.store.send(fixture.save(), "agent", {
+        dispatch: dispatch(answer),
+        signal: undefined,
+        tellAgent: undefined,
+      });
+    if (mode === "archived report's lost answer") {
+      await fixture.store.replay({
+        dispatch: dispatch(notRecorded),
+        signal: undefined,
+        tellAgent: () => {},
+        warn: () => {},
+      });
+      await until(
+        "the original refusal to leave startup replay",
+        () => !fixture.store.hasReplayablePending()
+      );
+    } else {
+      await expect(send(notRecorded)).rejects.toThrow(MERGE_NOT_RECORDED);
+    }
+    await expect(
+      send(() => {
+        if (mode === "503") return otherUnavailable();
+        throw new Error("lost acceptance");
+      })
+    ).rejects.toThrow("Dispatch did not confirm the task report");
+    expect(fixture.store.hasReplayablePending()).toBe(true);
+
+    const restartModule = "./task-report-store.ts?restart";
+    const copy: typeof TaskReportStoreModule = await import(restartModule);
+    const restarted = new copy.TaskReportStore(fixture.env, session);
+    await restarted.replay({
+      dispatch: async () =>
+        fixture.dispatch((key) => {
+          sent.push(key);
+          return key === sent[1] ? Response.json(receiptFor(session)) : notRecorded();
+        }),
+      signal: undefined,
+      tellAgent: undefined,
+      warn: (message) => {
+        throw new Error(message);
+      },
+    });
+    expect(sent).toEqual([fixture.requestKey, expect.any(String), sent[1]]);
+    expect(sent[1]).not.toBe(fixture.requestKey);
+    expect(restarted.hasReplayablePending()).toBe(false);
+  }
+);
+
+test("a 400 after renewal keeps the renewed key for the refused input", async () => {
+  const session = reporting("ses_refused_input_after_renewal");
+  session.answers(notRecorded);
+  await expect(session.report()).rejects.toThrow(MERGE_NOT_RECORDED);
+  session.answers(() =>
+    Response.json({ code: "RUN_REPORT_INPUT", error: "correct the report input" }, { status: 400 })
+  );
+  await expect(session.report()).rejects.toThrow("RUN_REPORT_INPUT");
+  expect(session.rows("refused_reports")).toBe(1);
+  await expect(session.report()).rejects.toThrow("RUN_REPORT_INPUT");
+  await session.replay();
+  expect(session.sent).toHaveLength(3);
+  expect(session.sent[1]?.key).toEqual(expect.any(String));
+  expect(session.sent[1]?.key).not.toBe(session.sent[0]?.key);
+  expect(session.sent[2]).toEqual(session.sent[1]);
+});
+
+test("a failed key renewal still tells the agent why Dispatch refused", async () => {
+  const fixture = savedReport("ses_report_renewal_failed");
+  fixture.open((db) =>
+    db.run(`CREATE TRIGGER fail_key_renewal BEFORE INSERT ON refused_request_keys
+            BEGIN SELECT RAISE(FAIL, 'cannot save request key'); END`)
+  );
+  const told: string[] = [];
+  const warned: string[] = [];
+  await fixture.store.replay({
+    dispatch: async () => fixture.dispatch(notRecorded),
+    signal: undefined,
+    tellAgent: (message) => {
+      told.push(message);
+    },
+    warn: (message) => {
+      warned.push(message);
+    },
+  });
+  expect(told).toEqual([expect.stringContaining(MERGE_NOT_RECORDED)]);
+  expect(warned).toEqual([expect.stringContaining(MERGE_NOT_RECORDED)]);
+  expect(fixture.store.hasReplayablePending()).toBe(true);
+});
 
 for (const available of [true, false]) {
   test(`a replaced report is fenced after credential lookup when Dispatch is ${available ? "available" : "unavailable"}`, async () => {
@@ -675,6 +1109,13 @@ test("a failed architect lookup leaves the notice retryable while Dispatch repor
 
 test("replay publishes on the first exact pull identity 503 at the saved ten-minute cutoff", async () => {
   const report = waitingReport("ses_wait_cutoff", 599_999);
+  await expect(
+    report.store.send(report.saved, "agent", {
+      dispatch: async () => report.dispatch(notRecorded),
+      signal: undefined,
+      tellAgent: undefined,
+    })
+  ).rejects.toThrow(MERGE_NOT_RECORDED);
   const replay = await report.replay();
   try {
     expect(report.notices).toEqual([]);
