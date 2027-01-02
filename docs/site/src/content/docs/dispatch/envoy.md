@@ -29,6 +29,9 @@ Envoy carries events between GitHub, Slack, Dispatch, Legion, and agent sessions
   marked delivered only when the session has it, so a session that was down or disconnected gets
   them when it is back ([Messages a session missed](#messages-a-session-missed)).
 
+A program that is no agent gets messages with the command `envoy-follow`
+([Follow Envoy's topics from a program](/legion/dispatch/follow-from-a-program/)).
+
 ## How GitHub events arrive
 
 GitHub sends webhooks to the listener's public route `/webhook/github`, for example
@@ -67,7 +70,7 @@ notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>  a workflow 
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery's copy, with the fields Dispatch's CI intake reads
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
-notifications.github.<owner>.<repo>.readiness                an event that can change whether a pull request is ready
+notifications.github.<owner>.<repo>.readiness                a changed branch ruleset, which can change whether a pull request is ready
 notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its whole github_body
 ```
 
@@ -83,6 +86,7 @@ and `notifications.github.<owner>.<repo>.pr.<n>.>` takes no `pr_workflow` topic.
 To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>`, `….readiness`, `….body` or `….pr_workflow.<n>.>`.
 The owner and repository may be wildcards (`notifications.github.*.*.body`), but a wildcard in the kind position does not replace the kind name.
 Dispatch's intake leaves out `ci`, `stream`, `body` and `pr_workflow` and names two specific subjects itself, `….stream.*.merge_conflict` and `….readiness`.
+Of the `readiness` messages it applies a ruleset's alone: it acknowledges those of check runs and commit statuses, which a listener of an older release still sends while its CI copies are on, and the merge window reads these checks from GitHub and the CI record.
 While its NATS grant refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`;
 it then receives the `body` copies and `pr_workflow` topics too and acknowledges each without decoding it, so neither changes a merge window.
 
@@ -599,6 +603,7 @@ notifications.dispatch.record.<PROJECT>.<KEY>.<type>     step.recorded, plan.rec
 
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
 A change to a milestone, including removal, appends one `milestone.recorded` with `issue`, `id` and `removed` in its payload.
+When an estimate changes, `expected_change` gives its `before` and `after` values, with null for an absent estimate.
 Each event is a row of Dispatch's event log that no issue owns, so it leaves the issue's update time, sequence and unread mark alone.
 On the subject, the event carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload.
 A step or plan carries the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, with `plan_document` null), with `id` the workflow node's id and `changed` the fields of the record that write set.
@@ -669,6 +674,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 
 Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID has more than 1,024 bytes, or contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
+A limited member gets the same code for each session of which Dispatch knows no login that names the project of the question or the thread, or, where that is in no project, one that the member sees.
 Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
 Only a person can remove one whose ID has more than 1,024 bytes: Dispatch refuses what a session with such an ID writes in its own name with `400 ACTOR_KIND`.
 Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
@@ -1474,7 +1480,10 @@ a session measures its age at the current time throughout. So during that time
 `live` field can call a session `unresponsive` that `GET /v1/sessions` still lists `live`.
 
 The role claim reaper, an unsubscribe (an administrator's `DELETE /v1/interests/<session_id>` too) and a registration by a session whose token may not
-hold the role can release a role claim. The reaper keeps a claim renewed inside the live
+hold the role can release a role claim.
+A listener that is neither an edge nor a host's own first stores a record of the release, so the role's next holder gets the role messages that the former holder did not read.
+Where that record does not store, the claim stands: the unsubscribe or the registration gets `503` with `Retry-After: 1`, and the reaper tries again at its next run.
+The reaper keeps a claim renewed inside the live
 window whatever its holder's session record says: a holder renews its claim by registering, and
 the process that holds it keeps the role. Past that window the reaper weighs the claim on its
 holder's session, as it always has: it keeps the claim while that session is not yet `gone` and

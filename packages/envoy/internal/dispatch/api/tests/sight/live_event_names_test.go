@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,7 +30,7 @@ type eventSocket struct {
 	reader string
 }
 
-func openEventSocket(t *testing.T, f *testserver.SightFixture, server *httptest.Server, reader eventReader) eventSocket {
+func openEventSocket(t *testing.T, f *routedrives.SightFixture, server *httptest.Server, reader eventReader) eventSocket {
 	t.Helper()
 	header := reader.request("/ws/live").Header
 	client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=dev", header)
@@ -77,7 +78,7 @@ func (socket eventSocket) rowsThrough(t *testing.T, last plantedEvent) map[int64
 // delivery to a role, which nobody gets while a project is private, and the full members get each whole once the project is public.
 func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	planted, after := plantNamingEvents(t, f)
 	server := httptest.NewServer(f.Rig.Handler)
 	testcleanup.Add(t, server.Close)
@@ -112,7 +113,7 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 // happens and replays none. A planted row wakes the event relay as a real write does, by the server's read of the log (events.LogWaker).
 func TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	rows := namingEventsOf(t, f)
 	server := httptest.NewServer(f.Rig.Handler)
 	testcleanup.Add(t, server.Close)
@@ -144,7 +145,7 @@ func TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject(t *testing.T) 
 	for login, sees := range map[string]bool{apitest.SightOutsider: false, apitest.SightRestricted: false, apitest.SightControl: true} {
 		t.Run(login, func(t *testing.T) {
 			t.Parallel()
-			f, reader := testserver.NewSightFixture(t), personReader(t, login)
+			f, reader := routedrives.NewSightFixture(t), personReader(t, login)
 			planted, after := plantNamingEvents(t, f)
 			planted = slices.DeleteFunc(planted, func(event namingEvent) bool { return !reader.gets(event.plantedEvent, sees) })
 			held := &testserver.HeldWrites{}
@@ -184,7 +185,7 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 	}{
 		"about agents":            {access.RosterSessionsSQL, []string{follower}},
 		"about check results":     {"select r.id::text, r.role from check_results r", []string{result}},
-		"about answered messages": {"select m.id::text from messages m where m.id = any", []string{words}},
+		"about answered messages": {"select c.id::text from comments c where c.id = any", []string{words}},
 		"about cited items":       {"select d.id::text from artifacts d where d.id = any", []string{question}},
 		"about runs of a step":    {"select t.to_id, n.id, n.attributes, n.made_by", nil},
 	} {
@@ -192,7 +193,7 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 			t.Parallel()
 			failing := &apitest.FailingStatement{Marker: tc.statement, Passes: math.MaxInt32}
 			logged, logger := apitest.ServerLog()
-			f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: failing, Logger: logger}), nil)
+			f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: failing, Logger: logger}), nil)
 			planted, after := plantNamingEvents(t, f)
 			server := httptest.NewServer(f.Rig.Handler)
 			testcleanup.Add(t, server.Close)
@@ -219,10 +220,10 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 // An event that the agent does not get adds no such read, though it can name another issue. Control: one that the agent gets adds one.
 func TestAHiddenEventDoesNotMakeAPageReadItsReaderAgain(t *testing.T) {
 	t.Parallel()
-	reads := func(t *testing.T, issueOf func(*testserver.SightFixture) string) (count int) {
+	reads := func(t *testing.T, issueOf func(*routedrives.SightFixture) string) (count int) {
 		t.Helper()
 		statements := &apitest.PoolStatements{}
-		f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t,
+		f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t,
 			testserver.TestServerOptions{TestHooks: true, Tracer: statements, LiveSocketClock: clocktest.Held()}), nil)
 		var planted []plantedEvent
 		if issueOf != nil {
@@ -247,39 +248,40 @@ func TestAHiddenEventDoesNotMakeAPageReadItsReaderAgain(t *testing.T) {
 		return count
 	}
 	alone := reads(t, nil)
-	if hidden := reads(t, func(f *testserver.SightFixture) string { return f.Hidden.Issue }); hidden != alone {
+	if hidden := reads(t, func(f *routedrives.SightFixture) string { return f.Hidden.Issue }); hidden != alone {
 		t.Errorf("a page with a hidden event read its reader %d times, want %d, as often as without it", hidden, alone)
 	}
-	if shown := reads(t, func(f *testserver.SightFixture) string { return f.Seen.Issue }); shown != alone+1 {
+	if shown := reads(t, func(f *routedrives.SightFixture) string { return f.Seen.Issue }); shown != alone+1 {
 		t.Errorf("a page with a visible event of the same kind read its reader %d times, want %d", shown, alone+1)
 	}
 }
 
 // TestAnAnswerInADirectConversationHidesTheTextThatItRepeats cuts an event of each form that a direct conversation's answer takes for
-// a reader who may read one message. The text of any other post goes, also where the answered post is no message. Controls: the answer to
-// that message keeps it, and so does a comment of a document.
+// a reader who may read one post. The text of any other post goes. A comment answers the post that its field answers names, and the first
+// post of its thread where that field names none. Controls: the answer to the post that the reader may read keeps its text, and so does a
+// comment of a document.
 func TestAnAnswerInADirectConversationHidesTheTextThatItRepeats(t *testing.T) {
 	t.Parallel()
 	const readable, other = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
-	const comment = "00000000-0000-4000-8000-000000000003"
-	document := "00000000-0000-4000-8000-000000000004"
+	document := "00000000-0000-4000-8000-000000000003"
 	names := core.EventNames{Answered: map[string]bool{readable: true}}
 	for name, tc := range map[string]struct {
-		kind, answers string
-		artifact      *string
-		keeps         bool
+		kind, names string
+		artifact    *string
+		keeps       bool
 	}{
-		"a message that answers a readable one":        {"message.answered", readable, nil, true},
-		"a message that answers another":               {"message.answered", other, nil, false},
-		"a direct comment that answers a readable one": {"comment.created", readable, nil, true},
-		"a direct comment that answers another":        {"comment.created", other, nil, false},
-		"a direct comment that answers a comment":      {"comment.edited", comment, nil, false},
-		"a comment of a document":                      {"comment.created", other, &document, true},
+		"a message that answers a readable one":                          {"message.answered", `"in_reply_to":"` + readable + `"`, nil, true},
+		"a message that answers another":                                 {"message.answered", `"in_reply_to":"` + other + `"`, nil, false},
+		"a direct comment that answers a readable one":                   {"comment.created", `"reply_to":"` + other + `","answers":"` + readable + `"`, nil, true},
+		"a direct comment that answers another under a readable one":     {"comment.created", `"reply_to":"` + readable + `","answers":"` + other + `"`, nil, false},
+		"a direct comment that names a readable first post alone":        {"comment.created", `"reply_to":"` + readable + `","answers":null`, nil, true},
+		"a direct comment that names a first post it may not read alone": {"comment.edited", `"reply_to":"` + other + `"`, nil, false},
+		"a comment of a document":                                        {"comment.created", `"reply_to":"` + other + `"`, &document, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			event := model.Event{Type: tc.kind, ArtifactID: tc.artifact, Payload: json.RawMessage(
-				`{"body":"An answer","in_reply_to":"` + tc.answers + `","reply_body":"The words","reply_block":{"text":"The words"}}`)}
+				`{"body":"An answer",` + tc.names + `,"reply_body":"The words","reply_block":{"text":"The words"}}`)}
 			if _, err := (&core.Server{}).ProjectEventRelationships(t.Context(), &event, model.Viewer{Open: true, AnyPrivate: true}, func() bool { return false }, names); err != nil {
 				t.Fatal(err)
 			}

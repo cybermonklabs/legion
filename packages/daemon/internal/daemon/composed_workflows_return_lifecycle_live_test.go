@@ -471,10 +471,11 @@ func testReturnStandaloneTester(t *testing.T) {
 
 func testReturnStandalonePlanner(t *testing.T) {
 	r := newReturnLifecycle(t, "standalone-planner", false)
-	r.selectTasks(composedTaskAs("prepare", "planner"), composedOutsideTask("work", "prepare"))
+	r.selectTasks(composedTaskAs("prepare", "planner"), composedOutsideTask("work", "prepare"), returnLifecycleAttester("review", "reviewer", "work"))
 	planner := r.startSelected("prepare", claim.RolePlanner, false)
 	before := r.snapshot("before-planner-failure")
 	r.requireNotStarted(before, "work", claim.RoleImplementer)
+	r.requireNotStarted(before, "review", claim.RoleReviewer)
 	if a := attestationAttempt(t, before, planner.start.Attempt); len(a.Inputs) != 0 {
 		t.Fatalf("standalone planner has inputs: %+v", a.Inputs)
 	}
@@ -683,7 +684,7 @@ func testReturnFailedReview(t *testing.T) {
 		returned.Workspace != initial.Workspace || returned.PlaceKey != initial.PlaceKey {
 		t.Fatalf("the original implementer was not returned to the same pull and workspace: %+v then %+v", initial, returned)
 	}
-	r.requirePrompt(fix.start, taskBriefReportPath(r.issue, failure.Run, failure.ID))
+	r.requirePrompt(fix.start, "Report receipt "+failure.ID+" (attempt "+failure.Run)
 
 	nextPull := r.correctPull(pull, 1)
 	corrected := r.workReport(fix, nextPull, "Correct the missing widget case", false)
@@ -885,7 +886,13 @@ func (r *returnLifecycle) requireNoCountNotice(before, after []listenerPublish, 
 	if first < 0 || len(after) <= first || !slices.Equal(before[:first+1], after[:first+1]) {
 		t.Fatalf("UNKNOWN: the architect's notice population lost its before marker: %v then %v", before, after)
 	}
-	if got := after[first+1:]; len(got) != 1 || got[0].Message != afterMarker {
+	if got := slices.DeleteFunc(slices.Clone(after[first+1:]), returnLifecycleTaskDone); len(got) != 1 || got[0].Message != afterMarker {
 		t.Fatalf("the architect received a separate notice between the third-round boundary and the capture: %+v", got)
 	}
+}
+
+func returnLifecycleTaskDone(m listenerPublish) bool {
+	var notice record.Notice
+	return json.Unmarshal([]byte(m.Payload), &notice) == nil && notice.Kind == record.TaskFinishedNotice &&
+		notice.TaskFinished != nil && notice.TaskFinished.Ended == "done"
 }
