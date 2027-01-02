@@ -19,14 +19,14 @@ func runEditMessage(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if err != nil {
 		return err
 	}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return dryRun(x, field{"message", value}, field{"body", body})
 	}
 	id, err := resolveMessage(ctx, x, value)
-	if err != nil {
-		return err
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}

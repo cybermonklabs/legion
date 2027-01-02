@@ -139,6 +139,11 @@ func issueKeyOf(ctx context.Context, x dispatchcli.Exec, owner string) (string, 
 	return issueref.ExistingKey(ctx, x, "list-issue-by-reference", owner)
 }
 
+func actingSession(ctx context.Context, x dispatchcli.Exec) error {
+	_, err := x.Session(ctx)
+	return err
+}
+
 func hostSession(ctx context.Context, x dispatchcli.Exec) (string, error) {
 	origin, err := x.Origin(ctx)
 	return strings.TrimSpace(origin.SessionID), err

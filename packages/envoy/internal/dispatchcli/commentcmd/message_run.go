@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/advice"
@@ -47,6 +48,10 @@ func runMessage(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if err := refuseImages(x); err != nil {
 		return err
 	}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		var inReplyTo any
 		if given, ok := flagValue(x, "in-reply-to"); ok {
@@ -59,13 +64,9 @@ func runMessage(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 		return dryRun(x, field{"issue", issue}, field{"body", body}, field{"in_reply_to", inReplyTo})
 	}
 	if direct {
-		return replyToMessage(ctx, x, target.id, body)
+		return replyToMessage(ctx, x, target.id, body, actor)
 	}
 	key, err := issueKeyOf(ctx, x, owner)
-	if err != nil {
-		return err
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}
@@ -152,16 +153,12 @@ func article(kind postref.Kind) string {
 	return "a " + string(kind)
 }
 
-func replyToMessage(ctx context.Context, x dispatchcli.Exec, id, body string) error {
+func replyToMessage(ctx context.Context, x dispatchcli.Exec, id, body string, actor *issues.Actor) error {
 	session, err := hostSession(ctx, x)
 	if err != nil {
 		return err
 	}
 	attempt, err := messageAttempt(ctx, x, id, session)
-	if err != nil {
-		return err
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}
