@@ -26,7 +26,7 @@ func searchAsOfIssueKeyQuery(versions store.TextVersions) string {
 text_matched as (
   select ''::text as kind, ''::text as id, 0::real as r where false
 ),
-` + searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), false, searchIssuesAlone), searchFusedSQL,
+` + searchQueryBodyReading(searchAsOfKeywordLegs(versions, false, searchIssuesAlone), searchFusedSQL,
 		searchIssuesAlone.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
@@ -67,6 +67,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 	if ctx, parameters.Viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}
+	parameters = parameters.keyedIn(tx)
 	projects := make([]string, len(keys))
 	for index, key := range keys {
 		projects[index], _, _ = strings.Cut(key, "-")

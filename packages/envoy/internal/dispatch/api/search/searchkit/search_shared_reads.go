@@ -168,7 +168,7 @@ func (r *sharedReads) nearestRead(kinds []string) sharedRead {
 		if r.parameters.Project != "" {
 			scope = meaningOneProject
 		}
-		statement := searchAsOfNearestQuery(*r.parameters.Versions, scope, r.parameters.Kinds, kinds)
+		statement := searchAsOfNearestQuery(*r.parameters.keyedIn(tx).Versions, scope, r.parameters.Kinds, kinds)
 		planned, err := r.plan(ctx, tx, statement, r.arguments, searchVectorParam)
 		if err != nil {
 			return err
@@ -188,7 +188,7 @@ func (r *sharedReads) nearestRead(kinds []string) sharedRead {
 }
 
 func (r *sharedReads) planPage(ctx context.Context, tx pgx.Tx, _ searchVector) error {
-	page, err := r.plan(ctx, tx, searchAsOfHeldPageQuery(*r.parameters.Versions, r.parameters.Kinds),
+	page, err := r.plan(ctx, tx, searchAsOfHeldPageQuery(*r.parameters.keyedIn(tx).Versions, r.parameters.Kinds),
 		append(slices.Clone(r.arguments), nil, nil), searchWordsParam, searchNearestParam)
 	r.keep(func() { r.page, r.pageTx = page, tx })
 	return err
@@ -272,5 +272,5 @@ func searchAsOfHeldPageQuery(versions store.TextVersions, kinds SearchKinds) str
 		}
 	}
 	return searchQOpener(searchOwnKeysParam, true) + searchAsOfMeaningTexts(versions, true, kinds) + held.String() +
-		searchAsOfMeaningPage(searchAsOfLiteral(versions), true, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
+		searchAsOfMeaningPage(versions, true, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A search at a past time keeps its indexes when its statements run as the request role under the
+  row rules. Each statement that looks up a row by a value it computes now computes the value
+  first and joins the row on it, and a statement that runs as the request role finds the words of
+  the keyword versions and of the documents through the key functions
+  `dispatch_text_version_search_keys` and `dispatch_document_search_keys`. Before, the request
+  role read those tables in full. The answers do not change.
+time: 2027-01-02T09:26:08Z
+custom:
+  Issue: INFRA-7181

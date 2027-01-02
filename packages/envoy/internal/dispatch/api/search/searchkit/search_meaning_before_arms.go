@@ -211,14 +211,14 @@ func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, 
 
 func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds SearchKinds) string {
 	return searchQOpener(12, true) + searchAsOfMeaningTexts(versions, ranksFirst, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
+		searchAsOfMeaningBody(versions, ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
-func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds SearchKinds) string {
-	return searchAsOfMeaningArms(cut, scope, seen, kinds) + searchAsOfMeaningPage(cut, ranksFirst, exclude, seen, kinds)
+func searchAsOfMeaningBody(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds SearchKinds) string {
+	return searchAsOfMeaningArms(searchAsOfLiteral(versions), scope, seen, kinds) + searchAsOfMeaningPage(versions, ranksFirst, exclude, seen, kinds)
 }
 
-func searchAsOfMeaningPage(cut string, ranksFirst bool, exclude string, seen int, kinds SearchKinds) string {
+func searchAsOfMeaningPage(versions store.TextVersions, ranksFirst bool, exclude string, seen int, kinds SearchKinds) string {
 	counted := "kinds"
 	if ranksFirst {
 		counted = "(select kind, id from kinds union all select kind, id from text_others"
@@ -227,7 +227,7 @@ func searchAsOfMeaningPage(cut string, ranksFirst bool, exclude string, seen int
 		}
 		counted += ") counted"
 	}
-	return searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds|searchMeaningUnindexedKinds, searchRankedLegs, counted)
+	return searchMeaningRankedPage(searchAsOfKeywordLegs(versions, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds|searchMeaningUnindexedKinds, searchRankedLegs, counted)
 }
 
 func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kinds SearchKinds) string {
@@ -378,6 +378,7 @@ func searchAsOfWalkedIssues(arm, cut, columns, walk string) string {
   select ` + columns + `, i.title as issue_title, i.status as issue_status,
          coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
     from ` + walked + ` w
-    left join ` + issues + ` i on i.key = w.kept->>'issue_key'
+    left join lateral ` + searchKeyOf("i", "key", "w.kept->>'issue_key'") + ` on true
+    left join ` + issues + ` i on i.key = i_key.key
 )`
 }
