@@ -550,14 +550,13 @@ func hitsAnswered(answer displaymodel.SearchResponse, hits []string) (answered, 
 	return answered, ""
 }
 
-func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.StatementCounter, cut asof.Cut, target, part string, scan, hits []string, tables ...string) apitest.RowsRead {
+func searchScansAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.StatementCounter, cut asof.Cut, target, part string, scan, hits []string) (answered string, reads []explaintest.ScanRead) {
 	t.Helper()
-	var took apitest.RowsRead
 	statement := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, target, cut), cut.String(), "statements that hold "+part,
 		func(sql string) bool { return strings.Contains(sql, part) },
 		func(answer displaymodel.SearchResponse) string {
 			var wrong string
-			took.Answer, wrong = hitsAnswered(answer, hits)
+			answered, wrong = hitsAnswered(answer, hits)
 			return cmp.Or(wrong, cutRoutedPageCheck(0)(answer))
 		})
 	plan := searchPlanAtTheCut(t, w.database, statement, scan, "analyze, buffers")
@@ -570,7 +569,14 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 	if whole.TempWrittenBlocks > 0 {
 		t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, whole.TempWrittenBlocks)
 	}
-	for _, read := range explaintest.ScanReads(t, plan) {
+	return answered, explaintest.ScanReads(t, plan)
+}
+
+func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.StatementCounter, cut asof.Cut, target, part string, scan, hits []string, tables ...string) apitest.RowsRead {
+	t.Helper()
+	answered, reads := searchScansAtTheCut(t, w, statements, cut, target, part, scan, hits)
+	took := apitest.RowsRead{Answer: answered}
+	for _, read := range reads {
 		if read.RowsRead > 0 && (len(tables) == 0 || slices.Contains(tables, read.Relation)) {
 			took.Rows += read.RowsRead
 			took.Scans = append(took.Scans, read.String())
@@ -863,6 +869,52 @@ func TestASearchAtACutBuildsNoIssueOfAChangedDocumentWithoutItsWords(t *testing.
 			t.Fatal(err)
 		}
 	})
+}
+
+const unchangedDocuments = `
+	with document as (
+		insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+		select $1, 'unchanged-' || n, 'notes.md', 'doc', '{"kind":"user","id":"alice"}', $3 from generate_series(1, $2::int) n returning id
+	)
+	insert into artifact_versions (artifact_id, number, markdown, created_at)
+	select document.id, 1, 'The capstan lies aft.', $3 from document`
+
+// TestASearchAtACutOpensNoDocumentThatChangedSinceByItsKey: a search at a cut, by keywords and by meaning,
+// over 1,000 documents that changed since reads the table of documents in one pass to know which of them
+// stood, and opens by its key only the one that held its words. Opened one by one, they are most of the
+// time of a search some weeks back. Three times as many documents did not change: PostgreSQL opens the
+// changed ones by their keys only while they are the smaller part.
+func TestASearchAtACutOpensNoDocumentThatChangedSinceByItsKey(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.StatementCounter{}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASDO", "Stow the rigging", "The stowage notes.")
+	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The marlinspike lies aft.\n").ID
+	cut := w.Cut(t)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The belaying pin lies aft.\n")
+	w.Fill(t, cut)
+	apitest.SeedExec(t, w.database, "changed documents", changedDocuments, "ASDO", 1000, cut.Time().Add(-10*time.Minute), cut.Time().Add(time.Millisecond))
+	apitest.SeedExec(t, w.database, "unchanged documents", unchangedDocuments, "ASDO", 3000, cut.Time().Add(-10*time.Minute))
+	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
+		t.Fatal(err)
+	}
+	for target, scan := range map[string][]string{
+		"/api/v1/search/results?" + apitest.Keywords("marlinspike").Encode(): *searchkit.SearchKeywordScanForTest,
+		"/api/v1/search/results?" + meaning("marlinspike").Encode():          *searchkit.SearchMeaningScanForTest,
+	} {
+		_, reads := searchScansAtTheCut(t, w, statements, cut, target, "dispatch_document_words(", scan, []string{"document " + document})
+		var opened float64
+		var ways []string
+		for _, read := range reads {
+			if read.Relation == "artifacts" && read.Node.Loops > 0 {
+				opened += read.Node.Loops
+				ways = append(ways, fmt.Sprintf("%s, %.0f times", read.Node, read.Node.Loops))
+			}
+		}
+		if opened == 0 || opened > 20 {
+			t.Errorf("GET %s as of the cut went to the table of documents %.0f times, want 1 to 20:\n%s", target, opened, strings.Join(ways, "\n"))
+		}
+	}
 }
 
 // TestASearchAtACutReadsTheTextOfEachHitOnce: a search at a cut, by keywords and by meaning, that

@@ -477,7 +477,7 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
   -- the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
-      when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
+      when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id and ` + searchAsOfByNumberAndTime("v") + ` order by v.number desc limit 1)
       when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
       when 'comment' then (select ` + refs.StatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
         from text_versions tv where tv.kind = 'comment' and tv.id = r.id)

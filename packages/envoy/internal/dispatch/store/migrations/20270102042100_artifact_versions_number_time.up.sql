@@ -1,0 +1,22 @@
+-- pgmigrate:non-transactional
+-- Find the version of a document that stood at a past time: of the versions dated at that time or before it, the one
+-- with the highest number. A search at a past time looks it up for each document that changed since, to test its words,
+-- and for each document of its page, to show its text (api/search/searchkit/search_as_of.go).
+--
+-- The unique index on (artifact_id, number) gives the same version, but it holds no time. So the walk down from the
+-- newest version reads the row of each version made since, and a document can have thousands of them.
+--
+-- created_at is a key column, not an included one. PostgreSQL tests a key column in the index. It tests an included
+-- column only after it knows that the row is visible, and for that it reads the row wherever the page changed since
+-- the last vacuum.
+--
+-- number stands before created_at. A version is dated when its write starts and numbered when the write holds the
+-- document, so of two writes at once the higher number can have the earlier time: the latest time does not name the
+-- version.
+--
+-- Each look-up needs the condition (number, created_at) <= (2147483647, 'infinity'), though every row meets it.
+-- PostgreSQL 18 can skip a column inside an index. For the time behind the number, it expects one descent for each
+-- distinct number, as long as there are fewer of them than the index has pages, and then takes the unique index as the
+-- cheaper one. It counts no such descents behind a comparison of a pair.
+create index concurrently if not exists artifact_versions_number_time
+    on public.artifact_versions (artifact_id, number, created_at);

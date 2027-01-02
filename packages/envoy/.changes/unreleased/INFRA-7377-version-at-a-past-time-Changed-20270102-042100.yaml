@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `artifact_versions` gets an index, `artifact_versions_number_time`, on the document, the version's number and its time.
+  With it a search at a past time (`as_of`) finds the version of a document that stood then without reading each version made since.
+  The index is built concurrently in the background. Until it stands, such a search gives the same answer and takes longer.
+time: 2027-01-02T04:21:00Z
+custom:
+  Issue: INFRA-7377
