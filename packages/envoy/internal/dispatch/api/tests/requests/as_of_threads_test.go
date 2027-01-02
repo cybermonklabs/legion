@@ -244,8 +244,9 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 
 // TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen: an issue message its author edits
 // before the cut, to a body longer than an event carries whole (32,000 UTF-16 units), and again
-// after the cut reads at the cut, on every message route, with the text of the first edit and
-// that edit's time, and its history at the cut holds the one body that edit replaced.
+// after the cut reads at the cut, by its id on the message routes and in the issue's comment list,
+// with the text of the first edit and that edit's time, and its history at the cut holds the one
+// body that edit replaced.
 func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOE")
@@ -266,7 +267,7 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 
 	issue := "/api/v1/issues/" + world.Issue
 	for _, read := range []struct{ name, target string }{
-		{"the issue's messages", issue + "/messages"},
+		{"the issue's comments", issue + "/comments"},
 		{"the message under its issue", issue + "/messages/" + message},
 		{"the message's own read", "/api/v1/messages/" + message},
 	} {
@@ -520,7 +521,9 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 // or message, the target and the attempt) and what an unsettled attempt holds (no error, no
 // duplicate) are given. An attempt its receipt dates is given whole. The comment is a reply in an
 // open ask's thread, so the ask's read, the issue's ask list with its threads and the inbox leave
-// out the same members of it.
+// out the same members of it. A message is a comment, so the message's attempt is stored as the
+// comment's is, and the message is marked moved, as each message of the release before is,
+// so the issue's message list holds it.
 func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOS")
@@ -532,21 +535,20 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	dated := world.Message(t, map[string]any{
 		"body": "A message its receipt dates.", "target": "session:" + apitest.AsOfListenerSession, "delivery": "btw",
 	}, "alice").ID
-	if _, err := database.Pool.Exec(context.Background(), `
-		with mention as (
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-			values ($1, 'session:' || $2, 'steer', $2)
-		)
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state)
-		values ($1, 'session:' || $2, 1, 'steer', $2, 'asof-legacy-envelope', 'sent')
-	`, comment, apitest.AsOfListenerSession); err != nil {
-		t.Fatalf("store the mention's attempt with no event: %v", err)
+	for _, post := range []string{comment, message} {
+		if _, err := database.Pool.Exec(context.Background(), `
+			with mention as (
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, 'session:' || $2, 'steer', $2)
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state)
+			values ($1, 'session:' || $2, 1, 'steer', $2, 'asof-legacy-envelope', 'sent')
+		`, post, apitest.AsOfListenerSession); err != nil {
+			t.Fatalf("store post %s's attempt with no event: %v", post, err)
+		}
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state)
-		values ($1, 1, 'steer', $2, 'asof-legacy-envelope', 'sent')
-	`, message, apitest.AsOfListenerSession); err != nil {
-		t.Fatalf("store the message's attempt with no event: %v", err)
+	if _, err := database.Pool.Exec(context.Background(), `update comments set moved = true where id = $1`, message); err != nil {
+		t.Fatalf("mark %s as a message of the release before: %v", message, err)
 	}
 	cut := takeCut()
 
@@ -738,7 +740,8 @@ func requireKeptPostsNameTheirAgentAtACut(t *testing.T, answeredAttempt int) {
 // row says now, and one closed before it is not. Two rows are written as no write today leaves
 // them: one closed half an hour before the cut, as a server whose clock runs behind the database's
 // would stamp it, and one closed with no time. A third is dated half an hour after the cut, and its
-// event before it. since takes an ask that opened at its very time.
+// event before it. since takes an ask that opened at its very time. The Inbox lists the same asks as the
+// open asks of the project.
 func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOO")
@@ -814,7 +817,16 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	world.Settle(t)
 
 	listed := func(doc any) []string {
-		asks, _ := doc.(map[string]any)["asks"].([]any)
+		asks, _ := doc.([]any)
+		if answer, ok := doc.(map[string]any); ok {
+			asks, _ = answer["asks"].([]any)
+			entries, _ := answer["items"].([]any)
+			for _, entry := range entries {
+				if entry := entry.(map[string]any); entry["kind"] == "ask" {
+					asks = append(asks, entry["ask"])
+				}
+			}
+		}
 		found := []string{}
 		for _, ask := range asks {
 			found = append(found, names[ask.(map[string]any)["id"].(string)])
@@ -830,7 +842,10 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	now := []string{"closed before the cut, reopened after it", "its row dated after the cut, its event before it", "never closed"}
 	nowInTheProject := append(slices.Clone(now), "opened after the cut")
 	session := apitest.SessionActor()["id"].(string)
-	for target, now := range map[string][]string{"/api/v1/asks/open?project=ASOO": nowInTheProject, "/api/v1/asks/open?author_session=" + session: now} {
+	for target, now := range map[string][]string{
+		"/api/v1/asks/open?project=ASOO": nowInTheProject, "/api/v1/asks/open?author_session=" + session: now,
+		"/api/v1/inbox": nowInTheProject, "/api/v1/inbox?project=ASOO": nowInTheProject, "/api/v2/me/inbox?waiting_on=anyone": nowInTheProject,
+	} {
 		if got := listed(world.ReadNow(t, target)); !slices.Equal(got, now) {
 			t.Fatalf("GET %s at the present lists %q, want %q", target, got, now)
 		}
@@ -880,17 +895,33 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 
 const deliveredPosts = apitest.DeliveredPosts
 
-// TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog: neither read at a cut reads
-// more rows of events, nor of the attempts of mentions and of messages, once its issue has
-// thousands more events of a kind the read is not built from, and other agents have thousands more
-// attempts on another issue's posts, half of each before the cut and half after it. The first count
-// is of a log that already holds twice as many of each, since on a shorter log the planner takes
-// other scans of the same rows, which read more. The agent has 700 attempts of each kind from
-// before the window of its answers: with the few in the window alone, the planner looks each up by
-// its key whether or not the statement holds it to that. Each read also has a limit of its own, which
-// fails a statement whose first count already reads the whole log.
-func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
+// TestAnIssuesCommentsAtACutReadNoMoreOfALongerLog: an issue's comments read at a cut keep to the
+// rows that requireNoMoreOfALongerLog allows.
+func TestAnIssuesCommentsAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
+	requireNoMoreOfALongerLog(t, apitest.CommentListOf, 1000)
+}
+
+// TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog: an agent's answers read at a cut keep to the
+// rows that requireNoMoreOfALongerLog allows.
+func TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
+	t.Parallel()
+	requireNoMoreOfALongerLog(t, func(string) string {
+		return "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"
+	}, 5000)
+}
+
+// requireNoMoreOfALongerLog fails a read at a cut that reads more rows of events, or of the attempts
+// of mentions and of messages, once its issue has thousands more events of a kind the read is not
+// built from, and other agents have thousands more attempts on another issue's posts, half of each
+// before the cut and half after it. The first count is of a log that already holds twice as many of
+// each, since on a shorter log the planner takes other scans of the same rows, which read more. The
+// agent has 700 attempts of each kind from before the window of its answers: with the few in the
+// window alone, the planner looks each up by its key whether or not the statement holds it to that.
+// A read of more than most rows fails too, for a statement whose first count already reads the
+// whole log.
+func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string, most float64) {
+	t.Helper()
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
@@ -908,20 +939,18 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	world.Settle(t)
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-	targets := []string{apitest.CommentListOf(world.Issue), "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"}
-	most := map[string]float64{targets[0]: 1000, targets[1]: 5000}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
-		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries", "message_deliveries")
-		if took.Rows > most[target] {
-			t.Errorf("GET %s as of the cut read %.0f rows, want at most %.0f:\n%s", target, took.Rows, most[target], strings.Join(took.Scans, "\n"))
+		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries")
+		if took.Rows > most {
+			t.Errorf("GET %s as of the cut read %.0f rows, want at most %.0f:\n%s", target, took.Rows, most, strings.Join(took.Scans, "\n"))
 		}
 		if strings.Count(took.Answer, "A mention.") != 40 {
 			t.Fatalf("GET %s as of the cut lists other than the 40 mentions: %s", target, apitest.AbbreviateAnswer([]byte(took.Answer)))
 		}
 		return took
 	}
-	const added = 1000
+	const added = 2000
 	vacuum := func(tables string) {
 		t.Helper()
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`+tables); err != nil {
@@ -953,11 +982,11 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 		}); err != nil {
 			t.Fatalf("lengthen the log: %v", err)
 		}
-		vacuum(" events, comments, comment_deliveries, messages, message_deliveries")
+		vacuum(" events, comments, comment_deliveries")
 	}
 	vacuum("")
 	lengthen()
-	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
+	apitest.RequireNoMoreWork(t, []string{targetOn(world.Issue)}, 0, read, lengthen)
 }
 
 const askedQuestions = apitest.AskedQuestions
@@ -1066,6 +1095,42 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		t.Helper()
 		owners()
 		analyze("asks, events, issues, artifacts")
+	})
+}
+
+// TestTheInboxAtACutBuildsNoAskThatWasClosedThen: the Inbox at a cut lists the 40 asks that were open
+// then, and 250 more that were answered hours before it add no read of an event. An ask at a cut is
+// built from its events, and most asks of a server are closed. A count may rise by less than half a
+// group.
+func TestTheInboxAtACutBuildsNoAskThatWasClosedThen(t *testing.T) {
+	t.Parallel()
+	recorder := &testserver.EventReads{}
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASIB", "name": "An Inbox at a cut"}, "alice")
+	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASIB", "title": "An Inbox at a cut"}).Key
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	ask := func(count int, answered bool) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), askedQuestions, issue, count, cut.Time().Add(-3*time.Hour), "asks-here", answered); err != nil {
+			t.Fatalf("write %d asks: %v", count, err)
+		}
+	}
+	const open, group = 40, 250
+	ask(open, false)
+	apitest.RequireNoMoreWork(t, []string{"/api/v1/inbox", "/api/v2/me/inbox?waiting_on=anyone"}, group/2, func(target string) apitest.RowsRead {
+		t.Helper()
+		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
+		if listed := strings.Count(took.Answer, `"A question?"`); listed != open {
+			t.Fatalf("GET %s as of the cut lists %d asks, want the %d that were open then", target, listed, open)
+		}
+		return took
+	}, func() {
+		t.Helper()
+		ask(group, true)
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) asks, events, issues, projects, people`); err != nil {
+			t.Fatal(err)
+		}
 	})
 }
 
@@ -1195,13 +1260,12 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 		target  string
 		leftOut []string
 	}{
-		{"the issue's comments", issue + "/comments", []string{onEdited, onKept, onAsk, onKeptAsk}},
+		{"the issue's comments", issue + "/comments", []string{onEdited, onKept, onMessage, onAsk, onKeptAsk}},
 		{"the reply to the comment edited after the cut", "/api/v1/comments/" + onEdited, []string{onEdited}},
 		{"the comment edited after the cut", "/api/v1/comments/" + edited, []string{onEdited}},
 		{"the comment not edited after the cut", "/api/v1/comments/" + kept, []string{onKept}},
 		{"the reply to the ask answered after the cut", "/api/v1/comments/" + onAsk, []string{onAsk}},
 		{"the reply to the ask not answered after the cut", "/api/v1/comments/" + onKeptAsk, []string{onKeptAsk}},
-		{"the issue's messages", issue + "/messages", []string{onMessage}},
 		{"the reply to the message under its issue", issue + "/messages/" + onMessage, []string{onMessage}},
 		{"the message edited after the cut", "/api/v1/messages/" + message, []string{onMessage}},
 		{"the ask answered after the cut", "/api/v1/asks/" + ask, []string{onAsk}},
@@ -1274,7 +1338,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 		id, blocks, state, key, older string
 	}{
 		{refs.ItemComment, target, "comment_blocks", "comment_block_state", "comment_id", "Beta, as an older build cut it."},
-		{refs.ItemMessage, message, "message_blocks", "message_block_state", "message_id", "Two, as an older build cut it."},
+		{refs.ItemComment, message, "comment_blocks", "comment_block_state", "comment_id", "Two, as an older build cut it."},
 	}
 	for _, post := range posts {
 		if tag, err := database.Pool.Exec(ctx, `update `+post.blocks+` set excerpt = $2 where `+post.key+` = $1::uuid and block_id = 'b2'`,
@@ -1292,11 +1356,10 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 		target  string
 		replies []string
 	}{
-		{"the issue's comments", issue + "/comments", []string{onTarget, onWithdrawn}},
+		{"the issue's comments", issue + "/comments", []string{onTarget, onWithdrawn, onMessage}},
 		{"the comment re-indexed after the cut", "/api/v1/comments/" + target, []string{onTarget}},
 		{"the reply to the re-indexed comment", "/api/v1/comments/" + onTarget, []string{onTarget}},
 		{"the reply to the comment deleted after the cut", "/api/v1/comments/" + onWithdrawn, []string{onWithdrawn}},
-		{"the issue's messages", issue + "/messages", []string{onMessage}},
 		{"the message re-indexed after the cut", "/api/v1/messages/" + message, []string{onMessage}},
 		{"the reply to the re-indexed message under its issue", issue + "/messages/" + onMessage, []string{onMessage}},
 	}
@@ -1771,7 +1834,7 @@ func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) 
 	requested := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
 	}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, request, maps.Clone(summary))).Ask.ID
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph that moves the request.\n"}},
 		"summary": "The spec's second version",
 	}, "alice")
@@ -1845,16 +1908,15 @@ func turnsAre(turns map[string]string, want string) bool {
 
 // TestADirectThreadAtACutIsReadByTheSessionRuleThen: a direct (issue-less) conversation is read by
 // a credential without the person scope as a session that names itself in ?session=, and only
-// where that session is in it: the root targets it, or it wrote a reply (readableMessageThread).
-// At a cut the rule reads the conversation as it stood then. A session whose reply came after
-// the cut is refused 403 THREAD_FORBIDDEN at the cut and reads the thread now; a conversation
-// written after the cut is not found at the cut; the root's own session reads the thread then
-// and now; and a read that names no session is refused 400 SESSION_REQUIRED at the cut too. No
-// session ever leaves a conversation it is in: a root's target does not change, and no route
-// deletes a direct message, so nothing a session could read at the cut is refused it now. No
-// route of this build lets a session other than the root's target reply in a direct
-// conversation, so that reply is stored as the rule reads it, a message of that session in the
-// thread.
+// where that session is in it: it is the conversation's session, or it wrote a post of it
+// (admitsDirectPostRead). At a cut the rule reads the conversation as it stood then. A session
+// whose reply came after the cut is refused 403 THREAD_FORBIDDEN at the cut and reads the thread
+// now; a conversation written after the cut is not found at the cut; the root's own session reads
+// the thread then and now; and a read that names no session is refused 400 SESSION_REQUIRED at the
+// cut too. No session ever leaves a conversation it is in: a conversation's session does not
+// change, and no route deletes a direct post, so nothing a session could read at the cut is refused
+// it now. No route lets a session other than the conversation's reply in it, so that reply is
+// stored as the rule reads it, a post of that session in the conversation.
 func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := testserver.DirectConversationFrom(t, "alice")
@@ -1868,8 +1930,8 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 		t.Fatalf("a direct message after the cut: status=%d body=%s", later.Code, later.Body.String())
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (author, body, in_reply_to, target)
-		values ('{"kind":"session","id":"s2"}', 'S2 joins after the cut.', $1, 'session:s1')
+		insert into comments (direct_session_id, reply_to, answers, author, body)
+		values ('s1', $1, $1, '{"kind":"session","id":"s2"}', 'S2 joins after the cut.')
 	`, root.ID); err != nil {
 		t.Fatalf("store s2's reply in the conversation: %v", err)
 	}

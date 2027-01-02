@@ -666,8 +666,8 @@ func TestAMentionInAnIssueMessageReachesThePerson(t *testing.T) {
 	}
 	row := mentionInboxThread(t, f.inbox(t, apitest.MentionCarol, inbox.StateUnread), root.ID)
 	requireMentionNewest(t, "inbox.Read for the message root", row, root.ID, "reply", body, mentionAlice, written.CreatedAt, 1)
-	if row.Kind != "message" || row.Reply.ID != written.ID || row.ReadThrough == nil || row.ReadThrough.Before(parent.CreatedAt) {
-		t.Errorf("message thread = %+v, want the root's thread with only the newest reply unread", row)
+	if row.Kind != "comment" || row.Reply.ID != written.ID || row.ReadThrough == nil || row.ReadThrough.Before(parent.CreatedAt) {
+		t.Errorf("message thread = %+v, want the root's comment thread with only the newest reply unread", row)
 	}
 	f.threadRowCount(t, apitest.MentionCarol, parent.ID, 0)
 	f.threadRowCount(t, apitest.MentionCarol, written.ID, 0)
@@ -840,7 +840,7 @@ func TestARevokedPersonCannotReadTheirMentionedThread(t *testing.T) {
 			url.QueryEscape(row.DismissedAt.Format(time.RFC3339Nano)+","+retired.ID)
 		f.Request(t, login, http.MethodGet, positions[login], nil, http.StatusOK)
 	}
-	document := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	document := "/api/v2/artifacts/" + issue.PrimaryArtifactID
 	f.Request(t, apitest.MentionBob, http.MethodGet, document, nil, http.StatusOK)
 	check(apitest.MentionBob, 1)
 	apitest.AccessWrite(t, database, "remove Bob from the access list", func(tx pgx.Tx) error {

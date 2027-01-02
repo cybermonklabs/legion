@@ -68,17 +68,18 @@ func requireIssueStateReason(t *testing.T, database *store.Store, issue, reason,
 	t.Helper()
 	var count int
 	var body, kind, id string
-	var targeted bool
+	var addressed bool
 	if err := database.Pool.QueryRow(t.Context(), `
 		select count(*), coalesce(min(body), ''), coalesce(min(author->>'kind'), ''),
-		       coalesce(min(author->>'id'), ''), coalesce(bool_or(target is not null or in_reply_to is not null), false)
-		from messages where issue_key = $1
-	`, issue).Scan(&count, &body, &kind, &id, &targeted); err != nil {
-		t.Fatalf("read the reason messages of %s: %v", issue, err)
+		       coalesce(min(author->>'id'), ''), coalesce(bool_or(reply_to is not null or exists (
+		           select from comment_mentions m where m.comment_id = comments.id)), false)
+		from comments where issue_key = $1 and author->>'kind' <> 'system'
+	`, issue).Scan(&count, &body, &kind, &id, &addressed); err != nil {
+		t.Fatalf("read the reason comments of %s: %v", issue, err)
 	}
-	if count != 1 || body != reason || kind != "user" || id != author || targeted {
-		t.Fatalf("reason messages of %s = count %d, %q by %s:%s, targeted %t; want one untargeted %q by user:%s",
-			issue, count, body, kind, id, targeted, reason, author)
+	if count != 1 || body != reason || kind != "user" || id != author || addressed {
+		t.Fatalf("reason comments of %s = count %d, %q by %s:%s, addressed %t; want one of its own thread, addressed to nobody, %q by user:%s",
+			issue, count, body, kind, id, addressed, reason, author)
 	}
 }
 
@@ -283,8 +284,8 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 			t.Errorf("the already closed child changed sequence from %d to %d", closedSeq, got)
 		}
 		requireIssueStateReason(t, rig.Database, named, "The whole tree is finished.", "alice")
-		if comments := issuestatetest.StoredComments(t, rig.Database, named, child, leaf); len(comments) != 3 {
-			t.Errorf("cascade comments = %v, want one per option move and the named summary", comments)
+		if comments := issuestatetest.StoredComments(t, rig.Database, named, child, leaf); len(comments) != 4 {
+			t.Errorf("cascade comments = %v, want the reason, one per option move and the named summary", comments)
 		}
 	})
 
@@ -387,7 +388,7 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 			return documents
 		})
 		issue := apitest.CreateInteractionIssue(t, handler, "STAT", "A pending decision in the atomic close", "Context\n")
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#state-pending urgency=\"high\" multiple=\"false\"}\nShip the atomic change?\n:::\n"}},
 		})
 		apitest.RequireTaken(t, "insert the pending decision", response, http.StatusOK)
@@ -998,8 +999,8 @@ func requireMovingCloseRefused(
 	for _, child := range children {
 		apitest.CloseCheckStatus(t, rig.Database, child, "todo", false)
 	}
-	if messages := apitest.CountRows(t, rig.Database, `select count(*) from messages where issue_key = $1`, named); messages != 0 {
-		t.Errorf("the refused close stored %d reason messages, want none", messages)
+	if comments := apitest.CountRows(t, rig.Database, `select count(*) from comments where issue_key = $1 and author->>'kind' <> 'system'`, named); comments != 0 {
+		t.Errorf("the refused close stored %d reason comments, want none", comments)
 	}
 	requireIssueStateAnswer(t, send(), named, "done")
 	for _, issue := range append(children, named) {
@@ -1076,7 +1077,7 @@ func TestIssueStateCloseWithdrawsPendingBlocksFromAnotherProcess(t *testing.T) {
 		{other, "A second process wrote this paragraph.\n"},
 	} {
 		apitest.RequireTaken(t, "write through the document's process", apitest.SessionRequest(t, edit.through, http.MethodPost,
-			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": edit.text}},
 			}), http.StatusOK)
 	}
@@ -1235,7 +1236,7 @@ func TestIssueStateCloseSharesMatchingPendingSiblingAsks(t *testing.T) {
 	const block = ":::ask{#same-pending urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	for _, document := range []string{issue.PrimaryArtifactID, sibling} {
 		apitest.RequireTaken(t, "append the matching pending block", apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+document+"/edits", map[string]any{
+			"/api/v2/artifacts/"+document+"/edits", map[string]any{
 				"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
 			}), http.StatusOK)
 	}

@@ -19,10 +19,11 @@ go_test(
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
+    # Only Bazel applies the C parser patch. Direct go test with both tags uses the unpatched library.
     local_test_tags = ["projection_native_parser"],  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -68,6 +69,8 @@ go_test(
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/api/issues/lists",
+        "//packages/envoy/internal/dispatch/api/issues/nodes",
+        "//packages/envoy/internal/dispatch/api/issues/plans",
         "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/search/searchkit",
@@ -120,6 +123,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
@@ -137,7 +141,6 @@ go_test(
         "@rules_go//go/platform:linux": [
             "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
             "@com_github_pganalyze_pg_query_go_v6//parser",
-            "@com_github_wasilibs_go_pgquery//parser",
             "@org_golang_google_protobuf//proto",
         ],
         "//conditions:default": [],

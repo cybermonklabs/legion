@@ -15,6 +15,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { Link, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
+import { issueCheckInQuery } from "../../api/check-ins";
 import { api } from "../../api/client";
 import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
 import { useWithdrawnItems } from "../../api/withdrawn-items";
@@ -38,7 +39,9 @@ import { openInLayout, pickEntry } from "../../components/list-pane/pane-selecti
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
+import { isEditableTarget, type KeyBinding } from "../../hooks/keymap";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -67,8 +70,7 @@ import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import { conversationItemId, stateForIssue } from "../issue/pins";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
-import { isEditableTarget, type KeyBinding } from "../shell/keymap";
-import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import type { DwellRef } from "../shell/useDwell";
 import { useIssueReadMark } from "../threads/use-issue-read-mark";
 import { ListedAskContext } from "../writes/read-hold";
@@ -513,9 +515,10 @@ function ThreadsOfIssue({
   record: named,
   title,
 }: ThreadsTabProps): ReactNode {
+  const checkIn = useQuery({ ...issueCheckInQuery(issueKey), ...EVENT_FRESH }).data?.check_in;
   const issue = useMemo<IssueOfThreads>(
-    () => ({ key: issueKey, priority, priority_from, resolved_priority, title }),
-    [issueKey, priority, priority_from, resolved_priority, title]
+    () => ({ checkIn, key: issueKey, priority, priority_from, resolved_priority, title }),
+    [checkIn, issueKey, priority, priority_from, resolved_priority, title]
   );
   const location = useLocation();
   const [box, boxRef] = useState<HTMLDivElement | null>(null);
@@ -633,7 +636,7 @@ function ThreadsOfIssue({
     opened?.kind === "missing" && record !== undefined ? rowsSeen.current.get(record) : undefined;
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: threadsRowId,
-    itemQuery: threadsItemQuery(issueKey),
+    itemQuery: threadsItemQuery,
     lists: issueThreadLists(issueKey),
   });
   const closedOf = (row: ThreadsRow) =>

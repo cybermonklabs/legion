@@ -75,6 +75,8 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, nil, err
 	case err == errAwaitsAdmission:
 		return nil, nil, fmt.Errorf("member #%d has no current window admission yet: %w", member.Number, errLandingWaits)
+	case err == errOwnMergeUnanswered:
+		return nil, nil, fmt.Errorf("member #%d: %w: %w", member.Number, err, errLandingWaits)
 	case err == errNoWindowAdmission:
 		return nil, []int{}, landingNoAdmission(member)
 	case err != nil:

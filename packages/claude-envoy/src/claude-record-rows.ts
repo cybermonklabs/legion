@@ -141,6 +141,7 @@ interface ClaudeRecordSnapshot {
   readonly held: readonly ClaudeRecordRow[]
   readonly holds: (row: ClaudeRecordRow) => boolean
   readonly wasAnswered: (row: ClaudeRecordRow) => boolean
+  readonly isUnread: (row: ClaudeRecordRow) => boolean
   readonly unread: readonly number[]
 }
 export function requestedRows({ holds, rows, wasAnswered }: ClaudeRecordSnapshot) {
@@ -213,6 +214,10 @@ async function matchesAnchors(
   }
   return true
 }
+
+const READS_WHILE_CHANGING = 3
+
+class ChangedDuringReadError extends Error {}
 
 export function createClaudeRecordRows(options: {
   readonly binding: Binding
@@ -486,7 +491,7 @@ export function createClaudeRecordRows(options: {
           (after.size === stamp.size &&
             (after.mtimeMs !== stamp.mtimeMs || after.ctimeMs !== stamp.ctimeMs))
         )
-          throw new Error("Claude transcript changed during read")
+          throw new ChangedDuringReadError("Claude transcript changed during read")
         const anchors =
           unchanged && previous !== undefined ? previous.anchors : await anchorsAt(file, stamp.size)
         if (options.journal === undefined && (!unchanged || checkpoint === undefined))
@@ -523,15 +528,25 @@ export function createClaudeRecordRows(options: {
             held: [...held.values()],
             holds: ({ uuid }) => conversation.holds(uuid),
             wasAnswered: ({ uuid }) => conversation.wasAnswered(uuid),
+            isUnread: ({ uuid }) => conversation.isUnread(uuid),
           },
         }
       } finally {
         await file.close()
       }
     }
+    const settled = async (): Promise<HostRead<ClaudeRecordSnapshot>> => {
+      for (let left = READS_WHILE_CHANGING; ; left -= 1) {
+        try {
+          return await update()
+        } catch (error) {
+          if (left === 1 || !(error instanceof ChangedDuringReadError)) throw error
+        }
+      }
+    }
     return options.journal === undefined && metadataPath !== undefined
-      ? withHostFileLock(metadataPath, update, options.steps, lastJournal === undefined)
-      : update()
+      ? withHostFileLock(metadataPath, settled, options.steps, lastJournal === undefined)
+      : settled()
   }
 
   const serialized = (sync?: readonly RowReference[]): Promise<HostRead<ClaudeRecordSnapshot>> => {

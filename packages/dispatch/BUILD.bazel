@@ -103,6 +103,8 @@ _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.te
 
 _TREE_FIRST_PAINT_TEST = "web/src/features/conversation-tree/tree-first-paint.test.tsx"
 
+_TREE_WRITING_TEST = "web/src/features/conversation-tree/tree-writing.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
     srcs = glob(
@@ -171,6 +173,7 @@ web_test_shards(
             _TREE_ROW_EDITS_TEST,
             _TREE_ROW_EDITS_2_TEST,
             _TREE_FIRST_PAINT_TEST,
+            _TREE_WRITING_TEST,
         ],
     ),
     small = [
@@ -268,6 +271,7 @@ test_suite(
         ":bun_test_web_tree_lines_person",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
+        ":bun_test_web_tree_writing",
     ],
 )
 
@@ -309,6 +313,17 @@ web_test_shard(
     size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_ROW_EDITS_2_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_writing",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_WRITING_TEST],
     tags = [
         "cpu:2",
         "resources:memory:2800",
@@ -456,6 +471,7 @@ bun_test(
 _FAKE_TESTS = [
     "e2e/fake/contract.test.ts",
     "e2e/fake/dev-proxy.test.ts",
+    "e2e/fake/done.test.ts",
     "e2e/fake/endpoint.test.ts",
     "e2e/fake/hidden.test.ts",
     "e2e/fake/issues.test.ts",
@@ -515,16 +531,6 @@ bun_test(
         "e2e/stub/origin.ts",
     ],
     install = False,
-    script = None,
-)
-
-bun_test(
-    name = "fake_broker_pane_sessions_test",
-    size = "small",
-    srcs = ["e2e/fake-broker-pane-sessions.test.ts"],
-    bun_args = ["e2e/fake-broker-pane-sessions.test.ts"],
-    data = _LANE_DATA,
-    overlay = API_GENERATED,
     script = None,
 )
 
@@ -1149,6 +1155,7 @@ bun_build(
     script = "build:web",
     visibility = [
         "//docs/site:__pkg__",
+        "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -1171,13 +1178,8 @@ filegroup(
         "e2e/cross-build-channel.ts",
         "e2e/disk-stall.ts",
         "e2e/expect-timeout.ts",
-        "e2e/fake-broker.ts",
         "e2e/fake-broker-account-token",
-        "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-helpers.ts",
-        "e2e/fake-broker-launcher.ts",
-        "e2e/fake-broker-pane.ts",
-        "e2e/fake-broker-token.ts",
         "e2e/fake-embedder-helpers.ts",
         "e2e/fake-envoy.ts",
         "e2e/fake-envoy-publish.ts",
@@ -1218,6 +1220,7 @@ filegroup(
         "e2e/process-control.ts",
         "e2e/psql.ts",
         "e2e/reset.ts",
+        "e2e/run-fake-broker.sh",
         "e2e/run-server.sh",
         "e2e/seed.ts",
         "e2e/session-ids.ts",
@@ -1418,6 +1421,7 @@ filegroup(
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
     ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 _BUILT_OPTIONS = [
@@ -1621,6 +1625,7 @@ _REAL_SERVER_DATA = [
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/migrate-database.sh",
+    "e2e/run-fake-broker.sh",
     "e2e/run-server.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
     "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
@@ -2437,7 +2442,7 @@ _CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: unknown event type\\b"
 
 _CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names"
 
-# The cases that need a page of a release before the document-delete capability (INFRA-9179 R7).
+# The cases that need a page of a release before the document-delete capability.
 _CROSS_BUILD_EARLIER_FLAGS = "(?:returning tab|deleted on return|count 0):"
 
 _CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!%s)" % _CROSS_BUILD_EARLIER_FLAGS
@@ -2791,10 +2796,6 @@ e2e_import_closure(
         "e2e/configurations.ts",
         "e2e/conversation-option.ts",
         "e2e/fake-broker-account-token",
-        "e2e/fake-broker-exchange.ts",
-        "e2e/fake-broker-launcher.ts",
-        "e2e/fake-broker-pane.ts",
-        "e2e/fake-broker-token.ts",
         "e2e/fake-github-helpers.ts",
         "e2e/fake-listener-account-token",
         "e2e/hand-written-rows.ts",
@@ -2826,7 +2827,6 @@ e2e_import_closure(
     },
     specs = [
         "e2e/api.ts",
-        "e2e/fake-broker.ts",
         "e2e/pg-url.ts",
     ],
     stack = "runtime",
@@ -2976,7 +2976,18 @@ exports_files(
         "e2e/fixtures/acme-1098-premortem.json",
         "web/src/features/refs/ReferencedBy.tsx",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
+)
+
+exports_files(
+    [
+        "e2e/agents-direct-post.e2e.ts",
+        "e2e/chromium-netlink.c",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # keep

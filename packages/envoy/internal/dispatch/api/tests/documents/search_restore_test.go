@@ -100,12 +100,7 @@ func openWithout(lacks []int) func(*testing.T) *store.Store {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var later []int
-		for _, migration := range embedded {
-			if migration.Version > lacks[0] && !slices.Contains(lacks, migration.Version) {
-				later = append(later, migration.Version)
-			}
-		}
+		later := slices.DeleteFunc(storetest.VersionsWithout(embedded, lacks...), func(version int) bool { return version < lacks[0] })
 		if _, err := storetest.MigrateVersions(t.Context(), earlier, later); err != nil {
 			t.Fatalf("apply every migration above %d but %v: %v", lacks[0], lacks, err)
 		}

@@ -196,6 +196,11 @@ const drawnRows = (page: Page) =>
           }
         ),
         lineHeight: Number.parseFloat(getComputedStyle(title).lineHeight),
+        presses: [...row.querySelectorAll("button[aria-haspopup=dialog]")].map((button) => {
+          const pressed = button.getBoundingClientRect();
+          const room = button.closest("td")?.getBoundingClientRect() ?? pressed;
+          return Math.min(pressed.bottom, room.bottom) - Math.max(pressed.top, room.top);
+        }),
         whole: (dot ?? keyBox).right <= cell.getBoundingClientRect().right,
       };
     })
@@ -233,6 +238,11 @@ for (const view of ["Done", "Open"] as const) {
             expect.soft(row.counts, `${name}: a count is drawn`).toContain("whole");
           expect.soft(row.labels, `${name}: two labels and a count`).toEqual(LABELS_DRAWN[row.key]);
           const target = hasTouch || size.width < 768 ? TOUCH_TARGET : 0;
+          expect.soft(row.presses, `${name}: the rating can be pressed`).toHaveLength(1);
+          if (hasTouch)
+            expect
+              .soft(Math.min(...row.presses), `${name}: a press on the rating counts on 44 px`)
+              .toBeGreaterThanOrEqual(TOUCH_TARGET);
           if (target > 0)
             expect
               .soft(Math.max(...row.labelsOffMiddle), `${name}: each label is in the row's middle`)

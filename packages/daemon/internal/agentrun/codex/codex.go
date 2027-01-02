@@ -256,6 +256,8 @@ const (
 	modeReadOnly = "read-only"
 )
 
+func (c *Codex) Forks(offered *acp.SessionForkCapabilities) bool { return offered != nil }
+
 // Fork gives a copy in Codex's mode for reading alone. A command in it cannot write, and each command
 // that asks for more rights, and each call of a tool server of Codex's own settings, asks the client
 // first. The runner answers no. The adapter only logs a first setting that failed, so Fork reads the

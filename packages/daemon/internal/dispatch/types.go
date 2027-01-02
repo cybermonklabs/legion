@@ -562,15 +562,17 @@ type Error struct {
 	Replayed bool
 }
 
+// Missing reports Dispatch's answer that it holds no such thing. NO_ROUTE is no such answer: a Dispatch that does
+// not serve the call says nothing of the thing, so the daemon asks it again.
 func Missing(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code != noRouteCode
 }
 
 const reportMissing = "RUN_REPORT_NOT_FOUND"
 
 // ReportMissing reports Dispatch's answer that it holds no such launch or report. Missing also holds for the
-// 404 of a route, a proxy or a resource of another kind.
+// 404 of a proxy or a resource of another kind.
 func ReportMissing(err error) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == reportMissing
@@ -639,6 +641,11 @@ func NoRoute(err error) bool {
 func NoRouteAtV2(err error) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCode
+}
+
+func routeEnded(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusGone
 }
 
 const (

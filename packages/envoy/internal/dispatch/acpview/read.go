@@ -272,6 +272,8 @@ func (r *reading) statesAfter(ctx context.Context, f *fold) error {
 			delete(f.sent, l.sentID())
 		case l.update.Kind == "_message_state" && f.sent[l.sentID()] != nil:
 			f.messageState(l)
+		case l.update.Kind == legionacp.UpdateShellEnded:
+			f.dropSent(l.sentID())
 		}
 	}
 	return nil

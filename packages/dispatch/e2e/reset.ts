@@ -79,6 +79,7 @@ const tables = [
   "user_agent_read",
   "user_agent_reply_read",
   "user_agent_thread_dismissed",
+  "user_agent_comment_thread_dismissed",
   "user_threads",
   "events",
   "session_titles",
@@ -219,7 +220,6 @@ const tables = [
   "merge_window_passes",
   "merge_window_post_attempts",
   "check_run_post_attempts",
-  "merge_window_queues",
   "merge_window_readiness_check_runs",
   "merge_window_readiness_policy_fences",
   "merge_window_reconcile_attempts",
@@ -232,6 +232,8 @@ const tables = [
   "workflow_task_return_refusals",
   "merge_window_stack_lending",
   "merge_window_verdicts",
+  "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "check_run_verdicts",
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
@@ -281,20 +283,15 @@ const tablesIfPresent = [
   "merge_bot_build_journal",
   "merge_bot_first_readiness",
   "merge_bot_groups",
-  "merge_bot_judgements",
   "merge_bot_marks",
-  "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
-  "merge_bot_staging_prefixes",
   "merge_bot_staging_pushes",
   "merge_bot_staging_cancels",
   "merge_bot_staging_left",
   "merge_bot_target_report_chunks",
   "merge_bot_tells",
-  "merge_bot_staging_claims",
-  "merge_bot_tree_claims",
   "merge_bot_tree_checks",
   "merge_bot_stagings",
   "merge_bot_runner_event_failures",
@@ -349,6 +346,10 @@ const storeDeletes = [
 
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "comment_parties_cursor",
+    set: "direct_session_id = DEFAULT, created_at = DEFAULT, id = DEFAULT",
+  },
   {
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
@@ -558,6 +559,11 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
+  },
+  moved_posts_copy: {
+    class: "server",
+    reason:
+      "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and a release pass moves: without it readiness finds no copy that is done, and a process started later serves nothing (internal/dispatch/readiness)",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
   table_copies: {

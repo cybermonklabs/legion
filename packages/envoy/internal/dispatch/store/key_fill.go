@@ -55,7 +55,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 	var add func(string)
 	add = func(name string) {
 		table, found := l[name]
-		if !found || seen[name] || !table.installed() {
+		if !found || seen[name] || !table.installed() || table.Leaving != "" {
 			return
 		}
 		seen[name] = true
@@ -441,6 +441,25 @@ func endKeyFillStep(step string) string {
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
+// endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
+// the table left the key fill, or its name is a view now.
+func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
+	var leaving []string
+	for name, table := range classes {
+		if table.Leaving != "" || table.View {
+			leaving = append(leaving, name)
+		}
+	}
+	if len(leaving) == 0 {
+		return nil
+	}
+	if _, err := s.Pool.Exec(ctx, `update key_fills set started_at = coalesce(started_at, now()), done_at = now(), next_block = 0, stale = 0, unsourced = 0
+		where table_name = any($1::text[]) and done_at is null`, leaving); err != nil {
+		return fmt.Errorf("end the key fill of the tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
+	}
+	return nil
+}
+
 const fromKeyFillStepsLeft = `from unnest($1::text[]) with ordinality as named(step, place)
 	where not exists (select from public.key_fills where table_name = step and done_at is not null)`
 
@@ -509,7 +528,7 @@ func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classe
 			where table_name = $1 and done_at is not null and unsourced is distinct from counted.found
 			returning unsourced`, table).Scan(&found)
 		switch {
-		case errors.Is(err, pgx.ErrNoRows):
+		case errors.Is(err, pgx.ErrNoRows), ReadSQLState(err).Is(pgerrcode.UndefinedTable):
 		case err != nil:
 			return fmt.Errorf("count the rows of %s without their source: %w", table, err)
 		case found > 0:
@@ -522,6 +541,9 @@ func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classe
 const unsourcedRowsLeft = "dispatch: the key fill leaves rows without their source"
 
 func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecurityList, fills []keyFill) error {
+	if err := s.endStepsOfLeavingTables(ctx, classes); err != nil {
+		return err
+	}
 	var failed []error
 	held := map[string]bool{}
 	for _, fill := range fills {

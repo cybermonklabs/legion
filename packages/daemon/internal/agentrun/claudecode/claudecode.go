@@ -259,6 +259,8 @@ func (c *Claude) meta() map[string]any {
 	}
 }
 
+func (c *Claude) Forks(offered *acp.SessionForkCapabilities) bool { return offered != nil }
+
 // Fork gives a copy without any tool, on the same model route. Claude Code runs the hooks of its settings also in
 // such a copy, so they are off too.
 func (c *Claude) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {

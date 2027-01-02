@@ -1,3 +1,5 @@
+-- Never run it after 20270102070004, which drops merge_bot_staging_prefixes: it succeeds, and then no built batch can be written.
+--
 -- Run it before the down file of 20261229060000, which grants EXECUTE on merge_bot_index_staging_prefixes() and fails
 -- while that function is gone.
 --

@@ -38,12 +38,6 @@ export {
   XL_CLEARANCE_FOR_32,
 } from "./control-size";
 export {
-  AlertDialog,
-  AlertDialogPopup,
-  type AlertDialogPopupProps,
-  type AlertDialogProps,
-  AlertDialogTrigger,
-  type AlertDialogTriggerProps,
   Dialog,
   DialogClose,
   type DialogCloseProps,
@@ -96,6 +90,7 @@ export {
   type ListboxRowProps,
   ListboxSearch,
   type ListboxSearchProps,
+  ListboxStatus,
 } from "./Listbox";
 export {
   isPopupStop,
@@ -125,10 +120,6 @@ export {
   type MenuRadioItemProps,
   MenuSeparator,
   type MenuSeparatorProps,
-  MenuSub,
-  type MenuSubProps,
-  MenuSubTrigger,
-  type MenuSubTriggerProps,
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
@@ -207,6 +198,7 @@ export {
   type ListboxReach,
   type ListboxRowsState,
   type ListboxState,
+  listboxOpeningWords,
   type UseListboxOptions,
   type UseListboxRowsOptions,
   useListbox,

@@ -57,7 +57,12 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/inbox", () => Response.json([])),
-  http.get("/api/v1/me/answers", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
+  http.get("/api/v2/me/answers", () =>
+    Response.json({ items: [], total: 0, limit: 50, offset: 0 })
+  ),
+  http.get("/api/v2/me/threads", () =>
+    Response.json({ items: [], total: 0, limit: 200, offset: 0 })
+  ),
   http.get("/api/v1/me/agreements", () =>
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
   ),
@@ -97,7 +102,7 @@ const shellHandlers: RequestHandler[] = [
       })
     )
   ),
-  http.get("/api/v1/reference-reads", async ({ request }) => {
+  http.get("/api/v2/reference-reads", async ({ request }) => {
     const reads = new URL(request.url).searchParams.getAll("read");
     const started = takeSentRead(reads);
     const items = await (started ?? Promise.all(reads.map((read) => answerSingleRead(read))));
@@ -108,7 +113,6 @@ const shellHandlers: RequestHandler[] = [
 const SINGLE_READS = [
   "asks/*",
   "comments/*",
-  "issues/*/messages/*",
   "issues/*/summary",
   "projects/*/artifacts/*/summary",
   "reference-targets",
@@ -155,8 +159,6 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
         return api.getAsk(second);
       case "comments/*":
         return api.getComment(second);
-      case "issues/*/messages/*":
-        return api.getMessage(second, fourth);
       case "issues/*/summary":
         return api.getIssueSummary(second);
       case "projects/*/artifacts/*/summary":

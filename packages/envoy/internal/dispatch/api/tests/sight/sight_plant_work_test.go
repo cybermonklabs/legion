@@ -170,10 +170,11 @@ func (p sightPlanter) plantWindow() {
 	p.call("GET /api/v2/merge-window/decisions", "/api/v2/merge-window/decisions", url.Values{"repo": {sightWindowRepo}, "day": {"2026-12-07"}})
 	p.exec("the main branch of HIDDEN's repository", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
 		values ($1, 'main', $2, $3, now() + interval '1 hour', now() + interval '1 hour')`, sightWindowRepo, apitest.HeadCommit, []string{checknames.MergeWindowCheck})
-	if p.exec("the merge queue of HIDDEN's repository", `insert into merge_window_queues (repo, read_at, entries) values ($1, now() + interval '1 hour', $2::jsonb)`, sightWindowRepo,
+	if p.exec("the merge queue of HIDDEN's repository", `insert into merge_bot_queue_reads (repo, read_at, groups, entries) values ($1, now() + interval '1 hour', $2::jsonb, $3::jsonb)`, sightWindowRepo,
+		`[{"group_sha":"planted59group","entries":[{"number":17,"head":"planted59queued","position":1}]}]`,
 		`[{"number":17,"position":1,"head":"planted59queued","group":"planted59group","state":"AWAITING_CHECKS"}]`) {
-		p.f.PlantOf("repository", "planted59queued", "the head of a pull request in the merge queue of HIDDEN's repository", "merge_window_queues")
-		p.f.PlantOf("repository", "planted59group", "the head of its group in that queue", "merge_window_queues")
+		p.f.PlantOf("repository", "planted59queued", "the head of a pull request in the merge queue of HIDDEN's repository", "merge_bot_queue_reads")
+		p.f.PlantOf("repository", "planted59group", "the head of its group in that queue", "merge_bot_queue_reads")
 	}
 	p.call("GET /api/v1/merge-window/repos/{owner}/{name}/tail", "/api/v1/merge-window/repos/"+sightWindowRepo+"/tail", nil)
 	p.call("GET /api/v2/merge-window/tail", "/api/v2/merge-window/tail", url.Values{"repo": {sightWindowRepo}})
@@ -231,7 +232,7 @@ func (p sightPlanter) plantSuperseded() {
 	check := apitest.ResultBody("dispatch://"+seen+"/artifact/verification-md#b-k1", "pass", apitest.HeadCommit, nil)
 	later := apitest.RecordBranchResultAsPerson(p.t, handler, seen, apitest.SightControl, check).ID
 	earlier := apitest.RecordBranchResultAsPerson(p.t, handler, p.f.HiddenChild, apitest.SightControl, check).ID
-	p.exec("SEEN's result in place of HIDDEN's", hiddenSupersession, later, earlier)
+	p.exec("SEEN's result in place of HIDDEN's", apitest.InsertSupersession, later, earlier)
 	p.f.WalkMarkers = append(p.f.WalkMarkers, earlier)
 }
 

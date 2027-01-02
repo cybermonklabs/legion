@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -177,7 +178,7 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 }
 
 func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []mergebot.StagingDrop) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginFenced(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -215,7 +216,7 @@ func insertHalfDropsTx(ctx context.Context, tx pgx.Tx, repo string, split uuid.U
 }
 
 func (s *Store) SettleStageEraHalves(ctx context.Context, repo string) error {
-	_, err := s.pool.Exec(ctx, `update merge_bot_stagings s set
+	_, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_stagings s set
  consumed_halves=s.consumed_halves||array(select o from generate_series(1,jsonb_array_length(s.halves)) o where not o=any(s.consumed_halves) order by o),
  consumed_half_reasons=s.consumed_half_reasons||(select jsonb_object_agg(o::text,'stage_era'::text) from generate_series(1,jsonb_array_length(s.halves)) o where not o=any(s.consumed_halves))
  where s.repo=$1 and s.ended_at is not null and s.verdict='splits' and s.started_mode is distinct from 'land'

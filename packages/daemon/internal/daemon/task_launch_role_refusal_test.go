@@ -124,14 +124,15 @@ Check the starting revision before generating the package.
 				if refusedAttempt == "" {
 					return false
 				}
-				var messages, targets []string
+				var notices, targets []string
 				err := database.QueryRow(t.Context(), `
-					select coalesce(array_agg(m.id::text), '{}'), coalesce(array_agg(m.target), '{}') from messages m
-					where m.issue_key = $1 and m.body = $2`, r.key, missingAssignment).Scan(&messages, &targets)
+					select coalesce(array_agg(c.id::text), '{}'), coalesce(array_agg(m.target), '{}')
+					from comments c join comment_mentions m on m.comment_id = c.id
+					where c.issue_key = $1 and c.body = $2`, r.key, missingAssignment).Scan(&notices, &targets)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(messages) == 0 {
+				if len(notices) == 0 {
 					return false
 				}
 				if !slices.Equal(targets, []string{"session:" + architect}) || view.Plan == nil ||
@@ -144,7 +145,7 @@ Check the starting revision before generating the package.
 				}) {
 					t.Fatalf("the refusal bound a process session or report for the unchecked task: %+v", attempt)
 				}
-				noticeID = messages[0]
+				noticeID = notices[0]
 				return true
 			})
 			status, body := direct(http.MethodGet, "/api/v2/messages/"+noticeID, nil)
@@ -335,29 +336,54 @@ Check the change.
 	}
 }
 
-func TestSelectedCustomRolesAttestTheImplementation(t *testing.T) {
+// Each case of a custom role runs an attestation rig (a daemon, a Dispatch server and workers), side by side.
+// Eight such rigs together outlast a shard of daemon_test, so the cases run as three tests of at most three
+// cases, each in a part of its own: the plan's roles, the repository's roles that launch, and the repository's
+// roles that Legion refuses to launch.
+func TestSelectedCustomPlanRolesAttestTheImplementation(t *testing.T) {
 	t.Parallel()
-	const listed, unlisted = "test-provider/listed", "test-provider/unlisted"
+	requireSelectedCustomRolesAttest(t, []customRoleCase{
+		{name: "plan/available", role: "prober", planModel: customRoleListed},
+		{name: "plan/model unavailable", role: "prober", planModel: customRoleUnlisted, reason: `uses unavailable model "` + customRoleUnlisted + `"`},
+		{name: "plan/undefined", role: "prober", reason: "is undefined"},
+	})
+}
+
+func TestSelectedCustomRepositoryRolesAttestTheImplementation(t *testing.T) {
+	t.Parallel()
+	requireSelectedCustomRolesAttest(t, []customRoleCase{
+		{name: "repository/available", role: "checker", repoModel: customRoleListed},
+		{name: "repository implementation attester", role: "checker", repoModel: customRoleListed, repoType: "implementation"},
+	})
+}
+
+func TestSelectedCustomRepositoryRolesThatCannotLaunchAreRefused(t *testing.T) {
+	t.Parallel()
+	requireSelectedCustomRolesAttest(t, []customRoleCase{
+		{name: "repository/undefined checker", role: "checker", repoModel: customRoleListed, removeRole: true, reason: "is undefined"},
+		{name: "repository/model unavailable", role: "checker", repoModel: customRoleUnlisted, reason: `uses unavailable model "` + customRoleUnlisted + `"`},
+		{name: "repository/undefined prober", role: "prober", repoModel: customRoleListed, reason: "is undefined"},
+	})
+}
+
+const customRoleListed, customRoleUnlisted = "test-provider/listed", "test-provider/unlisted"
+
+type customRoleCase struct {
+	name       string
+	role       claim.Role
+	planModel  string
+	repoModel  string
+	repoType   string
+	removeRole bool
+	reason     string
+}
+
+func requireSelectedCustomRolesAttest(t *testing.T, cases []customRoleCase) {
+	t.Helper()
+	const listed = customRoleListed
 	const checkerPrompt = "Check the implementation using the repository's procedure."
 	const taskText = "Inspect the output of the build."
-	for _, tc := range []struct {
-		name       string
-		role       claim.Role
-		planModel  string
-		repoModel  string
-		repoType   string
-		removeRole bool
-		reason     string
-	}{
-		{name: "plan/available", role: "prober", planModel: listed},
-		{name: "plan/model unavailable", role: "prober", planModel: unlisted, reason: `uses unavailable model "` + unlisted + `"`},
-		{name: "plan/undefined", role: "prober", reason: "is undefined"},
-		{name: "repository/available", role: "checker", repoModel: listed},
-		{name: "repository implementation attester", role: "checker", repoModel: listed, repoType: "implementation"},
-		{name: "repository/undefined checker", role: "checker", repoModel: listed, removeRole: true, reason: "is undefined"},
-		{name: "repository/model unavailable", role: "checker", repoModel: unlisted, reason: `uses unavailable model "` + unlisted + `"`},
-		{name: "repository/undefined prober", role: "prober", repoModel: listed, reason: "is undefined"},
-	} {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {

@@ -359,12 +359,38 @@ before a push to the default branch counts until a newer one replaces it. To
 land a member, and for a stacked layer, the observation must also name the
 target branch's current commit.
 
+A conflict result that keeps a staged member out (`CONFLICTING`, or no answer)
+counts only where Dispatch's worker finds the conflict too. At a staging's end,
+and before a landing merges, the worker merges that member's head on the target
+branch's commit and pushes nothing. A conflict makes the member leave as
+`not_mergeable`. A clean merge stands for `MERGEABLE`, with the checks at the
+head in place of the checks of GitHub's test merge. The window gives no
+admission to a pull request whose conflict result keeps it out. After a clean
+merge, the member's window verdict at its head then stands for the admission,
+where that conflict result is the only reason that the window gave none: Free,
+Held, or a wait for the queue cap or a lower layer as the window gives it, and
+Not judged as Free where the one fact the window has not read is that conflict
+result. With no such verdict, an unanswered result keeps the member as a fact not
+read, so a landing waits for the next step, and a `CONFLICTING` one makes the
+member leave with no window admission. The bot merges one head on one base once
+and keeps the answer. Where the worker does not answer, the member neither leaves nor
+lands, and a later step merges again.
+
 The bot waits for a complete readiness read of a repository before it accepts
 that repository's snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
 asks GitHub again 5 seconds later: a sweep's read that stores the `UNKNOWN` wakes
 the repair in the same transaction, so a read that its sweep cuts short does not
-lose that wake, and the repair's own read sets the time of its next run. An
+lose that wake, and the repair's own read sets the time of its next run. The
+repair reads only pull requests whose head Dispatch holds as open. Where a read
+that leaves the repair another read to make (an `UNKNOWN` is one) comes before that
+head, the head write that records the pull request as open wakes the repair, and
+so does the move of an open head that Dispatch held under a fork's name to its
+parent repository. A read's write holds the pull request's head lock shared, beside
+a task launch, and a head write holds it alone, so either the head write sees what
+the read owes or the repair sees the open head. Facts that an event or the sweep
+made unread before the head was open wake nobody when it opens: the repair reads
+them when it next runs for another reason, or the next sweep does. An
 observation on another head or target branch cannot authorize work. A complete
 read can be of any age. Events keep each pull request’s facts current.
 The readiness sweep reads each repository of the merge window on its own, at
@@ -382,7 +408,7 @@ repository, and a slow second read does not hold the sweep. At start, while a
 repository fails its read and
 holds no completed read, the read at start tries again after waits that double
 up to five minutes, and it tries again sooner when a repository whose last read
-was complete is due again.
+renewed its coverage is due again.
 One Dispatch process at a time holds the sweep's lease, and a process that the
 lease refuses tries again at the start of the next five-minute period. Each
 process keeps its own due times, so a process's sweep reads at once each
@@ -393,6 +419,11 @@ request by request. After each answer, a read waits so that its GitHub time
 comes to about 18 seconds in each minute; two repositories of one owner that
 read at the same time aim at about 36 seconds of each minute of that
 installation's bulk GraphQL time, and a long request can take more in one minute.
+A request waits at most 20 seconds for its turn, and a request that did not go to GitHub is not tried
+again: that read of the repository ends with the error `wait for installation <id>'s GraphQL slot`,
+and the repository is read again five minutes after that read began. Where three or more repositories
+of one owner read at the same time, or other bulk reads of that installation hold their turns long,
+a request can reach that limit.
 A read of one repository may run for 6m30s and 0.5 s more for each open pull
 request Dispatch holds of it. The count of those pull requests has its own
 limit of 10 seconds; where Dispatch cannot count them in that time, the read
@@ -767,6 +798,72 @@ no result and is recorded for the work `start`. A selected run that disappears f
 read listing on its ref after that grace takes the same path, retaining its selected run id.
 An unreadable listing is not evidence that the run disappeared. Production staging claims
 are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
+Each staging step of a repository also holds the lease `merge-bot-staging:<repo>` on a connection
+of the lease pool for its whole length. The step takes the lease before the claim, so a process
+whose step skips because another process holds the lease leaves the claim due, and its next step
+tries again. At each eighth of the claim interval, the running step checks that a session holds
+the lease and keeps the claim from coming due before the step ends. It keeps the claim only while
+the claim still holds the time that the step took or last kept. When the step ends, it waits for a
+keep that is still in progress, for at most 5 seconds, and then moves the claim back to the time it
+took it. A process from a release before the staging lease steps under the claim alone, so it
+waits for the step too. If the step's keeps fail until the claim comes due, such a process can take
+the claim and step the repository; the step's next keep then finds the other process's time, and
+the step stops and leaves that claim as it is. Dispatch refuses to start
+when a repository is in `land` mode and its merge bot has no staging lease. A bot in another mode
+without the lease steps under the claim alone, and logs that once.
+
+The writes of a staging step are fenced, the claim's too: each write commits only while the
+lease's generation is the one that the step took. A landing inside the step also takes the merge
+window's lease, and its fenced writes need both generations. If the connection that holds the lease
+dies, PostgreSQL frees the lease while the step still runs, and another process can take the lease
+and step the repository. Once that process advances the lease's generation, each later fenced write
+of the first step is refused, and the first step stops; a write that already holds the earlier
+generation can still commit before the advance. If no process takes the lease, the first step's
+next keep that the database answers finds that no session holds it, and the step stops. The keeps
+run one at a time, one at each eighth of the claim interval, so a slow keep delays the next one, and
+a keep that fails is tried again at the next one. A landing unit that is under way runs on under a
+context of its own: the unit, the handling of its failed merge and the revoke of its success each
+take a new 30-second context, so a unit that fails late runs on for longer than 30 seconds. Once
+another process advances the generation of a lease that the unit holds, each later fenced write of
+the unit is refused. Where a step stops because its keep found that the claim no longer holds the
+time the step last kept, no process may hold the lease, so such a unit's fenced writes still commit.
+The step checks its fence just before it pushes a staging ref, and records the fenced intent of a
+build Job just before it creates the Job.
+
+These writes and effects of a staging step are not fenced. Each is safe when it lands late, except
+two effects of a landing. A late merge call can merge a pull request onto a default branch that
+moved after the test, and the default branch can then hold a tree that no staging tested. The
+landing reads that GitHub merged it on another commit and stops; for a direct squash it records the
+merge and the stop in one write (`ConfirmMergeAndStop`). A late success post of the `merge-bot`
+check can stand on a head that did not merge until the sweep at the next start of a process takes
+it back ([Landing a passed group](#landing-a-passed-group)):
+
+- The notice that tells an issue why a member left a staging. It is told once for each staging and
+  head.
+- What the readiness read records of a task's carry. The read proves it again under the issue's
+  lock.
+- What a landing records of GitHub's answers, since only the process that made the call may know
+  them: that a merge call merged, on the commit that the bot read or on another, or was refused,
+  which layers GitHub merged at their tested heads, that GitHub took a stack merge call
+  (`RecordStackMerge`), that a merge call never reached GitHub, and a confirmed merge together with
+  the stop of its landing and the intent of its main build (`ConfirmMergeAndStop`).
+- The reservation of each check write that a landing sends to GitHub
+  (`mergewindow.ReserveCheckWrite`), and the release of a reservation whose post was not sent.
+- Effects outside the database: a staging push, a build Job create, the target reports that the
+  build tester publishes before it records the result, the deletion of staging refs and build
+  Jobs, and a landing's merge calls and its posts of the `merge-bot` check. An effect that was
+  already sent is not undone: the next step treats it as the work of a process that stopped after
+  it sent it.
+
+The build tester records one result for each run. If two steps read a result of the same run, the
+result that is recorded first stands, and the other step acts on that result. The cause of a failed
+result is the first cause recorded after the run's first result. A process from a release before
+the staging lease does not take the lease and does not record results once: a step of it that
+outlasts its claim can still run beside a step of this release, and it can write a second result
+for a run. A step of this release reads the run's first result again after it records its own, so
+it acts on such a process's result that came in before that read. Only a result of such a process
+that commits after that read, and was numbered before the step's, still stands before the result
+that the step acts on.
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
@@ -990,9 +1087,9 @@ each unit not merged yet it:
    merge-window lease. If either is so, it posts no further success and ends the step. If the
    database gives no answer, it also tries to post failure on the unit's unmerged heads. That post
    needs the database too, so while the database stays away, a later step posts it. A pass that lost
-   the lease records nothing more of the landing, except what GitHub did with its merges: a refusal,
-   a stack merge's request, that the call was never sent, that a layer merged, that the unit merged,
-   or that it merged on another commit than the one the bot read.
+   the lease records nothing more of the landing, except what GitHub did with its merges, which
+   [Cancelled-group and setup recovery](#cancelled-group-and-setup-recovery) lists among the writes
+   of a staging step that are not fenced.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
    with `merge_method` `squash`, `sha` pinned to the tested head, and a `commit_message` with
    `Train-Run: build:<staging UUID>/<push number>` followed by
@@ -1293,19 +1390,39 @@ It reads each object at the generation that the manifest gives and takes the bui
 Each object read has a time limit of five minutes.
 While reads fail, the bot reads the run again at each step, until `end_grace` (default 15 minutes) after the last Job completed, or `end_grace` after a Job's `deadline` where the manager gives no completion time.
 A read that fails after that makes the run lost, with the bucket's error as its reason, unless the journal then holds a result or another number of part Jobs: another Dispatch process stepped the run while the read waited, and the bot reads the run again.
+With `max_running_parts`, a run that the cap holds back reads its plan again when a slot frees, which can be long after its plan Job ended. So there a failed read of the plan makes the run lost only if `end_grace` has also passed since the first failed read of the plan after the last good one. Dispatch keeps that time in memory, so a restarted process counts from its own first failed read.
 After a lost run, the bot tests a staging again. It does not repeat a landed commit's full run, and goes on to the next one.
 A failed manager Job, a manager Job marked for deletion before it completed or removed before the watch saw it complete, or a worker's copy of the Job deleted before it completed while no pod it owns succeeded (its phase is `Succeeded`, or its `test` container exited 0 and its phase is not `Failed`) and the manager's Job is not complete, yields a lost run.
 Dispatch's identity needs to create, read, list, watch and delete Jobs and list Workloads in the namespace on the manager, and to list and watch Jobs and pods there on each worker.
-`remote_cache` in the build tester's settings is optional. When it names a Bazel cache URL, the
-native and Arm builder scripts read from that cache and upload local results. Where Bazel
-authenticates directly, set `cache_credential_helper` to its credential-helper argument and supply
-the helper and its credential in the Job template. Where a Job connects to a cache proxy, the
-proxy can hold the credential. A Kata template's fixed entrypoint receives `MB_REMOTE_CACHE` and
-`MB_CACHE_CREDENTIAL_HELPER` and applies the same Bazel options. Without `remote_cache`, native
-and Arm Jobs carry no `MB_REMOTE_CACHE` or `MB_CACHE_CREDENTIAL_HELPER`, and a Kata Job sets both
-empty, even where the template sets them. The native and Arm scripts then run Bazel with no remote
-cache, and a Kata entrypoint must do the same for an empty `MB_REMOTE_CACHE`.
-`cache_credential_helper` without `remote_cache` refuses startup.
+Remote execution in the build tester's settings is optional: `remote_executor` (`grpcs://<host>:<port>`),
+`remote_instance_name`, `remote_audience` (an https URL), `remote_ca_file` (a file of PEM
+certificates) and `remote_exec_image` (a `docker://` image pinned by `@sha256:`), all five or none.
+With them, the native and Arm scripts run Bazel with the repository's `--config=remote` and
+`--remote_executor`, `--remote_cache`, `--remote_instance_name`, `--tls_certificate`,
+`--credential_helper`, `--remote_default_exec_properties=container-image=...` and
+`--remote_cache_compression`, as `main`'s full suite does on the build service. The credential
+helper, which the script writes, asks the metadata
+server for an ID token of the Job's Google identity for `remote_audience`. Bazel reads the build
+service's action cache and uploads no local result to it: the build service refuses a client's
+action-cache write. A Kata template's fixed entrypoint receives `MB_REMOTE_EXECUTOR`,
+`MB_REMOTE_INSTANCE_NAME`, `MB_REMOTE_AUDIENCE`, `MB_REMOTE_CA` (the PEM text) and
+`MB_REMOTE_EXEC_IMAGE` and applies the same Bazel options. Without remote execution, native and Arm
+Jobs carry none of these, and a Kata Job sets each empty, even where the template sets them. The
+native and Arm scripts then run Bazel with no remote executor or cache, and a Kata entrypoint must
+do the same for an empty `MB_REMOTE_EXECUTOR`.
+`max_running_parts`, from 1 to `parts` + 1, is required with remote execution and refused without
+it. The tester then runs at most that many part Jobs at once, counted across every run and staging:
+before it creates a part Job, it counts the Jobs in its namespace that carry the run-token label,
+have not completed or failed, are not being deleted and are not the plan Job of a run with no
+result. A run sends its parts in the plan's order while the count is below the cap, and the end of
+any of those Jobs lets a held run send its next part. The count comes from the manager and the
+journal, so a restarted Dispatch holds the same parts back. The plan Job is not a part.
+The count and the creates run under the claim `merge-bot-build-send`, a row of `duty_holds` that one
+Dispatch process at a time holds, after a new read of the run's journal: a run that has its result or
+is lost sends nothing. A process that finds the claim held sends nothing and reads the run again at
+its next step. The claim holds no database connection while the send runs. It lasts 2 minutes 15
+seconds from its take, 15 seconds more than a send may run, so a process that stops in a send keeps
+the others from sending for that long at most.
 The plan asks Bazel which targets run on the native parts' platform and which of the rest run on `arm_platform`, whose default is rules_go's `@rules_go//go/toolchain:linux_arm64`; the Arm part tests on it.
 Without `native_platform`, the plan's query and the native parts' tests pass no `--platforms`, so they use Bazel's default platform, the one main's full suite tests on.
 Each platform must name a `platform` target: Bazel refuses a config setting such as rules_go's `@rules_go//go/platform:linux_amd64` as a platform, and the Job fails.

@@ -1652,7 +1652,8 @@ Issue and repository authors cannot select this setting. Existing Oh My Pi role 
 
 Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
 To tag the gateway's calls, set `LEGION_CODEX_TAGS_COMMAND` to a shell command. Each Codex launch runs it once, in the launch's own environment (`LEGION_ISSUE`, `LEGION_ROLE`, `LEGION_TREE` and `OTEL_RESOURCE_ATTRIBUTES` among it), and Codex sends what it prints as the `x-litellm-tags` header of every Responses request, a fresh launch's and a resume's alike.
-A command that fails or prints a control character stops the launch; one that prints nothing sends no header. The runtime alone sets `LEGION_CODEX_TAGS`, which holds the output.
+A command that fails or prints a control character stops the launch; one that prints nothing, such as `true`, sends no header.
+Without the command, or with it set to an empty value, each Codex launch sends `legion-project:<PROJECT>,legion-issue:<KEY>` of its `LEGION_ISSUE`, as Claude Code does on the routes that Legion holds, and no header where `LEGION_ISSUE` is not one issue key, such as a controller's. The runtime alone sets `LEGION_CODEX_TAGS`, which holds the header's value.
 The role's configured model takes precedence. `openai/gpt-6.2:xhigh` selects `gpt-6.2` with `xhigh` reasoning effort.
 The Codex launcher refuses a different provider prefix or unknown effort.
 The Kubernetes worker requires a dedicated projected gateway volume mounted at `/var/run/operator`, with its rotating credential at `token`.
@@ -1677,18 +1678,25 @@ Legion reports the number of model calls for Codex steps as unknown because the 
 ## A role on Oh My Pi, run by the pod's launcher
 
 `acp_roles` takes `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` and `controller`, one of them or several.
-Where such a role runs on Oh My Pi, the pod's launcher runs Oh My Pi itself over the Agent Client Protocol (`omp acp`), and the role reads its task with `dispatch task start`.
+Where such a role runs on Oh My Pi, the launcher in the pod, or in the role's tmux pane, runs Oh My Pi itself over the Agent Client Protocol (`omp acp`), and the role reads its task with `dispatch task start`.
 The controller has no task and gets its first words as a message.
-The deployment must run under Kubernetes.
 Where `acp_roles` names `implementer`, `codex_issues` must be empty.
 The model, the provider keys, both extensions and the settings files are those of any other Oh My Pi role: `PI_CONFIG_FILES` names the operator's files, then those that `role_config_files` gives the role, then the `config_files` of the project's `memory`.
 In a pod whose launcher does not run Oh My Pi, the role runs through the worker shim, as without `acp_roles`, and it moves with its first start in a newer pod.
-The pod's Oh My Pi must say that it keeps the launcher's message IDs. An older one does not, and the launcher then refuses the start.
+Oh My Pi must say that it keeps the launcher's message IDs. An older one does not, and the launcher then refuses the start.
 Oh My Pi keeps the conversation in the session database (`session_store`), as it does without `acp_roles`, so a new pod goes on with it, and so does a role whose conversation began before you set `acp_roles`.
+Under tmux, without a session database, Oh My Pi keeps the conversation in its files in the home of the panes' user, and the role goes on with the one that it had in the worker shim.
+Under tmux, the agent and its launcher present the token of `dispatch_token_file` to Dispatch, so the daemon refuses `acp_roles` without that file.
+Under tmux, the daemon's machine needs `activate-role`, on `PATH` or named by `LEGION_ACTIVATE_ROLE_PATH`, and the skills of each role at `/opt/legion/role-files`.
+The worker image of the daemon's release has both: the program is `/opt/legion/bin/activate-role`.
+Without the program the daemon refuses to start, and without the skills the role does not start.
+The roles of one machine share the home of the panes' user, so each start links the skills of the role into `agents/<claim>/legion/skills` in the daemon's `state_dir`, and Oh My Pi loads the skills and the task agents in that `legion` directory beside those of the home.
+A skill of the role stands in for a skill of the same name in the home.
 When the daemon stops the role, Oh My Pi gets up to 12 seconds, and never more than `worker_stop_timeout_seconds`, to save what it has not saved yet.
-Where the database does not have the conversation, the role does not start, the next starts are refused, and the claim fails.
+Where neither the database nor, under tmux, a file has the conversation, the role does not start, the next starts are refused, and the claim fails.
 The claim keeps the ID of the conversation, and its failure names it.
 Legion never replaces the conversation on its own: only `legion claims retry --claim <claim> --fresh-session` starts the role in a new one.
+Under tmux there is one exception, as in the worker shim: where the file of a conversation from the worker shim is gone, the role starts in a new one.
 
 ## No limit on a session's GitHub REST calls
 

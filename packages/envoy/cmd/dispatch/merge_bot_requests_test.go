@@ -292,8 +292,7 @@ func runRequestsCase(t *testing.T, kind, record string, planting plant) []passCo
 			storeRun(501, 1, requestsStaged, "push", requestsRef, "in_progress", "")
 		}
 		pass = func() {
-			exec(`delete from merge_bot_outcome_claims`)
-			exec(`delete from merge_bot_staging_claims`)
+			exec(`delete from merge_bot_marks where kind in ('outcome', 'staging')`)
 			bot.OnPass(t.Context(), requestsRepo)
 			bot.Step(t.Context())
 		}
