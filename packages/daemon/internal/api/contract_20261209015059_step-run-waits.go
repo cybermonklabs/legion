@@ -28,6 +28,5 @@ func init() {
 
 func withoutRunWaits(issue Issue) (Issue, bool) {
 	changed := len(issue.Waits) != 0
-	issue.Waits = nil
 	return issue, changed
 }
