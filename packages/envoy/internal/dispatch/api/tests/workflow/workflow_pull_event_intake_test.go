@@ -257,6 +257,60 @@ func TestBoundImplementerUsesTheProvedHeadAfterARename(t *testing.T) {
 	}
 }
 
+func TestPlannedCheckerFollowsItsRenamedPullAfterNameReuse(t *testing.T) {
+	t.Parallel()
+	const original, renamed, number = apitest.SettlementRepo, "acme/widgets-renamed", apitest.SettlementPull
+	repositoryID, pullID := apitest.TestPullIDs(original, number)
+	rig := testserver.NewTaskWorkflowRig(t)
+	observe := startSignedPullIntake(t, rig)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	body := "Dispatch: " + rig.Issue.Key
+	observe(original, number, repositoryID, pullID, at, "opened", body)
+	rig.SetPlan(t, map[string]any{"id": "check", "role": "tester", "repository": original, "pull_request": number})
+	team := uuid.NewString()
+	attempt := rig.Take(t, "check", team)
+
+	const head = apitest.TaskWorkflowHead
+	observe(renamed, number, repositoryID, pullID, at.Add(time.Second), "edited", body)
+	checkSignedPullHead(t, rig, renamed, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+	observe(original, number, repositoryID+1, pullID+1, at.Add(2*time.Second), "opened", "A new project at the former repository name.")
+	checkSignedPullHead(t, rig, original, number, repositoryID+1, pullID+1, "open", "", true, false)
+
+	view := (testserver.TaskSettlementFixture{TaskWorkflowRig: rig}).Workflow(t)
+	if len(view.PullRequests) != 1 {
+		t.Fatalf("workflow exposes pulls %+v, want only the bound pull at %s#%d", view.PullRequests, renamed, number)
+	}
+	pull := view.PullRequests[0]
+	if pull.Repository != renamed || pull.Number != number || pull.Head != head ||
+		pull.RepositoryID != repositoryID || pull.PullID != pullID {
+		t.Fatalf("workflow pull = %+v, want %s#%d at %s with IDs %d/%d", pull, renamed, number, head, repositoryID, pullID)
+	}
+	want := report.ResultPullRequest{Repository: renamed, Number: number, RepositoryID: repositoryID, PullID: pullID}
+	if bound := apitest.TaskAttemptIn(t, view, attempt).BoundPull; bound == nil || *bound != want {
+		t.Fatalf("planned check's bound pull = %+v, want %+v", bound, want)
+	}
+
+	path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
+	binding := report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, attempt),
+		Repository: original, PullRequest: number}
+	replaced := binding
+	replaced.Revision = head
+	apitest.WantStatus(t, "refuse exact confirmation under the reused name", rig.Call(t, http.MethodPut, path, rig.Daemon, replaced), http.StatusConflict)
+	confirm := func(binding report.Binding) {
+		t.Helper()
+		response := rig.Call(t, http.MethodPut, path, rig.Daemon, binding)
+		got := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm a launch for the bound pull", response, http.StatusOK))
+		if p := got.Placement; p == nil || p.Repository != renamed || p.PullRequest != number || p.Revision != head ||
+			p.RepositoryID != repositoryID || p.PullID != pullID {
+			t.Fatalf("planned check placement = %+v, want %+v at %s", p, want, head)
+		}
+	}
+	confirm(binding)
+	binding.Repository, binding.Revision = renamed, head
+	binding.Session = rig.Worker(t, "session-renamed-check").Token
+	confirm(binding)
+}
+
 func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 	for _, tc := range []struct {
 		name                                     string
