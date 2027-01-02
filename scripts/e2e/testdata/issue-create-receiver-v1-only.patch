@@ -1,47 +1,51 @@
 --- a/packages/envoy/internal/dispatch/api/issues/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issues/issue_create.go
-@@ -13,5 +13,5 @@
+@@ -13,5 +13,5 @@ func (s *Server) createIssue(w http.ResponseWriter, r *http.Request) {
  		s.WriteHandlerError(w, r, err)
  		return
  	}
--	issuekit.Of(s.Server).CreateIssueFrom(w, r, input, nil)
-+	issuekit.Of(s.Server).CreateIssueFromV1(w, r, input)
+-	issuekit.Of(s.Server).AnswerIssueCreate(w, r, input)
++	issuekit.Of(s.Server).AnswerIssueCreateV1(w, r, input)
  }
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
-@@ -107,3 +107,16 @@
-+func (s *Server) CreateIssueFromV1(w http.ResponseWriter, r *http.Request, input CreateIssueInput) {
-+	caller, err := s.RequestWriter(r, input.Actor)
+@@ -137,6 +137,19 @@ func WriteDuplicateRefusal(w http.ResponseWriter, r *http.Request, err error) bo
+ 	return true
+ }
+ 
++func (s *Server) AnswerIssueCreateV1(w http.ResponseWriter, r *http.Request, input CreateIssueInput) {
++	writer, err := s.RequestWriter(r, input.Actor)
 +	if err != nil {
-+		s.WriteAuthenticationError(w, r, err)
-+		return
-+	}
-+	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, caller, strings.TrimSpace(input.Project), false, false, false); err != nil {
 +		s.WriteHandlerError(w, r, err)
 +		return
 +	}
-+	s.CreateIssueFrom(w, r, input, nil)
++	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, writer, strings.TrimSpace(input.Project), false, false, false); err != nil {
++		s.WriteHandlerError(w, r, err)
++		return
++	}
++	s.AnswerIssueCreate(w, r, input)
 +}
 +
- // createIssueFrom is the create both versions of POST issues make of the body each has read, with
- // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
- func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
-@@ -120,7 +133,7 @@
- 		return
- 	}
+ // AnswerIssueCreate answers r with CreateIssue of input, the body its route has read: 201 with a
+ // new issue, 200 with the one an import found.
+ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input CreateIssueInput) {
+@@ -173,7 +186,7 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
+ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input CreateIssueInput, outage *OutageCreate) (CreatedIssue, error) {
+ 	ctx = documentkit.Of(s.Server).WithWriterOfDocuments(ctx, writer.Caller)
  	input.Project = strings.TrimSpace(input.Project)
--	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, caller, input.Project,
-+	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope && outage != nil, caller, input.Project,
+-	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, writer, input.Project,
++	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope && outage != nil, writer, input.Project,
  		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
- 		s.WriteHandlerError(w, r, err)
- 		return
+ 		return CreatedIssue{}, err
+ 	}
 --- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues+post.go
 +++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues+post.go
-@@ -17,6 +17,6 @@
+@@ -18,7 +18,7 @@ import (
+ 
  var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
  	return core.RouteRow{
 -		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerIssueCreator}, Versions: routing.OnlyV2,
 +		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
- 		Sight: routing.SightOpenOnly,
+ 		Sight: routing.SightFiltered,
  		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
  			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+

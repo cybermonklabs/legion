@@ -76,7 +76,7 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 				r.issue(tree, tree)
 				r.issue(other, other)
 				r.issue(child, tree)
-				r.exec(`insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version) values ($1, 'spec', $2, $3, $4)`,
+				r.exec(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version) values ($1, 'spec', $2, $3, $4)`,
 					tree, approval.Artifact, approval.Approved, approval.Latest)
 				kept := record.KeptDecisions{KeptApproval: approval}
 				if !tc.approvalAlone {
@@ -102,7 +102,7 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 					t.Fatal(err)
 				}
 				defer func() { _ = stop.Rollback(r.ctx) }()
-				if _, err := stop.Exec(r.ctx, "select 1 from readmitted_approvals where issue = $1 for update", tree); err != nil {
+				if _, err := stop.Exec(r.ctx, "select 1 from kept_approvals where issue = $1 for update", tree); err != nil {
 					t.Fatalf("hold the approval: %v", err)
 				}
 				done := make(chan error, 2)

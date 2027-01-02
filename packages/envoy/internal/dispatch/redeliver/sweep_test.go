@@ -108,7 +108,10 @@ func openState(tb testing.TB) envoybustest.KeyValue {
 	if err != nil {
 		tb.Fatalf("JetStream: %v", err)
 	}
-	state, err := redeliver.OpenState(tb.Context(), nc, js, 1)
+	if err := envoybustest.ProvisionWebhookRedelivery(js, 1); err != nil {
+		tb.Fatalf("provision the redelivery bucket: %v", err)
+	}
+	state, err := redeliver.OpenState(tb.Context(), nc, js)
 	if err != nil {
 		tb.Fatalf("open redelivery state: %v", err)
 	}

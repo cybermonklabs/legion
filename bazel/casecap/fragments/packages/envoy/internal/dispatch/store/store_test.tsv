@@ -2,14 +2,12 @@
 ["TestABaselineHoldsMigrateThroughTargets"]	1800
 ["TestABaselineProofKeepsTheSourceRunnersAppliedTexts"]	1800
 ["TestABaselineRunsOnlyOnAnEmptyTable"]	1800
-["TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner"]	1800
 ["TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild"]	1800
 ["TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool"]	1800
 ["TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded"]	1800
 ["TestABumpReadsAndWritesABoundedNumberOfRows"]	1800
 ["TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout"]	1800
 ["TestACancelledMigrationEndsTheKeyWithItsSessionAndLogsNoError"]	1800
-["TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed"]	1800
 ["TestAConcurrentDetachBehindAReaderPastItsLockTimeoutEndsWithIt"]	1800
 ["TestAConcurrentDetachWaitsOutAReaderOfTextTrees"]	1800
 ["TestAConcurrentWorkerKeepsAMarkOfItsOwn"]	1800
@@ -31,7 +29,6 @@
 ["TestAPassThatEndsBetweenTheDetachAndTheDropLeavesATableTheNextPassDrops"]	1800
 ["TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows"]	1800
 ["TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice"]	1800
-["TestARecordOfAMachineLoginRevocationTakesThePersonsApprovalLock"]	1800
 ["TestARefusalStampLogsNoDeliveryChange"]	1800
 ["TestAReleasedConnectionKeepsNoLargeArguments"]	1800
 ["TestARenameMovesTheTexts"]	1800
@@ -264,14 +261,9 @@
 ["TestThePriorityMembersExclusiveFlagLastsItsTransactionAlone"]	1800
 ["TestTheQualifiedLatestEventIDReadsTheSameRowWithoutDrawing"]	1800
 ["TestTheReadTheOwnerLockGuardsDoesNotWaitOnTheOwnerRow"]	1800
-["TestTheRefsDecisionsFormsDrainReadsItsIndexesInOrder"]	1800
-["TestTheRefsFormsDeleteRelaysToTheDecisionsQueue"]	1800
-["TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue"]	1800
 ["TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches"]	1800
 ["TestTheRefsFormsDrainReadsItsIndexInOrder"]	1800
 ["TestTheRefsFormsTriggersOweWhatAnyBuildWrites"]	1800
-["TestTheRefsGrammarTriggersOweWhatAnyBuildWrites"]	1800
-["TestTheRefsStoreFormsDrainReadsItsIndexInOrder"]	1800
 ["TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds"]	1800
 ["TestTheRevisionOfADeletedKeyKeepsRising"]	1800
 ["TestTheRunTablesHoldTheirRules"]	1800

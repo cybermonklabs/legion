@@ -652,7 +652,7 @@ func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 	}
 	requireStatus(t, "the second agent's reminder", f.record(t, f.Issue, view.ID, apitest.AnswersOther), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
 	reminded := f.recorded(t, "the first agent's reminder", f.Issue, view.ID, apitest.AnswersSession)
-	if want := reminderMessage(f.Issue, thread, prompt); reminded.Reminder.Message != want {
+	if want := reminderMessage(f.Issue, thread, prompt, checkInStart.Add(2*time.Hour)); reminded.Reminder.Message != want {
 		t.Fatalf("the reminder's message reads %q, want %q", reminded.Reminder.Message, want)
 	}
 	if rows := f.reminderEvents(t, view.ID); rows != 1 {
@@ -846,7 +846,7 @@ func TestAChangedPromptAndIntervalReachTheNextReminder(t *testing.T) {
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 	f.clock.Set(checkInStart.Add(2*time.Hour + time.Minute))
 	first := f.recorded(t, "the first reminder", f.Issue, view.ID, apitest.AnswersSession)
-	if first.Reminder.Message != reminderMessage(f.Issue, view.ThreadID, approvedDefaultPrompt) || !first.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) {
+	if first.Reminder.Message != reminderMessage(f.Issue, view.ThreadID, approvedDefaultPrompt, checkInStart.Add(2*time.Hour)) || !first.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) {
 		t.Fatalf("the first reminder is due %s with %q, want %s with the default prompt", first.Reminder.DueAt, first.Reminder.Message, checkInStart.Add(2*time.Hour))
 	}
 
@@ -861,7 +861,7 @@ func TestAChangedPromptAndIntervalReachTheNextReminder(t *testing.T) {
 	}
 	f.clock.Set(due)
 	second := f.recorded(t, "the record at the new due time", f.Issue, view.ID, apitest.AnswersSession)
-	if second.Reminder.Message != reminderMessage(f.Issue, view.ThreadID, prompt) || !second.Reminder.DueAt.Equal(due) || !second.NextDueAt.Equal(due.Add(4*time.Hour)) {
+	if second.Reminder.Message != reminderMessage(f.Issue, view.ThreadID, prompt, due) || !second.Reminder.DueAt.Equal(due) || !second.NextDueAt.Equal(due.Add(4*time.Hour)) {
 		t.Fatalf("the second reminder is due %s with %q and next due %s, want %s with %q and four hours later",
 			second.Reminder.DueAt, second.Reminder.Message, second.NextDueAt, due, prompt)
 	}
@@ -870,9 +870,8 @@ func TestAChangedPromptAndIntervalReachTheNextReminder(t *testing.T) {
 	}
 }
 
-func reminderMessage(issue, thread, prompt string) string {
-	return "Check-in for the thread dispatch://" + issue + "/comment/" + thread + ". Answer in that thread: dispatch comment --issue " +
-		issue + " --reply-to " + thread + " --body '<your answer>'\n\n" + prompt
+func reminderMessage(issue, thread, prompt string, due time.Time) string {
+	return checkins.Message(checkins.MessageInput{IssueKey: issue, ThreadID: thread, Person: "bob", DueAt: due, Prompt: prompt})
 }
 
 func TestARecordAnswersTheAgentsMessageAndTheThreadShowsThePromptAlone(t *testing.T) {
@@ -897,8 +896,8 @@ func TestARecordAnswersTheAgentsMessageAndTheThreadShowsThePromptAlone(t *testin
 		t.Fatalf("the record's reminder has the members %v, want %v", members, want)
 	}
 	var message string
-	if err := json.Unmarshal(body.Reminder["message"], &message); err != nil || message != reminderMessage(f.Issue, thread, prompt) {
-		t.Fatalf("the record's message reads %q (%v), want\n%s", message, err, reminderMessage(f.Issue, thread, prompt))
+	if err := json.Unmarshal(body.Reminder["message"], &message); err != nil || message != reminderMessage(f.Issue, thread, prompt, checkInStart.Add(2*time.Hour)) {
+		t.Fatalf("the record's message reads %q (%v), want\n%s", message, err, reminderMessage(f.Issue, thread, prompt, checkInStart.Add(2*time.Hour)))
 	}
 
 	read := f.send(t, http.MethodGet, checkInRemindersReadTarget(f.Issue), nil, "alice")
@@ -1012,7 +1011,7 @@ func TestRecordRefusals(t *testing.T) {
 	}
 	recorded := apitest.DecodeBody[recordedReminder](t, first)
 	wantURL := "dispatch://" + f.Issue + "/comment/" + early.ThreadID
-	if recorded.Reminder.Message != reminderMessage(f.Issue, early.ThreadID, approvedDefaultPrompt) || !recorded.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) ||
+	if recorded.Reminder.Message != reminderMessage(f.Issue, early.ThreadID, approvedDefaultPrompt, checkInStart.Add(2*time.Hour)) || !recorded.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) ||
 		!recorded.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) {
 		t.Fatalf("the record answers %+v", recorded)
 	}
@@ -1069,7 +1068,7 @@ func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
 
 func TestTheCheckInClockHooksDeclareTheOffsetBody(t *testing.T) {
 	t.Parallel()
-	files, err := api.RenderOpenAPI()
+	files, err := testserver.RenderedOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1640,9 +1639,12 @@ func TestAnIssuesCheckInReadsItsSessionsTitleByTheAccessOfItsSnapshot(t *testing
 			apitest.SeedExec(t, f.Database, "the title of the session", `insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
 				on conflict (session_id) do update set title = excluded.title`, apitest.AnswersSession, title)
 			apitest.SeedExec(t, f.Database, "place the session", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, apitest.AnswersSession)
-			requireTitles := func(step string, response *httptest.ResponseRecorder, want int) {
+			requireSessionAndTitle := func(step string, response *httptest.ResponseRecorder, want int) {
 				t.Helper()
 				requireStatus(t, step, response, http.StatusOK, "")
+				if !strings.Contains(response.Body.String(), fmt.Sprintf(`"session_id":%q`, apitest.AnswersSession)) {
+					t.Fatalf("%s: the answer omits the assigned session ID: %s", step, response.Body.String())
+				}
 				if got := strings.Count(response.Body.String(), title); got != want {
 					t.Fatalf("%s: the answer holds the session's title %d times, want %d: %s", step, got, want, response.Body.String())
 				}
@@ -1650,7 +1652,7 @@ func TestAnIssuesCheckInReadsItsSessionsTitleByTheAccessOfItsSnapshot(t *testing
 			read := func() *httptest.ResponseRecorder {
 				return f.send(t, http.MethodGet, target(f.Issue), nil, "mallory")
 			}
-			requireTitles("the read while the session's project is open", read(), 1)
+			requireSessionAndTitle("the read while the session's project is open", read(), 1)
 			release := sync.OnceFunc(func() { close(gate.release) })
 			defer release()
 			gate.armed.Store(true)
@@ -1659,9 +1661,112 @@ func TestAnIssuesCheckInReadsItsSessionsTitleByTheAccessOfItsSnapshot(t *testing
 			testwait.Receive(t, "the read's snapshot", gate.started)
 			testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
 			release()
-			requireTitles("the read whose snapshot follows the change of the session's project", testwait.Receive(t, "the read after its snapshot", answered), 0)
+			requireSessionAndTitle("the read whose snapshot follows the change of the session's project", testwait.Receive(t, "the read after its snapshot", answered), 0)
 		})
 	}
+}
+
+func TestAnIssuesCheckInHidesTheDaemonOfAnUnreadableProject(t *testing.T) {
+	t.Parallel()
+	broker := ciphertokentest.NewStubBroker(t)
+	f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{
+		BrokerTokens: apitest.StubBrokerTokens(t, broker),
+	}, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+apitest.AnswersSession {
+			return false
+		}
+		http.NotFound(w, r)
+		return true
+	})
+	const project, daemon = "VAULT", "legion-daemon:VAULT"
+	requireStatus(t, "create the daemon's project", f.send(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": project, "name": "Vault"}, "alice"), http.StatusCreated, "")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	f.claim(t, f.Issue, apitest.AnswersSession)
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+
+	caller := testserver.NewBrokerCaller(t)
+	const token = "check-in-daemon"
+	broker.Says(token, testserver.LiveDaemonTokenOf(caller.Jkt, project))
+	asDaemon := func(method, target string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		f.Handler.ServeHTTP(response, caller.Presenting(t, method, target, token, body))
+		return response
+	}
+	refused := f.setCheckIn(t, f.Issue, map[string]any{"session_id": daemon}, "bob")
+	requireStatus(t, "direct assignment of the daemon", refused, http.StatusBadRequest, "INVALID_INPUT")
+	requireStatus(t, "the daemon takes over the claim", asDaemon(http.MethodPut, checkInTarget(f.Issue)+"/claim",
+		map[string]any{}), http.StatusOK, "")
+	if last := f.lastChange(t, "the daemon's takeover"); last.Change != model.CheckInChangeClaimTakeover || last.SessionID != daemon {
+		t.Fatalf("the takeover wrote %+v, want a check-in assignment to %s", last, daemon)
+	}
+	f.clock.Advance(2 * time.Hour)
+	recorded := asDaemon(http.MethodPost, checkInRemindersTarget(f.Issue), map[string]any{"check_in_id": view.ID})
+	requireStatus(t, "the daemon records its reminder", recorded, http.StatusCreated, "")
+	reminder := apitest.DecodeBody[recordedReminder](t, recorded).Reminder
+
+	requireAssignment := func(surface, reader, want string, got *checkInView) {
+		t.Helper()
+		if got == nil || got.ID != view.ID || got.SessionID != want || got.SessionTitle != "" {
+			t.Errorf("%s reads check-in %+v on %s, want %s with session_id %q and an empty title", reader, got, surface, view.ID, want)
+		}
+	}
+	requireSession := func(reader, want string) {
+		t.Helper()
+		requireAssignment(checkInReadTarget(f.Issue), reader, want, f.readIssue(t, f.Issue, reader).CheckIn)
+		if got := f.readReminders(t, f.Issue, reader); len(got) != 1 || got[0].ID != reminder.ID || got[0].SessionID != want || got[0].SessionTitle != "" {
+			t.Errorf("%s reads reminders %+v, want %s with session_id %q and an empty title", reader, got, reminder.ID, want)
+		}
+		query := "?include=check_in&key=" + f.Issue
+		for _, path := range []string{"/api/v2/issues", "/api/v2/projects/ANS/issues"} {
+			response := f.send(t, http.MethodGet, path+query, nil, reader)
+			requireStatus(t, path+" for "+reader, response, http.StatusOK, "")
+			items := apitest.DecodeBody[checkInListPage](t, response).Items
+			if len(items) != 1 || items[0].Key != f.Issue {
+				t.Fatalf("%s reads %s on %s, want only %s", reader, response.Body, path, f.Issue)
+			}
+			requireAssignment(path, reader, want, items[0].CheckIn)
+		}
+	}
+	requireSession("mallory", daemon)
+	change := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.KeyedRequest(t, f.Handler, http.MethodPatch, checkInTarget(f.Issue),
+			checkInBody(map[string]any{"prompt": "Report the next change."}), "bob", "check-in-with-daemon")
+	}
+	first := change()
+	requireStatus(t, "the owner's change before the daemon's project becomes private", first, http.StatusOK, "")
+	if got := checkInOf(t, first); got.SessionID != daemon || got.SessionTitle != "" {
+		t.Fatalf("the first write read check-in %+v, want the daemon ID and an empty title", got)
+	}
+	visibleReplay := change()
+	requireStatus(t, "the owner's kept answer while the daemon's project is visible", visibleReplay, http.StatusOK, "")
+	if !apitest.Replayed(visibleReplay) || !bytes.Equal(first.Body.Bytes(), visibleReplay.Body.Bytes()) {
+		t.Fatalf("the visible replay changed the response bytes: first %q, replay %q", first.Body, visibleReplay.Body)
+	}
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, project)
+	requireSession("alice", daemon)
+	requireSession("mallory", "")
+	replay := change()
+	requireStatus(t, "the owner's kept answer after the daemon's project becomes private", replay, http.StatusOK, "")
+	if !apitest.Replayed(replay) {
+		t.Fatalf("the owner receives a new answer when replaying the check-in write")
+	}
+	replayed := checkInOf(t, replay)
+	requireAssignment("kept PATCH response", "bob", "", &replayed)
+	suffix := func(response *httptest.ResponseRecorder) string {
+		body := response.Body.String()
+		return body[strings.LastIndexByte(body, '}')+1:]
+	}
+	if got, want := suffix(replay), suffix(first); got != want {
+		t.Errorf("the replay's JSON ends with %q, want the original suffix %q", got, want)
+	}
+
+	fresh := f.setCheckIn(t, f.Issue, map[string]any{"prompt": "Report the result."}, "bob")
+	requireStatus(t, "the owner's new change after the daemon's project becomes private", fresh, http.StatusOK, "")
+	updated := checkInOf(t, fresh)
+	requireAssignment("new PATCH response", "bob", "", &updated)
 }
 
 func TestACheckInChangeAndDeleteReplayRecheckProjectAccess(t *testing.T) {

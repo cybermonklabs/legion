@@ -6,13 +6,13 @@ import {
   type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
+import { NOTHING_KEPT, usedOn } from "../../components/field-arrival";
+import { ChangedMeanwhile } from "../../components/InPlaceField";
 import { ListGroupRow } from "../../components/list/ListFrame";
 import type { PagerOptions } from "../../components/Pager";
 import { useTableLayout } from "../../components/table-layout";
 import { useTableAddress } from "../../lib/page-address";
 import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
-import { NOTHING_KEPT, usedOn } from "./field-arrival";
-import { ChangedMeanwhile } from "./InPlaceField";
 import { NewPriorityForm, newPriorityActionIn, useNewPriority } from "./NewPriority";
 import { PRIORITY_COLUMN_DEFS, PriorityRowActionsContext } from "./priorities-columns";
 import {

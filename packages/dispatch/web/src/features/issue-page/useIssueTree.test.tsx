@@ -1235,7 +1235,7 @@ test("a failed one more read's kept answer stands over no name the first read no
 
 test("Only the spec and the plan and Verification documents have their blocks read", async () => {
   const notes = issueDocument("artifact-notes", "notes-md");
-  const decisions = issueDocument("artifact-decisions", "decisions-md", { role: "decisions" });
+  const decisions = issueDocument("artifact-decisions", "decisions-md");
   const read = [
     issueDocument("artifact-spec", "spec", { primary: true }),
     plan,

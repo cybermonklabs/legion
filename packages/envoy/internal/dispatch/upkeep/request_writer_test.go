@@ -43,7 +43,7 @@ func upkeepWithItsCallersRights(t *testing.T, pool *store.Pool) string {
 	must(t, pool.QueryRow(t.Context(), `select string_agg(format('alter function %1$s security invoker reset all; grant execute on function %1$s to public', p.oid::regprocedure), '; ')
 		from pg_catalog.pg_proc p
 		where p.pronamespace = 'public'::regnamespace and p.proname ~ '^(search_upkeep|embedding_windows)_'`).Scan(&change))
-	for _, table := range []string{"search_upkeep_marks", "search_upkeep_mark_texts", "search_upkeep_state", "search_upkeep_window_ages"} {
+	for _, table := range []string{"embedding_queue", "search_upkeep_marks", "search_upkeep_mark_texts", "search_upkeep_state", "search_upkeep_window_ages"} {
 		change += "; alter table " + table + " disable row level security; grant select, insert, update, delete on " + table + " to dispatch_app"
 	}
 	return change + ";"
@@ -296,8 +296,7 @@ func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 	if got, want := counts(answered), counts(owners); got != want {
 		t.Errorf("the report to a request counts %v (items, current, lacking, failed), want the owner's %v", got, want)
 	}
-	for _, read := range []string{`select count(*) from search_upkeep_counts`, `select count(*) from search_upkeep_issues`, `select * from search_upkeep_issue_classes(null)`,
-		`select count(*) from search_upkeep_marks`, `select count(*) from search_upkeep_mark_texts`, `select count(*) from search_upkeep_window_ages`} {
+	for _, read := range []string{`select count(*) from search_upkeep_counts`, `select count(*) from search_upkeep_issues`, `select * from search_upkeep_issue_classes(null)`} {
 		t.Run("control: the request's own rights refuse "+read, func(t *testing.T) {
 			err := pgx.BeginFunc(reader, request, func(tx pgx.Tx) error {
 				_, err := tx.Exec(reader, read)
@@ -316,15 +315,16 @@ func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 	})
 }
 
-// TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep: a change of a hidden issue leaves its former words in
-// search_term_queue, a mark of its title in search_upkeep_marks, and the text of its removed document in
-// search_upkeep_mark_texts; an age of a hidden window stands in search_upkeep_window_ages, and search_upkeep_state says
+// TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep: search_term_queue holds the former words of a hidden issue,
+// which an earlier release queued. A change of that issue leaves a mark of its title in search_upkeep_marks, and the text
+// of its removed document in search_upkeep_mark_texts; an age of a hidden window stands in search_upkeep_window_ages, and search_upkeep_state says
 // how far the upkeep is. Only functions that run as the tables' owner and the server's own workers use these tables, so a
 // request of a limited member or of an agent who sees only SEEN is refused each of them, whatever it asks.
 func TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep(t *testing.T) {
 	t.Parallel()
 	f, _, request, _ := openRequestWriter(t)
 	exec(t, f.Pool, `update issues set title = 'New title' where key = 'HIDDEN-1'`)
+	exec(t, f.Pool, `insert into search_term_queue (kind, issue_key, old_search) values ('issue', 'HIDDEN-1', to_tsvector('english', 'Former title'))`)
 	exec(t, f.Pool, `delete from artifact_versions where artifact_id = 'd0000000-0000-4000-8000-000000000002'`)
 	exec(t, f.Pool, `insert into search_upkeep_window_ages (kind, id, model, written_at) values ('comment_block', 'comment/hidden#b1', 'test-model', now())`)
 	planted := map[string]string{
@@ -350,8 +350,8 @@ func TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep(t *testing.T) {
 				err := pgx.BeginFunc(reader, request, func(tx pgx.Tx) error {
 					return tx.QueryRow(reader, read).Scan(&count)
 				})
-				if err == nil || !strings.Contains(err.Error(), "permission denied") {
-					t.Errorf("%s reads %s and counts %d of its planted rows (%v), want permission denied", name, table, count, err)
+				if want := "permission denied for table " + table; err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s reads %s and counts %d of its planted rows (%v), want %s", name, table, count, err, want)
 				}
 			})
 		}

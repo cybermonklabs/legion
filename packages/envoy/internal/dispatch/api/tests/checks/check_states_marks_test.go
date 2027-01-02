@@ -356,31 +356,6 @@ func markRows() []markRow {
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
 		},
 		{
-			name: "with repo_projects dropped, an attributed and a linked head move each mark their issue", issues: 2,
-			seed: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
-				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
-				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
-				r.Exec(t, `drop table repo_projects`)
-			},
-			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Exec(t, `update pull_request_heads set head_sha = $1`, apitest.NewHeadCommit)
-			},
-			marked: []string{"ACME-1", "ACME-2"},
-		},
-		{
-			name: "with repo_projects dropped, check_states_owe_pull_request marks the issues holding the open pull request", issues: 2,
-			seed: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "ACME-1")
-				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
-				r.Exec(t, `drop table repo_projects`)
-			},
-			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Exec(t, `select check_states_owe_pull_request($1, 71)`, marksLinkedRepo)
-			},
-			marked: []string{"ACME-1", "ACME-2"},
-		},
-		{
 			name: "check_states_owe_pull_request of an open pull request marks its issue and the issue linking it, " +
 				"and leaves another repository's pull request of that number alone", issues: 3,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
@@ -496,7 +471,7 @@ func markRows() []markRow {
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
 		},
 		{
-			name: "a pull_request_former_heads row inserted marks the issue of its pull request and the issue linking it", issues: 3,
+			name: "a commit that a push replaced marks the issue of its pull request and the issue linking it", issues: 3,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
 				r.Exec(t, `update issues set repo = $1 where key = 'ACME-2'`, marksLinkedRepo)
@@ -508,7 +483,7 @@ func markRows() []markRow {
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3"},
 		},
 		{
-			name: "a pull_request_former_heads row deleted while its pull request is open, as a reopen prunes it, " +
+			name: "a replaced commit that a reopen takes back while its pull request is open " +
 				"marks the issue of its pull request and the issue linking it", issues: 2,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
@@ -517,12 +492,12 @@ func markRows() []markRow {
 				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit)
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Exec(t, `delete from pull_request_former_heads where number = 70`)
+				r.Exec(t, `update pull_request_item_heads set left_at = null, left_event_at = null where number = 70`)
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
 		{
-			name: "a pull_request_former_heads row of a pull request that is not open marks none", issues: 1,
+			name: "a replaced commit of a pull request that is not open marks none", issues: 1,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "closed", "ACME-1")
 			},
@@ -706,7 +681,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig.Exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number = 70`, apitest.CiJobRepository)
 		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH4, rig.Issue, time.Now())
 		var formers int
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_former_heads where repo = $1 and number = 70 and head_sha = $2`,
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(distinct head_sha) from pull_request_item_heads where repo = lower($1) and number = 70 and head_sha = $2 and left_at is not null`,
 			apitest.CiJobRepository, apitest.EachHeadH1).Scan(&formers); err != nil || formers != 1 {
 			t.Fatalf("#70 holds %d former heads at H1 (%v) after the push to H4, want one", formers, err)
 		}
@@ -1086,18 +1061,18 @@ func eventuallyContext(t *testing.T) context.Context {
 	return ctx
 }
 
-func TestChangingLegacyDecisionsToSpecDoesNotOweCheckSettlement(t *testing.T) {
+func TestAChangeOfTheGatedStepsOwesCheckSettlementOnlyWhereNoStepIsLeft(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	rig.Exec(t, `update projects set gated_steps = '{decisions}' where key = $1`, apitest.CiJobProject)
+	rig.Exec(t, `update projects set gated_steps = '{criteria}' where key = $1`, apitest.CiJobProject)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.SettleOwed(t, rig)
 
 	rig.Exec(t, `update projects set gated_steps = '{spec}' where key = $1`, apitest.CiJobProject)
 	if marks := apitest.MarksOf(t, rig.Database, rig.Issue); marks != 0 {
-		t.Errorf("normalizing decisions to spec left %d marks, want none: approval is still required", marks)
+		t.Errorf("the change from criteria to spec left %d marks, want none: approval is still required", marks)
 	}
-	rig.Exec(t, `update projects set gated_steps = '{decisions}' where key = $1`, apitest.CiJobProject)
+	rig.Exec(t, `update projects set gated_steps = '{criteria}' where key = $1`, apitest.CiJobProject)
 	testserver.SettleOwed(t, rig)
 	rig.Exec(t, `update projects set gated_steps = '{}' where key = $1`, apitest.CiJobProject)
 	if marks := apitest.MarksOf(t, rig.Database, rig.Issue); marks != 1 {

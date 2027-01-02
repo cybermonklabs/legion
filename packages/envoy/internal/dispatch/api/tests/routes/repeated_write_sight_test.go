@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -87,6 +88,7 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/going-runs",
 	"POST /api/v2/issues/{key}/asks: dry run",
 	"POST /api/v2/issues/{key}/check-in/reminders",
+	"POST /api/v2/issues/{key}/check-in/reports",
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",
@@ -104,6 +106,7 @@ var stepsSentByAToken = []string{
 	"PUT /api/v2/going-runs/{id}/reversal",
 	"PUT /api/v2/going-runs/{id}/state",
 	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+	"PUT /api/v2/issues/{key}/claim-plan",
 	"PUT /api/v2/issues/{key}/plans/{id}",
 	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 	"PUT /api/v2/issues/{key}/role-holder-session-set",
@@ -669,7 +672,6 @@ func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 	testserver.SeedProject(t, rig, repeatsOpen, "Open")
 	apitest.SeedExec(t, rig.Database, "the reviewer works in the hidden project, and the planner in the open one",
 		`insert into session_projects (session_id, project_key) values ('reviewer', $1), ('planner', $2)`, repeatsHidden, repeatsOpen)
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	person := personAtSignIn(rig.Handler)
 	empty := map[string]any{"body": "Anyone?", "delivery": "steer", "session_ids": []string{"reviewer", "ghost"}}
 	emptyKey, path := uuid.NewString(), "/api/v2/broadcasts"
@@ -813,13 +815,14 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 // whose role has no right on request_keys, so a keyed-layer statement that these writes reach outside the owner rule
 // fails with 42501. They reach the claim and the in-flight read, the settle, the held key's read on a repeat, a
 // takeover, the delete of an expired key, the lookup of a refused command-bar run, the read of an invocation's steps and
-// a release.
+// a release. The server stores no display tree here: text_trees takes one from the server's own pool alone.
 func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
 	t.Parallel()
 	_, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	testserver.SeedMember(t, database, deps, apitest.BrokerTestPerson, "full", "")
 	deps.Store = storetest.Request(t, database)
 	requests := testserver.DirectServer(deps)
+	*api.ServerBeforeTreeStoreForTest(requests) = runtime.Goexit
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(requests) {
 		if route.Pattern != "/api/v2/going-requests" && route.Pattern != "/api/v2/me/invocations/{id}" {

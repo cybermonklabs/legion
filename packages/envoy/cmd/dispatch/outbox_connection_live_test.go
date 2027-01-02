@@ -215,7 +215,7 @@ func publishedOf(t *testing.T, database *store.Store, written []model.Event) []i
 	return published
 }
 
-func runOutboxOn(t *testing.T, path *envoybustest.ReplyPath, shared *envoybustest.Client, database *store.Store, broker *events.Broker, window int) *startupState {
+func runOutboxOn(t *testing.T, path *envoybustest.ReplyPath, shared *envoybustest.Client, database *store.Store, broker *events.Broker, window int, adjustments ...func(*startupState)) *startupState {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	serving := make(chan struct{})
@@ -223,6 +223,9 @@ func runOutboxOn(t *testing.T, path *envoybustest.ReplyPath, shared *envoybustes
 	startup := &startupState{ctx: ctx, runner: jobRunner{roles: workerRole}, outboxLaneWindow: window, replyPath: path, natsClient: shared,
 		database: database, broker: broker, met: metrics.New(), serving: serving, listenerHub: &pglisten.Hub{}}
 	startup.wakes.outboxEvents = startup.listenerHub.Wake(events.EventsChannel)
+	for _, adjust := range adjustments {
+		adjust(startup)
+	}
 	startup.configureLogWaker()
 	runInBackground(t, "the process's read of the event log", startup.logWaker.Run)
 	startup.startOutbox(startup.openOutboxPools())

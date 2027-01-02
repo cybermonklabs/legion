@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/testdispatchstep"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -35,7 +36,7 @@ const (
 	qrefsCreateStaged   = "DISPATCH_TEST_CREATE_STAGED"
 	// The first block schema whose relationship writer walks plan needs (freeze 6).
 	qrefsReaderSchema = 25
-	// Words of the reader floor's refusal (store migration 20261228110421_qualified_need_reader_floor).
+	// Words of the reader floor's refusal (the store's qualified_need_reader_floor).
 	qrefsFloorWords = "below the qualified-need floor 25"
 	// Words the plan writer uses before the deployment has certified the serving processes.
 	qrefsFleetWords = "the deployment has not confirmed that every Dispatch process"
@@ -276,6 +277,22 @@ func (q *qrefsRun) oldProcess() *scratchDispatch {
 	return q.newProcess(qrefsOldBuild, q.oldBinary, q.oldRoot, env, "")
 }
 
+func (q *qrefsRun) startOld(extra map[string]any) {
+	q.t.Helper()
+	q.setReaderFloor("disable")
+	q.old = q.oldProcess()
+	q.t.Cleanup(func() { q.old.stop() })
+	q.old.start()
+	q.process(qrefsOldBuild, "start", q.old, extra)
+}
+
+func (q *qrefsRun) setReaderFloor(to string) {
+	q.t.Helper()
+	if _, err := q.pool.Exec(q.t.Context(), `alter table public.server_processes `+to+` trigger server_processes_qualified_need_reader_floor`); err != nil {
+		q.t.Fatalf("%s the reader floor: %v", to, err)
+	}
+}
+
 func (q *qrefsRun) stop(label string, d *scratchDispatch) {
 	q.t.Helper()
 	clean := d.stop()
@@ -308,6 +325,7 @@ func (q *qrefsRun) fenceOldProcess() (token, instance string) {
 	if !slices.Equal(known, []string{instance}) {
 		t.Fatalf("deployment fence names earlier instances %v, want only the launched instance %s", known, instance)
 	}
+	q.setReaderFloor("enable")
 	q.capture("activation-fence", map[string]any{"pid": q.old.command.Process.Pid, "instance": instance, "known": known})
 	return token, instance
 }
@@ -567,7 +585,7 @@ func isFleetRefusal(status int, body []byte) bool {
 	return status/100 == 4 && strings.Contains(string(body), qrefsFleetWords)
 }
 
-// 3(a), and 4(iii)'s first case: the earlier build registered before any qualified need existed
+// 3(a), and 4(iii)'s first case: the earlier build registered before the reader floor refused it
 // and serves beside the custody build, which may create qualified needs. The custody plan writer
 // refuses a need into another issue while that process is live, so the blocked_by the old build
 // accepts closes no cycle. With the fleet check reverted (the planted control), the need commits and
@@ -577,10 +595,7 @@ func (q *qrefsRun) oldLiveNeedRefused() {
 	if rows := q.needs(); len(rows) != 0 {
 		t.Fatalf("UNKNOWN: the fresh database already holds qualified needs %+v", rows)
 	}
-	q.old = q.oldProcess()
-	t.Cleanup(func() { q.old.stop() })
-	q.old.start()
-	q.process(qrefsOldBuild, "start", q.old, map[string]any{"qualified_needs_before": 0})
+	q.startOld(map[string]any{"qualified_needs_before": 0})
 	if !q.oldLive() {
 		rows, _ := q.registry()
 		t.Fatalf("UNKNOWN: the old build serves without a live registry row below schema %d: %+v", qrefsReaderSchema, rows)
@@ -619,10 +634,7 @@ func (q *qrefsRun) expiredHeartbeat() {
 	q.restart("custody-1", q.f.board, append(slices.Clone(q.f.board.env), "DISPATCH_TEST_LEASE_INTERVAL=1s"))
 	a := q.issue("expired-heartbeat issue A", "backlog")
 	b := q.issue("expired-heartbeat issue B", "backlog")
-	q.old = q.oldProcess()
-	t.Cleanup(func() { q.old.stop() })
-	q.old.start()
-	q.process(qrefsOldBuild, "start", q.old, nil)
+	q.startOld(nil)
 	if !q.oldLive() || len(q.needs()) != 0 {
 		t.Fatal("UNKNOWN: expected the earlier build's live registration and no stored qualified edges")
 	}
@@ -1051,6 +1063,9 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	command.Stdout = io.MultiWriter(output, d.log)
 	command.Stderr = command.Stdout
 	result := qrefsRefusedStart{Attempt: attempt, Started: time.Now().UTC()}
+	if err := testdispatchstep.Run(testwait.Context(t), d.binary, command); err != nil {
+		t.Fatalf("the old build's migrate step: %v", err)
+	}
 	if err := command.Start(); err != nil {
 		t.Fatalf("start the old build: %v", err)
 	}
@@ -1066,7 +1081,7 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	}
 	probe := &http.Client{Timeout: 300 * time.Millisecond}
 	answered := func() int {
-		response, err := probe.Get(d.base + "/api/v1")
+		response, err := probe.Get(d.base + "/livez")
 		if err != nil {
 			return 0
 		}
@@ -1113,8 +1128,7 @@ func (q *qrefsRun) startRefused(attempt int, d *scratchDispatch) qrefsRefusedSta
 	return result
 }
 
-// 4(iii): the earlier build starts against the database that holds qualified needs. The reader
-// floor refuses its registration: it exits before serving, twice, and nothing it reads changes.
+// 4(iii): the earlier build starts again. The reader floor refuses its registration: it exits before serving, twice, and nothing it reads changes.
 func (q *qrefsRun) oldBuildRefused() {
 	t := q.t
 	needs := q.needs()
@@ -1159,10 +1173,7 @@ func (q *qrefsRun) custodyRestart() {
 func (q *qrefsRun) floorAfterWithdrawal() {
 	t := q.t
 	t.Helper()
-	q.old = q.oldProcess()
-	t.Cleanup(func() { q.old.stop() })
-	q.old.start()
-	q.process(qrefsOldBuild, "start", q.old, nil)
+	q.startOld(nil)
 	if !q.oldLive() || len(q.needs()) != 0 {
 		t.Fatal("UNKNOWN: expected the earlier build to start before the first qualified edge")
 	}
@@ -1305,7 +1316,7 @@ func (q *qrefsRun) read(read qrefsRead) {
 	t.Logf("QREFS-READ %s returned HTTP %d", read.name, status)
 }
 
-// readEvents pages the whole event log (GET /api/v1/events/log) and requires a plan.recorded event of
+// readEvents pages the whole event log (GET /api/v2/events) and requires a plan.recorded event of
 // the committed issue whose payload names the qualified need. A plan.recorded event is owned by no
 // issue (api/issues/plans.go writes it with no issue key), so an issue's own event feed, which lists the
 // events whose issue_key is that issue, never holds it.
@@ -1315,7 +1326,7 @@ func (q *qrefsRun) readEvents() {
 	var recorded []any
 	after := int64(0)
 	for page := 0; ; page++ {
-		path := fmt.Sprintf("/api/v1/events/log?after=%d&limit=1000", after)
+		path := fmt.Sprintf("/api/v2/events?after=%d&limit=1000", after)
 		status, body := q.personWrite(fmt.Sprintf("4iv-read-events-%d", page), q.f.board.base, http.MethodGet, path, nil)
 		if isRefusal(status, body) {
 			t.Logf("QREFS-READ events refused HTTP %d %s", status, qrefsCode(body))
@@ -1324,7 +1335,7 @@ func (q *qrefsRun) readEvents() {
 		if status != http.StatusOK {
 			t.Fatalf("GET %s answered HTTP %d, neither an answer nor a refusal: %s", path, status, body)
 		}
-		var events []map[string]any
+		var events pageRows[map[string]any]
 		if err := json.Unmarshal(body, &events); err != nil {
 			t.Fatalf("UNKNOWN: %s answered no list of events: %v", path, err)
 		}
@@ -1382,22 +1393,13 @@ func (q *qrefsRun) fallbackChecks() {
 		{"step-tasks", "/api/v2/issues/" + x + "/step-tasks", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "items", "*", "needs", "*"), ref)
 		}},
-		{"v1-steps", "/api/v1/issues/" + x + "/steps", func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "tasks", "*", "needs", "*"), ref)
-		}},
 		{"issue-blocker-evidence-plans", "/api/v2/issues/" + x + "?exclude=artifacts&include=blocker_evidence", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "blocker_evidence", "plans", "-1", "tasks", "*", "needs", "*"), ref)
 		}},
-		{"plan-document-blocks", "/api/v1/artifacts/" + q.committedDoc + "/blocks", func(answer any) bool {
+		{"plan-document-blocks", "/api/v2/artifacts/" + q.committedDoc + "?include=blocks", func(answer any) bool {
 			return qrefsNames([]any{answer}, ref)
 		}},
 		// The issue reads, which named issue links alone before the readers change.
-		{"v1-issue-plan-needs", "/api/v1/issues/" + x, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "plan_needs", "*", "issue"), z)
-		}},
-		{"v1-target-plan-needed-by", "/api/v1/issues/" + z, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "plan_needed_by", "*", "issue"), x)
-		}},
 		{"v2-issue-include-plan-needs", "/api/v2/issues/" + x + "?exclude=artifacts&include=plan_needs", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "plan_needs", "*", "issue"), z)
 		}},
@@ -1414,23 +1416,20 @@ func (q *qrefsRun) fallbackChecks() {
 			return qrefsKindNames(qrefsAt(answer, "tuples", "*"), "plan_needs", z)
 		}},
 		// The child reads, on H, whose child M needs N.
-		{"v1-holder-children", "/api/v1/issues/" + h, func(answer any) bool {
-			return qrefsNames(qrefsAt(answer, "children", "*", "plan_needs", "*", "issue"), n)
-		}},
 		{"v2-holder-include-children", "/api/v2/issues/" + h + "?exclude=artifacts&include=children", func(answer any) bool {
 			return qrefsNames(qrefsAt(answer, "children", "*", "plan_needs", "*", "issue"), n)
 		}},
 		{"tree-children", "/api/v2/issues/" + h + "/tree?kind=issue", func(answer any) bool {
 			return qrefsNames(qrefsUnder(answer, "plan_needs"), n)
 		}},
-		{"map", "/api/v2/issues/" + h + "/map", func(answer any) bool {
+		{"map", "/api/internal/issues/" + h + "/map", func(answer any) bool {
 			return qrefsKindNames(qrefsAt(answer, "arrows", "*"), "plan_needs", n) ||
 				qrefsNames(qrefsAt(answer, "outside", "*", "plan_needed_by", "*"), m)
 		}},
 	}
 	for _, read := range reads {
 		q.sub("4iv-read-"+read.name, func() {
-			if h == "" && slices.Contains([]string{"v1-holder-children", "v2-holder-include-children", "tree-children", "map"}, read.name) {
+			if h == "" && slices.Contains([]string{"v2-holder-include-children", "tree-children", "map"}, read.name) {
 				q.t.Fatalf("UNKNOWN: %s has no parent to read: 4iv-holder-parent failed", read.name)
 			}
 			q.read(read)

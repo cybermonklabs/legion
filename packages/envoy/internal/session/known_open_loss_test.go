@@ -68,8 +68,8 @@ func TestAKnownBucketOpenLostWithItsConnectionLetsRepairMuGo(t *testing.T) {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so no repair attempts the bucket", known.Opened(), known.BucketMissing())
 	}
 	beforeTheOpen := known.Look()
-	if _, held, err := beforeTheOpen.Lookup("ses_a"); held || err != nil {
-		t.Errorf("a look at a missing bucket answers a session held %t, %v, want that the store holds none", held, err)
+	if read, err := beforeTheOpen.Lookup("ses_a"); read.Held || err != nil {
+		t.Errorf("a look at a missing bucket answers a session held %t, %v, want that the store holds none", read.Held, err)
 	}
 	first := timers.Now().Add(knownBucketRetryFirst)
 	timers.AwaitArmedAt(t, "the repair's wait before its first attempt", first)
@@ -107,7 +107,7 @@ func TestAKnownBucketOpenLostWithItsConnectionLetsRepairMuGo(t *testing.T) {
 	if _, held, err := known.Lookup("ses_a"); !held || err != nil {
 		t.Fatalf("control: the opened store answers the recorded session held %t, %v", held, err)
 	}
-	if _, held, err := beforeTheOpen.Lookup("ses_a"); held || err != nil {
-		t.Errorf("a look from before the bucket opened answers the session held %t, %v, want that the store holds none, as it did at that look", held, err)
+	if read, err := beforeTheOpen.Lookup("ses_a"); read.Held || err != nil {
+		t.Errorf("a look from before the bucket opened answers the session held %t, %v, want that the store holds none, as it did at that look", read.Held, err)
 	}
 }

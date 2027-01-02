@@ -255,17 +255,19 @@ func TestFileAtRefsSendsEveryCandidateInItsExactBody(t *testing.T) {
 func TestAnAnswerWithoutTheRepositorysIDConfirmsNoRepository(t *testing.T) {
 	t.Parallel()
 	as := InstallationCredential("ghs_installation")
+	fileAt := func(c *Client) (Repository, error) {
+		found, err := c.FileAtRefs(t.Context(), as, "acme", "web", []RefFile{{Ref: "main", Path: "main.go"}})
+		return found.Repository, err
+	}
+	authority := func(c *Client) (Repository, error) { return c.RepositoryAuthority(t.Context(), as, "acme", "web") }
 	for _, row := range []struct {
 		name, body string
 		read       func(*Client) (Repository, error)
 	}{
-		{"FileAtRefs", answerOf(t, map[string]any{"databaseId": nil, "visibility": "PUBLIC", "c0": blobOf(fileAtCommit, "package main\n")}, nil),
-			func(c *Client) (Repository, error) {
-				found, err := c.FileAtRefs(t.Context(), as, "acme", "web", []RefFile{{Ref: "main", Path: "main.go"}})
-				return found.Repository, err
-			}},
-		{"RepositoryAuthority", `{"data":{"repository":{"databaseId":null,"visibility":"PUBLIC"}}}`,
-			func(c *Client) (Repository, error) { return c.RepositoryAuthority(t.Context(), as, "acme", "web") }},
+		{"FileAtRefs", answerOf(t, map[string]any{"databaseId": nil, "visibility": "PUBLIC", "c0": blobOf(fileAtCommit, "package main\n")}, nil), fileAt},
+		{"FileAtRefs beside an error", answerOf(t, map[string]any{"databaseId": nil, "visibility": "PRIVATE"}, []any{map[string]any{"type": "FORBIDDEN"}}), fileAt},
+		{"RepositoryAuthority", `{"data":{"repository":{"databaseId":null,"visibility":"PUBLIC"}}}`, authority},
+		{"RepositoryAuthority beside an error", `{"data":{"repository":{"databaseId":null,"visibility":"PRIVATE"}},"errors":[{"type":"FORBIDDEN"}]}`, authority},
 		{"RepositoryAuthorityREST", `{"visibility":"public"}`,
 			func(c *Client) (Repository, error) { return c.RepositoryAuthorityREST(t.Context(), as, "acme", "web") }},
 	} {

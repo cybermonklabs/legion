@@ -31,6 +31,7 @@ test("a live native renewal with no path cannot trigger the credential keeper's 
   let stop = () => {};
   const fake = fakeConnection(() => {});
   const controller = createTransportPath({
+    onPath: () => undefined,
     context: {},
     capabilities: NATIVE_CAPABLE,
     servers: PATH_SERVERS,
@@ -96,6 +97,7 @@ test("a native outage in which the broker answers no redial is left to the libra
   const notices: PathNotice[] = [];
   const errors: unknown[] = [];
   const controller = createTransportPath({
+    onPath: () => undefined,
     context: {},
     capabilities: NATIVE_CAPABLE,
     servers: PATH_SERVERS,
@@ -157,6 +159,7 @@ test("a path change aborts an open token trade before waiting for the connection
   let trade: Promise<unknown> | undefined;
   const paths: string[] = [];
   const controller = createTransportPath({
+    onPath: () => undefined,
     context: {},
     capabilities: NATIVE_CAPABLE,
     servers: PATH_SERVERS,
@@ -216,6 +219,7 @@ test("a start that fails ends the token trade that it left open", async () => {
   const errors: unknown[] = [];
   const failure = new Error("no library");
   const controller = createTransportPath({
+    onPath: () => undefined,
     context: {},
     capabilities: NATIVE_CAPABLE,
     servers: PATH_SERVERS,
@@ -281,6 +285,7 @@ async function nativeHost(...answers: readonly NatsToken[]) {
   };
   const connection = { close: async () => {}, sendFrame: () => true, onOrder: () => {} };
   const controller = createTransportPath({
+    onPath: () => undefined,
     context: {},
     capabilities: NATIVE_CAPABLE,
     servers: PATH_SERVERS,

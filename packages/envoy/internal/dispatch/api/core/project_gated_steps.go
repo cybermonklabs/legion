@@ -8,7 +8,6 @@ import (
 )
 
 // kept for one release: steps-write-admits
-// kept for one release: check-narrowings
 func GatedStepsWithout(steps []string) []string {
 	if !slices.Contains(steps, inboxsql.RetiredDecisionsStep) {
 		return steps

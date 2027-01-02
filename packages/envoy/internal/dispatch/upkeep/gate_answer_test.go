@@ -77,7 +77,7 @@ func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
 	asked, read := 0, 0
 	for _, sql := range sent {
 		switch {
-		case strings.Contains(sql, "older_seen_at is null or"):
+		case strings.Contains(sql, "activated_at is not null, marking,"):
 			asked++
 		case strings.Contains(sql, "from search_upkeep_marks") && strings.HasPrefix(strings.TrimSpace(sql), "select"):
 			read++
@@ -91,93 +91,34 @@ func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
 	}
 }
 
-func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
+func TestTheUpkeepWritesNothingAfterAnotherHolderTookTheHold(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		open       func(*testing.T) *fixture
-		endAndMark func(*testing.T, *wokenWorker)
-		settle     func(*testing.T, *wokenWorker)
-	}{
-		"another holder took the hold": {
-			open: func(t *testing.T) *fixture { return openFixture(t, false) },
-			endAndMark: func(t *testing.T, w *wokenWorker) {
-				exec(t, w.Pool, `with taken as (update duty_holds set holder = $2 where name = $1)
-					insert into search_upkeep_marks(source, kind, items) select 'count', 'result', 1 from generate_series(1, 3)`, upkeep.HoldName, uuid.New())
-			},
-			settle: func(t *testing.T, w *wokenWorker) {
-				var err error
-				testwait.Returns(t, "the worker to end", func() {
-					select {
-					case w.wake <- struct{}{}:
-						err = <-w.ended
-					case err = <-w.ended:
-					}
-				})
-				if !errors.Is(err, duty.ErrHoldLost) {
-					t.Fatalf("the worker ended with %v, want %v", err, duty.ErrHoldLost)
-				}
-			},
-		},
-		"an older process registered": {
-			open: openBeforeUpkeepSwitch,
-			endAndMark: func(t *testing.T, w *wokenWorker) {
-				registerOlder(t, w.fixture)
-				addMarks(t, w.fixture, 3)
-			},
-			settle: func(t *testing.T, w *wokenWorker) {
-				w.look(t)
-				w.look(t)
-			},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			w := openWokenWorker(t, tc.open(t))
-			tc.endAndMark(t, w)
-			tc.settle(t, w)
-			if left := number(t, w.fixture, ownMarks, upkeep.OwnSources); left != 3 {
-				t.Errorf("%d of 3 marks are left, want all: the worker applied marks when it could no longer", left)
-			}
-		})
+	w := openWokenWorker(t, openFixture(t, false))
+	exec(t, w.Pool, `with taken as (update duty_holds set holder = $2 where name = $1)
+		insert into search_upkeep_marks(source, kind, items) select 'count', 'result', 1 from generate_series(1, 3)`, upkeep.HoldName, uuid.New())
+	var err error
+	testwait.Returns(t, "the worker to end", func() {
+		select {
+		case w.wake <- struct{}{}:
+			err = <-w.ended
+		case err = <-w.ended:
+		}
+	})
+	if !errors.Is(err, duty.ErrHoldLost) {
+		t.Fatalf("the worker ended with %v, want %v", err, duty.ErrHoldLost)
+	}
+	if left := number(t, w.fixture, ownMarks, upkeep.OwnSources); left != 3 {
+		t.Errorf("%d of 3 marks are left, want all: the worker applied marks when it could no longer", left)
 	}
 }
 
-func TestAnEmptyLookDeletesNothingOnceAnOlderProcessRegistered(t *testing.T) {
+func TestAnEmptyLookDeletesTheTextsWithoutAMark(t *testing.T) {
 	t.Parallel()
-	const old = `select count(*) from search_upkeep_mark_texts`
-	leave := func(w *wokenWorker) {
-		exec(t, w.Pool, `insert into search_upkeep_mark_texts (mark_id, markdown) values (-1, 'the text of a mark that is gone')`)
+	w := openWokenWorker(t, openFixture(t, false))
+	exec(t, w.Pool, `insert into search_upkeep_mark_texts (mark_id, markdown) values (-1, 'the text of a mark that is gone')`)
+	w.look(t)
+	w.look(t)
+	if left := number(t, w.fixture, `select count(*) from search_upkeep_mark_texts`); left != 0 {
+		t.Fatalf("an empty look left %d texts without a mark, want none", left)
 	}
-	serving := openWokenWorker(t, openBeforeUpkeepSwitch(t))
-	leave(serving)
-	serving.look(t)
-	serving.look(t)
-	if left := number(t, serving.fixture, old); left != 0 {
-		t.Fatalf("with no older process, an empty look left %d texts without a mark, want none", left)
-	}
-
-	deletes := func(w *wokenWorker) int {
-		sent := 0
-		for _, sql := range w.statements.Statements() {
-			if strings.HasPrefix(strings.TrimSpace(sql), "delete from search_upkeep_mark_texts") {
-				sent++
-			}
-		}
-		return sent
-	}
-	for range 5 {
-		w := openWokenWorker(t, openBeforeUpkeepSwitch(t))
-		registerOlder(t, w.fixture)
-		leave(w)
-		before := deletes(w)
-		w.look(t)
-		w.look(t)
-		if number(t, w.fixture, old) == 0 {
-			t.Fatal("an empty look deleted a text without a mark after an older process registered")
-		}
-		if deletes(w) > before {
-			return
-		}
-	}
-	t.Error("no look came as far as its delete before it asked anew whether it may run")
 }

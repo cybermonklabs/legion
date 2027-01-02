@@ -1,0 +1,29 @@
+{
+  "report": {
+    "overall": "Yes, we can post the reports in the portal’s Files tab on 2 Jan once December totals match invoices. Email is stuck with no finish estimate for the noon UTC deadline and can follow once delivery works.",
+    "finished": "Twelve months of usage are loaded and match the old records for all 1,482 customers.",
+    "doing": "I expect the corrected reports to go to review around 06:30 UTC and the help page draft to be ready by 06:00 UTC.",
+    "blocked": [
+      {
+        "what": "mailer",
+        "cause": "None of 14 tests reached our inbox, and Operations hasn’t replied about the missing sender records. A 05:00 UTC test to an outside inbox will help tell whether Operations needs to fix the records or a Google Workspace administrator needs to check quarantine."
+      }
+    ],
+    "from_you": "Please approve the portal fallback with a banner if the four-hour email trial and rollout cannot start by 08:00 UTC on 2 Jan. Posting the reports should take about an hour.",
+    "tasks": [
+      {
+        "task": "export",
+        "line": "The November test matched all 1,482 invoices after the rounding fix. December totals are still being checked."
+      },
+      {
+        "task": "mailer",
+        "line": "The email service reported delivery. We still need to verify receipt in a real inbox before emailing test customers."
+      },
+      {
+        "task": "docs",
+        "line": "The page is half drafted. I’m finishing the explanations of columns, time zones, rounding and where to get help."
+      }
+    ]
+  },
+  "stray": []
+}

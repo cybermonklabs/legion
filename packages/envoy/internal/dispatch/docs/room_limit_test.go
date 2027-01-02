@@ -120,14 +120,16 @@ func storeRows(t *testing.T, database *store.Store, id string, rows [][]byte) (s
 	return stored
 }
 
+const aboveRandomClients uint64 = 1 << 32
+
 const (
-	retiredClientRows = `insert into doc_retired_clients (artifact_id, client) select $1, n from generate_series(1, $2::bigint) n`
-	refusedClientRows = `insert into doc_refused_clients (artifact_id, client, from_clock, cause) select $1, n, 0, 'a test' from generate_series(1, $2::bigint) n`
+	retiredClientRows = `insert into doc_retired_clients (artifact_id, client) select $1, $3::bigint + n from generate_series(1, $2::bigint) n`
+	refusedClientRows = `insert into doc_refused_clients (artifact_id, client, from_clock, cause) select $1, $3::bigint + n, 0, 'a test' from generate_series(1, $2::bigint) n`
 )
 
 func storeClients(t *testing.T, database *store.Store, id, rows string, clients int) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), rows, id, clients); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), rows, id, clients, int64(aboveRandomClients)); err != nil {
 		t.Fatalf("store the client ids of document %s: %v", id, err)
 	}
 }

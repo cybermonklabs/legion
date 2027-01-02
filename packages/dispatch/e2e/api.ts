@@ -9,13 +9,18 @@ import {
   type InboxThreadKind,
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
-import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
+import type {
+  AnswerAskStateInput,
+  AskRewriteAnswer,
+  ResolveAskStateInput,
+} from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
 import {
   type Answer,
   type Body,
+  type Json201,
   type Op,
   type PathParams,
   type PathsOf,
@@ -54,6 +59,7 @@ const seedActor: Actor = { kind: "session", id: "e2e-seed" };
 
 interface ApiOptions {
   actor?: Actor;
+  agentHeaders?: (method: string, url: string) => Promise<Readonly<Record<string, string>>>;
   as?: "agent" | "user";
   baseUrl?: string;
   idempotencyKey?: string;
@@ -228,6 +234,7 @@ async function requestResponse(
   options: ApiOptions = {}
 ): Promise<Response> {
   const as = options.as ?? "user";
+  const url = new URL(path, options.baseUrl ?? baseUrl);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const payload =
     body === undefined
@@ -237,7 +244,11 @@ async function requestResponse(
         : body;
 
   if (as === "agent") {
-    headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
+    if (options.agentHeaders === undefined) {
+      headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
+    } else {
+      Object.assign(headers, await options.agentHeaders(method, url.href));
+    }
   } else {
     const session = options.session ?? (await userHeaders(options.login, options.process));
     Object.assign(headers, session);
@@ -248,7 +259,7 @@ async function requestResponse(
   if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
   if (options.headers !== undefined) Object.assign(headers, options.headers);
 
-  const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
+  const response = await fetch(url, {
     body: payload === undefined ? undefined : JSON.stringify(payload),
     headers,
     method,
@@ -338,6 +349,14 @@ function post<P extends PathsOf<"post">>(
   options: ApiOptions = {}
 ): Promise<Result<P, "post">> {
   return send(pattern, "POST", args, options);
+}
+
+function postCreating<P extends PathsOf<"post">>(
+  pattern: P,
+  args: CallArgs<P, "post">,
+  options: ApiOptions
+): Promise<Json201<Op<P, "post">>> {
+  return send(pattern, "POST", args, { ...options, expectedStatus: 201 });
 }
 
 function putAnswering<T, P extends PathsOf<"put">>(
@@ -576,10 +595,10 @@ export function search(query: string, options: ApiOptions = {}) {
 }
 
 export function listMyAnswers(
-  page: Query<"/api/v1/me/answers", "get"> = {},
+  page: Query<"/api/v2/me/answers", "get"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/me/answers", { query: page }, options);
+  return get("/api/v2/me/answers", { query: page }, options);
 }
 
 export function listMyReplies(
@@ -681,8 +700,8 @@ export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) 
   );
 }
 
-export async function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
-  const answer = await post("/api/v1/issues", { body: input }, options);
+export async function createIssue(input: Body<"/api/v2/issues", "post">, options: ApiOptions = {}) {
+  const answer = await post("/api/v2/issues", { body: input }, options);
   if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
   return answer;
 }
@@ -697,15 +716,19 @@ export async function seedQueued(project: string, title: string) {
 
 export function createAsk(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/asks", "post">,
+  input: Body<"/api/v2/issues/{key}/asks", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/issues/{key}/asks", { body: input, params: { key: issue } }, options);
+  return postCreating(
+    "/api/v2/issues/{key}/asks",
+    { body: input, params: { key: issue } },
+    options
+  );
 }
 
 export async function seedAskWithQuestion(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/asks", "post">,
+  input: Body<"/api/v2/issues/{key}/asks", "post">,
   options: ApiOptions = {},
   opening = "What should this test display?"
 ) {
@@ -716,14 +739,31 @@ export async function seedAskWithQuestion(
   return editAsk(ask.id, { question: input.question }, options);
 }
 
-export async function listIssueAsks(issue: string, options: ApiOptions = {}) {
-  const answered = await get("/api/v1/issues/{key}/asks", { params: { key: issue } }, options);
-  if (!Array.isArray(answered)) {
-    throw new Error(
-      "GET /api/v1/issues/{key}/asks answered a page where the whole list was asked for"
-    );
+type AskRead = Result<"/api/v2/asks/{id}", "get">;
+
+export function wholeAsk<
+  A extends Pick<AskRead, "id"> &
+    Partial<Pick<AskRead, "multiple" | "options" | "question" | "urgency">>,
+>(ask: A) {
+  const { multiple, options, question, urgency } = ask;
+  if (
+    multiple === undefined ||
+    options === undefined ||
+    question === undefined ||
+    urgency === undefined
+  ) {
+    throw new Error(`the read of ask ${ask.id} lacks its question, options, multiple or urgency`);
   }
-  return answered;
+  return { ...ask, multiple, options, question, urgency };
+}
+
+export async function listIssueAsks(issue: string, options: ApiOptions = {}) {
+  const asks = await everyRow(
+    (page) => get("/api/v2/issues/{key}/asks", { params: { key: issue }, query: page }, options),
+    (ask) => ask.id,
+    `the asks of ${issue} kept changing while they were read`
+  );
+  return asks.map((ask) => wholeAsk(ask));
 }
 
 export function createProjectDocument(
@@ -805,10 +845,14 @@ export function getProjectArtifact(project: string, slug: string, options: ApiOp
 
 export function createArtifactAsk(
   artifactID: string,
-  input: Body<"/api/v1/artifacts/{id}/asks", "post">,
+  input: Body<"/api/v2/artifacts/{id}/asks", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/artifacts/{id}/asks", { body: input, params: { id: artifactID } }, options);
+  return postCreating(
+    "/api/v2/artifacts/{id}/asks",
+    { body: input, params: { id: artifactID } },
+    options
+  );
 }
 
 export function createArtifactComment(
@@ -829,18 +873,26 @@ export function listArtifactComments(artifactID: string, options: ApiOptions = {
 
 export function editAsk(
   id: string,
-  input: Body<"/api/v1/asks/{id}", "patch">,
+  input: Body<"/api/v2/asks/{id}", "patch">,
   options: ApiOptions = {}
 ) {
-  return patch("/api/v1/asks/{id}", { body: input, params: { id } }, options);
+  return patch("/api/v2/asks/{id}", { body: input, params: { id } }, options);
+}
+
+function changeAskState(
+  id: string,
+  state: Body<"/api/v2/asks/{id}/state", "put">,
+  options: ApiOptions
+) {
+  return put("/api/v2/asks/{id}/state", { body: state, params: { id } }, options);
 }
 
 export function answerAsk(
   id: string,
-  input: Body<"/api/v1/asks/{id}/answer", "post">,
+  input: Omit<AnswerAskStateInput, "state">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/asks/{id}/answer", { body: input, params: { id } }, options);
+  return changeAskState(id, { ...input, state: "answered" }, options);
 }
 
 export async function handAskOn(
@@ -849,7 +901,7 @@ export async function handAskOn(
   options: ApiOptions = {}
 ): Promise<void> {
   await userHeaders(login);
-  await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } }, options);
+  await editAsk(id, { asked_of: login }, options);
 }
 
 export function rewriteAsk(id: string, options: ApiOptions = {}) {
@@ -892,18 +944,14 @@ export function openModelDraft(subject: "definition" | "rewrite", id: string, op
 
 export function resolveAsk(
   id: string,
-  input: Body<"/api/v1/asks/{id}/resolve", "post">,
+  { kind, reason }: { kind: ResolveAskStateInput["state"]; reason: string },
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/asks/{id}/resolve", { body: input, params: { id } }, options);
+  return changeAskState(id, { reason, state: kind }, options);
 }
 
-export function declineAsk(
-  id: string,
-  input: Body<"/api/v1/asks/{id}/decline", "post">,
-  options: ApiOptions = {}
-) {
-  return post("/api/v1/asks/{id}/decline", { body: input, params: { id } }, options);
+export function declineAsk(id: string, { note }: { note?: string }, options: ApiOptions = {}) {
+  return changeAskState(id, { reason: note, state: "declined" }, options);
 }
 
 export function keepDecision(
@@ -995,8 +1043,14 @@ export function replyToCommentBlock(
   return createComment(issue, { ...input, reply_to: comment, reply_to_block: block }, options);
 }
 
-export function getAsk(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/asks/{id}", { params: { id } }, options);
+export async function getAsk(id: string, options: ApiOptions = {}) {
+  const { thread, ...ask } = await get(
+    "/api/v2/asks/{id}",
+    { params: { id }, query: { include: ["thread"] } },
+    options
+  );
+  if (thread === undefined) throw new Error(`the read of ask ${id} carries no thread`);
+  return { ...thread, ask: wholeAsk(ask) };
 }
 
 export function listMyDefinitions(
@@ -1025,20 +1079,25 @@ export function getEventLog(
   );
 }
 
-export function listAskFollowers(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/asks/{id}/followers", { params: { id } }, options);
+export async function listAskFollowers(id: string, options: ApiOptions = {}) {
+  const { thread } = await get(
+    "/api/v2/asks/{id}",
+    { params: { id }, query: { include: ["thread"] } },
+    options
+  );
+  return { followers: thread?.followers };
 }
 
 export function followAsk(id: string, sessionID: string, actor: Actor) {
   return put(
-    "/api/v1/asks/{id}/followers/{session_id}",
+    "/api/v2/asks/{id}/followers/{session_id}",
     { body: {}, params: { id, session_id: sessionID } },
     { actor, as: "agent" }
   );
 }
 
 export function unfollowAsk(id: string, sessionID: string) {
-  return del("/api/v1/asks/{id}/followers/{session_id}", {
+  return del("/api/v2/asks/{id}/followers/{session_id}", {
     body: {},
     params: { id, session_id: sessionID },
   });
@@ -1109,13 +1168,13 @@ export async function latestVersion(id: string): Promise<number> {
 
 export function requestApproval(
   id: string,
-  input: Body<"/api/v1/artifacts/{id}/approval-requests", "post"> = {},
+  input: Body<"/api/v2/artifacts/{id}/approval-requests", "post"> = {},
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/artifacts/{id}/approval-requests", { body: input, params: { id } }, options);
+  return post("/api/v2/artifacts/{id}/approval-requests", { body: input, params: { id } }, options);
 }
 
-export type ApprovalRequested = Result<"/api/v1/artifacts/{id}/approval-requests", "post">;
+export type ApprovalRequested = Result<"/api/v2/artifacts/{id}/approval-requests", "post">;
 
 export function withOpenedAsk(
   requested: ApprovalRequested
@@ -1135,7 +1194,7 @@ export function createPlanReview(
   options: ApiOptions = { as: "agent" }
 ) {
   return post(
-    "/api/v1/artifacts/{id}/plan-reviews",
+    "/api/v2/artifacts/{id}/plan-reviews",
     { body: { version }, params: { id } },
     options
   );
@@ -1143,10 +1202,10 @@ export function createPlanReview(
 
 export function reviewArtifact(
   id: string,
-  input: Body<"/api/v1/artifacts/{id}/reviews", "post">,
+  input: Body<"/api/v2/artifacts/{id}/reviews", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/artifacts/{id}/reviews", { body: input, params: { id } }, options);
+  return post("/api/v2/artifacts/{id}/reviews", { body: input, params: { id } }, options);
 }
 
 export function createNamedVersion(id: string, summary: string, options: ApiOptions = {}) {
@@ -1179,6 +1238,31 @@ export function editArtifact(
 
 export function claimIssue(issue: string, options: ApiOptions = {}) {
   return post("/api/v1/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
+}
+
+export function putIssueClaim(issue: string, options: ApiOptions) {
+  return put("/api/v2/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
+}
+
+export function putClaimPlan(
+  issue: string,
+  body: Body<"/api/v2/issues/{key}/claim-plan", "put">,
+  options: ApiOptions
+) {
+  return put("/api/v2/issues/{key}/claim-plan", { body, params: { key: issue } }, options);
+}
+
+export function putClaimStepState(
+  issue: string,
+  task: string,
+  body: Body<"/api/v2/issues/{key}/claim-steps/{task}/state", "put">,
+  options: ApiOptions
+) {
+  return put(
+    "/api/v2/issues/{key}/claim-steps/{task}/state",
+    { body, params: { key: issue, task } },
+    options
+  );
 }
 
 export function releaseClaim(issue: string, options: ApiOptions = {}) {

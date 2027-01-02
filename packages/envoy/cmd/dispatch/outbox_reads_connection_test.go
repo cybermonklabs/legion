@@ -30,6 +30,7 @@ type outboxReadsPair struct {
 	admin         *natsgo.Conn
 	database      *store.Store
 	broker        *events.Broker
+	standbyBroker *events.Broker
 	outbox        *testnats.Proxy
 	shared        *testnats.Proxy
 	sharedClient  *envoybustest.Client
@@ -45,7 +46,7 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 	t.Cleanup(admin.Close)
 	seedRoleHolder(t, admin, "ses_another_holder", readsHost, "another-role")
 	pair := &outboxReadsPair{
-		server: server, admin: admin, database: storetest.Open(t), broker: events.NewBroker(),
+		server: server, admin: admin, database: storetest.Open(t), broker: events.NewBroker(), standbyBroker: events.NewBroker(),
 		outbox: testnats.StartProxy(t, server.URL()), shared: testnats.StartProxy(t, server.URL()),
 	}
 	seedIssues(t, pair.database,
@@ -61,7 +62,7 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 
 	standby := dialOutboxAs(t, server.URL(), seed, machine)
 	awaitReplyPath(t, standby, "the second process's reply path confirmed", confirmedAndOpen)
-	pair.second = runOutboxOn(t, standby, sharedClientAs(t, server.URL(), seed), storetest.SecondProcess(t, pair.database), events.NewBroker(), 200)
+	pair.second = runOutboxOn(t, standby, sharedClientAs(t, server.URL(), seed), storetest.SecondProcess(t, pair.database), pair.standbyBroker, 200)
 	return pair
 }
 
@@ -75,9 +76,14 @@ func awaitPublishing(t *testing.T, what string, process *startupState) {
 
 func (p *outboxReadsPair) write(t *testing.T, label string) model.Event {
 	t.Helper()
+	return p.writeIn(t, p.broker, label)
+}
+
+func (p *outboxReadsPair) writeIn(t *testing.T, process *events.Broker, label string) model.Event {
+	t.Helper()
 	written := []model.Event{{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "T-1-" + label, IssueKey: new("T-1"), Body: label}}}}
-	appendEvents(t, p.database, p.broker, written)
+	appendEvents(t, p.database, process, written)
 	return written[0]
 }
 
@@ -277,7 +283,7 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 				if first, connected := pair.first.outboxPublisher.Publishing(), pair.sharedClient.Connected(); first || !connected {
 					t.Fatalf("after the take-over the first process publishes %t and its shared client is connected %t, want it to publish nothing with that client connected", first, connected)
 				}
-				next := pair.write(t, "next")
+				next := pair.writeIn(t, pair.standbyBroker, "next")
 				pair.awaitPublished(t, interrupted, next)
 				pair.requireHolderSent(t, "after the take-over", interrupted, next)
 				requireStoredOnceInOrder(t, pair.server.AdminURL, "T-1", []model.Event{interrupted, next})

@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The architect of an issue hears when the secrets broker refuses the key of a task's agent for good.
+  The agent gets no task without that key, and until now only the daemon's log said so.
+  There is one message for each attempt of a task, and the daemon goes on as before.
+time: 2027-01-02T10:27:00Z
+custom:
+  Issue: INFRA-8609

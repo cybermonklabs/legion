@@ -10,7 +10,6 @@
 ["TestACreateUnderAClosedUnlistedParentTakesAListedChild"]	300
 ["TestACreateUnderAnIssueTakesNoOwnerLockOfIt"]	300
 ["TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose"]	300
-["TestADesignGateRowOfTheDecisionsStepIsIgnored"]	300
 ["TestADryRunWritesNothing"]	300
 ["TestAHoldOfAParentIsTakenAndChangesNoChild"]	300
 ["TestAListedChildsReopenLeavesItsUnlistedParentClosed"]	300
@@ -62,7 +61,6 @@
 ["TestAWriteUnderAHeldParentIsTaken"]	300
 ["TestAWriteWithoutANeedsChangeAnswersNoNeedsChange"]	300
 ["TestAnAgentsReopenOfAClosedChildIsRefused"]	300
-["TestAnEqualMoveRefusedBesideAnEarlierReleaseSettlesNothingOfAClose"]	300
 ["TestAnIssueWriteKeepsAnUpdatedAtAheadOfItsClock"]	300
 ["TestAnUnchangedHolderKeepsItsTime"]	300
 ["TestAnUnchangedSetOfRolesThatCollateApartAppendsNoEvent"]	300
@@ -112,7 +110,6 @@
 ["TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof"]	300
 ["TestRoleHolderSetClearsASessionTheFoldHides"]	300
 ["TestRoleHolderSetRefusesADoubledRole"]	300
-["TestRuleOneHoldsUnderConcurrentWrites"]	300
 ["TestStatusChangeAnswersMatchTheirFixtures"]	300
 ["TestTheDaemonPublishesTheRoleHoldersOfAnIssue"]	300
 ["TestTheIssuesOwnPriorityDecidesTheP0Check"]	300

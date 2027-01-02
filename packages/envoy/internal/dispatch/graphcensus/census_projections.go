@@ -179,7 +179,7 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindSession,
 	nodeKind: graphstore.KindSession,
-	table: "comments.author, going_requests.author, comment_deliveries, comment_fallback_copies, asks.author," +
+	table: "comments.author, going_requests.author, comment_deliveries, asks.author," +
 		" ask_followers, block_refs.decided_by, events.payload, graph_nodes.made_by",
 	note: "no table projects a session, so the row side is the sessions those tables name as authors, as reached," +
 		" as askers, as followers and as who wrote a decision or a reading, the author of each run, the author of" +
@@ -351,19 +351,19 @@ var projections = []projection{{
 	edgeProjection(graphstore.TupleFollowedBy+edgeSuffix, graphstore.TupleFollowedBy,
 		"graph_edges' followed_by: the row side is every followed_by edge graph_edges answers out of an ask node"+
 			" not gone, read node by node, as the triple of that node, followed_by and its session, against every"+
-			" followed_by an ask node not gone states now, an edge the old arm answers from an unmarked row aside",
-		followerRowUnmarked, followerPastBound, graphstore.KindAsk),
+			" followed_by an ask node not gone states now",
+		"", followerPastBound, graphstore.KindAsk),
 	edgeProjection("ask_parent"+edgeSuffix, graphstore.TupleOwnedBy,
 		"graph_edges' half of an ask's placement, its owned_by: the row side is every owned_by edge graph_edges"+
 			" answers out of an ask node not gone, read node by node, as the triple of that node, owned_by and the"+
 			" document owning it, against every owned_by an ask node not gone states now; no arm of graph_edges answers"+
-			" an ask's part_of, which ask_parent holds against asks alone; an edge the old arm answers from an unmarked"+
-			" row aside", askRowUnmarked, askPastBound, graphstore.KindAsk),
+			" an ask's part_of, which ask_parent holds against asks alone",
+		"", askPastBound, graphstore.KindAsk),
 	edgeProjection("ask_anchor"+edgeSuffix, graphstore.TupleAnchoredTo,
 		"graph_edges' anchor of an ask: the row side is every anchored_to edge graph_edges answers out of an ask"+
 			" node not gone, read node by node, as the triple of that node, anchored_to and its document, against"+
-			" every anchored_to an ask node not gone states now, an edge the old arm answers from an unmarked row aside",
-		askRowUnmarked, askPastBound, graphstore.KindAsk),
+			" every anchored_to an ask node not gone states now",
+		"", askPastBound, graphstore.KindAsk),
 	baseAttributeCensus(graphstore.KindInteraction, graphstore.KindInteraction, nil, graphstore.VisibilityAuthor),
 	baseAttributeCensus(graphstore.KindLens, graphstore.KindLens, nil, ""),
 	baseAttributeCensus("finding", refs.BlockNodeKind, graphstore.FindingIDSQL, ""),

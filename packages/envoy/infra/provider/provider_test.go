@@ -111,6 +111,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 	require.Subset(t, slices.Collect(maps.Keys(s.Resources)), []string{
 		"envoy-infra:aws:Dispatch",
 		"envoy-infra:aws:EventStore",
+		"envoy-infra:aws:Fanout",
 		"envoy-infra:aws:NatsService",
 		"envoy-infra:aws:RoleService",
 		"envoy-infra:aws:SecretsBroker",
@@ -398,10 +399,30 @@ func TestSchemaServesTheFanoutComponent(t *testing.T) {
 	require.True(t, fanout.IsComponent)
 	required := []string{"namespace", "name", "image", "natsUrls", "natsAudience"}
 	require.ElementsMatch(t, required, fanout.RequiredInputs)
-	require.ElementsMatch(t, append(required, "kubeconfig", "gkeCluster", "nativeNatsUrls", "instructionsFrom", "quietCopies", "replicas", "cpu", "memory", "metricsNamespaces"),
+	require.ElementsMatch(t, append(required, "kubeconfig", "gkeCluster", "nativeNatsUrls", "instructionsFrom", "quietCopies", "sourceCheck", "replicas", "cpu", "memory", "metricsNamespaces"),
 		slices.Collect(maps.Keys(fanout.InputProperties)))
+	require.Equal(t, "boolean", fanout.InputProperties["sourceCheck"].Type)
 	require.True(t, fanout.InputProperties["kubeconfig"].Secret)
 	require.Equal(t, []string{"serviceAccount"}, slices.Collect(maps.Keys(fanout.Properties)))
+}
+
+func TestSchemaServesTheLoginComponent(t *testing.T) {
+	s := servedSchema(t)
+	login, ok := s.Resources["envoy-infra:gcp:EnvoyLogin"]
+	require.True(t, ok, "the schema lists envoy-infra:gcp:EnvoyLogin")
+	require.True(t, login.IsComponent)
+	required := []string{"namespace", "name", "image", "natsUrls", "natsAudience", "authCallout", "loginUser", "secretName", "settings"}
+	require.ElementsMatch(t, required, login.RequiredInputs)
+	require.ElementsMatch(t, append(required, "kubeconfig", "gkeCluster", "nativeNatsUrls", "cipher", "signInService", "databaseId", "programRecords", "routesNamespaces", "replicas", "cpu", "memory", "metricsNamespaces"),
+		slices.Collect(maps.Keys(login.InputProperties)))
+	require.True(t, login.InputProperties["kubeconfig"].Secret)
+	require.Equal(t, "string", login.InputProperties["settings"].AdditionalProperties.Type)
+	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", login.InputProperties["authCallout"].Ref, "the type that the hub takes")
+	require.Equal(t, "#/types/envoy-infra:gcp:NatsUser", login.InputProperties["loginUser"].Ref, "the type of the hub's users")
+	require.ElementsMatch(t, []string{"url", "publicUrl", "audience", "exchangeAudience", "accounts"}, s.Types["envoy-infra:gcp:EnvoyLoginCipher"].Required)
+	require.ElementsMatch(t, []string{"url", "audience"}, s.Types["envoy-infra:gcp:EnvoyLoginSignInService"].Required)
+	require.ElementsMatch(t, []string{"configMapName", "key"}, s.Types["envoy-infra:gcp:EnvoyLoginProgramRecords"].Required)
+	require.Equal(t, []string{"serviceAccount"}, slices.Collect(maps.Keys(login.Properties)))
 }
 
 func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
@@ -696,7 +717,7 @@ func TestSchemaServesTheNatsServiceComponentWithNoSecretInput(t *testing.T) {
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", s.Types["envoy-infra:aws:Authorization"].Properties["callout"].Ref)
 	require.Equal(t, "boolean", s.Types["envoy-infra:aws:Authorization"].Properties["privateProjects"].Type)
 	require.ElementsMatch(t, []string{
-		"natsImage", "tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
+		"tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
 	}, nats.RequiredInputs)
 	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn"} {
 		require.Equal(t, "string", nats.Properties[output].Type, output)

@@ -3,11 +3,11 @@
 # must fail: TestAProgramThatCannotRunNativeGetsTheTwoSubscribesThere
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -285,7 +285,7 @@
+@@ -502,7 +502,7 @@
  			return Admission{}, nil, err
  		}
  		if kept {
--			return Admission{Path: path, Link: link, TwoSubscribes: judged.problem == ProgramTooOld}, nil, nil
+-			return Admission{Path: path, Link: link, TwoSubscribes: judged.twoSubscribes()}, nil, nil
 +			return Admission{Path: path, Link: link, TwoSubscribes: false}, nil, nil
  		}
  	}

@@ -8,16 +8,20 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -54,7 +58,7 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 	scrape := func() string {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), state.met, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, issuers{}, nil).
+		dispatchHandler(http.NewServeMux(), state.met, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, issuers{}, nil).
 			ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /metrics = %d: %s", response.Code, response.Body.String())
@@ -74,89 +78,70 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
-func TestTheStartNamesTheCopiesAnOlderBuildOwes(t *testing.T) {
-	database := storetest.Open(t)
-	worker, api := jobRunner{roles: workerRole}, jobRunner{roles: apiRole}
-	// started is what the start of the outbox logs above INFO in a process of runner's roles, its
-	// goroutine stopped before it serves. A process whose roles hold no outbox opens no pool for it.
-	started := func(t *testing.T, runner jobRunner) []slog.Record {
-		t.Helper()
-		var logged logtest.Recorder
-		logtest.SetDefault(t, &logged)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		startup := &startupState{
-			ctx: ctx, database: database, broker: events.NewBroker(), met: metrics.New(), runner: runner, serving: make(chan struct{}),
-		}
-		var outboxPool *store.Pool
-		if runner.allows(jobOutboxPublisher) {
-			outboxPool = database.Pool
-		}
-		startup.startOutbox(outboxPool)
-		cancel()
-		if outboxPool != nil {
-			testwait.Receive(t, "the outbox the start made to stop", startup.outboxStopped)
-		}
-		var raised []slog.Record
-		for _, record := range logged.Records() {
-			if record.Level > slog.LevelInfo {
-				raised = append(raised, record)
-			}
-		}
-		return raised
-	}
+type silentRoleService struct {
+	reads chan struct{}
+	sends atomic.Int32
+}
 
-	t.Run("nothing is owed", func(t *testing.T) {
-		if raised := started(t, worker); len(raised) != 0 {
-			t.Fatalf("the start logged %v, want no warning and no error", raised)
-		}
-	})
+func (*silentRoleService) MaxPayload() int64 { return 1 << 20 }
 
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into projects (key, name, default_assignee) values ('OWED', 'Owed', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank)
-		values ('OWED-1', 'OWED', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
-		insert into comments (id, issue_key, author, body)
-		values ('00000000-0000-0000-0000-00000000000a', 'OWED-1', '{"kind":"user","id":"alice"}', 'Before the intents.');
-		insert into comment_mentions (comment_id, target, delivery)
-		values ('00000000-0000-0000-0000-00000000000a', 'session:s1', 'steer');
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state)
-		values ('00000000-0000-0000-0000-00000000000a', 'session:s1', 1, 'steer', 'pending');
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		values ('OWED-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"00000000-0000-0000-0000-00000000000a"}', true);
-		insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values
-			('00000000-0000-0000-0000-00000000000a', 'notifications.agent.s1', 1, 's1'),
-			('00000000-0000-0000-0000-00000000000a', 'notifications.agent.s2', 1, 's2');
-	`); err != nil {
-		t.Fatalf("seed what an older build owes: %v", err)
-	}
-	t.Run("copies are owed", func(t *testing.T) {
-		raised := started(t, worker)
-		if len(raised) != 1 || raised[0].Level != slog.LevelError {
-			t.Fatalf("the start logged %v, want one line at ERROR", raised)
-		}
-		counts := map[string]int64{}
-		raised[0].Attrs(func(attr slog.Attr) bool {
-			counts[attr.Key] = attr.Value.Int64()
-			return true
-		})
-		if counts["fallback_copies"] != 2 || counts["comment_events"] != 1 || len(counts) != 2 {
-			t.Fatalf("the line counts %v, want fallback_copies 2 and comment_events 1", counts)
-		}
-	})
-	t.Run("copies are owed, in a process without the outbox", func(t *testing.T) {
-		if raised := started(t, api); len(raised) != 0 {
-			t.Fatalf("the start logged %v, want nothing: the process with the outbox names what is owed", raised)
-		}
-	})
+func (s *silentRoleService) Request(context.Context, []byte, func() bool) (envoybus.RoleServiceAnswer, error) {
+	s.sends.Add(1)
+	return envoybus.RoleServiceAnswer{}, envoybus.ErrNobodyListens
+}
 
-	if _, err := database.Pool.Exec(t.Context(), `drop table comment_fallback_copies`); err != nil {
-		t.Fatalf("take the table away: %v", err)
+func (s *silentRoleService) Read(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error) {
+	select {
+	case s.reads <- struct{}{}:
+	default:
 	}
-	t.Run("the count fails", func(t *testing.T) {
-		if raised := started(t, worker); len(raised) != 1 || raised[0].Level != slog.LevelWarn {
-			t.Fatalf("the start logged %v, want one line at WARN", raised)
-		}
+	return envoybus.RoleServiceAnswer{}, envoybus.ErrNobodyListens
+}
+
+// The role has a live holder in the listener's buckets, so an outbox that read it there would send.
+func TestAnEventThatOnlyReadsItsHolderTellsTheRoleServicesOutage(t *testing.T) {
+	t.Parallel()
+	const role = "outage-reads"
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	admin := envoybustest.Fixture(testnats.Connect(t, url))
+	t.Cleanup(admin.Close)
+	seedRoleHolder(t, admin, "ses_outage_reads", "outage-reads-host", role)
+	connected, _ := startWithOutbox(t, url)
+	awaitReplyPath(t, connected.replyPath, "the outbox's reply path confirmed", confirmedAndOpen)
+	database, broker := storetest.Open(t), events.NewBroker()
+	seedIssues(t, database,
+		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, route, created_by, rank) values ('T-1', 'TT', 1, 'Routed issue', 'role:`+role+`', '{"kind":"user","id":"alice"}', 'U')`,
+	)
+
+	caller, err := dispatchenvoy.NewRoleCaller("dispatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &silentRoleService{reads: make(chan struct{}, 1)}
+	fake, logged := clocktest.New(time.Now()), &logtest.Recorder{}
+	sender, holders := dispatchenvoy.NewRoleClients(caller, service, fake, slog.New(logged))
+	runOutboxOn(t, connected.replyPath, connected.natsClient, database, broker, 1, func(startup *startupState) {
+		startup.roleSender, startup.roleHolders = sender, holders
 	})
+	appendEvents(t, database, broker, []model.Event{{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "T-1-outage", IssueKey: new("T-1"), Body: "For the role."}}}})
+	testwait.Receive(t, "the outbox to ask the role service who holds the role", service.reads)
+
+	lineAt := func(level slog.Level, text string) func() ([]slog.Record, bool) {
+		return func() ([]slog.Record, bool) {
+			records := logged.Records()
+			return records, slices.ContainsFunc(records, func(record slog.Record) bool { return record.Level == level && record.Message == text })
+		}
+	}
+	testwait.Until(t, "the failed read told as a wait", lineAt(slog.LevelWarn, "dispatch outbox: role sends wait"))
+	if _, told := lineAt(slog.LevelError, "dispatch outbox: role sends are not taken")(); told {
+		t.Errorf("the first failed read is told as an outage: %v", logged.Records())
+	}
+	fake.Advance(5 * time.Minute)
+	testwait.Until(t, "the outage told after five minutes of nothing but reads", lineAt(slog.LevelError, "dispatch outbox: role sends are not taken"))
+	if sends := service.sends.Load(); sends != 0 {
+		t.Errorf("the outbox made %d sends, want none while the holder cannot be read", sends)
+	}
 }

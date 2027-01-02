@@ -27,7 +27,7 @@ var belowAComment = map[string]struct {
 	"delivery_intents":        {map[string]any{"post_kind": "comment", "reason": "mention", "state": "sent", "delivery": "btw"}, "post_id", ofPost},
 	"kept_delivery_expiries":  {map[string]any{"post_kind": "comment"}, "post_id", ofPost},
 	"search_text_versions":    {map[string]any{"kind": "comment", "body_from": "event"}, "id", ofKind},
-	"user_threads":            {map[string]any{"kind": "comment", "login": "dave"}, "thread_id", "thread_id = $1::uuid"},
+	"user_threads":            {map[string]any{"kind": "comment", "login": "dave", "read_through": "2026-01-01T00:00:00Z"}, "thread_id", "thread_id = $1::uuid"},
 }
 
 // plantBelowAComment stores the table's row below the comment, stamped as the schema of that moment stamps it. project is the

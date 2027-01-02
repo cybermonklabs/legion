@@ -202,8 +202,8 @@ func TestALengthIsHeldToTheBodyBesideIt(t *testing.T) {
 func TestATimeAHookCountsBackMatchesByItsDistanceBeforeTheRequest(t *testing.T) {
 	t.Parallel()
 	shapes := map[string]Table{
-		"github_repository_visibility": {Name: "github_repository_visibility", Key: []string{"repository"}},
-		"github_pending_links":         {Name: "github_pending_links", Key: []string{"person"}},
+		"github_repository_generations": {Name: "github_repository_generations", Key: []string{"repository"}},
+		"github_pending_links":          {Name: "github_pending_links", Key: []string{"person"}},
 	}
 	base, head := runStart.Add(100*time.Millisecond), runStart.Add(2*time.Second+300*time.Millisecond)
 	aged := func(table, key, column string, at time.Time) []Change {
@@ -212,7 +212,7 @@ func TestATimeAHookCountsBackMatchesByItsDistanceBeforeTheRequest(t *testing.T) 
 		now[column] = at.Format(time.RFC3339Nano)
 		return []Change{{Table: table, Op: "UPDATE", Old: was, New: now}}
 	}
-	for _, column := range [][3]string{{"github_repository_visibility", "repository", "validated_at"}, {"github_pending_links", "person", "created_at"}} {
+	for _, column := range [][3]string{{"github_repository_generations", "repository", "visibility_checked_at"}, {"github_pending_links", "person", "created_at"}} {
 		left := aged(column[0], column[1], column[2], base.Add(-time.Hour))
 		namedOnly(t, stored(onePlainRequest(), 0, shapes, left, aged(column[0], column[1], column[2], head.Add(-time.Hour))))
 		namedOnly(t, stored(onePlainRequest(), 0, shapes, left, aged(column[0], column[1], column[2], head.Add(-2*time.Hour))), "table "+column[0]+" column "+column[2])

@@ -663,6 +663,20 @@ and the helper holding it drops it at its next refresh. A newer login of the sam
 retires the one it replaced: that login can no longer refresh or enroll a session, and the
 sessions it enrolled keep running.
 
+A machine login works by itself once its person has approved it, so the token that it trades for
+names no private Dispatch project, at the first trade and at each renewal. At each trade the broker
+asks Dispatch about the projects that the trade names (`AGENT_SECRETS_PROJECTS`). The token names
+those that are public at that moment and that the person sees. The broker leaves out every other one,
+also one that Dispatch gives no answer about, and it does not refuse the trade. The answer says so:
+`issued_projects` lists the projects that the trade named, and `projects` those that the token names.
+A session under such a token works on every public project and on no private one. When a project turns
+private, each token that names it ends, and the machine's next trade gives a token without it. A
+restricted member's machine login names exactly one project, and it must be a public one: the broker
+asks Dispatch at each trade and refuses a private one. To work on a private project, sign in on the
+machine (`agent-secrets login`) or make a Dispatch sign-in (`dispatch login --device --scope person`),
+and name the project. The broker refuses the trade of a restricted member's Dispatch sign-in, so a
+restricted member has only the first of the two.
+
 A service, such as the Legion daemon, logs in with its own projected Kubernetes ServiceAccount
 token instead, and no person approves it: the broker verifies the token as it verifies a pod's,
 refuses one that lives longer than an hour from its issue, and issues the credential when the
@@ -709,8 +723,8 @@ A credential enrolls sessions only for its own operator: an enrollment naming an
 `OPERATOR_MISMATCH`. Where `BROKER_PROJECT_ACCESS_URL` is set, a machine login or a pod login
 whose person Dispatch calls a restricted member, someone an access list admitted from outside the
 deployment's sign-in domain, enrolls nothing (`403 RESTRICTED_MEMBER_ENROLLS_NOTHING`), so that
-person's agents are released no secret; the login still trades for a token that names their
-projects. A session such a person already had is denied every secret `restricted-member`, every
+person's agents are released no secret; the login still trades for a token that names one public
+project. A session such a person already had is denied every secret `restricted-member`, every
 name the profiles file answers included, before the file says anything of it, and its grants end
 at their next use ([Operating the broker](/legion/broker/operate/)). Nor is such a
 person any secret's approver, even of a secret they own, of a secret a Google group they are in
@@ -1044,12 +1058,11 @@ proving the pods' account is what makes a pod the service's. A launcher of a ser
 service's own sessions and not the launcher's service's
 ([Operate](/legion/broker/operate/#what-to-run)).
 
-`BROKER_VM_SERVICES` binds a service to the Google service accounts its machines run as, one entry
-per account, each account bound to one service; for each account, `BROKER_VM_PROJECTS` and
-`BROKER_VM_INSTANCES` may pin the one Compute Engine project its machines run in and the glob
-their instance names match. Those entries are what the broker's token exchange decides a machine's
-Google identity token on, and a machine of a bound account is then that service's own session, so
-the service's secrets go to it at once.
+`BROKER_VM_SERVICES` binds a service to the Google service accounts its machines run as. The broker
+checks the token's subject against the account's numeric ID in `BROKER_VM_UNIQUE_IDS`.
+`BROKER_VM_PROJECTS` and `BROKER_VM_INSTANCES` can also restrict an account to one Compute Engine
+project and numeric instance ID. An admitted machine can open a session as the account's service
+and read that service's secrets.
 
 A service's secrets go to its own sessions and to no one else. That includes a person's own
 session, and a pod run under another service account even when a launcher logged in as the service
@@ -1614,8 +1627,8 @@ refused `400 PROJECTS_NEED_A_PERSON`.
 
 Such a pod also trades its projected token at the token exchange for a Dispatch token that acts as
 its person, the token the person's own machine login gets on a dev box: the project scope `person`,
-the projects its trade names, each one Dispatch says the person sees, and the session its trade
-names, such as the agent's own session id. The exchange asks the cluster and the roster as the
+the public projects among those its trade names ([Machine login](#machine-login)), and the session its
+trade names, such as the agent's own session id. The exchange asks the cluster and the roster as the
 login does, through the one decision of whom the pod acts for, so a deleted pod's token and a
 person the roster drops trade for nothing. The broker holds that session name for the person, as it
 holds the names of the person's machine logins, so the trade needs no pod-session registration.
@@ -1788,6 +1801,34 @@ the hour, with no change to the secret's tags.
 
 A session asks for one or more secrets by name in a **request**, signed with its key and carrying a
 reason of at most 400 characters; a request that reaches a person must carry one.
+
+A reason must not hold a credential. Before the broker stores, shows or acts on a new request, it
+runs the broker's credential detector over the reason
+(`packages/envoy/internal/cipher/reasoncheck`). When the detector finds something that looks like a
+token, a key, a password or a private key, the broker refuses the request with `400
+REASON_HOLDS_CREDENTIAL` and this fixed message:
+`the reason holds something that looks like a credential; remove it and send the request again`.
+The broker stores nothing of the refused request: no request, record, grant or audit row, not the
+request object's `jti`, and no notification. On `POST /v1/requests`, session authentication has
+already recorded the `jti` of the call's `Proof` header, as it does on every session call, before
+the broker reads the reason; that row holds nothing of the reason. The answer, its refusal line and
+the logs hold no part of the reason, nor its length or the position of the match. Remove the
+credential and send a new request; a reason the detector finds nothing in goes on as before.
+
+The detector is the one a grant release masks the command it records with, and the check keeps it
+as it is, so a harmless example can be refused too and may need rewording. The detector reads the
+value of curl's `-b` or `--cookie` as a cookie, so a reason that holds
+`curl -b cookies.txt https://app.example/api` is refused: leave the option out. It reads the value
+after `Authorization:` as a credential, so an approval cited as `Authorization: dispatch://…` is
+refused: cite the approval in prose, such as `approved in dispatch://…`.
+
+The check covers every new request object: a session's request
+(`POST /v1/requests`, with `fresh_grant`, `replaces` or `github_app`, and one a live grant answers),
+a person's machine login and Dispatch sign-in (`POST /v1/oauth/device_authorization`, refused
+`invalid_request` with the same code and message), and a service's token login
+(`POST /v1/launcher-credentials/token`). A launcher signs an empty reason, which passes. Requests
+stored before the check keep their rows as they are.
+
 The broker evaluates every name
 (`packages/envoy/internal/cipher/requests/machine_state.go`):
 
@@ -3307,8 +3348,11 @@ What the airlock does not stop is as much of the design as what it does:
   proxy does not change what a service answers. A rule's methods and paths are how its owner
   closes such a path.
 
-- The placeholder works as the proxy password for its grant's bound hosts until the grant ends,
-  from wherever the proxy port is reachable.
+- A proxy password opens connections for its grant until that grant ends.
+  A stored secret's release mints the password as a random value of its own.
+  An approval or results grant derives its password from the grant's application placeholder, so whoever holds that placeholder can open the proxy.
+  `agent-secrets NAME -- command` writes `agent-secrets:<password>` into `HTTPS_PROXY` and the other proxy variables, a Basic credential of at most 57 bytes that fits on one Base64 line even in a client that wraps at 76 characters.
+  The git proxy pairs that the command writes carry the longer `agent-secrets+<session>+<machine>+<invocation>:<password>`, which git sends on one line.
 
 - Once the grant ends, every call through the proxy gets `407`, to any host: each request reads
   its grant for itself, so the next request of a revoked grant is refused at once. A call still

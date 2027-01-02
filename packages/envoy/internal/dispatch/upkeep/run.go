@@ -59,7 +59,6 @@ type runner struct {
 	Config
 	runnerHooks
 	holder        uuid.UUID
-	warnedOlder   bool
 	warnedOwed    bool
 	markBatchSize int
 	markAfter     int64
@@ -74,22 +73,17 @@ func Run(ctx context.Context, cfg Config) {
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		g, err := ReadGate(ctx, cfg.Leases)
-		if err == nil {
-			r.noteGate(g)
-			var hold *duty.Hold
-			hold, err = duty.TryHold(ctx, cfg.Leases, HoldName, r.holder, duty.HoldOptions{
-				TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Logger: cfg.Logger,
-			})
-			if hold != nil {
-				r.Logger.Info("dispatch upkeep: took the hold", "holder", r.holder)
-				err = r.underHold(ctx, hold, tick.C)
-				release, done := context.WithTimeout(context.WithoutCancel(ctx), r.releaseBound())
-				if releaseErr := hold.Release(release); releaseErr != nil {
-					r.Logger.Warn("dispatch upkeep: release the hold", "error", releaseErr)
-				}
-				done()
+		hold, err := duty.TryHold(ctx, cfg.Leases, HoldName, r.holder, duty.HoldOptions{
+			TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Logger: cfg.Logger,
+		})
+		if hold != nil {
+			r.Logger.Info("dispatch upkeep: took the hold", "holder", r.holder)
+			err = r.underHold(ctx, hold, tick.C)
+			release, done := context.WithTimeout(context.WithoutCancel(ctx), r.releaseBound())
+			if releaseErr := hold.Release(release); releaseErr != nil {
+				r.Logger.Warn("dispatch upkeep: release the hold", "error", releaseErr)
 			}
+			done()
 		}
 		if err != nil && ctx.Err() == nil {
 			r.Logger.Warn("dispatch upkeep: the hold ended", "holder", r.holder, "error", err)
@@ -100,14 +94,6 @@ func Run(ctx context.Context, cfg Config) {
 		case <-tick.C:
 		}
 	}
-}
-
-func (r *runner) noteGate(g Gate) {
-	unexpected := g.older && !g.KeptTriggers
-	if unexpected && !r.warnedOlder {
-		r.Logger.Warn("dispatch upkeep: an older process registered without the kept triggers")
-	}
-	r.warnedOlder = unexpected
 }
 
 func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan time.Time) error {
@@ -129,9 +115,7 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 		var err error
 		if !gate.On || time.Since(asked) >= pollInterval {
 			asked = time.Now()
-			if gate, err = ReadGate(ctx, r.Leases); err == nil {
-				r.noteGate(gate)
-			}
+			gate, err = ReadGate(ctx, r.Leases)
 		}
 		if err == nil {
 			switch {
@@ -142,14 +126,12 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 					periodic = false
 					continue
 				}
-			case periodic && gate.canStart:
+			case periodic:
 				err = r.activate(ctx)
 				if err == nil {
 					periodic = false
 					continue
 				}
-			case periodic && (gate.KeptTriggers && gate.older || !gate.marking):
-				err = r.gateOff(ctx)
 			}
 		}
 		if err != nil {
@@ -221,13 +203,6 @@ func (r *runner) gateOff(ctx context.Context) error {
 		g, err := ReadGateInTx(ctx, tx)
 		if err != nil {
 			return err
-		}
-		if g.KeptTriggers && g.older {
-			if _, err := tx.Exec(ctx, `update search_upkeep_state set older_seen_at = clock_timestamp(),
-				marking = false, activated_at = null where id`); err != nil {
-				return err
-			}
-			g.marking = false
 		}
 		if g.marking {
 			return nil

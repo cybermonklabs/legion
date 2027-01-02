@@ -90,10 +90,10 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 			other.GitHub = h.GitHubClient()
 			other.Repos = []string{"o/other"}
 			start := h.Clock.Now()
-			h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+			h.Exec(`insert into check_run_post_attempts (installation, attempted_at)
 				select 'installation:1', $1 from generate_series(1, $2)`,
 				start.Add(-time.Hour+row.hour), mergewindow.PostsPerHour-mergewindow.PostsPerMinute)
-			h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+			h.Exec(`insert into check_run_post_attempts (installation, attempted_at)
 				select 'installation:1', $1 from generate_series(1, $2)`,
 				start.Add(-time.Minute+row.minute), mergewindow.PostsPerMinute)
 			want := start.Add(max(row.hour, row.minute))
@@ -149,7 +149,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 		t.Fatalf("a local hold sent %d writes", n)
 	}
 	var reserved int
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts`).Scan(&reserved); err != nil {
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts`).Scan(&reserved); err != nil {
 		t.Fatal(err)
 	}
 	if reserved != 0 {
@@ -162,7 +162,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	if n := h.GitHub.Attempts(); n != 2 {
 		t.Fatalf("after the local hold ended the replicas sent %d writes, want 2", n)
 	}
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts`).Scan(&reserved); err != nil {
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts`).Scan(&reserved); err != nil {
 		t.Fatal(err)
 	}
 	if reserved != 2 {
@@ -179,7 +179,7 @@ func TestRejectedWriterStopsTheBatchAndTheRetryUsesANewWriter(t *testing.T) {
 		t.Fatalf("after the writer is rejected, sent %d writes, want only the rejected one", n)
 	}
 	var reserved int
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts`).Scan(&reserved); err != nil || reserved != 1 {
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts`).Scan(&reserved); err != nil || reserved != 1 {
 		t.Fatalf("the rejected attempt must stay charged: count=%d, err=%v", reserved, err)
 	}
 	if !retry.After(h.Clock.Now()) {

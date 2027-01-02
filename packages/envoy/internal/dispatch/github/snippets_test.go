@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -74,7 +75,7 @@ func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
 		return value
 	}
 	bob := snapshot("bob")
-	ended, err := connections.Unlink(t.Context(), principal, nil)
+	ended, err := connections.Unlink(t.Context(), database.Pool, principal, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,13 +90,42 @@ func TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection(t *testing.T) {
 		t.Fatalf("disconnect retained tokens or proof: %v %v", clean, err)
 	}
 	alice := snapshot("alice")
-	again, err := connections.Unlink(t.Context(), principal, nil)
+	again, err := connections.Unlink(t.Context(), database.Pool, principal, nil)
 	if err != nil || again.ConnectionGeneration != ended.ConnectionGeneration || snapshot("alice") != alice {
 		t.Fatalf("second disconnect changed the ended connection: %+v %v", again, err)
 	}
 	if snapshot("bob") != bob {
 		t.Fatal("disconnect changed another principal's row or proof")
 	}
+}
+
+// TestAnUnlinkAnswersTheConnectionThatItEnded links the account again while GitHub is asked to revoke the old token. The unlink
+// answers what it stored, since it reads no row after GitHub's answer.
+func TestAnUnlinkAnswersTheConnectionThatItEnded(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	connections, reader := linkedReader(t, database)
+	provider := &relinkingProvider{relink: func() {
+		exec(t, database, `update github_connections set state = 'connected', github_user_id = 11, github_login = 'again', access_token = 'gh1:never-opened',
+			connection_generation = connection_generation + 1`)
+	}}
+	ended, err := connections.Unlink(t.Context(), database.Pool, auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}, provider)
+	if err != nil || ended.State != Unlinked || ended.ConnectionGeneration != reader.Key.ConnectionGeneration+1 {
+		t.Errorf("the unlink answered %+v, %v; want the connection that it ended, at generation %d", ended, err, reader.Key.ConnectionGeneration+1)
+	}
+	if _, revoked := provider.seen(); !slices.Equal(revoked, []string{"throwaway_access"}) {
+		t.Errorf("the unlink revoked %q, want the access token of the ended connection", revoked)
+	}
+}
+
+type relinkingProvider struct {
+	heldProvider
+	relink func()
+}
+
+func (p *relinkingProvider) Revoke(ctx context.Context, accessToken string) error {
+	p.relink()
+	return p.heldProvider.Revoke(ctx, accessToken)
 }
 
 //nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line of a failed revocation.
@@ -133,7 +163,7 @@ func TestARevocationThatFailsLogsItsFieldsAndNotGitHubsAnswer(t *testing.T) {
 		t.Cleanup(github.Close)
 		logs := captureLogs(t)
 		principal := auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}
-		if ended, err := connections.Unlink(t.Context(), principal, githuboauth.New("client", "client-secret", "", github.URL)); err != nil || ended.State != "unlinked" {
+		if ended, err := connections.Unlink(t.Context(), database.Pool, principal, githuboauth.New("client", "client-secret", "", github.URL)); err != nil || ended.State != "unlinked" {
 			t.Errorf("%s: unlink = %+v, %v; want the connection ended", answer.name, ended, err)
 		}
 		out := logs.String()
@@ -428,11 +458,17 @@ func TestARequestThatDisconnectsGitHubDeletesItsPersonsProofs(t *testing.T) {
 			t.Errorf("%s the account is %s with %d proofs, want %s with %d", when, stored, rows.proofs, state, proofs)
 		}
 	}
-	if _, err := connections.Unlink(ctx, person, nil); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-		t.Errorf("a route without the rule disconnects the account: %v", err)
+	disconnect := func(rules ...ownerrule.Rule) error {
+		_, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", rules), requests, person, nil)
+		return err
 	}
-	want("after the refused disconnect", "connected", 1)
-	if _, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", []ownerrule.Rule{OwnerEndsReaderProofs}), person, nil); err != nil {
+	for _, alone := range []ownerrule.Rule{OwnerEndsOwnConnection, OwnerEndsReaderProofs} {
+		if err := disconnect(alone); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+			t.Errorf("a route that declares only the rule %q disconnects the account: %v", alone, err)
+		}
+	}
+	want("after the refused disconnects", "connected", 1)
+	if err := disconnect(OwnerEndsOwnConnection, OwnerEndsReaderProofs); err != nil {
 		t.Error(err)
 	}
 	want("after the disconnect", "unlinked", 0)

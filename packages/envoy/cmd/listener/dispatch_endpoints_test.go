@@ -618,6 +618,7 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 		const target = "ses_probe_held"
 		rig := newEndpointsRig(t)
 		rig.register(t, target, deliveryModes(nil))
+		rig.stop(t, target)
 		rig.serve(t)
 		request := resolveRequest(dispatchItem(target), target)
 		release, answers := rig.holdResolves(t, target, request, dispatchEndpointsInFlight)
@@ -649,8 +650,8 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 		if !owing.none() {
 			t.Error("a resolve that has ended still holds the listener's stop up")
 		}
-		if outcome := rig.ask(t, native.DispatchEndpointSessionsRoles, nil)["outcome"]; outcome != listenerwire.DispatchOutcomeRoles {
-			t.Fatalf("control: a request after the held ones is answered %v, want roles", outcome)
+		if outcome := rig.ask(t, native.DispatchEndpointInterestsList, map[string]any{"subject": "notifications.team.busy"})["outcome"]; outcome != listenerwire.DispatchOutcomeInterests {
+			t.Fatalf("control: a request after the held ones is answered %v, want interests", outcome)
 		}
 	})
 
@@ -659,10 +660,11 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 		const target, held = "ses_broadcast_held", 2 * contracts.MaxBroadcastRecipients
 		rig := newEndpointsRig(t)
 		rig.register(t, target, deliveryModes(nil))
+		rig.stop(t, target)
 		rig.serve(t)
 		rig.holdResolves(t, target, resolveRequest(dispatchItem(target), target), held)
-		if answer := rig.ask(t, native.DispatchEndpointSessionsRoles, nil); answer["outcome"] != listenerwire.DispatchOutcomeRoles {
-			t.Fatalf("a request beside %d requests of two broadcasts is answered %v, want roles", held, answer)
+		if answer := rig.ask(t, native.DispatchEndpointInterestsList, map[string]any{"subject": "notifications.team.busy"}); answer["outcome"] != listenerwire.DispatchOutcomeInterests {
+			t.Fatalf("a request beside %d requests of two broadcasts is answered %v, want interests", held, answer)
 		}
 	})
 }

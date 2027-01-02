@@ -69,6 +69,10 @@ var subcommands = []subcommand{
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		if _, err := commandDocumentCodec(env); err != nil {
+			fmt.Fprintf(stdout, "stored-order: %v\n", err)
+			return 1
+		}
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
 	{name: "load-card-corpus", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
@@ -336,7 +340,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		return nil, false
 	}
 	if err := database.Migrate(ctx); err != nil {
-		fmt.Fprintf(out, "%s: migrate database: %v\n", label, err)
+		printCommandOutput(out, "%s: migrate database: %s\n", label, withPostgresHint(err))
 		database.Pool.Close()
 		return nil, false
 	}

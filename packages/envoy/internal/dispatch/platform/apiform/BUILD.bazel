@@ -10,7 +10,10 @@ go_library(
         "values.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/apiform",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/asof",

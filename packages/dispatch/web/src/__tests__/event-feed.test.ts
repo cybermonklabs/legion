@@ -478,6 +478,22 @@ interface Rule {
   readonly spares: readonly ReadName[];
 }
 
+const claimStepChanged = event(
+  "issue.claim_step_changed",
+  {
+    task: "prepare",
+    step: {
+      step: 1,
+      name: "prepare",
+      state: "done",
+      started_at: null,
+      ended_at: "2027-01-02T04:58:45Z",
+    },
+    unfinished_needs: [],
+  },
+  { notify: false }
+);
+
 const rules: Record<string, Rule> = {
   "a retitle refreshes the issue, its summary, the lists and pages showing its title, and every ancestor's children":
     {
@@ -879,6 +895,16 @@ const rules: Record<string, Rule> = {
     event: event("child.added", { child_key: "CORE-1" }, { issue_key: "CORE-0" }),
     refreshes: ["parent", "parentPanel"],
     spares: ["issuePanel", "detail"],
+  },
+  "a claim plan write refreshes the issue and its steps without moving the inbox": {
+    event: event("issue.claim_plan_changed", {}, { notify: false }),
+    refreshes: ["detail", "log", "projectList", "steps"],
+    spares: ["otherSteps", "inbox"],
+  },
+  "a claim step change refreshes its issue and steps without moving the inbox": {
+    event: claimStepChanged,
+    refreshes: ["detail", "log", "projectList", "steps"],
+    spares: ["otherSteps", "inbox"],
   },
   "a claim refreshes the issue, its collaborators, its steps, its project list and the maps drawing it":
     {
@@ -2096,15 +2122,24 @@ test("a spec-source event refreshes nothing", () => {
   ).toEqual([]);
 });
 
+// Legion's daemon writes these; a session outside Legion would also read the timelines again.
+const BY_DAEMON = {
+  actor: { id: "legion-daemon:CORE", kind: "session" },
+} as Partial<DispatchEvent>;
+
 test("a recorded result refreshes the results of the check's issue and of the recording issue", () => {
-  const own = event("result.recorded", {
-    check_block_id: "k1",
-    check_issue: "CORE-1",
-    commit_sha: "1111111111111111111111111111111111111111",
-    issue: "CORE-1",
-    role: "implementer",
-    verdict: "pass",
-  });
+  const own = event(
+    "result.recorded",
+    {
+      check_block_id: "k1",
+      check_issue: "CORE-1",
+      commit_sha: "1111111111111111111111111111111111111111",
+      issue: "CORE-1",
+      role: "implementer",
+      verdict: "pass",
+    },
+    BY_DAEMON
+  );
   expect(eventRefreshTargets(own, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
     ["issue", "CORE-1", "full"],
@@ -2114,14 +2149,18 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["issue", "CORE-1", "results"],
     ["issues", "board", "CORE"],
   ]);
-  const child = event("result.recorded", {
-    check_block_id: "k1",
-    check_issue: "CORE-1",
-    commit_sha: "1111111111111111111111111111111111111111",
-    issue: "CORE-9",
-    role: "tester",
-    verdict: "pass",
-  });
+  const child = event(
+    "result.recorded",
+    {
+      check_block_id: "k1",
+      check_issue: "CORE-1",
+      commit_sha: "1111111111111111111111111111111111111111",
+      issue: "CORE-9",
+      role: "tester",
+      verdict: "pass",
+    },
+    BY_DAEMON
+  );
   expect(eventRefreshTargets(child, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
     ["issue", "CORE-1", "full"],
@@ -2135,13 +2174,17 @@ test("a recorded result refreshes the results of the check's issue and of the re
 });
 
 test("a recorded deploy refreshes the receiving issue's verification results", () => {
-  const incoming = event("deploy.recorded", {
-    repo: "acme/widgets",
-    program: "worker",
-    commit: "c".repeat(40),
-    deployed_at: "2026-10-25T00:00:00Z",
-    source: "route",
-  });
+  const incoming = event(
+    "deploy.recorded",
+    {
+      repo: "acme/widgets",
+      program: "worker",
+      commit: "c".repeat(40),
+      deployed_at: "2026-10-25T00:00:00Z",
+      source: "route",
+    },
+    BY_DAEMON
+  );
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
     ["issue", "CORE-1", "full"],
@@ -2154,7 +2197,10 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
 });
 
 test("closing a pull request does not refresh verification results", () => {
-  const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
+  const targets = eventRefreshTargets(
+    { ...eventsByType["issue.pull_request_closed"], ...BY_DAEMON } as DispatchEvent,
+    "alice"
+  );
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
@@ -2167,13 +2213,17 @@ test("closing a pull request does not refresh verification results", () => {
 });
 
 test("a retracted result refreshes the results of the check's issue and of the recording issue", () => {
-  const retracted = event("result.retracted", {
-    check_block_id: "k1",
-    check_issue: "CORE-1",
-    commit_sha: "1111111111111111111111111111111111111111",
-    issue: "CORE-9",
-    reason: "The run was against the wrong commit.",
-  });
+  const retracted = event(
+    "result.retracted",
+    {
+      check_block_id: "k1",
+      check_issue: "CORE-1",
+      commit_sha: "1111111111111111111111111111111111111111",
+      issue: "CORE-9",
+      reason: "The run was against the wrong commit.",
+    },
+    BY_DAEMON
+  );
   expect(eventRefreshTargets(retracted, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
     ["issue", "CORE-1", "full"],
@@ -2188,7 +2238,7 @@ test("a retracted result refreshes the results of the check's issue and of the r
 
 test("a result without a visible recording issue refreshes only the check's results", () => {
   for (const kind of ["result.recorded", "result.retracted"] as const) {
-    const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
+    const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" }, BY_DAEMON);
     expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
       ["issue", "CORE-1"],
       ["issue", "CORE-1", "full"],
@@ -2622,11 +2672,144 @@ test.each([
 test.each([
   ["a change of labels", () => event("issue.updated", { changed: ["labels"], key: "CORE-1" })],
   ["a comment", () => eventsByType["comment.created"]],
-] as const)("%s does not refresh the issue's timeline", (_fact, incoming) => {
-  expect(eventRefreshTargets(incoming(), "alice")).not.toContainEqual(TIMELINE_KEY);
+] as const)(
+  "%s by a person or by Legion's daemon does not refresh the issue's timeline",
+  (_fact, incoming) => {
+    for (const actor of [
+      { id: "bob", kind: "user" },
+      { id: "legion-daemon:CORE", kind: "session" },
+    ]) {
+      expect(
+        eventRefreshTargets({ ...incoming(), actor } as DispatchEvent, "alice")
+      ).not.toContainEqual(TIMELINE_KEY);
+    }
+  }
+);
+
+test.each(["comment.created", "comment.edited", "decision.kept", "issue.updated"] as const)(
+  "a %s by a session outside Legion refreshes the issue's timeline and each timeline that lists the issue",
+  (type) => {
+    const targets = eventRefreshTargets(
+      event(
+        type,
+        { changed: ["labels"], key: "CORE-1" },
+        {
+          actor: { id: "outside-agent", kind: "session" },
+        }
+      ),
+      "alice"
+    );
+    expect(targets).toContainEqual(TIMELINE_KEY);
+    const listing = targets.find(
+      (target) =>
+        target.when !== undefined && target.matchesKey?.(["issue", "ROOT-1", "timeline"]) === true
+    );
+    expect(
+      listing?.when?.({ child_issues: [{ key: "CORE-1" }] }, undefined as never),
+      "the timeline of the issue's parent reads again"
+    ).toBe(true);
+  }
+);
+
+test.each([
+  ["issue.updated", "added"],
+  ["issue.updated", "removed"],
+  ["issue.closed", "removed"],
+] as const)(
+  "a %s with the Legion label %s refreshes the claim views of the issue and its descendants",
+  (type, change) => {
+    const client = new QueryClient();
+    const own = ["steps", "timeline", "milestones"].map((member) => ["issue", "CORE-1", member]);
+    const child = ["full", "steps", "timeline", "milestones"].map((member) => [
+      "issue",
+      "CORE-2",
+      member,
+    ]);
+    const parent = ["issue", "ROOT-1", "timeline"];
+    const other = ["issue", "OTHER-1", "timeline"];
+    for (const key of [...own, ...child]) {
+      client.setQueryData(key, key[2] === "timeline" ? { child_issues: [] } : {});
+    }
+    client.setQueryData(["issue", "CORE-2", "full"], { parent: "CORE-3", project: "CORE" });
+    client.setQueryData(["issue", "CORE-3"], { parent: "CORE-1", project: "CORE" });
+    client.setQueryData(["issue", "ROOT-1"], { parent: null, project: "CORE" });
+    client.setQueryData(["issue", "OTHER-1"], { parent: null, project: "OTHER" });
+    client.setQueryData(parent, {
+      child_issues: [],
+      tasks: [{ key: "CORE-1/claim/alpha" }],
+    });
+    client.setQueryData(other, { child_issues: [] });
+    const incoming = event(type, {
+      ancestors: ["ROOT-1"],
+      changed: ["labels"],
+      key: "CORE-1",
+      legion_label_change: change,
+    });
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    const again = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated;
+    expect([...own, ...child, parent].map(again)).toEqual(Array(8).fill(true));
+    expect(again(other)).toBe(false);
+    client.clear();
+  }
+);
+
+test("a Legion label refreshes a moved child's timeline while its ancestry is reloading", async () => {
+  const client = new QueryClient();
+  const detailKey = ["issue", "CORE-2"];
+  const timelineKey = ["issue", "CORE-2", "timeline"];
+  const heldDetail = Promise.withResolvers<{ parent: string; project: string }>();
+  const heldTimeline = Promise.withResolvers<{ child_issues: []; tasks: unknown[] }>();
+  client.setQueryData(detailKey, { parent: null, project: "CORE" });
+  client.setQueryData(timelineKey, { child_issues: [], tasks: [] });
+  refreshQueries(
+    client,
+    eventRefreshTargets(
+      event(
+        "issue.updated",
+        { ancestors: ["CORE-1"], changed: ["parent"], key: "CORE-2", parent: "CORE-1" },
+        {
+          issue_key: "CORE-2",
+        }
+      ),
+      "alice"
+    )
+  );
+  const detail = client.fetchQuery({ queryKey: detailKey, queryFn: () => heldDetail.promise });
+  const timeline = client.fetchQuery({
+    queryKey: timelineKey,
+    queryFn: () => heldTimeline.promise,
+  });
+  try {
+    refreshQueries(
+      client,
+      eventRefreshTargets(
+        event("issue.updated", {
+          ancestors: [],
+          changed: ["labels"],
+          key: "CORE-1",
+          legion_label_change: "added",
+        }),
+        "alice"
+      )
+    );
+    heldTimeline.resolve({ child_issues: [], tasks: [{ key: "claim/alpha" }] });
+    await timeline;
+    expect(client.getQueryData<{ parent: string | null }>(detailKey)?.parent).toBeNull();
+    expect(client.getQueryState(timelineKey)?.isInvalidated).toBe(true);
+  } finally {
+    heldDetail.resolve({ parent: "CORE-1", project: "CORE" });
+    await detail;
+    client.clear();
+  }
 });
 
-test.each(["child.added", "child.removed", "child.status"] as const)(
+test.each([
+  "child.added",
+  "child.removed",
+  "child.status",
+  "issue.claim_plan_changed",
+  "issue.claim_step_changed",
+] as const)(
   "a %s refreshes its issue's timeline and each timeline that lists its issue as a child",
   (type) => {
     const targets = eventRefreshTargets(eventsByType[type], "alice");
@@ -2649,6 +2832,26 @@ test.each(["child.added", "child.removed", "child.status"] as const)(
     ]).toEqual([false, true, false, false]);
   }
 );
+
+test("a claim plan change refreshes a capped ancestor without refreshing an unrelated capped timeline", () => {
+  const client = new QueryClient();
+  const parent = ["issue", "ROOT-1", "timeline"];
+  const unrelated = ["issue", "ROOT-2", "timeline"];
+  const complete = ["issue", "ROOT-3", "timeline"];
+  client.setQueryData(["issue", "CORE-1"], { parent: "MID-1" });
+  client.setQueryData(["issue", "MID-1"], { parent: "ROOT-1" });
+  client.setQueryData(["issue", "ROOT-1"], { parent: null });
+  client.setQueryData(parent, { child_issues: [], omitted_child_issues: 1, tasks: [] });
+  client.setQueryData(unrelated, { child_issues: [], omitted_child_issues: 1, tasks: [] });
+  client.setQueryData(complete, { child_issues: [], omitted_child_issues: 0, tasks: [] });
+
+  refreshQueries(client, eventRefreshTargets(eventsByType["issue.claim_plan_changed"], "alice"));
+
+  expect(client.getQueryState(parent)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
+  expect(client.getQueryState(complete)?.isInvalidated).toBe(false);
+  client.clear();
+});
 
 test.each(["child.added", "child.removed", "child.status"] as const)(
   "a %s reads again a timeline that lists the child it names but not the child's parent, as past the cap on listed descendants",
@@ -2682,14 +2885,62 @@ test("an issue status event refreshes its schedule and leaves reminder history a
   client.clear();
 });
 
-test("a milestone record refreshes only its issue reads, its milestones among them, and requests no reload", () => {
+test("a milestone record refreshes its issue reads and requests no reload", () => {
   const incoming = eventsByType["milestone.recorded"];
+  const client = new QueryClient();
+  const keys = [
+    ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
+    ["issue", "CORE-1", "milestones"],
+  ];
+  for (const key of keys) client.setQueryData(key, []);
+  refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+  expect(keys.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([true, true, true]);
   expect(reloadsOnLive(incoming)).toEqual([]);
   expect(eventRefreshTargets(incoming, "alice")).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { exact: true, queryKey: ["issue", "CORE-1", "milestones"] },
+    { matchesKey: expect.any(Function), queryKey: ["issue"], when: expect.any(Function) },
   ]);
+});
+
+test.each([
+  ["issue.updated", ["title"]],
+  ["issue.closed", ["status", "closed_at"]],
+  ["issue.updated", ["status", "closed_at"]],
+] as const)(
+  "a milestone wait rereads on %s of its target with changed fields %j",
+  (type, changed) => {
+    const client = new QueryClient();
+    const waiting = ["issue", "CORE-1", "milestones"];
+    const unrelated = ["issue", "CORE-2", "milestones"];
+    client.setQueryData(waiting, [{ waits_for: { milestones: ["OTHER-4/review"] } }]);
+    client.setQueryData(unrelated, [{ waits_for: { milestones: ["OTHER-40/review"] } }]);
+    const incoming = event(type, issue({ ancestors: [], changed, key: "OTHER-4" }), {
+      issue_key: "OTHER-4",
+      project: "OTHER",
+    });
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    expect(client.getQueryState(waiting)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
+  }
+);
+
+test("a milestone rereads when its member first goes in progress", () => {
+  const client = new QueryClient();
+  const withMember = ["issue", "CORE-1", "milestones"];
+  const unrelated = ["issue", "CORE-2", "milestones"];
+  client.setQueryData(withMember, [{ issue_details: [{ key: "OTHER-4", started_at: null }] }]);
+  client.setQueryData(unrelated, [{ issue_details: [{ key: "OTHER-40", started_at: null }] }]);
+  const incoming = event(
+    "issue.updated",
+    issue({ ancestors: [], changed: ["status"], key: "OTHER-4", status: "in_progress" }),
+    { issue_key: "OTHER-4", project: "OTHER" }
+  );
+  refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+  expect(client.getQueryState(withMember)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
 });
 
 test.each(["issue.updated", "issue.closed"] as const)(
@@ -2789,6 +3040,29 @@ test.each(["check_in.changed", "check_in.reminded"] as const)(
     expect(client.getQueryState(rows)?.isInvalidated).toBe(true);
     expect(client.getQueryState(reminders)?.isInvalidated).toBe(true);
     expect(client.getQueryState(otherCheckIn)?.isInvalidated).toBe(false);
+    client.clear();
+  }
+);
+
+test.each(["comment.created", "comment.deleted"] as const)(
+  "a %s in the thread of the issue's check-in refreshes the check-in alone, and one in another thread leaves it",
+  (type) => {
+    const client = new QueryClient();
+    const checkIn: readonly unknown[] = issueCheckInQuery("CORE-1").queryKey;
+    const reminders = threadRemindersQuery("CORE-1", "comment-1").queryKey;
+    client.setQueryData(checkIn, { check_in: { thread_id: "comment-1" } });
+    client.setQueryData(reminders, { reminders: [] });
+    const inThread = (thread: string) =>
+      eventRefreshTargets(
+        event(type, { anchor: null, id: "comment-9", reply_to: thread }),
+        "alice"
+      );
+
+    refreshQueries(client, inThread("comment-2"));
+    expect(client.getQueryState(checkIn)?.isInvalidated).toBe(false);
+    refreshQueries(client, inThread("comment-1"));
+    expect(client.getQueryState(checkIn)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(reminders)?.isInvalidated).toBe(false);
     client.clear();
   }
 );
@@ -2954,6 +3228,8 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     phase: "implement",
     version: 2,
   }),
+  "issue.claim_plan_changed": event("issue.claim_plan_changed", {}, { notify: false }),
+  "issue.claim_step_changed": claimStepChanged,
   "issue.claimed": event("issue.claimed", { key: "CORE-1" }),
   "issue.closed": event("issue.closed", issue({ status: "done" })),
   "issue.created": event("issue.created", issue()),
@@ -3207,6 +3483,8 @@ test.each([
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "issue.claim_plan_changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
+  "issue.claim_step_changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
   "issue.eligibility_changed": ["detail", "labelledProjectList", "log", "projectList"],
   "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
   "node.changed": ["conversationTree", "detail", "labelledProjectList", "log", "projectList"],

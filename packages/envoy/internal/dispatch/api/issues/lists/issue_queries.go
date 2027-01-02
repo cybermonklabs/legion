@@ -163,7 +163,7 @@ const listingChainAtCut = "subjects_chain"
 var listingReadsAtCut = listingReads{
 	filterTerms:   issuekit.PrioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut,
 	advancesTerms: issueAdvancesTermsOn(listingChainAtCut, issuekit.IssueAdvancesLiveAtCut),
-	walk:          refs.IssueChainTermByKey(listingChainAtCut, "built i", nil) + `, `,
+	walk:          refs.IssueChainTermByKey(listingChainAtCut, "built i", nil, false) + `, `,
 	valueTerms: issueComponentsTermsAtCutOn(listingChainAtCut) + `, ` + refs.IssueRepoTermsOn(listingChainAtCut) + `, ` +
 		refs.IssuePriorityTermsOn(listingChainAtCut),
 	values: listingValuesWalked,

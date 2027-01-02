@@ -101,7 +101,7 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 //
 // A change to restricted is refused with store.ErrRowSecurityNotReady while a request can still run
 // without the row policies. It takes, in the lock order every access write takes (the comment above
-// LockGroupName), the person's machine-login approval lock, then the owner lock of each project they
+// LockGroupName), the owner lock of each project they
 // see as a full member (lockProjectsSeenAsFull). It shares the row of the row security switch
 // (store.RequireRowSecurity) only after them: that lock gives tx a transaction id, and the feed's
 // horizon reads every lock of the server while an older id is open. Then it takes their people row,
@@ -110,9 +110,8 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // *MemberOwns, writing nothing, while they own a project or a group, read after the row's lock so a
 // transfer to them that committed meanwhile is read. Each project they no longer see once
 // restricted stays on the sessions tied to them as a project that they reached
-// (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
-// logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it. The
-// secrets broker gets a note of each change to restricted (noteLimited).
+// (accessrule.RecordReachedProjects). The secrets broker gets a note of each change to restricted
+// (noteLimited).
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
 // (TestNoAccessErrorNamesAPerson).
@@ -126,9 +125,6 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	}
 	var seen []string
 	if kind == model.MemberRestricted {
-		if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
-			return model.Member{}, err
-		}
 		if seen, err = lockProjectsSeenAsFull(ctx, tx, login); err != nil {
 			return model.Member{}, err
 		}
@@ -174,18 +170,6 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	if len(seen) > 0 {
 		if err := accessrule.RecordReachedProjects(ctx, tx, seen, []string{login}); err != nil {
 			return model.Member{}, err
-		}
-		var lost bool
-		if err := tx.QueryRow(ctx, `
-			select exists (select 1 from projects p where p.key = any($2) and not coalesce(`+
-			accessrule.PersonSeesProjectSQL("$1", "'restricted'", "p")+`, false))
-		`, login, seen).Scan(&lost); err != nil {
-			return model.Member{}, fmt.Errorf("read whether a member made restricted lost a project: %w", err)
-		}
-		if lost {
-			if err := store.RecordMachineLoginRevocation(ctx, tx, login); err != nil {
-				return model.Member{}, err
-			}
 		}
 	}
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {

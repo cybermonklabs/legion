@@ -85,7 +85,15 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the
   `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose
   member's list GitHub cut short or answered for another head: no read decides those. A read of a
-  change list that fails holds the write until a later step reads it. A ref delete takes
+  change list that fails holds the write until a later step reads it. A staging push also takes
+  the `_WORKFLOWS` profile where its base holds other workflow files than the head of the default
+  branch, as a base that `main` left by a workflow change does: GitHub refuses the push of such a
+  commit without the workflows permission. The bot compares the tree of `.github/workflows` at the
+  base with the one at the head of the default branch of the window's judgment it holds. Where it
+  holds no such branch, or cannot read the branch or a tree, no read decides it, and the push takes
+  the `_WORKFLOWS` profile. What the bot does when GitHub refuses a staging push for lack of the
+  workflows permission, or the broker does not give the `_WORKFLOWS` grant, is in "Exact groups
+  and staging refs" below. A ref delete takes
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot's staging go through the proxy too; the bot reads the
   push runs and `merge-bot` runs of App 5341240 as its own, since GitHub names that App as the
   actor of what a profile wrote. While a repository is in
@@ -95,8 +103,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   repository's mode needs is refused for that repository, or when no broker is configured. While
   the broker, its proxy, Google's identity service or GitHub does not answer for such a profile,
   startup waits: it logs `the secrets broker does not answer` with the profile and the error, asks
-  again after a second and then at growing waits of up to a minute. Meanwhile `/readyz` answers 503
-  with `DISPATCH_MIGRATE_STEP=on`, and without it the server does not listen yet. The broker
+  again after a second and then at growing waits of up to a minute. Meanwhile `/readyz` answers 503.
+  The broker
   answers 502 `MINT_FAILED` for each failed mint, also when its GitHub App is not installed for the
   repository's owner, so read the logged error of a wait that does not end. Stage
   needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
@@ -359,12 +367,42 @@ before a push to the default branch counts until a newer one replaces it. To
 land a member, and for a stacked layer, the observation must also name the
 target branch's current commit.
 
+A conflict result that keeps a staged member out (`CONFLICTING`, or no answer)
+counts only where Dispatch's worker finds the conflict too. At a staging's end,
+and before a landing merges, the worker merges that member's head on the target
+branch's commit and pushes nothing. A conflict makes the member leave as
+`not_mergeable`. A clean merge stands for `MERGEABLE`, with the checks at the
+head in place of the checks of GitHub's test merge, and for nothing more: the
+member's other facts decide first, as they decide for a `MERGEABLE` member. A
+failed required check makes it leave for that check, and a fact not read, such
+as head checks that a new check event cleared, keeps it as that fact not read,
+so a landing waits for the next step. The window gives no
+admission to a pull request whose conflict result keeps it out. After a clean
+merge, the member's window verdict at its head then stands for the admission,
+where that conflict result is the only reason that the window gave none: Free,
+Held, or a wait for the queue cap or a lower layer as the window gives it, and
+Not judged as Free where the one fact the window has not read is that conflict
+result. With no such verdict, an unanswered result keeps the member as a fact not
+read, so a landing waits for the next step, and a `CONFLICTING` one makes the
+member leave with no window admission. The bot merges one head on one base once
+and keeps the answer. Where the worker does not answer, the member neither leaves nor
+lands, and a later step merges again.
+
 The bot waits for a complete readiness read of a repository before it accepts
 that repository's snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
 asks GitHub again 5 seconds later: a sweep's read that stores the `UNKNOWN` wakes
 the repair in the same transaction, so a read that its sweep cuts short does not
-lose that wake, and the repair's own read sets the time of its next run. An
+lose that wake, and the repair's own read sets the time of its next run. The
+repair reads only pull requests whose head Dispatch holds as open. Where a read
+that leaves the repair another read to make (an `UNKNOWN` is one) comes before that
+head, the head write that records the pull request as open wakes the repair, and
+so does the move of an open head that Dispatch held under a fork's name to its
+parent repository. A read's write holds the pull request's head lock shared, beside
+a task launch, and a head write holds it alone, so either the head write sees what
+the read owes or the repair sees the open head. Facts that an event or the sweep
+made unread before the head was open wake nobody when it opens: the repair reads
+them when it next runs for another reason, or the next sweep does. An
 observation on another head or target branch cannot authorize work. A complete
 read can be of any age. Events keep each pull request’s facts current.
 The readiness sweep reads each repository of the merge window on its own, at
@@ -382,7 +420,7 @@ repository, and a slow second read does not hold the sweep. At start, while a
 repository fails its read and
 holds no completed read, the read at start tries again after waits that double
 up to five minutes, and it tries again sooner when a repository whose last read
-was complete is due again.
+renewed its coverage is due again.
 One Dispatch process at a time holds the sweep's lease, and a process that the
 lease refuses tries again at the start of the next five-minute period. Each
 process keeps its own due times, so a process's sweep reads at once each
@@ -393,6 +431,11 @@ request by request. After each answer, a read waits so that its GitHub time
 comes to about 18 seconds in each minute; two repositories of one owner that
 read at the same time aim at about 36 seconds of each minute of that
 installation's bulk GraphQL time, and a long request can take more in one minute.
+A request waits at most 20 seconds for its turn, and a request that did not go to GitHub is not tried
+again: that read of the repository ends with the error `wait for installation <id>'s GraphQL slot`,
+and the repository is read again five minutes after that read began. Where three or more repositories
+of one owner read at the same time, or other bulk reads of that installation hold their turns long,
+a request can reach that limit.
 A read of one repository may run for 6m30s and 0.5 s more for each open pull
 request Dispatch holds of it. The count of those pull requests has its own
 limit of 10 seconds; where Dispatch cannot count them in that time, the read
@@ -443,12 +486,48 @@ worker rebuilds the chain and refuses to push if it no longer matches the persis
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
 
+Where GitHub refuses a staging push without the workflows permission, as where it cannot tell in
+time whether the push changes a workflow, the bot takes a `_WORKFLOWS` token from the broker, logs
+`GitHub refused the staging push without the workflows permission` at WARN with GitHub's words,
+and sends the same push again with it in the same step. The worker looks for GitHub's refusal in
+the whole lines of the first 64 KiB of git's error output, so a refusal that GitHub lists after
+other rules the push breaks still counts, and it clips the error of any other failed push to 2,048
+bytes. The staging ends `workflows_refused` in the same step, with no 30-minute wait for a stall,
+where GitHub refuses the push also with the `_WORKFLOWS` profile, or where the broker's policy
+denies the `_WORKFLOWS` grant: it denies the request, as for a requester the policy does not list,
+or answers `PROFILE_REFUSED` or `SERVED_ONLY_AS_PROFILES`. This holds for the second send, and for
+a build or a push that takes that profile from the start. An `UNKNOWN_SECRET` answer is no denial,
+as the broker also gives it for a name it could not reread from its store. The end stores
+GitHub's refusal, or the denied grant, as its reason and tells no issue, and its members wait out
+the infrastructure cooldown of "Holds and cooldowns". The end applies only while the staging is not
+built or its last push is still unsent: where another pod built the staging or recorded its send
+of the same push in between, the staging goes on. Where the broker does not decide on the
+`_WORKFLOWS` grant, as where it does not answer in an outage of its proxy, refuses the bot's
+session, holds the request for an approver, or answers `UNKNOWN_SECRET`, or where the send with the
+`_WORKFLOWS` profile fails for another reason than GitHub's refusal, the build or push waits and a
+later step tries it again. Where that happens after GitHub refused the plain push in the same step
+and the push's 30-minute send budget has ended, the staging ends `workflows_refused`, not
+`stalled`. Its reason begins `workflows push not sent within its 30-minute send budget:` with the
+last failure, then GitHub's refusal.
+
+Before it ends a staging at the end of the send budget of a push that is still unsent, whatever
+profile the push takes, the bot reads the push's ref. A denial of the `_WORKFLOWS` grant ends the
+staging without this read. Where the ref holds the staged commit, as where the worker pushed and
+its answer was lost, the bot records the push as sent, logs `the staging push's ref holds the
+staged commit though no send was confirmed` at WARN, and the staging goes on. Otherwise it logs
+`the staging push was not sent within its 30-minute send budget` at WARN with the ref's head or the
+read's error, and the staging ends. A failed read ends the staging as a ref at another commit does.
+Where the bot knows that the push reached its ref, from the worker's answer or from this read, but
+cannot record it as sent, the staging does not end in that step, and a later step sends or reads
+again.
+
 Ended staging refs become eligible for deletion after **6 hours**, measured from `ended_at` with
 database time. Every intended ref of those recorded stagings is checked for deletion, including
 a push whose send acknowledgement was lost. A ref already absent counts as deleted; a failed
 deletion remains pending for another pass.
 
-These rules are implemented by [startStaging, stagingRequest, tryStagingTransition and finishStagings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
+These rules are implemented by [startStaging, tryStagingTransition and finishStagings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
+[stagingRequest, buildStaging and sendStagingPush](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_push.go),
 the worker's [repository.stage and parseStagingRef](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go),
 and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging.go).
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
@@ -547,7 +626,9 @@ The verdict takes the first of these that applies, in this order:
   complete.
 - `runs_again` for cancellation, or for a failed job that has no result. Each run with no result
   counts toward the limit of three runs, whichever jobs gave no result, after which the staging
-  ends as `cancelled_three_times`.
+  ends as `cancelled_three_times`. The departure comment of that end says that the staging ran 3
+  times with no result, and names the work with no result in the last run: the departure row
+  keeps only the last run's job names, not which run was cancelled and which gave no result.
 - `lands` otherwise: complete evidence that no member reaches any failure left in the verdict
   after comparison with the base.
 
@@ -572,14 +653,22 @@ another failed target names alone leaves. Such a target's rule may read a state 
 shows, such as the network; as its failure is no result of that rule, the file stays complete for
 its other targets. Bazel 8.9.0 also gives `spawn.REMOTE_CACHE_EVICTED` where it cannot write a
 parameter file whose name the rule decides, so a member's change can cause that class. Where a
-member's change reaches the target, through an input, the target's `BUILD` file or a global file,
-or where the writer could not read the target's inputs, the cause is unknown, as for any other
-failure that names no member. Every other infrastructure class, such as `spawn.TIMEOUT`,
-`spawn.OUT_OF_MEMORY`, `spawn.EXEC_IO_EXCEPTION`, `worker.NO_RESPONSE` or `worker.BORROW_FAILURE`
-(an undeclared flagfile), and a signal failure of a build leave the cause unknown, also where no
-member reaches the target, since an action's own work can cause them. Where a build failure
-coincided with a rise in the recorded machine or job-cgroup out-of-memory kill count, the reader
-treats the file as infrastructure evidence, and the cause is unknown.
+member's change reaches such a target, through an input, the target's `BUILD` file or a global
+file, or where the writer could not read the target's inputs, the cause is unknown, as for any
+other failure that names no member. Where a member's change reaches a target whose input the cache
+lost (`execution.ACTION_INPUT_LOST`, or `actionRewinding.LOST_INPUT_TOO_MANY_TIMES` when it is lost
+again after rewinding), or the writer could not read that target's inputs, the target names no
+member and its job has no result, in the order of the verdicts above: a member another failed
+target names alone still leaves, an unknown cause or an incomplete file still splits, and
+otherwise the run goes again, within the limit of three runs. The spec gives a failure of the build
+service no member as its cause, and this rule never merges a member's own failure. Its only cost is
+extra runs: a group whose member's rule could cause the class runs 3 times and ends as
+`cancelled_three_times`, where an unknown cause would split it. Every other infrastructure class,
+such as `spawn.TIMEOUT`, `spawn.OUT_OF_MEMORY`, `spawn.EXEC_IO_EXCEPTION`, `worker.NO_RESPONSE` or
+`worker.BORROW_FAILURE` (an undeclared flagfile), and a signal failure of a build leave the cause
+unknown, also where no member reaches the target, since an action's own work can cause them. Where
+a build failure coincided with a rise in the recorded machine or job-cgroup out-of-memory kill
+count, the reader treats the file as infrastructure evidence, and the cause is unknown.
 
 Where the writer marks the file for a Bazel exit none of 0, 1 and 3, it records the exit as
 `infrastructure_exit`. Exit 8, an interrupted run, means the job has no result, whatever its failed
@@ -591,7 +680,14 @@ reaches one of its failed targets, and no member's change reaches a global file 
 runs. A member reaches a file the job runs as it reaches a target's input: it changes, adds or
 deletes the file, or deletes a file of a package whose `BUILD` file the job runs, such as a source
 file of a tool. The file does not keep every failed target where the writer left one out because the
-files it reads did not read whole, or dropped the leg defects to cut targets to the reader's size.
+files it reads did not read whole, or cut targets to the reader's size. The writer records that
+count as `failed_targets_left_out`, also 0, and the reader decides by it where the file holds it,
+whatever the words of the leg defects and also where the cut dropped them. A file without the count,
+from an older writer, keeps every failed target only where no leg defect ends with the words that
+writer gives a target it leaves out (`mergebot.LeftOutUnread`) and its leg defects were not dropped.
+A target's files read whole only where its query names the `BUILD` file of its package, as
+`deps(label)` does; a query that names the label alone, or only another package's `BUILD` file, did
+not read, so the writer leaves the target out and counts it.
 The writer names the files the job runs as `executed_files`: the files `ci-executed.json` lists and
 the inputs of the tools it lists, as the checkout holds them, and the names in its `Missing` list.
 `executed-inputs` writes there each script or `.github` file that a file it reads names and the
@@ -605,16 +701,27 @@ registry override in `MODULE.bazel` gives 32, a block in the file that `--downlo
 `.bazelrc` names gives 32 during module resolution, a strategy in `.bazelrc` gives 36, a Build Event
 Protocol file flag gives 38, and a script the job runs can give any of them. So a global file
 includes each checkout file that `.bazelrc`, or a file it imports, names as an option value, and
-each file in the package of a checkout target that such a value labels (`//pkg:name`, `@//pkg:name`
-or `@@//pkg:name`), as `--run_under=//bazel/sh:test_path` does: Bazel runs that target with every
-test, and no test's inputs name its files. The writer records such a package in `global_dirs`; it
-leaves out the root package and labels of other repositories. Otherwise the exit is an unknown
-cause. The failed targets of a job that has no result name no member. A target beside exit 32, 34,
-36, 38 or 39 that failed for a class an action's own work can cause makes the cause unknown. So does
-every other exit, since a member's change can cause it: 2 (a bad option), 4 (no test target), 7
-(analysis), 33 (Bazel out of memory), 37 (Bazel's crash), 48 (a broken `MODULE.bazel`) and the rest.
-The bot reads the members' changes for each file with a build graph and such a class or exit, so
-that it can apply these rules.
+each file that `MODULE.bazel` or a `.bzl` file it loads labels. The writer records each such file
+by its checkout path in `global_files`, and a member reaches it only by changing that path: a
+`downloader.cfg` in another directory reaches nothing. It also keeps the file's base name in
+`global_names`, so a reader that does not read `global_files` reads the name in every directory, as
+before, and the reader of a file with no `global_files` does the same. A file whose base name is a
+global name in every directory, such as `go.mod`, stays a global name alone. A global file also
+includes each file in the package of a checkout target that such a value labels (`//pkg:name`,
+`@//pkg:name` or `@@//pkg:name`), as `--run_under=//bazel/sh:test_path` does: Bazel runs that target
+with every test, and no test's inputs name its files. The writer records such a package in
+`global_dirs`; it leaves out the root package and labels of other repositories. Otherwise the exit
+is an unknown cause. The failed targets of a job that has no result name no member. Beside exit 32,
+34, 36, 38 or 39, a failed target that failed to build for any infrastructure class other than the
+build service's, for a signal, or with no failure class or no log line makes the exit an unknown
+cause, whether or not a member reaches it. A target that failed for its action's own error
+(`spawn.NON_ZERO_EXIT` with its log line), and a failed test, are read by reach: where a member's
+change reaches one, the exit is an unknown cause, and where none does, the job has no result. A
+target whose input the cache lost does not stop the job from having no result, wherever it is.
+Every other exit is an unknown cause, since a member's change can cause it: 2 (a bad option), 4
+(no test target), 7 (analysis), 33 (Bazel out of memory), 37 (Bazel's crash), 48 (a broken
+`MODULE.bazel`) and the rest. The bot reads the members' changes for each file with a build graph
+and such a class or exit, so that it can apply these rules.
 
 For a recorded one-job staging run, the reader takes `bep.json` from the root of `bazel-bep`.
 The Bazel Build Event Protocol can name failed tests and actions, but not the input files needed
@@ -636,7 +743,7 @@ For a checkout without the hook, the command uses the configured Bazel options a
 
 For a build-service staging, the bot can compare its failure with evidence it already accepted from a full build-service run at the exact base commit.
 An accepted run is the recorded full run on that commit of `main`. Where more than one is accepted there, the bot uses none.
-Each failed part's file must be readable without an unknown cause.
+Each failed part's file must be readable and read as a cause of its own (`mergebot.BaseFile.Comparable`, the one rule the bot and `merge-bot-check goal` share): a file with an unknown cause or a job with no result, such as one marked for Bazel exit 8, 36 or 33, is not compared.
 The bot matches the target and Bazel options across both runs.
 The target can be in a different part of the base run.
 The bot decides with the evidence available when the staging ends.
@@ -763,6 +870,12 @@ uses **30 database-time minutes** for the initial build/first-send budget from s
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
 A staging tested on GitHub also has 30 minutes from its send until its run is found.
+At the end of a push's send budget with the push still unsent, unless the broker denied the
+`_WORKFLOWS` grant in that step, the bot first reads the push's ref, and where the ref holds the
+staged commit it records the push as sent in place of ending the staging. Where the bot knows the
+push reached its ref but cannot record it as sent, the staging does not end in that step. Where
+GitHub refused that push without the workflows permission in the same step, the staging ends
+`workflows_refused` in place of `stalled` ("Exact groups and staging refs").
 A staging tested on the build service also ends while every pass of its tester fails, such as
 where the bot has no build tester or the manager gives no answer: a build that has not started ends
 stalled 30 minutes after the send or the last good read (buildStallReason, below), and a build that
@@ -879,14 +992,17 @@ whose stacked prefix exactly matches it, omitting that prefix and its upper laye
 units proceed. A strict part of the held unit is not held. The whole-candidate hold reader matches
 only the exact full sequence.
 
-`stalled` and `cancelled_three_times` use a separate infrastructure cooldown, not the unknown
-hold counter. Each member keeps its own cooldown at its head. Consecutive such endings of stagings
-that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4 hours**, capped at
-**4 hours**. The deadline is measured from the latest such ending's database `ended_at`. A later
-staging that held the member and ended with another verdict resets the member's next level to one,
-and so does a staging that held the member at another head: a head that comes back starts a new
-row. A different head has a different key. Expired cooldowns permit another attempt; changing a
-staging ID alone does not reset the level.
+`stalled`, `cancelled_three_times` and `workflows_refused` use a separate infrastructure cooldown,
+not the unknown hold counter. Each member keeps its own cooldown at its head. Consecutive such
+endings of stagings that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4
+hours**, capped at **4 hours**. The deadline is measured from the latest such ending's database
+`ended_at`. A later staging that held the member and ended with another verdict resets the member's
+next level to one, and so does a staging that held the member at another head: a head that comes
+back starts a new row. A different head has a different key. Expired cooldowns permit another
+attempt; changing a staging ID alone does not reset the level. So while GitHub keeps refusing a
+staging push for the workflows permission, the bot stages the same members again only after each
+wait, and other pull requests take their places in the group meanwhile. A `workflows_refused` end
+tells no issue.
 
 A waiting member takes no place in the group. The group leaves it out as `cooling_down`, and each
 layer stacked on it as `waits_for_layer` behind the layer below it, and gives its place to the
@@ -1266,19 +1382,39 @@ It reads each object at the generation that the manifest gives and takes the bui
 Each object read has a time limit of five minutes.
 While reads fail, the bot reads the run again at each step, until `end_grace` (default 15 minutes) after the last Job completed, or `end_grace` after a Job's `deadline` where the manager gives no completion time.
 A read that fails after that makes the run lost, with the bucket's error as its reason, unless the journal then holds a result or another number of part Jobs: another Dispatch process stepped the run while the read waited, and the bot reads the run again.
+With `max_running_parts`, a run that the cap holds back reads its plan again when a slot frees, which can be long after its plan Job ended. So there a failed read of the plan makes the run lost only if `end_grace` has also passed since the first failed read of the plan after the last good one. Dispatch keeps that time in memory, so a restarted process counts from its own first failed read.
 After a lost run, the bot tests a staging again. It does not repeat a landed commit's full run, and goes on to the next one.
 A failed manager Job, a manager Job marked for deletion before it completed or removed before the watch saw it complete, or a worker's copy of the Job deleted before it completed while no pod it owns succeeded (its phase is `Succeeded`, or its `test` container exited 0 and its phase is not `Failed`) and the manager's Job is not complete, yields a lost run.
 Dispatch's identity needs to create, read, list, watch and delete Jobs and list Workloads in the namespace on the manager, and to list and watch Jobs and pods there on each worker.
-`remote_cache` in the build tester's settings is optional. When it names a Bazel cache URL, the
-native and Arm builder scripts read from that cache and upload local results. Where Bazel
-authenticates directly, set `cache_credential_helper` to its credential-helper argument and supply
-the helper and its credential in the Job template. Where a Job connects to a cache proxy, the
-proxy can hold the credential. A Kata template's fixed entrypoint receives `MB_REMOTE_CACHE` and
-`MB_CACHE_CREDENTIAL_HELPER` and applies the same Bazel options. Without `remote_cache`, native
-and Arm Jobs carry no `MB_REMOTE_CACHE` or `MB_CACHE_CREDENTIAL_HELPER`, and a Kata Job sets both
-empty, even where the template sets them. The native and Arm scripts then run Bazel with no remote
-cache, and a Kata entrypoint must do the same for an empty `MB_REMOTE_CACHE`.
-`cache_credential_helper` without `remote_cache` refuses startup.
+Remote execution in the build tester's settings is optional: `remote_executor` (`grpcs://<host>:<port>`),
+`remote_instance_name`, `remote_audience` (an https URL), `remote_ca_file` (a file of PEM
+certificates) and `remote_exec_image` (a `docker://` image pinned by `@sha256:`), all five or none.
+With them, the native and Arm scripts run Bazel with the repository's `--config=remote` and
+`--remote_executor`, `--remote_cache`, `--remote_instance_name`, `--tls_certificate`,
+`--credential_helper`, `--remote_default_exec_properties=container-image=...` and
+`--remote_cache_compression`, as `main`'s full suite does on the build service. The credential
+helper, which the script writes, asks the metadata
+server for an ID token of the Job's Google identity for `remote_audience`. Bazel reads the build
+service's action cache and uploads no local result to it: the build service refuses a client's
+action-cache write. A Kata template's fixed entrypoint receives `MB_REMOTE_EXECUTOR`,
+`MB_REMOTE_INSTANCE_NAME`, `MB_REMOTE_AUDIENCE`, `MB_REMOTE_CA` (the PEM text) and
+`MB_REMOTE_EXEC_IMAGE` and applies the same Bazel options. Without remote execution, native and Arm
+Jobs carry none of these, and a Kata Job sets each empty, even where the template sets them. The
+native and Arm scripts then run Bazel with no remote executor or cache, and a Kata entrypoint must
+do the same for an empty `MB_REMOTE_EXECUTOR`.
+`max_running_parts`, from 1 to `parts` + 1, is required with remote execution and refused without
+it. The tester then runs at most that many part Jobs at once, counted across every run and staging:
+before it creates a part Job, it counts the Jobs in its namespace that carry the run-token label,
+have not completed or failed, are not being deleted and are not the plan Job of a run with no
+result. A run sends its parts in the plan's order while the count is below the cap, and the end of
+any of those Jobs lets a held run send its next part. The count comes from the manager and the
+journal, so a restarted Dispatch holds the same parts back. The plan Job is not a part.
+The count and the creates run under the claim `merge-bot-build-send`, a row of `duty_holds` that one
+Dispatch process at a time holds, after a new read of the run's journal: a run that has its result or
+is lost sends nothing. A process that finds the claim held sends nothing and reads the run again at
+its next step. The claim holds no database connection while the send runs. It lasts 2 minutes 15
+seconds from its take, 15 seconds more than a send may run, so a process that stops in a send keeps
+the others from sending for that long at most.
 The plan asks Bazel which targets run on the native parts' platform and which of the rest run on `arm_platform`, whose default is rules_go's `@rules_go//go/toolchain:linux_arm64`; the Arm part tests on it.
 Without `native_platform`, the plan's query and the native parts' tests pass no `--platforms`, so they use Bazel's default platform, the one main's full suite tests on.
 Each platform must name a `platform` target: Bazel refuses a config setting such as rules_go's `@rules_go//go/platform:linux_amd64` as a platform, and the Job fails.
@@ -1589,9 +1725,12 @@ retains the collected evidence, including an unsuccessful check.
   run GitHub lets through stands at the day's end on the head of a pull request open when the check runs, or one in the day's journal, that the bot was not merging; and checks the
   bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
   day, which GitHub's `main` must hold.
-- `goal` checks group timing, cancellations and new failures on exact landed trees. It reads a
-  target that failed to build for a fault of the build service as unread, since the landed record
-  holds no member change to show that no member reaches it.
+- `goal` checks group timing, cancellations and new failures on exact landed trees. It reads each
+  failed leg by the reader's own rules (`mergebot.FindCause`, or `mergebot.FindStagingCause` after
+  comparison with the recorded base) and one judge for both: a leg with an unknown cause or no
+  result is unread, with each failed target whose build failure names no member, also beside a
+  known failure. It reads a target that failed to build for a fault of the build service as unread,
+  since the landed record holds no member change to show that no member reaches it.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the

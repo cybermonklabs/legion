@@ -15,10 +15,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -78,7 +79,7 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	identity := requestIdentityFor(boot, signingKey, people, sessions, nil, nil)
 	broker := events.NewBroker()
-	documents, _ := newDocumentService(boot, "", docs.Deps{Store: database, Events: broker, Identity: identity})
+	documents, _ := newDocumentService(boot, "", doctext.Go(), docs.Deps{Store: database, Events: broker, Identity: identity})
 	lifetime, cancel := context.WithCancel(context.Background())
 	var waitBackground func()
 	defer func() {

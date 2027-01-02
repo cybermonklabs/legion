@@ -74,15 +74,12 @@ func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
 // order of its key form's parts: for a taker outside the registry, such as storetest, and for the
 // registry's own constructors whose statements bind their key inputs alone. It builds the key from
 // the key form. It panics where the row lists no statement of that mode and scope, where inputs
-// are not one for each input part of the key form, where a part folds its input in Postgres, and
-// where the statement binds anything but those inputs.
+// are not one for each input part of the key form, and where the statement binds anything but those
+// inputs.
 func TakeOf(row *Row, mode Mode, scope Scope, inputs ...string) Take {
 	t := take(row, mode, scope, strings.Join(inputs, ":"))
 	parts := []KeyPart{row.Key.First, row.Key.Second}
 	for _, part := range parts {
-		if part.Transform != 0 {
-			panic("advisorystore: a take of " + row.Name + " folds its input in Postgres; build it by its own constructor")
-		}
 		switch part.Form {
 		case HashInput, ExtendedHashInput:
 			if len(t.args) == len(inputs) {
@@ -183,10 +180,6 @@ func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
 	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
 }
 
-func LockMachineLoginApprovals(email string, mode Mode) Take {
-	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
-}
-
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
 
 func LockMigrationRun() Take {
@@ -218,8 +211,9 @@ func LockAccessGroupName(name string) Take {
 	return TakeOf(&AccessGroupName, Exclusive, Transaction, name)
 }
 
-func LockDeploymentIssueDependencies(mode Mode) Take {
-	return take(&DeploymentIssueDependencies, mode, Transaction, "")
+// LockMilestoneWaits serializes changes to the milestone wait graph.
+func LockMilestoneWaits() Take {
+	return take(&MilestoneWaits, Exclusive, Transaction, "")
 }
 
 // LockDependencyTree takes the lock of the issue tree whose root is the issue root in mode,
@@ -295,6 +289,12 @@ func TryProjectCopies(project string) Take {
 
 func LockDocumentRoom(room string, mode Mode, scope Scope) Take {
 	return TakeOf(&DocumentRoom, mode, scope, room)
+}
+
+// TryDocumentWords tries the lock of a document's rows in document_words until the transaction it
+// is sent in ends. Only the trigger of a removed version waits for that lock.
+func TryDocumentWords(artifactID string) Take {
+	return take(&DocumentWords, Tried, Transaction, artifactID, DocumentWordsNamespace, artifactID)
 }
 
 func LockDutyLease(lease string) Take {
@@ -546,12 +546,6 @@ func TrySessionFirstUses() Take {
 
 // TrySearchUpkeepRecount tries the key of the search upkeep's recount, for its transaction.
 func TrySearchUpkeepRecount() Take { return take(&SearchUpkeepRecount, Tried, Transaction, "") }
-
-// LockLegionFenceActivation takes the Legion fence's activation lock shared, as a raise does before
-// it reads the registry for a process of a build that does not check the fence.
-func LockLegionFenceActivation() Take {
-	return take(&LegionFenceActivation, Shared, Transaction, "", FenceActivationNamespace, FenceActivationKey)
-}
 
 // LockLegionFenceGate takes project's Legion fence gate exclusive, as a raise of its fence does.
 func LockLegionFenceGate(project string) Take {

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `decisions` is no longer a value of `gatedSteps[].step` in the daemon API, in the answers of
+  `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record`. No daemon that can run beside
+  this release sends it, so a client reads each answer as before.
+time: 2027-01-01T05:32:04Z
+custom:
+  Issue: INFRA-10507

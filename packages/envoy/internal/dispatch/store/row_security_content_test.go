@@ -348,7 +348,7 @@ func TestContentMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) {
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, name := range []string{
-		"block_grammar_owe", "item_blocks_owe", "search_items_queue_by_id",
+		"item_blocks_owe", "search_items_queue_by_id",
 		"issues_search_items_queue", "messages_search_items_queue", "document_search_items_queue",
 		"meaning_vectors_owner_changed", "search_coverage_count_embeddings", "search_coverage_count_rows",
 		"search_coverage_artifact_versions_refresh", "search_coverage_artifacts_refresh", "search_coverage_issue_classes",
@@ -659,13 +659,13 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"question_document_removals",
 		"doc_ask_block_authors doc_checkpoints doc_closed_edit_sources doc_conditional_edit_queue doc_guarded_ranges doc_pending_authors doc_refused_clients doc_retired_clients doc_room_state doc_snapshots doc_updates",
 		"agreements asks ask_block_state ask_block_texts ask_blocks ask_followers ask_rewrites definitions user_ask_snooze user_threads word_questions item_person_mentions",
-		"projects project_access project_access_changes project_controllers project_privacy_acks project_privacy_preparations project_rank_orders project_role_holder_marks",
+		"projects project_access project_access_changes project_controllers project_privacy_acks project_privacy_preparations project_rank_orders",
 		"legion_current legion_event_cursors legion_event_parts legion_fences legion_observations legion_reads legion_settings",
 		"design_gates design_gate_changes design_gate_publications",
 		"core_outage_items core_outage_effects user_issue_state",
 		"comments comment_acceptances comment_block_state comment_block_texts comment_block_texts_owed comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_parties_cursor comment_send_request_keys comment_thread_follows comment_watermarks messages moved_posts_copy message_block_state message_blocks message_send_request_keys broadcasts post_body_history write_suggestions",
 		"comment_deliveries message_deliveries delivery_intents",
-		"agent_sessions session_owners session_titles issue_sessions user_agent_pin user_agent_read user_agent_reply_read user_agent_state user_agent_comment_thread_dismissed user_agent_thread_dismissed",
+		"agent_sessions session_owners session_titles issue_sessions user_agent_pin user_agent_read user_agent_reply_read user_agent_state user_agent_comment_thread_dismissed user_agent_thread_dismissed user_agents",
 		"events event_write_ids going_requests going_events going_request_posts going_request_sources going_runs going_run_events going_run_steps going_plans going_plan_rows going_plan_landings",
 		"check_results check_result_retractions check_result_supersessions check_states check_state_sets check_state_serials spec_check_results spec_check_run_reads handoffs",
 		"architecture_sources architecture_snapshots components component_facts component_depends issue_components issue_component_members spec_sources",
@@ -792,7 +792,8 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	siblings := map[string]string{
 		"ask_block_refs": "relationships", "block_refs": "relationships",
 		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
-		"request_invocation_steps": "ids alone", "document_version_totals": "counts and the hash of a text alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
+		"issue_role_failure_occurrences": "ids alone",
+		"request_invocation_steps":       "ids alone", "document_version_totals": "counts and the hash of a text alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
 		"comment_acceptances": "the part for direct posts gives it a rule, and the switch refuses until then", "comment_block_texts_owed": "the part for direct posts gives it a rule, and the switch refuses until then", "comment_send_request_keys": "the part for direct posts gives it a rule, and the switch refuses until then",
 		"person_answers": "a later part gives it the keys of its question, and the switch refuses until then",
 	}

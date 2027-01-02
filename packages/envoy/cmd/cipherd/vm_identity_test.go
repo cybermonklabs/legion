@@ -50,7 +50,7 @@ func vmConfigWith(t *testing.T, cluster, audience string, extra map[string]strin
 		env["BROKER_GOOGLE_OIDC_AUDIENCE"] = audience
 		env["BROKER_VM_SERVICES"] = "example-fleet=" + exampleVMAccount
 		env["BROKER_VM_PROJECTS"] = exampleVMAccount + "=example-project"
-		env["BROKER_VM_INSTANCES"] = exampleVMAccount + "=example-vm-*"
+		env["BROKER_VM_INSTANCES"] = exampleVMAccount + "=1234567890"
 	}
 	for name, value := range extra {
 		env[name] = value

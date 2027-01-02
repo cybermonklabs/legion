@@ -56,7 +56,7 @@ const SHADOW_PREFIXES: ReadonlySet<string> = new Set([
 ]);
 
 const NON_COLOUR_VALUES: Readonly<Record<string, RegExp>> = {
-  bg: /^(?:none|fixed|local|scroll|auto|cover|contain|center|top|bottom|left|right|(?:left|right)-(?:top|bottom)|repeat(?:-x|-y|-round|-space)?|no-repeat|clip-(?:border|padding|content|text)|origin-(?:border|padding|content)|blend-[a-z-]+|linear-.+|radial(?:-.+)?|conic(?:-.+)?)$/,
+  bg: /^(?:none|fixed|local|scroll|auto|cover|contain|center|top|bottom|left|right|(?:left|right)-(?:top|bottom)|repeat(?:-x|-y|-round|-space)?|no-repeat|clip-(?:border|padding|content|text)|origin-(?:border|padding|content)|blend-[a-z-]+|size-.+|position-.+|linear-.+|radial(?:-.+)?|conic(?:-.+)?)$/,
   border: /^(?:solid|dashed|dotted|double|hidden|none|collapse|separate|spacing-.+|[xysetrbl])$/,
   decoration: /^(?:solid|double|dotted|dashed|wavy|auto|from-font|clone|slice)$/,
   divide: /^(?:[xy](?:-reverse|-\d+)?|solid|dashed|dotted|double|none)$/,

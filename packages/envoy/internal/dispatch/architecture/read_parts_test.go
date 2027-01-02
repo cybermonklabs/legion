@@ -172,12 +172,11 @@ func anotherBuild(t *testing.T, importer *Importer) *Importer {
 func saveInSettings(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by,
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by,
 			read_owed_at, read_marks, read_retry_at)
-		values ('CORE', $1, 'main', true, 11, '{"kind":"user","id":"alice"}', now(), 1, now() + interval '5 minutes')
+		values ('CORE', $1, 'main', 11, '{"kind":"user","id":"alice"}', now(), 1, now() + interval '5 minutes')
 		on conflict (project_key, repo) do update set
 			branch = excluded.branch,
-			enabled = true,
 			installation_id = excluded.installation_id,
 			created_by = excluded.created_by,
 			last_sync_at = null,

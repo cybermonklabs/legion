@@ -172,11 +172,96 @@ type IssueAttestations struct {
 // Document is the document and version of the newest workflow plan for a task it holds, and null
 // for a task only runs name or a plan with no document.
 type StepTask struct {
-	Document *StepPlanDocument `json:"document"`
-	Task     string            `json:"task"`
-	Needs    *[]string         `json:"needs"`
-	Planned  []PlannedStep     `json:"planned,omitempty"`
-	Steps    []StepRecord      `json:"steps"`
+	Document   *StepPlanDocument `json:"document"`
+	ClaimPlan  *StepClaimPlan    `json:"claim_plan,omitempty"`
+	ClaimSteps []ClaimStep       `json:"claim_steps,omitempty" nullable:"false"`
+	Task       string            `json:"task"`
+	Needs      *[]string         `json:"needs"`
+	Planned    []PlannedStep     `json:"planned,omitempty"`
+	Steps      []StepRecord      `json:"steps"`
+}
+
+// StepClaimPlan identifies the stored version of the ordinary claim holder's plan.
+type StepClaimPlan struct {
+	ID      string `json:"id"`
+	Version int    `json:"version"`
+}
+
+// These states describe work that the claim holder reports directly.
+const (
+	ClaimStepNotStarted = "not started"
+	ClaimStepRunning    = "running"
+	ClaimStepDone       = "done"
+	ClaimStepDropped    = "dropped"
+)
+
+// ClaimStepTiming keeps the server-recorded times of the step's current state.
+type ClaimStepTiming struct {
+	State     string     `json:"state" enum:"not started,running,done,dropped"`
+	StartedAt *time.Time `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at"`
+}
+
+// ClaimStep is a named step or the task itself when the plan names no steps.
+type ClaimStep struct {
+	ClaimStepTiming
+	Step int    `json:"step"`
+	Name string `json:"name"`
+}
+
+// ClaimStepChange gives the state recorded by a claim holder and any unfinished needs.
+type ClaimStepChange struct {
+	Task            string    `json:"task"`
+	Step            ClaimStep `json:"step"`
+	UnfinishedNeeds []string  `json:"unfinished_needs" nullable:"false"`
+}
+
+// A claim task can have work under way, be complete, or have every step dropped.
+const (
+	ClaimTaskNotStarted = "not_started"
+	ClaimTaskUnderWay   = "under_way"
+	ClaimTaskDone       = "done"
+	ClaimTaskDropped    = "dropped"
+)
+
+// ClaimTaskTiming summarizes the current steps for the timeline and its readers.
+type ClaimTaskTiming struct {
+	State     string
+	StartedAt *time.Time
+	DoneAt    *time.Time
+}
+
+// ClaimTaskTimingOf projects task state without inferring a start from an end.
+func ClaimTaskTimingOf(steps []ClaimStep) ClaimTaskTiming {
+	timing := ClaimTaskTiming{State: ClaimTaskNotStarted}
+	var latestEnd *time.Time
+	var done, dropped int
+	var running bool
+	for _, step := range steps {
+		if step.StartedAt != nil && (timing.StartedAt == nil || step.StartedAt.Before(*timing.StartedAt)) {
+			timing.StartedAt = step.StartedAt
+		}
+		if step.EndedAt != nil && (latestEnd == nil || step.EndedAt.After(*latestEnd)) {
+			latestEnd = step.EndedAt
+		}
+		switch step.State {
+		case ClaimStepDone:
+			done++
+		case ClaimStepDropped:
+			dropped++
+		case ClaimStepRunning:
+			running = true
+		}
+	}
+	switch {
+	case dropped > 0 && dropped == len(steps):
+		timing.State = ClaimTaskDropped
+	case done > 0 && done+dropped == len(steps):
+		timing.State, timing.DoneAt = ClaimTaskDone, latestEnd
+	case done > 0 || running:
+		timing.State = ClaimTaskUnderWay
+	}
+	return timing
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,
@@ -203,6 +288,7 @@ type PlannedStep struct {
 type IssueSteps struct {
 	Issue                string     `json:"issue"`
 	Tasks                []StepTask `json:"tasks"`
+	ClaimTasks           []StepTask `json:"claim_tasks,omitempty" nullable:"false" description:"The current ordinary claim plan, in outline order, on issues without a Legion plan."`
 	ConversationSessions []string   `json:"conversation_sessions,omitempty" description:"Recorded run and handoff session IDs whose agent conversation the reader can open."`
 }
 

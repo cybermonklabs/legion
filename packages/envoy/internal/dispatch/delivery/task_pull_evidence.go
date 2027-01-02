@@ -1,12 +1,14 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,6 +77,28 @@ func TaskPullAttributedTo(ctx context.Context, tx pgx.Tx, head PullRequestHead, 
 	return attributed.complete && !attributed.keptForID && attributed.issueKey != nil && *attributed.issueKey == issue, nil
 }
 
+// LockTaskPullItemSources takes the locks on the keys and the addresses by which the save of a plan settles storing, the pull
+// requests that it stores as GitHub answered, before its first write of one of them. Two pull requests can share a commit, so
+// it first ends the holds of their commits, as every write of a head does before these locks. A pull request that it only
+// binds leaves a mark, which takes none.
+func LockTaskPullItemSources(ctx context.Context, tx pgx.Tx, storing []PullRequestHead) error {
+	repos, numbers, sources := make([]string, len(storing)), make([]int, len(storing)), make([]itemSources, len(storing))
+	for index, head := range storing {
+		repos[index], numbers[index], sources[index] = head.Repo, head.Number, head.itemSources()
+	}
+	byCommit := slices.SortedFunc(slices.Values(storing), func(a, b PullRequestHead) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a.Repo), strings.ToLower(b.Repo)), strings.Compare(a.HeadSHA, b.HeadSHA))
+	})
+	return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
+		for _, head := range byCommit {
+			if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
+				return err
+			}
+		}
+		return lockUnfoundItemSources(ctx, tx, repos, numbers, sources...)
+	})
+}
+
 // RecordObservedTaskPullHead stores provider facts within the plan selection transaction. Where they
 // show another pull request than the one that the row credits to an issue, the row loses that issue
 // and broker appends the loss, so the transaction holds the owner of the row's issue. The caller
@@ -86,8 +110,11 @@ func RecordObservedTaskPullHead(ctx context.Context, tx pgx.Tx, broker *events.B
 	head.AttributionComplete = false
 	head.CheckedAt = nil
 	head.attributionCheck = nil
-	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
-	if err != nil {
+	var written headWritten
+	if err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) (err error) {
+		written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	// The import names this pull request and reads it by its number, so a result's commit read no
@@ -179,8 +206,24 @@ var ErrIssueNotLocked = errors.New("the write would tell an issue that its trans
 // RecordTaskPullAttribution records the binding's source while the selecting transaction holds the pull and issue locks.
 // It preserves the head's checked read and captured read inputs. The caller publishes the returned events after its commit.
 // locked are the issues whose locks the transaction took: an event for another one ends the write with ErrIssueNotLocked.
-func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, locked []string) ([]model.Event, error) {
-	left, found, err := headIssueBefore(ctx, tx, repo, number)
+func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, locked []string) (appended []model.Event, err error) {
+	owners := make([]store.Owner, len(locked))
+	for index, key := range locked {
+		owners[index] = store.IssueOwner(key)
+	}
+	err = store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) (err error) {
+		appended, err = recordTaskPullAttribution(ctx, tx, broker, repo, number, issue, owners)
+		return err
+	})
+	var changed *finalizationOwnersChanged
+	if errors.As(err, &changed) {
+		return nil, ErrIssueNotLocked
+	}
+	return appended, err
+}
+
+func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, held []store.Owner) ([]model.Event, error) {
+	left, found, _, err := headIssueBefore(ctx, tx, repo, number)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +238,7 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 		repo, number, issue, head.AttributionSource).Scan(&head.URL, &head.State); err != nil {
 		return nil, err
 	}
-	appended, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil, locked)
+	appended, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil, held)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +385,9 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 			state == "merged" && pull.State == "closed" && pull.Merged && pull.MergeCommitSHA != nil && *pull.MergeCommitSHA == merge) &&
 		pull.UpdatedAt != nil && !pull.UpdatedAt.Before(eventAt)
 	var repositoryObservation *string
+	var size pullSizeObservation
 	if matched {
+		size = pull.sizeObservation()
 		headRepo := pull.Head.Repo
 		switch {
 		case pull.headRepositoryDeleted:
@@ -378,7 +423,17 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 				verified_repository_event_at = case when $14 is not null then $11 else stored.verified_repository_event_at end,
 				verified_repository_pull_repository_id = case when $14 is not null then $3 else stored.verified_repository_pull_repository_id end,
 				verified_repository_pull_request_id = case when $14 is not null then $4 else stored.verified_repository_pull_request_id end,
-				task_repository_refresh_after = case when $14 is not null then null when $15 then 'infinity'::timestamptz else $16 end
+				task_repository_refresh_after = case when $14 is not null then null when $15 then 'infinity'::timestamptz else $16 end,
+				pull_created_at = coalesce(stored.pull_created_at, $23),
+				(file_counts, file_counts_head_sha, file_counts_base_ref, file_counts_read_at) = (
+					select observed.counts, observed.head, observed.base, observed.read_at
+					from (values
+						($21::bigint[], $8::text, $9::text, $22::timestamptz, true),
+						(stored.file_counts, stored.file_counts_head_sha, stored.file_counts_base_ref, stored.file_counts_read_at, false)
+					) as observed(counts, head, base, read_at, incoming)
+					where observed.counts is not null
+					order by ((observed.head, observed.base) = (stored.head_sha, stored.base_ref)) desc nulls last,
+						observed.read_at desc nulls last, observed.incoming desc limit 1)
 			where stored.repo = $1 and stored.number = $2
 			  and stored.pull_repository_id = $3 and stored.pull_request_id = $4
 			  and stored.issue_key = $7 and stored.head_sha = $8 and stored.base_ref = $9
@@ -389,7 +444,8 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 			  and exists (`+legacyTaskPullRepositorySubject+`)`,
 			row.Repo, row.Number, repositoryID, pullID, AttributionRuleVersion, now,
 			issue, head, base, merge, eventAt, checkedAt, factsAt,
-			repositoryObservation, refused, now.Add(2*r.tickInterval()), unreadMarks, previousOffer, state, branch)
+			repositoryObservation, refused, now.Add(2*r.tickInterval()), unreadMarks, previousOffer, state, branch,
+			size.Counts, pull.fileCountsReadAt, size.CreatedAt)
 		return err
 	})
 	return errors.Join(readErr, writeErr)

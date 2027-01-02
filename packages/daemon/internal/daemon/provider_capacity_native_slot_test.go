@@ -80,7 +80,7 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 	t.Cleanup(front.Close)
 	board.acceptProofsAt(front.URL)
 	cfg.DispatchURL = front.URL
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Native issue slots"}, nil)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": "Native issue slots"}, nil)
 	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]string{"repo": liveRepo}, nil)
 	client := typedPlanDispatchClient(t, cfg)
 	parent := createBlockersIssue(t, board.base, cfg.Project, "Parent with a native task wait", "", nil)
@@ -282,7 +282,7 @@ waitNotice:
 		var patch struct {
 			LastSeq int64 `json:"last_seq"`
 		}
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"blocked_by": blockers}, &patch)
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+parent, map[string]any{"blocked_by": blockers}, &patch)
 		if patch.LastSeq == 0 {
 			t.Fatal("Dispatch did not return the exact link write sequence")
 		}

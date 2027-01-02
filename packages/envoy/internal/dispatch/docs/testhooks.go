@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -776,7 +775,7 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	return nil
 }
 
-// SeededUpdateForTest is the update the seed of a new document stores for markdown: SeedText's
+// SeededUpdateForTest is the update the seed of a new document stores for markdown: PrepareSeed's
 // rendering and encoding (seedRendering, encodeDocumentTree), which an upload of a new document
 // appends as the document's one stored row. A seed draws its document's client id and every
 // block's id at random, so no two seeds of one markdown are equal byte for byte. The
@@ -1288,17 +1287,6 @@ func (seams *roundTripSeams) onRoundTrip(received, returned time.Time, applied b
 	seams.roundTripped(received, returned, outcome)
 }
 
-// kept for one release: one-source-ref-repair
-type oneSourceSeams struct {
-	held func(refs.OneSourceSeedBatch) time.Duration
-}
-
-func (seams *oneSourceSeams) onSeedBatch(batch refs.OneSourceSeedBatch, held *time.Duration) {
-	if seams.held != nil {
-		*held = seams.held(batch)
-	}
-}
-
 type awarenessWindows struct {
 	beforeWatch        func(room string, aw *awareness.Awareness)
 	beforeSnapshot     func(room string, aw *awareness.Awareness, entries []awarenessEntry)
@@ -1353,15 +1341,14 @@ func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) 
 	}
 }
 
-func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx, err error) (pgx.Tx, error) {
-	if err != nil || h == nil {
-		return tx, err
+func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx) error {
+	if h == nil {
+		return nil
 	}
 	if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName)); err != nil {
-		_ = tx.Rollback(ctx)
-		return nil, fmt.Errorf("name the settlement transaction: %w", err)
+		return fmt.Errorf("name the settlement transaction: %w", err)
 	}
-	return tx, nil
+	return nil
 }
 
 var (

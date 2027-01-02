@@ -1,5 +1,5 @@
 import type { Actor, DisplayTree } from "@legion/contracts";
-import { DisclosureButton } from "@legion/design/ui";
+import { DisclosureButton, Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -14,7 +14,7 @@ import {
 import { whoAmIQuery } from "../../api/queries";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { compactAgeWords } from "../../components/list/relative-time";
-import { unreadDotBg } from "../../theme/classes";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
@@ -22,7 +22,12 @@ import { DeletedBody } from "../refs/PostMarks";
 import { PlainText } from "../refs/plain-text";
 import type { PostDeletion } from "../refs/post-marks";
 import { EMPTY_CUT } from "../refs/task-comments";
-import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
+import {
+  CONVERSATION_WORD,
+  conversationOpens,
+  openRepliesCap,
+  repliesWords,
+} from "./foot-conversation";
 import { useFootReplySent } from "./held-foot-context";
 import { typingIn, useRepliesPlace } from "./replies-place";
 import { useRepliesChoice } from "./reply-choices";
@@ -147,35 +152,11 @@ function useFootOpen(
   return [choice === undefined ? state : { ...state, decided: true, open: choice }, choose];
 }
 
-function UnreadDot(): ReactNode {
-  return (
-    <span
-      aria-label="Unread"
-      className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-      data-foot-line-unread-mark=""
-      role="img"
-    />
-  );
-}
-
-function Chevron({ up }: { up: boolean }): ReactNode {
-  return (
-    <svg aria-hidden="true" className="size-3.5" fill="none" viewBox="0 0 16 16">
-      <path
-        d={up ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"}
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth="1.5"
-      />
-    </svg>
-  );
-}
-
 export function FootConversation({
   children,
   count,
   newest,
+  newestAbove = false,
   order,
   threadId,
   unread,
@@ -183,6 +164,9 @@ export function FootConversation({
   children: ReactNode;
   count: number;
   newest: FootReply;
+  /** The newest reply stands whole above the conversation, as a check-in's report does: closed,
+   *  the conversation then names itself and its count, not that reply a second time. */
+  newestAbove?: boolean;
   order: ThreadOrder;
   threadId: string;
   unread: boolean;
@@ -243,6 +227,10 @@ export function FootConversation({
               <span className={`min-w-0 flex-1 truncate text-xs font-medium ${pageMutedText}`}>
                 {repliesWords(count)}
               </span>
+            ) : newestAbove ? (
+              <span className="min-w-0 flex-1 truncate font-medium" data-foot-line-text="">
+                {CONVERSATION_WORD}
+              </span>
             ) : (
               <span className="min-w-0 flex-1 truncate" data-foot-line-text="">
                 <span className="font-medium">{mine ? "You" : names.label(newest.author)}</span>{" "}
@@ -273,7 +261,7 @@ export function FootConversation({
                   <span className="sr-only">, {repliesWords(count)}</span>
                 </>
               )}
-              <Chevron up={!open} />
+              <Icon name={open ? "chevron-down" : "chevron-up"} />
             </span>
           </DisclosureButton>
         </div>

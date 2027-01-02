@@ -100,6 +100,10 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "legion stop: no legion is registered for %s\n", cfg.Project)
 		return 1
 	}
+	if err := refuseUnidentified(entry); err != nil {
+		fmt.Fprintf(stderr, "legion stop: %s: %v\n", cfg.Project, err)
+		return 1
+	}
 
 	gone := !registry.Alive(entry)
 	if gone {
@@ -219,6 +223,13 @@ func printState(name, address string, body []byte, asJSON bool, stdout, stderr i
 
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
+	}
+	if hold := state.CapacityHold; hold != nil {
+		fmt.Fprintf(stdout, "provider capacity hold until %s: %d wakes and %d admissions held\n",
+			hold.Until.Format(time.RFC3339), hold.HeldWakes, hold.HeldAdmissions)
+		for _, refusal := range hold.Cause {
+			fmt.Fprintf(stdout, "  %s received HTTP %d at %s\n", terminalText(refusal.Claim), refusal.Status, refusal.At.Format(time.RFC3339))
+		}
 	}
 	for _, line := range repositoryLines(state.Repositories.Live) {
 		fmt.Fprintln(stdout, line)
@@ -864,6 +875,10 @@ func runStatus(ctx context.Context, team string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "legion status: %v\n", err)
 		return 1
 	}
+	if err := refuseUnidentified(entry); err != nil {
+		fmt.Fprintf(stderr, "legion %s: %v\n", team, err)
+		return 1
+	}
 	if !found || !registry.Alive(entry) {
 		fmt.Fprintf(stdout, "legion %s: not running\n", team)
 		return 0
@@ -916,6 +931,10 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
 		return 1
 	}
+	if err := refuseUnidentified(entry); err != nil {
+		fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		return 1
+	}
 	if registry.Alive(entry) {
 		if _, err := stopRegistered(ctx, entry); err != nil {
 			fmt.Fprintf(stderr, "legion restart: %v\n", err)
@@ -937,11 +956,14 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 	return 0
 }
 
-func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
-	// kept for one release: registry-legacy-process-identity
-	if entry.ProcessStart == "" {
-		return false, fmt.Errorf("pid %d belongs to a daemon of the previous release; stop it through its supervisor; legion stop signals no process", entry.PID)
+func refuseUnidentified(entry registry.Entry) error {
+	if !registry.Unidentified(entry) {
+		return nil
 	}
+	return fmt.Errorf("cannot check whether pid %d is this daemon, because the registry holds no start time for it; stop the daemon through its supervisor; legion signals no process and keeps the entry", entry.PID)
+}
+
+func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
 	want := control.Identity{Project: entry.Team, PID: entry.PID, ProcessStart: entry.ProcessStart, StateDir: entry.StateDir, Revision: entry.Revision}
 	if err := control.Stop(ctx, entry.Control, want); err != nil {
 		if !errors.Is(err, control.ErrNotAnswering) {

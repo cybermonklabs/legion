@@ -1085,6 +1085,58 @@ func TestPromptAfterTheLauncherDiedSaysThatACallCanBeMissing(t *testing.T) {
 	})
 }
 
+type leavesOut struct {
+	agentrun.Program
+	unanswered func() ([]journal.Call, error)
+}
+
+func (l leavesOut) Unanswered(string) ([]journal.Call, error) { return l.unanswered() }
+
+func TestACallThatTheProgramLeavesOutOfTheConversationIsNamedOnce(t *testing.T) {
+	t.Parallel()
+	ends := func(r *rig) {
+		r.crash()
+		r.launch()
+	}
+	for name, tc := range map[string]struct {
+		end        func(*rig)
+		unreadable error
+	}{
+		"the launcher died": {end: (*rig).dies},
+		"the program ended": {end: ends},
+		"the program ended, and nobody can read its conversation": {end: ends, unreadable: errors.New("the disk is full")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var open []journal.Call
+				r.wrap = func(program agentrun.Program) agentrun.Program {
+					return leavesOut{program, func() ([]journal.Call, error) { return open, tc.unreadable }}
+				}
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if runs++; runs == 1 {
+						open = []journal.Call{{ID: turn.Announce("send the report"), Title: "send the report"}}
+						return turn.Hold()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				synctest.Wait()
+				tc.end(r)
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "was interrupted")
+				if prompt := r.prompts()[1]; strings.Count(prompt, "- `send the report`") != 1 {
+					t.Fatalf("the prompt after the end is %q, want it to name the call without an answer once", prompt)
+				}
+			})
+		})
+	}
+}
+
 func TestInterruptedWorkIsStillOwedWhenTheLauncherDiesAfterATurnOfTheProgram(t *testing.T) {
 	t.Parallel()
 	for name, sameKey := range map[string]bool{"in a new run": false, "in the same run": true} {
@@ -1290,6 +1342,32 @@ func TestTheOpenCallsOfASubagentAreNotTheAgents(t *testing.T) {
 		wantPrompts(t, r, "Do it.", "show no answer for these tool calls")
 		if prompt := r.prompts()[1]; strings.Count(prompt, "\n- `") != 1 || !strings.Contains(prompt, "- `explore`") {
 			t.Errorf("the prompt is %q, want it to name only the agent's own call", prompt)
+		}
+	})
+}
+
+func TestTheWaitForASubagentIsNamedAfterTheProgramDied(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		runs := 0
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if runs++; runs > 1 {
+				return agentruntest.Outcome{}
+			}
+			turn.Return(turn.Delegate("read the log", nil), "completed")
+			turn.Delegate("watch the log", map[string]any{"is_backgrounded": true})
+			turn.Delegate("look for the cause", nil)
+			return turn.Hold()
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		r.crash()
+		r.launch()
+		wantPrompts(t, r, "Do it.", "show no answer for these tool calls")
+		if prompt := r.prompts()[1]; strings.Count(prompt, "\n- `") != 1 || !strings.Contains(prompt, "- `look for the cause`") {
+			t.Errorf("the prompt is %q, want it to name only the call that still waited for its subagent", prompt)
 		}
 	})
 }

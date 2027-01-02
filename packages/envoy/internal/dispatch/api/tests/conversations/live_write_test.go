@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
@@ -50,7 +49,10 @@ func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
 	waitForDocumentUpdate(t, f.persistence)
 	peer.Barrier(t)
 	joinSettlement := f.startArmedSettlement(t)
-	f.waitForLockWaiter(t)
+	testwait.Until(t, "the settlement to wait for the held edit (the steps that wait for the issue)", func() (int, bool) {
+		givingWay, placed := f.database.Pool.StepsWaitingForOwnerForTest(store.IssueOwner(f.issue.Key))
+		return givingWay + placed, givingWay+placed > 0
+	})
 	f.docs.ScheduleSettlement(f.issue.PrimaryArtifactID)
 	apitest.CloseTestGate(f.failure.releaseBeforeApply)
 	waitForPostApply(t, f.failure)
@@ -354,7 +356,7 @@ func (f *heldWriteFixture) startFailingEdit(t *testing.T) <-chan *httptest.Respo
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		responses <- apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.issue.PrimaryArtifactID+"/edits", map[string]any{
+		responses <- apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": apitest.SessionActor(),
 		})
 	}()
@@ -526,20 +528,6 @@ func (f *heldWriteFixture) durableText(t *testing.T) string {
 	return apitest.RenderDocument(t, document)
 }
 
-func (f *heldWriteFixture) waitForLockWaiter(t *testing.T) {
-	t.Helper()
-	testwait.Until(t, "a request queued behind the held transaction (the sessions of this database last read waiting on a lock)", func() (int, bool) {
-		var waiting int
-		if err := f.probe.QueryRow(context.Background(), `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+`
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("inspect database locks: %v", err)
-		}
-		return waiting, waiting > 0
-	})
-}
-
 type recordingVersionedStore struct {
 	*docs.PgVersioned
 	updates chan struct{}
@@ -620,14 +608,15 @@ func (d *postApplyFailureDocs) ApplyOps(ctx context.Context, artifactID string, 
 	return applied, errors.New("forced post-apply failure")
 }
 
-func (d *postApplyFailureDocs) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replacement string, actor model.Actor) error {
+func (d *postApplyFailureDocs) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replacement string, actor model.Actor) (docs.AcceptedSuggestion, error) {
 	d.waitBeforeApply()
-	if err := d.API.AcceptSuggestion(ctx, artifactID, commentID, markID, replacement, actor); err != nil {
-		return err
+	accepted, err := d.API.AcceptSuggestion(ctx, artifactID, commentID, markID, replacement, actor)
+	if err != nil {
+		return docs.AcceptedSuggestion{}, err
 	}
 	close(d.applied)
 	<-d.release
-	return errors.New("forced post-apply failure")
+	return accepted, errors.New("forced post-apply failure")
 }
 
 func (d *postApplyFailureDocs) ProjectMark(ctx context.Context, artifactID, markID string, record docs.MarkRecord, actor model.Actor) error {

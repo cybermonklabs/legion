@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "claim": {
+      "$ref": "#/components/schemas/TimelineClaimTask"
+    },
     "done": {
       "description": "Completion when task progress is known. A done task can have no visible completion time.",
       "type": "boolean"
@@ -48,6 +51,16 @@
     "label": {
       "type": "string"
     },
+    "large_pull_request": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/LargePullSign"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "needs": {
       "items": {
         "type": "string"
@@ -66,7 +79,24 @@
       },
       "type": "array"
     },
+    "sent_back": {
+      "description": "Number of failed tests or reviews that sent this task back. A native check counts against its recorded failure targets. A positional check counts against its own task. A separate check task keeps the run on its own row. Null means the count was not read, as on a child task.",
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "slow_first_run_hours": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
     "task_state_known": {
+      "type": "boolean"
+    },
+    "under_way": {
+      "description": "Whether the task is under way: it is not done, and one of its runs past planning began. A check-in report gives each such task a line.",
       "type": "boolean"
     }
   },
@@ -77,8 +107,12 @@
     "needs",
     "in_plan",
     "done_at",
+    "under_way",
     "runs",
-    "outputs"
+    "outputs",
+    "large_pull_request",
+    "slow_first_run_hours",
+    "sent_back"
   ],
   "type": "object"
 }

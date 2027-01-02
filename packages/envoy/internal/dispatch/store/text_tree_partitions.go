@@ -26,8 +26,8 @@ const TextTreePartitionLockKey int64 = 0x5454524550415254
 const (
 	// textTreeEnsureLockTimeout bounds each lock an ensure waits for: the advisory lock another
 	// ensure holds, and SHARE UPDATE EXCLUSIVE on text_trees for its ATTACH, which a retention's
-	// detach or FINALIZE in another process holds for at most textTreeDetachStatementTimeout. A
-	// step-off boot and envoy-dispatch migrate try again after it (cmd/dispatch).
+	// detach or FINALIZE in another process holds for at most textTreeDetachStatementTimeout.
+	// envoy-dispatch migrate tries again after it (cmd/dispatch).
 	textTreeEnsureLockTimeout = 500 * time.Millisecond
 	// textTreeDetachStatementTimeout and textTreeDetachLockTimeout are the statement_timeout and the
 	// lock_timeout of the retention's and the repairs' DETACH ... CONCURRENTLY and FINALIZE
@@ -38,7 +38,7 @@ const (
 	// that read the partition by name, FINALIZE behind every older snapshot in the database, and
 	// FINALIZE ACCESS EXCLUSIVE on the pending partition too - which holds back an ensure's ATTACH
 	// and its make under the partition key; those time out at textTreeEnsureLockTimeout and are tried
-	// again, by a step-off boot or envoy-dispatch migrate for a minute. No read or store waits on
+	// again, by envoy-dispatch migrate for a minute. No read or store waits on
 	// them: the read of the partitions opens no partition (TextTreePartitions). So they wait long,
 	// and the lock timeout is set explicitly so a pool's own lock_timeout cannot cut a wait shorter:
 	// a 2 s one made a detach beside a reader of a few seconds fail and leave the partition pending.
@@ -47,17 +47,17 @@ const (
 	// lock of text_trees or of the partition, and the wait for older transactions, a ShareLock on
 	// each one's virtualxid (pg_locks shows FINALIZE behind an old snapshot so on PostgreSQL 18.6,
 	// wait event Lock/virtualxid, and lock_timeout ends it with 55P03). So each single wait ends at
-	// the 14 s lock timeout with 55P03, which a step-off boot or envoy-dispatch migrate tries again
+	// the 14 s lock timeout with 55P03, which envoy-dispatch migrate tries again
 	// within its window and the fill and retention on their next pass. Besides their waits the two
 	// statements do catalog work only, so the statement timeout is long, 55 s, under the 60 s window
-	// in which a step-off boot or envoy-dispatch migrate tries its ensure again: it ends a statement
+	// in which envoy-dispatch migrate tries its ensure again: it ends a statement
 	// stuck in its own catalog work, or a rare chain of four or more lock waits, each ending just
 	// under 14 s, that together pass 55 s, with 57014, which no caller tries again, since a statement
 	// timeout can be a genuinely slow statement; the next fill pass repairs a partition left pending
 	// that way. At 15 s it ended a FINALIZE that had waited 2 s for text_trees during its wait for an
-	// old transaction, with 57014, and the boot gave up with most of its window left. A detach or
+	// old transaction, with 57014, and the run gave up with most of its window left. A detach or
 	// FINALIZE that times out leaves the partition pending, which the next fill or retention pass, or
-	// the next try of a step-off boot or envoy-dispatch migrate, finishes.
+	// the next try of envoy-dispatch migrate, finishes.
 	textTreeDetachStatementTimeout = 55 * time.Second
 	textTreeDetachLockTimeout      = 14 * time.Second
 	// textTreeDropLockTimeout bounds the guarded drop's wait for ACCESS EXCLUSIVE on the table it
@@ -263,7 +263,7 @@ func ensureTextTreePartition(ctx context.Context, pool *Pool, version int) error
 			pool.textTreeVersions().add(version)
 			return nil
 		case errors.As(err, new(textTreePendingError)):
-			return fmt.Errorf("make the partition of display tree version %d: %w: envoy-dispatch migrate, a step-off boot or the display tree fill finishes its detach", version, err)
+			return fmt.Errorf("make the partition of display tree version %d: %w: envoy-dispatch migrate or the display tree fill finishes its detach", version, err)
 		case errors.Is(err, errTextTreeNameHeld):
 			if _, err := guardedDropTextTreePartition(ctx, pool, name); err != nil {
 				return fmt.Errorf("make the partition of display tree version %d: drop the standalone table %s that holds its name: %w", version, name, err)

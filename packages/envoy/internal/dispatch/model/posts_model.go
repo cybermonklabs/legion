@@ -15,17 +15,6 @@ import (
 // them, and one that is not published yet still goes to its owner's topic and to no role.
 const RoleUndeliveredEventType = "role.undelivered"
 
-// SystemMessage is a comment Dispatch itself writes on an issue, as one of its own system actors
-// (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
-// that a post made again writes no second comment, IssueKey the issue it is posted on, and Body
-// its markdown. Dispatch's outbox posts the comment about the events that an older build noted as
-// undelivered to a role with it.
-type SystemMessage struct {
-	ID       string
-	IssueKey string
-	Body     string
-}
-
 // RoleUndeliveredCopyGone is the reason (RoleUndeliveredEventPayload.Reason) of a role.undelivered
 // event whose expired copy the stream no longer held: the builds that wrote these events kept the
 // stored copy again and not the event, so they had nothing to keep again. The other reason that a

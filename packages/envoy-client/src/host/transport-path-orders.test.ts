@@ -108,6 +108,7 @@ async function brokenRules(seed: number): Promise<string[]> {
   };
 
   const controller = createTransportPath({
+    onPath: () => undefined,
     context: {},
     capabilities: NATIVE_CAPABLE,
     servers: PATH_SERVERS,

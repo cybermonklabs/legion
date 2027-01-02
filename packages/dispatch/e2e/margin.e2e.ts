@@ -31,6 +31,7 @@ import {
   marginCard,
   markSpan,
   needsYouCards,
+  openedThreadCard,
   selectEditorText,
   setSheet,
 } from "./editor";
@@ -38,6 +39,7 @@ import { nextFrames } from "./frames";
 import { openView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
+import { collapsedMarginThread } from "./reference-surfaces";
 import { setCommentAuthorService } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -420,18 +422,12 @@ test("accepting a suggestion changes the text in both browsers and names a versi
       throw new Error("The accepted suggestion has no anchor.");
     }
 
+    const accept = marginCard(alicePage, accepted.id).getByRole("button", {
+      name: "Accept suggestion",
+    });
+    await accept.click();
+    await expect(accept).toHaveCount(0);
     await navigateInApp(alicePage, `/issues/${issue.key}/conversation`);
-    await alicePage
-      .locator(`[data-turn="comment:${accepted.id}"]`)
-      .getByTestId(`margin-comment-${accepted.id}`)
-      .getByRole("button", { name: "Accept suggestion" })
-      .click();
-    await expect(
-      alicePage
-        .locator(`[data-turn="comment:${accepted.id}"]`)
-        .getByTestId(`margin-comment-${accepted.id}`)
-        .getByRole("button", { name: "Accept suggestion" })
-    ).toHaveCount(0);
     await conversationFilter(alicePage, "Open").click();
     await expect(alicePage.locator(`[data-turn="comment:${accepted.id}"]`)).toHaveCount(0);
     await conversationFilter(alicePage, "Closed").click();
@@ -1394,10 +1390,12 @@ for (const { name, press } of [
       await page.routeWebSocket(isLiveSocketUrl, (route) =>
         route.close({ code: 1011, reason: "this row reads no live event" })
       );
+      const transport = await documentTransport(page);
       await page.goto(`/issues/${issue.key}/spec`);
       const card = marginCard(page, suggestion.id);
       const accept = card.getByRole("button", { name: "Accept suggestion" });
       await expect(accept).toBeVisible();
+      transport.holdServerFrames(() => true);
       await rejectSuggestion(suggestion.id, { login: "bob" });
 
       await press(accept);
@@ -1460,6 +1458,7 @@ for (const { decided, name, place } of [
       await page.routeWebSocket(isLiveSocketUrl, (route) =>
         route.close({ code: 1011, reason: "this row reads no live event" })
       );
+      const transport = await documentTransport(page);
       if (!decided) {
         await page.route(`**/api/v*/comments/${suggestion.id}/accept`, async (route) => {
           await refusal.promise;
@@ -1484,7 +1483,10 @@ for (const { decided, name, place } of [
         .press("Enter");
       const resolved = page.getByRole("region", { name: "Resolved" });
       await expect(marginCard(page, done.id)).toBeVisible();
-      if (decided) await rejectSuggestion(suggestion.id, { login: "bob" });
+      if (decided) {
+        transport.holdServerFrames(() => true);
+        await rejectSuggestion(suggestion.id, { login: "bob" });
+      }
 
       await accept.focus();
       await page.keyboard.press("Enter");
@@ -1506,3 +1508,93 @@ for (const { decided, name, place } of [
     }
   });
 }
+
+// SLOW(>=2s): a suggestion and twelve replies seeded, its document opened, and its card opened.
+test("an Accept refused on an opened card longer than the window is said in the window, under the words it changes @phone", async ({
+  browser,
+}, testInfo) => {
+  const project = testInfo.project.name;
+  await createProject({ key: "SUGG", name: "Suggestion cards" });
+  const issue = await createIssue({
+    project: "SUGG",
+    spec: initialMarkdown,
+    title: "A long thread",
+  });
+  const suggestion = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Red is the colour that the rest of the plan uses.",
+    suggestion: { replace_with: "red" },
+  });
+  for (let reply = 1; reply <= 12; reply += 1) {
+    await createComment(
+      issue.key,
+      {
+        body: `Reply ${reply}: the colour of the fox matters to the chapter after this one, so read the whole sentence again before you decide.`,
+        reply_to: suggestion.id,
+      },
+      { login: "bob" }
+    );
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    if (project !== "iphone") await page.setViewportSize({ height: 720, width: 1440 });
+    await page.routeWebSocket(isLiveSocketUrl, (route) =>
+      route.close({ code: 1011, reason: "this row reads no live event" })
+    );
+    const refusalWords =
+      "You may not accept this suggestion. Only the people who own this document decide on its changes, so ask one of them to accept it or to give you that right.";
+    await page.route(`**/api/v*/comments/${suggestion.id}/accept`, (route) =>
+      route.fulfill({ json: { code: "FORBIDDEN", error: refusalWords }, status: 403 })
+    );
+    await page.goto(`/issues/${issue.key}/spec`);
+    await (await collapsedMarginThread(page, project, suggestion.id)).locator("del").click();
+    const card = openedThreadCard(page, project, suggestion.id);
+    const replies = card.getByRole("list", { name: "Replies" }).getByRole("listitem");
+    await expect(replies).toHaveCount(12);
+    const accept = card.getByRole("button", { name: "Accept suggestion" });
+    await accept.scrollIntoViewIfNeeded();
+    await expect(accept).toBeInViewport({ ratio: 1 });
+    await expect(replies.last(), "the end of the card is below the window").not.toBeInViewport();
+
+    await accept.click();
+
+    const refusal = card.getByRole("alert");
+    const words = refusal.getByText(refusalWords, { exact: true });
+    await expect(words).toBeVisible();
+    if (project === "iphone") {
+      const lines = await words.evaluate((text) =>
+        Math.round(
+          text.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(text).lineHeight)
+        )
+      );
+      expect(lines, "the refusal takes three lines on the phone").toBeGreaterThanOrEqual(3);
+    }
+    const changed = card.locator("ins");
+    await expect(refusal, "the refusal is in the window").toBeInViewport({ ratio: 1 });
+    await expect(card.locator("del"), "the words it changes are in the window").toBeInViewport({
+      ratio: 1,
+    });
+    await expect(changed, "the words it changes are in the window").toBeInViewport({ ratio: 1 });
+    const box = async (part: Locator) => {
+      const drawn = await part.boundingBox();
+      if (drawn === null) throw new Error("a part of the card is not drawn");
+      return drawn;
+    };
+    const refusalBox = await box(refusal);
+    const changedBox = await box(changed);
+    expect(refusalBox.y, "the refusal stands under the words it changes").toBeGreaterThanOrEqual(
+      changedBox.y + changedBox.height
+    );
+    const refusalEnd = refusalBox.y + refusalBox.height;
+    const reason = card.getByText("Red is the colour that the rest of the plan uses.");
+    expect(refusalEnd, "the refusal stands above the reason").toBeLessThanOrEqual(
+      (await box(reason)).y
+    );
+    expect(refusalEnd, "the refusal stands above the replies").toBeLessThanOrEqual(
+      (await box(replies.first())).y
+    );
+  } finally {
+    await alice.close();
+  }
+});

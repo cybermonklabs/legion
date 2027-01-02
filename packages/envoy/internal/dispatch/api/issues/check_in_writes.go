@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -104,7 +106,7 @@ var issueParts = []issuePart{
 }
 
 func (s *Server) keyedIssuePart(part issuePart) core.KeyedRoute {
-	return core.KeyedRoute{ReadsRow: func(w http.ResponseWriter, r *http.Request) bool {
+	route := core.KeyedRoute{ReadsRow: func(w http.ResponseWriter, r *http.Request) bool {
 		refused := &core.ReplayedRefusal{ResponseWriter: w}
 		caller, _, ok := s.AdmittedCaller(refused, r)
 		if !ok {
@@ -130,6 +132,10 @@ func (s *Server) keyedIssuePart(part issuePart) core.KeyedRoute {
 		}
 		return judged, true
 	})
+	if part.member == "milestones" {
+		return route.WithReplyVersion("milestone-waits-v1")
+	}
+	return route
 }
 
 func (s *Server) keptCheckInSeen(ctx context.Context, stored []byte) ([]byte, error) {
@@ -145,7 +151,7 @@ func (s *Server) keptCheckInSeen(ctx context.Context, stored []byte) ([]byte, er
 	if err := json.Unmarshal(checkIn, &view); err != nil {
 		return nil, fmt.Errorf("decode a kept check-in: %w", err)
 	}
-	if view.SessionTitle == "" {
+	if view.SessionTitle == "" && !core.NamesDaemonSession(view.SessionID) {
 		return stored, nil
 	}
 	judged := stored
@@ -154,13 +160,27 @@ func (s *Server) keptCheckInSeen(ctx context.Context, stored []byte) ([]byte, er
 		if err != nil {
 			return err
 		}
-		seen, err := s.ProjectVisibleSessions(ctx, tx, []string{view.SessionID}, viewer)
-		if err != nil {
-			return err
+		blank := func(member string) {
+			if start, end, held := core.TopLevelMember(checkIn, member); held {
+				checkIn = slices.Concat(checkIn[:start], []byte(`""`), checkIn[end:])
+			}
 		}
-		if titleStart, titleEnd, held := core.TopLevelMember(checkIn, "session_title"); held && !seen[view.SessionID] {
-			judged = slices.Concat(stored[:start+titleStart], []byte(`""`), stored[start+titleEnd:])
+		if visibleCheckInSessionID(viewer, view.SessionID) != view.SessionID {
+			blank("session_id")
+		} else {
+			if view.SessionTitle == "" {
+				return nil
+			}
+			seen, err := s.ProjectVisibleSessions(ctx, tx, []string{view.SessionID}, viewer)
+			if err != nil {
+				return err
+			}
+			if seen[view.SessionID] {
+				return nil
+			}
 		}
+		blank("session_title")
+		judged = slices.Concat(stored[:start], checkIn, bytes.TrimRight(stored[end:], " \t\r\n"))
 		return nil
 	})
 	if errors.Is(err, core.ErrNoRequestViewer) {
@@ -498,9 +518,7 @@ func insertCheckIn(ctx context.Context, tx pgx.Tx, row checkins.Row, now time.Ti
 		row.IssueKey, row.ThreadID, row.OwnerLogin, row.SessionID, row.Prompt, row.IntervalHours, row.State, now).Scan(&id); err != nil {
 		return checkins.Row{}, fmt.Errorf("turn on a check-in on thread %s: %w", row.ThreadID, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through)
-		values (user_threads_login($1), $2, 'comment', (select project_key from issues where key = $3), $3, clock_timestamp())
-		on conflict (login, thread_id) do nothing`, row.OwnerLogin, row.ThreadID, row.IssueKey); err != nil {
+	if err := marks.JoinThread(ctx, tx, row.OwnerLogin, row.ThreadID, row.IssueKey); err != nil {
 		return checkins.Row{}, fmt.Errorf("record %s's place in thread %s: %w", row.OwnerLogin, row.ThreadID, err)
 	}
 	return checkins.LoadForUpdate(ctx, tx, id)

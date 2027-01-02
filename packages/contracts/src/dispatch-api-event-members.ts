@@ -48,6 +48,8 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "document.retired": true,
   "github_repository.invalidated": true,
   "handoff.recorded": true,
+  "issue.claim_plan_changed": true,
+  "issue.claim_step_changed": true,
   "issue.claimed": true,
   "issue.closed": true,
   "issue.created": true,

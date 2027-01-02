@@ -66,7 +66,6 @@ func newBroadcastAccessRigOn(t *testing.T, database *store.Store, intercepts ...
 		apitest.SeedExec(t, database, "tie "+session.id+" to "+session.person,
 			`insert into session_owners (session_id, login) values ($1, $2)`, session.id, session.person)
 	}
-	apitest.SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	return rig
 }
 
@@ -189,7 +188,7 @@ func TestABroadcastShowsOnlyTheCopiesItsReaderSees(t *testing.T) {
 func TestTheBroadcastListAsksWhoMayReadACopyOnce(t *testing.T) {
 	t.Parallel()
 	rig := newBroadcastAccessRig(t)
-	const broadcasts, agents, limit = 4, 2, 1
+	const broadcasts, agents, limit = 4, 2, 2
 	for range broadcasts {
 		if sent := rig.send(t, apitest.BrokerTestPerson, uuid.NewString(), "Report your state.", "planner", "vaulted"); sent.Code != http.StatusCreated {
 			t.Fatalf("send: status=%d body=%s", sent.Code, sent.Body.String())
@@ -209,7 +208,7 @@ func TestTheBroadcastListAsksWhoMayReadACopyOnce(t *testing.T) {
 			}
 		}
 		if asked != want {
-			t.Errorf("%s asks who may read a copy %v times for %d broadcasts to %d agents, want %v", []string{"a page of one", "the total"}[at], asked, broadcasts, agents, want)
+			t.Errorf("%s asks who may read a copy %v times for %d broadcasts to %d agents, want %v", []string{"a page", "the total"}[at], asked, broadcasts, agents, want)
 		}
 	}
 }

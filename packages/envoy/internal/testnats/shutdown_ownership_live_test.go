@@ -27,7 +27,9 @@ func TestACleanupCutoffRetainsTheShutdownAndStore(t *testing.T) {
 		name     string
 		inMemory bool
 		start    func(testing.TB) (*Server, string)
-	}{{"disk", false, Start}, {"memory", true, StartOnMemoryFilesystem}}
+	}{{"disk", false, Start}, {"memory", true, StartOnMemoryFilesystem}, {"memory with a configuration", true, func(t testing.TB) (*Server, string) {
+		return StartConfig(t, ownConfig, []string{"-js"}, false, inMemory)
+	}}}
 	for _, start := range starts {
 		for _, mode := range []string{"stop", "lame-duck"} {
 			for _, phase := range []string{"shutdown", "wait"} {

@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "exact": {
+      "type": "boolean"
+    },
+    "number": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "number",
+    "exact"
+  ],
+  "type": "object"
+}

@@ -536,7 +536,13 @@ async function seedCheckInVisit(issue: string): Promise<Visit> {
       const pane = inboxPane(page);
       await selectRow(page, currentRow);
       const card = pane.locator(`[data-inbox-thread-card="${thread}"]`);
-      await expect(card.locator("[data-check-in-foot-line]").getByRole("button")).toBeVisible();
+      // The schedule moved from the footer to the pane head, and both builds expose it as a button.
+      await card.getByRole("button", { name: /^(Next check-in|Check-in due) /u }).click();
+      const schedule = page.getByRole("menu", { exact: true, name: "Check-in" });
+      await expect(
+        schedule.getByRole("menuitemradio", { checked: true, exact: true, name: "Every 2 hours" })
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
       const reminder = card.locator("[data-check-in-line]");
       await reminder.getByRole("button").click();
       await expect(reminder.locator("[data-check-in-reminder]")).toBeVisible();
@@ -584,6 +590,7 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const deliveryPage = hasChunk(dist, "DeliveryPage");
+  const priorityIssuesPage = hasChunk(dist, "PriorityIssuesPage");
   const machinesPage = hasChunk(dist, "MachinesPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
@@ -929,6 +936,19 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: `/priorities/${seed.priority}`,
     },
     {
+      route: "/priority-issues",
+      shows: (page) =>
+        priorityIssuesPage
+          ? [
+              heading(page, "Priority issues"),
+              page
+                .getByRole("table", { exact: true, name: "Priority issues list" })
+                .or(page.getByRole("region", { exact: true, name: "Priority issues empty state" })),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/priority-issues",
+    },
+    {
       route: "/projects/:key",
       shows: (page) => [
         heading(page, "Core"),
@@ -1225,7 +1245,7 @@ function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
   console.log(said);
 }
 
-const rumForwardPath = "/api/v2/rum/forward";
+const rumForwardPath = "/api/internal/rum/forward";
 
 const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
 
@@ -1347,7 +1367,9 @@ async function walk(
   await context.route(
     (url) =>
       url.origin !== dashboardOrigin &&
-      (url.pathname.startsWith("/api/v2/rum") || url.hostname.startsWith("browser-intake-")),
+      (url.pathname === rumForwardPath ||
+        url.pathname.startsWith("/api/v2/rum") ||
+        url.hostname.startsWith("browser-intake-")),
     (route) => {
       offOriginRum.add(new URL(route.request().url()).origin);
       return route.abort();

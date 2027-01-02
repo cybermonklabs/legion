@@ -79,11 +79,12 @@ The person opens Dispatch's **Machine login** page (`/credentials/machine`), typ
 Whatever is ticked, the session writes in Dispatch and works on Envoy as its own session within its person's projects; `person` adds acting as the person.
 A session that needs the `p0` scope asks for it at sign-in (`--scope person,p0`).
 The sign-in holds `p0` only if the person selects **Set P0**, which starts clear.
-A sign-in cannot ask for `settings`: a session that changes settings uses a personal token holding it, or is its project's registered Legion controller writing one of the four project settings listed under `dispatch config` below.
+A sign-in cannot ask for `settings`: a session that changes settings uses a personal token holding it, or is its project's registered Legion controller writing one of the three project settings listed under `dispatch config` below.
 A registered Legion controller can [make work P0 in its own project](/legion/dispatch/issues-and-projects/#priority) with a broker credential that proves its session.
 It does not need the `p0` scope.
 Dispatch binds a controller for P0 only when its project's daemon, running under `dispatch_token_broker` with `controller_p0` on, publishes the controller's session.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
+Without `--scope` the command makes a [machine login](/legion/broker/concepts/#machine-login), and a session under one works on no private project.
 A sign-in made with `dispatch login` does not hold `approve`, enroll a session at the secrets broker or read any secret.
 Each session of the machine then sets `AGENT_SECRETS_MACHINE_IDENTITY=device-login` beside `AGENT_SECRETS_URL`, and reads no token.
 A sign-in's scopes never change, so a session that later needs another scope, `p0` among them, needs a new sign-in.
@@ -159,7 +160,7 @@ It lists tasks after their prerequisites, groups cycles, and marks unscheduled t
 | Priorities | `dispatch priorities` lists every live priority the deployment works towards, in rank order, with the work under each — its open issues by status, how many are claimed, their open asks, what closed in the last seven days, and when anything under it last moved — then the two faults: the work in flight under no priority and the work under a priority parked in backlog or icebox. `--project <KEY>`, repeated, narrows the counts and both lists to those projects. A priority belongs to no project, so this reads the whole deployment, and the id each row names is what `--advance` takes. |
 | Projects | `dispatch project` creates a project from a key and a name; a key that is already taken is refused. `--default-assignee <email>` names the person the project's unowned work lands on, and without it the project takes the person creating it, else the person the agent acts for; an agent that acts for nobody must name one. `dispatch projects` lists every project's key and name, and adds `proven sessions on` to a project whose proven-sessions setting is on. `dispatch config set proven-sessions true --project <KEY>` enables proven sessions. Only a Legion daemon's own broker token can publish role holders: the project's daemon, or another project's daemon on a token that names its own project. A stored holder grants no authority without that proof. An agent must also use its own session credential for Dispatch to count its role on a child status change, on a new child under a priority-zero parent without the `p0` scope, or on a result. Only the project's rollout issue turns the setting on, once the project's daemon and pods use tokens of their own. Until then, enabling it refuses shared-token role-holder publications and records shared-token results without a role. After all Dispatch replicas have the update, restart the project's Legion daemon with its own broker token. Wait for its boot publications to record proof for live holders before enabling the setting. `dispatch config unset proven-sessions --project <KEY>` turns it off. Both need the `settings` scope, which the shared token and a pod's token do not hold, or the project's registered Legion controller on a broker credential that proves its session, which Dispatch registers only when the project's daemon, running under `dispatch_token_broker`, publishes it. |
 | Asks | `dispatch ask` opens one. `dispatch edit-ask` rewords an open one. `dispatch resolve-ask` retracts or resolves one; an approval request is closed only by the session that asked for it or by a credential holding the person scope, and any other session is refused `403 NOT_AUTHOR`. A reword or a close of another session's ask made with a credential holding the person scope, other than a person's pod's token, is recorded in the name of the person the credential names, as an answer is; one of the session's own ask is recorded as the session. `dispatch answer --ask <id> --edited-at <time\|null>` answers an open one in the name of the person the credential names, with `--option <label>`, repeated for a multi-select ask, `--text-file <path>`, or both. `--edited-at` is the time the ask's `Edited:` line in `dispatch read` shows, or `null` for an ask with no such line; Dispatch refuses the answer with `409 ASK_EDITED` when the ask changed since, and records nothing. The credential must hold the person scope. An approval request is refused: the person reviews the document on its page in Dispatch. `dispatch follow --ask <id>` follows an ask's thread and `dispatch unfollow --ask <id>` leaves it; `--comment <id>` in place of `--ask` does the same for a comment thread. `dispatch open-asks` lists open asks. `dispatch answers` lists, in full and newest first, every answer, comment and message a person wrote to the session in the last 72 hours. |
-| Comments | `dispatch comment` comments on a document or replies in a thread. Use `--mention-person <login>` or `--mention person:<login>` to put the thread in a person's Inbox. Use their lowercase email login, such as `bob@example.com`. Use `--mention-role <name>` or `--mention role:<name>` to deliver a comment to the session that holds a role. Use `--mention session:<id>` to deliver a comment to a specific session. Repeat these flags to name several targets, but do not repeat a target. People do not count toward the agent delivery limit. `dispatch suggest` proposes replacement text; `dispatch accept-suggestion` writes a suggestion's replacement into its document as a new version, and `dispatch reject-suggestion` takes the suggestion out of it. `dispatch edit-comment` replaces the body of a comment the agent wrote, and `dispatch delete-comment` withdraws one; [the command reference](/legion/dispatch/reference/tools/) states what each does. `dispatch resolve-comment` resolves a thread, and `dispatch reopen-comment` reopens a resolved one. |
+| Comments | `dispatch comment` comments on a document or replies in a thread. Use `--mention-person <login>` or `--mention person:<login>` to put the thread in a person's Inbox. Use their lowercase email login, such as `bob@example.com`. Use `--mention-role <name>` or `--mention role:<name>` to deliver a comment to the session that holds a role. Use `--mention session:<id>` to deliver a comment to a specific session. Repeat these flags to name several targets, but do not repeat a target. People do not count toward the agent delivery limit. `dispatch suggest` proposes replacement text; `dispatch accept-suggestion` writes a suggestion's replacement into its document as a new version and prints the changed sentence and the version from before, and `dispatch reject-suggestion` takes the suggestion out of it. `dispatch edit-comment` replaces the body of a comment the agent wrote, and `dispatch delete-comment` withdraws one; [the command reference](/legion/dispatch/reference/tools/) states what each does. `dispatch resolve-comment` resolves a thread, and `dispatch reopen-comment` reopens a resolved one. |
 | Messages | `dispatch message` posts a message or replies to one. `dispatch edit-message` replaces the body of an issue message the agent wrote, and `dispatch delete-message` withdraws one; [the command reference](/legion/dispatch/reference/tools/) states what each does. |
 | Documents | `dispatch doc-read` reads a document, or the text of an uploaded file; with `--blocks` it lists the document's block ids, tokens and table rows that `dispatch doc-edit` addresses. `dispatch doc-edit` edits one in place. `dispatch artifact` uploads a file or a new document. `dispatch artifact-rename` corrects a document's name, and keeps its slug and its `dispatch://` reference. `dispatch request-approval` asks a person to approve a document. `dispatch artifact-delete` removes, for good, a document of an open issue that nobody wrote in, nothing points at and nothing links to; only a person's credential removes one (a session's is refused `403 OAUTH_SCOPE_REQUIRED`). A document an earlier Dispatch marked deleted is answered `204` and left as it is. Any other document is refused, saying why: a closed issue's with `409 ISSUE_CLOSED`, a project's with `400 ARTIFACT_PROJECT_DOCUMENT`, and every other with `409 ARTIFACT_NOT_UNTOUCHED`. This Dispatch does not restore documents yet: `dispatch artifact-restore` is refused `409 RESTORE_NOT_AVAILABLE`. |
 | Reading | `dispatch read` reads an issue, ask, comment, message, or document summary; an issue read lists the issue's last 10 events, `--events N` the last N, and `--all-events` every one. Its References and Referenced by list every link set on purpose to or from the issue, and at most the 50 newest mentions each way. Referenced by also lists each risk and each lens that ends at a part of the issue, such as a check of its Verification document, with the address of that part after `at`. Where there are more mentions, the section's last line gives their count and the command that lists the rest, 100 at a time: `dispatch read --issue <KEY> --references in\|out --offset N`. A comment or message read prints a line for each delivery attempt that failed: its target, its reason, and when Dispatch first tried it and gave up, in UTC. Where a later attempt to the same target did not fail, it prints the state of the newest one too. `--history`, with a `--ref` naming one comment or message, lists the bodies an edit of that post replaced; a delete writes an entry of its own, and a deleted post's entries carry no body ([the command reference](/legion/dispatch/reference/tools/)). `dispatch search` searches the issues, documents, comments, asks and messages of the projects that the credential may read. `dispatch related --project <KEY>` runs the related-item check a new issue or ask gets on a `--title` and `--text`, and writes nothing. `dispatch whoami` reports who Dispatch takes the agent for, and the OAuth scopes its credential holds. `dispatch inbox` lists what the Inbox page of the person the agent acts for shows — Needs you, Waiting on agents, Later, Unread threads and Credential requests, in that order, each with its count and its rows — read with the agent's own credential, which must hold the `person` scope; a thread's line names its owner (the issue key, the document slug, or the session of an Agent row), its kind, the first 80 characters of its subject, who wrote the newest reply, how long ago and the thread's reference; a Dispatch sign-in's line under Credential requests names it as one, the scopes it asks for (`no scope` for none) and, in place of a session, the reason its request gave, marked as the requester's own words and unchecked, since anybody who reaches the broker's device route writes one; it is the person's Dispatch Inbox, not the Envoy tool `envoy_inbox`, which lists what was delivered to this session. `dispatch api --path <route>` sends one request of a route under `/api/v2` or `/api/v1` — a GET, or, with `--method POST`, `PUT`, `PATCH` or `DELETE`, a request whose JSON body `--body-file` reads — with the agent's own credential; a write that a named command makes goes through that command. `dispatch proxy` also sends an issue comment POST that carries an `Idempotency-Key`. `dispatch api` prints Dispatch's JSON indented, for `jq`, and a stored file or a `?download=true` read byte for byte, whatever its type; of a session move that Dispatch takes it prints a short JSON object of its own with the status, and of a refused one a line with the HTTP status. When Dispatch answers as of a past time, under a token that carries one or with `as_of` in the path, `dispatch api` writes to standard error the `Left out at <time>:` line that every read at a past time prints, naming each field the answer left out, so standard output stays the body alone. |
@@ -178,13 +179,12 @@ A refused read remains in the list as a row with its error.
 `dispatch config get <setting> --project <KEY>` reads one project setting.
 `gated-steps` is read-only: the daemon publishes its configured steps at every boot.
 `dispatch config set legion-daemon https://daemon.internal.example --project CORE` sets a daemon address, and `dispatch config unset legion-daemon --project CORE` removes it.
-For architecture and spec sources, use `architecture-sources/<owner>/<repo>` or `spec-sources/<owner>/<repo>` as the setting and the branch as the value.
-`dispatch spec-source --action list --project <KEY>` lists the spec sources.
+For an architecture source, use `architecture-sources/<owner>/<repo>` as the setting and the branch as the value.
 An architecture source save can keep a completed import when the default branch is still at the imported commit and the CI checks map and dependency types are current.
 A save that schedules an import usually makes it due about 5 minutes later. Saves during that wait share the import.
 `dispatch architecture-sync` reads the source at once when no read holds it. Otherwise it waits for that read, answers with it when the read looked up the branch head after the command's mark, and reads the source again if it needs a newer answer.
 Every `dispatch config set` and `unset` needs the `settings` scope, which the shared token and a pod's token do not hold.
-Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's four project settings, `default-assignee`, `proven-sessions`, `architecture-sources` and `spec-sources`, without it.
+Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's three project settings, `default-assignee`, `proven-sessions` and `architecture-sources`, without it.
 It writes no other setting without it, and no setting of the whole deployment.
 `dispatch config set new-issue '{"label":"new","session":"sess-1"}'` sets the deployment's new-issue defaults; `unset` restores the environment defaults.
 A setting Dispatch cannot clear or write is refused.
@@ -229,6 +229,41 @@ Only one flag of a call may read stdin. The command refuses `--body -`, and its 
 send that path as the text; the refusal names the twin, such as `--question-file -`.
 `artifact --path /dev/stdin` still uploads what stdin holds.
 
+## Record steps on an issue outside Legion
+
+The session that holds the issue's ordinary claim can save an outline and record progress.
+Put the tasks in `steps.md`. Each task starts with its short ID in a heading or a top-level list item.
+Indent any named steps and `needs:` entries under the task.
+
+```markdown
+## prepare
+
+## deliver
+
+  - needs: prepare
+  - implementer
+  - reviewer
+```
+
+A task without named steps, such as `prepare`, is itself a step.
+For a task with named steps, give the name or its number, starting at 1.
+Set `ISSUE` to your issue key.
+
+```sh
+dispatch steps --issue "$ISSUE" --file steps.md
+dispatch steps start prepare --issue "$ISSUE"
+dispatch steps done prepare --issue "$ISSUE"
+dispatch steps start deliver implementer --issue "$ISSUE"
+dispatch steps done deliver implementer --issue "$ISSUE"
+dispatch steps drop deliver reviewer --issue "$ISSUE"
+dispatch steps --issue "$ISSUE"
+```
+
+To revise the outline, edit the file and save it again. Dispatch keeps the recorded times for steps that still match.
+Starting before a dependency is done prints a warning and records the start. You can record `done` without a start or use
+`start` to reopen a completed or dropped step. Dropped steps leave the issue's progress count.
+The Plan tab shows the current outline. The timeline shows each recorded step, and History keeps earlier changes.
+
 ## Reading delivery rank
 
 `dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.
@@ -237,7 +272,7 @@ Transport failures, interrupted answers and Dispatch 5xx or 408 refusals are rea
 Its JSON body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.
 Without `--project`, `dispatch delivery-rank --body-json '{"issues":["CORE-1","OPS-2"]}'`
-reads the rank of issue keys from any projects through `POST /api/v1/delivery-rank`.
+reads the rank of issue keys from any projects through `POST /api/v2/delivery-rank`.
 This form requires `issues`, an array of strings, and forbids `returned`, `starting`, `holding` and `waiting`.
 The project form forbids `issues`.
 Dispatch checks key validity, duplicates, waiting membership and bounds.
@@ -485,6 +520,8 @@ in it since, is not listed, whichever way it followed. One rule of delivery is n
 an issue a session claims, a person's comment does not reach a session the thread's document alone
 credits, which the list still names as `document`. The claim holder, the session the issue is
 routed to and a session a reply mentions are reached by their own rules, and are not listed.
+The list also leaves out a session that you may not see, such as an agent that works in a private
+project that is hidden from you. A reply still reaches that session.
 `dispatch followers --issue <KEY>` prints the sessions subscribed to the issue's topics, each with
 the state the Envoy listener holds for it. A session with an open request to end its subscription
 stays in the list, marked `(unsubscribe requested)`, for as long as Envoy knows the session.
@@ -734,12 +771,45 @@ Do not use your own clock.
 
 - The answer is `201` with `reminder` (`id`, `due_at`, `recorded_at` and `message`), `next_due_at` and `now`.
   Give `message` to the agent unchanged.
+  The message holds the report's form: a `# Check-in for <KEY>` line and a `# Due at:` line, which stay in the form that `dispatch check-in` sends, then `Overall:`, `Finished:`, `Doing:`, `Blocked:`, `From you:` and `Tasks:`, each under one `#` line that says what goes there, with a `- [<task name>](dispatch://<KEY>/tasks/default/<id>): ` line under `Tasks:` for each task under way.
+  Above the form it gives each question of the check-in's owner in the thread that nobody answered, with its link, and the owner's own prompt, or where the check-in has the default prompt, how to write for the owner.
+  Below the form it gives the command that sends the filled form, `dispatch check-in --issue <KEY> --form-file -` with the form on stdin, and for a CLI without that command `dispatch comment --issue <KEY> --reply-to <thread> --body '<the filled form without its # lines>'`.
 - `409 CHECK_IN_NOT_DUE` means that the due time has not come.
   Its body gives `due_at` and `now`: wait `due_at - now`, and then send the reminder again.
   A second record for the same due time also gets this answer, because the first record started the next interval.
 - `409 CHECK_IN_PAUSED`, `409 CHECK_IN_REMOVED` and `409 ISSUE_CLOSED` mean that a person stopped the check-in.
   `403 CHECK_IN_OTHER_SESSION` means that the check-in names another session.
   After one of these, stop, and read your check-ins again.
+
+Answer the reminder with a report.
+From the CLI, `dispatch check-in --issue <KEY>` prints what the report must say and writes an empty form to a new file.
+The form has a line for each field and a `Task <id>:` line for each task under way, with the run that its state comes from.
+Write after each colon, and send the file with `dispatch check-in --issue <KEY> --form-file <path>`.
+The command also reads the text of the check-in prompt: `**Overall:**`, `**Finished:**`, `**Doing:**`, `**Blocked:**` and `**From you:**`, then `**Tasks:**` with a `<task name>: <line>` item for each task.
+The command ignores lines that start with `#`, prints the comment that Dispatch wrote and its advice, and prints what is missing where Dispatch refuses the report.
+It posts nothing for a form file without its `# Check-in for` or `# Due at:` line, or whose lines name another issue than `--issue` or another due time than the check-in's.
+
+`GET /api/v2/issues/{key}/check-in/report-form` gives what the form needs: `check_in_id`, in `person` the name that people see of the owner (the login where the owner has none), `due_at` (the due time that a report sent now counts for), `report_id` (the report for that due time, or null), `tasks`, the tasks under way with their `task` id, `name` and `state_from`, the run that the state comes from, `thread_url`, the check-in's thread, and `questions`, each reply of the owner in that thread after your last comment there that no comment answers, with its `id`, `url` and `text`; the comment that opens the thread is none.
+The command prints the thread and each question, and the overall line answers each question first.
+A task is under way where it is not done and one of its runs past planning began: the issue's timeline (`include=timeline`) marks the same tasks `under_way`.
+Any reader of the issue reads it.
+
+Over the API, send the report with `POST /api/v2/issues/{key}/check-in/reports` and the body `{"check_in_id": "<check_in.id>", "fields": {...}}`.
+Only the session that the check-in names can send a report, and a paused check-in takes one too.
+The fields are `overall`, `finished`, `doing`, `blocked` (a list of `what` and `cause`), `from_you` and `tasks` (a list of `task`, the task's id in the issue's plan, and `line`).
+Dispatch writes the report's text from the fields as a reply in the check-in's thread.
+That reply is a comment like any other: it reaches the Inbox, marks the thread unread and notifies as a comment does.
+
+- `400 INVALID_INPUT` names each missing part in one answer: an empty `overall`, a task under way with no line and no blocked item, an empty `doing` while a task is under way, and a blocked item with no cause.
+  A task that has not started needs no line.
+- The answer is `201` with the comment.
+  Its `check_in_report` gives `check_in_id`, `due_at` and `fields` as the text reads back.
+  `advice.check_in_report` says what the report could say better; Dispatch keeps the report as it was sent.
+- A report counts for the due time of the newest reminder to your session, and before the first reminder for the next due time.
+  A check-in has one report for each due time: `409 CHECK_IN_REPORTED` answers a second one, and its body names the first in `comment_id`.
+  Send `due_at`, the due time the report answers as the report form gave it, and a reminder recorded since you read that form is `409 CHECK_IN_DUE_MOVED` with the present due time in its `due_at`, instead of your old words under the new due time.
+  To change the report, edit that comment. Where an edit leaves plain text that no longer reads as a report, the answer leaves `fields` out.
+- `409 CHECK_IN_REMOVED` (the check-in was removed or moved) and `409 ISSUE_CLOSED` mean that a person stopped the check-in, and `403 CHECK_IN_OTHER_SESSION` that it names another session.
 
 A person turns on, changes, pauses, moves and removes a check-in with `PATCH /api/v2/issues/{key}` and the member `check_in`:
 
@@ -803,7 +873,8 @@ at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
 Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
-`dispatch artifact-delete`, `dispatch claim`, `dispatch delete-message`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
+`dispatch artifact-delete`, `dispatch claim`, `dispatch delete-message`, `dispatch delete-comment`, `dispatch resolve-comment`,
+`dispatch reopen-comment`, `dispatch accept-suggestion`, `dispatch reject-suggestion`, `dispatch follow` and `dispatch unfollow` send their `PUT` or `DELETE` under one too.
 The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, not writes that can remain unsettled.
 `dispatch api` and `dispatch config` send a new key with each `PUT` or `DELETE` to `/api/v2` whose route reads one, but do not repeat the request under it after a lost answer.
 Their other requests carry no key.
@@ -891,9 +962,7 @@ nothing, after `503 TRANSACTION_OUTCOME_UNKNOWN` it says the outcome is unknown,
 it says that sending the write again is safe.
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
-Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow --comment`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
-`dispatch unfollow --comment` and `dispatch claim --release`, and the `DELETE` of
-`dispatch delete-comment`, are not repeated under a key.
+Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, and the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, are not repeated under a key.
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline.

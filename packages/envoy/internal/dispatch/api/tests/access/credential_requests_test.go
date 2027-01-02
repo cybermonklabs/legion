@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/ciphertoken"
@@ -23,11 +24,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -79,6 +80,8 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, ""},
 		{http.MethodGet, "/api/v2/machine-logins", nil, ""},
 		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, ""},
+		{http.MethodGet, "/api/v2/me/credential-requests", nil, ""},
+		{http.MethodGet, "/api/v2/me/credential-requests?limit=0", nil, ""},
 		{http.MethodGet, "/api/v2/me/signins", nil, ""},
 		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, ""},
 		{http.MethodGet, "/api/v2/settings/credential-broker", nil, `{"machine_code_page":false,"dispatch_sign_in":false}`},
@@ -155,10 +158,12 @@ func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 	})
 	t.Run("without a broker, on /api/v2", func(t *testing.T) {
 		handler := testserver.NewCredentialTestHandler(t, "")
-		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "alice"),
-			http.StatusNotFound, "FEATURE_OFF")
-		apitest.RequireRefused(t, apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "agent-token"),
-			http.StatusForbidden, apicode.OAuthScopeRequired.Name())
+		for _, path := range []string{"/api/v2/credential-requests", "/api/v2/me/credential-requests", "/api/v2/me/credential-requests?limit=0"} {
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"),
+				http.StatusNotFound, "FEATURE_OFF")
+			apitest.RequireRefused(t, apitest.AgentRequest(t, handler, http.MethodGet, path, nil, "agent-token"),
+				http.StatusForbidden, apicode.OAuthScopeRequired.Name())
+		}
 	})
 	t.Run("with a broker, on /api/v2", func(t *testing.T) {
 		rig := apitest.NewFakeBrokerRig(t)
@@ -261,7 +266,7 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "alice")
 			answered := apitest.DecodeBody[map[string]any](t, response)
-			fixed := access.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]
+			fixed := brokercall.FixedMessages[apicode.IssuerUnavailable]
 			want := map[string]any{
 				"type": dispatchwire.ProblemType(apicode.IssuerUnavailable.Name()), "title": apicode.IssuerUnavailable.Title(), "status": float64(http.StatusServiceUnavailable),
 				"detail": fixed, "code": apicode.IssuerUnavailable.Name(), "error": fixed,
@@ -293,6 +298,9 @@ func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T
 	t.Parallel()
 	rig := apitest.NewFakeBrokerRig(t)
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+	broker, login := cipherfake.New(), cipherfake.NewMachineLogin("alice", "box.example", time.Now().Add(apitest.PastTheRun))
+	login.Code = "ABCD-1234"
+	broker.SetMachineLogins(login)
 	for body, want := range map[string]struct {
 		status int
 		sent   string
@@ -313,11 +321,21 @@ func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T
 			t.Errorf("the lookup %q = %d %s, and the broker saw %q; want %d and %q", body, response.Code, response.Body.String(), rig.LastBody, want.status, want.sent)
 			continue
 		}
+		lookup := httptest.NewRequest(http.MethodPost, "/v1/machine-logins/lookup", strings.NewReader(body))
+		lookup.Header.Set("Authorization", "Bearer "+apitest.CredentialTestAccountToken)
+		answer := httptest.NewRecorder()
+		broker.ServeHTTP(answer, lookup)
+		if answer.Code != want.status {
+			t.Errorf("the broker answers the lookup %q %d %s, want %d", body, answer.Code, answer.Body.String(), want.status)
+			continue
+		}
 		if want.status == http.StatusOK {
 			continue
 		}
-		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; code != apicode.InvalidLookup.Name() {
-			t.Errorf("the lookup %q is refused as %s, want the broker's %s", body, code, apicode.InvalidLookup.Name())
+		for from, refused := range map[string]*httptest.ResponseRecorder{"Dispatch": response, "the broker": answer} {
+			if code := apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code; code != apicode.InvalidLookup.Name() {
+				t.Errorf("%s refuses the lookup %q as %s, want %s", from, body, code, apicode.InvalidLookup.Name())
+			}
 		}
 	}
 }
@@ -746,10 +764,12 @@ func TestApproverLiteralOtherValueIsRejectedBeforeReachingTheBroker(t *testing.T
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
 	for target, code := range map[string]string{
-		"/api/v1/credential-requests?approver=bob":  "APPROVER_ME_ONLY",
-		"/api/v2/credential-requests?approver=bob":  apicode.QueryKeyUnknown.Name(),
-		"/api/v2/credential-requests?approver=me":   apicode.QueryKeyUnknown.Name(),
-		"/api/v2/credential-requests?state=pending": apicode.QueryKeyUnknown.Name(),
+		"/api/v1/credential-requests?approver=bob":    "APPROVER_ME_ONLY",
+		"/api/v2/credential-requests?approver=bob":    apicode.QueryKeyUnknown.Name(),
+		"/api/v2/credential-requests?approver=me":     apicode.QueryKeyUnknown.Name(),
+		"/api/v2/credential-requests?state=pending":   apicode.QueryKeyUnknown.Name(),
+		"/api/v2/me/credential-requests?approver=bob": apicode.QueryKeyUnknown.Name(),
+		"/api/v2/me/credential-requests?offset=0":     apicode.QueryKeyUnknown.Name(),
 	} {
 		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusBadRequest, code)
 		if rig.Calls != 0 {

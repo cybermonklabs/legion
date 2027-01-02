@@ -256,22 +256,15 @@ func repoName(repo *string) string {
 	return *repo
 }
 
-// An issue read at a cut resolves its project's default repository without the repository mapping
-// table. With the table dropped, a cut before migration 20261119000230's applied_at answers 200
-// with resolved_repo null because the default is unknown there. A cut at the present time answers
-// 200 with the project's present default.
-func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing.T) {
+// An issue read at a cut before migration 20261119000230's applied_at answers 200 with resolved_repo
+// null, because no row says the project's default repository of that time. A cut at the present time
+// answers 200 with the project's present default.
+func TestAnIssueReadAtACutBeforeProjectsKeptTheirDefaultResolvesNone(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := t.Context()
 	apitest.CreateTestProject(t, handler, "RESY")
 	testserver.SetDefaultRepository(t, handler, "RESY", "acme/widgets")
-	if _, err := database.Pool.Exec(ctx, `
-		insert into repo_projects (repo, project, is_default, created_by)
-		values ('acme/mapped', 'RESY', true, '{"kind":"user","id":"alice"}'::jsonb)
-	`); err != nil {
-		t.Fatalf("insert RESY's mapping: %v", err)
-	}
 	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RESY", "title": "An issue with no repository of its own"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -283,9 +276,6 @@ func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing
 		update schema_migrations set applied_at = clock_timestamp() where version = 20261119000230 returning applied_at
 	`).Scan(&appliedAt); err != nil {
 		t.Fatalf("move the migration's applied_at: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `drop table repo_projects`); err != nil {
-		t.Fatalf("drop repo_projects: %v", err)
 	}
 
 	for _, row := range []struct {

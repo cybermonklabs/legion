@@ -64,7 +64,7 @@ var UnmarkedGates = []string{
 	"select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')",
 	"select issue_key from check_results where id = $1",
 	"left join check_results result on result.id = listed.id",
-	"select number from pull_request_former_heads",
+	"select number from pull_request_item_heads",
 	"select project_key from issues where repo = $1 and project_key is not null",
 	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
 	"select coalesce(bool_and(newest.login = $2), false) from",
@@ -217,9 +217,17 @@ func (g *GateReads) watched(by string, handler http.HandlerFunc) http.HandlerFun
 	}
 }
 
+// Serve serves the routes of served with a watch around each route's handler and one around its layers.
+// An operation has the outer one alone: its answer begins once its handler has returned, when only a
+// timer that the handler never stopped is still open, and the outer watch sees that timer too.
 func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
+		name := route.Method + " " + route.Pattern
+		if route.Ref.NamesOperation() {
+			mux.Handle(name, api.ServerMountedForTest(served))
+			continue
+		}
 		if !route.HasCases() {
 			route.Handler = g.watched("its handler", route.Handler)
 		}
@@ -228,7 +236,7 @@ func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
 			entry := &route.Entries[index].Route
 			entry.Handler = g.watched("its handler", entry.Handler)
 		}
-		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
+		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
 	}
 	return g.watched("a layer of its route", mux.ServeHTTP)
 }

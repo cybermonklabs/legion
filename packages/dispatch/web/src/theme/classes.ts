@@ -538,7 +538,7 @@ export const connectionDotConnecting = "bg-dot-warning";
 export const connectionDotOffline = "bg-dot-unknown";
 export const connectionDotFailed = "bg-dot-danger";
 
-export const unreadDotBg = "bg-accent";
+export const unreadDotBg = "bg-accent forced-colors:bg-[CanvasText]";
 
 export const PRIMARY_BUTTON_DISABLED_BG = THEME_COLORS["line-strong"];
 export const primaryButtonDisabled =
@@ -696,6 +696,9 @@ export const pageWordsText = "text-page-words";
 export const pageGuideLineBg = "bg-page-line";
 export const pageFocusedRow =
   "bg-page-pane shadow-[0_0_0_1px_var(--color-page-hair),inset_3px_0_0_var(--color-page-muted)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid forced-colors:outline-[CanvasText]";
+/** The name's cell of a focused chart row in a pane, which stands over the row's start as the
+ *  time scrolls under it: the row's own fill and its mark at the start. */
+export const pageFocusedRowName = "bg-page-pane shadow-[inset_3px_0_0_var(--color-page-muted)]";
 export const pageOwnWordsRule = "shadow-[inset_2px_0_0_var(--color-page-ink)] pl-2.5";
 export const pageFoldedHalo = "shadow-[0_0_0_4px_var(--color-page-hair)]";
 export const pagePointRing = "outline-[1.5px] outline-offset-2 outline-page-quiet";
@@ -741,19 +744,14 @@ export const overPageBoxLimit = "[--growing-limit:20dvh]";
 export const pageLineField = `min-w-0 flex-1 pb-0.5 text-sm leading-prose text-page-ink ${lineBoxLimit}`;
 
 export const pageComposer = {
-  answering:
-    "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink any-pointer-coarse:gap-2",
   controls:
     "flex min-h-7 max-w-full flex-none flex-wrap items-center gap-[5px] any-pointer-coarse:gap-y-2",
   field: `${pageLineField} max-[761px]:group-focus-within:basis-full`,
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
-  option:
-    "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
     "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:mb-1 md:any-pointer-coarse:mb-2",
-  targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
 } as const;
 export const pageSend = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing} bg-page-ink`;
 
@@ -771,6 +769,15 @@ export const pageGanttPlanned = "border-page-step bg-page-step-tint";
 export const pageGanttNow = "bg-page-ink forced-colors:bg-[CanvasText]";
 export const pageGanttLink = "stroke-page-quiet forced-colors:stroke-[CanvasText]";
 export const pageGanttLinkFocused = "stroke-page-step forced-colors:stroke-[CanvasText]";
+/** The reader's last look on a timeline: a line of round dots in the quiet slate of its own, so it
+ *  reads as neither the due day's dashes nor the finish's solid rule, the time since it in a faint
+ *  tint of that slate, and its words in the slate over the page. On the phone its words sit on the
+ *  mark band beside the due day's, where the slate is too light to read, so they take the ink the
+ *  due day's words take. */
+export const pageTimelineChecked =
+  "bg-[radial-gradient(circle,var(--color-page-agent)_1.25px,transparent_1.75px)] bg-size-[3px_6px] bg-repeat-y forced-colors:bg-[radial-gradient(circle,CanvasText_1.25px,transparent_1.75px)]";
+export const pageTimelineCheckedSpan = "bg-page-agent/20 forced-colors:bg-transparent";
+export const pageTimelineCheckedText = "text-page-agent forced-colors:text-[CanvasText]";
 export const pageTimelineClosed = "bg-page-passed forced-colors:bg-[CanvasText]";
 export const pageTimelineDocument = "bg-page-muted forced-colors:bg-[CanvasText]";
 export const pageTimelineLate = "bg-page-failed forced-colors:bg-[Highlight]";

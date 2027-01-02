@@ -54,12 +54,18 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   It takes the judgement of one server's answer from fan-out's `signkey`, the decision on the entries of `envoy-lacking-servers` from Envoy's `topology`, and the servers of each store from `topology.ServersOf`.
   Its own rules are the decision over one or three servers, and which of them gets an entry for a wrong message.
   That entry is a person's, because a comparison of counts finds such a server equal to the others and may end an entry of any other kind but a recovery's.
+  The command names no server for a repair while it could not read a note or not tell which store the note is about, because each server can hold the last copy of that note's message.
   Each set of servers has its own namespace and its own `envoy-lacking-servers`, whose readers refuse an entry that names a server of another set.
   It imports nothing else of fan-out, because every package that `cmd/envoy-infra` reaches is an input of its release.
   The operator may ask for no information of the mailboxes or of `envoy_fanout`, so the command reads from the refusal of a step-down which server leads, and takes the names of the servers from their StatefulSet or from `--servers`.
+  The operator may read a note only by a direct get, which any server answers, also one that is behind.
+  So the leader has to confirm the note's number: it names that number as it refuses a write that it can never take.
+  A leader that cannot open the note's storage block answers as if there were no note.
+  So the command asks several times before it believes that there is none, and no answer takes back a number that a server has shown.
   No answer to a read names its server, so a reading counts only between two such refusals that lie closer together than an election.
   Its entry goes out before a note does: an interruption between the two leaves a note, and the next run asks the servers again.
   For a hub outside Kubernetes the operator names one server that stands alone, or the three of a cluster, with `--servers`.
+  Only these names are compared with those of the servers that hold the log, because a person can leave a server out or misspell its name, and a StatefulSet cannot.
   The command writes no entry there, because nothing reads one, and it refuses no hour, because only the machines of a hub in Kubernetes restart at night by plan.
   A server that stands alone refuses every step-down, so the command sends it none, and a reading counts only if the connection is to the server of that name before and after it.
   One name for a server of a cluster is an error, because another server could give the answers.
@@ -123,18 +129,33 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A server below PostgreSQL 17 fails bootstrap before the service, backup or restore changes.
 
 - `gcp:Dispatch` renders one Deployment for each entry of its `roles` input from a copy of the server's role and pool table, which a test holds equal to the server's; the entry that runs `api` is the one the app Service selects, and its Deployment waits for every other entry's.
-  With `roles` and `migrateStep`, every Deployment of the component waits for the migrate Job, so a migration that fails changes none of them.
+  With `roles`, every Deployment of the component waits for the migrate Job unless `migrateStep` is false, so a migration that fails changes none of them.
   It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 
-- With `migrateStep`, `gcp:Dispatch` replaces its migrate Job on any change and never updates it in place, because Kubernetes refuses a change of a Job's pod template.
+- `gcp:Dispatch` replaces its migrate Job on any change and never updates it in place, because Kubernetes refuses a change of a Job's pod template.
+
+- `aws:Dispatch` runs `envoy-dispatch migrate` in the server's own container, before the server.
+  A container of its own would have to end within 120 seconds, the longest that Fargate lets another container wait for it, and a migration can take longer.
+  The shell that starts the two passes a stop on to the step, and sends it a second time one second later: a signal that reaches a shell's child before the child runs the program is lost.
+  The container's health check reads `/readyz` until it has answered 200 once, and then `/livez`: a server answers `/livez` while it still waits for its database, and a server on a tailnet has no target group to hold it back.
+
+- `gcp:EnvoyLogin` stands beside the hub and not inside it, because its program also answers hubs that this component library did not make.
+  It takes the hub's own `authCallout` and the user's entry, so that the program compares its keys with the public keys that the hub has.
+  `core.EnvoyLoginConfig` holds what is the same on every platform: the copies, the ports and times of a rollout, the tokens, the settings, and the command that makes the tables where there is no Cipher.
+  The seeds are files, and the address of the database is an entry of a Secret or, where it holds no password, a plain setting.
+  So `EnvoyLoginWorkload.Env` gives each setting as a value or as the name of an entry.
+  The tokens with which services sign in to the hub are those of Kubernetes or those of AWS roles, and `gcp:EnvoyLogin` always takes the first.
+  `core` takes the names of the program's settings from Envoy's `internal/envoylogin/settingnames`, which imports nothing.
+  The package that reads the settings would make Cipher's configuration, and with it each change there, an input of this module's releases.
 
 - `gcp:Fanout` stands beside the hub and not inside it: one fan-out serves the whole log, whoever runs the servers that hold it and the mailboxes.
   `core.FanoutConfig` holds its size, rollout, stop time and environment, so that a component for another platform gives the program the same; `gcp` renders the objects.
   Its rollout adds a new replica before it takes an old one, because the slices of a replica that goes stand still until another takes them.
   A replica has to stay ready for 30 seconds before the next one goes, because the program can end itself in its first 15.
 
-- `gcp:Dispatch.sourceCheck` and each clustered hub listener's `sourceCheck` are optional booleans, off by default.
-  Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.
+- `gcp:Dispatch.sourceCheck`, each clustered hub listener's `sourceCheck` and `gcp:Fanout.sourceCheck` are optional booleans, off by default.
+  The first two render `ENVOY_LISTENER_SOURCE_CHECK=true` in the listener's environment alone, and only when enabled.
+  Fan-out's renders `ENVOY_FANOUT_SOURCE_CHECK=true` in the same way.
   The one-machine hub and AWS components expose no such input; one-machine Dispatch refuses it as cluster-only.
 
 ## NATS authorization

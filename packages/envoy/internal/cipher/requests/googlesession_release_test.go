@@ -43,7 +43,7 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 				account    = "fleet@acme-dev.iam.gserviceaccount.com"
 				podAccount = "system:serviceaccount:legion:legion-acme-dev-worker"
 			)
-			registry := registryOf(t, nil, []google.GoogleEntry{{Account: account, Service: fixtureService, CloudProject: "acme-dev", Instance: "example-box"}})
+			registry := registryOf(t, nil, []google.GoogleEntry{{Account: account, Service: fixtureService, CloudProject: "acme-dev", InstanceID: "1234567890"}})
 			m.Subjects, m.Exchange = registry, registry.Policy()
 			m.ServicesByAccount[podAccount] = fixtureService
 			var enrollmentID string

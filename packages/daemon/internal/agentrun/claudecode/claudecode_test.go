@@ -149,7 +149,7 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 			options := opened.Meta.Claude.Options
 			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || !strings.HasPrefix(opened.Meta.SystemPrompt.Append, "You are the implementer.\n\nWhen a person stops your work, ") ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
-				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 7 {
+				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 9 {
 				t.Fatalf("the program got %s", requests[1].Params)
 			}
 			for _, message := range []string{
@@ -160,6 +160,8 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				`{"type":"system","subtype":"status","status":"requesting"}`,
 				`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`,
 				`{"type":"system","subtype":"task_notification","task_id":"b1"}`,
+				`{"type":"system","subtype":"task_started","task_id":"a1"}`,
+				`{"type":"system","subtype":"task_updated","task_id":"a1"}`,
 			} {
 				if !passesOn(t, opened.Meta.Claude.Raw, message) {
 					t.Errorf("the adapter does not pass on %s, so the launcher never reads it", message)
@@ -530,12 +532,70 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 	}
 }
 
+func TestTheWaitForASubagentIsACallThatOnlyClaudeCodeTellsOf(t *testing.T) {
+	t.Parallel()
+	started := func(kind, more string) string {
+		return `{"type":"system","subtype":"task_started","task_id":"a653ec4b9c392e659","run_id":"0mwvsm1ex-bde9aa8a","description":"Run the check","task_type":"` + kind + `","prompt":"Check."` + more + `}`
+	}
+	updated := func(patch string) string {
+		return `{"type":"system","subtype":"task_updated","task_id":"a653ec4b9c392e659","run_id":"0mwvsm1ex-bde9aa8a","patch":` + patch + `}`
+	}
+	const (
+		call  = `,"tool_use_id":"toolu_1"`
+		ended = `{"type":"system","subtype":"task_notification","task_id":"a653ec4b9c392e659","run_id":"0mwvsm1ex-bde9aa8a","tool_use_id":"toolu_1","status":"completed","output_file":"","summary":"done"}`
+	)
+	type step struct {
+		message string
+		want    agentrun.HiddenCall
+	}
+	list := func(tasks string) string {
+		return `{"type":"system","subtype":"background_tasks_changed","tasks":[` + tasks + `]}`
+	}
+	again := func(message string) string {
+		return strings.Replace(message, "0mwvsm1ex-bde9aa8a", "0mwvsn2fy-bde9aa8b", 1)
+	}
+	began := step{started("local_agent", call+`,"is_backgrounded":false`), agentrun.HiddenCall{ID: "toolu_1", Name: "Agent", Title: "Run the check"}}
+	over := agentrun.HiddenCall{ID: "toolu_1", Over: true}
+	for name, steps := range map[string][]step{
+		"its end is told":               {began, {ended, over}, {ended, agentrun.HiddenCall{}}},
+		"its end is told twice":         {began, {updated(`{"status":"completed","end_time":1795591156942}`), over}, {ended, agentrun.HiddenCall{}}},
+		"it failed":                     {began, {updated(`{"status":"failed","error":"no"}`), over}},
+		"it was stopped":                {began, {updated(`{"status":"killed"}`), over}},
+		"it goes to the background":     {began, {updated(`{"is_backgrounded":true}`), over}, {ended, agentrun.HiddenCall{}}},
+		"it goes on":                    {began, {updated(`{"status":"running"}`), agentrun.HiddenCall{}}, {updated(`{"description":"Run it"}`), agentrun.HiddenCall{}}, {ended, over}},
+		"nothing of the background":     {{started("local_agent", call), began.want}, {ended, over}},
+		"a subagent in the background":  {{started("local_agent", call+`,"is_backgrounded":true`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"the subagent of a subagent":    {{started("local_agent", call+`,"is_backgrounded":false,"parent_task_id":"a1"`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"a subagent at a greater depth": {{started("local_agent", call+`,"is_backgrounded":false,"spawn_depth":2`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"a subagent while a workflow runs": {
+			{list(`{"task_id":"w1","task_type":"local_workflow","description":"Look"}`), agentrun.HiddenCall{}},
+			{began.message, agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}, {list(""), agentrun.HiddenCall{}},
+			{again(began.message), began.want}, {again(ended), over},
+		},
+		"an earlier run of it ends late": {began, {updated(`{"status":"completed"}`), over}, {again(began.message), began.want}, {ended, agentrun.HiddenCall{}}, {again(ended), over}},
+		"a command":                      {{started("local_bash", call+`,"is_backgrounded":false`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+		"a subagent without a tool call": {{started("local_agent", `,"is_backgrounded":false`), agentrun.HiddenCall{}}, {ended, agentrun.HiddenCall{}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, _ := prepare(t)
+			for _, step := range steps {
+				if got := raw(claude, step.message); !reflect.DeepEqual(got, agentrun.Signal{Call: step.want}) {
+					t.Fatalf("%s says %+v, want the call %+v and nothing else", step.message, got, step.want)
+				}
+			}
+		})
+	}
+}
+
 func TestEndingOfATurn(t *testing.T) {
 	t.Parallel()
 	const (
 		retry529  = `{"type":"system","subtype":"api_retry","attempt":10,"max_retries":10,"error_status":529,"error":"overloaded"}`
 		retry401  = `{"type":"system","subtype":"api_retry","attempt":10,"max_retries":10,"error_status":401,"error":"authentication_failed"}`
 		failed    = `{"type":"result","subtype":"success","is_error":true,"total_cost_usd":0,"terminal_reason":"api_error","origin":{"kind":"human"}}`
+		failed529 = `{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"total_cost_usd":0,"terminal_reason":"api_error","origin":{"kind":"human"}}`
+		failed401 = `{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"total_cost_usd":0,"terminal_reason":"api_error","origin":{"kind":"human"}}`
 		succeeded = `{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.5,"origin":{"kind":"human"}}`
 	)
 	yes, no := true, false
@@ -550,22 +610,40 @@ func TestEndingOfATurn(t *testing.T) {
 			messages: []string{succeeded}, response: acp.PromptResponse{StopReason: acp.StopReasonEndTurn},
 			want: journal.Ending{Reason: launcherwire.EndReasonCompleted, CostUSD: 0.5},
 		},
+		"a provider refusal retried within a completed turn": {
+			messages: []string{retry529, succeeded}, response: acp.PromptResponse{StopReason: acp.StopReasonEndTurn},
+			want: journal.Ending{Reason: launcherwire.EndReasonCompleted, CostUSD: 0.5},
+		},
 		"a cancelled turn": {
 			messages: []string{succeeded}, response: acp.PromptResponse{StopReason: acp.StopReasonCancelled},
 			want: journal.Ending{Reason: launcherwire.EndReasonStopped, CostUSD: 0.5},
 		},
 		"an overloaded model": {
-			messages: []string{retry529, failed},
+			messages: []string{retry529, failed529},
 			failure:  &acp.RequestError{Code: -32603, Message: "Internal error: API Error: 529 Overloaded.", Data: json.RawMessage(`{"errorKind":"server_error"}`)},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
 				Code: "529", Message: "API Error: 529 Overloaded.", Retryable: &yes,
 			}},
 		},
 		"a refused login": {
-			messages: []string{retry401, failed},
+			messages: []string{retry401, failed401},
 			failure:  &acp.RequestError{Code: -32000, Message: "Authentication required"},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
 				Code: "401", Message: "Authentication required",
+			}},
+		},
+		"a retried 529 that ends in a refused login": {
+			messages: []string{retry529, failed},
+			failure:  &acp.RequestError{Code: -32000, Message: "Authentication required"},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
+				Code: "-32000", Message: "Authentication required",
+			}},
+		},
+		"an overloaded model whose result names no status": {
+			messages: []string{retry529, failed},
+			failure:  &acp.RequestError{Code: -32603, Message: "Internal error: API Error: 529 Overloaded.", Data: json.RawMessage(`{"errorKind":"server_error"}`)},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
+				Code: "server_error", Message: "API Error: 529 Overloaded.",
 			}},
 		},
 		"a used up limit": {

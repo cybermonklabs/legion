@@ -6,9 +6,10 @@ title: Search
 Remove ask blocks before `search_text` breaks underscore runs: removing them afterward can join runs that PostgreSQL rescans from each letter.
 `search_document_text` takes out each ask as the reader of stored documents reads it (`pmdoc.VersionSource`): from the line that opens it with three or more colons and `ask`, with or without attributes, after any quote, list or footnote markers and less than four columns of indent, to the line that closes it in the same quotes and list items, with as many colons as its opening or more.
 A fence, an opening or a quoted line of colons that the question holds does not end it, and an agent's reading inside it goes with it; an opening quoted in a sentence or standing in code is no ask.
-That reader refuses an opening with a label, such as `:::ask[Which one?]{}`, and an ask that no line closes outside any quote or list, so no stored document holds one; in an uploaded file's text such an opening takes nothing out.
+That reader refuses an opening with a label, such as `:::ask[Which one?]{}`, and an ask that no line closes outside any quote or list, so no stored document holds one; in the text of an uploaded file of at most 64 KiB such an opening takes nothing out.
 A test holds the function to that reader on its own cases and on the shared corpora of the block scanner and of fences, as written and as a write stores them.
 `search_document_text(markdown, true)` reads a text that a bound cut: it also takes out, to the end, each ask the cut leaves open and a last line that starts with three or more colons, which can be an opening whose attributes the cut ended.
+A search reads only the first 64 KiB of a longer file, so an ask that no line closes before the cut takes out the rest of that text.
 A search item, `issues.search`, the vector that each version stored and the keyword history keep the rule they were written under until their text is next written: the first two when their issue, document or file is next saved, a version or a history row never, and only a search at a past time reads a version's vector or a history row.
 The reranker calls the function itself, so it reads the new rule at once.
 Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR`, except on PostgreSQL 17 after a non-ASCII space, so that a prose question does not become an operator query.
@@ -60,7 +61,10 @@ Until its windows are written ([Backfills](/legion/dispatch/server/backfills/)),
 A direct post, a comment with no issue and no document, is in no search source and gets no window and no vector, so no search finds it.
 So those two arms read `meaning_vectors` alone, and run only for a search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: all` ([the setting and the header](#meaning-search-by-project)).
 
-Where `DISPATCH_FILE_SEARCH` lets an uploaded text file of an issue or a project into the search table, a search of the present finds the file by the words of the first 1 MiB of its latest version, and, as it finds a document, by its name when the name holds every word of the query.
+Where `DISPATCH_FILE_SEARCH` lets an uploaded text file of an issue or a project into the search table, a search of the present finds the file by the words of the first 64 KiB of its latest version, and, as it finds a document, by its name when the name holds every word of the query.
+`file_text` keeps the first 1 MiB of a file, and the search table takes the first 65,536 bytes of that, cut back to the last whole character and not to a word (`store.SearchedFileText`).
+The cut comes before the text is cleaned for search, and the snippet of a hit is taken from the same part.
+The answer of a search that reads files holds `file_bytes_searched`, and so does each hit in a longer file, by the size of its latest version; the palette and `dispatch search` then say that only the first part is searched.
 At `off`, the default, no file gets a row there; at `uploads` a file gets one when Dispatch next reads its text or the file is renamed or moved; at `all` every text file gets one, the files stored before through the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files).
 Dispatch reads and stores the text of files at every value, so a later `all` brings in each file that was left out.
 After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
@@ -72,7 +76,7 @@ Keep a Dispatch server with the `worker` role running while the queue worker reb
 Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
 The recipe disables this session's statement timeout so the whole-source insert is not cut short by the server role's 30-second default.
 It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
-It leaves the uploaded text files to the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files), which queues them one at a time and pauses 30 s for each MiB of text, so that they do not hold up other search writes.
+It leaves the uploaded text files to the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files), which queues at most 250,000 bytes a second of the text that a search reads, so that they do not hold up other search writes.
 The worker reads current source rows when it drains each batch; do not truncate `search_items`.
 
 ```sql
@@ -101,10 +105,24 @@ The rebuild runs in the worker's ordinary batches while searches remain availabl
 Search can omit an item whose row is missing until its batch finishes.
 The new text of an edit can wait behind the rows queued before it.
 Repeat `select count(*) from search_items_queue;` until the queue is empty, then search for the item again.
-For a file, wait until `file_text_search_owed` is empty too, which takes days where thousands of files are stored; the newest file comes first.
+For a file, wait until `file_text_search_owed` is empty too, which takes about six hours for 200,000 files with 5 GB of text that a search reads, on a database that is not busy; the newest file comes first.
 Only `DISPATCH_FILE_SEARCH=all` rebuilds the files: at another value their rows stay in `file_text_search_owed` until a server runs with `all`, so do not wait for that table.
 On a database receiving writes, new queue entries can arrive during that wait.
 The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
+
+**Cutting the rows of long files.**
+
+A row that an earlier release wrote with up to 1 MiB of a file stays as it is until the file gets a new version, a new name or another place.
+To write these rows again with the first 64 KiB alone, run this on a server with `DISPATCH_FILE_SEARCH=all`:
+
+```sql
+insert into file_text_search_owed (artifact_id)
+select artifact_id from file_text where state = 'text' and octet_length(text) > 65536
+on conflict (artifact_id) do nothing;
+```
+
+The file text extractor then takes them at the same pace as in a rebuild.
+It begins at the next write to Dispatch, since this statement alone does not wake it.
 
 A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
 with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so before 1.6.0 a spill can move a row's rank without an edit.
@@ -183,7 +201,8 @@ Where it runs out of the search's time, the answer keeps its page, `total` is `r
 A search with a condition first looks up the rows that meet it, its quotes and excluded words included (`SearchParameters.conditionRows`), however many rows hold its words.
 Two statements do so.
 The first finds the rows that meet the condition and asks nothing about the reader, an issue's status or the time of its last change.
-PostgreSQL gives no worker process to a statement that names a function not marked as safe for them, as three functions of the access rules are not, or that looks up a row of another table for each row.
+PostgreSQL gives no worker process to a statement that names a function not marked as safe for them, as `search_vector` is not, which the count of status comments calls.
+It gives none either to a scan that looks up a row of another table for each row.
 The first asks for up to four worker processes (`searchConditionScan`).
 PostgreSQL chooses how many from its own statistics of how often a word stands in the whole table, so rows that the reader may not read count in that choice, which changes no statement, no row and not how far a scan goes.
 The second tests every filter, keeps the rows that the reader may read and counts them, so the read gives the total and the search sends no count.
@@ -194,6 +213,20 @@ For documents that number is 250, because the exact score of a long text costs a
 A kind with more matches is scanned, and the scan compares the address of each row with those that were found, in place of testing its words again.
 Where more than 20,000 rows meet the condition (`searchConditionMetShare`), the lookup stops, each kind is scanned with the condition as its test, and the second statement counts up to 1,001.
 The rows of every project count towards those 20,000, but the search sends the same statements on both sides of that number, so they tell a reader nothing of other rows.
+
+The lookup above is that of `DISPATCH_SEARCH_CONDITION_STOP=off`.
+Without that setting, or with `on`, it reads one kind after the other, issues first and documents last, because a document's text costs the most to test (`SearchParameters.conditionRowsByKind`).
+One statement for each kind finds its rows that meet the condition and tests every filter on them, so it counts only rows that the reader may read, and a hidden row never moves the place where it stops.
+Its scan asks for the same worker processes as the first statement above, and the filters stand outside that scan.
+Its scan asks the indexes for the rows of the kind that hold the words of a phrase, and tests the phrase on those, so each kind opens the long texts of its own rows alone.
+The count of status comments is a statement of its own, so that the scans keep their worker processes.
+It runs only for a reader from whom a project is hidden.
+Issues, asks and comments are each read up to 1,001 rows, and documents only until all kinds hold 1,001, which is all that the total needs.
+A kind before the documents does not stop at the sum, because its list would then have to be scanned for a phrase that few of its rows hold, which takes longer than the rest of its rows.
+A kind that it read to its end gives its rows to the list as before.
+Each other kind is scanned with the condition as its test: its phrase stands in many rows, so that scan finds its best 100 soon.
+The rows, their order and the total are those of `off`.
+At most it costs the whole lookup and one such scan for each kind that it did not finish.
 A row that was saved a moment ago is noted in the table `search_items_unwritten` until the worker has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 Until then a search looks it up by its key and scores it itself, from its stored words where its text has more than 4,096 bytes, and from its text where it is shorter.
 The place among the hundred best of a kind is that of the kind's own index, so the same formula takes the weights of the words and the mean length from that index there (`searchKeywordListOwnProbes`).
@@ -708,6 +741,11 @@ A page that another reading answers, such as keywords alone, has another ranking
 Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.
 Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
 A key takes the short path of an issue-only search only where its project exists and the reader can read it, so a hidden project answers as a missing one does, and a word such as `utf-8` still gets the full search.
+A full search of the present whose whole text is one issue key with its hyphen reads no text, unless issues are the only kind that it asks for: it lists the issue and then only what references it.
+It takes the links that the read of an issue's references takes (`refs.ReferencingItems`), and leaves out the name that that read gives each item, because only the items of one page are shown.
+Unlike that read, it lists the items of no project that the reader may read, such as a comment on a file of their own conversation.
+It reads whether the reader may read the issue before it reads a reference, so a key that names no issue and the key of another person's author-only issue answer alike.
+A reference counts from the time at which its link was stored, and an edit that keeps the link keeps that time.
 A present search of one bare number of at least 10 digits, with no kind named, puts candidates whose own text holds that number as a whole word outside link addresses before other candidates.
 The indexed vector must match the quoted number, and Dispatch's Markdown parser projects each current source field before PostgreSQL's text parser tests the whole field for that number.
 Stored document and primary-spec Markdown enters the same projection as other current fields, including displayed ask blocks and plan tasks; the indexed quoted-number match remains a separate gate.
@@ -855,6 +893,7 @@ For every other caller, whether or not its credential lists projects, it is only
 For a delegated token, with which a daemon sends a request for a session, the session that searched is that session, not the daemon's, so the daemon does not read the words that the session searched for.
 A record that holds no session, as each one that an earlier release stored, is such a caller's own only where the record's caller is the caller's own session, and a caller whose credential proves no session, such as a personal token or the shared agent token, has none of its own.
 An issue-only search of one readable key reads that issue in its `keys` step, so its record has no `statement` step.
+A full search for only such a key has the `shape` `references` and no `statement` step either: its step `keys` reads the project and the issue, its step `references` reads the list, and an answer with no issue to list for has the first alone.
 Such a record is listed only to a reader who may see a project that the key can name, and from whom no other such project is hidden.
 `OPEN21` can name `OPEN-21` and `OPEN2-1`, so to a reader who may not see `OPEN2` a total of 1 would tell that a private issue exists.
 The rule holds for a reader's own searches too, because a reader can see fewer projects than when it searched.
@@ -950,8 +989,6 @@ The related-item check leaves such words out, and takes three of them where it h
 Send the match of the chosen words and the read of the counts unnamed, so that no run takes a generic plan: one does not know the project, and the other makes the vector of the chosen words again for each row of the checked item.
 Both checks read the counts as the tables' owner, under `OwnerWeighsRelatedTerms`, which each route that runs either check declares, because no request may read `search_items` or the kept counts.
 The change of role wraps the whole read on the check's own transaction, so the counts come from one snapshot and both statements stay unnamed; it takes only the words of the caller's text in a project that the caller reads, and answers only their counts and the project's number of items.
-A term-statistics pass applies the queued changes where it can, because a count of every item again costs far more, so both must give the same counts.
-Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the related-item check of a release before the kept word counts takes each older item of its own issue or document as counted and subtracts it.
 The `missing` message remains beside `outcome` so older clients can still distinguish a check not made from a search that found nothing.
 The check waits for the cross-project search only within the meaning stage's deadline, so that the wait costs no caller who still waits the own-project meaning result.
 A write's check gives its meaning stage `relatedWriteSearchBudget`, counted with the near-copy check's time, so that a slow model service does not hold the write's response; past it the first stage to answer decides, and the meaning answer wins where both are there.

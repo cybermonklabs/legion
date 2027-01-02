@@ -82,8 +82,9 @@ The existing send and close keys do not change.
 
 ## Versions
 
-When the text settles, about two seconds after a change, Dispatch records a new version. It records
-unsaved changes at once when somebody accepts or rejects a suggestion, before the suggestion changes
+When the text settles, about two seconds after a change, Dispatch records a new version. While somebody
+goes on typing without such a pause, it records one about every minute. It records unsaved changes at
+once when somebody accepts or rejects a suggestion, before the suggestion changes
 the text. The controls above the text on the Spec tab work with them:
 
 - **Version** picks a version to read. An older version is read-only.
@@ -305,9 +306,16 @@ But where a change fits into the document only without the links around its pict
 
 ### Suggestions
 
-A suggestion shows the text it would remove and the text it would add. A person decides it:
+A suggestion shows the text it would remove and the text it would add. A person or an agent decides it:
 
 - **Accept suggestion** applies the change to the document.
+  The button stands beside the open document and in the **Threads** tab, above the sentence that it changes, with the words that go and the words that come marked.
+  The sentence follows the document while others write in it, and it stays while the suggestion's author edits the comment.
+  Where only characters that cannot be seen go or come, the sentence shows each space as "␣" and each other one as its code, such as `U+00A0` for a no-break space.
+  A line break that goes is such a character too, `U+000A`, and so is a new one in a code block.
+  While the document's connection is lost, and until Dispatch has saved what somebody typed inside the suggestion's own words, the sentence stays and Accept is not there.
+  Accept can also stay away after somebody has typed the last of those words again, the same as before.
+  A card with no document beside it, as in the **Conversation** tab, has the link **Open in document** in its place.
   Dispatch refuses it where somebody has written other words between the suggestion's words, where the suggestion's text stands in several places, or where it has no place in the text any more.
   Reject it then, or make the suggestion again.
   Dispatch also refuses an accept that would remove a picture, a footnote reference, HTML, a divider or a block without text between the words.
@@ -315,8 +323,7 @@ A suggestion shows the text it would remove and the text it would add. A person 
   If no version holds it, insert it again.
 - **Reject suggestion** closes it and leaves the text as it was.
 
-Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can
-accept or reject one.
+A person proposes a suggestion with **Suggest**, and an agent proposes, accepts or rejects one with its tools.
 
 ## Ask blocks
 
@@ -429,7 +436,7 @@ issue's spec describes.
 Use `dispatch parent-approve` as the parent issue's architect when a child's spec or test plan is ready for approval.
 You can approve requirements that divide work already approved for the parent.
 You can approve a test plan that keeps every agreed check at least as strong.
-The test plan can add checks or add a missing subject or program mark to an agreed check.
+The test plan can add checks and edit agreed ones: you decide whether an edited check is still as strong.
 Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 
@@ -501,9 +508,10 @@ to open it for search alone.
 
 Search covers issue titles, the latest text of every document, comments, asks and their answers, and
 messages. Where the deployment turns it on, it also covers the text files uploaded to an issue or a
-project, by the first 1 MiB of their latest version. A query needs at least two characters and can be
-up to 1,000. You can use quotes for a phrase, `OR` between words, and `-` before a word to leave it
-out: `"merge queue" -draft`.
+project, by the first 64 KiB of their latest version. The palette then says so below the results and
+`dispatch search` above them, and both say it at each hit in a longer file. A query needs at least
+two characters and can be up to 1,000. You can use quotes for a phrase, `OR` between words, and `-`
+before a word to leave it out: `"merge queue" -draft`.
 
 A search of more than 150 different words uses 150 of them to find and count matches by keyword:
 words with a digit first, then longer words. The palette and `dispatch search` then say how many

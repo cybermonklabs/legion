@@ -3,7 +3,6 @@
 package issuestate_test
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"sync"
@@ -13,9 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func publishDesignGates(t *testing.T, rig *testserver.BrokerTokenRig, issueKey string, gates []core.IssueDesignGateForTest) issues.IssueDesignGatesForTest {
@@ -74,54 +71,18 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	}
 }
 
-func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
+// A daemon may still publish a gate of the retired `decisions` step, and one unknown step refuses the whole set, so the
+// publish takes that gate and stores the set without it.
+func TestADesignGatesPublishTakesTheDecisionsStepAndStoresTheSetWithoutIt(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{AdviceBound: testwait.UntilGiveUp(t)}})
-	handler, database := rig.Handler, rig.Database
-	ctx := context.Background()
+	rig := testserver.NewBrokerTokenRig(t)
+	handler := rig.Handler
 	apitest.CreateAdviceProject(t, handler, "DROW")
-	if _, err := database.Pool.Exec(ctx, `update projects set gated_steps = array['decisions'] where key = 'DROW'`); err != nil {
-		t.Fatalf("store the project's list as the release before published it: %v", err)
-	}
 	spec := "# Design\n\nThe design, as approved.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, "DROW", "Gated before the release", &spec)
-	publishDesignGates(t, rig, issue.Key, []core.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID}})
-	if _, err := database.Pool.Exec(ctx, `insert into design_gates (issue, step, artifact_id) values ($1, 'decisions', $2)`,
-		issue.Key, issue.PrimaryArtifactID); err != nil {
-		t.Fatalf("store a row of the decisions step as the release before wrote it: %v", err)
-	}
-	decisionsRows := func() int {
-		t.Helper()
-		var count int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from design_gates where issue = $1 and step = 'decisions'`, issue.Key).Scan(&count); err != nil {
-			t.Fatalf("count the decisions rows: %v", err)
-		}
-		return count
-	}
-
 	specOnly := []core.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID}}
-	if got := testserver.RecordedDesignGates(t, handler, issue.Key); !slices.Equal(got, specOnly) {
-		t.Fatalf("%s records %#v beside a row of the decisions step, want the spec's row alone %#v", issue.Key, got, specOnly)
-	}
-	approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
-	superseded := testserver.SupersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the gate had not seen.", approved)
-	if want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}; !slices.Equal(superseded.DesignGates, want) {
-		t.Fatalf("the superseded-approval advice names %#v, want %#v: the spec step alone, on a list of the decisions step alone read as [spec]",
-			superseded.DesignGates, want)
-	}
-	if rows := decisionsRows(); rows != 1 {
-		t.Fatalf("%s holds %d rows of the decisions step after the reads, want the one stored: no read deletes it", issue.Key, rows)
-	}
-	if steps := string(testserver.V2ProjectMembers(t, handler, "DROW")["gated_steps"]); steps != `["`+model.GatedStepSpec+`"]` {
-		t.Fatalf("the project list reads DROW's stored [decisions] as %s, want [spec]", steps)
-	}
-
-	published := publishDesignGates(t, rig, issue.Key, []core.IssueDesignGateForTest{
-		{Step: "decisions", ArtifactID: issue.PrimaryArtifactID},
-		{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
-	})
-	if !slices.Equal(published.Gates, specOnly) || decisionsRows() != 0 {
-		t.Fatalf("a publish holding the decisions step answered %#v and left %d rows of it, want %#v and none",
-			published.Gates, decisionsRows(), specOnly)
+	published := publishDesignGates(t, rig, issue.Key, append([]core.IssueDesignGateForTest{{Step: "decisions", ArtifactID: issue.PrimaryArtifactID}}, specOnly...))
+	if recorded := testserver.RecordedDesignGates(t, handler, issue.Key); !slices.Equal(published.Gates, specOnly) || !slices.Equal(recorded, specOnly) {
+		t.Fatalf("a publish of the decisions step beside the spec answered %#v and stored %#v, want %#v", published.Gates, recorded, specOnly)
 	}
 }

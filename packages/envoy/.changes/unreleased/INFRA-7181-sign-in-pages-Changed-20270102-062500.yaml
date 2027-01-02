@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Where Dispatch refuses a sign-in, or the callback of a GitHub link, a browser gets a page that says
+  what happened and links to a new start: a sign-in that ends on the page the person wanted, or
+  Settings for a GitHub link. Before, it got the refusal as JSON. A program, whose `Accept` header
+  names no `text/html`, still gets JSON.
+  The status and the code are the same for both.
+time: 2027-01-02T06:25:00Z
+custom:
+    Issue: INFRA-7181

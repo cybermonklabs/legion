@@ -210,24 +210,8 @@ func TestAnUndoThatChangesNothingWaitsWithNoConnection(t *testing.T) {
 	}
 }
 
-func TestARunOverTheOrdersOfProjectsLetsTheirWritesGoFirstOnlyOnce(t *testing.T) {
-	t.Parallel()
-	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-	turnProject(t, process.handler, "TEST")
-	turnProject(t, process.handler, "FREE")
-	apitest.SeedExec(t, process.seen, "ask for the order of both projects", `
-		insert into delivery_rank_order_wakes (project_key) values ('TEST'), ('FREE') on conflict do nothing`)
-	storetest.RequireOneTimeToGiveWay(t, process.store, store.ProjectOwner("TEST"), store.ProjectOwner("FREE"), func(ctx context.Context) error {
-		api.ServerPublishPendingRankOrdersForTest(process.served, ctx)
-		return nil
-	})
-	if asked := apitest.CountRows(t, process.seen, `select count(*) from delivery_rank_order_wakes`); asked != 0 {
-		t.Errorf("%d projects still wait for their order, want none", asked)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
-func TestTheOrderOfAProjectWaitsForItsRevisionWithoutTheProject(t *testing.T) {
+func TestTheOrderOfAProjectWaitsForTheProjectsRowWithoutTheProject(t *testing.T) {
 	t.Parallel()
 	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
 	turnProject(t, process.handler, "TEST")
@@ -239,22 +223,21 @@ func TestTheOrderOfAProjectWaitsForItsRevisionWithoutTheProject(t *testing.T) {
 	}
 	release := sync.OnceFunc(func() { _ = other.Rollback(context.Background()) })
 	testcleanup.Add(t, release)
-	held, err := store.LockRows(testwait.Context(t), other, `select revision from delivery_rank_project_revisions where project_key = 'TEST' for update`)
+	held, err := store.LockRows(testwait.Context(t), other, `select 1 from projects where key = 'TEST' for no key update`)
 	if err != nil || held.RowsAffected() != 1 {
-		t.Fatalf("another transaction locks %d revisions of the project, want 1: %v", held.RowsAffected(), err)
+		t.Fatalf("another transaction locks %d rows of the project, want 1: %v", held.RowsAffected(), err)
 	}
 	order := process.run(t, "the project's order", func(ctx context.Context) error {
-		api.ServerPublishPendingRankOrdersForTest(process.served, ctx)
-		return nil
+		return api.ServerPublishRankOrdersForTest(process.served, ctx)
 	})
-	testwait.Until(t, "the project's order to give its connection back while another transaction holds the revision", func() (string, bool) {
+	testwait.Until(t, "the project's order to give its connection back while another transaction holds the project's row", func() (string, bool) {
 		if waiting := apitest.CountRows(t, process.seen, `
 			select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`); waiting != 0 {
-			t.Fatalf("%d sessions wait in PostgreSQL for the revision, want the project's order to wait with no connection and without the project", waiting)
+			t.Fatalf("%d sessions wait in PostgreSQL for the project's row, want the project's order to wait with no connection and without the project", waiting)
 		}
 		return process.count(t, []*turnCall{order}).String(), process.observer.inMemory(order)
 	})
-	process.requireAnswered(t, process.send(t, turnIssueState(issue, "a pin in the same project", true)), "while the project's order waits for the revision")
+	process.requireAnswered(t, process.send(t, turnPatch(issue, "a status in the same project", map[string]any{"status": "todo"})), "while the project's order waits for the project's row")
 	release()
 	requireTurnsSucceed(t, order)
 	if asked := apitest.CountRows(t, process.seen, `select count(*) from delivery_rank_order_wakes`); asked != 0 {

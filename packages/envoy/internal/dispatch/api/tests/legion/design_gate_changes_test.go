@@ -55,9 +55,6 @@ func TestDesignGateWriteRecordsOneChange(t *testing.T) {
 			}
 		}
 	}
-	decisionsRow := func(t *testing.T, key string) {
-		apitest.SeedExec(t, rig.Database, "a row of the decisions step", `insert into design_gates (issue, step, artifact_id) values ($1, 'decisions', 'doc-d')`, key)
-	}
 	specASeed := published(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}})
 	for _, tc := range []struct {
 		name    string
@@ -81,8 +78,6 @@ func TestDesignGateWriteRecordsOneChange(t *testing.T) {
 		{"a PUT of the same set in another order records none",
 			[]seed{published(apitest.LegionDaemonToken, map[string]any{"gates": []any{specAHeld, criteriaC}})},
 			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{criteriaC, specAHeld}}), http.StatusOK, 0},
-		{"a PUT that leaves out only a stored decisions row records none", []seed{specASeed, decisionsRow},
-			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}}), http.StatusOK, 0},
 		{"a PUT that changes only open records one",
 			[]seed{published(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}, "open": false})},
 			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}, "open": true}), http.StatusOK, 1},

@@ -296,7 +296,7 @@ func (r *Refusal) Error() string {
 		}
 		declared = ", whose replaces lines name only " + strings.Join(names, ", ")
 	}
-	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, and need not keep its data, reset it (drop it, create it empty and let the server migrate it); otherwise start again the release that last ran on it, unless a migration was applied since"
+	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, and need not keep its data, reset it (drop it, create it empty and run the migrations again); otherwise start again the release that last ran on it, unless a migration was applied since"
 	const replacesSafe = "a replaces line is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's tests show; otherwise put the landed file back, or reset a database that need not keep its data"
 	if r.Text {
 		line, ok := replacesLineFor(Identity{Name: file.Name, Checksum: r.Recorded.Applied}, version)
@@ -609,11 +609,11 @@ func (c *VersionCheck) OK() bool {
 
 func (c *VersionCheck) Write(w io.Writer) {
 	if c.Recorded == 0 {
-		fmt.Fprintf(w, "versions: NOTHING CHECKED: %s records no version or does not exist on this connection's search_path, so no row was compared with a file; the next boot would apply every migration\n", c.Table)
+		fmt.Fprintf(w, "versions: NOTHING CHECKED: %s records no version or does not exist on this connection's search_path, so no row was compared with a file; the next run of the migrations would apply each one\n", c.Table)
 		fmt.Fprintln(w, "versions: NOT OK")
 		return
 	}
-	fmt.Fprintf(w, "versions: %s records %d versions: %d record what this build records of their file, %d record no name and are filled from this build's file at the next boot, %d record another identity their file accepts and are left as they are, %d have no file because this build's baseline covers them, %d have no file, %d refuse\n",
+	fmt.Fprintf(w, "versions: %s records %d versions: %d record what this build records of their file, %d record no name and are filled from this build's file at the next run of the migrations, %d record another identity their file accepts and are left as they are, %d have no file because this build's baseline covers them, %d have no file, %d refuse\n",
 		c.Table, c.Recorded, c.Matching, len(c.Backfills), len(c.Replaced), c.Covered, len(c.NoFile), len(c.Refusals))
 	for _, row := range c.Replaced {
 		fmt.Fprintf(w, "versions: version %d records %s, which its file accepts\n", row.Version, row.Identity)
@@ -628,7 +628,7 @@ func (c *VersionCheck) Write(w io.Writer) {
 		fmt.Fprintf(w, "versions: REFUSED %v\n", refusal)
 	}
 	if len(c.Pending) > 0 {
-		fmt.Fprintf(w, "versions: pending, applied at the next boot: %s\n", strings.Join(c.Pending, ", "))
+		fmt.Fprintf(w, "versions: pending, applied at the next run of the migrations: %s\n", strings.Join(c.Pending, ", "))
 	}
 	if c.OK() {
 		fmt.Fprintln(w, "versions: ok")

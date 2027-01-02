@@ -115,6 +115,8 @@ spec:
               value: 0.0.0.0
             - name: DISPATCH_SERVER_URL
               value: http://dispatch.__NAMESPACE__.svc:8766
+            - name: DISPATCH_MIGRATE_STEP
+              value: "on"
             - name: DISPATCH_PPROF_PORT
               value: "6060"
             - name: NATS_URLS

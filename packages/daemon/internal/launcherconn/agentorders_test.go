@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -12,6 +13,9 @@ var (
 	openAgent  = &shimwire.LauncherAgent{Session: "ses-1", Conversation: "conv-1", Turn: "turn-1"}
 	bothOrders = shimwire.LauncherHello{AgentPrograms: []string{"claude-code"},
 		Orders: []string{shimwire.LauncherOrderCancelTurn, shimwire.LauncherOrderCompact}}
+	taskWaitsOrder = shimwire.LauncherHello{AgentPrograms: []string{"claude-code"}, Orders: []string{shimwire.LauncherOrderTaskWaits}}
+	waitingLaunch  = shimwire.LauncherTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "LEG-7", Task: "check", Attempt: "a2", Launch: 1},
+		BindingID: "b2"}
 )
 
 type orderEnd struct {
@@ -112,6 +116,43 @@ func TestACompactionCarriesItsInstructionsAndEndsWithTheLaunchersAnswer(t *testi
 			}
 			wantOrderEnd(t, <-ended, tc.want)
 		})
+	}
+}
+
+func TestTheWordThatATaskWaitsNamesItsLaunchAndEndsWithTheLaunchersAnswer(t *testing.T) {
+	t.Parallel()
+	stale := &shimwire.LauncherOrderError{Code: shimwire.OrderStale, Message: "another conversation is open"}
+	for _, tc := range []struct {
+		name   string
+		answer shimwire.LauncherTaskWaitsAnswer
+		want   error
+	}{
+		{"it heard it", shimwire.LauncherTaskWaitsAnswer{Heard: new(true)}, nil},
+		{"it refused", shimwire.LauncherTaskWaitsAnswer{Error: stale}, stale},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, peer := serveAgentLogin(t, taskWaitsOrder, agentLoginState(7, openAgent))
+			ended := make(chan error, 1)
+			go func() { ended <- r.AgentTaskWaits(t.Context(), workerToken, loginPod, 7, "ses-1", waitingLaunch) }()
+			asked := answerOf[shimwire.LauncherTaskWaits](t, peer)
+			if asked.ID == "" || asked.Generation != 7 || asked.Session != "ses-1" || asked.Launch != waitingLaunch {
+				t.Fatalf("the launcher got %+v, want the launch for ses-1 in generation 7 under an id", asked)
+			}
+			tc.answer.ID = asked.ID
+			if err := peer.write.WriteFrame(tc.answer); err != nil {
+				t.Fatal(err)
+			}
+			wantOrderEnd(t, orderEnd{err: <-ended}, orderEnd{err: tc.want})
+		})
+	}
+}
+
+func TestTheWordThatATaskWaitsGoesToNoOtherSession(t *testing.T) {
+	t.Parallel()
+	r, _ := serveAgentLogin(t, taskWaitsOrder, agentLoginState(7, openAgent))
+	if err := r.AgentTaskWaits(t.Context(), workerToken, loginPod, 7, "ses-2", waitingLaunch); !errors.Is(err, runtime.ErrOrderStale) {
+		t.Errorf("the word for a launch of another session ended with %v, want %v", err, runtime.ErrOrderStale)
 	}
 }
 

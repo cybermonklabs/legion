@@ -218,8 +218,6 @@ type launch struct {
 	omp              ompInputs
 	ompRules         bool
 	envoyProgram     bool
-	envoyCommand     bool
-	envoyBeside      bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool

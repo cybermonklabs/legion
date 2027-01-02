@@ -84,6 +84,11 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.ErrNoAdmittedCaller)
 		return
 	}
+	input, err := s.readDocumentTasks(r.Context(), r.PathValue("key"), input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	s.putIssuePlanFrom(w, r, input, nil)
 }
 
@@ -221,32 +226,30 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
 	var dependencies issuekit.PlanDependencies
 	var eligibility []model.Event
-	if taskForm || textEdit {
+	var waitingOn []string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		dependencies, waitingOn, pullReads.locked = issuekit.PlanDependencies{}, nil, nil
+		if !taskForm && !textEdit {
+			project, err = lockRecordedIssue(ctx, tx, key)
+			return err
+		}
 		if graphWrite {
 			dependencies, err = issuekit.Of(s.Server).LockPlanDependencies(ctx, tx, issuekit.PlanLock{
 				Caller: writer.CallerProject,
-				Plan:   workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks},
+				Plan:   workflowstore.Plan{Issue: key, Document: &document, Tasks: tasks},
 				Carry: func(held *workflowstore.Plan, tasks []workflowstore.PlanTask) {
 					held.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 					_ = held.TransferTaskSlotKeys(tasks, input.Transfers)
 				},
 			})
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return err
 			}
 		}
 		if err := pullReads.lock(ctx, tx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return err
 		}
 		owners := []store.Owner{store.IssueOwner(key)}
 		if holder.TeamIssue != "" && holder.TeamIssue != key {
@@ -258,12 +261,10 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				owners = append(owners, store.IssueOwner(waiter.NoticeIssue))
 			}
 		}
-		var waitingOn []string
 		if taskForm {
 			waitingOn, err = pullReads.issuesToTell(ctx, tx, key)
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return err
 			}
 			for _, issue := range waitingOn {
 				owners = append(owners, store.IssueOwner(issue))
@@ -271,12 +272,21 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			pullReads.locked = append([]string{key}, waitingOn...)
 		}
 		project, err = issues.LockedProjectOf(ctx, tx, key, owners...)
-		if err == nil {
-			var locked core.TaskPlanHolder
-			locked, err = core.ReadTaskPlanHolder(ctx, tx, key)
-			if err == nil && locked != holder {
-				err = core.ErrReportStale
-			}
+		return err
+	})
+	if err != nil {
+		if !taskForm && !textEdit {
+			err = core.IssueNotFoundOf(err, key)
+		}
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	if taskForm || textEdit {
+		locked, holderErr := core.ReadTaskPlanHolder(ctx, tx, key)
+		err = holderErr
+		if err == nil && locked != holder {
+			err = core.ErrReportStale
 		}
 		if err == nil {
 			err = core.RequireTaskPlanVersion(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks))
@@ -299,11 +309,6 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	} else {
-		project, err = lockRecordedIssue(ctx, tx, key)
-		if err != nil {
-			s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-			return
-		}
 		if err := s.refuseLegacyPlanWrite(r, tx, key, project, input.Actor); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -505,7 +510,6 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, dependencies.Waiting, appended)
 		return
 	}
-	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
 	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
 		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed})
 	}, record, appended...)
@@ -680,7 +684,14 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 		appended = append(appended, written)
 	}
-	settled, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, write.issue, write.caller, write.author, "")
+	workflow, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, write.caller), tx, write.issue)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := workflow.ValidateRecordedMergeWaits(); err != nil {
+		return nil, nil, err
+	}
+	settled, err := legionkit.Of(s.Server).SettleReadHeldCI(ctx, tx, workflow, write.author, "")
 	if err != nil {
 		return nil, nil, err
 	}

@@ -23,7 +23,6 @@ func TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre(t *testing.
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `
 		update projects set created_at = '2026-01-01';
-		insert into session_projects_filled default values;
 		insert into agent_sessions (id, project_key, placed_by_broker, person) values
 			('hidden-holder', 'PRIV', true, 'carol@example.com'), ('seen-holder', 'PUB', true, 'alice@example.com'),
 			('own-holder', null, false, 'bob@other.example'), ('named-holder', null, false, 'bob@other.example');

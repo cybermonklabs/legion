@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A warning of Codex or Claude Code no longer stands among the agent's own words in the live view.
+  The view shows it as a notice of its own.
+time: 2027-01-02T10:56:00Z
+custom:
+  Issue: INFRA-8609

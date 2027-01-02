@@ -46,7 +46,7 @@ func run(args []string) error {
 	staticSeed := flags.String("callout-static-seed", "", "with -callout-keys, the seed file (made when absent) of one user that the server admits with no callout and with every right")
 	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
 	clickHouseDurable := flags.Bool("clickhouse-durable", false, "with -envoy-stream, create ClickHouse's consumer on the stream, as a listener does")
-	privateProjects := flags.Bool("private-projects", false, "provision the private-projects topology row")
+	privateProjects := flags.Bool("private-projects", false, "provision the private-projects topology row and the webhook redelivery bucket")
 	claimFor := flags.Int("claim-for", 0, "with no -a, claim the address for this process id (a script's own, which outlasts a restart) rather than for natsd's own; the claim is free once that process exits, and a later claim sweeps its file")
 	help := func() { flags.PrintDefaults() }
 	opts, err := natsserver.ConfigureOptions(flags, args, help, help, help)
@@ -150,11 +150,12 @@ func run(args []string) error {
 		}
 		if *privateProjects {
 			if err := withJetStream(srv.ClientURL(), func(js nats.JetStreamContext) error {
-				return bustest.ProvisionPrivateProjects(js, 1)
+				return errors.Join(bustest.ProvisionPrivateProjects(js, 1), bustest.ProvisionWebhookRedelivery(js, 1))
 			}); err != nil {
 				return err
 			}
 			fmt.Println("natsd: provisioned KV_envoy_private_projects")
+			fmt.Println("natsd: provisioned KV_envoy_webhook_redelivery")
 		}
 		if streamName != "" {
 			fmt.Printf("natsd: provisioned %s\n", streamName)

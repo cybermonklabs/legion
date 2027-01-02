@@ -32,6 +32,7 @@ type (
 type taskAttemptState struct {
 	index                 int
 	decision              report.TaskDecision
+	failedAttempts        []string
 	round                 string
 	protectedTestEvidence *protectedTestEvidence
 	testedFailure         *testedTaskFailure
@@ -87,6 +88,7 @@ type TaskWorkflow struct {
 	nextChangeHeld        bool
 	nextChangeEarly       map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
+	branchPullChoices     map[string][]report.ResultPullRequest
 
 	forwardMergeManualResults bool
 }
@@ -568,14 +570,14 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	if err := readTaskRows(ctx, q, issue, `
 		select run_id::text, launch, session, retired, agent_key, placement,
 		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at, (scope_end->>'at')::timestamptz,
-		       coalesce(review_base, ''), coalesce(binding_id::text, ''), review_comparison, durable_reports, worker_key_thumbprint is not null
+		       coalesce(review_base, ''), coalesce(binding_id::text, ''), review_comparison, durable_reports, worker_key_thumbprint is not null, confirmed_at
 		from workflow_run_launches where issue_key = $1 order by run_id, launch`, func(row pgx.Rows) error {
 		var id, binding string
 		var launch AttemptLaunch
 		var durableReports bool
 		if err := row.Scan(&id, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement,
 			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ScopeEndedAt,
-			&launch.ReviewBase, &binding, &launch.ReviewComparison, &durableReports, &launch.WorkerKeyBound); err != nil {
+			&launch.ReviewBase, &binding, &launch.ReviewComparison, &durableReports, &launch.WorkerKeyBound, &launch.ConfirmedAt); err != nil {
 			return err
 		}
 		if durableReports {
@@ -601,7 +603,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, r.rating, r.rating_reason,
 		       coalesce(h.id::text, ''),
 		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
-		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence,
+		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence, r.failed_attempts::text[],
 		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked, r.received_at
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
@@ -610,13 +612,13 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		var launch, serial int64
 		var decision report.TaskDecision
 		var tested string
-		var notPassed []string
+		var notPassed, failedAttempts []string
 		var protectedTest *protectedTestEvidence
 		var repositoryID, pullID int64
 		var identityChecked bool
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
 			&r.FailedTasks, &r.PullRequest, &r.Rating, &r.RatingReason, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &r.Notice,
-			&serial, &decision, &tested, &notPassed, &protectedTest, &repositoryID, &pullID, &identityChecked, &r.ReceivedAt); err != nil {
+			&serial, &decision, &tested, &notPassed, &protectedTest, &failedAttempts, &repositoryID, &pullID, &identityChecked, &r.ReceivedAt); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)
@@ -626,6 +628,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 			state := w.byAttempt[a.ID]
 			a.RoleType = cmp.Or(state.launchRoleTypes[launch], a.Definition.Type)
 			state.decision, state.protectedTestEvidence = decision, protectedTest
+			state.failedAttempts = failedAttempts
 			state.pullRepositoryID, state.pullRequestID = repositoryID, pullID
 			state.identityChecked = identityChecked
 			w.byAttempt[a.ID] = state

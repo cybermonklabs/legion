@@ -192,6 +192,7 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 	if w.taskIssues == nil {
 		return ctx, nil
 	}
+	var atWork []record.Issue
 	keys, err := store.ReadOnly(ctx, w.pool, "read the issues of the owed admission pass", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		live, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
 		if err != nil {
@@ -202,10 +203,9 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 			return nil, err
 		}
 		keys := make(map[string]struct{}, len(live))
-		for _, issue := range live {
-			if !record.OutOfWorkflow(issue.Status) {
-				keys[issue.Key] = struct{}{}
-			}
+		atWork = slices.DeleteFunc(live, func(issue record.Issue) bool { return record.OutOfWorkflow(issue.Status) })
+		for _, issue := range atWork {
+			keys[issue.Key] = struct{}{}
 		}
 		for _, row := range listed {
 			fact := intake.DispatchIssue{
@@ -220,7 +220,13 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 	if err != nil {
 		return ctx, err
 	}
-	return w.admission.ReadTaskAdmission(ctx, keys), nil
+	ctx = w.admission.ReadTaskAdmission(ctx, keys)
+	for _, issue := range atWork {
+		if admit.ReadStopsWork(ctx, issue) {
+			w.wakeIssueReconcile(issue.Key)
+		}
+	}
+	return ctx, nil
 }
 
 func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {

@@ -106,7 +106,10 @@ func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t 
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	state, err := redeliver.OpenState(t.Context(), stateConn, js, 1)
+	if err := envoybustest.ProvisionWebhookRedelivery(js, 1); err != nil {
+		t.Fatalf("provision the redelivery bucket: %v", err)
+	}
+	state, err := redeliver.OpenState(t.Context(), stateConn, js)
 	if err != nil {
 		t.Fatalf("open redelivery state: %v", err)
 	}

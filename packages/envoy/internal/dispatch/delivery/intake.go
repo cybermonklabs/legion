@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -58,7 +57,6 @@ type Intake struct {
 	events      *events.Broker
 	windowRepos []string
 	windowCI    CIRecords
-	cancels     []cancel.Entry
 	pushes      ArchitectureImports
 	settings    *SettingsCache
 	attributor  *Attributor
@@ -69,12 +67,6 @@ type Intake struct {
 	heldDurable
 }
 
-func (in *Intake) readTime() time.Time {
-	if in.clock == nil {
-		return time.Now()
-	}
-	return in.clock.Now()
-}
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
@@ -84,7 +76,7 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 				return "", nil, false
 			}
 		}
-		return intakeKey(msg, in.windowRepos, in.cancels)
+		return intakeKey(msg, in.windowRepos)
 	}, in.deliver)
 	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
@@ -99,7 +91,7 @@ func newPullIntake(tuning *intakeTuning, client *bus.Client, deps IntakeDeps) *I
 	in := &Intake{pool: deps.Pool, events: deps.Broker, attributor: deps.Attributor,
 		projections: deps.Projections, outcomes: deps.Outcomes}
 	in.heldDurable = newHeldDurable(tuning, client, deps.Leases.events, pullConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-		return intakeKey(msg, nil, nil)
+		return intakeKey(msg, nil)
 	}, in.deliver)
 	in.fencedHold = true
 	in.startAtFirstRetained = true
@@ -150,7 +142,7 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // another worker, marks nothing, and a mark that committed is read by some process's claim even if
 // this one stops.
 //
-// Pushed (architecture.Importer.Pushed) marks every enabled component source on repo at branch.
+// Pushed (architecture.Importer.Pushed) marks every component source on repo at branch.
 // repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref without
 // `refs/heads/`. It runs on the push's key's goroutine (intakeKey) under the source hand-off's own
 // deadline (pushSourceTimeout), and writes through nothing but tx, the transaction that claims the
@@ -271,6 +263,9 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 	if work, kept := keptKinds[kind]; kept {
 		handled = settings != nil && work.settings != settingsUnused
 		apply := in.eventApply()
+		if kind == "pr" {
+			apply.webhookSize = pullSizeOfWebhook(envelope, payload)
+		}
 		apply.handOff = withWebhookEvent(withReceivedAt(withDeliveryID(handling, envelope.SourceEventID), receivedAt), kind)
 		var errs []error
 		wrote, errs = work.apply(apply, ctx, settings, payload)
@@ -280,7 +275,7 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 		case "review", "merge_group":
 		case githubauthorityevents.KindRepository, githubauthorityevents.KindInstallation,
 			githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
-			failed(partAuthority, in.applyGitHubAuthority(ctx, envelope, payload["repo"]))
+			failed(partAuthority, in.applyGitHubAuthority(ctx, envelope))
 			return false, failures
 		default:
 			failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
@@ -294,13 +289,6 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 		return handled, failures
 	}
 	failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
-	switch {
-	case fencedOut(ctx):
-	case kind == "merge_group" && len(in.cancels) != 0:
-		failed(partMergeGroup, in.recordMergeGroupCancel(ctx, envelope, payload)...)
-	case kind == "workflow" && len(in.cancels) != 0:
-		failed(partMergeGroup, in.recordMergeGroupCancelRun(ctx, payload)...)
-	}
 	return handled, failures
 }
 
@@ -479,13 +467,14 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 }
 
 type pullRequestWriter struct {
-	pool       *store.Pool
-	github     *githubapp.Client
-	events     *events.Broker
-	attributor *Attributor
-	clock      pageClock
-	deadlines  deadlineClock
-	log        *slog.Logger
+	pool        *store.Pool
+	github      *githubapp.Client
+	events      *events.Broker
+	attributor  *Attributor
+	clock       pageClock
+	deadlines   deadlineClock
+	log         *slog.Logger
+	webhookSize pullSizeObservation
 }
 
 // deadlineClock is the clock a writer's contexts end by, which bounds its commit read
@@ -679,6 +668,7 @@ func fetchCommitList(ctx context.Context, waits pageClock, client *githubapp.Cli
 // carries it (baseEvent) files no keys at all.
 type commitHead struct {
 	sha, base string
+	commits   int
 	merged    bool
 	baseRead  bool
 	baseEvent bool
@@ -706,6 +696,16 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 func (at commitHead) proves(list githubapp.CommitList) bool {
 	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
 		list.FirstPageOnly && list.Last == at.sha
+}
+
+func (at commitHead) whole(list githubapp.CommitList, compared bool) bool {
+	if at.sha == "" || list.Last != at.sha || !compared && !at.proves(list) {
+		return false
+	}
+	if at.commits == 0 {
+		return !compared && len(list.Messages) < pullRequestCommitsLimit
+	}
+	return len(list.Messages) == at.commits
 }
 
 // CommitMessageReads is a memo of the commit-message reads attributions make (attributeHead):
@@ -787,22 +787,22 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 	return m.reads.read(ctx, pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}, fetch)
 }
 
-func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
+func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) (messages []string, whole bool, err error) {
 	list, err := m.read(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if at.proves(list) {
-		return list.Messages, nil
+		return list.Messages, at.whole(list, false), nil
 	}
 	if at.sha == "" || at.base == "" {
-		return nil, errCommitsOfNoHead
+		return nil, false, errCommitsOfNoHead
 	}
 	compared, err := m.compare(ctx, waits, client, token, owner, repo, at.base, at.sha)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return append([]string{}, compared.Messages...), nil
+	return append([]string{}, compared.Messages...), at.whole(compared, true), nil
 }
 
 func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, error) {

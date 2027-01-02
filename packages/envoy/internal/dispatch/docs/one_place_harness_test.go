@@ -18,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const onePlaceText = "Intro.\n\nA blue sky.\n\nOther.\n\nTail.\n"
+const (
+	onePlaceText             = "Intro.\n\nA blue sky.\n\nOther.\n\nTail.\n"
+	onePlaceWithoutSuggested = "Intro.Tail."
+)
 
 type onePlaceKind struct {
 	name, table string
@@ -193,26 +196,27 @@ func (d *onePlaceDocument) record(t *testing.T, kind onePlaceKind, id string, an
 	if err != nil {
 		t.Fatalf("encode the anchor of %s: %v", kind.name, err)
 	}
-	insert := `insert into comments (id, issue_key, author, body, anchor)
-		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'About this.', $2)`
+	insert := `insert into comments (id, issue_key, artifact_id, author, body, anchor)
+		values ($1, $3, $4, '{"kind":"user","id":"alice"}', 'About this.', $2)`
 	closing := `update comments set resolved = true, resolved_by = '{"kind":"user","id":"alice"}', resolved_at = now() where id = $1`
 	if kind.table == "asks" {
-		insert = `insert into asks (id, issue_key, author, question, anchor)
-			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored ask', $2)`
+		insert = `insert into asks (id, issue_key, artifact_id, author, question, anchor)
+			values ($1, $3, $4, '{"kind":"user","id":"alice"}', 'Anchored ask', $2)`
 		closing = `update asks set state = 'answered',
 			answer = '{"selected":[],"text":"Yes.","user":"alice","at":"2026-01-01T00:00:00Z"}' where id = $1`
 	}
+	issueKey, owningDocument := ownerOfDocument(t, d.service, d.artifactID)
 	tx, err := d.service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the insert of %s: %v", kind.name, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, insert, id, encoded); err != nil {
+	if _, err := tx.Exec(ctx, insert, id, encoded, issueKey, owningDocument); err != nil {
 		t.Fatalf("insert %s: %v", kind.name, err)
 	}
 	if kind.table == "asks" {
 		if _, err := d.service.events.Append(ctx, tx, model.Event{
-			IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: issueKey, ArtifactID: owningDocument, Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
 			Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
 		}); err != nil {
 			t.Fatalf("append the opening of %s: %v", kind.name, err)
@@ -270,11 +274,38 @@ func (d *onePlaceDocument) state(t *testing.T) string {
 	return strings.Join(state, "\n")
 }
 
-func (d *onePlaceDocument) accept(actor model.Actor) error {
+func (d *onePlaceDocument) accepted(actor model.Actor) (AcceptedSuggestion, error) {
 	suggestion := d.anchors[0]
-	return joinedWrite(d.service, func(ctx context.Context) error {
-		return d.service.AcceptSuggestion(ctx, d.artifactID, suggestion.id, suggestion.id, suggestion.with, actor)
+	var accepted AcceptedSuggestion
+	err := joinedWrite(d.service, func(ctx context.Context) (err error) {
+		accepted, err = d.service.AcceptSuggestion(ctx, d.artifactID, suggestion.id, suggestion.id, suggestion.with, actor)
+		return err
 	})
+	return accepted, err
+}
+
+func (d *onePlaceDocument) accept(actor model.Actor) error {
+	accepted, err := d.accepted(actor)
+	if err != nil {
+		return err
+	}
+	tree, err := d.service.docTree(context.Background(), d.artifactID)
+	if err != nil {
+		return err
+	}
+	text := pmdoc.TextContent(tree)
+	for line := range strings.Lines(accepted.Sentence) {
+		if !strings.Contains(text, strings.TrimSpace(line)) {
+			return fmt.Errorf("the accept answered the sentence %q, and the document holds no %q:\n%s", accepted.Sentence, line, text)
+		}
+	}
+	if with := d.anchors[0].with; !strings.Contains(accepted.Sentence, with) {
+		return fmt.Errorf("the accept of %q answered the sentence %q", with, accepted.Sentence)
+	}
+	if accepted.Sentence == "" && text != onePlaceWithoutSuggested {
+		return fmt.Errorf("the accept of %s answered no sentence:\n%s", d.anchors[0].name, text)
+	}
+	return nil
 }
 
 func (d *onePlaceDocument) reject(actor model.Actor) error {

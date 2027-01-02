@@ -303,7 +303,7 @@ func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 		t.Run(fmt.Sprintf("marking=%t", marking), func(t *testing.T) {
 			f := openFixture(t, false)
 			if !marking {
-				registerOlder(t, f)
+				markingOff(t, f)
 			}
 			const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
 			slot := upkeep.ItemSlot(kind, id)
@@ -367,60 +367,53 @@ func TestAnOldBlankSettlementAndAWindowWriteDoNotDeadlock(t *testing.T) {
 
 func oldEmbeddingWriteBesideAWindowWrite(t *testing.T, blank bool) {
 	t.Helper()
-	for _, older := range []bool{false, true} {
-		t.Run(fmt.Sprintf("older registered=%t", older), func(t *testing.T) {
-			f := openFixture(t, false)
-			if older {
-				registerOlder(t, f)
+	f := openFixture(t, false)
+	const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
+	slot := upkeep.ItemSlot(kind, id)
+	const windows = `[{"suffix":"b1","text":"Queued text","covers":["b1"]}]`
+	exec(t, f.Pool, `select embedding_windows_enqueue($1, $2, $3::jsonb)`, slot.Kind, slot.Owner, windows)
+	const storeVector = `update embeddings e
+		set embedding = $3::text::vector, embedded_hash = e.content_hash, model = 'test-model',
+		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+		where kind = $1 and id = $2`
+	if blank {
+		exec(t, f.Pool, storeVector, kind, id, vector)
+		exec(t, f.Pool, `select embeddings_enqueue_window($1, $2, ' ', array['b1'])`, kind, id)
+	}
+	old, head := begin(t, f, pgx.ReadCommitted), begin(t, f, pgx.ReadCommitted)
+	exec(t, old, `select from embeddings where kind = $1 and id = $2 for update`, kind, id)
+	storetest.HoldUpkeepSlot(t, head, slot.Kind, slot.Owner)
+	stored := async(func() error {
+		if blank {
+			var claimed, settled int
+			if err := old.QueryRow(t.Context(), releaseBeforeEmbeddingScan, 10, "test-model").Scan(&claimed, &settled); err != nil {
+				return err
 			}
-			const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
-			slot := upkeep.ItemSlot(kind, id)
-			const windows = `[{"suffix":"b1","text":"Queued text","covers":["b1"]}]`
-			exec(t, f.Pool, `select embedding_windows_enqueue($1, $2, $3::jsonb)`, slot.Kind, slot.Owner, windows)
-			const storeVector = `update embeddings e
-				set embedding = $3::text::vector, embedded_hash = e.content_hash, model = 'test-model',
-				    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-				where kind = $1 and id = $2`
-			if blank {
-				exec(t, f.Pool, storeVector, kind, id, vector)
-				exec(t, f.Pool, `select embeddings_enqueue_window($1, $2, ' ', array['b1'])`, kind, id)
+			if claimed != 0 || settled != 1 {
+				return fmt.Errorf("scan claimed %d and settled %d; want 0 and 1", claimed, settled)
 			}
-			old, head := begin(t, f, pgx.ReadCommitted), begin(t, f, pgx.ReadCommitted)
-			exec(t, old, `select from embeddings where kind = $1 and id = $2 for update`, kind, id)
-			storetest.HoldUpkeepSlot(t, head, slot.Kind, slot.Owner)
-			stored := async(func() error {
-				if blank {
-					var claimed, settled int
-					if err := old.QueryRow(t.Context(), releaseBeforeEmbeddingScan, 10, "test-model").Scan(&claimed, &settled); err != nil {
-						return err
-					}
-					if claimed != 0 || settled != 1 {
-						return fmt.Errorf("scan claimed %d and settled %d; want 0 and 1", claimed, settled)
-					}
-				} else if _, err := old.Exec(t.Context(), storeVector, kind, id, vector); err != nil {
-					return err
-				}
-				return old.Commit(t.Context())
-			})
-			written := async(func() error {
-				if _, err := head.Exec(t.Context(), `select embedding_windows_enqueue($1, $2, $3::jsonb)`,
-					slot.Kind, slot.Owner, windows); err != nil {
-					return err
-				}
-				return head.Commit(t.Context())
-			})
-			must(t, testwait.Receive(t, "the old embedding write to commit", stored))
-			must(t, testwait.Receive(t, "the head window write to commit", written))
-			if n := number(t, f, `with source as (
-				select kind, id, model, pending_since as written_at from embeddings e
-				where embedding is not null and embedded_hash = content_hash and text_snapshot ~ '[^[:space:]]'
-				  and not exists (select from embedding_queue q where (q.kind, q.id) = (e.kind, e.id))
-			)
-			select count(*) from source s full join search_upkeep_window_ages a using (kind, id)
-			where s.id is null or a.id is null or (s.model, s.written_at) is distinct from (a.model, a.written_at)`); n != 0 {
-				t.Fatalf("stored ages differ from source in %d rows", n)
-			}
-		})
+		} else if _, err := old.Exec(t.Context(), storeVector, kind, id, vector); err != nil {
+			return err
+		}
+		return old.Commit(t.Context())
+	})
+	written := async(func() error {
+		if _, err := head.Exec(t.Context(), `select embedding_windows_enqueue($1, $2, $3::jsonb)`,
+			slot.Kind, slot.Owner, windows); err != nil {
+			return err
+		}
+		return head.Commit(t.Context())
+	})
+	must(t, testwait.Receive(t, "the old embedding write to commit", stored))
+	must(t, testwait.Receive(t, "the head window write to commit", written))
+	if n := number(t, f, `with source as (
+		select kind, id, model, pending_since as written_at from embeddings e
+		where embedding is not null and embedded_hash = content_hash and text_snapshot ~ '[^[:space:]]'
+		  and not exists (select from embedding_queue q where (q.kind, q.id) = (e.kind, e.id))
+	)
+	select count(*) from source s full join search_upkeep_window_ages a using (kind, id)
+	where s.id is null or a.id is null or (s.model, s.written_at) is distinct from (a.model, a.written_at)`); n != 0 {
+		t.Fatalf("stored ages differ from source in %d rows", n)
 	}
 }
 

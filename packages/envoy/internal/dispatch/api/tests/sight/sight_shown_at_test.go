@@ -99,7 +99,6 @@ var sightShownAt = map[string]string{
 	"planted39name":                                 "GET /api/v1/events/log",
 	"planted39planned":                              "GET /api/v2/issues/{key}",
 	"planted39report":                               "GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}",
-	"planted39workflow":                             "GET /api/v2/projects/{key}/spec-check-run-reads",
 	"planted39snippet":                              "GET /api/v1/repositories/{owner}/{repo}/snippet",
 	"planted39task":                                 "GET /api/v2/events",
 	"planted40outsiderissue":                        "GET /api/v2/asks",

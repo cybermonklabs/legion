@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,7 +22,7 @@ import (
 
 const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
 
-const rollbackFloorRelease = "328134a6d8647e883f0ed6560cbe0c73fed35528"
+const rollbackFloorRelease = "856ecea9a76bc10b38b7d02483672c22f0bb335d"
 
 func openRollbackFloorBuild(t *testing.T) previousBuild {
 	t.Helper()
@@ -56,6 +57,7 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 		earlyStart := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
 		issue := seedLaneStepIssue(t, old, earlyStart.Add(time.Minute))
 		requireLaneStepReads(t, old, issue, laneRunBeforeMigration)
+		asks := []string{askOnTheSpec(t, old, issue, "Before")}
 
 		unlock := holdReleaseAssetLock(t, b.database)
 		page := lanePage(t)
@@ -64,6 +66,7 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 		getJSON(t, old, laneReadProjects, nil)
 		old.createProject(t, "ROLL", "Written during migrate")
 		unlock()
+		asks = append(asks, askOnTheSpec(t, old, issue, "during"))
 		requireLaneMigrate(t, b.database, page, step)
 		if got := laneRegistry(t, b.database); !slices.Equal(got, before) {
 			t.Fatalf("migrate changed the serving registry from %v to %v", before, got)
@@ -75,12 +78,21 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 		if got := laneRegistry(t, b.database); len(got) != 2 || !slices.Contains(got, before[0]) {
 			t.Fatalf("registry after readiness = %v, want candidate beside %v", got, before)
 		}
+		asks = append(asks, askOnTheSpec(t, current, issue, "after"))
+		slices.Sort(asks)
 		for _, p := range []*dispatchProcess{old, current} {
 			if _, err := readLaneProjects(p, "Written during migrate"); err != nil {
 				t.Errorf("%s: %v", b.buildName(p), err)
 			}
 			requireLaneStepReads(t, p, issue, laneRunAfterMigration, laneRunBeforeMigration)
+			requireAsksOnTheSpec(t, b.buildName(p), p, issue, asks)
 		}
+		if followed := migrateRead[[]string](t, b.database, `select coalesce(array_agg(from_id order by from_id), '{}')
+			from graph_edges where kind = 'followed_by' and to_kind = 'session' and to_id = $1`, seedAsker); !slices.Equal(followed, asks) {
+			t.Errorf("the session that opened the asks %v follows %v", asks, followed)
+		}
+		stop(t, current)
+		requireAsksOnTheSpec(t, b.buildName(old)+" alone", old, issue, asks)
 	})
 }
 
@@ -131,7 +143,7 @@ var (
 func seedLaneStepIssue(t *testing.T, p *dispatchProcess, started time.Time) string {
 	t.Helper()
 	p.createProject(t, seedProject, "Workflow steps across migration")
-	issue, _ := p.createIssueIn(t, seedProject, "The issue whose steps survive migration", "# Steps\n")
+	issue, _ := p.createIssueIn(t, seedProject, "The issue whose steps survive migration", "# Steps\n\nBefore, during and after the migrations.\n")
 	writeLaneRun(t, p, issue, laneRunBeforeMigration, started)
 	return issue
 }
@@ -185,6 +197,31 @@ func requireLaneStepReads(t *testing.T, p *dispatchProcess, issue string, want .
 	}
 }
 
+func askOnTheSpec(t *testing.T, p *dispatchProcess, issue, quote string) string {
+	t.Helper()
+	return seededID(t, "the ask on the spec", seedAgentCall(t, p, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
+		"question": quote + "?",
+		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+		"anchor":   map[string]string{"artifact": "spec", "quote": quote},
+		"actor":    seedSession(seedAsker),
+	}, http.StatusCreated))
+}
+
+func requireAsksOnTheSpec(t *testing.T, build string, p *dispatchProcess, issue string, want []string) {
+	t.Helper()
+	answer := readBothReferencesRoutes(t, build, p, dispatchTestLogin, url.Values{"to": {"dispatch://" + issue + "/spec"}})
+	var got []string
+	for _, edge := range answer.Edges {
+		if edge.Kind == "anchored_to" && edge.Node.Kind == "ask" {
+			got = append(got, edge.Node.ID)
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("the %s answers the asks %v on the spec (status %d), want %v", build, got, answer.Status, want)
+	}
+}
+
 func laneRegistry(t *testing.T, db *store.Store) []string {
 	t.Helper()
 	return migrateRead[[]string](t, db, `select coalesce(array_agg(instance::text order by instance), '{}') from server_processes`)
@@ -230,6 +267,7 @@ func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 		{"migrate first", []laneStep{step, boot}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			dsn := storetest.Empty(t)
 			migrateInOrder(t, dsn, row.steps...)
 			db := openReleaseDB(t, dsn)

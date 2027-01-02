@@ -95,7 +95,7 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 }
 
 // LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before
-// its lock (queueLiftDefaultStatementTimeout): it lifts the statement_timeout in force where that
+// its lock (QueueLockWait): it lifts the statement_timeout in force where that
 // is the session's default, and sets a bound the transaction or the session set of its own again.
 // In the same statement it sets a client_connection_check_interval of 1s where none is in force, so
 // the wait ends within a second once its client is gone, even where its cancel is lost.
@@ -134,13 +134,9 @@ func QueueStatementTimeout(b *pgx.Batch, d time.Duration) (restore func()) {
 	return queueAround(func(sql string) { b.Queue(sql) }, StatementTimeoutConfig(d))
 }
 
-func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
-	return queueAround(func(sql string) { b.Queue(sql) }, LiftDefaultStatementTimeout)
-}
-
 // ExecLockWait runs sql with args in tx, a statement whose only work is to take a lock, with the
 // session's default statement_timeout lifted for that statement alone
-// (queueLiftDefaultStatementTimeout). Known relation-free SQL, which has one of the first two forms
+// (LiftDefaultStatementTimeout). Known relation-free SQL, which has one of the first two forms
 // that ExecSessionLockWait takes, needs one round trip; other SQL needs two where its part began
 // without a lift (SendBatch). The save (SaveStatementTimeout) and lift
 // (LiftDefaultStatementTimeout) then run before its prepare. Both restore the saved bound
@@ -162,6 +158,8 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // An advisory lock whose key has a row in the registry goes through its take in `advisorystore`
 // instead, on a transaction and on a session alike, except the callers that still take through
 // store's helpers until they move to the registry: the take lifts the default by itself.
+// Send the statement that takes the locks of value keys (`lock_unfound_item_sources`) as any other,
+// so that the default bounds it, because a save that holds them makes new issues and links wait.
 // Send any other lock of a session, on a connection that holds no transaction, through
 // `ExecSessionLockWait`.
 // No lint finds a new lock wait that misses this rule, so a review has to.
@@ -214,7 +212,23 @@ func (b *LockBatch) QueueReadAsOwner(ctx context.Context, tx pgx.Tx, rule OwnerR
 // names the statement in its failure, which an empty what leaves as Postgres answered it. It
 // answers the lock's queued query, whose callback the caller can replace.
 func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery {
-	restore := queueLiftDefaultStatementTimeout(&b.batch)
+	return queueLockWaitUnder(b, LiftDefaultStatementTimeout, what, sql, args...)
+}
+
+// QueueBoundedLockWait is QueueLockWait for a lock wait that a statement_timeout of d ends, whatever
+// bound the session or the transaction set: the wait's own limit, such as the time its caller leaves
+// it. One statement before sql sets that bound and, as the lift does (LiftDefaultStatementTimeout), a
+// client check each second where none is in force (advisorystore.LockWaitClientCheck), so a wait
+// whose cancel is lost ends within a second once its connection closes, and gives back the locks its
+// transaction took. The statements b queues after it run under the bound and the client check in
+// force before it. SendBatch reads the set as no lift, so a part that began without one prepares sql
+// under the bound in force then.
+func QueueBoundedLockWait(b *LockBatch, d time.Duration, what, sql string, args ...any) *pgx.QueuedQuery {
+	return queueLockWaitUnder(b, StatementTimeoutConfig(d)+", "+advisorystore.LockWaitClientCheck, what, sql, args...)
+}
+
+func queueLockWaitUnder(b *LockBatch, set, what, sql string, args ...any) *pgx.QueuedQuery {
+	restore := queueAround(func(sql string) { b.batch.Queue(sql) }, set)
 	lock := b.Queue(sql, args...)
 	if what != "" {
 		Queued{query: lock, what: what}.Exec(nil)
@@ -274,7 +288,7 @@ func sessionLockExecutionOnly(sql string) bool {
 // session-level lock, with the session's default statement_timeout lifted for it alone. conn must
 // hold no transaction. It takes three forms of sql: a select of one advisory-lock call whose key
 // the catalog alone decides, from literals, parameters cast to pg_catalog's text, int4, int8 or
-// bool, hashtext, hashtextextended, lower, btrim and OPERATOR(pg_catalog.||), with pg_catalog.
+// bool, hashtext, hashtextextended, lower and OPERATOR(pg_catalog.||), with pg_catalog.
 // before each function's and type's name and no from, subquery or row name; a statement of
 // public.owner_lock as this package writes it; and those of sessionLockExecutionOnlyStatements. Any
 // other, and a QueryRewriter argument, is refused before anything is sent, and the session stays

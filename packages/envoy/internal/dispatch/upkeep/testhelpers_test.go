@@ -82,6 +82,11 @@ func openBeforeUpkeepSwitch(t *testing.T) *fixture {
 	return f
 }
 
+func markingOff(t *testing.T, f *fixture) {
+	t.Helper()
+	exec(t, f.Pool, `update search_upkeep_state set marking = false, activated_at = null where id`)
+}
+
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
 	t.Helper()
 	f.registerAPI(t, configure...)
@@ -201,7 +206,7 @@ func (f *fixture) upload(t *testing.T, key, name, body string) {
 
 func (f *fixture) named(t *testing.T, issue model.Issue) {
 	t.Helper()
-	f.request(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Checkpoint"}, http.StatusCreated)
+	f.request(t, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Checkpoint"}, http.StatusCreated)
 }
 
 func (f *fixture) worker(t *testing.T) (*upkeep.TestWorker, *duty.Hold) {

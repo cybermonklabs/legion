@@ -128,7 +128,6 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     open ??
     openedApprovalAsk({ actor, created: memory.now(), id: randomUUID(), key: doc.issueKey });
   if (!stood) {
-    // The capture holds only the latest review, so it cannot recover an earlier person review that it hides.
     const [lead] = renewed;
     const approved =
       open !== undefined

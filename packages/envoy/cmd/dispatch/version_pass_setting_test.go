@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -33,7 +32,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 var (
 	versionPassDeferral = logLine(versionPassDeferredLine, "setting", "DISPATCH_VERSION_PASS", "value", "off")
 	versionPassCall     = logLine("dispatch: version pass")
-	versionPassWaiting  = logLine("dispatch: version pass waits for every live process to read delta rows")
 )
 
 const versionPassInterval = 200 * time.Millisecond
@@ -90,66 +88,12 @@ func deltaVersions(t *testing.T, database *store.Store) []int {
 	return numbers
 }
 
-func awaitAWholeVersionPass(t *testing.T, database *store.Store, process *dispatchProcess) {
-	t.Helper()
-	reading := func() []string {
-		return process.goroutinesIn(t, functionName(runVersionPass), functionName(processes.LackingVersionForms))
-	}
-	for _, call := range []string{"a call of the version pass", "the call after it"} {
-		gate := coverageHold(t, database, "server_process_version_forms")
-		testwait.Until(t, call+" to wait at its read of the live processes", func() (fmt.Stringer, bool) {
-			return process.Output, len(reading()) != 0
-		})
-		endHold(t, gate)
-		testwait.Until(t, call+" to end its read of the live processes", func() (string, bool) {
-			held := reading()
-			return strings.Join(held, "\n\n"), len(held) == 0
-		})
-	}
-}
-
-func heartbeatEarlierProcess(t *testing.T, database *store.Store) string {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	var id string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
-		values (gen_random_uuid(), 'c0', 'build-c0', '{K0}', $1, $2)
-		returning instance::text`, store.OwnerLockProtocol, processes.LegionStateIntake).Scan(&id); err != nil {
-		cancel()
-		t.Fatalf("register a process of an earlier build: %v", err)
-	}
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if _, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1`, id); err != nil && ctx.Err() == nil {
-					t.Errorf("stamp the heartbeat of the process of an earlier build: %v", err)
-				}
-			}
-		}
-	}()
-	t.Cleanup(func() { cancel(); <-stopped })
-	return id
-}
-
-// DISPATCH_VERSION_PASS decides whether a serving process runs the version pass, and a call of
-// the pass that starts while a live process of an earlier build serves, a build that would read a
-// delta row as a file version, writes nothing.
+// DISPATCH_VERSION_PASS decides whether a serving process runs the version pass.
 // Each case boots this build's binary on a database of its own, with
 // DISPATCH_TEST_VERSION_PASS_INTERVAL at 200 ms:
 //   - off: the process logs the deferral once, runs no goroutine of the pass, and by its exit has
 //     written no delta row of a document whose version 1 the rule makes a delta;
-//   - on: the pass makes that version a delta and logs its call;
-//   - with a live process of an earlier build in the registry, heartbeating each second: the pass
-//     logs that it waits for that process, naming its instance, and its next call writes no delta
-//     row of a document written while it waits.
+//   - on: the pass makes that version a delta and logs its call.
 func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 	t.Parallel()
 	env := func(pass string) map[string]string {
@@ -199,28 +143,6 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		}
 		if process.loggedLine(versionPassDeferral) {
 			t.Errorf("the process logged the deferral with DISPATCH_VERSION_PASS=on:\n%s", process.Output.String())
-		}
-	})
-
-	t.Run("an earlier build is live", func(t *testing.T) {
-		database := storetest.Open(t)
-		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env("on")})
-		process.waitHealthy(t)
-		awaitRegistryAdmission(t, database, process)
-		earlier := heartbeatEarlierProcess(t, database)
-		seedVersionPassDocument(t, database, "WAIT")
-		testwait.Until(t, "the version pass to log that it waits for the process of the earlier build", func() (fmt.Stringer, bool) {
-			return process.Output, process.loggedLine(versionPassWaiting.holding("waiting", "instance "+earlier))
-		})
-		awaitAWholeVersionPass(t, database, process)
-		if deltas := deltaVersions(t, database); len(deltas) != 0 {
-			t.Errorf("while a process of an earlier build is live the database holds delta rows of versions %v, want none:\n%s",
-				deltas, process.Output.String())
-		}
-		process.awaitLinesQueuedSoFar(t)
-		if lines := process.linesMatching(versionPassWaiting); len(lines) != 1 || !versionPassWaiting.holding("waiting", "commit c0 instance "+earlier).holds(lines[0]) {
-			t.Errorf("the process logged %d lines that it waits, want one naming the earlier build's commit c0:\n%s",
-				len(lines), process.Output.String())
 		}
 	})
 }

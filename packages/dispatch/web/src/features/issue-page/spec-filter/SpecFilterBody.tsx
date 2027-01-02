@@ -62,13 +62,13 @@ import { useDocumentAdmissions } from "../document-admission";
 import { useDocumentStage } from "../document-stage";
 import { useSetFocusedNode } from "../focused-node";
 import { type BriefCounts, ChecksNumber, IssueThreeThings } from "../IssueThreeThings";
-import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
+import { focusedNodeOf, type OutlineRequest } from "../IssueTree";
 import { CLEARANCE, partToPlace, useHeldInRoom } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
-import { NodeEdges, useRowOnScreen } from "../NodeRow";
+import { NodeEdges } from "../NodeRow";
 import { useIssueNames } from "../one-line";
 import type { OutlineReads } from "../outline-reads";
 import { useTakeOutlineRequest } from "../outline-request";
@@ -89,9 +89,12 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
+import { useReleaseFocus } from "../release-focus";
+import { useRowOnScreen } from "../row-on-screen";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";
+import { moveToRow } from "../tree-entry";
 import {
   type FocusedRowNote,
   focusedRowIn,
@@ -104,7 +107,7 @@ import {
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
-import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
+import { useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
 import { statementWordsAt } from "./pressed-words";
 import {
@@ -397,7 +400,7 @@ export function SpecFilterBody({
       item.querySelector<HTMLElement>(CELL_WORDS) ?? item,
       landingHold.current,
       { stays: () => item.contains(document.activeElement) }
-    );
+    ).standHere;
   };
   const pressedWords = useRef<HTMLElement | null>(null);
   const [wordsPressRow, setWordsPressRow] = useState<string | undefined>(undefined);

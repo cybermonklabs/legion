@@ -40,7 +40,7 @@ func withGoldenProjectRelease(state State) State {
 }
 
 func projectReleaseRefusalFixture() PauseFailure {
-	return releasePausedFailure(&store.ProjectPausedError{Project: "legion", Pause: controllerPause(false)})
+	return pauseMismatchFailure(&store.PauseMismatchError{Project: "legion", Asked: 6, Standing: controllerPause(false)})
 }
 
 func TestProjectReleaseStateContractBoundary(t *testing.T) {
