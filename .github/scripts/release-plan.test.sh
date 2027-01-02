@@ -28,7 +28,10 @@ fi
 [[ "$1 $2" == 'api graphql' ]] || { echo "not a GraphQL request or a release by tag: $*" >&2; exit 2; }
 shift 2
 owner='' name='' query=''
+declare -A seen=()
 while [ "$#" -gt 0 ]; do
+  [ -z "${seen[$1 ${2%%=*}]:-}" ] || { echo "repeated argument: $1 ${2%%=*}" >&2; exit 2; }
+  seen[$1 ${2%%=*}]=1
   case "$1 ${2:-}" in
     '-f owner='*) owner=${2#owner=} ;;
     '-f name='*) name=${2#name=} ;;
@@ -91,7 +94,10 @@ fi
 SH
 cat > "$work/bin/npm" <<'SH'
 #!/usr/bin/env bash
-[[ $# -eq 5 && "$1 $2 $3 $5" == 'view --json --prefer-online versions' ]] || exit 2
+[[ $# -eq 5 && "$1 $2 $3 $5" == 'view --json --prefer-online versions' ]] || { echo "the npm fake does not model: npm $*" >&2; exit 2; }
+for setting in "${npm_config_offline:-}" "${NPM_CONFIG_OFFLINE:-}" "${npm_config_prefer_offline:-}" "${NPM_CONFIG_PREFER_OFFLINE:-}"; do
+  [ -z "$setting" ] || { echo 'the npm fake does not model npm told to answer from its cache' >&2; exit 2; }
+done
 name=$4
 printf '%s\n' "$*" >> "$NPM_CALLS"
 reply=${NPM_LATEST:-}
@@ -298,6 +304,52 @@ superseded_plugin_has_no_resolved_version() {
     fail 'expected unchanged plugin to keep previous as resolved_version'
 }
 
+forced_plugin_patch_without_source_changes() {
+  remote "1.0.1:$older:public" "1.1.0:$next:public"
+  plan_at "$next" --npm example --force-patch
+  outputs skip=false superseded=false version=1.1.1 previous=1.1.0 tag=widget-v1.1.1 notes=false resolved_version=1.1.1 ||
+    fail 'expected a forced patch for the carrying plugin'
+  [ ! -e "$work/notes.md" ] || fail 'a forced patch wrote notes without fragments'
+}
+
+forced_patch_runs_no_pack_comparison() {
+  local scripts=$work/forced-scripts
+  mkdir -p "$scripts"
+  cp "$root/release-plan.sh" "$scripts/"
+  cat > "$scripts/release-pack-decision.sh" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$DECISION_CALLS"
+printf 'unchanged\n'
+MOCK
+  chmod +x "$scripts/release-pack-decision.sh"
+  forced_plan() {
+    rm -f -- "$work/notes.md"; : > "$work/npm-calls"; : > "$work/decision-calls"; status=0
+    result=$(cd "$work/run" && env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" DECISION_CALLS="$work/decision-calls" bash "$scripts/release-plan.sh" widget-v widget "$work/notes.md" --npm example "$@" 2> "$work/error") || status=$?
+  }
+  remote "1.0.1:$older:public" "1.1.0:$next:public"
+  checkout "$next"
+  forced_plan
+  outputs skip=true superseded=false 'version=' previous=1.1.0 notes=false resolved_version=1.1.0 ||
+    fail 'expected the unchanged comparison to skip the plugin'
+  [ -s "$work/decision-calls" ] || fail 'the plan ran no comparison'
+  forced_plan --force-patch
+  outputs skip=false superseded=false version=1.1.1 previous=1.1.0 tag=widget-v1.1.1 notes=false resolved_version=1.1.1 ||
+    fail 'expected a forced patch'
+  [ ! -s "$work/decision-calls" ] || fail "--force-patch ran the comparison: $(<"$work/decision-calls")"
+}
+
+cli_resolves_only_a_public_release() {
+  remote
+  checkout "$initial"
+  plan --npm example --resolve-public-only
+  outputs skip=true superseded=false 'version=' previous=0.0.0 notes=false 'resolved_version=' ||
+    fail 'an unpublished family must have an empty resolved version'
+  remote "0.0.0:$initial:public"
+  plan --npm example --resolve-public-only
+  outputs skip=true superseded=false 'version=' previous=0.0.0 notes=false resolved_version=0.0.0 ||
+    fail 'a published 0.0.0 is a resolvable version'
+}
+
 unrelated_release_reads_are_required() {
   remote "1.0.1:$older:public" "1.2.0:$side:public"
   plan_at "$newer"
@@ -404,6 +456,13 @@ npm_orphan_without_tag_bumps_past_published_version() {
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 0.0.0 older newer
   [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] || fail 'npm was not read without any release tag'
+  npm_latest='["33.0.0","0.0.0-stage","32.1.0"]'
+  remote "32.0.0:$older:public"
+  plan_at "$newer" --npm example
+  expect_plugin_release 33.0.1 32.0.0 newer
+  npm_latest=0.0.0-stage
+  plan_at "$newer" --npm example
+  expect_plugin_release 32.1.0 32.0.0 newer
   npm_latest=1.1.0
 }
 
@@ -1111,6 +1170,9 @@ if [ "$#" -eq 0 ]; then
     the_rollback_target_check_compares_versions_by_number
     only_a_public_release_ships_an_older_source
     superseded_plugin_has_no_resolved_version
+    forced_plugin_patch_without_source_changes
+    forced_patch_runs_no_pack_comparison
+    cli_resolves_only_a_public_release
     unrelated_release_reads_are_required
     coalesced_and_reordered_pushes_lose_no_change
     a_reservation_belongs_to_its_source

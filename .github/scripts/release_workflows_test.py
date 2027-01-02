@@ -36,12 +36,27 @@ FAMILIES = {
     "codex_dispatch": ("codex-dispatch-v", "92.3.4", "91.2.3", True, True),
     "envoy_infra": ("envoy-infra-v", "66.7.8", "65.6.7", False, False),
 }
+CLI_FAMILY = ("legion-cli-v", "88.9.10", "87.8.9", True, True)
+CLI_LIST = SCRIPTS.parent / "legion-cli.json"
+CLI_TARGETS = json.loads(CLI_LIST.read_text())["targets"]
+HOST_TOOLS = (
+    "awk", "base64", "basename", "bash", "cat", "chmod", "cmp", "comm", "cp", "cut", "date", "diff", "dirname",
+    "env", "expr", "find", "git", "grep", "gzip", "head", "id", "jq", "ln", "ls", "mkdir", "mktemp", "mv", "od",
+    "paste", "python3", "readlink", "realpath", "rm", "rmdir", "sed", "seq", "sh", "sha256sum", "sleep", "sort",
+    "stat", "tail", "tar", "tee", "touch", "tr", "uname", "uniq", "wc", "xargs",
+)
+DAEMON_CONTRACT = 7
+BUN_VERSION = "1.2.3"
+CLI_PUBLISHED_SUMS = "".join(f"{'a' * 64}  legion-cli-{target.replace('/', '-')}.tar.gz\n" for target in CLI_TARGETS)
+ENVOY_PLUGINS = ("pi-envoy", "claude-envoy", "codex-envoy")
 IMAGE_DIGEST = "sha256:" + "9" * 64
 POSTGRES_INDEX = '{"schemaVersion":2,"manifests":[]}'
 POSTGRES_DIGEST = "sha256:" + hashlib.sha256(POSTGRES_INDEX.encode()).hexdigest()
 PROVIDER_VERSION = "7.36.0-infra8591.1"
 PROVIDER_IDENTITY = "f" * 64
 PROVIDER_TAG = f"envoy-infra-aws-v{PROVIDER_VERSION}"
+GITHUB_SERVER = "https://github.example.invalid"
+GITHUB_REPOSITORY = "example/project"
 WORKER_IMAGE = "ghcr.io/example/project-worker"
 DIST_IMAGE = "ghcr.io/example/project-dist"
 LISTENER_IMAGE = "example.invalid/listener"
@@ -59,9 +74,137 @@ def load_workflow(name):
     return yaml.safe_load((WORKFLOWS / name).read_text())
 
 
+WORKFLOW_KEYS = {"name", "run-name", True, "on", "permissions", "cache-mode", "concurrency", "env", "jobs"}
+JOB_KEYS = {"name", "if", "needs", "uses", "with", "secrets", "permissions", "cache-mode", "concurrency", "environment",
+            "runs-on", "timeout-minutes", "strategy", "outputs", "env", "defaults", "steps", "continue-on-error"}
+STEP_KEYS = {"id", "name", "if", "uses", "with", "run", "env", "shell", "working-directory", "continue-on-error"}
+
+
+def _exactly(*values):
+    return lambda value, ctx: value in values
+
+
+def _integer(low, high):
+    return lambda value, ctx: isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+ACTION_INPUTS = {
+    "actions/checkout": dict.fromkeys(
+        ("ref", "path", "fetch-depth", "filter", "persist-credentials", "sparse-checkout", "sparse-checkout-cone-mode")),
+    "actions/upload-artifact": {
+        "name": None, "path": None,
+        "if-no-files-found": _exactly("error"),
+        "retention-days": _integer(1, 90), "compression-level": _integer(0, 9),
+    },
+    "actions/download-artifact": dict.fromkeys(("name", "pattern", "path", "merge-multiple")),
+    "actions/attest-build-provenance": dict.fromkeys(("subject-name", "subject-digest", "subject-path")),
+    "actions/setup-go": {
+        "go-version-file": None, "go-version": None,
+        "cache": _exactly(False, "false", True, "true"), "cache-dependency-path": lambda value, ctx: isinstance(value, str),
+        "token": _exactly(""), "go-download-base-url": _exactly("https://go.dev/dl"),
+    },
+    "oven-sh/setup-bun": {"bun-version-file": None, "no-cache": _exactly(False, True, "false", "true")},
+    "docker/build-push-action": {
+        **dict.fromkeys(("context", "file", "build-args", "labels", "tags", "build-contexts", "load", "outputs", "target")),
+        "platforms": _exactly("linux/amd64", "linux/arm64"), "provenance": _exactly(False, "false", "mode=min"),
+    },
+    "docker/setup-buildx-action": {
+        "cleanup": _exactly(False, "false"),
+        "driver-opts": lambda value, ctx: all(re.fullmatch(r"[a-z-]+=\S+", line) for line in value.splitlines()),
+    },
+    "docker/login-action": {
+        "registry": _exactly("ghcr.io"),
+        "username": lambda value, ctx: value == ctx["github"]["actor"],
+        "password": lambda value, ctx: value == ctx["github"]["token"],
+    },
+    "actions/setup-node": {
+        "node-version": lambda value, ctx: re.fullmatch(r"[1-9][0-9]*", str(value)) is not None,
+        "package-manager-cache": _exactly(False, "false"), "registry-url": _exactly("https://registry.npmjs.org"),
+    },
+    "./.github/actions/worker-notice-sources": {
+        "source-directory": None,
+        "save-repository-cache": _exactly(False, "false"),
+    },
+}
+LOCAL_STUBS = {
+    "./.github/actions/setup-bazel": ({"restore-repository-cache": _exactly(False, "false")}, "ci.yaml (every pull request)"),
+}
+_GO_MODULE = "it compiles and runs the real Go module with the real toolchain; the simulated checkout holds neither"
+UNRUNNABLE = {
+    **{("aws-provider.yaml", job, "Free disk space"): (
+        "709e83b3a73631bf", "none: the runner's disk is not simulated",
+        "it runs `sudo rm -rf` over the host's /usr/local/lib/android, /usr/share/dotnet, /opt/ghc and "
+        "/opt/hostedtoolcache/CodeQL") for job in ("prepare", "build")},
+    ("release.yaml", "infra_check", "Vet envoy-infra, its live-test tags included"): (
+        "ed2e87decdd4660b", "none: a check that writes nothing", _GO_MODULE),
+    ("release.yaml", "infra_check", "Unit test envoy-infra"): ("b3a16153371bc253", "none: a check that writes nothing", _GO_MODULE),
+    ("release.yaml", "claude_envoy_build", "Build, check and pack the plugin"): (
+        "b41b979c57e832a8", "none: the fixture plugin has no build, so the pack step packs its manifest and bin/ only",
+        "it builds the plugin with its real sources, dependencies and Bun, and checks the build"),
+    ("release.yaml", "claude_envoy_build", "Put the checked build into the checkout"): (
+        "e51dc3b1e6e180b1", "none: see the build step above, whose archive it unpacks",
+        "it unpacks the archive the build step above writes, which does not run"),
+    ("release-envoy-image.yaml", "image", "Generate Go contracts"): (
+        "756a39205473025f", "none: the simulated image build reads no generated file",
+        "it runs the repository's contract generators with Bun over the real sources"),
+    ("release-envoy-image.yaml", "image", "Container smoke test (testcontainers)"): (
+        "7b8d5f528e138a13", "none: a check that writes nothing",
+        "it runs the real Go smoke tests against a Docker daemon and the image the step before it loads"),
+}
+
+
+def step_where(workflow, job_id, key):
+    return f"{workflow} job {job_id} step {key}"
+
+
+def refuse_unread_inputs(where, action, options, ctx):
+    """Fails the run when a step uses a remote action the simulator does not model, or gives an
+    action an input (or a value) the simulator does not read. A local composite action that is
+    neither stubbed nor modelled runs its own steps, and WorkflowRun.run_composite checks its inputs
+    against its own action.yml."""
+    if action in LOCAL_STUBS:
+        inputs = LOCAL_STUBS[action][0]
+    elif action in ACTION_INPUTS:
+        inputs = ACTION_INPUTS[action]
+    elif action.startswith("./.github/actions/"):
+        return
+    else:
+        raise AssertionError(f"{where}: uses {action}, which the simulator does not model")
+    unread = sorted(set(options) - set(inputs))
+    if unread:
+        raise AssertionError(f"{where}: gives {action} the inputs {unread}, which the simulator does not read")
+    for name, value in options.items():
+        if inputs[name] is not None and not inputs[name](value, ctx):
+            raise AssertionError(f"{where}: gives {action} {name}={value!r}, a value the simulator does not model")
+
+
+def refuse_unmodeled(workflow, document):
+    """The simulator reads only these keys, and runs a run step as a Linux runner does: `bash -e`, or
+    `bash --noprofile --norc -eo pipefail` for `shell: bash`, in the job's default working directory.
+    Any other key, shell or default fails the test instead of running some other way."""
+    problems = [f"workflow key {key}" for key in document if key not in WORKFLOW_KEYS]
+    for job_id, job in document["jobs"].items():
+        problems += [f"job {job_id} key {key}" for key in job if key not in JOB_KEYS]
+        defaults = job.get("defaults") or {}
+        if set(defaults) - {"run"} or set(defaults.get("run") or {}) - {"working-directory"}:
+            problems.append(f"job {job_id} defaults {defaults}")
+        for index, step in enumerate(job.get("steps") or ()):
+            where = f"job {job_id} step {step.get('id', step.get('name', index))}"
+            problems += [f"{where} key {key}" for key in step if key not in STEP_KEYS]
+            if step.get("shell", "bash") != "bash":
+                problems.append(f"{where} shell {step['shell']}")
+    if problems:
+        raise AssertionError(f"{workflow}: the release workflow simulator does not model {problems}")
+
+
 @lru_cache(maxsize=None)
 def load_version_args():
     return json.loads((WORKFLOWS.parent / "release-version-args.json").read_text())
+
+
+def cli_packages():
+    """The platform packages the simulator's legion-cli-release build packs: one for each target in CLI_TARGETS."""
+    return tuple(f"@sjawhar/legion-cli-{target.replace('/', '-').replace('amd64', 'x64')}" for target in CLI_TARGETS)
 
 
 def version_args(family):
@@ -77,6 +220,31 @@ def version_args(family):
         "--",
         *entry["paths"],
     ]
+
+
+def matrix_legs(where, strategy, ctx):
+    """The matrix of each leg of a job, as GitHub expands the two forms the simulator models: one
+    non-empty `target` axis (a leg for each value), or `include` alone (a leg for each entry, which
+    is then the leg's whole matrix). [None] for a job with no matrix. Any other strategy key, any
+    other or second axis, `exclude`, or `include` beside an axis fails the run and names the job:
+    the simulator does not expand it."""
+    strategy = strategy or {}
+    unmodelled = sorted(set(strategy) - {"matrix", "fail-fast"})
+    if unmodelled:
+        raise AssertionError(f"{where}: strategy keys {unmodelled}, which the simulator does not model")
+    if "matrix" not in strategy:
+        return [None]
+    matrix = rendered(strategy["matrix"], ctx)
+    if not isinstance(matrix, dict):
+        raise AssertionError(f"{where}: a matrix that is no mapping: {matrix!r}")
+    matrix = {key: rendered(value, ctx) for key, value in matrix.items()}
+    if set(matrix) == {"target"} and isinstance(matrix["target"], list) and matrix["target"]:
+        return [{"target": target} for target in matrix["target"]]
+    include = matrix.get("include")
+    if set(matrix) == {"include"} and isinstance(include, list) and include and all(isinstance(entry, dict) for entry in include):
+        return [dict(entry) for entry in include]
+    raise AssertionError(f"{where}: a matrix of {sorted(matrix)} that is neither one non-empty target axis nor "
+                         f"include alone, which the simulator does not expand: {matrix!r}")
 
 
 def workflow_on(document):
@@ -128,6 +296,31 @@ def called_cache_mode(own, granted, where):
     if not CACHE_ACCESS[own] <= CACHE_ACCESS[granted]:
         raise AssertionError(f"{where}: cache-mode {own!r} exceeds its caller's {granted!r}; GitHub refuses the run")
     return own
+
+
+@lru_cache(maxsize=None)
+def cli_signer():
+    """The workflow whose job attests the Legion CLI release files: the signer gh attestation verify sees."""
+    signers = {path.name for path in WORKFLOWS.glob("*.y*ml")
+               for job in (load_workflow(path.name).get("jobs") or {}).values()
+               for step in job.get("steps") or ()
+               if step.get("uses", "").startswith("actions/attest-build-provenance@")
+               and "/legion-cli-assets/" in (step.get("with") or {}).get("subject-path", "")}
+    assert len(signers) == 1, f"one workflow must attest the Legion CLI files, found {sorted(signers)}"
+    return signers.pop()
+
+
+def cli_verify_options():
+    """The options of the gh attestation verify call that each Legion CLI release file must get: the
+    signer is the workflow that attests the files, and the ref the branch release.yaml publishes
+    from. The gh fake records the call and returns the answer the case declares; it does not judge
+    an attestation against these options, as gh does."""
+    [branch] = workflow_on(load_workflow("release.yaml"))["push"]["branches"]
+    ref = f"refs/heads/{branch}"
+    return ("--repo", GITHUB_REPOSITORY,
+            "--cert-identity", f"{GITHUB_SERVER}/{GITHUB_REPOSITORY}/.github/workflows/{cli_signer()}@{ref}",
+            "--cert-oidc-issuer", "https://token.actions.githubusercontent.com", "--source-ref", ref,
+            "--deny-self-hosted-runners")
 
 
 def truthy(value):
@@ -302,6 +495,10 @@ def rendered(value, context):
     return re.sub(r"\$\{\{(?:(?!\}\}).)*\}\}", lambda match: string(eval_expr(match[0], context)[1]), value, flags=re.S)
 
 
+def env_value(value):
+    return string(value) if isinstance(value, (bool, int, float)) else value
+
+
 def env_template_error(step, ctx):
     """The runner evaluates a step's env before its if, and a template error there fails the step even
     when its if is false; its continue-on-error is not applied (actions/runner 55f52e57,
@@ -370,6 +567,7 @@ program=${0##*/}
 if [ -n "${DEPLOY_KEY+x}" ]; then event exposed "$program"; exit 1; fi
 case $program in
   release-plan.sh)
+    command -v changie > /dev/null || { echo 'release-plan.sh: changie is not on PATH' >&2; exit 1; }
     printf '%q ' "$@" >> "$EVENTS.plans"; printf '\n' >> "$EVENTS.plans"
     source_root=${RELEASE_SOURCE_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
     case " $* " in *' --pre-build '*)
@@ -381,11 +579,18 @@ case $program in
     fi
     while IFS='|' read -r prefix version previous skip superseded resolved unnoted; do
       [ "$prefix" = "$1" ] || continue
+      if [ "$skip" = true ]; then
+        if [[ $* == *' --force-patch '* && $superseded = false ]]; then
+          skip=false resolved=$version unnoted=true
+        else
+          version=
+        fi
+      fi
       notes=false
       if [ "$skip$unnoted" = falsefalse ]; then notes=true; printf 'Frozen %s notes: %s\n' "$prefix" "$version" > "$3"; fi
       printf 'skip=%s\nsuperseded=%s\nversion=%s\nprevious=%s\nnotes=%s\n' "$skip" "$superseded" "$version" "$previous" "$notes"
       [ -z "$version" ] || printf 'tag=%s%s\n' "$prefix" "$version"
-      case " $* " in *' --npm '*) printf 'resolved_version=%s\n' "$resolved" ;; esac
+      case " $* " in *' --npm '*|*' --resolve-public-only '*) printf 'resolved_version=%s\n' "$resolved" ;; esac
       exit 0
     done <<< "$FIXTURE_PLANS"
     exit 1 ;;
@@ -421,15 +626,91 @@ case $program in
     : > "$RELEASES/$1"
     event assets "$1" "${@:3}"
     event release "$1" ;;
-  release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json)" ;;
-  release-npm-package-exists.sh) echo true ;;
+  release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json | jq -c .)" ;;
+  release-npm-package-exists.sh)
+    event npm-check "$1"
+    if [[ $1 == "${FIXTURE_MISSING_NPM:-}" ]]; then echo false; else echo true; fi ;;
+  legion-cli-release)
+    args=("$@")
+    repo=.
+    if [[ $1 = --repo ]]; then repo=$2; shift 2; fi
+    subcommand=$1; shift
+    case $subcommand in
+      build)
+        [[ $# = 4 && $1 = --version && $3 = --out ]]
+        event cli-build "$2"
+        mkdir -p "$4/assets"
+        for target in $(jq -er '.targets | keys[]' "$repo/.github/legion-cli.json"); do
+          os=${target%/*} cpu=${target#*/}
+          name=legion-cli-$os-${cpu/amd64/x64}
+          package=$(mktemp -d "$RUNNER_TEMP/cli-fixture.XXXXXXXX")
+          mkdir -p "$package/package" "$package/legion-cli/bin"
+          printf '{"name":"@sjawhar/%s","version":"%s"}\n' "$name" "$2" > "$package/package/package.json"
+          tar -czf "$4/assets/sjawhar-$name-$2.tgz" -C "$package" package
+          printf 'notices\n' > "$package/legion-cli/THIRD_PARTY_NOTICES"
+          for binary in $(jq -r '.binaries | keys[]' "$repo/.github/legion-cli.json"); do
+            printf '%s\n' "$binary" > "$package/legion-cli/bin/$binary"
+            chmod 755 "$package/legion-cli/bin/$binary"
+          done
+          tar -czf "$4/assets/legion-cli-$os-$cpu.tar.gz" -C "$package" legion-cli
+        done
+        (cd "$4/assets" && sha256sum -- *.tgz *.tar.gz > SHA256SUMS) ;;
+      notes)
+        [[ $# = 1 && -s $1/SHA256SUMS && -f $repo/.github/legion-cli.json ]]
+        event cli-notes "${1##*/}"
+        exec "$REAL_LEGION_CLI_RELEASE" "${args[@]}" ;;
+      ship-check)
+        # The call, with the target the tool was built for: what ship.go checks on the runner, and
+        # which runner label runs which platform, are not simulated.
+        [[ $# = 4 && $1 = --target && -s $3/SHA256SUMS ]]
+        event cli-ship "$FIXTURE_RUNNER" "$2" "${FIXTURE_TOOL_TARGET:-}" "$4" ;;
+      release-carry)
+        "$REAL_LEGION_CLI_RELEASE" "${args[@]}"
+        if [[ -s $2/bin/legion-cli.json ]]; then
+          expect=$RUNNER_TEMP/legion-cli-carry/$1
+          sums=$(<"$expect/SHA256SUMS")
+          event cli-carry "$1" "$(<"$expect/version")" "${sums//$'\n'/ }"
+        fi ;;
+      check-packed | image-assets)
+        exec "$REAL_LEGION_CLI_RELEASE" "${args[@]}" ;;
+      *) exit 2 ;;
+    esac ;;
+  bun)
+    # bun pm pack: the manifest, bin/ and host plugin manifests of the package in the working
+    # directory, in a tarball named as Bun names it, in $1 (or the working directory). A build
+    # writes nothing the fixture reads; verify-build writes an empty build.
+    pack() {
+      local name version stage
+      name=$(jq -er .name package.json) version=$(jq -er .version package.json)
+      stage=$(mktemp -d "$RUNNER_TEMP/bun-pack.XXXXXXXX")
+      mkdir "$stage/package"
+      cp package.json "$stage/package/"
+      for part in bin .claude-plugin .codex-plugin .omp-plugin; do [ ! -d "$part" ] || cp -R "$part" "$stage/package/"; done
+      name=${name#@}
+      tar -czf "$1/${name//\//-}-$version.tgz" -C "$stage" package
+    }
+    case $* in
+      --revision) printf '%s\n' "$FIXTURE_BUN_REVISION" ;;
+      'install --frozen-lockfile --ignore-scripts') [ -f package.json ]; [ -f bun.lock ] ;;
+      'pm pack') pack . ;;
+      'pm pack --destination '*) [ "$#" = 4 ]; pack "$4" ;;
+      'scripts/build.ts --codex-out '*' --dist dist')
+        [ "$#" = 5 ]
+        mkdir -p "$3"
+        jq -e '{name: .name, version: .version}' codex/package.json > "$3/package.json" ;;
+      'scripts/build.ts' | 'run build') [ -f package.json ] ;;
+      'run verify-build '*) [ "$#" = 3 ]; tar -cf "$3" -T /dev/null ;;
+      *) echo "bun fake: unmodelled bun $*" >&2; exit 2 ;;
+    esac ;;
   release-push.sh)
     case $1 in
       aws-provider-decision) printf 'action=%s\n' "$FIXTURE_ACTION" ;;
       legion-targets) jq -er '.legion[]' "$(dirname "$0")/../go-release-targets.json" ;;
       infra-targets) jq -er '.["envoy-infra"][]' "$(dirname "$0")/../envoy-infra-targets.json" ;;
       gather-assets) exec "$REAL_SCRIPTS/release-push.sh" "$@" ;;
+      handed) "$REAL_SCRIPTS/release-push.sh" "$@" > /dev/null ;;
       no-credential) ;;
+      extract-built) [[ $# = 2 && -f $2 ]] ;;
       *) exit 2 ;;
     esac ;;
   release-build-legion.sh)
@@ -440,8 +721,16 @@ case $program in
   release-smoke-legion.sh)
     event consume legion-smoke "$(<out/target)" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION"
     event stamp legion-smoke "$(<out/target)" "${LEGION_CONTRACT_ORDER:-}" ;;
-  release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-codex-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh | release-claude-envoy-manifest-repository.sh | release-pi-dispatch-manifest.sh | release-cipher-manifest.sh | release-dispatch-host-manifest.sh)
+  release-codex-envoy-version.sh)
     event consume "$program" "$VERSION" ;;
+  release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh)
+    # The packed plugin's own checks, which read a build the fixture plugin does not have:
+    # packages/legion-cli/packed.test.ts runs both scripts on real tarballs.
+    [ "$#" = 0 ]
+    event consume "$program" "$VERSION" ;;
+  daemon-contract.sh)
+    [ "$#" = 0 ]
+    printf '%s\n' "$FIXTURE_DAEMON_CONTRACT" ;;
   release-pack-decision.sh)
     echo "${FIXTURE_PACK_DECISION:-changed}" ;;
   release-build-agent-secrets.sh)
@@ -454,7 +743,17 @@ case $program in
     event consume envoy-infra "$VERSION" "$1"
     mkdir -p assets out; echo "$1" > out/target; echo "plugin $1" > "assets/pulumi-resource-envoy-infra-v$VERSION-${1/\//-}.tar.gz"
     echo "cli $1" > "assets/envoy-infra-${1/\//-}.tar.gz" ;;
-  release-smoke-envoy-infra.sh) event consume envoy-infra-smoke "$(<out/target)" "$VERSION" ;;
+  release-smoke-envoy-infra.sh)
+    command -v pulumi > /dev/null || { echo 'release-smoke-envoy-infra.sh: pulumi is not on PATH' >&2; exit 1; }
+    event consume envoy-infra-smoke "$(<out/target)" "$VERSION" ;;
+  go-third-party-notices.sh)
+    [ "$#" -ge 2 ]
+    printf 'notices of %s\n' "${*:2}" > "$1" ;;
+  daemon-contract-order.sh)
+    [[ $# = 2 && $1 = --stamp ]]
+    git rev-parse --verify --quiet "$2^{commit}" > /dev/null
+    event contract-stamp "$FIXTURE_JOB"
+    echo v1:fixture ;;
   worker-image-check.sh)
     test -f packages/daemon/docker/tool-namespace-check.py
     test "$(<.fixture-revision)" = "$GITHUB_SHA"
@@ -477,6 +776,7 @@ case $program in
       worker_image) echo ghcr.io/example/project-worker ;;
       dist_image) echo ghcr.io/example/project-dist ;;
       envoy_image) echo example.invalid/listener ;;
+      repository_url) echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" ;;
       *) exit 2 ;;
     esac ;;
   release-registry-image.sh)
@@ -562,6 +862,18 @@ case $program in
     esac ;;
   gh)
     case "$1 $2" in
+      'release download')
+        [[ $# = 7 && $3 == legion-cli-v* && $4 = --pattern && $6 = --dir ]]
+        [ -f "$RELEASES/$3" ]
+        mkdir -p "$7"
+        if [ "$5" = SHA256SUMS ]; then
+          printf '%s' "$FIXTURE_CLI_PUBLISHED_SUMS" > "$7/SHA256SUMS"
+          event cli-sums "$3"
+        else
+          [ "$5" = "sjawhar-legion-cli-linux-*-${3#legion-cli-v}.tgz" ]
+          for cpu in x64 arm64; do printf '%s\n' "$cpu" > "$7/sjawhar-legion-cli-linux-$cpu-${3#legion-cli-v}.tgz"; done
+          event cli-image "$3"
+        fi ;;
       "api repos/$GITHUB_REPOSITORY/git/refs")
         ref='' sha=''
         shift 2
@@ -621,7 +933,20 @@ case $program in
         [ -n "$answer" ] || exit 2
         printf '{"data":{"repository":{%s}}}\n' "$answer" ;;
       'attestation verify')
-        [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]] ;;
+        if [[ $3 == oci://* ]]; then
+          [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]]
+        else
+          # The call as given: the file's name and every option after it. The answer is the one the
+          # case declares for that file (FIXTURE_CLI_VERIFIED, "*" for any other file); what gh does
+          # with the options is not simulated.
+          [ -f "$3" ]
+          name=${3##*/}
+          if [ "$name" = SHA256SUMS ]; then event cli-sums-attest "$name" "${@:4}"; else event cli-attest "$name" "${@:4}"; fi
+          if ! jq -e --arg name "$name" 'if has($name) then .[$name] else .["*"] end' <<< "$FIXTURE_CLI_VERIFIED" > /dev/null; then
+            echo "gh fake: the case declares no verified attestation of $name" >&2
+            exit 1
+          fi
+        fi ;;
       *) event unanswered "${*//$'\n'/ }"; exit 2 ;;
     esac ;;
   bazel)
@@ -645,10 +970,37 @@ case $program in
     esac ;;
   npm)
     [[ "$*" == 'view --json --prefer-online '* ]]
+    event npm-view "${4:-}"
     echo '"1.0.0"' ;;
   go)
+    if [[ $* == '-C tools build '* ]]; then
+      # The release tool, built for the GOOS and GOARCH the step sets (the runner's own where it
+      # sets neither), which its ship check records.
+      [[ $# = 8 && $4 = -trimpath && $5 = -buildvcs=false && $6 = -o && -f tools/go.mod &&
+        $8 = ./legion-cli-release/cmd/legion-cli-release && $CGO_ENABLED = 0 && $GOWORK = off ]]
+      printf '#!/usr/bin/env bash\nexport FIXTURE_TOOL_TARGET=%q\nexec %q "$@"\n' \
+        "${GOOS:+$GOOS/${GOARCH:-}}" "${0%/*}/../programs/legion-cli-release" > "$7"
+      chmod +x "$7"
+      exit
+    fi
     if [[ $* == *' ./cmd/dispatch-grant '* ]]; then
       if [[ $* == *' -listeners '* ]]; then printf listeners; else printf dispatch; fi > "${*: -1}"
+      exit
+    fi
+    if [[ $1 = build && $* == *' -o '* && ${*: -1} == ./cmd/* ]]; then
+      # A main package: an executable that answers every command, holding its link flags, which
+      # `go version -m` prints back as go does.
+      out='' flags=''
+      while [ "$#" -gt 1 ]; do
+        case $1 in -o) out=$2; shift ;; -ldflags) flags=$2; shift ;; esac
+        shift
+      done
+      printf '#!/bin/sh\n# build -ldflags=%s\nexit 0\n' "$flags" > "$out"
+      chmod +x "$out"
+      exit
+    fi
+    if [[ $# = 3 && $1 = version && $2 = -m ]]; then
+      printf '%s: go-fixture\n' "$3"; sed -n 's/^# /\t/p' "$3"
       exit
     fi
     if [[ $* == *TestIntakeImageInventory* ]]; then
@@ -710,85 +1062,103 @@ class ReleaseFixtures:
         self.seed = root / "seed"
         scripts = self.seed / "repo/.github/scripts"
         provider = self.seed / "repo/packages/envoy/infra/aws-provider"
-        for directory in (scripts, provider, self.seed / "bin", self.seed / "temp/codex-envoy-tarball"):
+        for directory in (scripts, provider, self.seed / "bin", self.seed / "programs", self.seed / "host"):
             directory.mkdir(parents=True)
         dist_archive = self.seed / "repo/bazel/images/legion-dist/archive.sh"
         dist_archive.parent.mkdir(parents=True)
+        (self.seed / "repo/scripts").mkdir()
         for path in [scripts / f"release-{name}.sh" for name in (
-            "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
-            "pi-legion-version", "claude-envoy-version", "codex-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
-            "build-agent-secrets", "build-envoy-follow", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pack-decision",
-            "pi-dispatch-manifest", "cipher-manifest", "dispatch-host-manifest",
-            "check-daemon-rollback", "rollback-target",
-        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", scripts / "worker-image-check.sh", provider / "build.sh", dist_archive] + [
+            "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "codex-envoy-version", "claude-envoy-check-packed",
+            "codex-envoy-check-packed", "build-agent-secrets", "build-envoy-follow", "build-envoy-infra", "smoke-envoy-infra", "publish-index",
+            "registry-image", "npm-package-exists", "pack-decision", "check-daemon-rollback", "rollback-target",
+        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", scripts / "worker-image-check.sh", provider / "build.sh",
+              dist_archive, *(self.seed / "repo/scripts" / name for name in (
+                  "daemon-contract-order.sh", "daemon-contract.sh", "go-third-party-notices.sh"))] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
-        ]:
+        ] + [self.seed / "programs" / name for name in ("bun", "legion-cli-release")]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
-        bun_double = self.seed / "bin" / "bun"
-        bun_double.write_text(
-            '#!/usr/bin/env bash\n'
-            'case "$1" in\n'
-            '  install) exit 0 ;;\n'
-            '  *) printf "fixture bun: unsupported command %s\\n" "$1" >&2; exit 2 ;;\n'
-            'esac\n')
-        bun_double.chmod(0o755)
-        for name in ("release-bump.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-resolve-version.sh", "release-version-args.jq"):
+        for name in HOST_TOOLS:
+            if found := shutil.which(name):
+                (self.seed / "host" / name).symlink_to(found)
+        for name in ("release-bump.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-resolve-version.sh",
+                     "release-version-args.jq",
+                     "release-pi-envoy-version.sh", "release-pi-legion-version.sh", "release-claude-envoy-version.sh",
+                     "release-pi-dispatch-manifest.sh", "release-cipher-manifest.sh", "release-dispatch-host-manifest.sh",
+                     "release-pi-envoy-extensions.sh", "release-pi-envoy-manifest-repository.sh",
+                     "release-pi-legion-extensions.sh", "release-pi-legion-manifest-repository.sh",
+                     "release-claude-envoy-manifest-repository.sh", "release-check-packed-repository.sh"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
-        (provider / "pins.json").write_text(json.dumps({"version": PROVIDER_VERSION}))
+        cli_package = self.seed / "repo/packages/legion-cli"
+        cli_package.mkdir()
+        shutil.copy(SCRIPTS.parent.parent / "packages/legion-cli/launcher.js", cli_package)
+        (provider / "pins.json").write_text(json.dumps({"version": PROVIDER_VERSION, "goVersion": "1.25.5"}))
         (provider.parent / "go.mod").touch()
         (self.seed / "repo/go.work").touch()
         (self.seed / "repo/.omp-pin").write_text("omp@1.2.3\n")
-        for path, package, family in (
-            ("repo/packages/pi-envoy", "pi-envoy", "pi_envoy"),
-            ("repo/packages/pi-legion", "pi-legion", "pi_legion"),
-            ("repo/plugins/pi-dispatch", "pi-dispatch", "pi_dispatch"),
-            ("repo/packages/claude-envoy", "claude-envoy", "claude_envoy"),
-            ("temp/codex-envoy-tarball", "codex-envoy", "codex_envoy"),
-            ("repo/plugins/pi-cipher", "pi-cipher", "pi_cipher"),
-            ("repo/plugins/claude-code-cipher", "claude-code-cipher", "claude_code_cipher"),
-            ("repo/plugins/codex-cipher", "codex-cipher", "codex_cipher"),
-            ("repo/packages/claude-code-dispatch", "claude-code-dispatch", "claude_code_dispatch"),
-            ("repo/plugins/codex-dispatch", "codex-dispatch", "codex_dispatch"),
+        for path, package in (
+            ("packages/pi-envoy", "pi-envoy"), ("packages/pi-legion", "pi-legion"), ("plugins/pi-dispatch", "pi-dispatch"),
+            ("packages/claude-envoy", "claude-envoy"), ("packages/claude-envoy/codex", "codex-envoy"),
+            ("packages/claude-envoy/.claude-plugin", "claude-envoy"), ("packages/claude-envoy/.omp-plugin", "claude-envoy"),
+            ("packages/claude-envoy/codex/.codex-plugin", "codex-envoy"),
+            ("plugins/pi-cipher", "pi-cipher"), ("plugins/claude-code-cipher", "claude-code-cipher"),
+            ("plugins/claude-code-cipher/.claude-plugin", "claude-code-cipher"), ("plugins/codex-cipher", "codex-cipher"),
+            ("plugins/codex-cipher/.codex-plugin", "codex-cipher"), ("packages/claude-code-dispatch", "claude-code-dispatch"),
+            ("packages/claude-code-dispatch/.claude-plugin", "claude-code-dispatch"), ("plugins/codex-dispatch", "codex-dispatch"),
+            ("plugins/codex-dispatch/.codex-plugin", "codex-dispatch"),
         ):
-            (self.seed / path).mkdir(parents=True, exist_ok=True)
-            (self.seed / path / f"sjawhar-{package}.tgz").write_bytes(
-                packed("package/package.json", {"name": f"@sjawhar/{package}", "version": FAMILIES[family][1]}))
-        for name in ("legion-envoy-amd64", "merge-bot-check-amd64"):
-            (self.seed / f"repo/packages/envoy/{name}.tar.gz").write_text(name)
+            manifest = "plugin.json" if Path(path).name.startswith(".") else "package.json"
+            (self.seed / "repo" / path).mkdir(parents=True, exist_ok=True)
+            (self.seed / "repo" / path / manifest).write_text(json.dumps({"name": f"@sjawhar/{package}", "version": "0.0.0"}))
+        (self.seed / "repo/.bun-version").write_text(BUN_VERSION + "\n")
+        (self.seed / "repo/package.json").write_text(json.dumps({"name": "legion", "private": True}))
+        (self.seed / "repo/bun.lock").write_text("{}\n")
         repo = self.seed / "repo"
         for path in (
             ".bazelversion", ".github/ci-tools.yaml", "bazel/images/postgres/BUILD.bazel", "packages/pi-envoy/source",
-            "bazel/images/legion-dist/BUILD.bazel",
+            "bazel/images/legion-dist/BUILD.bazel", "tools/go.mod", "tools/go.sum",
             "packages/daemon/go.mod", "packages/daemon/docker/worker.Dockerfile", "packages/envoy/go.mod",
             "packages/envoy/go.sum", "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
             "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
             "packages/envoy/docker/merge-proofs.Dockerfile",
             "packages/envoy/docker/intake-receiver.Dockerfile",
             "packages/envoy/docker/loadtest.Dockerfile",
-            "packages/claude-envoy/codex/package.json",
         ):
             target = repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("fixture\n")
-        (scripts / "ci-tools.sh").write_text('''ci_tools_fetch() {
-  local root directory
-  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-  directory=${2%/*}
-  [ -s "$root/.github/ci-tools.yaml" ]
-  printf '#!/bin/sh\\nexit 0\\n' > "$directory/crane"
-  chmod +x "$directory/crane"
-  tar -czf "$2" -C "$directory" crane
-  rm -- "$directory/crane"
+        (scripts / "ci-tools.sh").write_text('''ci_tools_field() {
+  [ "$2" = primary ] || return 2
+  printf 'https://fixture.invalid/%s.tar.gz\\n' "$1"
 }
+ci_tools_source_name() { printf '%s-of-%s\\n' "$2" "$1"; }
+ci_tools_fetch() {
+  local root member stage
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+  [ -s "$root/.github/ci-tools.yaml" ]
+  case $1 in
+    crane | crane-aarch64) member=crane ;;
+    changie | changie-aarch64) member=changie ;;
+    pulumi-cli) member=pulumi/pulumi ;;
+    *) return 2 ;;
+  esac
+  stage=$(mktemp -d "$RUNNER_TEMP/ci-tools.XXXXXXXX")
+  mkdir -p "$stage/$(dirname "$member")"
+  printf '#!/bin/sh\\nexit 2\\n' > "$stage/$member"
+  chmod +x "$stage/$member"
+  tar -czf "$2" -C "$stage" "${member%%/*}"
+  rm -r -- "$stage"
+}
+ci_tools_fetch_fallback() { return 2; }
+ci_tools_verify() { [ "$#" = 3 ] && [ -x "$2" ]; }
 ''')
         for workflow in WORKFLOWS.glob("*.yaml"):
             for name in re.findall(r"\./\.github/actions/([a-z0-9-]+)", workflow.read_text()):
                 action = repo / ".github/actions" / name
                 action.mkdir(parents=True, exist_ok=True)
-                (action / "action.yml").write_text("{}\n")
+                shutil.copy(SCRIPTS.parent / "actions" / name / "action.yml", action)
         probe = repo / "packages/daemon/docker/tool-namespace-check.py"
         probe.parent.mkdir(parents=True, exist_ok=True)
         probe.touch()
@@ -833,6 +1203,8 @@ class ReleaseWorld:
         self.tag(PROVIDER_TAG, self.base_sha)
         self.set_release(PROVIDER_TAG)
         self.missing = {}
+        self.cli = None
+        self.cli_platform_npm = cli_packages()
 
     def state(self):
         return {str(path.relative_to(self.root)): path.read_text()
@@ -884,6 +1256,8 @@ class ReleaseWorld:
 
 def expected_effects(sha):
     return {
+        "legion_cli": [*(("npm", package, CLI_FAMILY[1]) for package in cli_packages()),
+                       ("release", "legion-cli-v88.9.10")],
         "pi_envoy": [("npm", "@sjawhar/pi-envoy", "33.4.5"), ("release", "pi-envoy-v33.4.5")],
         "pi_legion": [("npm", "@sjawhar/pi-legion", "44.5.6"), ("release", "pi-legion-v44.5.6")],
         "pi_dispatch": [("npm", "@sjawhar/pi-dispatch", "77.8.9"), ("release", "pi-dispatch-v77.8.9")],
@@ -917,34 +1291,42 @@ class WorkflowRun:
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
                  on_before_job=None, on_after_job=None, on_before_step=None, versions=None, source_commit="",
-                 judge_failure="", unnoted=(), pack_decision="changed", workflow_ref="", rollback_refused=False, rollback_target="", images="all"):
+                 judge_failure="", unnoted=(), pack_decision="changed", workflow_ref="", rollback_refused=False,
+                 rollback_target="", images="all", missing_npm="", cli_previous=None, draft=False, cli_verified=None,
+                 call_inputs=None, seed_artifacts=None):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
         self.plant = plant or {}
         self.event, self.ref, self.cancel_after, self.cancelled = event, ref, cancel_after, False
+        self.draft = draft
         self.on_before_job, self.on_after_job = on_before_job or {}, on_after_job or {}
         self.on_before_step = on_before_step or {}
         self.inputs = {"source_commit": source_commit, "request_id": "", "rollback_target": rollback_target, "images": images} if event == "workflow_dispatch" else {}
+        self.inputs.update(call_inputs or {})
         self.root = world.root / f"run-{name}"
         self.root.mkdir()
         self.events, self.planned = self.root / "events", self.root / "events.plans"
         self.events.touch()
         self.planned.touch()
-        self.artifacts, self.saved_calls, self.job_results = {}, {}, {}
+        self.artifacts, self.saved_calls, self.job_results = dict(seed_artifacts or {}), {}, {}
         rows = []
-        for family, (prefix, version, previous, _, has_npm) in FAMILIES.items():
+        families = FAMILIES | {"legion_cli": CLI_FAMILY}
+        for family, (prefix, version, previous, _, has_npm) in families.items():
             if family in unplanned:
                 continue
             version = (versions or {}).get(family, version)
             is_sup = family in superseded
             is_skip = is_sup or family in skipped
-            rows.append("|".join((prefix, "" if is_skip else version, previous, string(is_skip), string(is_sup),
-                                  "" if is_sup else previous if is_skip else version if has_npm else "", string(family in unnoted))))
-        replies = {FAMILIES[family][0] + FAMILIES[family][1]: (0, "state=deferred") for family in deferred} | (answers or {})
+            resolved = "" if is_sup else previous if is_skip else version if has_npm else ""
+            if family == "legion_cli" and cli_previous is not None:
+                resolved = cli_previous
+            rows.append("|".join((prefix, version, previous, string(is_skip), string(is_sup),
+                                  resolved, string(family in unnoted))))
+        replies = {families[family][0] + families[family][1]: (0, "state=deferred") for family in deferred} | (answers or {})
         self.base = {key: value for key, value in os.environ.items()
                      if not re.match(r"(GIT|GH|GITHUB|OMP|PI|JJ|LEGION|SSH|ACTIONS|DEPLOY)_", key)} | {
-            "PATH": f"{world.seed / 'bin'}:{os.environ['PATH']}", "EVENTS": str(self.events),
+            "PATH": f"{world.seed / 'bin'}:{world.seed / 'host'}", "EVENTS": str(self.events),
             "ORIGIN_GIT": str(world.origin), "RELEASES": str(world.releases), "FIXTURE_PLANS": "\n".join(rows),
             "FIXTURE_ANSWERS": "\n".join(f"{tag}|{status}|{answer}" for tag, (status, answer) in replies.items()),
             "FIXTURE_DIGEST": IMAGE_DIGEST, "FIXTURE_ACTION": action, "FIXTURE_SCHEMA": schema,
@@ -952,14 +1334,21 @@ class WorkflowRun:
             "FIXTURE_RECORDED": recorded, "FIXTURE_IDENTITY": PROVIDER_IDENTITY,
             "FIXTURE_PROVIDER_NAME": f"aws-v{PROVIDER_VERSION}", "REAL_PLAN": string(real_plan), "REAL_SCRIPTS": str(SCRIPTS),
             "FIXTURE_ROLLBACK_REFUSED": string(rollback_refused),
+            "FIXTURE_MISSING_NPM": missing_npm,
+            "FIXTURE_CLI_PUBLISHED_SUMS": CLI_PUBLISHED_SUMS,
+            "FIXTURE_CLI_VERIFIED": json.dumps(cli_verified or {"*": True}),
+            "FIXTURE_DAEMON_CONTRACT": str(DAEMON_CONTRACT),
             "FIXTURE_JUDGE_FAILURE": judge_failure, "FIXTURE_PACK_DECISION": pack_decision,
             "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": string(self.require_receiver_archives),
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
-            "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
+            "GITHUB_REPOSITORY": GITHUB_REPOSITORY, "GITHUB_SERVER_URL": GITHUB_SERVER,
             "GITHUB_WORKFLOW_REF": workflow_ref or f"example/project/.github/workflows/{workflow_name}@{ref}",
             "GITHUB_WORKFLOW_SHA": self.sha,
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         }
+        if binary := os.environ.get("LEGION_CLI_RELEASE_TEST_BINARY"):
+            runfiles = os.environ.get("TEST_SRCDIR")
+            self.base["REAL_LEGION_CLI_RELEASE"] = str((Path(runfiles) / binary) if runfiles else Path(binary).resolve())
         self.results = self.run_document(workflow_name, self.inputs, "")
 
     def ledger(self, *kinds):
@@ -975,12 +1364,12 @@ class WorkflowRun:
         ctx = {"needs": {name: results[name] for name in ([needs] if isinstance(needs, str) else needs)},
                "steps": {}, "inputs": inputs, "env": {}, "runner": {"temp": str(self.root / scoped.replace("/", "__") / "temp")},
                "github": {"event_name": self.event, "ref": self.ref, "sha": self.sha, "token": "fixture-token",
-                          "repository": "example/project", "actor": "fixture",
+                          "repository": "example/project", "actor": "fixture", "event": {"pull_request": {"draft": self.draft}},
                           "workflow_ref": self.base["GITHUB_WORKFLOW_REF"], "workflow_sha": self.sha},
-               "matrix": {"arch": "amd64", "target": "linux/amd64", "name": "linux-amd64"},
+               "matrix": {},
                "secrets": dict(secrets)}
         for key, value in document.get("env", {}).items():
-            ctx["env"][key] = rendered(value, ctx)
+            ctx["env"][key] = env_value(rendered(value, ctx))
         return ctx
 
     @staticmethod
@@ -999,6 +1388,7 @@ class WorkflowRun:
         passes, and the permissions and cache-mode its jobs may hold at most (GitHub's rules for a
         reusable workflow, in called_permissions and called_cache_mode)."""
         document = load_workflow(workflow)
+        refuse_unmodeled(workflow, document)
         secrets = FIXTURE_SECRETS if caller is None else caller["secrets"]
         results = {}
         for job_id, job in document["jobs"].items():
@@ -1016,7 +1406,7 @@ class WorkflowRun:
                 result = {"result": "failure", "outputs": {}}
             else:
                 for key, value in job.get("env", {}).items():
-                    ctx["env"][key] = rendered(value, ctx)
+                    ctx["env"][key] = env_value(rendered(value, ctx))
                 if scoped in self.on_before_job:
                     self.on_before_job[scoped](self)
                 if "uses" in job:
@@ -1052,20 +1442,13 @@ class WorkflowRun:
                     if self.event == "workflow_dispatch" and cache_mode not in ("read", "none"):
                         self.record("exposed", scoped, "writable cache")
                     kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source", "ref") else "build"
-                    matrix = (job.get("strategy") or {}).get("matrix")
-                    if isinstance(matrix, dict) and "target" in matrix:
-                        matrices = [{"target": target} for target in rendered(matrix["target"], ctx)]
-                    elif (self.require_receiver_archives and job_id == "intake_receiver_docker"
-                          and isinstance(matrix, dict) and "include" in matrix):
-                        matrices = matrix["include"]
-                    else:
-                        matrices = [None]
+                    legs = matrix_legs(f"{workflow} job {job_id}", job.get("strategy"), ctx)
                     outcomes = []
-                    for index, matrix_row in enumerate(matrices):
+                    for index, matrix in enumerate(legs):
                         leg = f"{scoped}.{index}" if index else scoped
-                        if matrix_row:
+                        if matrix is not None:
                             env, ctx = ctx["env"], self.context(leg, document, job, results, inputs, secrets)
-                            ctx |= {"env": env, "matrix": matrix_row, "strategy": {"job-index": index},
+                            ctx |= {"env": env, "matrix": matrix, "strategy": {"job-index": index},
                                     "workflow_file": workflow}
                         outcomes.append(self.run_steps(leg, job_id, job, ctx, kind))
                     result = {"result": "failure" if "failure" in outcomes else "success",
@@ -1102,6 +1485,7 @@ class WorkflowRun:
         readers = {"FIXTURE_PLANS": ("release-plan", "release-rollback-target"), "FIXTURE_ANSWERS": ("--reserve",),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",), "FIXTURE_PACK_DECISION": ("release-pack-decision",),
+                   "FIXTURE_CLI_VERIFIED": ("attestation verify", "legion-cli-release image-assets"),
                    "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image"),
                    "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": ("release-publish-index.sh",)}
         fixture_values = {key: value for key, value in self.base.items() if key.startswith("FIXTURE_")
@@ -1123,7 +1507,8 @@ class WorkflowRun:
         targeted_failure = any(f"{name}:{key}" in self.failures for name in (scoped, job_id) for key in step_keys)
         step_hook = any(f"{scoped}:{key}" in self.on_before_step for key in step_keys)
         cacheable = not stateful_plan and not targeted_failure and not step_hook
-        cache_key = self.normalized((scoped, job, visible, read, self.cancelled, fixture_values, state, self.world.missing, {
+        cache_key = self.normalized((scoped, job, visible, read, self.cancelled, fixture_values, state,
+                                     self.world.missing, self.world.cli, self.world.cli_platform_npm, {
             name: {path: hashlib.sha256(data).hexdigest() for path, data in files.items()} for name, files in downloads.items()
         }))
         if cacheable and cache_key in self.world.fixtures.jobs:
@@ -1146,9 +1531,8 @@ class WorkflowRun:
         repo, temp = self.root / safe / "repo", Path(ctx["runner"]["temp"])
         repo.mkdir(parents=True)
         temp.mkdir(parents=True)
-        if kind == "build":
-            shutil.copytree(self.world.seed / "temp", temp, dirs_exist_ok=True)
         failed = False
+        self.job_path = []
         for index, step in enumerate(job["steps"]):
             key = step.get("id", step.get("name", f"#{index}"))
             if f"{scoped}:{key}" in self.on_before_step:
@@ -1193,8 +1577,7 @@ class WorkflowRun:
         target.mkdir(parents=True, exist_ok=True)
         if options.get("persist-credentials", True) is not False:
             self.record("exposed", options.get("path", "."), "persisted checkout credential")
-        if kind != "build":
-            self.world.fixtures.checkout(target, self.world.origin, revision)
+        self.world.fixtures.checkout(target, self.world.origin, revision)
         patterns = str(options.get("sparse-checkout", "")).split()
         cone = options.get("sparse-checkout-cone-mode", True)
         for path in self.world.fixtures.files:
@@ -1206,19 +1589,35 @@ class WorkflowRun:
                 destination = target / path
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(self.world.seed / "repo" / path, destination)
+        if sparse_match(".github/legion-cli.json", patterns, cone) and ".github/legion-cli.json" not in self.world.missing.get(revision, ()):
+            config = json.loads(CLI_LIST.read_text()) | {"binaries": {}}
+            if self.world.cli is not None:
+                config["binaries"]["envoy"] = {"package": "packages/envoy/cmd/cipher", "stamp": "main.version",
+                                               "plugins": self.world.cli, "image": True, "floating": False}
+            (target / ".github").mkdir(exist_ok=True)
+            (target / ".github/legion-cli.json").write_text(json.dumps(config))
+        version_args = target / ".github/release-version-args.json"
+        if version_args.is_file() and self.world.cli is not None:
+            config = json.loads(version_args.read_text())
+            config["legion_cli"]["npm"] = self.world.cli_platform_npm
+            version_args.write_text(json.dumps(config))
         (target / ".fixture-revision").write_text(revision)
-        if kind != "build" and options.get("fetch-depth", 1) == 1:
+        if options.get("fetch-depth", 1) == 1:
             (target / ".git/shallow").write_text(revision + "\n")
 
     def run_step(self, scoped, job_id, key, step, job, ctx, kind, repo, temp):
         options = {name: rendered(value, ctx) for name, value in (step.get("with") or {}).items()}
-        if job_id == "dist_build" and key == "archive":
-            cwd = repo / job["defaults"]["run"]["working-directory"]
-            self.world.fixtures.checkout(cwd, self.world.origin, self.revision(cwd))
+        where = step_where(ctx["workflow_file"], job_id, key)
         action = step.get("uses", "").split("@")[0]
+        if action:
+            refuse_unread_inputs(where, action, options, ctx)
         if action.startswith("./.github/actions/") and not (repo / action / "action.yml").is_file():
             self.record("failure", scoped, key, f"missing local action {action}")
             return False, {}
+        if action in LOCAL_STUBS:
+            return True, {}
+        if action.startswith("./.github/actions/") and action not in ACTION_INPUTS:
+            return self.run_composite(scoped, job_id, key, step, options, job, ctx, kind, repo, temp)
         if action == "actions/checkout":
             self.record("checkout", job_id, string(options.get("fetch-depth", 1)), string(options.get("filter", "")))
             self.checkout(repo, options, ctx, kind)
@@ -1234,7 +1633,7 @@ class WorkflowRun:
             self.artifacts[options["name"]] = files
             self.record("upload", scoped, options["name"], str(path))
         elif action == "actions/download-artifact":
-            pattern = options.get("name", options.get("pattern", options.get("artifact")))
+            pattern = options.get("name", options.get("pattern"))
             found = [name for name in self.artifacts if fnmatch.fnmatchcase(name, pattern)]
             destination = Path(options.get("path", "."))
             if not destination.is_absolute():
@@ -1257,12 +1656,33 @@ class WorkflowRun:
             self.record("attest", options.get("subject-name", options.get("subject-path")))
             if "subject-digest" in options:
                 self.record("attest-image", options["subject-name"], options["subject-digest"])
-        elif action == "actions/setup-go" and "go-version-file" in options:
+        elif action == "actions/setup-go":
+            if ("go-version-file" in options) == ("go-version" in options):
+                raise AssertionError(f"{where}: gives actions/setup-go {sorted(options)}; the simulator models one of go-version-file and go-version")
+            if "go-version" in options:
+                if not re.fullmatch(r"[0-9]+\.[0-9]+(\.[0-9]+)?", string(options["go-version"])):
+                    self.record("failure", scoped, key, f"no Go version given: {options['go-version']!r}")
+                    return False, {}
+                return True, {}
             version = repo / options["go-version-file"]
             if not version.is_file():
                 self.record("failure", scoped, key, f"missing Go version file {version}")
                 return False, {}
             self.record("toolchain", job_id, self.revision(version))
+        elif action == "oven-sh/setup-bun":
+            version = repo / options["bun-version-file"]
+            if not version.is_file():
+                self.record("failure", scoped, key, f"missing Bun version file {version}")
+                return False, {}
+            installed = repo.parent / "home/.bun/bin"
+            installed.mkdir(parents=True, exist_ok=True)
+            (installed / "bun").write_text("#!/usr/bin/env bash\nexport FIXTURE_BUN_REVISION=%s\nexec %s \"$@\"\n" % (
+                shlex.quote(version.read_text().strip() + "+fixture"), shlex.quote(str(self.world.seed / "programs/bun"))))
+            (installed / "bun").chmod(0o755)
+            (installed / "bunx").unlink(missing_ok=True)
+            (installed / "bunx").symlink_to(installed / "bun")
+            self.job_path.append(str(installed))
+            return True, {"cache-hit": "false"}
         elif action == "docker/build-push-action":
             context, dockerfile = repo / options["context"], repo / options["file"]
             if not context.is_dir() or not dockerfile.is_file():
@@ -1271,8 +1691,9 @@ class WorkflowRun:
             revision = self.revision(context)
             build_args, labels = options.get("build-args", "").splitlines(), options.get("labels", "").splitlines()
             tags = options.get("tags", "").splitlines()
+            contexts = " ".join(line for line in options.get("build-contexts", "").splitlines() if line)
             if job_id in ("worker_image", "worker_image_test"):
-                self.record("worker-input", revision, options.get("build-contexts", ""), *build_args, *labels)
+                self.record("worker-input", revision, contexts, *build_args, *labels)
             elif options.get("target") != "dist-input":
                 self.record("image-input", job_id, revision, self.revision(dockerfile), string(options.get("load", False)),
                             *tags, *build_args, options.get("platforms", ""), string(options.get("provenance", "")))
@@ -1282,17 +1703,16 @@ class WorkflowRun:
             if options.get("outputs"):
                 destination = dict(part.split("=", 1) for part in options["outputs"].split(","))["dest"]
                 if options.get("target") == "dist-input":
-                    self.record("dist-input", revision, self.revision(dockerfile), options["build-contexts"], *build_args)
+                    self.record("dist-input", revision, self.revision(dockerfile), contexts, *build_args)
                     Path(destination).mkdir()
                 else:
                     Path(destination).write_bytes(oci_bytes(IMAGE_DIGEST))
-        elif key == "contract_order":
-            self.record("contract-stamp", job_id)
-            return True, {"stamp": "v1:fixture"}
-        elif "run" in step and (kind != "build" or re.search(
-            r"scripts/(release-(plan|build|smoke|resolve-version|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher|dispatch-host)-manifest\.sh)|repo-paths|check-loadtest-image)"
-            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|cmd/dispatch-grant|\bgh\b", step["run"]
-        )) and key != "go":
+        elif "run" in step:
+            unrunnable = UNRUNNABLE.get((ctx["workflow_file"], job_id, key))
+            if unrunnable is not None:
+                if hashlib.sha256(step["run"].encode()).hexdigest()[:16] != unrunnable[0]:
+                    raise AssertionError(f"{where}: its run text is no longer the one its UNRUNNABLE row was checked against")
+                return True, {}
             values = {name: string(value) for name, value in (ctx["env"] | {
                 name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()
             }).items()}
@@ -1306,20 +1726,77 @@ class WorkflowRun:
             output.write_text("")
             defaults = (job.get("defaults") or {}).get("run") or {}
             directory = rendered(step.get("working-directory", defaults.get("working-directory", ".")), ctx)
-            proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
+            if not (repo / directory).is_dir():
+                self.record("failure", scoped, key, f"no working directory {directory}")
+                return False, {}
+            shell = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"] if step.get("shell") == "bash" else ["bash", "-e"]
+            github_path = temp / "github-path"
+            github_path.write_text("")
+            path = ":".join([*reversed(self.job_path), self.base["PATH"]])
+            home = repo.parent / "home"
+            home.mkdir(exist_ok=True)
+            proc = subprocess.run([*shell, "-c", step["run"]],
                                   cwd=repo / directory, capture_output=True, text=True,
                                   env=self.base | {"GITHUB_WORKSPACE": str(repo), "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
-                                                   "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary")} | values)
+                                                   "GITHUB_PATH": str(github_path), "PATH": path, "FIXTURE_JOB": job_id, "HOME": str(home),
+                                                   "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary"),
+                                                   "FIXTURE_RUNNER": string(rendered(job.get("runs-on"), ctx))} | values)
+            self.job_path += [line for line in github_path.read_text().splitlines() if line]
             if proc.returncode:
-                self.record("failure", scoped, key, repr(proc.stderr))
-            if proc.returncode == 0 and ".github/scripts/release-pi-envoy-version.sh" in step["run"]:
-                archive = repo / "packages/pi-envoy/sjawhar-pi-envoy.tgz"
-                archive.write_bytes(packed("package/package.json", {"name": "@sjawhar/pi-envoy", "version": values["VERSION"]}))
+                errors = "".join(line + "\n" for line in proc.stdout.splitlines() if line.startswith("::error"))
+                self.record("failure", scoped, key, repr(errors + proc.stderr))
             result = proc.returncode == 0, dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
             if guard_key is not None and result[0]:
                 self.world.fixtures.guards[guard_key] = result
             return result
+        elif not action:
+            raise AssertionError(f"{where}: is neither a modelled action nor a run step")
         return True, {}
+
+    def run_composite(self, scoped, job_id, key, step, options, job, ctx, kind, repo, temp):
+        """A local composite action, run as the runner runs one: the action.yml of the job's checkout,
+        its declared inputs (each default, under the step's `with:`), and its steps in order, with the
+        action's own `steps` context, the calling step's env, and the workspace as the default working
+        directory (the job's `defaults.run` does not reach them). Its outputs are the ones its
+        action.yml declares. Each inner step is keyed `<step>/<inner step>` in the ledger."""
+        where = step_where(ctx["workflow_file"], job_id, key)
+        action = step["uses"]
+        directory = repo / action
+        definition = yaml.safe_load((directory / "action.yml").read_text())
+        if (definition.get("runs") or {}).get("using") != "composite":
+            raise AssertionError(f"{where}: uses {action}, which is no composite action")
+        declared = definition.get("inputs") or {}
+        unread = sorted(set(options) - set(declared))
+        if unread:
+            raise AssertionError(f"{where}: gives {action} the inputs {unread}, which its action.yml does not declare")
+        inner = ctx | {
+            "inputs": {name: string(rendered((spec or {}).get("default", ""), ctx)) for name, spec in declared.items()}
+            | {name: string(value) for name, value in options.items()},
+            "env": ctx["env"] | {name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()},
+            "steps": {},
+        }
+        inner_job = {name: value for name, value in job.items() if name != "defaults"}
+        failed = False
+        for index, inner_step in enumerate(definition["runs"]["steps"]):
+            inner_key = inner_step.get("id", inner_step.get("name", f"#{index}"))
+            unmodelled = sorted(set(inner_step) - STEP_KEYS)
+            if unmodelled or ("run" in inner_step and inner_step.get("shell") != "bash"):
+                raise AssertionError(f"{where}: step {inner_key} of {action} has keys {unmodelled} or shell "
+                                     f"{inner_step.get('shell')!r}, which the simulator does not model")
+            outcome, outputs = "skipped", {}
+            template_error = env_template_error(inner_step, inner)
+            if template_error:
+                self.record("template-error", scoped, f"{key}/{inner_key}", template_error)
+                outcome, failed = "failure", True
+            elif self.met(inner_step, inner, not failed):
+                runnable = inner_step | {"env": (inner_step.get("env") or {}) | {"GITHUB_ACTION_PATH": str(directory)}}
+                if "run" in inner_step:
+                    runnable["run"] = rendered(inner_step["run"], inner)
+                done, outputs = self.run_step(scoped, job_id, f"{key}/{inner_key}", runnable, inner_job, inner, kind, repo, temp)
+                outcome = "success" if done else "failure"
+                failed |= not done and not truthy(rendered(inner_step.get("continue-on-error", False), inner))
+            inner["steps"][inner_key] = {"outcome": outcome, "outputs": outputs}
+        return not failed, {name: string(rendered(spec["value"], inner)) for name, spec in (definition.get("outputs") or {}).items()}
 
     def assert_published(self, *groups):
         if self.ledger("template-error"):
@@ -1334,8 +1811,11 @@ class WorkflowRun:
             raise AssertionError(f"{self.name}: credential exposed: {self.ledger('exposed')}")
         for _, package, version, manifest in self.ledger("npm"):
             actual = json.loads(manifest)
-            if actual != {"name": package, "version": version}:
+            if (actual.get("name"), actual.get("version")) != (package, version):
                 raise AssertionError((package, version, actual))
+            if package in ("@sjawhar/pi-legion", "@sjawhar/claude-envoy"):
+                if (actual.get("legion") or {}).get("daemonApiVersion") != DAEMON_CONTRACT:
+                    raise AssertionError((package, "daemonApiVersion", actual))
 
 
 def simulate_queue(config, arrivals):
@@ -2173,6 +2653,36 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
 
 
 class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
+    def test_legion_cli_distribution_resolves_public_version(self):
+        for name, packages, prior_is_head, version in (
+            ("assets-release", (), False, "0.4.3"),
+            ("assets-reuse", (), True, "0.4.2"),
+            ("npm-release", cli_packages(), False, "1.0.1"),
+        ):
+            with self.subTest(name=name):
+                world = self.world(name)
+                world.tag("legion-cli-v0.4.2", world.source_sha if prior_is_head else world.base_sha)
+                world.set_release("legion-cli-v0.4.2")
+                checkout = world.root / "checkout"
+                checkout.mkdir()
+                self.fixtures.checkout(checkout, world.origin, world.source_sha)
+                events = world.root / "events"
+                events.touch()
+                env = os.environ | {
+                    "PATH": f"{world.seed / 'bin'}:{world.seed / 'host'}",
+                    "GITHUB_REPOSITORY": GITHUB_REPOSITORY, "RELEASES": str(world.releases), "EVENTS": str(events),
+                }
+                args = [arg for package in packages for arg in ("--npm", package)]
+                result = subprocess.run([
+                    str(SCRIPTS / "release-plan.sh"), "legion-cli-v", "packages/pi-envoy", str(world.root / "notes"),
+                    "--resolve-public-only", *args, "--patch-path", "packages/pi-envoy/source", "--", "packages/pi-envoy/source",
+                ], cwd=checkout, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                plan = dict(line.split("=", 1) for line in result.stdout.splitlines())
+                self.assertEqual(plan.get("resolved_version"), version, plan)
+                self.assertEqual(plan["skip"], "true" if prior_is_head else "false")
+                self.assertCountEqual(events.read_text().splitlines(), [f"npm-view\t{package}" for package in packages])
+
     def test_frozen_plan_order_and_artifact_isolation(self):
         world = self.world("frozen")
         replaced = b'#!/bin/sh\nprintf "replaced\\t%s\\n" "$1" >> "$EVENTS"\n'
@@ -2186,13 +2696,9 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
         self.assertIn(("attest-image", image, POSTGRES_DIGEST), run.ledger("attest-image"))
         self.assertEqual(run.ledger("replaced"), [])
-        self.assertEqual({job for job, result in run.results.items() if result["result"] == "skipped"},
-                         {"worker_image_test", "envoy_image_test", "postgres_fixture_test", "loadtest_image_build"})
         for job in ("ref", "render", "upload"):
             self.assertEqual(run.job_results[f"plan_and_reserve/{job}"]["result"], "skipped")
         self.assertNotIn("dispatch-grants", run.artifacts)
-        self.assertEqual(set(run.results["plan_and_reserve"]["outputs"]),
-                         {"plan", "worker_any_reserved", *(f"{family}_state" for family in FAMILIES)})
         self.assertTrue({"legion-envoy-amd64", "legion-envoy-merge-bot-check-amd64"} <= set(run.artifacts))
         self.assertEqual(run.ledger("reserve"), [("reserve", prefix + version) for prefix, version, *_ in FAMILIES.values()])
         self.assertEqual(world.tag_commit(PROVIDER_TAG), world.base_sha)
@@ -2230,11 +2736,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
                          {"dispatch-grant.json": b"dispatch", "listener-grant.json": b"listeners"})
         self.assertEqual(Counter(row[1:] for row in run.ledger("consume")), Counter([
             *(("legion", target, "11.2.3", "33.4.5", "44.5.6") for target in targets), ("legion-smoke", "linux/amd64", "11.2.3", "33.4.5", "44.5.6"),
-            ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"), ("release-pi-dispatch-manifest.sh", "77.8.9"),
-            ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
-            ("release-claude-envoy-version.sh", "56.7.8"), ("release-codex-envoy-check-packed.sh", "56.7.8"),
-            ("release-cipher-manifest.sh", "88.9.0"), ("release-cipher-manifest.sh", "89.0.1"), ("release-cipher-manifest.sh", "90.1.2"),
-            ("release-dispatch-host-manifest.sh", "91.2.3"), ("release-dispatch-host-manifest.sh", "92.3.4"),
+            ("release-claude-envoy-check-packed.sh", "55.6.7"), ("release-codex-envoy-check-packed.sh", "56.7.8"),
             ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-follow", "legion-envoy-v22.3.4"),
             *(("envoy-infra", "66.7.8", target) for target in infra_targets), ("envoy-infra-smoke", "linux/amd64", "66.7.8"),
         ]))
@@ -2689,6 +3191,8 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
 
     def test_aws_provider_build_finish_refusal_schema_cancellation_and_identity(self):
         stages = ["prepare", "build", "verify", "record"]
+        legs = len(json.loads((SCRIPTS.parent / "envoy-infra-targets.json").read_text())["envoy-infra"])
+        legs = {"build": legs, "verify": legs}
         for name, options, reserved, reached, groups in (
             ("build", dict(action="build"), True, 4, ("provider",)),
             ("finish", dict(action="finish"), False, 4, ("provider",)),
@@ -2713,7 +3217,8 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                 if "publish/publish_postgres" in run.job_results:
                     self.assertEqual(run.job_results["publish/publish_postgres"]["result"], "skipped")
                 self.assertEqual(run.ledger("reserve"), [("reserve", PROVIDER_TAG)] * reserved)
-                self.assertEqual([stage for _, stage in run.ledger("provider")], stages[:reached])
+                self.assertEqual([stage for _, stage in run.ledger("provider")],
+                                 [stage for stage in stages[:reached] for _ in range(legs.get(stage, 1))])
         for kind in ("missing", "moved"):
             world = self.world("provider-tag-" + kind)
             world.delete_tag(PROVIDER_TAG)

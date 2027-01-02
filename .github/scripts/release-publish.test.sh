@@ -2,8 +2,8 @@
 set -euo pipefail
 
 part=${1:-all}
-[[ $# -le 1 && $part =~ ^(all|reservation|publication)$ ]] || {
-  echo 'usage: release-publish.test.sh [reservation|publication]' >&2
+[[ $# -le 1 && $part =~ ^(all|reservation|bash-3|publication)$ ]] || {
+  echo 'usage: release-publish.test.sh [reservation|bash-3|publication]' >&2
   exit 2
 }
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -18,6 +18,9 @@ tar -czf "$work/example.tgz" -C "$work" package
 printf 'Both unreleased fragments\n' > "$work/notes"
 printf 'new archive\n' > "$work/package/provider"
 tar -czf "$work/new.tar.gz" -C "$work" package
+mkdir -p "$work/held-tag/package"
+printf '{"name":"example","version":"1.2.3","publishConfig":{"tag":"held"}}\n' > "$work/held-tag/package/package.json"
+tar -czf "$work/example-held.tgz" -C "$work/held-tag" package
 printf 'published bytes\n' > "$work/package/provider"
 tar -czf "$work/held/old.tar.gz" -C "$work" package
 printf 'different rebuilt bytes\n' > "$work/package/provider"
@@ -53,8 +56,10 @@ git -C "$checkout" remote add origin "$origin"
 cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
+call="gh $*"
 origin() { git -C "$ORIGIN" "$@"; }
 refuse() { printf 'gh: %s\n' "$1" >&2; exit 1; }
+unmodeled() { printf '%s\n' "$call" | tee -a "$UNMODELED" | sed 's/^/the gh fake does not model: /' >&2; exit 2; }
 drifts() {
   [ "$(origin rev-parse "$1:.github/workflows")" != "$(origin rev-parse refs/heads/main:.github/workflows)" ]
 }
@@ -65,16 +70,21 @@ if [ -n "${FAULT:-}" ] && [[ "$*" == $FAULT ]]; then
   exit
 fi
 method=GET requested='' jq_expr=''
-declare -A field=()
+declare -A field=() seen=()
 if [ "$1" = api ]; then
+  (( $# % 2 == 0 )) || unmodeled
   for ((i = 3; i < $#; i += 2)); do
     value=$((i + 1))
     value=${!value}
+    option=${!i}
+    [ "$option" != -f ] || option="-f ${value%%=*}"
+    [ -z "${seen[$option]:-}" ] || unmodeled
+    seen[$option]=1
     case ${!i} in
       --method) requested=$value ;;
       -f) field[${value%%=*}]=${value#*=}; method=POST ;;
       --jq) jq_expr=$value ;;
-      *) exit 2 ;;
+      *) unmodeled ;;
     esac
   done
 fi
@@ -82,7 +92,7 @@ method=${requested:-$method}
 case "$1 $2" in
   'api repos/example/project/git/refs')
     ref=${field[ref]} source=${field[sha]}
-    [[ $method == POST && $ref == refs/tags/* ]] || exit 2
+    [[ $method == POST && $ref == refs/tags/* ]] || unmodeled
     origin cat-file -e "$source^{commit}" 2>/dev/null || refuse 'Object does not exist (HTTP 422)'
     [ -z "${RACE:-}" ] || origin update-ref "$ref" "$RACE"
     if origin show-ref --verify --quiet "$ref"; then refuse 'Reference already exists (HTTP 422)'; fi
@@ -102,10 +112,10 @@ case "$1 $2" in
     esac
     printf '{"ref":"%s","object":{"type":"commit","sha":"%s"}}\n' "$ref" "$source" ;;
   'api repos/example/project/git/ref/heads/main')
-    [ "$method" = GET ] || exit 2
+    [ "$method" = GET ] || unmodeled
     printf '{"ref":"refs/heads/main","object":{"type":"commit","sha":"%s"}}\n' "$(origin rev-parse refs/heads/main)" ;;
   'api repos/example/project/contents/.github')
-    [ "$method" = GET ] || exit 2
+    [ "$method" = GET ] || unmodeled
     origin cat-file -e "${field[ref]}:.github" 2>/dev/null || refuse 'No commit found for the ref (HTTP 404)'
     origin ls-tree "${field[ref]}:.github" | jq -Rn '[inputs
       | capture("^[0-9]+ (?<type>[a-z]+) (?<sha>[0-9a-f]+)\\t(?<name>.+)$")
@@ -122,9 +132,12 @@ case "$1 $2" in
         '{draft: $draft, prerelease: $prerelease, assets: [inputs | {name: .}]}')
     if [ -n "$jq_expr" ]; then jq -r "$jq_expr" <<< "$body"; else printf '%s\n' "$body"; fi ;;
   'release download')
+    [[ $3 == --repo && $6 == --dir && $# -ge 9 && $(($# % 2)) == 1 ]] || unmodeled
+    for ((i = 8; i < $#; i += 2)); do [ "${!i}" = --pattern ] || unmodeled; done
     mkdir -p "$7"
     for ((i = 9; i <= $#; i += 2)); do cp "$RELEASES/$5/${!i}" "$7/" || exit 2; done ;;
   'release upload')
+    [[ $3 == --repo && $# -ge 6 ]] || unmodeled
     for asset in "${@:6}"; do
       [ ! -e "$RELEASES/$5/${asset##*/}" ] || refuse 'asset under the same name already exists'
     done
@@ -137,11 +150,16 @@ case "$1 $2" in
     shift 3
     while [ "$#" -gt 0 ]; do
       case $1 in
+        --verify-tag | --target | --notes-file | --repo | --title)
+          [ -z "${seen[$1]:-}" ] || unmodeled
+          seen[$1]=1 ;;
+      esac
+      case $1 in
         --verify-tag) verify=true; shift ;;
         --target) target=$2; shift 2 ;;
         --notes-file) notes=$2; shift 2 ;;
         --repo | --title) shift 2 ;;
-        -*) exit 2 ;;
+        -*) unmodeled ;;
         *) assets+=("$1"); shift ;;
       esac
     done
@@ -153,26 +171,63 @@ case "$1 $2" in
     mkdir "$RELEASES/$tag" || refuse 'Release.tag_name already exists (HTTP 422)'
     cp "${assets[@]}" "$RELEASES/$tag/" && cp "$notes" "$RELEASES/$tag.notes" || exit 2
     printf 'release %s %s\n' "$tag" "$(origin rev-parse "refs/tags/$tag^{commit}")" >> "$EFFECTS" ;;
-  *) exit 2 ;;
+  *) unmodeled ;;
 esac
 SH
 cat > "$work/bin/npm" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
-case "$1 $2" in
-  'view --json')
-    case "$STATE" in
-      published) if [ "$5" = name ]; then printf '"%s"\n' "$4"; else printf '"%s"\n' "$INTEGRITY"; fi ;;
-      different) echo '"sha512-different"' ;;
-      missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
-      offline) echo '{"error":{"code":"E503"}}'; exit 1 ;;
-      crashed) echo 'npm error a failure with no JSON answer' >&2; exit 1 ;;
-    esac ;;
-  'publish --ignore-scripts')
-    [[ " $* " == *' --access public '* && " $* " == *' --provenance '* ]] || exit 2
-    printf 'npm %s\n' "${!#}" >> "$EFFECTS" ;;
-  *) exit 2 ;;
-esac
+unmodeled() { printf '%s\n' "npm $*" | tee -a "$UNMODELED" | sed 's/^/the npm fake does not model: /' >&2; exit 2; }
+for setting in "${npm_config_offline:-}" "${NPM_CONFIG_OFFLINE:-}" "${npm_config_prefer_offline:-}" "${NPM_CONFIG_PREFER_OFFLINE:-}"; do
+  [ -z "$setting" ] || unmodeled "$@" '(npm told to answer from its cache)'
+done
+name='(@[a-z0-9._-]+/)?[a-z0-9._-]+'
+# The scenario's registry, NPM_REGISTRY: for each package name it holds, the one version the
+# scenario asks about, that version's state, and the text npm gives for the package's dist-tags.
+# A read or a publication of any other package or version is refused.
+holds() { jq -e --arg package "$1" --arg version "$2" 'has($package) and ($version == "" or .[$package].version == $version)' "$NPM_REGISTRY" > /dev/null; }
+field() { jq -r --arg package "$1" --arg field "$2" '.[$package][$field]' "$NPM_REGISTRY"; }
+if [[ $# == 5 && $1 == view && $2 == --json && $3 == --prefer-online ]]; then
+  case $5 in
+    dist.integrity) [[ $4 =~ ^$name@[0-9][^@]*$ ]] || unmodeled "$@"; package=${4%@*} version=${4##*@} ;;
+    name | dist-tags) [[ $4 =~ ^$name$ ]] || unmodeled "$@"; package=$4 version= ;;
+    *) unmodeled "$@" ;;
+  esac
+  holds "$package" "$version" || unmodeled "$@" "(the scenario's registry holds no $package${version:+@$version})"
+  if [ "$5" = dist-tags ]; then
+    reads=$(($(<"$NPM_READS") + 1))
+    printf '%s\n' "$reads" > "$NPM_READS"
+    tags=$(field "$package" dist-tags) published=
+    if [ -s "$NPM_PUBLISHED" ] && [ "$reads" -gt "$STALE_READS" ]; then
+      read -r published tag version < "$NPM_PUBLISHED"
+    fi
+    if [ "$published" = "$package" ]; then
+      printf '%s\n' "${tags:-null}" | jq -c --arg tag "$tag" --arg version "$version" '(. // {}) + {($tag): $version}'
+    else
+      printf '%s\n' "$tags"
+    fi
+    exit 0
+  fi
+  state=$(field "$package" state)
+  case "$state" in
+    published) if [ "$5" = name ]; then printf '"%s"\n' "$4"; else printf '"%s"\n' "$INTEGRITY"; fi ;;
+    different) echo '"sha512-different"' ;;
+    missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
+    offline) echo '{"error":{"code":"E503"}}'; exit 1 ;;
+    crashed) echo 'npm error a failure with no JSON answer' >&2; exit 1 ;;
+    *) unmodeled "$@" "(state $state)" ;;
+  esac
+  exit 0
+fi
+if [[ $# == 8 && "$1 $2 $3 $4 $5 $6" == 'publish --ignore-scripts --access public --provenance --tag' && $7 =~ ^[a-z][a-z0-9-]*$ && -f $8 ]]; then
+  manifest=$(tar -xOf "$8" package/package.json)
+  package=$(jq -r .name <<< "$manifest") version=$(jq -r .version <<< "$manifest")
+  holds "$package" "$version" || unmodeled "$@" "(the scenario's registry holds no $package@$version)"
+  printf '%s %s %s\n' "$package" "$7" "$version" > "$NPM_PUBLISHED"
+  printf 'npm %s\n' "$8" >> "$EFFECTS"
+  exit 0
+fi
+unmodeled "$@"
 SH
 cat > "$work/bin/git" <<'SH'
 #!/usr/bin/env bash
@@ -181,6 +236,7 @@ exec "$REAL_GIT" "$@"
 SH
 chmod +x "$work/bin/"*
 integrity="sha512-$(openssl dgst -sha512 -binary "$work/example.tgz" | openssl base64 -A)"
+held_integrity="sha512-$(openssl dgst -sha512 -binary "$work/example-held.tgz" | openssl base64 -A)"
 
 out='' rc=0
 : > "$work/err"
@@ -192,16 +248,27 @@ attempt() {
   : > "$work/calls"
   : > "$work/effects"
   : > "$work/summary"
+  : > "$work/unmodeled"
+  : > "$work/npm-published"
+  echo 0 > "$work/npm-reads"
+  jq -cn --arg state "${STATE-}" --arg tags "${TAGS-}" '{example: {version: "1.2.3", state: $state, "dist-tags": $tags}}' > "$work/npm-registry"
   rc=0
-  out=$(trap - ERR; cd "$checkout" && env PATH="$work/bin:$PATH" GH_TOKEN="${token-fixture}" GITHUB_REPOSITORY=example/project \
+  out=$(trap - ERR; cd "$checkout" && env -u STATE -u TAGS PATH="$work/bin:$PATH" GH_TOKEN="${token-fixture}" GITHUB_REPOSITORY=example/project \
     GITHUB_EVENT_NAME="${event_name-push}" GITHUB_REF="${ref_name-refs/heads/main}" \
     GITHUB_SHA="$sha" INTEGRITY="$integrity" OTHER="$other" \
+    STALE_READS="${STALE_READS-0}" RELEASE_NPM_TAG_WAIT=0 NPM_REGISTRY="$work/npm-registry" \
+    NPM_PUBLISHED="$work/npm-published" NPM_READS="$work/npm-reads" UNMODELED="$work/unmodeled" \
     ORIGIN="$origin" RELEASES="$work/releases" CALLS="$work/calls" EFFECTS="$work/effects" \
     GITHUB_STEP_SUMMARY="$work/summary" bash "$script_dir/$script" "$@" 2> "$work/err") || rc=$?
+  if [ -s "$work/unmodeled" ]; then
+    printf 'FAIL: %s called a fake in a form the fake does not model:\n' "$script" >&2
+    cat "$work/unmodeled" >&2
+    return 1
+  fi
 }
 reserve() { attempt release-create.sh --reserve "$1"; }
 publish() { attempt release-create.sh "$@"; }
-publish_npm() { attempt release-publish-npm.sh example 1.2.3 "$work/example.tgz"; }
+publish_npm() { attempt release-publish-npm.sh example 1.2.3 "$work/${1:-example}.tgz"; }
 guard() { attempt release-current-source.sh "$@"; }
 main_at() { git -C "$origin" update-ref refs/heads/main "$1"; }
 number=0
@@ -225,7 +292,7 @@ said() { grep -qF -- "$1" "$work/err"; }
 summary() { [ "$(<"$work/summary")" = "$1" ]; }
 
 if [[ $part =~ ^(all|reservation)$ ]]; then
-  for family in legion-v legion-envoy-v pi-envoy-v pi-legion-v pi-dispatch-v claude-envoy-v envoy-infra-v envoy-infra-aws-v; do
+  for family in legion-v legion-cli-v legion-envoy-v pi-envoy-v pi-legion-v pi-dispatch-v claude-envoy-v envoy-infra-v envoy-infra-aws-v; do
     suffix=''
     if [ "$family" = envoy-infra-aws-v ]; then suffix=-infra8591.1; fi
     early=${family}1.2.3$suffix late=${family}1.2.4$suffix
@@ -366,11 +433,47 @@ if [[ $part =~ ^(all|reservation)$ ]]; then
   echo 'PASS: only a 403 with two complete, different workflow trees defers a reservation'
 fi
 
+if [[ $part =~ ^(all|bash-3)$ ]]; then
+  bash3=${LEGION_TEST_BASH_3_2:-}
+  if [ -z "$bash3" ]; then
+    echo 'FAIL: the bash-3 part runs GNU Bash 3.2 from LEGION_TEST_BASH_3_2, which is not set (bazel test //:release_bash_3_tripwire_test sets it)' >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2016
+  [ "$("$bash3" -c 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')" = 3.2 ]
+  home=$work/bash-3-home
+  mkdir "$home"
+  tripwire() {
+    cd "$home" && env -i PATH="$PATH" HOME="$home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$@" \
+      "$bash3" "$script_dir/release-push.sh" no-credential
+  }
+  rc=0
+  out=$(trap - ERR; tripwire GIT_SSH_COMMAND=fixture) || rc=$?
+  [ "$rc" -eq 1 ]
+  grep -Fxq '::error::GIT_SSH_COMMAND is set' <<< "$out"
+  rc=0
+  out=$(trap - ERR; tripwire) || rc=$?
+  [ "$rc" -eq 0 ]
+  grep -Fxq 'no credential reachable' <<< "$out"
+  echo 'PASS: the no-credential tripwire runs under GNU Bash 3.2, and there refuses a credential variable'
+fi
+
 if [[ $part =~ ^(all|publication)$ ]]; then
+  main_at "$sha"
+  cli_tag=legion-cli-v3.4.5
+  git -C "$origin" update-ref "refs/tags/$cli_tag" "$sha"
+  guard legion-cli-v --tag "$cli_tag"
+  [ "$rc|$out" = '0|current=true' ]
+  guard legion-cli-v --tag legion-v3.4.5
+  refused
+  said 'is not a valid legion-cli-v release tag'
+
   main_at "$drifted"
   STATE=missing publish_npm
   succeeded
   effects "npm $work/example.tgz"
+  calls 2
+  [ "$(<"$work/npm-published")" = 'example latest 1.2.3' ]
   STATE=published publish_npm
   succeeded
   effects ''
@@ -379,6 +482,40 @@ if [[ $part =~ ^(all|publication)$ ]]; then
     [ "$rc" -ne 0 ]
     effects ''
   done
+  echo 'PASS: a package of floating commands publishes under latest'
+
+  STATE=missing TAGS='{"latest":"1.2.2","held":"1.2.1"}' publish_npm example-held
+  succeeded
+  effects "npm $work/example-held.tgz"
+  [ "$(<"$work/npm-published")" = 'example held 1.2.3' ]
+  [ "$(grep dist-tags "$work/calls")" = 'view --json --prefer-online example dist-tags' ]
+  [ "$out" = 'example@1.2.3 is under the npm dist-tag held; latest is 1.2.2.' ]
+  STATE=missing STALE_READS=3 TAGS='{"latest":"1.2.2","held":"1.2.1"}' publish_npm example-held
+  succeeded
+  [ "$(grep -c dist-tags "$work/calls")" = 4 ]
+  STATE=missing TAGS='{"latest":"1.2.3","held":"1.2.1"}' publish_npm example-held
+  refused
+  said 'example@1.2.3 is held from floating updates, but the npm dist-tag latest names it.'
+  STATE=missing STALE_READS=12 TAGS='{"latest":"1.2.2","held":"1.2.1"}' publish_npm example-held
+  refused
+  said 'so whether latest names it is unknown'
+  [ "$(grep -c dist-tags "$work/calls")" = 12 ]
+  plain_integrity=$integrity integrity=$held_integrity
+  STATE=published TAGS='{"latest":"1.2.3","held":"1.2.4"}' publish_npm example-held
+  [ "$rc" -ne 0 ]
+  effects ''
+  said 'but the npm dist-tag latest names it'
+  STATE=published TAGS='{"latest":"1.2.2","held":"1.2.4"}' publish_npm example-held
+  succeeded
+  effects ''
+  for empty in '' 'null' '{}'; do
+    STATE=published TAGS=$empty publish_npm example-held
+    [ "$rc" -ne 0 ]
+    effects ''
+    said 'npm returned no dist-tag latest'
+  done
+  integrity=$plain_integrity
+  echo 'PASS: a held package publishes under its dist-tag and fails when latest names it'
 
   for state in missing published offline crashed; do
     STATE=$state attempt release-npm-package-exists.sh example

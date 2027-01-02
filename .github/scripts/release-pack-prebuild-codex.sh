@@ -46,3 +46,8 @@ cp -r "$build_out/legion" "$claude_dir/legion"
 
 pack_from="$staging/pack-from"
 (cd "$claude_dir" && bun scripts/build.ts --codex-out "$pack_from" --dist dist)
+
+if [ -n "${LEGION_CLI_CARRY_VERSION:-}" ]; then
+  legion-cli-release --repo "$isolated" carry codex-envoy "$pack_from" \
+    --version "$LEGION_CLI_CARRY_VERSION" --sums "${LEGION_CLI_CARRY_SUMS:?}"
+fi

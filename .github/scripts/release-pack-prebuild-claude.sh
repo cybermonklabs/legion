@@ -41,3 +41,8 @@ build_out="$staging/build"
 rm -rf "$isolated/$package_dir/dist" "$isolated/$package_dir/legion"
 cp -r "$build_out/dist" "$isolated/$package_dir/dist"
 cp -r "$build_out/legion" "$isolated/$package_dir/legion"
+
+if [ -n "${LEGION_CLI_CARRY_VERSION:-}" ]; then
+  legion-cli-release --repo "$isolated" carry claude-envoy "$isolated/$package_dir" \
+    --version "$LEGION_CLI_CARRY_VERSION" --sums "${LEGION_CLI_CARRY_SUMS:?}"
+fi

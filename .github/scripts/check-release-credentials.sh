@@ -109,7 +109,9 @@
 # DOCKER_DEPENDENCY_LONG (`docker container run`, `docker image build`, `docker buildx build`, …),
 # past docker's global options (`--config /tmp/c`, `-H tcp://x`, `-D`), is a path with a
 # `scripts/` or `out/` component (`./scripts/x`, `../../scripts/x`, `out/x`,
-# `"$GITHUB_WORKSPACE/out/x"`), other than a repository shell script in
+# `"$GITHUB_WORKSPACE/out/x"`), or is a relative path, one with a `/` and no `$` that starts with
+# no `/`, `~` or `-` (`packages/envoy/infra/aws-provider/build.sh`, the repository's own code, which
+# may run what it builds), other than a repository shell script in
 # NOT_DEPENDENCY_SCRIPTS run from the checkout. The release planner is dependency code because it
 # runs Changie. A command runs one of the exempt scripts from the checkout only when its word
 # is the script's path behind
@@ -182,6 +184,7 @@ def _mapping_with_line(loader, node):
 LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_line)
 
 RELEASE = Path(".github/workflows/release.yaml")
+CLI = Path(".github/workflows/release-legion-cli.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 WORKER = Path(".github/workflows/worker-image.yaml")
@@ -241,7 +244,7 @@ NOT_DEPENDENCY_SCRIPTS = (
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 NO_KEY = "no job may hold the deploy key"
-WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, PROVIDER, BACKFILL, DISPATCH_INPUTS]
+WORKFLOWS = [RELEASE, CLI, LISTENER, INFRA, WORKER, PROVIDER, BACKFILL, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -353,9 +356,17 @@ def dependency_command(words: list[str]) -> str | None:
             return f"'docker {rest[0]} {rest[1]}'"
         return None
     path = PATH_PREFIX.sub("", command)
-    if path.rsplit("/", 1)[-1] == "release-plan.sh":
+    name = path.rsplit("/", 1)[-1]
+    if name == "legion-cli-release":
+        return f"'{command}'"
+    if name == "release-plan.sh":
         return f"'{command}' (it runs changie)"
-    if DEPENDENCY_PATH.search(path) and not from_checkout(command):
+    # The exemptions are the checkout's own scripts, run from the checkout (from_checkout), not a
+    # name counted at any path or under any directory: release-push.sh's other commands are no
+    # dependency code, and a script elsewhere is not one of them,
+    # whatever it is called.
+    relative = "/" in path and "$" not in path and not path.startswith(("/", "~", "-"))
+    if (DEPENDENCY_PATH.search(path) or relative) and not from_checkout(command):
         return f"'{command}'"
     return None
 
@@ -949,7 +960,7 @@ for path in WORKFLOWS:
             continue
         check_job(
             path, str(name), job, jobs.lines.get(name, 1), job["steps"], doc,
-            path == RELEASE and name in CREDENTIAL_FREE_BUILDS,
+            (path == RELEASE and name in CREDENTIAL_FREE_BUILDS) or path == CLI,
         )
 
 
@@ -1281,7 +1292,7 @@ def check_postgres_signer() -> None:
 SIGNER_PREFIXES = {
     WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "codex-envoy-v",
              "pi-cipher-v", "claude-code-cipher-v", "codex-cipher-v",
-             "claude-code-dispatch-v", "codex-dispatch-v", "legion-v"),
+             "claude-code-dispatch-v", "codex-dispatch-v", "legion-v", "legion-cli-v"),
     LISTENER: ("legion-envoy-v",), INFRA: ("envoy-infra-v", "envoy-infra-aws-v"),
 }
 LEGION_QUEUE = "release-publish-legion"
@@ -1412,7 +1423,12 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
         output = "current"
         if path == WORKER:
             run = str(step.get("run", ""))
+            uses = str(step.get("uses", "")).split("@", 1)[0].lower()
+            subject = str((step.get("with") or {}).get("subject-path", ""))
+            if uses == "actions/attest-build-provenance" and re.search(r"(?:^|/)legion-cli-assets/", subject, re.M):
+                output = "legion_cli"
             for markers, family in (
+                (("@sjawhar/legion-cli-", "legion-cli-v"), "legion_cli"),
                 (("@sjawhar/pi-envoy", "pi-envoy-v"), "pi_envoy"),
                 (("@sjawhar/pi-legion", "pi-legion-v"), "pi_legion"),
                 (("@sjawhar/pi-dispatch", "pi-dispatch-v"), "pi_dispatch"),
@@ -1441,7 +1457,7 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
 
 def check_release_calls() -> None:
     shapes = {
-        "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build", "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build", "claude_code_dispatch_build", "codex_dispatch_build", "worker_image"]),
+        "publish": (WORKER, ["legion_cli_build", "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build", "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build", "claude_code_dispatch_build", "codex_dispatch_build", "worker_image"]),
         "envoy_publish": (LISTENER, ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "envoy_archive_build"]),
         "infra_publish": (INFRA, ["infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build"]),
     }
@@ -1466,6 +1482,7 @@ def check_release_calls() -> None:
 def check_production() -> None:
     publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
     for path, events in {
+        CLI: {"workflow_call", "pull_request"},
         RELEASE: {"push", "workflow_dispatch"},
         LISTENER: {"workflow_call", "workflow_run"},
         INFRA: {"workflow_call"},
