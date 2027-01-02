@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -137,6 +138,80 @@ func TestTwoBuildersShareTheDocumentsOfTheirProcess(t *testing.T) {
 		  select 'more-' || n, 'more-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}', 'VWL' from generate_series(1, $1::int) n returning id)
 		insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, 'The marlinspike lies aft.', '[]' from made`, documents-saved)
 	storeEvery("saves and new documents")
+}
+
+// TestADocumentWhoseWordsTheOtherBuilderMadeGetsItsRows: the other builder makes the words of the one version that waits
+// while this one stores another document. It may still have to say so, so this one reads the documents once more.
+func TestADocumentWhoseWordsTheOtherBuilderMadeGetsItsRows(t *testing.T) {
+	var otherEnds func(ctx context.Context) error
+	var once sync.Once
+	r := startVersionWords(t, func(r versionWordsRun) {
+		r.seedDocuments(t, 1)
+		storetest.MakeVersionWords(t, r.database)
+		r.upload("taken.md", "# Taken\n\nThe marlinspike lies aft.\n")
+		r.requireWithoutWords(t, 1, "after the save of one document")
+		other, err := r.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin the other builder's transaction: %v", err)
+		}
+		t.Cleanup(func() { _ = other.Rollback(context.Background()) })
+		var taken string
+		if err := other.QueryRow(t.Context(), `select id::text from artifact_versions where search is null and mime is null`).Scan(&taken); err != nil {
+			t.Fatalf("read the waiting version: %v", err)
+		}
+		if held, err := duty.TryTransactionLease(t.Context(), other, "version-words:"+taken); err != nil || !held {
+			t.Fatalf("take version %s as the other builder does: %t, %v", taken, held, err)
+		}
+		otherEnds = func(ctx context.Context) error {
+			if err := other.Rollback(ctx); err != nil {
+				return err
+			}
+			_, err := r.database.FillVersionWords(ctx)
+			return err
+		}
+	}, besideLog(func(ctx context.Context) (written int64, err error) {
+		once.Do(func() { err = otherEnds(ctx) })
+		return 0, err
+	}))
+	if wait := r.next(t, 1, "the builder's wait after the other one made the words of a document"); wait != time.Second {
+		t.Errorf("after the other builder made the words of a document, this one looks again after %v, want %v", wait, time.Second)
+	}
+	r.requireCount(t, documentsWithoutRows, 1, "the documents without rows before the next read of them")
+	r.Release(t)
+	r.clock.Advance(time.Second)
+	apitest.RestAfter(t, r.Run, 2, "the builder's rest once the document has its rows")
+	r.requireCount(t, documentsWithoutRows, 0, "the documents without rows after the next read of them")
+}
+
+// TestASaveDuringTheReadOfTheDocumentsLeadsToAnotherRead: the read may have begun before the save, so its answer does not
+// settle that no document waits.
+func TestASaveDuringTheReadOfTheDocumentsLeadsToAnotherRead(t *testing.T) {
+	t.Parallel()
+	database := newSearchAtCutWorld(t, "VWL", "Stow the marlinspike", "The marlinspike notes.").database
+	c := clocktest.New(time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC))
+	look, storeOne := search.DocumentWordsForTest(database, c)
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(t.Context(), `lock table document_search in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	look()
+	read := make(chan time.Time, 1)
+	go func() {
+		_, next := storeOne(t.Context(), false)
+		read <- next
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	look()
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if next, want := testwait.Receive(t, "the read of the documents to end", read), c.Now().Add(time.Second); !next.Equal(want) {
+		t.Errorf("after a save during the read, the builder reads again at %v, want %v", next, want)
+	}
 }
 
 func TestADocumentWithoutItsNewestVersionHoldsUpNoOther(t *testing.T) {

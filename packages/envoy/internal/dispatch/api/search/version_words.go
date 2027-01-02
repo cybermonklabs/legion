@@ -26,9 +26,9 @@ const versionWordsWarnEvery = time.Minute
 // takes the next oldest. Where every version that waits is taken, it looks again after searchkit.SearchItemsWorkerRetry,
 // because nothing says that the other one stopped without its work done.
 //
-// A builder that finds no version without words stores the words of one document in document_words
-// (store.StoreDocumentWords), and then looks for versions again. Documents that were saved since their rows were stored
-// come first. The first builder of each process then takes the documents without rows, as long as the server writes less
+// A builder that finds no version it can take stores the words of one document in document_words
+// (store.StoreDocumentWords), and then looks for versions again: it does so too while the versions that wait are left out
+// after a failure, or another builder works on them. Documents that were saved since their rows were stored come first. The first builder of each process then takes the documents without rows, as long as the server writes less
 // write-ahead log than DocumentWordsFillLogPerSecond, and logs when it has rested for ten minutes. Each process reads
 // which documents wait at most once a second for each of the two kinds, because that read goes through document_search.
 //
@@ -79,7 +79,8 @@ func (b *versionWordsBuilder) pass(ctx context.Context) time.Time {
 		if waiting.Versions == 0 {
 			b.retry.Reset()
 		}
-		if waiting.Others == 0 {
+		if waiting.Others == 0 && !others.IsZero() {
+			b.documents.look()
 			others = time.Time{}
 		}
 		if waiting.Others > 0 && !b.clock.Now().Before(others) {

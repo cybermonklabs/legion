@@ -358,7 +358,7 @@ To read what waits: `select count(*), sum(octet_length(markdown)), min(created_a
 
 The same two builders store the words of each document's newest version in the table `document_words`, one row for each word (`Store.StoreDocumentWords`).
 No search reads the table yet.
-A builder does so for one document at a time, whenever no version waits for its words.
+A builder does so for one document at a time, whenever it finds no version that it can take: none waits, or those that wait are left out after a failure or are in the hands of another builder.
 
 First come the documents that were saved since their rows were stored.
 For such a document, the builder writes only the rows of the words whose places changed.
@@ -379,3 +379,4 @@ It is left out and tried again as a version is, and the other documents go on.
 While 32 such documents wait to be tried again, no other document is stored.
 
 To read how far the fill is: `select count(*) filter (where words_version is null) as without_rows, count(*) filter (where words_version <> number) as of_an_older_version, count(*) as documents from document_search where search is not null`.
+A document whose newest version was deleted stays in `without_rows`, because the fill leaves it out, so that number can stop above zero.
