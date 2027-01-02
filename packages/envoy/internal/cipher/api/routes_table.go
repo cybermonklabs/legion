@@ -1105,9 +1105,10 @@ func routes() []apiRoute {
 		// account's newer tokens too; both cut once more. A Kubernetes account is 400 kubernetes_account, since
 		// its good pods would stay out with the bad one until each has a new token. An AWS role is taken, and its
 		// good tasks do stay out so, since its token names no task that could end alone. A body that names both or
-		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request, and so
-		// is an AWS role at a broker without BROKER_NATS_AWS_AUDIENCE. A broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
-		// operator sends the request again once it cuts them, for an account only within two hours.
+		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request.
+		// The same applies to an AWS role when neither BROKER_NATS_AWS_AUDIENCE nor BROKER_AWS_OIDC_AUDIENCE
+		// is configured. A broker that cuts no connection stores the end for its routes alone and answers 409
+		// cut_off. The operator sends the request again once it cuts them, for an account only within two hours.
 		{http.MethodPost, natsEndsRoute, operatorAuth((*server).endNATSService)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id
