@@ -203,7 +203,7 @@ func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	ref, removal := seedOrphan(t, database, "notes-md")
+	ref, _ := seedOrphan(t, database, "notes-md")
 	sweeper := storetest.SingleConnection(t, database)
 	var pid uint32
 	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
@@ -218,14 +218,13 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 		Name: ref + "'s node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindArtifact, ID: ref,
 		Statement: "select state from graph_nodes where kind = $1 and id = $2 for update",
 		Unlocked:  []string{"graph_tuples"},
-	}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, graphstore.KindArtifact, ref)
-	state := lockstep.Hold{Name: ref + "'s gone tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with written as ("}
+	}, `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`, graphstore.KindArtifact, ref)
+	state := lockstep.Hold{
+		Name: "the writes of graph_tuples, which the gone tuple takes", Step: lockstep.StepTuple, Taken: true,
+		Statement: "with written as (",
+	}
 	lockstep.Begin(t, database, &state)
-	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindArtifact, FromID: ref, Attribute: graphstore.AttributeState,
-		ToKind: graphstore.KindValue, ToID: graphstore.StateGone,
-		At: time.Now().UTC(), Who: SweepActor, SourceEvent: removal, Asserted: true,
-	}}); err != nil {
+	if _, err := state.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
 		t.Fatalf("hold %s: %v", state.Name, err)
 	}
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project ORPH's row", Step: lockstep.StepEvent},
@@ -268,7 +267,7 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 	nodeRow := func(name, kind, id string) *lockstep.Hold {
 		return lockstep.HoldRow(t, database, &lockstep.Hold{
 			Name: name, Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id,
-			Statement: "insert into graph_nodes (",
+			Statement: "select public.dispatch_lock_graph_inputs(",
 		}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, kind, id)
 	}
 	findingRow := nodeRow("the finding's node row", refs.BlockNodeKind, finding)

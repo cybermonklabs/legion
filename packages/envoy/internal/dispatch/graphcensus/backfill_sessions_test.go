@@ -149,7 +149,7 @@ func requireTheSessionBatchLockOrder(t *testing.T) {
 	for _, session := range []string{preStoreFollower, preStoreAsker, preStoreLeft} {
 		holds = append(holds, holdWrite(t, database, &lockstep.Hold{
 			Name: "the node row of " + session, Step: lockstep.StepNode, Taken: true,
-			Kind: graphstore.KindSession, ID: session, Statement: "with graph_nodes_written as (",
+			Kind: graphstore.KindSession, ID: session, Statement: "with graph_sources_locked as materialized (",
 		}, []graphstore.Node{graphstore.SessionNode(session, backfillActor, time.Now(), graphstore.NoEvent)}, nil))
 	}
 	report := followTheRun(t, database, "writeSessionBatch", func(ctx context.Context, database *store.Store) (BackfillReport, error) {

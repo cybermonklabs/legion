@@ -62,7 +62,7 @@ func beforeLeftToFill(classes RowSecurityList) RowSecurityList {
 func RowSecurityLeftToFillSQL() (string, error) {
 	var triggers strings.Builder
 	for _, name := range leftToFillTables {
-		triggers.WriteString(RowSecurityClasses.unfilledTriggerSQL(name))
+		triggers.WriteString(releasedRegistry.unfilledTriggerSQL(name))
 	}
 	return triggersAtOnce(leftToFillHeader + leftToFillFunctionSQL + triggers.String()), nil
 }

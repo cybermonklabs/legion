@@ -45,17 +45,6 @@ var triggerWholeReads = []triggerWholeRead{
 		bound:  "read when a server of an older release writes a post, when a person deletes a copied post, and in the one copy of the older posts",
 	},
 	{
-		table: "ci_check_map_heads", function: "pull_request_item_heads_row_security_propagate",
-		reason: "a new head finds the maps read at its commit, in every spelling of the repository", bound: "one row per repository",
-	},
-	{
-		table: "ci_check_maps", function: "pull_request_item_heads_row_security_propagate",
-		reason: "a new head finds the maps read at its commit, in every spelling of the repository",
-		bound:  "one row per content of a repository's check map; in a pod 2,000 took 3.7 ms",
-	},
-	{table: "merge_bot_tree_checks", function: "pull_request_item_heads_row_security_propagate", reason: "no server stores a row in it", bound: "empty"},
-	{table: "merge_bot_tree_checks", function: "pull_request_items_row_security_propagate", reason: "no server stores a row in it", bound: "empty"},
-	{
 		table: "issue_external_links", function: "check_states_owe_project_approval_requirement",
 		reason: "a project's first or last gated step can change the checks of each of its issues that links a pull request", bound: changedProject,
 	},
@@ -66,7 +55,8 @@ var triggerWholeReads = []triggerWholeRead{
 	},
 	{
 		table: "workflow_task_slots", function: "owe_workflow_task_readiness",
-		reason: "a change of a whole repository starts from the issues that hold a task, not from every pull request", bound: "one row per task of an issue's plan",
+		reason: "a change of a whole repository starts from the issues that hold a task, not from every pull request",
+		bound:  "one row per task slot of every issue; read when a change counts for a whole repository, such as a push to its default branch",
 	},
 	{table: "merge_bot_groups", function: "merge_bot_first_readiness_history", reason: displacedGroup, bound: displacedOnly + groupsStored},
 	{table: "merge_bot_groups", function: "merge_bot_repair_first_readiness", reason: displacedGroup, bound: displacedOnly + groupsStored},
@@ -197,8 +187,8 @@ func TestEveryTriggerFunctionFindsItsRowsByIndex(t *testing.T) {
 		if read.reason == "" || read.bound == "" {
 			t.Errorf("the whole read of %s by %q needs a reason and a bound", read.table, read.function)
 		}
-		if _, planned := report.Functions[read.function]; planned && !excused[place] {
-			t.Errorf("%s no longer reads %s whole: take it out of triggerWholeReads", read.function, read.table)
+		if read.function != "" && !excused[place] {
+			t.Errorf("%s does not read %s whole, or an entry above already says so: take it out of triggerWholeReads", read.function, read.table)
 		}
 	}
 }

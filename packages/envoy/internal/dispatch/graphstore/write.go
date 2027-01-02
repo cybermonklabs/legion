@@ -122,6 +122,9 @@ func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple, appended *int
 	if !ok {
 		return nil
 	}
+	if !queueSourceLocks(b, nodes, len(tuples), func(index int) Tuple { return tuples[index] }, nil) {
+		return nil
+	}
 	mark := int64(0)
 	if len(nodes) > 0 {
 		mark = nextNodeMark()
@@ -191,6 +194,9 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	}
 	if err := checkHeldValues(write.Tuples); err != nil {
 		queueRefusal(b, err)
+		return
+	}
+	if !queueSourceLocks(b, write.Nodes, len(write.Tuples), func(index int) Tuple { return write.Tuples[index].Tuple }, write.changes) {
 		return
 	}
 	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
@@ -264,6 +270,9 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	check, err := planPointerCheck(write.Nodes, tuples, false)
 	if err != nil {
 		queueRefusal(b, err)
+		return
+	}
+	if !queueSourceLocks(b, write.Nodes, len(write.Tuples), stated, write.changes) {
 		return
 	}
 	check.queue(b)

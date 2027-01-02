@@ -806,6 +806,48 @@ func TestAnAnswerReadThroughAForkHoldsTheKeysOfTheBody(t *testing.T) {
 	}
 }
 
+func (r *itemProtectionRig) readWhole(t *testing.T, repo string, number int, issue string) {
+	t.Helper()
+	claimMarkExec(t, r.pool, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
+		attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+		attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+		values ($1, $2, 'Work', 'https://github.com/' || $1::text || '/pull/' || $2::integer, 'octocat', $3,
+			'{}', '{}', array[$3::text], '{}', '{}', '{}', '{}', $1)`, repo, number, issue)
+	storetest.StoreWholeRead(t, r.pool, repo, number)
+}
+
+// TestACommitReadThroughAForkIsJudgedByItsPullRequest asks for commits under the name of the fork that holds their branches.
+// Both pull requests are in the repository above it and read whole, so the issue that each belongs to decides alone.
+func TestACommitReadThroughAForkIsJudgedByItsPullRequest(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	for _, pull := range []struct {
+		number     int
+		sha, issue string
+		hidden     bool
+	}{
+		{952, "9529529529529529529529529529529529529529", hiddenIssue, true},
+		{953, "9539539539539539539539539539539539539539", rig.own, false},
+	} {
+		claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, read_via)
+			values ($1, $2, $3, 'work', 'main', 'open', $4, 'branch', $5)`, parentRepo, pull.number, pull.sha, pull.issue, forkRepo)
+		rig.readWhole(t, parentRepo, pull.number, pull.issue)
+		rig.settle(t)
+		for _, id := range []string{pull.sha, pull.sha[:10]} {
+			for _, reader := range []struct {
+				projects []string
+				hidden   bool
+			}{{[]string{deliveryProject, "GDGT"}, pull.hidden}, {[]string{deliveryProject, "GDGT", "HIDE"}, false}} {
+				use, err := ReadGitHubItemUse(rig.ctx, rig.pool, forkRepo, "commit", id, reader.projects, false, true)
+				if err != nil || use.Hidden != reader.hidden {
+					t.Errorf("the commit %s of %s#%d, which belongs to %s, asked at %s by a reader of %v: %+v, %v; want hidden %t",
+						id, parentRepo, pull.number, pull.issue, forkRepo, reader.projects, use, err, reader.hidden)
+				}
+			}
+		}
+	}
+}
+
 // TestALaterBodyOfAPullRequestReadThroughAForkCounts reads a pull request whole through the fork of its branch and then
 // edits its body. The digest of such a head leaves the body out, so it stays the same. What the body names from then on
 // counts all the same, also where the second read asks for no commits, because an issue links the pull request, or GitHub
@@ -1447,6 +1489,23 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			if err != nil || got != want {
 				t.Errorf("%s: %s answers %+v, %v; want %+v", who, head.name, got, err, want)
 			}
+		}
+	}
+}
+
+const formerCommit, pushedCommit = "0987654321098765432109876543210987654321", "1234567890123456789012345678901234567890"
+
+func committing(sql string, _ []any) bool { return sql == "commit" }
+
+func emptyStoredKeys(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	const claims = " set item_claim_issue_keys = null, item_claims_unread = null, item_own_claimed = null, item_words_unread = null; "
+	for table, write := range map[string]string{
+		"pull_request_heads": "update pull_request_heads" + claims, "delivery_pull_requests": "update delivery_pull_requests" + claims,
+		"pull_request_items": "delete from pull_request_items; ", "pull_request_item_heads": "delete from pull_request_item_heads; ",
+	} {
+		if _, err := pool.Exec(ctx, "alter table "+table+" disable trigger user; "+write+"alter table "+table+" enable trigger user"); err != nil {
+			t.Fatalf("empty the stored claims: %v", err)
 		}
 	}
 }

@@ -108,8 +108,8 @@ var projections = []projection{{
 	table:    "going_requests",
 	note: "one node per row; the digest is the row's author, project, words, created_at and ends_at, the source" +
 		" going_requests and the author graphstore.AuthorOf reads off it, against the node's made_by, project, words," +
-		" made_at, ends_at and source and the authored_by tuple it states now; a run whose row is gone is a gone node," +
-		" no difference",
+		" made_at, ends_at and source and the authored_by tuple it states now; a node that leaves out a project which" +
+		" does not protect the run's row is no difference, and neither is a run whose row is gone, which is a gone node",
 	rows: `
 		select 'interaction ' || r.id::text, '` + graphstore.KindInteraction + `', r.id::text,
 		       md5(r.author::text || '|' || r.project || '|' || r.words || '|' || r.created_at::text
@@ -117,7 +117,10 @@ var projections = []projection{{
 		           || '|' || ` + statedLinks(authoredLink("r.author")) + `)
 		from going_requests r`,
 	nodes: `
-		select n.id, md5(n.made_by::text || '|' || coalesce(n.project_key, '')
+		select n.id, md5(n.made_by::text || '|' || coalesce(n.project_key, (
+		                     select r.project from going_requests r
+		                     where r.id = ` + store.CanonicalUUID("n.id") + `
+		                       and (` + graphstore.RunNamesProjectSQL("r.") + `) is not true), '')
 		                 || '|' || coalesce(n.attributes->>'` + graphstore.AttributeWords + `', '')
 		                 || '|' || n.made_at::text
 		                 || '|' || coalesce((n.attributes->>'` + graphstore.AttributeEndsAt + `')::timestamptz::text, '')

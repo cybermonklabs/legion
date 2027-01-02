@@ -37,7 +37,8 @@ func (l RowSecurityList) hasPlainStamp(name string) bool {
 		!slices.ContainsFunc(table.Targets, func(edge RowSecurityParent) bool { return edge.Copy && !edge.Second }) &&
 		!slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool {
 			above := l[edge.Table]
-			return edge.Value != "" || above.TargetOnly || above.Owner == deploymentOwned && len(above.Parents) == 0 && !above.Writer
+			_, named := parentsNamedInText[edge.Table]
+			return edge.Value != "" && !named || above.TargetOnly || above.Owner == deploymentOwned && len(above.Parents) == 0 && !above.Writer
 		})
 }
 

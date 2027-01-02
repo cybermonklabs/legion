@@ -103,6 +103,9 @@ func lockNode(ctx context.Context, tx pgx.Tx, target NodeTarget) (HeldNode, erro
 				Project: target.Make.Project, MadeAt: target.Make.At, MadeBy: target.Make.By, SourceEvent: NoEvent,
 			}
 			queueSupertagCheck(b, []Node{node})
+			if !queueSourceLocks(b, []Node{node}, 0, nil, nil) {
+				return nil
+			}
 			b.QueueBuilt("make the node", `
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
 				select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key
@@ -182,6 +185,9 @@ func checkNodeChange(target NodeTarget, change NodeChange) error {
 func writeNodeChange(ctx context.Context, tx pgx.Tx, target NodeTarget, change NodeChange, held *HeldNode) (int64, error) {
 	var newest int64
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		if !queueSourceLocks(b, nil, len(change.Tuples), func(index int) Tuple { return change.Tuples[index] }, nil) {
+			return nil
+		}
 		if len(change.Attributes) > 0 || change.State != "" {
 			attributes := change.Attributes
 			if len(attributes) == 0 {

@@ -1209,7 +1209,7 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if pair.workflow == "workflow_nodes" {
 			// Reverse lookups of plans with qualified needs or child issues use this index.
 			wantIndexes = append(wantIndexes, "CREATE INDEX <table>_nodes_plan_dependencies ON public.<table>_nodes "+
-				"USING gin (attributes jsonb_path_ops) WHERE (kind = 'plan'::text)")
+				"USING gin (attributes jsonb_path_ops) WITH (fastupdate=off) WHERE (kind = 'plan'::text)")
 		}
 		if pair.workflow == "workflow_tuples" {
 			at := slices.IndexFunc(workflow.indexes, func(index string) bool { return strings.Contains(index, " <table>_tuples_block_owner ") })

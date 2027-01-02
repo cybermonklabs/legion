@@ -33,7 +33,7 @@ func tablesForEveryProject(t *testing.T, database *Store) []string {
 	t.Helper()
 	var tables, unruled []string
 	for name, markers := range RowSecurityClasses.reachableMarkers() {
-		if !slices.Contains(markers, EveryProjectTarget) || RowSecurityClasses[name].Class == RowSecurityServer {
+		if !slices.Contains(markers, EveryProjectTarget) || RowSecurityClasses[name].Class == RowSecurityServer || RowSecurityClasses[name].TargetOnly {
 			continue
 		}
 		tables = append(tables, name)

@@ -437,6 +437,9 @@ func followTriggersThatPassOver(t *testing.T, s *Store) []string {
 	for _, relation := range []string{"graph_nodes", "graph_tuples"} {
 		idle = append(idle, insertTriggersThatPassOver(t, tx, relation, `select * from `+relation+` where xmin = pg_current_xact_id()::xid`)...)
 	}
+	// The node and the tuple give their keys to the rows that name them, which writes those rows again.
+	idle = append(idle, triggersThatPassOver(t, tx, "graph_tuples", 16,
+		`graph_tuples "old" join lateral jsonb_populate_record("old", '{"target_project_keys": ["ANOTHER"]}') "new" on "old".xmin = pg_current_xact_id()::xid`)...)
 	if err := tx.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +448,12 @@ func followTriggersThatPassOver(t *testing.T, s *Store) []string {
 
 func insertTriggersThatPassOver(t *testing.T, tx pgx.Tx, relation, inserted string) []string {
 	t.Helper()
-	rows, err := tx.Query(t.Context(), `select tgname, pg_get_triggerdef(oid) from pg_trigger where not tgisinternal and tgrelid = $1::text::regclass and tgtype & 4 <> 0`, relation)
+	return triggersThatPassOver(t, tx, relation, 4, `(`+inserted+`) "new"`)
+}
+
+func triggersThatPassOver(t *testing.T, tx pgx.Tx, relation string, event int, written string) []string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `select tgname, pg_get_triggerdef(oid) from pg_trigger where not tgisinternal and tgrelid = $1::text::regclass and tgtype & $2 <> 0`, relation, event)
 	if err != nil {
 		t.Fatalf("read the triggers of %s: %v", relation, err)
 	}
@@ -465,8 +473,8 @@ func insertTriggersThatPassOver(t *testing.T, tx pgx.Tx, relation, inserted stri
 		}
 		var held int
 		var fires bool
-		if err := tx.QueryRow(t.Context(), `select count(*), coalesce(bool_or(`+condition[1]+`), false) from (`+inserted+`) "new"`).Scan(&held, &fires); err != nil {
-			t.Fatalf("ask the condition of %s of the new rows of %s: %v", name, relation, err)
+		if err := tx.QueryRow(t.Context(), `select count(*), coalesce(bool_or(`+condition[1]+`), false) from `+written).Scan(&held, &fires); err != nil {
+			t.Fatalf("ask the condition of %s of the written rows of %s: %v", name, relation, err)
 		}
 		if held == 0 {
 			t.Fatalf("the save wrote no row of %s, so the condition of %s was asked of nothing", relation, name)

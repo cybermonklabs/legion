@@ -195,14 +195,21 @@ func seedProtectedTables(ctx context.Context, tx pgx.Tx, oneRow map[string]strin
 			if oneRow[name] != "" {
 				rows = 1
 			}
-			err := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error { return seedRows(ctx, savepoint, tables[name], rows) })
+			var added, held int64
+			err := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) (err error) {
+				added, held, err = seedRows(ctx, savepoint, tables[name], int64(rows))
+				return err
+			})
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			refused[name] = err
 			switch parent := (*missingParent)(nil); {
 			case err == nil:
-				seeded = true
+				seeded = seeded || added > 0
+				if held < int64(rows) {
+					waiting = append(waiting, name)
+				}
 			case errors.As(err, &parent) || store.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation):
 				waiting = append(waiting, name)
 			}
@@ -244,10 +251,9 @@ func (m *missingParent) Error() string {
 	return fmt.Sprintf("no row of %s meets %s", strings.Join(m.parents, " and "), strings.Join(m.keys, " and "))
 }
 
-func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int) error {
-	var held int
+func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int64) (added, held int64, err error) {
 	if err := tx.QueryRow(ctx, "select count(*) from "+publicTable(table.name)).Scan(&held); err != nil || held >= rows {
-		return err
+		return 0, held, err
 	}
 	choices := map[string][]string{}
 	for _, column := range table.columns {
@@ -255,19 +261,19 @@ func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int) error 
 			continue
 		}
 		if choices[column.Name] = column.choices(table.checks); len(choices[column.Name]) == 0 {
-			return fmt.Errorf("the seed has no value for %s, which is of the type %s", column.Name, column.Type)
+			return 0, held, fmt.Errorf("the seed has no value for %s, which is of the type %s", column.Name, column.Type)
 		}
 	}
 	empty, err := referToParents(ctx, tx, table, choices)
 	if err != nil {
-		return err
+		return 0, held, err
 	}
 	chosen, err := meetChecks(ctx, tx, table, choices)
 	if errors.Is(err, pgx.ErrNoRows) && empty != nil {
-		return empty
+		return 0, held, empty
 	}
 	if err != nil {
-		return err
+		return 0, held, err
 	}
 	var columns, values []string
 	for _, column := range table.columns {
@@ -276,9 +282,9 @@ func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int) error 
 			values = append(values, chosen[column.Name])
 		}
 	}
-	_, err = tx.Exec(ctx, fmt.Sprintf("insert into %s (%s) overriding system value select %s from generate_series(1, %d) as seed(n) on conflict do nothing",
+	inserted, err := tx.Exec(ctx, fmt.Sprintf("insert into %s (%s) overriding system value select %s from generate_series(1, %d) as seed(n) on conflict do nothing",
 		publicTable(table.name), strings.Join(columns, ", "), strings.Join(values, ", "), rows))
-	return err
+	return inserted.RowsAffected(), held + inserted.RowsAffected(), err
 }
 
 var wholeNumber = regexp.MustCompile(`\b\d+\b`)

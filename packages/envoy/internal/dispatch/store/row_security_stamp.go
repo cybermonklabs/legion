@@ -470,7 +470,7 @@ var replacedContent = map[string][]string{
 	"message_deliveries":          {"message_id"},
 	"comment_deliveries":          {"comment_id"},
 	"delivery_intents":            {"post_kind", "post_id"},
-	"graph_tuples":                {"from_kind", "from_id", "to_kind", "to_id", "who"},
+	"graph_tuples":                {"from_kind", "from_id", "to_kind", "to_id", "who", "source_event"},
 	"post_body_history":           {"comment_id", "message_id", "body"},
 	"going_runs":                  {"context", "issues", "words"},
 	"going_requests":              {"author", "project", "words"},

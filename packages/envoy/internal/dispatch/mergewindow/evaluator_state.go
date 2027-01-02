@@ -228,6 +228,13 @@ func stackLendingEdges(lending []deliveryrank.StackLending) []model.StackLending
 }
 
 func replaceStackLending(ctx context.Context, tx pgx.Tx, repo string, lending []deliveryrank.StackLending, passAt time.Time) error {
+	numbers := make([]int, 0, 2*len(lending))
+	for _, l := range lending {
+		numbers = append(numbers, l.PullRequest.Number, l.LenderPullRequest.Number)
+	}
+	if err := store.LockItemsOfRows(ctx, tx, repo, numbers); err != nil {
+		return err
+	}
 	batch := &pgx.Batch{}
 	batch.Queue(`delete from merge_window_stack_lending where repo = $1`, repo)
 	for _, l := range lending {

@@ -672,7 +672,7 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 	}
 	for name, table := range needed {
 		entry, found := RowSecurityClasses[name]
-		if !found || !entry.Keyed() || entry.Unkeyed {
+		if !found || !entry.Keyed() || entry.Unkeyed && !entry.sourceRuled() {
 			continue
 		}
 		_, stripped, _ := protectionStoredNow(t, database, name)
@@ -794,8 +794,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"check_states":                        {"check_artifact_id": artifact},
 		"check_state_sets":                    {"check_artifact_id": artifact},
 		"push_waits":                          {"ask_id": ask},
-
-		"github_repository_observations": {"source": "'repository_authority_rest'", "repository": "''", "previous_repository": "''", "queried_repository": "'acme/widgets'", "action": "''"},
+		"github_repository_observations":      {"source": "'repository_authority_rest'", "repository": "''", "previous_repository": "''", "queried_repository": "'acme/widgets'", "action": "''"},
 	}
 	row := overrides[table]
 	if row == nil {

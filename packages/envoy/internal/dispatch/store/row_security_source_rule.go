@@ -2,10 +2,12 @@ package store
 
 import (
 	"cmp"
+	"maps"
+	"slices"
 	"strings"
 )
 
-const listedPullRequestNumber = `case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end`
+const listedPullRequestNumber = `case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end`
 
 func (t RowSecurityTable) repository() string { return cmp.Or(t.Repository, "t.repo") }
 
@@ -21,19 +23,7 @@ func ofRow(sql string, column func(string) string) string {
 
 func unstoredPullRequest(numbers, repository string) string {
 	return "exists (select from jsonb_array_elements(" + numbers + ") listed(number) where listed.number not in ('0', 'null') and not exists (" +
-		"select from public.pull_request_items item where item.repo = lower(" + repository + ") and item.number = " + listedPullRequestNumber + "))"
-}
-
-func unrecordedCommit(edge RowSecurityParent, repository string) string {
-	return `exists (select from (select ` + edge.Value + ` as sha, lower(` + repository + `) as repo) named cross join lateral (
-		select h.repo, h.number from public.pull_request_heads h where lower(h.repo) = named.repo and h.head_sha = named.sha
-		union all select h.repo, h.number from public.pull_request_heads h
-			where h.read_via is not null and h.head_sha = named.sha and lower(h.read_via) = named.repo
-		union all select h.repo, h.number from public.pull_request_former_heads f
-			join public.pull_request_heads h on h.repo = f.repo and h.number = f.number
-			where f.head_sha = named.sha and (lower(h.repo) = named.repo or lower(h.read_via) = named.repo)
-		) stored where not exists (select from public.pull_request_item_heads p where (` + edge.On + `)
-			and p.repo = regexp_replace(lower(stored.repo), '\.git$', '') and p.number = stored.number))`
+		"select from public.pull_request_items item where item.repo = " + ItemRepositorySQL(repository) + " and item.number = " + listedPullRequestNumber + "))"
 }
 
 func (l RowSecurityList) sourceRuledRows(name, predicate string, read stampReader) string {
@@ -63,20 +53,11 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read stampReader) (require
 		return table.SourceRuleWhen, table.WordsUnreadWhen
 	}
 	some := func(predicate string) string { return l.sourceRuledRows(name, predicate, read) }
-	protected, words := "not "+some("")+" or "+some("p.source_rule_required"), some("p.words_unread")
+	unread = some("p.words_unread")
 	if table.PullRequests != "" {
-		unstored := " or " + unstoredPullRequest(table.PullRequests, table.repository())
-		protected, words = protected+unstored, words+unstored
+		unread += " or " + unstoredPullRequest(table.PullRequests, table.repository())
 	}
-	for _, edge := range table.Targets {
-		if edge.Table == "pull_request_item_heads" {
-			unrecorded := read.condition(unrecordedCommit(edge, table.repository()))
-			protected, words = protected+" or "+unrecorded, words+" or "+unrecorded
-		}
-		if edge.Awaited != "" {
-			words += " or (" + edge.Awaited + ") and not " + read.ruled(edge, "")
-		}
-	}
+	protected := "not " + some("") + " or " + some("p.source_rule_required") + " or " + unread
 	settled := func(column, held string) string {
 		unfilled := some("p." + column + " is null")
 		if table.SourceRuleFor != "" {
@@ -84,7 +65,24 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read stampReader) (require
 		}
 		return "case when " + unfilled + " then null::boolean else " + held + " end"
 	}
-	return settled("source_rule_required", protected), settled("words_unread", words)
+	return settled("source_rule_required", protected), settled("words_unread", unread)
+}
+
+func (l RowSecurityList) sourceRuleFill(name string) string {
+	if l[name].SourceRuleFor == "" {
+		return name
+	}
+	return name + "_source_rule"
+}
+
+func (l RowSecurityList) copiedRuleFills() []keyFill {
+	var fills []keyFill
+	for _, name := range slices.Sorted(maps.Keys(l)) {
+		if l[name].installed() && l[name].SourceRuleFor != "" {
+			fills = append(fills, keyFill{table: name, progress: l.sourceRuleFill(name)})
+		}
+	}
+	return fills
 }
 
 func (l RowSecurityList) lacksSourceRule(name string, column func(string) string) string {

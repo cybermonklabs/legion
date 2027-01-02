@@ -50,7 +50,7 @@ func (l RowSecurityList) messagesStampSQL() (string, error) {
 // RowSecurityUnseenReadersSQL renders the stamp that names the readers of an agent's conversation on a message whose
 // writer may not see the agent, and the parties that a reader brings.
 func RowSecurityUnseenReadersSQL() (string, error) {
-	stamp, err := RowSecurityClasses.messagesStampSQL()
+	stamp, err := releasedRegistry.messagesStampSQL()
 	if err != nil {
 		return "", err
 	}
@@ -73,7 +73,7 @@ const unseenReadersDownTail = "delete from public.schema_migrations where versio
 
 // RowSecurityUnseenReadersDownSQL renders both as they were before.
 func RowSecurityUnseenReadersDownSQL() (string, error) {
-	stamp, err := beforeUnseenReaders(RowSecurityClasses).messagesStampSQL()
+	stamp, err := beforeUnseenReaders(releasedRegistry).messagesStampSQL()
 	if err != nil {
 		return "", err
 	}

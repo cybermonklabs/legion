@@ -58,6 +58,13 @@ Its `filled` counts the sessions that it looked at, and a session whose entries 
 At its end it logs `dispatch: the key fill leaves sessions without a project`: `sessions` counts them, and `wrote_in_the_last_30_days` counts the ones among them that wrote in that time.
 The third, `agent_sessions_keys`, fills the keys of the rows themselves.
 
+The step `pull_request_heads_item_claims` then settles which items claim the pull requests stored before `pull_request_items`.
+It makes the item of each such pull request, from which the other rows about that pull request take their keys.
+So the job lets this step add rows to `pull_request_items` and write the claims in `pull_request_heads`.
+
+`events_source_rule` walks `events` a second time, before `graph_tuples`.
+It gives each event that copies a row about a pull request the rule of that row, which a release before that rule left out.
+
 `key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `unsourced`, the rows whose source is not there or not known; `started_at`, when the step first began; and `done_at`, when it was done.
 A server that runs the job stores a row for every step that it knows when it starts, also while the job is paused, so the rows without a `done_at` are what is left to do.
 Such a row is no beginning: a step has begun once its row has a `started_at`.

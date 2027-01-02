@@ -257,6 +257,7 @@ go_test(
         "node_loads_one_trip_test.go",
         "nohooks_test.go",
         "one_hop_fixture_test.go",
+        "ordinary_save_stamps_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
         "prefix_test.go",

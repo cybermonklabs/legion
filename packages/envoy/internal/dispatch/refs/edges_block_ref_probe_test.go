@@ -119,6 +119,7 @@ func seedBlockRefProbe(t *testing.T, ctx context.Context, pool *store.Pool) stri
 	t.Helper()
 	blocks := (probeIssueCiters + probeDocumentCiters) / 5
 	seedInOneTransaction(t, ctx, pool, "probe fixture", []struct{ what, statement string }{
+		{"stop the key stamps of the links", `alter table graph_tuples disable trigger zz_row_security_stamp`},
 		{"create the project", `insert into projects (key, name, default_assignee) values ('PROBE', 'PROBE', 'alice')`},
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank)

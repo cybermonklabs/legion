@@ -640,7 +640,7 @@ func requireDirectPostsRepaired(t *testing.T, ended bool, lacks map[string][]str
 	changeRow(t, prepared, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
 	changeRow(t, prepared, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
 	if ended {
-		changeRow(t, prepared, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' on conflict (table_name) do nothing`, keyFillSteps())
+		changeRow(t, prepared, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' and step <> all($2) on conflict (table_name) do nothing`, keyFillSteps(), keyFillStepsOver(joinedOnePlanTables))
 	}
 	changeRow(t, prepared, unpauseKeyFill)
 	writeOlderDirectPosts(t, prepared)

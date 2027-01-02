@@ -179,7 +179,7 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 		for index := range claims {
 			claims[index].SourceEvent = cause
 		}
-		arms, params, err := graphstore.WriteArms(1, nil, nil, claims)
+		arms, params, err := graphstore.WriteArms(ctx, 1, nil, nil, claims)
 		if err != nil {
 			return err
 		}

@@ -132,7 +132,8 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 // blockPair is one link a block holds: the block's id, the edge's kind and its target, and the
 // block types it points at (nil: any). nodeKind and nodeAddress name the node the link hangs on
 // where it is not the block's own: an ask block's shaped hangs on the ask's node, whose row is
-// marked ('ask', <ask id>) (TypedFacts.pairs).
+// marked ('ask', <ask id>) (TypedFacts.pairs). writer, where it is not nil, states the pair's tuple
+// in place of the version's writer.
 type blockPair struct {
 	blockID     string
 	kind        graphstore.LinkKind
@@ -140,6 +141,7 @@ type blockPair struct {
 	toTypes     []string
 	nodeKind    string
 	nodeAddress string
+	writer      *model.Actor
 }
 
 // from is the node the pair's tuple is stated out of: the node it names of its own (an ask's, for

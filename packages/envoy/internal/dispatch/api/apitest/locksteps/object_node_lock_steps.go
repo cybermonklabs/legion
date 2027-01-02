@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -88,13 +90,19 @@ func (r *StoreWriterRig) askBlockOpened(ctx context.Context, document, block str
 }
 
 func (r *StoreWriterRig) BroadcastCopy() apitest.StoreWriter {
+	copied := r.ObjectNodeSteps("the copy", "comments", "insert into comments (")
+	node, row, event, tuples := copied[0], GivesItsKeys(copied[1]), copied[2], copied[3]
+	tuples.Hold = func(t *testing.T, ctx context.Context, holder pgx.Tx, _ apitest.StoreWriterRun) {
+		t.Helper()
+		r.gateWrites(t, ctx, holder, "graph_tuples", "before insert on %s for each row when (new.from_kind = '"+graphstore.TypeComment.Kind()+"')")
+	}
 	return apitest.StoreWriter{
 		Name: "writeBroadcast",
-		Steps: append([]apitest.StoreStep{{
+		Steps: []apitest.StoreStep{{
 			Name: "the broadcast's row", Order: apitest.OwnerStep,
 			Hold: holdTableWrites(r, "broadcasts"), At: "insert into broadcasts (",
 			Takes: []apitest.TableLock{{Table: "broadcasts", Mode: apitest.RowExclusiveMode}},
-		}}, r.ObjectNodeSteps("the copy", "comments", "insert into comments (")...),
+		}, node, row, event, tuples},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			return apitest.StoreWriterRun{Write: func() error {
@@ -132,12 +140,12 @@ func (r *StoreWriterRig) LensedDocumentRemoval() apitest.StoreWriter {
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)), node, row,
 			{
 				Name: "the finding's node row", Order: apitest.NodeStep,
-				Hold: apitest.HoldNodeRow(refs.BlockNodeKind, &finding), At: apitest.NodeWriteStatement,
+				Hold: apitest.HoldNodeRow(refs.BlockNodeKind, &finding), At: apitest.GraphInputLockStatement,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
 			{
 				Name: "the lens's node row", Order: apitest.NodeStep,
-				Hold: apitest.HoldNodeRow(graphstore.KindLens, &lens), At: apitest.NodeWriteStatement,
+				Hold: apitest.HoldNodeRow(graphstore.KindLens, &lens), At: apitest.GraphInputLockStatement,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
 			{

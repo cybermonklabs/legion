@@ -606,4 +606,12 @@ var (
 		ReachedBy:     "An insert of issues fires issues_value_lock for each row, and an insert of issue_external_links fires issue_external_links_item_claims once for the statement: each takes it exclusive. A write of a pull request's head, delivery row or links takes it shared through lock_unfound_item_sources and settled_pull_request_item_claims, and the pass over the marked pull requests through settle_pull_request_item_claim_marks.",
 		KeyCapturedAt: "27891442ab42",
 	}
+	AgentThreadRoot = Row{
+		Name: "agent-thread-root", Key: pair(literal(int64(AgentThreadRootNamespace)), hashInput("")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The root comment of one Agent thread: a dismissal takes it alone before it reads the thread's newest reply and writes its mark, and a session's reply takes it shared before it clears that mark, so no mark outlives a reply that the dismissal did not see.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "49ba8b481bed",
+		Statements:    []Statement{{Exclusive, Transaction, agentThreadRootSQL}},
+		SQLModes:      []SQLMode{{Mode: Shared, Function: "user_agent_comment_thread_dismissed_clear", KeyCapturedAt: "49ba8b481bed"}},
+	}
 )

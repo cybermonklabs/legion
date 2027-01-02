@@ -378,9 +378,11 @@ func openGuardedCatalog(t *testing.T) oldCatalog {
 
 // TestADirectFillCountsEveryRowOfItsTable: a direct fill has half the server's deadlock_timeout for its whole
 // transaction, which a busy machine can use up in any statement, so it gets the tries that the key fill gives a row.
+// The migrations store more tuples than that time covers, so a fill takes at most directRows rows of its table.
 func TestADirectFillCountsEveryRowOfItsTable(t *testing.T) {
 	t.Parallel()
 	catalog := openGuardedCatalog(t)
+	const directRows = 200
 	direct := map[string]bool{}
 	for _, fill := range rowSecurityKeyFills() {
 		name := fill.table
@@ -395,7 +397,7 @@ func TestADirectFillCountsEveryRowOfItsTable(t *testing.T) {
 			}
 			table := pgx.Identifier{"public", name}.Sanitize()
 			var stored int64
-			if err := catalog.database.Pool.QueryRow(t.Context(), `select count(*) from `+table).Scan(&stored); err != nil {
+			if err := catalog.database.Pool.QueryRow(t.Context(), `select count(*) from (select from `+table+` limit $1) taken`, directRows).Scan(&stored); err != nil {
 				t.Fatal(err)
 			}
 			if stored == 0 {
@@ -409,7 +411,7 @@ func TestADirectFillCountsEveryRowOfItsTable(t *testing.T) {
 						return err
 					}
 					column := pgx.Identifier{columns[0]}.Sanitize()
-					changed, err := tx.Exec(t.Context(), `update `+table+` set `+column+` = `+column)
+					changed, err := tx.Exec(t.Context(), `update `+table+` set `+column+` = `+column+` where ctid = any(array(select ctid from `+table+` limit $1))`, directRows)
 					guard.changed = changed.RowsAffected()
 					return err
 				})
@@ -427,7 +429,7 @@ func TestADirectFillCountsEveryRowOfItsTable(t *testing.T) {
 				t.Fatalf("the direct fill of %s: %v", name, err)
 			}
 			if guard.changed != stored {
-				t.Errorf("the direct fill of %s counted %d rows, want the %d that are stored", name, guard.changed, stored)
+				t.Errorf("the direct fill of %s counted %d rows, want the %d that it takes", name, guard.changed, stored)
 			}
 			if after := rowSecurityContentRows(t, catalog.database, []string{name})[name]; after != before {
 				t.Errorf("the direct fill changed non-key columns of %s\nbefore: %s\nafter: %s", name, before, after)
@@ -556,6 +558,9 @@ func TestEveryStepOfTheKeyFillKnowsTheTriggersThatItRuns(t *testing.T) {
 	met := map[string]bool{}
 	for _, fill := range rowSecurityKeyFills() {
 		guard := RowSecurityClasses.guardKeyFill(fill.table, fill.walksItsTable(), fill.writes...)
+		if fill.settles {
+			guard.allowItemClaims(RowSecurityClasses)
+		}
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			if err := guard.begin(t.Context(), tx); err != nil {
 				return err

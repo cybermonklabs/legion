@@ -56,8 +56,8 @@ var (
 const inboxDismissLockAgentRoots = `
 	select 1 from comments
 	where id = any($1::uuid[])
-	order by id
-	for update`
+	order by created_at, id
+	for no key update`
 
 func lockInboxAgentRoots(ctx context.Context, tx pgx.Tx, roots []string) error {
 	if len(roots) == 0 {
@@ -65,6 +65,9 @@ func lockInboxAgentRoots(ctx context.Context, tx pgx.Tx, roots []string) error {
 	}
 	if _, err := store.LockRows(ctx, tx, inboxDismissLockAgentRoots, roots); err != nil {
 		return fmt.Errorf("lock the agent threads' roots: %w", err)
+	}
+	if err := store.LockAgentRoots(ctx, tx, roots); err != nil {
+		return fmt.Errorf("hold back the replies in the agent threads: %w", err)
 	}
 	return nil
 }

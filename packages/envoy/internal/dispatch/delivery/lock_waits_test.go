@@ -39,16 +39,14 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
 			values ('example/wait', 9, 'Waited for', 'https://github.com/example/wait/pull/9', 'octocat', now())`,
 		`insert into pull_request_items (repo, number) values ('example/wait', 9) on conflict do nothing`,
-		`insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, url)
-			values ('example/wait', 90, 'pr_checks', 9, 'head-9', now(), now(), 'https://github.com/example/wait/actions/runs/90')`,
 	} {
 		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("seed the rows that a write of a delivery locks: %v", err)
 		}
 	}
-	heldRow := func(table, column string, number int) func(context.Context, pgx.Tx) error {
+	heldRow := func(table string) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error {
-			held, err := tx.Exec(ctx, `select 1 from `+table+` where repo = 'example/wait' and `+column+` = $1 for update`, number)
+			held, err := tx.Exec(ctx, `select 1 from `+table+` where repo = 'example/wait' and number = 9 for update`)
 			if err == nil && held.RowsAffected() != 1 {
 				err = fmt.Errorf("the test holds %d rows of %s, want 1", held.RowsAffected(), table)
 			}
@@ -125,10 +123,9 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},
 		{Name: "a repository's merge-window base (lockWindowBase)", Hold: windowBase, Wait: windowBase},
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
-		{Name: "a delivery's head (lockPullRequestRows)", Hold: heldRow("pull_request_heads", "number", 9), Wait: pullRequestRows},
-		{Name: "a delivery's item (lockPullRequestRows)", Hold: heldRow("pull_request_items", "number", 9), Wait: pullRequestRows},
-		{Name: "a delivery's run (lockPullRequestRows)", Hold: heldRow("delivery_runs", "run_id", 90), Wait: pullRequestRows},
-		{Name: "a delivery (lockPullRequestRows)", Hold: heldRow("delivery_pull_requests", "number", 9), Wait: pullRequestRows},
+		{Name: "a delivery's head (lockPullRequestRows)", Hold: heldRow("pull_request_heads"), Wait: pullRequestRows},
+		{Name: "a delivery's item (lockPullRequestRows)", Hold: heldRow("pull_request_items"), Wait: pullRequestRows},
+		{Name: "a delivery (lockPullRequestRows)", Hold: heldRow("delivery_pull_requests"), Wait: pullRequestRows},
 		{Name: "a pull request's kept attribution (readKeptHead)", Hold: keptHead, Wait: keptHead},
 	})
 	t.Run("a repository's default-branch write (writeRepositoryBranch)", func(t *testing.T) {

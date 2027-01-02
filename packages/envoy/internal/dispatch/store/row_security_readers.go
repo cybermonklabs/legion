@@ -12,7 +12,6 @@ type stampReader interface {
 	ruled(edge RowSecurityParent, predicate string) string
 	unready(edge RowSecurityParent, unfilled string) string
 	ownerValue(owner string) string
-	condition(sql string) string
 	marker(table RowSecurityTable, marker string) string
 	writerKeys(classes RowSecurityList, name string) string
 }
@@ -74,8 +73,6 @@ func (p inPlace) unready(edge RowSecurityParent, unfilled string) string {
 }
 
 func (inPlace) ownerValue(owner string) string { return owner }
-
-func (inPlace) condition(sql string) string { return sql }
 
 func (inPlace) marker(table RowSecurityTable, marker string) string { return table.markerWhen(marker) }
 

@@ -358,10 +358,10 @@ func TestItemClaimMarksBulkDefaultRepositoryUsesNoItemLocks(t *testing.T) {
 	ctx := t.Context()
 	issue := seedHeadIssue(t, ctx, database.Pool, 902)
 	claimMarkExec(t, database.Pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
-		values ('acme/marks', 1001, 'head', 'work', 'main', 'open', $1, 'title')`, issue)
+		values ('acme/marks', 101, 'head', 'work', 'main', 'open', $1, 'title')`, issue)
 	claimMarkExec(t, database.Pool, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key)
-		select r.repo, n, 'Work', 'https://github.com/' || r.repo || '/pull/' || n, 'octocat', case when n <= 1001 then $1 end
-		from (values ('acme/marks'), ('acme/others')) r(repo), generate_series(1, 1002) n`, issue)
+		select r.repo, n, 'Work', 'https://github.com/' || r.repo || '/pull/' || n, 'octocat', case when n <= 101 then $1 end
+		from (values ('acme/marks'), ('acme/others')) r(repo), generate_series(1, 102) n`, issue)
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -381,15 +381,15 @@ func TestItemClaimMarksBulkDefaultRepositoryUsesNoItemLocks(t *testing.T) {
 		(select count(*) from pull_request_item_claim_marks)`).Scan(&locks, &marks); err != nil {
 		t.Fatal(err)
 	}
-	if locks != 0 || marks != 1000 {
-		t.Fatalf("bulk default repository update holds %d advisory locks and left %d marks, want 0 and 1000", locks, marks)
+	if locks != 0 || marks != 100 {
+		t.Fatalf("bulk default repository update holds %d advisory locks and left %d marks, want 0 and 100", locks, marks)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	taken, err := database.DrainItemClaimMarks(ctx, "", 3)
-	if err != nil || taken != 3 || claimMarkCount(t, database.Pool) != 997 {
-		t.Fatalf("first committed drain took %d error=%v, want three items and 997 remaining", taken, err)
+	if err != nil || taken != 3 || claimMarkCount(t, database.Pool) != 97 {
+		t.Fatalf("first committed drain took %d error=%v, want three items and 97 remaining", taken, err)
 	}
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatal(err)

@@ -29,10 +29,10 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 	for file, render := range map[string]func() (string, error){
 		"20261229080307_check_result_supersession_keys.up":   RowSecuritySupersessionsSQL,
 		"20261229080307_check_result_supersession_keys.down": RowSecuritySupersessionsDownSQL,
-		"20261229080519_content_key_lookups.up":              func() (string, error) { return RowSecurityKeyLookupSQL(beforeDirectPosts(RowSecurityClasses)) },
+		"20261229080519_content_key_lookups.up":              func() (string, error) { return RowSecurityKeyLookupSQL(beforeDirectPosts(releasedRegistry)) },
 		"20261229080519_content_key_lookups.down":            func() (string, error) { return RowSecurityKeyLookupDownSQL(), nil },
-		"20261231190002_missing_issue_names.up":              func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
-		"20261231190002_missing_issue_names.down":            func() (string, error) { return RowSecurityIssueNamesDownSQL(RowSecurityClasses) },
+		"20261231190002_missing_issue_names.up":              func() (string, error) { return RowSecurityIssueNamesSQL(releasedRegistry) },
+		"20261231190002_missing_issue_names.down":            func() (string, error) { return RowSecurityIssueNamesDownSQL(releasedRegistry) },
 	} {
 		sql, err := render()
 		if err != nil {

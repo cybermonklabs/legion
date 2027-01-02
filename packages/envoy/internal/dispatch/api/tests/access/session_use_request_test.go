@@ -60,6 +60,18 @@ func holdSessionUse(t *testing.T, database *store.Store, session string) (releas
 	return release
 }
 
+func serveOnceTheUseGivesUp(t *testing.T, logged *apitest.LogBuffer, session string, release func(), serve func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- serve() }()
+	testwait.UntilBeforeAnswer(t, "the use of "+session+" to end at its lock bound", "the request", answered, func() (string, bool) {
+		lines := logged.Lines(session)
+		return lines, strings.Contains(lines, pgerrcode.LockNotAvailable)
+	})
+	release()
+	return testwait.Receive(t, "the request once the first use that it waits for has ended", answered)
+}
+
 func breakSessionUse(t *testing.T, database *store.Store, fault, session string) (mend func()) {
 	t.Helper()
 	switch fault {
@@ -154,7 +166,11 @@ func TestAnUnrecordedSessionUseChangesNoAnswerBesideAPrivateProject(t *testing.T
 
 				var response *httptest.ResponseRecorder
 				request := operation.request(t, session)
-				testwait.Returns(t, "the request to answer while its use cannot be recorded", func() { response = rig.Serve(request) })
+				if fault == useRowHeld && operation.posts && !operation.proven {
+					response = serveOnceTheUseGivesUp(t, logged, session, mend, func() *httptest.ResponseRecorder { return rig.Serve(request) })
+				} else {
+					testwait.Returns(t, "the request to answer while its use cannot be recorded", func() { response = rig.Serve(request) })
+				}
 				tieHeld := operation.proven && fault == useRowHeld
 				wantWrote, wantTies := int64(1), int64(1)
 				if tieHeld {
@@ -592,16 +608,16 @@ func TestASessionUseThatGivesUpOnALockKeepsTheRequestsConnection(t *testing.T) {
 	const session = "ses_held"
 	handler, pid := testserver.OneConnectionHandler(t, rig.Deps)
 	before := pid()
-	holdSessionUse(t, rig.Database, session)
+	release := holdSessionUse(t, rig.Database, session)
 	request := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: session}}, "Bearer agent-token", "")
-	response := httptest.NewRecorder()
-	testwait.Returns(t, "the request to answer while the row of its session stays held", func() { handler.ServeHTTP(response, request) })
+	response := serveOnceTheUseGivesUp(t, logged, session, release, func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	})
 	if response.Code != http.StatusCreated {
 		t.Fatalf("the request answered %d %s, want 201", response.Code, response.Body.String())
-	}
-	if ended := logged.Lines(session); !strings.Contains(ended, pgerrcode.LockNotAvailable) {
-		t.Errorf("the lines that name the session read %q, want its use ended by the lock bound (%s)", ended, pgerrcode.LockNotAvailable)
 	}
 	if comments := apitest.CountRows(t, rig.Database, `select count(*) from comments where author ->> 'id' = $1`, session); comments != 1 {
 		t.Errorf("the request committed %d comments, want 1", comments)

@@ -38,7 +38,7 @@ func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowS
 			continue
 		}
 		broad := []string{"repo"}
-		if source.Table == "repo_projects" {
+		if source.Table == "repo_projects" || source.Table == "projects" {
 			broad = nil
 		}
 		for _, problem := range planner.unsearched(t, plan, "p", writtenRowValue, broad...) {
@@ -53,6 +53,7 @@ func plantRepositoryRows(t *testing.T, database *Store) {
 	for _, planted := range []struct{ table, rows string }{
 		{"pull_request_heads", `(repo, number, head_sha, state) select 'acme/planted', n, md5(n::text), 'open'`},
 		{"pull_request_former_heads", `(repo, number, head_sha) select 'acme/planted', n, md5('former ' || n)`},
+		{"pull_request_items", `(repo, number) select 'acme/planted', n`},
 		{"delivery_pull_requests", `(repo, number, title, url, author) select 'acme/planted', n, '', '', ''`},
 		{"delivery_runs", `(repo, run_id, kind, head_sha, head_commit_at, started_at, url)
 			select 'acme/planted', n, 'deploy', md5(n::text), now(), now(), ''`},

@@ -339,6 +339,7 @@ go_test(
         "backlog_load_test.go",
         "backlog_repair_test.go",
         "backlog_test.go",
+        "batch_event_test.go",
         "claim_test.go",
         "controller_feed_claim_test.go",
         "controller_feed_test.go",

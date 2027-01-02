@@ -168,6 +168,7 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 		}
 		documentNode = graphstore.PlanUncaused([]graphstore.Node{node}, stated)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			store.QueueNewNames(b, store.NewNames{Parent: "artifacts", Names: []string{artifact.RefKey}})
 			graphstore.QueueNodes(b, documentNode)
 			return nil
 		}); err != nil {

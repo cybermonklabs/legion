@@ -37,6 +37,14 @@ func olderPodRun(t *testing.T, database *store.Store, author model.Actor, projec
 	return id
 }
 
+func seedRunProject(t *testing.T, database *store.Store, key string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, key); err != nil {
+		t.Fatalf("seed project %s: %v", key, err)
+	}
+}
+
 func appendOlderPodFrame(t *testing.T, database *store.Store, run string, sequence int, text string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -79,6 +87,7 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	carol := model.Actor{Kind: "user", ID: "Carol"}
+	seedRunProject(t, database, "CORE")
 
 	recorded := olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an ", "answer.")
 	framed := olderPodRun(t, database, alice, "", "and this one?", "One ")
@@ -216,26 +225,29 @@ func requireTheCensusAfterTheBackfill(t *testing.T, database *store.Store, kinds
 func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
+	seedRunProject(t, database, "CORE")
 
 	carol, dave := "Carol", "dave"
 	type run struct {
-		name       string
-		author     model.Actor
-		project    string
-		frames     []string
-		authoredBy string
+		name          string
+		author        model.Actor
+		project       string
+		frames        []string
+		authoredBy    string
+		statesProject string
 	}
 	runs := []run{
-		{"a person's cookie", model.Actor{Kind: "user", ID: "Alice"}, "CORE", []string{"Half an ", "answer."}, "person:alice"},
+		{"a person's cookie", model.Actor{Kind: "user", ID: "Alice"}, "CORE", []string{"Half an ", "answer."}, "person:alice", "CORE"},
 		{"a session proved its owner's", model.Actor{Kind: "session", ID: "sess-carol", Owner: &carol,
-			Act: &model.ActorAct{Session: "sess-carol"}}, "", []string{"One."}, "session:sess-carol"},
+			Act: &model.ActorAct{Session: "sess-carol"}}, "", []string{"One."}, "session:sess-carol", ""},
 		{"a personal token", model.Actor{Kind: "session", Owner: &dave,
-			Act: &model.ActorAct{Session: "claimed-in-a-body", TokenID: "tok-1"}}, "", nil, "person:dave"},
+			Act: &model.ActorAct{Session: "claimed-in-a-body", TokenID: "tok-1"}}, "", nil, "person:dave", ""},
 		{"a person whose act names a session the server proved", model.Actor{Kind: "user", ID: "erin",
-			Act: &model.ActorAct{Session: "sess-erin"}}, "", []string{"Two."}, "person:erin"},
-		{"nobody", model.Actor{}, "", []string{"Three."}, ""},
-		{"a login padded and in mixed case", model.Actor{Kind: "user", ID: "  CaRoL  "}, "", nil, "person:carol"},
-		{"a login one letter from carol's", model.Actor{Kind: "user", ID: "karol"}, "", nil, "person:karol"},
+			Act: &model.ActorAct{Session: "sess-erin"}}, "", []string{"Two."}, "person:erin", ""},
+		{"nobody", model.Actor{}, "", []string{"Three."}, "", ""},
+		{"a login padded and in mixed case", model.Actor{Kind: "user", ID: "  CaRoL  "}, "", nil, "person:carol", ""},
+		{"a login one letter from carol's", model.Actor{Kind: "user", ID: "karol"}, "", nil, "person:karol", ""},
+		{"a person under a project that is not there", model.Actor{Kind: "user", ID: "dave"}, "ABSENT", nil, "person:dave", ""},
 	}
 	ids := make([]string, len(runs))
 	for index, written := range runs {
@@ -260,11 +272,11 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 		if err := database.Pool.QueryRow(ctx, `select ends_at from going_requests where id = $1::uuid`, id).Scan(&endsAt); err != nil {
 			t.Fatalf("read the ends_at of the run of %s: %v", written.name, err)
 		}
-		if node.Visibility != graphstore.VisibilityAuthor || node.State != graphstore.StateLive || node.Project != written.project ||
+		if node.Visibility != graphstore.VisibilityAuthor || node.State != graphstore.StateLive || node.Project != written.statesProject ||
 			node.Attributes.(graphstore.InteractionAttributes).EndsAt != endsAt.UTC().Format(time.RFC3339Nano) ||
 			node.Attributes.(graphstore.InteractionAttributes).Words != "What does "+written.name+" ask?" {
 			t.Errorf("the run of %s reads node %+v, want it reserved for its author, live, in %q, ending %s", written.name, node,
-				written.project, endsAt.UTC().Format(time.RFC3339Nano))
+				written.statesProject, endsAt.UTC().Format(time.RFC3339Nano))
 		}
 		authors, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindInteraction, id, []string{graphstore.TupleAuthoredBy})
 		if err != nil {
@@ -322,12 +334,57 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 	}
 
 	requireTheCensusAfterTheBackfill(t, database, []checkedKind{
-		{graphstore.KindInteraction, 7, 7},
+		{graphstore.KindInteraction, 8, 8},
 		{"frame", 5, 4},
-		{graphstore.KindInteraction + "_visibility_state", 7, 7},
+		{graphstore.KindInteraction + "_visibility_state", 8, 8},
 		{graphstore.KindPerson, 5, 5},
 		{graphstore.KindSession, 1, 1},
 	})
+}
+
+// TestTheCensusTakesARunOfAMissingProjectWithAndWithoutItsName: a run can name a project that does not exist. Its node
+// keeps the name where the run was asked while every project was public, and leaves it out where another writer made it.
+// The controls are a node that names another project, and one that leaves out a project that exists.
+func TestTheCensusTakesARunOfAMissingProjectWithAndWithoutItsName(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	seedRunProject(t, database, "CORE")
+	writeNode := func(run, project string) {
+		t.Helper()
+		facts := graphstore.Interaction{ID: run, Author: alice, Project: project}
+		if err := database.Pool.QueryRow(ctx, `select words, created_at, ends_at from going_requests where id = $1::uuid`, run).
+			Scan(&facts.Words, &facts.At, &facts.EndsAt); err != nil {
+			t.Fatalf("read run %s: %v", run, err)
+		}
+		nodes, tuples := graphstore.InteractionFacts(facts)
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return graphstore.Write(ctx, tx, nodes, tuples) }); err != nil {
+			t.Fatalf("write the node of run %s: %v", run, err)
+		}
+	}
+
+	left := olderPodRun(t, database, alice, "NOPE", "what does the run ask that leaves the name out?")
+	giveRunItsNode(t, database, left)
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, left); err != nil || !held || node.Project != "" {
+		t.Fatalf("the run of a project that does not exist reads node %+v (held %t, %v), want it with no project", node, held, err)
+	}
+	kept := olderPodRun(t, database, alice, "NOPE", "what does the run ask that keeps the name?")
+	writeNode(kept, "NOPE")
+	other := olderPodRun(t, database, alice, "NOPE", "what does the run ask whose node names another project?")
+	writeNode(other, "CORE")
+	dropped := olderPodRun(t, database, alice, "CORE", "what does the run ask whose node drops a project that exists?")
+	writeNode(dropped, "")
+
+	runs := censusKind(t, storeCensusOf(t, database), graphstore.KindInteraction)
+	if runs.Rows != 4 || runs.RowDifferences != 2 || runs.NodeDifferences != 0 {
+		t.Errorf("the census reads %d runs with %d row and %d node difference(s) (%+v), want 4 runs and the two controls",
+			runs.Rows, runs.RowDifferences, runs.NodeDifferences, runs.ReportedRows)
+	}
+	for name, run := range map[string]string{"names another project": other, "drops a project that exists": dropped} {
+		if !hasDifference(runs.ReportedRows, "interaction "+run, "the row and its node disagree") {
+			t.Errorf("the census reads no difference of the run whose node %s: %+v", name, runs.ReportedRows)
+		}
+	}
 }
 
 func requireTheOwedRunLockOrder(t *testing.T) {
@@ -336,9 +393,9 @@ func requireTheOwedRunLockOrder(t *testing.T) {
 	run := olderPodRun(t, database, alice, "", "who answers this?", "One ")
 	request := lockstep.HoldRow(t, database, &lockstep.Hold{
 		Name: "the run's going_requests row", Step: lockstep.StepProjection, Taken: true,
-		Statement: "select id::text, author, project, words, created_at, ends_at from going_requests",
+		Statement: "select id::text, author, case when project_key = project or (project_key is null and owner is null) then project else '' end, words, created_at, ends_at from going_requests",
 		Unlocked:  []string{"going_events", "graph_nodes", "graph_tuples"},
-	}, `select 1 from going_requests where id = $1::uuid for update`, run)
+	}, `select 1 from going_requests where id = $1::uuid for no key update`, run)
 	now := time.Now()
 	interaction := holdWrite(t, database, &lockstep.Hold{
 		Name: "the run's interaction node row", Step: lockstep.StepNode, Taken: true,
@@ -375,8 +432,10 @@ func requireTheRunFramesLockOrder(t *testing.T) {
 	run := olderPodRun(t, database, model.Actor{Kind: "user", ID: "alice"}, "", "and this one?", "One ")
 	giveRunItsNode(t, database, run)
 	appendOlderPodFrame(t, database, run, 2, "two.")
-	request := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the run's going_requests row", Step: lockstep.StepProjection},
-		`select 1 from going_requests where id = $1::uuid for update`, run)
+	request := lockstep.HoldRow(t, database, &lockstep.Hold{
+		Name: "the run's going_requests row", Step: lockstep.StepProjection, Taken: true,
+		Statement: graphstore.QuestionRowLockSQL, Unlocked: []string{"going_events", "graph_tuples"},
+	}, `select 1 from going_requests where id = $1::uuid for update`, run)
 	node := lockstep.HoldRow(t, database, &lockstep.Hold{
 		Name: "the run's interaction node row", Step: lockstep.StepNode, Taken: true,
 		Kind: graphstore.KindInteraction, ID: run, Statement: graphstore.NodeRowLockSQL,

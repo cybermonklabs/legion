@@ -78,7 +78,7 @@ func WriteAgentNodes(t *testing.T, database *store.Store, person, role, session 
 		graphstore.RoleNode(role, who, at, graphstore.NoEvent),
 		graphstore.SessionNode(session, who, at, graphstore.NoEvent),
 	}
-	arms, params, err := graphstore.WriteArms(1, nodes, nil, []graphstore.Claim{{
+	arms, params, err := graphstore.WriteArms(ctx, 1, nodes, nil, []graphstore.Claim{{
 		FromKind: graphstore.KindPage, FromID: graphstore.RolePageID(role),
 		Kind: graphstore.LinkPartOf, ToKind: graphstore.KindRole, ToID: role,
 		At: at, Who: who, SourceEvent: graphstore.NoEvent,
