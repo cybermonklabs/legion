@@ -227,6 +227,8 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 	return m.collectProjectFactsFor(ctx, m.principalOf(e), e, names, set)
 }
 
+type keptReleaseProjectStatusKey struct{}
+
 // collectProjectFactsFor is projectFactsFor without the bound on its answers' age.
 func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionPrincipal, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
 	person, named := m.credentialProjects(principal, e)
@@ -248,7 +250,11 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 		asking = slices.Compact(asking)
 	}
 	ctx = projectaccess.Expect(ctx, person, asking...)
-	answers, err := m.states(ctx, asking)
+	statusCtx := ctx
+	if keep, _ := ctx.Value(keptReleaseProjectStatusKey{}).(bool); keep {
+		statusCtx = projectaccess.OrKept(ctx)
+	}
+	answers, err := m.states(statusCtx, asking)
 	if err != nil {
 		return projectFacts{}, fmt.Errorf("%w: %v", ErrProjectAccessUnavailable, err)
 	}
@@ -277,7 +283,7 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 		if facts.states[project] != policy.ProjectPrivate {
 			continue
 		}
-		asked, err := projectaccess.VisibleAsOf(ctx, m.Projects, person, []string{project})
+		asked, err := projectaccess.SecretMembershipAsOf(ctx, m.Projects, person, project, answers[project].AskedAt)
 		switch {
 		case err == nil:
 			facts.projects = append(facts.projects, project)
@@ -632,6 +638,10 @@ func UnderJudgeDispatch(ctx context.Context) bool {
 // else true.
 // A question that panics is that project's failure (recoverRead), so the row fails closed.
 func (m *Machine) maySee(ctx context.Context, login string, projects []string, reason string) (bool, time.Time, error) {
+	return m.seeProjects(ctx, login, projects, reason, false)
+}
+
+func (m *Machine) seeProjects(ctx context.Context, login string, projects []string, reason string, liveMembership bool) (bool, time.Time, error) {
 	if m.Projects == nil {
 		return true, time.Time{}, nil
 	}
@@ -640,7 +650,13 @@ func (m *Machine) maySee(ctx context.Context, login string, projects []string, r
 	asking = slices.Compact(asking)
 	person := record.CanonicalLogin(login)
 	seens := make([]projectSeen, len(asking))
-	ctx, hide := context.WithCancel(projectaccess.OrKept(projectaccess.Expect(ctx, person, asking...)))
+	ctx = projectaccess.Expect(ctx, person, asking...)
+	if liveMembership {
+		ctx = projectaccess.Fresh(ctx)
+	} else {
+		ctx = projectaccess.OrKept(ctx)
+	}
+	ctx, hide := context.WithCancel(ctx)
 	defer hide()
 	var hidden atomic.Bool
 	slots := make(chan struct{}, MaySeeAtOnce)
@@ -665,7 +681,7 @@ func (m *Machine) maySee(ctx context.Context, login string, projects []string, r
 				seens[i] = projectSeen{answered: true}
 			case err != nil:
 				seens[i] = projectSeen{err: err}
-			case !answer.Visible:
+			case !answer.Visible, liveMembership && answer.MemberKind == projectaccess.MemberRestricted:
 				seens[i] = projectSeen{answered: true, hidden: true}
 				hidden.Store(true)
 				hide()
@@ -998,25 +1014,25 @@ func (m *Machine) credentialsProjects(asked, current enrollmentRow) []string {
 // mayDecide is the approve path's person rule (maySee), read before its transaction: the record's
 // tagged secrets under set, the projects the credentials it has had name (credentialsProjects),
 // and its reason. It answers maySee's time beside its answer.
-func (m *Machine) mayDecide(ctx context.Context, login string, facts projectFacts, sessionProjects []string, reason string) (bool, time.Time, error) {
+func (m *Machine) mayDecide(ctx context.Context, login string, facts projectFacts, sessionProjects []string, reason string, liveMembership bool) (bool, time.Time, error) {
 	var projects []string
 	for project, state := range facts.states {
 		if state == policy.ProjectPrivate {
 			projects = append(projects, project)
 		}
 	}
-	return m.maySee(ctx, login, append(projects, sessionProjects...), reason)
+	return m.seeProjects(ctx, login, append(projects, sessionProjects...), reason, liveMembership)
 }
 
 // decisionFacts is what the approve path reads of Dispatch for recordID before its transaction:
 // the state of each project the request's names are tagged with and the projects its credential
 // may still name (projectFacts), which the transaction's evaluation reads, and whether who may
-// decide the record at all. A person may when the person rule shows them the record (mayDecide),
-// to approve it or to refuse it. The model judge's grant may when the request is still of no
-// private project (judgeMayDecide, over the tagged projects' states alone, the ones its run's check
-// read), which its run checked before the model, and which a project turning private during the
-// run or an adoption by an enrollment naming a private project can have changed since; the judge's
-// refusal does not come here (applyDecisionAttempt). Both rules read the projects of two
+// decide the record at all. A person may when the person rule shows them the record (mayDecide).
+// An approval for a grant that needs project facts needs the approver's live membership too.
+// The model judge may grant a request only while it belongs to no private project (judgeMayDecide,
+// over the tagged projects' states alone, which its run checked before the model). The project
+// can turn private, or an enrollment that names a private project can adopt the request during
+// the run. The judge's refusal does not come here (applyDecisionAttempt). Both rules read the projects of two
 // credentials: the one the request hangs off now, which an adoption rewrites, and the one that
 // asked, which the append-only record names and the pending lists and the approval page read, so a
 // request either of them would hide from a reader is one that reader does not decide. For the
@@ -1030,7 +1046,7 @@ func (m *Machine) mayDecide(ctx context.Context, login string, facts projectFact
 // record has gives anyone: so the page that decides tells them "no such record"
 // (approval.Page.decide) whatever order its checks are in, and adds no refusal code to the address
 // it sends them to, which would say the record exists.
-func (m *Machine) decisionFacts(ctx context.Context, recordID string, who decider, pre rowFacts, set *policy.Set) (projectFacts, error) {
+func (m *Machine) decisionFacts(ctx context.Context, recordID string, approve bool, who decider, pre rowFacts, set *policy.Set) (projectFacts, error) {
 	ctx, cancel := m.decisionReads(ctx, who)
 	defer cancel()
 	type decided struct {
@@ -1052,7 +1068,7 @@ func (m *Machine) decisionFacts(ctx context.Context, recordID string, who decide
 			}
 			may, asked, err = m.judgeMayDecide(ctx, tagged, named, pre.reason)
 		} else {
-			may, asked, err = m.mayDecide(ctx, who.login, facts, named, pre.reason)
+			may, asked, err = m.mayDecide(ctx, who.login, facts, named, pre.reason, approve && len(facts.states) != 0)
 		}
 		return decided{facts: facts, may: may}, projectaccess.Oldest(facts.asked, asked), err
 	})
