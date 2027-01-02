@@ -85,6 +85,7 @@ import {
 } from "./use-keyboard-overlay";
 import type { LineHold } from "./use-live-follow";
 import { type SwitchRequest, switchMessageInput, useSessionSwitch } from "./use-session-switch";
+import { useTakeBack } from "./use-take-back";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
 type Presence = AgentStreamStatus | "not-listed" | "silent";
@@ -240,7 +241,7 @@ export function AgentConversationPage({
     status,
   } = useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
-  const announcement = useLiveAnnouncement(sessionId, label, {
+  const { announcement, say } = useLiveAnnouncement(sessionId, label, {
     conversation,
     replays,
     restored,
@@ -464,6 +465,12 @@ export function AgentConversationPage({
   const switchPending =
     sessionSwitch.pending ||
     (switchWrite.isPending && switchWrite.variables?.session === sessionId);
+  const { ask: takeBack, dialog: takeBackDialog } = useTakeBack(
+    sessionId,
+    conversation,
+    rowsSince,
+    say
+  );
   const presence = shown === undefined ? undefined : STATUS[shown];
   const noDelivery = noDeliveryLine(taken);
   const footerRef = useRef<HTMLDivElement>(null);
@@ -636,6 +643,7 @@ export function AgentConversationPage({
           stored={stored.data}
           storedPending={stored.isPending}
           streamStatus={status}
+          takeBack={status === "live" && !silent ? takeBack : undefined}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>
@@ -769,6 +777,7 @@ export function AgentConversationPage({
           ) : null}
         </div>
       </SubagentOpener.Provider>
+      {front ? takeBackDialog : null}
       <LiveAnnouncer {...announcement} />
     </div>
   );

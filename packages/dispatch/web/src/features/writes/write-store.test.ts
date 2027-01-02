@@ -358,6 +358,106 @@ test("Stop trying ends a late write, and Retry keeps its key until Dispatch has 
   });
 });
 
+test("a write withdrawn while it waits to be sent again is neither sent again nor kept for a reload", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    let attempts = 0;
+    const ended = statusWrite(writes, () => {
+      attempts += 1;
+      return Promise.reject(unavailable);
+    }).catch((error: unknown) => error);
+    await settle();
+    const waiting = row(writes);
+    expect(tab.kept(waiting?.key ?? "")).toMatchObject({ state: { status: "sending" } });
+
+    writes.withdraw(waiting?.id ?? 0);
+    expect(tab.kept(waiting?.key ?? "")).toBeUndefined();
+    await tick(10_000);
+    expect(await ended).toBeInstanceOf(SendStoppedError);
+    expect(attempts).toBe(1);
+    expect(writes.rows()).toEqual([]);
+    expect(tab.storage.length).toBe(0);
+  });
+});
+
+test.each([
+  ["lands", async () => ({ key: "CORE-1" }), { key: "CORE-1" }],
+  ["asks for another try", () => Promise.reject(unavailable), expect.any(SendStoppedError)],
+])(
+  "a write withdrawn on its way, whose answer %s, tells its end and is not sent again",
+  async (_, answered, told) => {
+    await onFakeClock(async () => {
+      const { tab, writes } = storeOf();
+      const answer = Promise.withResolvers<void>();
+      let attempts = 0;
+      const ended = statusWrite(writes, async () => {
+        attempts += 1;
+        await answer.promise;
+        return answered();
+      }).catch((error: unknown) => error);
+      await settle();
+      writes.withdraw(row(writes)?.id ?? 0);
+      await tick(SEND_DEADLINE_MS + 1_000);
+      expect(tab.storage.length).toBe(0);
+      answer.resolve();
+      await tick(10_000);
+      expect(await ended).toEqual(told);
+      expect(attempts).toBe(1);
+      expect(writes.rows()).toEqual([]);
+      expect(tab.storage.length).toBe(0);
+    });
+  }
+);
+
+test("a write withdrawn in its line is never sent, and the line goes on", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const made: string[] = [];
+    const first = Promise.withResolvers<unknown>();
+    const inLine = (label: string, answer: Promise<unknown>) =>
+      statusWrite(
+        writes,
+        () => {
+          made.push(label);
+          return answer;
+        },
+        { label, target: "issue:CORE-1" }
+      ).catch((error: unknown) => error);
+    void inLine("first", first.promise);
+    const second = inLine("second", Promise.resolve({}));
+    const third = inLine("third", Promise.resolve({ key: "CORE-1" }));
+    await settle();
+    writes.withdraw(row(writes, 1)?.id ?? 0);
+    expect(await second).toBeInstanceOf(WriteDiscardedError);
+    first.resolve({});
+    expect(await third).toEqual({ key: "CORE-1" });
+    expect(made).toEqual(["first", "third"]);
+    expect(tab.storage.length).toBe(0);
+  });
+});
+
+test("a withdrawn write that a sign-out held does not go out again when the sign-out is refused", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const answer = Promise.withResolvers<unknown>();
+    let attempts = 0;
+    void statusWrite(writes, () => {
+      attempts += 1;
+      return answer.promise;
+    }).catch(() => {});
+    await settle();
+    writes.withdraw(row(writes)?.id ?? 0);
+    writes.holdFor("alice");
+    answer.reject(unavailable);
+    await settle();
+    writes.release("alice");
+    await tick(10_000);
+    expect(attempts).toBe(1);
+    expect(writes.rows()).toEqual([]);
+    expect(tab.storage.length).toBe(0);
+  });
+});
+
 test("a write survives a reload and resumes once, PUT included, and an old one comes back refused", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();

@@ -45,6 +45,7 @@ type fold struct {
 	whole   bool
 
 	last      int64
+	stale     bool
 	came      int64
 	at        int64
 	rows      []*row
@@ -75,9 +76,17 @@ type fold struct {
 }
 
 type logID struct {
-	name  string
-	root  string
-	start int64
+	name      string
+	root      string
+	start     int64
+	takenBack int64
+}
+
+func (l logID) nameFor(session string) string {
+	if l.takenBack == 0 || session != "" && session != l.root {
+		return l.name
+	}
+	return fmt.Sprintf("%s~%d", l.name, l.takenBack)
 }
 
 type row struct {
@@ -98,6 +107,7 @@ type row struct {
 	author     *shownAuthor
 	state      *sendState
 	model      string
+	takeBack   string
 }
 
 type part struct {
@@ -208,6 +218,14 @@ func (f *fold) add(l line) {
 		f.turn(l.number, u.Turn)
 	case legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded:
 		f.endTurn(l, u.stops())
+	case legionacp.UpdateSessionRewound:
+		f.endTurn(l, true)
+		f.stale = f.stale || l.number > f.log.takenBack
+	case legionacp.UpdateCursor:
+		if r := f.sent[u.Meta.DeliveryID]; r != nil && u.Capabilities != nil && u.Capabilities.Rewind != nil && len(u.Cursor) <= contracts.AgentStreamHistoryCursorBytes {
+			r.takeBack = u.Cursor
+			r.touch(l)
+		}
 	case "plan", "plan_update":
 		if entries, ok := u.plan(); ok {
 			f.planChange(l, entries)
@@ -795,7 +813,7 @@ func (f *fold) subagents(number int64) {
 		return true
 	})
 	kept = kept[max(0, more):]
-	frame := subagentsFrame{head: f.head("subagents", number), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
+	frame := subagentsFrame{head: f.head("subagents", max(number, f.log.takenBack)), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
 	for _, kid := range kept {
 		shown := subagentRow{
 			ID: kid.id, Title: cmp.Or(kid.title, capText(kid.id, contracts.AgentStreamWorkTextChars)), State: kid.state,

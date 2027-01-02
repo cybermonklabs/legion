@@ -21,6 +21,8 @@ type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
 
 type AgentInterruptResponseForTest = agentInterruptResponse
 
+type AgentRewindResponseForTest = agentRewindResponse
+
 func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConversationMessage {
 	return v.agentConversationMessage
 }

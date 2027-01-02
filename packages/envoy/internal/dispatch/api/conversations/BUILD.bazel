@@ -4,6 +4,7 @@ go_library(
     name = "conversations",
     srcs = [
         "agent_interrupts.go",
+        "agent_rewinds.go",
         "agent_settings.go",
         "ask_as_of.go",
         "bridge_access_testhooks.go",
@@ -95,6 +96,7 @@ go_library(
         "route_api_v2_agents_{session_id}_interrupts+post.go",
         "route_api_v2_agents_{session_id}_messages+get.go",
         "route_api_v2_agents_{session_id}_messages+post.go",
+        "route_api_v2_agents_{session_id}_rewinds+post.go",
         "route_api_v2_broadcasts+get.go",
         "route_api_v2_broadcasts+post.go",
         "route_api_v2_broadcasts_{id}+get.go",
@@ -204,5 +206,6 @@ go_library(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )

@@ -83,6 +83,7 @@ const (
 	onlyDryRun     = "A dry run stores nothing."
 	refusesRestore = "Dispatch refuses every restore."
 	stopsAnAgent   = "It writes only for messages that a stopped turn hands back, in attempts of its own, which a conflict armed on the route's attempt does not reach."
+	takesBack      = "It writes only for messages that the agent took back, in attempts of its own, which a conflict armed on the route's attempt does not reach."
 	storesNoRank   = "It answers an order that it computes and stores nothing."
 	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
 )
@@ -92,6 +93,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"DELETE /api/v2/machine-logins/{id}":                     brokerWrites,
 	"DELETE /api/v2/me/signins/{id}":                         brokerWrites,
 	"POST /api/v2/agents/{session_id}/interrupts":            stopsAnAgent,
+	"POST /api/v2/agents/{session_id}/rewinds":               takesBack,
 	"POST /api/v2/artifacts/{id}/restores":                   refusesRestore,
 	"POST /api/v2/issues/{key}/result-carries/dry-run":       onlyDryRun,
 	"POST /api/v2/issues/{key}/results/dry-run":              onlyDryRun,

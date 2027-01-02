@@ -37,6 +37,7 @@ var keptAnswers = map[string]routing.KeptAnswer{
 
 	"POST /agents/{session_id}/interrupts":     routing.KeptAgent,
 	"POST /agents/{session_id}/messages":       routing.KeptNoProject,
+	"POST /agents/{session_id}/rewinds":        routing.KeptAgent,
 	"POST /broadcasts":                         routing.KeptBroadcast,
 	"DELETE /credential-grants/{id}":           routing.KeptNoProject,
 	"POST /credential-grants/{id}/revoke":      routing.KeptNoProject,

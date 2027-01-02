@@ -5,6 +5,7 @@ package routes_test
 import (
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -23,6 +24,7 @@ var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/agents/{session_id}/interrupts": {postCall: noObject},
+	"POST /api/v2/agents/{session_id}/rewinds":    {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -41,6 +43,15 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"POST /api/v2/agents/{session_id}/interrupts": {
 		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
 		{Name: "an empty turn id", Change: refusalBody("turn_id", ""), Code: apicode.InterruptInput},
+		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
+		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+	},
+	"POST /api/v2/agents/{session_id}/rewinds": {
+		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
+		{Name: "an empty cursor", Change: refusalBody("cursor", ""), Code: apicode.InvalidInput},
+		{Name: "a cursor longer than its bound", Change: refusalBody("cursor", strings.Repeat("c", contracts.AgentStreamHistoryCursorBytes+1)), Code: apicode.CapExceeded},
+		{Name: "a seq that no view has", Change: refusalBody("seq", 0), Code: apicode.InvalidInput},
+		{Name: "a member that the route does not take", Change: refusalBody("turn_id", "turn-1"), Code: apicode.InvalidInput},
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},

@@ -264,7 +264,7 @@ export function answeredErrorText(error: string | null | undefined): string {
   return `The session answered: ${error ?? "the attempt failed"}`;
 }
 
-export const withdrawnText = "A stop withdrew this message before it ran.";
+export const withdrawnText = "This message was withdrawn. The agent does not have it.";
 
 export function takenFailureText(attempt: {
   readonly acceptedAs?: string | null;

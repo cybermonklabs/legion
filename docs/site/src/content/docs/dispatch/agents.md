@@ -519,9 +519,13 @@ If a different row holds focus, it keeps focus.
   Dispatch remembers your choice in this browser.
   With the pane hidden, or with less room, two buttons above the message box give the count of each list, and each opens its list.
   Nothing shows until the session reports a to-do or a subagent.
-- **Not run** means a stop removed a queued message before the session ran it. The message keeps
-  that mark when anyone opens the conversation again. **Send again** sends its text as a new
-  message in the current **Send as** mode.
+- **Withdrawn** means the agent does not have this message: a stop removed it before the session ran it, or a person took it back.
+  The message keeps that mark when anyone opens the conversation again.
+  **Send again** sends its text as a new message in the current **Send as** mode.
+- **Take back** at a message removes it from the agent's conversation, with everything after it.
+  Dispatch first says how many later messages go too, and the running turn stops.
+  What the agent has changed or sent stays.
+  The button shows only for an agent that Legion's launcher runs, and only at a message that this agent can take back.
 
 - While a session holds messages that it received and has not given to its agent, a line above the conversation says how many: `2 messages held: the session's record cannot be saved`.
   The session's plugin reports the count and the reason.
@@ -658,7 +662,7 @@ The plugin then submits your original command through Claude Code's command API,
 This notice does not confirm that the command finished.
 A command that opens a panel still waits for input at the terminal.
 
-When Stop withdraws one of your messages before Claude Code takes it, Dispatch marks the message **Not run**.
+When Stop withdraws one of your messages before Claude Code takes it, Dispatch marks the message **Withdrawn**.
 Select **Send again** to send its text as a new message.
 
 In tmux, an agent's message waits for your next input after a stop.

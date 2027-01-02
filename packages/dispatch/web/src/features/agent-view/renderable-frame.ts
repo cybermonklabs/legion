@@ -175,6 +175,8 @@ export function isRenderableFrame(
   }
   if (message.author !== undefined && !isAuthor(message.author)) return false;
   if (message.state !== undefined && !isSendState(message.state)) return false;
+  if (message.takeBackCursor !== undefined && typeof message.takeBackCursor !== "string")
+    return false;
   if (!Array.isArray(message.parts)) return false;
   return message.parts.every((part) => {
     if (typeof part !== "object" || part === null) return false;

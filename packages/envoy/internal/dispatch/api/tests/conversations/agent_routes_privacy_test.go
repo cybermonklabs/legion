@@ -69,6 +69,7 @@ func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 	testcleanup.Add(t, listener.Close)
 	fixture := &agentRoutesFixture{stream: agentstream.NewMemory(), files: map[string]string{}}
 	fixture.stream.SetInterrupt(privateAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+plantedWord+` reason"}`))
+	fixture.stream.SetTakeBack(privateAgent, nil, &agentstream.Refused{Reason: plantedWord + " reason"})
 	for agent, word := range map[string]string{privateAgent: plantedWord, publicAgent: openWord} {
 		fixture.stream.SetHistory(agent, "cursor", agentstream.Frame(fmt.Sprintf(`{"v":1,"kind":"history","session_id":%q,"frames":[`+
 			`{"v":1,"kind":"message","seq":1,"message":{"id":"u1","role":"user","at":1,"streaming":false,"parts":[{"type":"text","text":"%s turn"}]}}]}`,
@@ -515,6 +516,25 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 				t.Errorf("a member's stop answers %s, want the agent's reason", member.Body)
 			}
 		})
+
+		if version == "/api/v2" {
+			t.Run("POST /api/v2/agents/{session_id}/rewinds", func(t *testing.T) {
+				takeBack := func(agent, login string) *httptest.ResponseRecorder {
+					t.Helper()
+					return f.post(t, "/api/v2/agents/"+agent+"/rewinds", login, uuid.NewString(), map[string]any{"cursor": "before:1", "seq": 1})
+				}
+				asked := len(f.stream.TakeBacks(privateAgent))
+				private := takeBack(privateAgent, apitest.SightOutsider)
+				requireAnswersAsUnknown(t, "a take back", private, takeBack(unknownAgent, apitest.SightOutsider))
+				if private.Code != http.StatusConflict || len(f.stream.TakeBacks(privateAgent)) != asked {
+					t.Errorf("the outsider's take back answers %d %s and the agent was asked %v, want 409 and nothing", private.Code, private.Body, f.stream.TakeBacks(privateAgent))
+				}
+				member := apitest.WantStatus(t, "a member's take back", takeBack(privateAgent, apitest.SightControl), http.StatusOK)
+				if !strings.Contains(member.Body.String(), plantedWord+" reason") {
+					t.Errorf("a member's take back answers %s, want the agent's reason", member.Body)
+				}
+			})
+		}
 	}
 
 	t.Run("a repeated send and a repeated stop of an agent that turned private since", func(t *testing.T) {

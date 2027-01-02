@@ -23,11 +23,15 @@ const (
 
 // Source is what a live view reads. Disconnected closes when frames of the session can have been missed: a
 // view asks for it after Subscribe and before its replay, so that the replay covers every earlier loss.
+// TakeBack takes the message at the cursor, and all that came after it, out of the conversation in the
+// writer's name, and answers the messages that left it; seq is the highest that the writer had. A session
+// that does not do it answers a *Refused.
 type Source interface {
 	Subscribe(sessionID string, deliver func(Frame)) (stop func(), err error)
 	Replay(ctx context.Context, sessionID string) (Frame, error)
 	History(ctx context.Context, sessionID, before string) (Frame, error)
 	Interrupt(send, reply context.Context, sessionID, turnID, writer string) (Frame, error)
+	TakeBack(ctx context.Context, sessionID, cursor string, seq int64, writer string) ([]string, error)
 	Watch(sessionID string) error
 	Disconnected(sessionID string) <-chan struct{}
 }
@@ -38,6 +42,11 @@ var ErrNoResponder = errors.New("agent stream: no responder on the session's con
 var ErrConnecting = errors.New("agent stream: still connecting to the session")
 
 var ErrNoAnswer = errors.New("agent stream: no answer before the deadline")
+
+// Refused is a session's answer that it does not do what Source.TakeBack asked.
+type Refused struct{ Reason string }
+
+func (r *Refused) Error() string { return "the session refused the change: " + r.Reason }
 
 func ValidTurnID(turnID string) bool {
 	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
@@ -208,6 +217,11 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID, _ strin
 		return nil, fmt.Errorf("request agent stream interrupt: %w", err)
 	}
 	return frame, nil
+}
+
+// TakeBack answers ErrNoResponder: no plugin does it.
+func (n *NATS) TakeBack(context.Context, string, string, int64, string) ([]string, error) {
+	return nil, ErrNoResponder
 }
 
 func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {

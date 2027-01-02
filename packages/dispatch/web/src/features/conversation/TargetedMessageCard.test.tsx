@@ -309,7 +309,9 @@ test("a delivery a stop withdrew says so in place of taken as a turn", () => {
   );
   const view = render(card({ attempts }));
   try {
-    expect(screen.getByText("A stop withdrew this message before it ran.")).toBeInTheDocument();
+    expect(
+      screen.getByText("This message was withdrawn. The agent does not have it.")
+    ).toBeInTheDocument();
     expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
