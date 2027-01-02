@@ -204,7 +204,7 @@ func withSettlementNow(ctx context.Context) context.Context {
 	return context.WithValue(ctx, settlementNowKey{}, true)
 }
 
-func (st *settlement) mayGoEarly() bool {
+func (st *settlement) isAwaited() bool {
 	return st.parent.Value(settlementNowKey{}) != nil || onPeerReadLoop(st.parent) || st.service.shuttingDown(st.room)
 }
 
@@ -273,7 +273,7 @@ func (st *settlement) mayTry(ctx context.Context) (settleStep, settleOutcome) {
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
-	if !st.mayGoEarly() && next.After(st.service.clock.Now()) {
+	if !st.isAwaited() && next.After(st.service.clock.Now()) {
 		return settleDone, settleOutcome{next: settleLater}
 	}
 	st.limit.allow(st.stops, 0)
