@@ -1,6 +1,6 @@
 - The approved run names TestTaskBootRecoveryPreservesAnIssuedGenerationWhenTheFinderMisses and TestInstalledAddedAgentAcrossRestart; neither exists at the base (none rows). No test has an independent reader see the live original after a finder miss; fault 3 is shown on T2.
 - Fault 9 (the previous implementation strands the start) is not in the numbered list; the words name it.
-- Fault 7 (reject a skipped or missing case) is split: 7.1, a missing case, is shown on the CI package check (ci_build_and_test_test, //:ci_package_results_test): 7.1.patch is the same change as v-branch-ci-evidence 1.patch; 7.2, a skipped case, is shown on the package check's skipped-test case (see 7.2's row).
+- Fault 7 (reject a skipped or missing case): the CI package check refuses a run that misses a named case (7.1; 7.1.patch is the same change as v-branch-ci-evidence 1.patch) and a skipped one (v-branch-ci-evidence's rows). The native restart treatment names its room and no_room cases; the two tests the approved run names that the base lacks are none rows.
 # v-pending-native-start notes
 - 1: the room subtest stays green with 1.patch; no_room fails at the final start assertion. The row names no_room only.
 - 2.1 (the observer detects the missing process): the same patch and the same failing assertion as fault 1 prove it (faults/v-pending-native-start/1.patch, "production verification did not start a distinct, bound worker"); the row names 1.patch, no second product change.
