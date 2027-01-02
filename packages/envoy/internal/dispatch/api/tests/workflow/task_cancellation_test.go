@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -54,9 +55,15 @@ func TestLastTaskCancellation(t *testing.T) {
 			origin := mergewindowtest.NewOrigin(t)
 			checkout := origin.Clone(t)
 			base := origin.SHA("main")
-			head := origin.Commit(t, checkout, base, "Implement the change", map[string]string{"work.txt": "work\n"})
+			commits := origin.Import(t, checkout,
+				mergewindowtest.ImportedCommit{Parent: base, Message: "Implement the change", Files: map[string]string{"work.txt": "work\n"}},
+				mergewindowtest.ImportedCommit{Parent: "#0", Message: "Retain the change", Files: map[string]string{"archive.txt": "retained\n"}},
+			)
+			head, archived := commits[0], commits[1]
+			if !tc.joined {
+				origin.Push(t, checkout, head, archived)
+			}
 			sibling := origin.Commit(t, checkout, base, "Implement unrelated work", map[string]string{"sibling.txt": "sibling\n"})
-			archived := origin.Commit(t, checkout, head, "Retain the change", map[string]string{"archive.txt": "retained\n"})
 			const unrelatedTag, retainedTag = "unrelated-work", "retained-work"
 			origin.Git(t, checkout, "push", "origin", sibling+":refs/tags/"+unrelatedTag)
 			readTag := func(tag string) string {
@@ -165,6 +172,14 @@ func TestLastTaskCancellation(t *testing.T) {
 					t.Fatalf("refused change altered the agreed check: before %+v, after %+v", checkBefore, check)
 				}
 			}
+			if tc.joined {
+				probe := exec.CommandContext(ctx, "git", "cat-file", "--batch-check")
+				probe.Dir, probe.Env = origin.Repository(), origin.Environment()
+				probe.Stdin = strings.NewReader(head + "\n" + archived + "\n")
+				if out, err := probe.CombinedOutput(); err != nil || string(out) != head+" missing\n"+archived+" missing\n" {
+					t.Fatalf("the reported commit and its archival descendant must exist only in the clone: %s (%v)", out, err)
+				}
+			}
 			amendment := apitest.WithFields(versionOne, map[string]any{
 				"version": 2, "tasks": []any{}, "plan_attempt": custody.Attempt, "architect_session": holder,
 			})
@@ -187,6 +202,7 @@ func TestLastTaskCancellation(t *testing.T) {
 			}
 			requireUnchanged()
 			origin.Git(t, checkout, "push", "origin", archived+":refs/tags/"+retainedTag)
+			origin.Git(t, origin.Repository(), "merge-base", "--is-ancestor", head, archived)
 			serveTag(retainedTag)
 
 			archive.Tag = retainedTag
