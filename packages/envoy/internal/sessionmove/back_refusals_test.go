@@ -20,6 +20,10 @@ func (n *nativeSide) countIsDown() {
 	}
 }
 
+func (n *nativeSide) marksANewSession(at time.Time) {
+	n.mark = &sessionmove.Mark{LogID: logID, Seq: 450, NewSessionAt: at}
+}
+
 func (n *nativeSide) namesAnother() {
 	n.answers = func(native.MoveEndRequest) (native.MoveEndResult, error) {
 		n.written = n.written.Add(time.Second)
@@ -47,6 +51,7 @@ func TestAWayBackThatCannotStartWritesNothing(t *testing.T) {
 		{name: "the count is of another last entry", set: (*nativeSide).namesAnother, text: onIt + "  count_unread: the read service does not say what stays behind: it names another last entry than the log does. To go back all the same, use --without-stores\n"},
 		{name: "the session's record is missing", set: func(n *nativeSide) { n.noRecord = true }, text: onIt + "  stores_unread: the stores of the native side cannot be read: the session's record is missing, and copies for it stand. To go back all the same, use --without-stores\n"},
 		{name: "the mailboxes were replaced", set: func(n *nativeSide) { n.mailbox = "box.c1" }, text: onIt + "  stores_unread: the stores of the native side cannot be read: its stores name another state of the log or of the mailboxes than the present one. To go back all the same, use --without-stores\n"},
+		{name: "fan-out still brings a new session its waiting mail", begun: true, set: func(n *nativeSide) { n.marksANewSession(morning.Add(-5*time.Minute + 200*time.Millisecond)) }, text: onIt + "  mail_on_the_way: fan-out can still bring the mail that waited for this new session. Run the command again at 10:12:12Z. To go back all the same, use --without-stores\n"},
 		{name: "its program is too old", set: func(n *nativeSide) { n.Programs = []native.Side{native.SideNative} }, text: onIt + "  program_too_old: its program has not said that it can run legacy. Start or update the program\n"},
 		{name: "it has no path", set: func(n *nativeSide) { n.Path, n.Link = sessionmove.PathNone, "" }, text: "refused: the sign-in service stores no path for ses_moved, the record of ses_moved says native. Nothing was written.\n  no_path: the sign-in service stores no path for it\n"},
 		{name: "other requests have set legacy, native and legacy", set: func(n *nativeSide) {
@@ -81,11 +86,16 @@ func TestAWayBackThatCannotStartWritesNothing(t *testing.T) {
 	}
 }
 
+// TestAWayBackWaitsForTheMailThatFanoutStillBringsANewSession puts fan-out's mark where it stands for a new session with
+// waiting mail: before the session's first list, at which the old side starts.
 func TestAWayBackWaitsForTheMailThatFanoutStillBringsANewSession(t *testing.T) {
 	t.Parallel()
-	const at = 650
-	marked := func(n *nativeSide, stay uint64) {
-		n.mark = &sessionmove.Mark{LogID: logID, Seq: at, Stay: stay, NewSessionAt: morning.Add(-5 * time.Minute)}
+	const firstList = 500
+	begun := func(markedAt time.Time) *nativeSide {
+		n := begunOnNative(t)
+		n.finished = 4
+		n.marksANewSession(markedAt)
+		return n
 	}
 	goesBack := func(what string, n *nativeSide, command sessionmove.Command) {
 		t.Helper()
@@ -95,47 +105,28 @@ func TestAWayBackWaitsForTheMailThatFanoutStillBringsANewSession(t *testing.T) {
 			t.Errorf("%s: the dry run ended with %d and\n%s", what, out.Code, out.Text)
 		}
 		command.Check = false
-		if out := n.run(context.Background(), command); out.Code != sessionmove.ExitDone || n.start().Seq != at {
+		if out := n.run(context.Background(), command); out.Code != sessionmove.ExitDone || n.start().Seq != firstList {
 			t.Errorf("%s: the way back ended with %d and\n%sand legacy starts at %+v", what, out.Code, out.Text, n.start())
 		}
 	}
 
-	n := begunOnNative(t)
-	n.finished = 4
-	marked(n, 0)
-	for _, check := range []bool{true, false} {
-		out := n.run(context.Background(), sessionmove.Command{To: native.SideLegacy, Check: check})
-		requireText(t, fmt.Sprintf("five minutes after the mark, dry run %t", check), out.Text, "refused: native serves ses_moved. Nothing was written.\n"+
-			"  mail_on_the_way: fan-out can still bring the mail that waited for this new session. Run the command again at 10:12:11Z. To go back all the same, use --without-stores\n")
-		if out.Code != sessionmove.ExitRefused || n.raw != nil || n.Requests != 0 || n.ends != 0 || out.progress != "" {
-			t.Errorf("dry run %t: it ended with %d after %d requests and %d ends, the record is %q, and the progress %q", check, out.Code, n.Requests, n.ends, n.raw, out.progress)
-		}
+	n := begun(morning.Add(-5*time.Minute + 200*time.Millisecond))
+	n.clock.Advance(10*time.Minute + time.Second - time.Nanosecond)
+	if out := n.goBack(); out.Code != sessionmove.ExitRefused || !strings.Contains(out.Text, "Run the command again at 10:12:12Z. ") {
+		t.Errorf("right before its time the way back ended with %d and\n%s", out.Code, out.Text)
 	}
-	n.clock.Advance(10*time.Minute - time.Second)
-	if out := n.goBack(); out.Code != sessionmove.ExitRefused {
-		t.Errorf("a second before its time the way back ended with %d and\n%s", out.Code, out.Text)
-	}
-	n.clock.Advance(time.Second)
-	goesBack("fifteen minutes after the mark", n, sessionmove.Command{})
+	n.clock.Advance(time.Nanosecond)
+	goesBack("at the time that the line names", n, sessionmove.Command{})
+
+	goesBack("without the stores", begun(morning), sessionmove.Command{WithoutStores: true})
 
 	n = begunOnNative(t)
 	n.finished = 4
-	marked(n, 0)
-	goesBack("without the stores", n, sessionmove.Command{WithoutStores: true})
-
-	n = onNative(t)
-	n.finished = 4
-	n.Move(strings.Repeat("d", 32), native.SideLegacy)
-	marked(n, 1)
-	goesBack("where another request has set the path to legacy", n, sessionmove.Command{})
-
-	n = onNative(t)
-	n.finished = 4
 	n.on(n.step(native.TransferStepLogins), func() { panic(died{}) })
 	n.goBack()
-	marked(n, 1)
-	if out := n.goBack(); out.Code != sessionmove.ExitDone || n.start().Seq != at {
-		t.Errorf("the open way back ended with %d and\n%sand legacy starts at %+v", out.Code, out.Text, n.start())
+	n.marksANewSession(n.clock.Now())
+	if out := n.goBack(); out.Code != sessionmove.ExitDone || n.start().Seq != firstList || n.clock.Now().Sub(n.mark.NewSessionAt) >= 15*time.Minute {
+		t.Errorf("the open way back ended with %d after %s and\n%sand legacy starts at %+v", out.Code, n.clock.Now().Sub(n.mark.NewSessionAt), out.Text, n.start())
 	}
 }
 

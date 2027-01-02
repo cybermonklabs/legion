@@ -3,9 +3,9 @@ body: |-
   `envoy-admin session move <session> --to legacy` refuses with `mail_on_the_way` while fan-out can
   still bring a new session the mail that waited for its first sign-in, and the native path goes on
   serving the session. The line says from when the same command takes the session back: 15 minutes
-  after fan-out stored its mark for the session. Before, the old path could bring the agent up to 72
-  hours of topic mail from before it signed in, and its direct mail twice. `--without-stores` still
-  takes the session back at once.
+  after fan-out stored its mark for the session. Before, the old path started at the session's first
+  list, so the agent could miss waiting mail that fan-out had not brought it yet. `--without-stores`
+  still takes the session back at once.
 time: 2027-01-02T10:30:00Z
 custom:
     Issue: INFRA-8537

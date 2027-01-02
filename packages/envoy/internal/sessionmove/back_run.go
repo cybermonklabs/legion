@@ -93,7 +93,7 @@ func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
 	if !slices.Contains(path.Programs, native.SideLegacy) {
 		against = append(against, refusalReason("program_too_old", native.SideLegacy))
 	}
-	log, start, unread, fatal := b.before(ctx, change, !isSet)
+	log, start, unread, fatal := b.before(ctx, change)
 	if ctx.Err() != nil {
 		return *b.end(ctx, nil)
 	}
@@ -138,7 +138,7 @@ func (b *back) subagents(ctx context.Context, after uint64) (names []string, mor
 	return names, more, err
 }
 
-func (b *back) before(ctx context.Context, change *native.TransferChange, canWait bool) (log LogState, start native.TransferStart, unread, fatal []Reason) {
+func (b *back) before(ctx context.Context, change *native.TransferChange) (log LogState, start native.TransferStart, unread, fatal []Reason) {
 	advice := withoutTheFlag
 	if b.WithoutStores {
 		advice = ""
@@ -151,8 +151,11 @@ func (b *back) before(ctx context.Context, change *native.TransferChange, canWai
 	if found.unread != nil {
 		unread = append(unread, unreadReason("stores_unread", nativeStores+" cannot be read: ", advice, found.unread))
 	}
-	if mark, now := found.markOf(stay), b.Clock.Now(); canWait && !b.WithoutStores && mark != nil && now.Before(mark.NewSessionAt.Add(newMailLasts)) {
-		unread = append(unread, Reason{"mail_on_the_way", fmt.Sprintf("fan-out can still bring the mail that waited for this new session. Run the command again at %s%s", timeText(mark.NewSessionAt.Add(newMailLasts), now), advice)})
+	if mark := found.markOf(stay); !b.WithoutStores && mark != nil {
+		until, now := mark.NewSessionAt.Add(newMailLasts+time.Second-1).Truncate(time.Second), b.Clock.Now()
+		if now.Before(until) {
+			unread = append(unread, Reason{"mail_on_the_way", fmt.Sprintf("fan-out can still bring the mail that waited for this new session. Run the command again at %s%s", timeText(until, now), advice)})
+		}
 	}
 	start, waited := found.start(stay, earlier, found.log.stream())
 	since, err := b.firstUnread(ctx, start, waited)
