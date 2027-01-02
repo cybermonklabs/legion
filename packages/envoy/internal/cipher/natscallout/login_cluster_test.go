@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -1190,4 +1191,57 @@ func TestLoginLevelFollowNamesWhomItAdmitted(t *testing.T) {
 		return names, len(names) == len(want)
 	})
 	require.Equal(t, want, ended, "the name tag of each ended client")
+}
+
+func TestLoginFallbackTraceControls(t *testing.T) {
+	h := startLevelHubs(t, 0)
+	traces := &loginFallbackTraces{calls: map[string]*loginFallbackTrace{}}
+	startLevelServiceAs(t, "", h.urls(0), h.keys, func(name, server string, received time.Time) {
+		traces.handler(0, name, server, received)
+	})
+	t.Cleanup(func() { traces.print(t) })
+	h.cluster.AwaitInterest(t, authSubject)
+
+	live := traces.begin(h, h.cluster.Servers[0].URL(), "control accepted by real authorization")
+	options := append(levelClient("client"), live.option)
+	client, err := nats.Connect(h.cluster.Servers[0].URL(), options...)
+	require.NoError(t, err)
+	client.Close()
+	live.mu.Lock()
+	observed := slices.Clone(live.events)
+	live.mu.Unlock()
+	var phases []string
+	for _, event := range observed {
+		if !strings.HasPrefix(event.Phase, "queue snapshot") {
+			phases = append(phases, event.Phase)
+		}
+	}
+	require.Equal(t, []string{"fallback began", "dial", "TCP connected", "read INFO", "write CONNECT", "signer decoded request", "read PONG"}, phases)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	closed := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			err = conn.Close()
+		}
+		closed <- err
+	}()
+	cut := traces.begin(h, listener.Addr().String(), "control closes before INFO")
+	options = append(levelClient("client"), cut.option)
+	_, err = nats.Connect("nats://"+listener.Addr().String(), options...)
+	require.ErrorIs(t, err, io.EOF)
+	require.NoError(t, <-closed)
+	cut.mu.Lock()
+	observed = slices.Clone(cut.events)
+	cut.mu.Unlock()
+	phases = phases[:0]
+	for _, event := range observed {
+		if !strings.HasPrefix(event.Phase, "queue snapshot") {
+			phases = append(phases, event.Phase)
+		}
+	}
+	require.Equal(t, []string{"fallback began", "dial", "TCP connected", "read error"}, phases)
 }
