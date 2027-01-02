@@ -76,6 +76,9 @@ func callersOf(server *core.Server, r *http.Request) routing.Callers {
 		}
 		return caller, human, nil
 	}
+	callers.Recheck = func(ctx context.Context, admitted any) error {
+		return server.RecheckBrokerWriter(r.WithContext(ctx), admitted.(model.Actor))
+	}
 	callers.Principal = func(person string) (any, bool, bool, error) { return github.Of(server).BrowserPrincipal(r, person) }
 	callers.Viewer = func(ctx context.Context) (any, error) {
 		caller, _, ok := core.AdmittedCallerOf(r)
@@ -84,6 +87,7 @@ func callersOf(server *core.Server, r *http.Request) routing.Callers {
 		}
 		return server.ViewerAt(ctx, caller)
 	}
+	callers.Project = func() (any, error) { return server.CallerProject(r) }
 	return callers
 }
 

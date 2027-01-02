@@ -221,6 +221,10 @@ func issuesTourSteps() []TourStep {
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/map", Internal: true, Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/tree", Status: http.StatusOK,
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},

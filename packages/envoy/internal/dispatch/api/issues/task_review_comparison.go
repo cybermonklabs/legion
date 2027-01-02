@@ -17,17 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func (s *Server) prepareRunLaunch(write *runReportWrite) error {
-	if err := s.prepareTaskLaunchHead(write); err != nil {
+func (s *Server) prepareRunLaunch(write *runReportWrite, input submittedLaunch) error {
+	if err := s.prepareTaskLaunchHead(write, input); err != nil {
 		return err
 	}
-	s.prepareTaskReviewBase(write)
+	s.prepareTaskReviewBase(write, input)
 	if s.Deps.GitHub == nil {
 		return nil
 	}
 	write.review.comparisonSupported = s.Deps.ConflictWorker != nil
-	request := write.request
-	input := core.V2Body[report.Binding](request)
 	if input.TeamRun == "" {
 		return nil
 	}
@@ -38,11 +36,11 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	if _, err := core.RunReportUUID("binding_id", input.BindingID); err != nil {
 		return err
 	}
-	number, err := runReportLaunchNumber(request)
+	number, err := runReportLaunchNumber(input.named)
 	if err != nil {
 		return err
 	}
-	ctx := legionkit.TaskDependencyContext(request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(write.ctx, write.writer.CallerProject)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -96,7 +94,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		if err != nil {
 			return err
 		}
-		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, turn, opening, write.defaultHead,
+		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input.Binding, turn, opening, write.defaultHead,
 			func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
 				return workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
 			})

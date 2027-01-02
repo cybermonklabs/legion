@@ -17,7 +17,9 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/dispatchops/issuemap",
         "//packages/envoy/dispatchops/priorities",
+        "//packages/envoy/dispatchops/runs",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/internal/dispatch/app/humaconfig",

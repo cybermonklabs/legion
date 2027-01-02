@@ -63,6 +63,7 @@
     }
   },
   "required": [
+    "column",
     "key",
     "title",
     "status",
@@ -71,8 +72,7 @@
     "priority_from",
     "subtree_done",
     "subtree_total",
-    "active_at",
-    "column"
+    "active_at"
   ],
   "type": "object"
 }

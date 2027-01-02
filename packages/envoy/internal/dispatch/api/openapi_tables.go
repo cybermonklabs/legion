@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchops/runs"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
@@ -100,7 +101,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(graphkit.GraphExcerptRead{}):             "GraphExcerptWithTrees",
 	reflect.TypeOf(graph.GraphEdgeRead{}):                   "GraphEdgeWithTrees",
 	reflect.TypeOf(displaymodel.GraphNodeWithTree{}):        "GraphNodeWithTrees",
-	reflect.TypeOf(core.RunReportRead{}):                    "ReceiptWithTrees",
+	reflect.TypeOf(runs.ReceiptWithTrees{}):                 "ReceiptWithTrees",
 	reflect.TypeOf(legionkit.PlanRecordRead{}):              "PlanRecordWithTrees",
 	reflect.TypeOf(legionkit.PlanTaskRead{}):                "PlanTaskWithTrees",
 	reflect.TypeOf(legionkit.AttemptPlanTaskRead{}):         "AttemptPlanTaskWithTrees",

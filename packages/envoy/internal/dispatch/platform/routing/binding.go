@@ -111,7 +111,9 @@ func LeaveOut(ctx context.Context, members ...string) {
 // check. Admitted is the caller the route's gate admitted, and whether it is a person at a browser.
 // Principal is the verified principal that a browser's sign-in names for person: served is false where
 // the deployment's sign-in names none. Viewer is what the admitted caller sees on ctx, the request's
-// context or one made from it: the viewer the sight gate read, where it read one.
+// context or one made from it: the viewer the sight gate read, where it read one. Project is the
+// project that the admitted caller's broker token is bound to. Recheck has the secrets broker confirm the
+// token of admitted, the caller of Admitted, again, for a handler that asked another service meanwhile.
 type Callers struct {
 	Optional  func() (actor any, human bool, err error)
 	From      func(supplied any) (any, error)
@@ -119,6 +121,8 @@ type Callers struct {
 	Admitted  func() (actor any, human bool, err error)
 	Principal func(person string) (principal any, verified, served bool, err error)
 	Viewer    func(ctx context.Context) (any, error)
+	Recheck   func(ctx context.Context, admitted any) error
+	Project   func() (any, error)
 }
 
 // NewCallers resolves the optional caller and the acting person each at most once, when a
