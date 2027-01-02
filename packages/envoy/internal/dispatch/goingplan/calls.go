@@ -175,11 +175,30 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		if err == nil && record != nil {
 			shown.Before, err = shownMembers(lookups, operation, pattern, call, record)
 		}
+		if err == nil && operation.Once {
+			err = heldOnce(operation, call, shown.Before)
+		}
 	}
 	if err == nil && lookups.Was != nil {
 		shown.Was = lookups.Was(ctx, call)
 	}
 	return shown, err
+}
+
+// heldOnce refuses a write that sets each member only where its record holds none (Once), where it
+// sends a member another value than the one the record shows now: the record would keep its own.
+func heldOnce(operation goingapi.Operation, call goingapi.Call, before json.RawMessage) error {
+	var held map[string]json.RawMessage
+	if json.Unmarshal(before, &held) != nil {
+		return nil
+	}
+	for _, member := range slices.Sorted(maps.Keys(call.Body)) {
+		sent, err := json.Marshal(call.Body[member])
+		if value, holds := held[member]; err == nil && holds && string(value) != "null" && !bytes.Equal(value, sent) {
+			return refusal("it already records %s %s, and Dispatch keeps a value that it records", cmp.Or(operation.Word(member), member), value)
+		}
+	}
+	return nil
 }
 
 // changedRecord is the record whose members the row of a change to a record (a PUT, a PATCH or a
@@ -545,7 +564,7 @@ func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.
 
 func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (string, json.RawMessage, error) {
 	read, found := nearestRead(lookups.Catalogue, operation.Pattern)
-	if lists := lookups.Catalogue.Lists(operation.Pattern); len(lists) != 0 && (!found || read.Pattern != operation.Pattern) {
+	if lists := lookups.Catalogue.Lists(operation.Pattern); len(lists) != 0 && (!found || read.Pattern != operation.Pattern) && !operation.Makes() {
 		return listedTarget(ctx, lookups, lists[0], operation.Pattern, values)
 	}
 	if !found {
