@@ -228,6 +228,9 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	reworded := closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded)
 	branched := closeWordsVerification(apitest.CiCheckOrdinary+` branches="legion/work"`, closeWordsSentence)
 	otherBranches := func(t *testing.T, issue, document string) { rig.uploadRespelled(t, issue, document, branched) }
+	otherBranchesAndWords := func(t *testing.T, issue, document string) {
+		rig.uploadRespelled(t, issue, document, closeWordsVerification(apitest.CiCheckOrdinary+` branches="legion/work"`, closeWordsReworded))
+	}
 	number := 30
 	for _, test := range []struct {
 		name, verification string
@@ -244,7 +247,8 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 		{name: "another reading, an open room", verification: recorded, written: "__init__", respelled: reading, open: true},
 		{name: "another spelling, an edit of another block", verification: recorded, written: "each call.", respelled: spelling, open: true, edits: closeWordsAnotherBlock},
 		{name: "another reading, an edit of another block", verification: recorded, written: "__init__", respelled: reading, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsEveryRoute},
-		{name: "another spelling inside a quote, an edit of another block", verification: closeWordsQuoted(), written: "each call.", respelled: spelling, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsEveryRoute},
+		{name: "another spelling inside a quote, an edit of another block", verification: closeWordsQuoted(), written: "each call.", respelled: spelling, open: true, edits: closeWordsAnotherBlock},
+		{name: "another spelling inside a quote, an edit of its words", verification: closeWordsQuoted(), written: "each call.", respelled: spelling, open: true, edits: [][2]string{{"each call", "some calls"}}, refuses: closeWordsEveryRoute},
 		{name: "an edit of its words", verification: recorded, open: true, edits: [][2]string{{"each call", "some calls"}}, refuses: closeWordsEveryRoute},
 		{name: "another spelling, an edit of its words", verification: recorded, written: "each call.", respelled: spelling, open: true, edits: [][2]string{{"each call", "some calls"}}, refuses: closeWordsEveryRoute},
 		{name: "another spelling inside a quote, an undone edit", verification: closeWordsQuoted(), written: "each call.", respelled: spelling, open: true, edits: closeWordsUndone},
@@ -257,11 +261,13 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 		{name: "other words since the pass, typed back", verification: recorded,
 			change: func(t *testing.T, issue, _ string) { rig.upload(t, issue, reworded) }, open: true, edits: closeWordsTypedBack, refuses: closeWordsReadsAsIs},
 		{name: "other words since the pass, uploaded back in another spelling, an edit of another block", verification: recorded,
-			change: rig.uploadBackRespelled, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsReadsAsIs},
+			change: rig.uploadBackRespelled, open: true, edits: closeWordsAnotherBlock},
 		{name: "other words since the pass, uploaded back in another spelling, an open room", verification: recorded,
-			change: rig.uploadBackRespelled, open: true, refuses: closeWordsAllButPut},
+			change: rig.uploadBackRespelled, open: true},
 		{name: "other branches since the pass, in another spelling, an edit of another block", verification: recorded,
-			change: otherBranches, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsAllButPut},
+			change: otherBranches, open: true, edits: closeWordsAnotherBlock},
+		{name: "other words and branches since the pass, in another spelling, an edit of another block", verification: recorded,
+			change: otherBranchesAndWords, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsEveryRoute},
 	} {
 		for _, route := range closeWordsRoutes {
 			number++
@@ -345,9 +351,12 @@ func TestAPutComparesTheWordsOfASettledOpenDocumentThroughTheIndex(t *testing.T)
 			uploadedBackUnindexed(closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded)), indexed},
 		{"a check removed since the pass, uploaded back and not indexed yet",
 			uploadedBackUnindexed(closeWordsNote + "\n\n" + apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary)), indexed},
-		{"other words since the pass, uploaded back in another spelling", rig.uploadBackRespelled, recordedAgain},
+		{"other words since the pass, uploaded back in another spelling", rig.uploadBackRespelled, nil},
 		{"other branches since the pass, in another spelling", func(t *testing.T, issue, document string) {
 			rig.uploadRespelled(t, issue, document, closeWordsVerification(apitest.CiCheckOrdinary+` branches="legion/work"`, closeWordsSentence))
+		}, nil},
+		{"other words and branches since the pass, in another spelling", func(t *testing.T, issue, document string) {
+			rig.uploadRespelled(t, issue, document, closeWordsVerification(apitest.CiCheckOrdinary+` branches="legion/work"`, closeWordsReworded))
 		}, recordedAgain},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -356,7 +365,10 @@ func TestAPutComparesTheWordsOfASettledOpenDocumentThroughTheIndex(t *testing.T)
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, document)
 			defer peer.CloseAndWait(t)
 			apitest.SettleIssue(t, rig.documents, issue)
-			rig.requireClose(t, closeWordsPut, issue, false)
+			rig.requireClose(t, closeWordsPut, issue, test.wayOut == nil)
+			if test.wayOut == nil {
+				return
+			}
 			test.wayOut(t, issue, document)
 			rig.requireClose(t, closeWordsPut, issue, true)
 		})
@@ -521,7 +533,7 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 		{name: "an edit of another block", verification: recorded, edits: closeWordsAnotherBlock, writes: true},
 		{name: "an undone edit", verification: recorded, edits: closeWordsUndone},
 		{name: "a quoted check, no edit", verification: quoted},
-		{name: "a quoted check, an edit of another block", verification: quoted, edits: closeWordsAnotherBlock, writes: true, movesRespelled: true},
+		{name: "a quoted check, an edit of another block", verification: quoted, edits: closeWordsAnotherBlock, writes: true},
 		{name: "a quoted check, an undone edit", verification: quoted, edits: closeWordsUndone},
 		{name: "a check citing a footnote, no edit", verification: cited},
 		{name: "a check citing a footnote, an edit of another block", verification: cited, edits: closeWordsAnotherBlock, writes: true, movesRespelled: true},
@@ -530,7 +542,8 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 		{name: "a typed address, an edit of another block", verification: recorded, anotherReading: true, edits: closeWordsAnotherBlock, writes: true, movesRespelled: true},
 		{name: "a typed address, an undone edit", verification: recorded, anotherReading: true, edits: closeWordsUndone, movesRespelled: true},
 		{name: "an edited check", verification: recorded, edits: [][2]string{{"each call", "some calls"}}, writes: true, moves: true, movesRespelled: true},
-		{name: "a check whose branches are edited", verification: recorded, branches: "legion/work", writes: true, movesRespelled: true},
+		{name: "a check whose branches are edited", verification: recorded, branches: "legion/work", writes: true},
+		{name: "a check whose branches and words are edited", verification: recorded, branches: "legion/work", edits: [][2]string{{"each call", "some calls"}}, writes: true, moves: true, movesRespelled: true},
 		{name: "words uploaded back, no edit", verification: recorded, uploads: []string{reworded, recorded}},
 		{name: "words uploaded back, an edit of another block", verification: recorded, uploads: []string{reworded, recorded}, edits: closeWordsAnotherBlock, writes: true},
 		{name: "words typed back", verification: recorded, uploads: []string{reworded}, edits: closeWordsTypedBack, writes: true, moves: true, movesRespelled: true},
