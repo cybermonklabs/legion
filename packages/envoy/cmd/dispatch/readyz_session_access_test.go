@@ -38,6 +38,13 @@ func (p *dispatchProcess) awaitRefused(t *testing.T, names ...string) {
 	testwait.Eventually(t, "/healthz to name what is refused", func() bool { return slices.Equal(p.refusedAccess(t), names) })
 }
 
+func (h *rightHub) dropPresenceBucket(t *testing.T) {
+	t.Helper()
+	if err := testnats.JetStreamContext(t, h.Admin(t)).DeleteKeyValue(native.PresenceBucket); err != nil {
+		t.Fatalf("drop the bucket of the presence records: %v", err)
+	}
+}
+
 func (h *rightHub) makePresenceBucket(t *testing.T) {
 	t.Helper()
 	testnats.CreateKeyValueOn(t, h.Admin(t), &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
@@ -56,7 +63,6 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 3)
 		hub := startRightHub(t, noSessionReplies)
-		hub.makePresenceBucket(t)
 		rooms := start(t, hub, "rooms")
 		waitReadyz(t, rooms)
 		if refused := rooms.refusedAccess(t); len(refused) != 0 {
@@ -80,7 +86,6 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 	t.Run("no right to the presence records", func(t *testing.T) {
 		t.Parallel()
 		hub := startRightHub(t, noPresenceReads)
-		hub.makePresenceBucket(t)
 		worker := start(t, hub, "worker")
 		waitReadyz(t, worker, sessionPresence)
 		worker.awaitLoggedLine(t, lineOf(sessionPresence))
@@ -91,6 +96,7 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 	t.Run("no presence bucket", func(t *testing.T) {
 		t.Parallel()
 		hub := startRightHub(t, everyRight)
+		hub.dropPresenceBucket(t)
 		worker := start(t, hub, "worker")
 		waitReadyz(t, worker, sessionPresence)
 		worker.awaitLoggedLine(t, lineOf(sessionPresence))
@@ -111,7 +117,6 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 		t.Run(name+" refused after it was given", func(t *testing.T) {
 			t.Parallel()
 			hub := startRightHub(t, everyRight)
-			hub.makePresenceBucket(t)
 			web := start(t, hub, "api")
 			waitReadyz(t, web)
 			readSessions := func() { _, _ = web.tryCall(http.MethodGet, "/api/v1/agents", "", http.StatusOK) }

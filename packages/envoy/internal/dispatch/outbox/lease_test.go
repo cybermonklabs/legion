@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -22,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -1012,6 +1015,55 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 		return working.outbox.Publishing() && publishedAt(t, database, event.ID) != nil
 	})
 	requireNoTakeBackWhileSilent(t, recorder, silent, working, probes)
+}
+
+type heldHolderReads struct {
+	reached chan struct{}
+	ended   chan error
+}
+
+func (h heldHolderReads) Holder(ctx context.Context, _ string) (envoy.RoleHolder, error) {
+	h.reached <- struct{}{}
+	<-ctx.Done()
+	h.ended <- ctx.Err()
+	return envoy.RoleHolder{}, ctx.Err()
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAnOutboxWhoseNATSGoesSilentWhileABatchAsksForAHolderReleasesThePublisher(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	proxy := testnats.StartProxy(t, url)
+	database := storetest.Open(t)
+	fake := clocktest.New(time.Time{})
+	probes := &probeClock{Clock: fake, fake: fake}
+	holders := heldHolderReads{reached: make(chan struct{}, 1), ended: make(chan error, 1)}
+	silent := startProcessWith(t, "silent", database, proxy.URL(), &sendCounter{}, func(_ *envoybustest.Client, deps *Deps) {
+		deps.RoleHolders, deps.Sessions = holders, envoytest.New(t).Directory(fake, nil)
+	}, probes.setOutboxWithHoldClock(t), envoybustest.WithWindowClock(probes))
+	waitFor(t, "the process taking the publisher hold", silent.outbox.Publishing)
+
+	routedEvent(t, database, silent.broker, "T-1", "planner", model.Actor{Kind: "user", ID: "alice"})
+	testwait.Receive(t, "the batch asking who holds the role", holders.reached)
+	proxy.Freeze()
+	t.Cleanup(proxy.Restore)
+	due := fake.Now().Add(probeTimeout)
+	fake.AwaitArmedAt(t, "the scan's probe beside its batch", due)
+	crossDeadline(fake, due, func() {
+		if silent.outbox.hold.Load() == nil {
+			t.Fatal("the process released the publisher hold before the scan's probe was due")
+		}
+	})
+	waitFor(t, "the scan's probe waiting for its flush", func() bool { return probes.flushingSince(due) })
+	fake.AwaitArmedAt(t, "the end of the scan's probe", due.Add(probeTimeout))
+	fake.Set(due.Add(probeTimeout))
+	if err := testwait.Receive(t, "the question for the holder ending with the scan", holders.ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the question for the role's holder ended with %v, want the scan to cancel it", err)
+	}
+	waitFor(t, "the process releasing the publisher hold", func() bool { return silent.outbox.hold.Load() == nil })
+	requireReleasedForNATSLost(t, recorder, silent)
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).

@@ -245,8 +245,8 @@ func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
 			startClock := clocktest.New(time.Now())
 			starting := time.Now()
 			state, _ := startWithOutboxOn(t, startClock, urls...)
-			if took, within := time.Since(starting), 2*try+natsAccessStartWait; took >= within {
-				t.Errorf("the start's own connections returned %s after it began, want less than %s: one first try and the wait for the rights", took.Round(time.Millisecond), within)
+			if took, waits := time.Since(starting), time.Duration(row.servers)*try+startStreamCheck+natsAccessStartWait; took >= waits+try {
+				t.Errorf("the start's own connections returned %s after it began, want less than %s and one more try: a first try at each address, the wait for the stream and the one for the rights", took.Round(time.Millisecond), waits)
 			}
 			if !row.beforeStart {
 				freeze()

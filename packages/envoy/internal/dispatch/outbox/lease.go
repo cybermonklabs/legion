@@ -622,12 +622,12 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 
 // serve scans while this process holds hold: once at once, then on each wake, while the NATS
 // client is connected. A scan runs its batches side by side and returns only once every one of
-// them has, so serve answers a lost hold, a disconnection or ctx's end between scans and never
-// while a batch is still sending. It returns why it stopped: ctx ended, the hold was lost or its
+// them has, so serve answers a lost hold or ctx's end between scans and never while a batch is
+// still sending. It returns why it stopped: ctx ended, the hold was lost or its
 // deadline had passed when a scan was to start a batch or write a send of one, or NATS was lost -
 // down for natsLossGrace without a break and still down when the grace ends, a batch's sends failed
-// for the connection and a probe of that connection failed too, or the expiry pass's probe of its
-// connection failed.
+// for the connection and a probe of that connection failed too, a probe beside a scan's batches
+// failed, or the expiry pass's probe of its connection failed.
 //
 // After each scan comes the expiry pass (passKeptExpiries), under the same hold and fenced
 // by it as the scan's batches are: it reads the listeners' notices of the copies the outbox kept
@@ -774,7 +774,9 @@ type scanEnd struct {
 // statement failed also end the batches still running (their context), so a hold that must go to
 // another process is not held by a send waiting out a connection that will not come back; each
 // stops its window there, records what NATS answered before that stop, settles every other send
-// that went out lost and releases it, whatever answer comes after. It returns why it stopped, once
+// that went out lost and releases it, whatever answer comes after. So does a failed probe of the
+// connection, which goes out after each probeTimeout that the batches run, since a batch waits for
+// answers to its questions about roles and sessions over that same NATS. It returns why it stopped, once
 // every batch it started has returned, each fenced by the hold's deadline itself, and, where a
 // batch's own failure ended it, once every probe that the others left unanswered has answered or
 // one of them finds NATS lost (probeFails). A wake it took and did not use is given back
@@ -798,6 +800,10 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	var end scanEnd
 	var unansweredProbes []*lateProbe
 	inflight, due, stop, missed := 0, true, false, false
+	probeDue := o.clock.NewTimer(probeTimeout)
+	defer probeDue.Stop()
+	var probe <-chan error
+	var changed <-chan struct{}
 	for {
 		if due && !stop && inflight < concurrentBatches {
 			due = false
@@ -837,6 +843,20 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 		select {
 		case <-o.wake:
 			due = true
+		case <-probeDue.C():
+			changed = o.deps.Publisher.ConnectionChanged()
+			probe = probeInBackground(o.deps.Publisher.WindowUntil(nil))
+		case err := <-probe:
+			probe = nil
+			if err == nil || connectionReplaced(changed) && o.deps.Publisher.Connected() {
+				probeDue.Reset(probeTimeout)
+				continue
+			}
+			if !end.natsLost {
+				slog.Error("dispatch outbox: the connection of a scan's batches does not answer, so the scan ends them", "instance", o.instance, "error", err)
+			}
+			end.natsLost, stop = true, true
+			endBatches()
 		case ran := <-done:
 			inflight--
 			batch := ran.batch
