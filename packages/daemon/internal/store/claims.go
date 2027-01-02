@@ -79,8 +79,8 @@ const claimColumnsTail = `, c.session,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-// claimColumns adds the GitHub role columns of 20261231174305_delivery_github_role and
-// 20261231174306_github_role_ends, and the columns of later claims migrations, to claimColumnsHead,
+// claimColumns adds the GitHub role columns of 20270101231032_delivery_github_role and
+// 20270101231033_github_role_ends, and the columns of other recent claims migrations, to claimColumnsHead,
 // claimOperatorTree and claimColumnsTail. claimColumnsStored reads a database from before those
 // migrations with a constant in place of each absent column, in this order.
 const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail +

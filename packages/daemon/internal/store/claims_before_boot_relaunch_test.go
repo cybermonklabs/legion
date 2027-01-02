@@ -8,7 +8,7 @@ import (
 )
 
 // claimsBootRelaunchOwedVersion is the migration that adds claims.boot_relaunch_owed. LiveClaims reads a database from
-// before it through claimColumnsBeforeBootRelaunch, so that projection may name only the columns such a database holds.
+// before it through claimColumnsStored, so that projection may name only the columns such a database holds.
 const claimsBootRelaunchOwedVersion = 20261230195906
 
 func TestLiveClaimsReadsADatabaseFromBeforeTheBootRelaunchMark(t *testing.T) {
