@@ -197,8 +197,8 @@ type rig struct {
 	options      Options
 	tokens       *fakeTokens
 	leakCheckTag string
-	// answer, when set, answers a role launcher's start or stop in place of answerGeneration where
-	// it returns true, with the frames it returns.
+	// answer, when set, answers a role launcher's start, stop or workspace read in place of the
+	// rig's own answer where it returns true, with the frames it returns.
 	answer func(token claim.Token, command shimwire.Frame) ([]shimwire.Frame, bool)
 }
 
@@ -558,6 +558,14 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			case shimwire.LauncherRefreshGitHub:
 				_ = writer.WriteFrame(shimwire.LauncherRefreshGitHubResult{ID: frame.ID, OK: true})
 			case shimwire.WorkspaceWork:
+				if answer != nil {
+					if answers, answered := answer(claimToken, frame); answered {
+						for _, reply := range answers {
+							_ = writer.WriteFrame(reply)
+						}
+						continue
+					}
+				}
 				workspace.ID, workspace.OK, workspace.AllHeads = frame.ID, true, true
 				if workspace.Head == "" {
 					workspace.Head = testHead

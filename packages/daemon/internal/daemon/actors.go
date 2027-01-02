@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // actorReplayBound bounds the finish of each transition an earlier daemon recorded, at the actor runtime's build.
@@ -38,6 +40,7 @@ type actorReads struct {
 	verifier  *actortoken.Verifier
 	start     actorstart.Input
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
+	gitCA     []byte          // the git origin's CA bundle from the launch secrets, which the reader of origin's refs trusts
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -132,6 +135,7 @@ type actorFactory struct {
 	ownJob      *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
 	serving     func(ghrepo.Repository) ghrepo.Repository
 	tokens      actors.ProvisionTokens
+	originTips  workspace.OriginTips
 	githubAPI   string
 	leakCheck   actors.LeakCheckReader
 	served      func(ghrepo.Repository) bool
@@ -181,7 +185,9 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	}()
 	f.roleApps = roleApps
 	if apps != nil {
-		f.tokens = newImplementTokens(apps, f.serving)
+		if err := f.implementLeases(apps); err != nil {
+			return nil, err
+		}
 		f.leakCheck = leakCheckSource(apps, f.githubAPI, f.cfg.LeakCheck)
 		renames := f.cfg.RepositoryRenames
 		f.github = actorGitHub{
@@ -203,6 +209,19 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	// transition left is logged, and the actor's next step finishes it.
 	_ = rt.ReplayTransitions(ctx, actorReplayBound)
 	return rt, nil
+}
+
+// implementLeases gives the runtime what the implement App's read leases serve, as the Agent
+// Sandbox runtime's implementLeases does: the token each issue actor's workspace provision clones
+// with, and the reader of origin's refs, with which a workspace read leaves out what origin holds.
+func (f *actorFactory) implementLeases(apps appauth.Tokens) error {
+	tokens := newImplementTokens(apps, f.serving)
+	originTips, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: f.cfg.GitOrigin.Base}, f.reads.gitCA, tokens.Token)
+	if err != nil {
+		return fmt.Errorf("the reader of origin's refs: %w", err)
+	}
+	f.tokens, f.originTips = tokens, originTips
+	return nil
 }
 
 // runtime is the actor runtime over the Agent Substrate client and the daemon's store.
@@ -228,6 +247,7 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		ProbeInterval:     f.cfg.ProbeInterval,
 		Log:               f.log,
 		Tokens:            f.tokens,
+		OriginTips:        f.originTips,
 		LeakCheck:         f.leakCheck,
 		GitHub:            f.github,
 		RepositoryRenames: f.cfg.RepositoryRenames,

@@ -157,6 +157,9 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		r.sandbox.opts.GitBaseURL = cfg.GitOrigin.Base
 	case config.RuntimeActors:
 		r.actors, err = readActors(cfg)
+		if ca := r.secrets[workspace.GitOriginCASecret]; ca != "" {
+			r.actors.gitCA = []byte(ca)
+		}
 	default:
 		err = fmt.Errorf("runtime %q is none of tmux, kubernetes and actors", cfg.Runtime.Name)
 	}

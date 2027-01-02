@@ -254,7 +254,7 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 }
 
 // PodWorkspaceWork reads the issue's workspace, with every head, through a ready role launcher of
-// its actor.
+// its actor, and leaves out the commits origin holds (leaveOutOriginHeld).
 func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	owner, ok, err := r.owners.Live(ctx, OwnerIssue, issue)
 	switch {
@@ -263,6 +263,17 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHead
 	case !ok || owner.UID == "":
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the issue has no actor", issue)
 	}
+	work, err := r.readWorkspace(ctx, issue, owner, mergedHeads)
+	if err != nil {
+		return work, err
+	}
+	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.readWorkspace(ctx, issue, owner, heads)
+	}), nil
+}
+
+// readWorkspace is one read of the issue's workspace in the owner's actor, with mergedHeads.
+func (r *Runtime) readWorkspace(ctx context.Context, issue string, owner Owner, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: owner.UID}
 	session := r.readySession(issue, owner.UID)
 	if session == nil {
