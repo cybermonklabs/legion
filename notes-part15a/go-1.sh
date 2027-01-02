@@ -1,0 +1,2 @@
+N=packages/envoy/internal/cipher/natscallout
+bash /legion/scratch/tmp/impl/part15a/run.sh 1 f1a3374a5fa6de165ae1bf6a671398709639455c "steps 1 and 2, the login with two sets of keys" --bazel //$N:natscallout_login_keys_test --bazel //$N:natscallout_test --bazel //packages/envoy/cmd/cipherd:cipherd_test --bazel //packages/envoy/scripts:airlock_mutants_apply_test --bazel //:gazelle_test --bazel //:changelog_fragments_test --bazel //scripts:bun_test_semantic_line_breaks_guides
