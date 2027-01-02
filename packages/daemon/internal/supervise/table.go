@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -2359,9 +2360,20 @@ func deliverLater(m *Machine, ctx context.Context, ev Event) error {
 	return m.queue(ctx, ev.(RequestDeliver))
 }
 
+var deliveringMachines sync.Map
+
 func deliverNow(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.queue(ctx, ev.(RequestDeliver)); err != nil {
 		return err
+	}
+	busy := false
+	deliveringMachines.Store(m, m.claim.Issue)
+	deliveringMachines.Range(func(other, issue any) bool {
+		busy = other != m && issue == m.claim.Issue && other.(*Machine).View().State == StateWorking
+		return !busy
+	})
+	if busy {
+		return nil
 	}
 	return m.sendPending(ctx)
 }
