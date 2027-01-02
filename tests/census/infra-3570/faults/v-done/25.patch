@@ -1,5 +1,5 @@
 Fault: Dispatch does not take a confirmed inclusion of the reported commit in the protected merge as delivery, so a confirmed delivery does not close.
-Expect: the close answered 409 \{[^\n]*#close_delivery_missing[\s\S]*want 200
+Expect: the close answered 409 \{[^\n]*#close_delivery_missing[\s\S]*want 200|the architect's close of LEGION-6, whose report [0-9a-f]+ is an earlier commit of the merged head [0-9a-f]+, answered .*code:CLOSE_DELIVERY_MISSING\}\], want closed
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
 index 426c680b647c..a8a921ac4bd3 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go

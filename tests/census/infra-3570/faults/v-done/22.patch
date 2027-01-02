@@ -1,5 +1,5 @@
 Fault: The daemon drops a fail recorded after the verified close of a root instead of keeping it for the next authorized start.
-Expect: LEGION-1 keeps the defects \[\], want the open fail .* for its next authorized start
+Expect: LEGION-1 keeps the defects \[\], want the open fail .* for its next authorized start|the closed root LEGION-1 keeps defects \[\], want the open failure [0-9a-f-]+ of code-on-main at [0-9a-f]+ kept for its next start
 diff --git a/packages/daemon/internal/workflow/closed_check_failed.go b/packages/daemon/internal/workflow/closed_check_failed.go
 index bbaa1f14c6a3..0a89a2930eba 100644
 --- a/packages/daemon/internal/workflow/closed_check_failed.go

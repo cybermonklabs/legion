@@ -1,5 +1,5 @@
 Fault: Dispatch leaves an open pull request of the issue out of the close basis, so the open next change no longer holds the close.
-Expect: want 409 CLOSE_PULL_REQUEST_OPEN, outcome refused, with a reason
+Expect: want 409 CLOSE_PULL_REQUEST_OPEN, outcome refused, with a reason|with both passes standing the close of LEGION-1 answered \["CLOSE_CHECK_PENDING" "CLOSE_DELIVERY_MISSING"\] with blockers \[\{Rule:CLOSE_DELIVERY_MISSING
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
 index c7d044c19ae..92f0aceb689 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go

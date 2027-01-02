@@ -1,5 +1,5 @@
 Fault: A further trigger with the same outstanding list queues a second notice, because the daemon marks each read apart instead of by the list it sends.
-Expect: mailbox after same-outstanding-list has 1 notices \["acme/widgets#42 at [0-9a-f]+ still needs a passing result for merge-storage."\], want 0 notices \[\]
+Expect: mailbox after same-outstanding-list has 1 notices \["acme/widgets#42 at [0-9a-f]+ still needs a passing result for merge-storage."\], want 0 notices \[\]|another pass with the same outstanding list sent the architect of LEGION-2 \["acme/widgets#44 at [0-9a-f]+ still needs a passing result for storage-on-main\."\], want
 diff --git a/packages/daemon/internal/daemon/notice_routing.go b/packages/daemon/internal/daemon/notice_routing.go
 index 5cd3f0082f5a..b374f74da32a 100644
 --- a/packages/daemon/internal/daemon/notice_routing.go

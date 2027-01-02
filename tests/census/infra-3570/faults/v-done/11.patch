@@ -1,5 +1,5 @@
 Fault: When a retained production verification run ends, the daemon queues no outstanding-checks notice for the architect.
-Expect: mailbox after retained-production-ended has 0 notices \[\], want 1 notices \["acme/widgets#43 at [0-9a-f]+ still needs a passing result for merge-storage."\]
+Expect: mailbox after retained-production-ended has 0 notices \[\], want 1 notices \["acme/widgets#43 at [0-9a-f]+ still needs a passing result for merge-storage."\]|after the retained production run of acme/widgets#45 ended the architect of LEGION-2 received \[\], want exactly \["acme/widgets#45 at [0-9a-f]+ still needs a passing
 diff --git a/packages/daemon/internal/workflow/check.go b/packages/daemon/internal/workflow/check.go
 index c13f0cdc6cf2..fa630db9d9a6 100644
 --- a/packages/daemon/internal/workflow/check.go

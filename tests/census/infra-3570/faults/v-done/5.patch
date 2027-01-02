@@ -1,5 +1,5 @@
 Fault: The daemon addresses the notice of a refused settled close to the controller instead of the issue's architect.
-Expect: queued notice close-refused controller for LEGION-1, reason "Dispatch did not close LEGION-1 .*want a close-refused notice for the architect of LEGION-1
+Expect: queued notice close-refused controller for LEGION-1, reason "Dispatch did not close LEGION-1 .*want a close-refused notice for the architect of LEGION-1|withdrawn-pass: the architect of LEGION-3 received close-refused notices \["Dispatch did not close LEGION-3 after its selected tasks finished\.
 diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
 index d7a27814f84..bf8ee31fe54 100644
 --- a/packages/daemon/internal/daemon/task_reconcile.go

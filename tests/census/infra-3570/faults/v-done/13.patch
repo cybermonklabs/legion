@@ -1,5 +1,5 @@
 Fault: The daemon queues the outstanding-checks notice only while a close request stands, so an architect who requested no close is told nothing.
-Expect: mailbox after first-pass has 0 notices \[\], want 1 notices \["acme/widgets#42 at [0-9a-f]+ still needs a passing result for merge-storage."\]
+Expect: mailbox after first-pass has 0 notices \[\], want 1 notices \["acme/widgets#42 at [0-9a-f]+ still needs a passing result for merge-storage."\]|after the architect's signed pass of smoke-on-main the architect of LEGION-2 received \[\], want exactly \["acme/widgets#44 at [0-9a-f]+ still needs a passing result for
 diff --git a/packages/daemon/internal/daemon/notice_routing.go b/packages/daemon/internal/daemon/notice_routing.go
 index 5cd3f0082f5a..aee59471c5f2 100644
 --- a/packages/daemon/internal/daemon/notice_routing.go
