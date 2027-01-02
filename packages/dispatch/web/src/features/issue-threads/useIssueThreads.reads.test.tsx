@@ -3561,13 +3561,14 @@ test("a reader who leaves after a failed refresh and a loaded older page, and co
     const line = await screen.findByRole("alert");
     expect(line.textContent).toContain("Couldn't refresh this issue's threads.");
 
+    const retry = await inside(line).findByRole("button", { name: "Retry" });
     first = Promise.withResolvers<CommentThreadPage>();
     first.resolve({
       before: CURSOR,
       remaining: 1,
       threads: [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
     });
-    act(() => inside(line).getByRole("button", { name: "Retry" }).click());
+    act(() => retry.click());
     await rowDrawn("reply:c-5");
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   } finally {

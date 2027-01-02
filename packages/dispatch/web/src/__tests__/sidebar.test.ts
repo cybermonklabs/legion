@@ -479,10 +479,15 @@ test.each([
         kept.focus();
         await frameAndTasks();
       });
-      for (const ending of [noAnswer(), refusal()]) {
+      const retries = () => within(region).queryAllByRole("button", { name: `Retry ${words}` });
+      for (const [ending, offered] of [
+        [refusal(), 0],
+        [noAnswer(), 1],
+      ] as const) {
         sidebar[method].mockRejectedValue(ending);
         await readAgain();
         expect(within(region).getByRole("alert")).toHaveTextContent(`Could not refresh ${words}.`);
+        expect(retries()).toHaveLength(offered);
         expect(kept).toHaveFocus();
       }
 

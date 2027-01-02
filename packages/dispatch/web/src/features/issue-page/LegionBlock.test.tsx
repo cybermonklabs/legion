@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { LegionIssueResponse, LegionIssueState } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -13,6 +13,7 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import { LegionBlock } from "./LegionBlock";
 import { NoTooltips } from "./NoTooltips";
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
@@ -62,7 +63,7 @@ function answerOf(state: Partial<LegionIssueState> = {}): LegionIssueResponse {
 }
 
 function renderBlock(): void {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
   render(
     <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
@@ -130,6 +131,8 @@ test("Q3: Retry subscribes again, and the block draws the answer", async () => {
   ).findByRole("button", { name: CONTROL_LABELS.retry });
   await userEvent.click(retry);
   await waitFor(() => expect(legionSubscribes(socket)).toBe(2));
+  expect(retry).toHaveTextContent("Retrying…");
+  expect(retry).toHaveFocus();
   const again = socket.subscribed("legion_issue").sub;
   expect(again).not.toBe(sub);
   act(() => socket.receive(snapshotFrame(again, answerOf())));

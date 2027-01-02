@@ -118,7 +118,7 @@ export function answerDoneReads(
   const broken = (status = 503) => Response.json({ code: "BROKEN", error: "broken" }, { status });
   const refusal = (params: URLSearchParams) => {
     if (params.get("project") !== CORE.key) return undefined;
-    if (server.failing) return broken(server.failing === "refused" ? 400 : 401);
+    if (server.failing) return broken(server.failing === "refused" ? 400 : undefined);
     return typeof server.access === "object"
       ? Response.json({ code: "PROJECT_NOT_FOUND", error: "no" }, { status: server.access.status })
       : undefined;
