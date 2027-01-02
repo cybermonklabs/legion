@@ -16,6 +16,9 @@ import (
 )
 
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
+	if err := r.settleVersionWords(ctx); err != nil {
+		return err
+	}
 	if err := r.settleSearchItems(ctx); err != nil {
 		return err
 	}
@@ -92,6 +95,18 @@ func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 			closedWithOpen, openWithWithdrawn)
 	}
 	return nil
+}
+
+func (r *seedRun) settleVersionWords(ctx context.Context) error {
+	for {
+		filled, err := r.database.FillVersionWords(ctx)
+		if err != nil {
+			return fmt.Errorf("settle the document versions without search words: %w", err)
+		}
+		if filled.ID == "" {
+			return nil
+		}
+	}
 }
 
 func (r *seedRun) settleSearchItems(ctx context.Context) error {
