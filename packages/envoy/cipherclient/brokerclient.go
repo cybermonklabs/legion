@@ -110,7 +110,7 @@ func NewGitHubRepositoryTarget(repository string) (GitHubRepositoryTarget, error
 
 func IsPolicyStale(status int, code string) bool { return internal.IsPolicyStale(status, code) }
 
-func NewPolicyRetry() PolicyRetry { return internal.NewPolicyRetry() }
+func NewPolicyRetry(getenv func(string) string) PolicyRetry { return internal.NewPolicyRetry(getenv) }
 
 // Unanswered reports a failed call in which nobody decided: no answer came, or one with the status
 // of an outage. A refusal is none, and neither is a certificate that the caller does not trust.

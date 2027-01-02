@@ -52,7 +52,7 @@ func (r *recordReader) roleChainContinuation() string {
 	if r.failed() != nil || isJSONNull(r.fields["continuation"]) {
 		return ""
 	}
-	return r.matching("continuation", roleChainContinuationPattern.MatchString, "a continuation")
+	return r.matching("continuation", roleChainContinuationPattern().MatchString, "a continuation")
 }
 
 func appendRoleChainContinuation(out []byte, continuation string) []byte {

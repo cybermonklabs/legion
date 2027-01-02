@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "listenerclienttest",
+    srcs = [
+        "broker.go",
+        "cases.go",
+        "server.go",
+        "transport.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/listenerclient/listenerclienttest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+    ],
+)

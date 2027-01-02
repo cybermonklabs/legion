@@ -257,7 +257,7 @@ func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
 	})
 	iam, _ := accountIAM(t)
 	externalAccountFile(t, sts, "https://iamcredentials.googleapis.com")
-	source, _, err := externalAccountFor(testAudience)
+	source, _, err := externalAccountFor(testAudience, os.Getenv)
 	if err != nil {
 		t.Fatal(err)
 	}

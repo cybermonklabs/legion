@@ -42,14 +42,14 @@ func (a ContextAuthority) BindingGeneration() uint64 { return a.bindingGeneratio
 func (a ContextAuthority) OnBehalfOf() string { return a.onBehalfOf }
 
 func ValidContextOwner(owner string) bool {
-	return contextOwnerPattern.MatchString(owner)
+	return contextOwnerPattern().MatchString(owner)
 }
 
 var onBehalfOfRule = "1 to " + strconv.Itoa(TokenAnswerOnBehalfOfMaxBytes) + " bytes of visible ASCII"
 
 // ValidOnBehalfOf reports whether text has the form of who stands behind a session or a service.
 func ValidOnBehalfOf(text string) bool {
-	return len(text) <= TokenAnswerOnBehalfOfMaxBytes && visibleASCII.MatchString(text)
+	return len(text) <= TokenAnswerOnBehalfOfMaxBytes && visibleASCII().MatchString(text)
 }
 
 func ContextID(sid string, a ContextAuthority) (string, error) {

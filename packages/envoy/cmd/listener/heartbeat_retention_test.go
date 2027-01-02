@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (c *clockedCase) interestPass(t *testing.T) store.InterestSweep {
@@ -86,7 +87,7 @@ func (c *clockedCase) claimReplacing(t *testing.T, s *causeSession, role string,
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("%s's claim of %s naming %s was answered %d %s, want 200", s.id, role, replaced.id, recorder.Code, recorder.Body.String())
 	}
-	var answer roleSetResponse
+	var answer listenerwire.RoleSetResponse
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the claim's answer %s: %v", recorder.Body.String(), err)
 	}

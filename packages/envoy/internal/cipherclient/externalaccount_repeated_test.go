@@ -110,7 +110,7 @@ func TestAMachineCredentialsFileThatRepeatsAKeyIsAnError(t *testing.T) {
 	}
 	rewrite(t, path, strings.Replace(string(data), `{`, `{"Type":"external_account",`, 1))
 	metadata := startDetectMetadata(t)
-	source, _, err := DetectMachineIdentity(context.Background(), testAudience)
+	source, _, err := DetectMachineIdentity(context.Background(), testAudience, os.Getenv)
 	if err == nil || source != nil || !strings.Contains(err.Error(), credentialsFileVar+" names repeats a key") || strings.Contains(err.Error(), path) {
 		t.Fatalf("DetectMachineIdentity = %#v, %v; want an error that the file repeats a key, naming %s and not its path", source, err, credentialsFileVar)
 	}
@@ -184,7 +184,7 @@ func TestAGcloudFileWithHeadersThatDifferInCaseMints(t *testing.T) {
 	impersonation, impersonated := impersonationStandIn(t)
 	iam, _ := accountIAM(t)
 	t.Setenv(credentialsFileVar, path)
-	source, reason, err := externalAccountFor(testAudience)
+	source, reason, err := externalAccountFor(testAudience, os.Getenv)
 	if err != nil || source == nil {
 		t.Fatalf("externalAccountFor = %v, %q, %v; want the file's identity", source, reason, err)
 	}

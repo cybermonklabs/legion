@@ -173,7 +173,7 @@ func ParseNatsTimeStamp(value string) (time.Time, bool) {
 }
 
 func ValidStreamID(value string) bool {
-	return streamIDPattern.MatchString(value)
+	return streamIDPattern().MatchString(value)
 }
 
 func ValidGapContextHeader(value string) bool {
@@ -193,7 +193,7 @@ func validOriginSubject(value string) bool {
 }
 
 func validOriginProject(value string) bool {
-	return value == "" || projectKeyPattern.MatchString(value)
+	return value == "" || projectKeyPattern().MatchString(value)
 }
 
 func isRoleMailboxSubject(subject string) bool {

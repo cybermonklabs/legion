@@ -209,7 +209,7 @@ func metadataSource(t *testing.T, token string) Source {
 	const audience = "example-machine-audience"
 	server := newStubMetadata(t, audience, token)
 	t.Setenv("GCE_METADATA_HOST", server)
-	return NewMetadataIdentity(audience)
+	return NewMetadataIdentity(audience, os.Getenv)
 }
 
 func actionsSource(t *testing.T, token string) Source {

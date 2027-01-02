@@ -141,7 +141,7 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 	d, now := stalledSessionsRig(t)
 	plain, asDispatch := listenerClients(t, v1Routes(t, d), "roles-and-sessions.json")
 
-	if rows, err := asDispatch.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true}); err != nil || len(rows) != 0 {
+	if rows, err := asDispatch.Sessions(t.Context(), listenerwire.SessionsQuery{IncludeUnresponsive: true}); err != nil || len(rows) != 0 {
 		t.Fatalf("listenerwire's sessions of a listener that holds none = %+v, %v, want an empty list", rows, err)
 	}
 
@@ -204,13 +204,13 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 		for _, read := range []struct {
 			name   string
 			client *listenerclient.Client
-			query  listenerclient.SessionsQuery
+			query  listenerwire.SessionsQuery
 			want   []string
 		}{
-			{"asked for the live ones", plain, listenerclient.SessionsQuery{}, both[:1]},
-			{"asked for both", asDispatch, listenerclient.SessionsQuery{Unresponsive: true}, both},
-			{"asked by id for one", plain, listenerclient.SessionsQuery{IDs: ids[2:], Unresponsive: true}, both[1:]},
-			{"asked by id for all", asDispatch, listenerclient.SessionsQuery{IDs: ids, Unresponsive: true}, both},
+			{"asked for the live ones", plain, listenerwire.SessionsQuery{}, both[:1]},
+			{"asked for both", asDispatch, listenerwire.SessionsQuery{IncludeUnresponsive: true}, both},
+			{"asked by id for one", plain, listenerwire.SessionsQuery{IDs: ids[2:], IncludeUnresponsive: true}, both[1:]},
+			{"asked by id for all", asDispatch, listenerwire.SessionsQuery{IDs: ids, IncludeUnresponsive: true}, both},
 		} {
 			rows, err := read.client.Sessions(t.Context(), read.query)
 			if got := sessionStates(rows); err != nil || !slices.Equal(got, read.want) {
@@ -240,7 +240,7 @@ func TestTheListenersClientsReadItsRefillingLists(t *testing.T) {
 	})
 	_, asDispatch := listenerClients(t, rig.handler, "refilling-lists.json")
 
-	_, err := asDispatch.Sessions(t.Context(), listenerclient.SessionsQuery{Unresponsive: true})
+	_, err := asDispatch.Sessions(t.Context(), listenerwire.SessionsQuery{IncludeUnresponsive: true})
 	var refusal *listenerclient.Refusal
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable || refusal.Header.Get("Retry-After") != "5" {
 		t.Errorf("listenerwire's Sessions = %v, want a *Refusal of status 503 with Retry-After 5", err)

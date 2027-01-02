@@ -624,7 +624,6 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",

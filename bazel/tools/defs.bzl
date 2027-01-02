@@ -269,6 +269,7 @@ TOOLS = {
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "sqruff": struct(path = ["//bazel/tools:sqruff"]),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    "strace": struct(files = {"LEGION_STRACE": "//bazel/tools:strace"}),
     "tar": struct(path = ["@tar//:tar"]),
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),

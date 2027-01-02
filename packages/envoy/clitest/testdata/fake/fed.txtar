@@ -1,0 +1,36 @@
+# fake-fed holds each request since the mark to the output: fetch prints the answer, so the
+# answer's values are in stdout.
+fake-start socket AGENT_SOCKET unix
+fake-route socket POST /send sent.json
+fake-route socket GET /empty empty.route
+fetch socket POST /send one.json
+fake-fed socket stdout
+
+# fake-fed starts after the requests it already held; an answer with no value feeds nothing and
+# needs nothing.
+fetch socket GET /empty
+fake-fed socket stdout
+
+# fake-mark leaves out the requests before it: the request with no route is not held.
+fetch socket GET /nothing
+fake-mark socket
+fetch socket POST /send one.json
+fake-fed socket stdout
+
+# A route named after FILE is left out: the request with no route is not held.
+fetch socket GET /nothing
+fetch socket POST /send one.json
+fake-fed socket stdout GET /nothing
+
+# fake-idle counts the connections after the mark.
+fake-mark socket
+fake-idle socket
+
+-- sent.json --
+[{"body_file": "answer.json"}]
+-- answer.json --
+{"event_id":"e-100","n":12345,"ok":true}
+-- empty.route --
+[{"status": 204}]
+-- one.json --
+{"key":"k-1"}

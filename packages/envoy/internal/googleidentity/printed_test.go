@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -15,10 +16,10 @@ func TestNoCallPrintsAPartOfAHostThatCarriesACredential(t *testing.T) {
 	const secret = "hunter2pwMETA"
 	closed := testport.Refused(t)
 	calls := map[string]func() error{
-		"Token": func() error { _, err := Token(context.Background(), "example-audience"); return err },
-		"Probe": func() error { _, err := Probe(context.Background()); return err },
+		"Token": func() error { _, err := TokenWithEnv(context.Background(), "example-audience", os.Getenv); return err },
+		"Probe": func() error { _, err := ProbeWithEnv(context.Background(), os.Getenv); return err },
 		"AccessTokenSource": func() error {
-			_, err := AccessTokenSource().Token()
+			_, err := AccessTokenSourceWithEnv(os.Getenv).Token()
 			return err
 		},
 	}
@@ -55,7 +56,7 @@ func TestNoCallPrintsAPartOfAHostThatCarriesACredential(t *testing.T) {
 				t.Errorf("%s's error = %v, want one naming http://%s and the refused connection", name, err, closed)
 			}
 		}
-		if _, err := Probe(context.Background()); !errors.Is(err, ErrNoMetadataServer) {
+		if _, err := ProbeWithEnv(context.Background(), os.Getenv); !errors.Is(err, ErrNoMetadataServer) {
 			t.Errorf("Probe's error = %v, want ErrNoMetadataServer where nothing answered", err)
 		}
 	})
@@ -69,9 +70,9 @@ func TestAServerThatIsNotGooglesPrintsNoPartOfTheHost(t *testing.T) {
 	t.Cleanup(server.Close)
 	plain := strings.TrimPrefix(server.URL, "http://")
 	calls := map[string]func() error{
-		"Probe": func() error { _, err := Probe(context.Background()); return err },
+		"Probe": func() error { _, err := ProbeWithEnv(context.Background(), os.Getenv); return err },
 		"AccessTokenSource": func() error {
-			_, err := AccessTokenSource().Token()
+			_, err := AccessTokenSourceWithEnv(os.Getenv).Token()
 			return err
 		},
 	}

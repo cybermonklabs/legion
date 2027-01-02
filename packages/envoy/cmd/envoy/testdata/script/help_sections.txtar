@@ -1,0 +1,52 @@
+# c-contract-output part (1) for envoy. The help of each leaf has the sections of parent R6 in
+# order: Usage, Description, Arguments, Flags, Input, Output, Errors and exit codes, Authority and
+# Examples. Each flag line gives its type, its default and whether it is required, and a body flag
+# gives its file form. The topics environment, output and exit-codes exist, and exit-codes gives
+# each exit code of each command with its meaning. No help makes a request.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener ENVOY_URL
+
+envoy-exit 0 session list --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 session send --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 topic publish --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 session broadcast --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 role view --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 config view --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 config check --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 session view --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 topic follow --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 topic unfollow --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 topic list --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 inbox view --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+envoy-exit 0 role claim --help
+stdout '(?s)\nUsage:\n.*\nDescription:\n.*\nArguments:\n.*\nFlags:\n.*\nInput:\n.*\nOutput:\n.*\nErrors and exit codes:\n.*\nAuthority:\n.*\nExamples:\n'
+
+envoy-exit 0 session list --help
+stdout '(?m)^  --limit \(int, default "100", required false\)  Sessions in the one bounded answer'
+stdout '(?m)^  --json \(bool, default "false", required false\)  Print JSON$'
+envoy-exit 0 session send --help
+stdout '(?m)^  --message-file \(string, default "", required false\)  .* File form: PATH or - for stdin\.$'
+
+envoy-exit 0 help environment
+stdout '(?m)^Environment$'
+stdout '(?m)^  ENVOY_URL +Listener URL'
+envoy-exit 0 help output
+stdout '(?m)^Results go to stdout\. Notes and errors go to stderr\.$'
+envoy-exit 0 help exit-codes
+stdout '(?m)^envoy session send$'
+stdout '(?m)^  2  Invalid usage before any request$'
+stdout '(?m)^  75  The write may have landed\.'
+
+fake-idle listener
