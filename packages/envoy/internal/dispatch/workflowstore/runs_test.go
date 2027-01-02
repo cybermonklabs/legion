@@ -350,14 +350,21 @@ func TestIssuesRunsSendsAFixedNumberOfStatements(t *testing.T) {
 				report: &seededReport{launch: 1, decision: report.TaskPass, accepted: new(minute(2))}})
 		}
 	}
-	for _, read := range [][]string{keys[:1], keys} {
+	seedIssues(t, pool, "LEG", seededIssue{key: "LEG-5", status: "todo"})
+	node := implementer(uuid.NewString())
+	node.Issue = "LEG-5"
+	put(t, pool, startOf(node, minute(1)), minute(1))
+	for _, test := range []struct {
+		keys             []string
+		runs, statements int
+	}{{keys[:1], 2, 4}, {keys, 2, 4}, {[]string{"LEG-5"}, 1, 1}} {
 		counter := &statementCounter{Queryer: pool}
-		runs, err := IssuesRuns(t.Context(), counter, read, nil)
+		runs, err := IssuesRuns(t.Context(), counter, test.keys, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(runs) != len(read) || len(runs[read[0]]) != 2 || counter.statements != 4 {
-			t.Errorf("the read of %d issues sends %d statements and answers %v, want 4 and two runs for each", len(read), counter.statements, runs)
+		if len(runs) != len(test.keys) || len(runs[test.keys[0]]) != test.runs || counter.statements != test.statements {
+			t.Errorf("the read of %v sends %d statements and answers %v, want %d and %d runs for each", test.keys, counter.statements, runs, test.statements, test.runs)
 		}
 	}
 }

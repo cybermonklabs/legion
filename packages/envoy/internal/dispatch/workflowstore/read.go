@@ -337,39 +337,55 @@ func StepWrittenSince(issueKey, since string) string {
 				and t.from_kind = '` + KindStep + `' and t.asserted)`
 }
 
+const (
+	stepColumns = `t.to_id, n.id, n.attributes, n.made_by, n.made_at`
+	stepNodes   = `(workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id)`
+	stepsOfKeys = `t.to_kind = '` + KindIssue + `' and t.to_id = any($1) and t.kind = '` + RelationPartOf + `'
+			and t.from_kind = '` + KindStep + `' and t.asserted`
+)
+
 func readSteps(ctx context.Context, q store.Queryer, keys []string) (map[string][]Step, error) {
-	rows, err := q.Query(ctx, `
-		select t.to_id, n.id, n.attributes, n.made_by, n.made_at
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
-			and t.from_kind = '`+KindStep+`' and t.asserted
-	`, keys)
+	steps, _, err := scanSteps(ctx, q, `select false, `+stepColumns+` from `+stepNodes+` where `+stepsOfKeys, keys)
+	return steps, err
+}
+
+func readStepsBesideAttempts(ctx context.Context, q store.Queryer, keys []string) (steps map[string][]Step, attempted bool, err error) {
+	return scanSteps(ctx, q, `
+		select held.attempts, `+stepColumns+`
+		from (select exists (select from workflow_task_attempts where issue_key = any($1)) as attempts) held
+		left join `+stepNodes+` on `+stepsOfKeys, keys)
+}
+
+func scanSteps(ctx context.Context, q store.Queryer, statement string, keys []string) (steps map[string][]Step, attempted bool, err error) {
+	rows, err := q.Query(ctx, statement, keys)
 	if err != nil {
-		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
+		return nil, false, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 	}
 	defer rows.Close()
-	runs := map[string][]Step{}
+	steps = map[string][]Step{}
 	for rows.Next() {
-		var issue, id string
+		var issue, id *string
 		var attributes, madeBy []byte
-		var madeAt time.Time
-		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &madeAt); err != nil {
-			return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
+		var madeAt *time.Time
+		if err := rows.Scan(&attempted, &issue, &id, &attributes, &madeBy, &madeAt); err != nil {
+			return nil, false, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 		}
-		step, err := stepFrom(id, attributes, madeBy, madeAt)
+		if id == nil {
+			continue
+		}
+		step, err := stepFrom(*id, attributes, madeBy, *madeAt)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		runs[issue] = append(runs[issue], step)
+		steps[*issue] = append(steps[*issue], step)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
+		return nil, false, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 	}
-	for _, steps := range runs {
-		slices.SortFunc(steps, compareRuns)
+	for _, runs := range steps {
+		slices.SortFunc(runs, compareRuns)
 	}
-	return runs, nil
+	return steps, attempted, nil
 }
 
 //carry:part issue_plans.go
