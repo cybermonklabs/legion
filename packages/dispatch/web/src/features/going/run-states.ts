@@ -204,7 +204,11 @@ export function endWords(
         text: didSoFar === "" ? "Stopped · kept what it did" : `Stopped · ${didSoFar}`,
       };
     }
-    default:
+    case "done":
+    case "idle":
+    case "waiting":
+    case "working":
       return undefined;
   }
+  return undefined;
 }
