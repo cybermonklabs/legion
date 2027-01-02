@@ -41,6 +41,7 @@ import { ListMoreControl } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { isEditableTarget, type KeyBinding } from "../../hooks/keymap";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -528,6 +529,7 @@ function ThreadsOfIssue({
   const [box, boxRef] = useState<HTMLDivElement | null>(null);
   const width = useShownBoxWidth(box);
   const columns = holdsBothPanes(width) === true;
+  const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
   const mark = inboxEntryState(location.state);
   const record = openInLayout(named, columns, mark);
   const view = threadsViewOf(location.search);
