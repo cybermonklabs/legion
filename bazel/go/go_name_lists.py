@@ -34,11 +34,11 @@ refuses a test that two targets run:
    under its gotags, local_test_tags and race setting (compiled_sources, built_as), of its srcs,
    through each filegroup, and of each go_library its embed holds (source_walk), its internal and
    external test package alike. The graph prints a select() as the values of all its branches, so
-   one more query, of the target, those rules and the config_settings they depend on alone, reads
-   them with each select() kept (fuzz_sources). A select() other than the control one of
-   bazel/go/library.bzl, on a config_setting whose only setting is //bazel/control:library = the
-   rule itself (control_default), a select() in the binary's tags or race or in the args, data or
-   env by which the target runs it, a pure, msan, goos or goarch other than the listing's, a
+   the query that reads what a target runs (below) reads the binary, those rules and the
+   config_settings they depend on with each select() kept too (fuzz_reach, fuzz_sources). A select()
+   other than the control one of bazel/go/library.bzl, on a config_setting whose only setting is
+   //bazel/control:library = the rule itself (control_default), a select() the build's settings
+   decide in the binary's tags or race, a pure, msan, goos or goarch other than the listing's, a
    filegroup that gives an output group, a generated file, a rule other than a filegroup or
    go_library, a label no query can quote (quoted) or a query that gives no answer leaves the
    files unread, which is a problem of the target. A `-test.list` lists names and runs nothing, so
@@ -70,11 +70,23 @@ go_test_binary and by-hand sh_binary of //packages/... and //tools/... (go_test_
 the one answer every graph check reads (bazel_patterns.RuleGraph.load): bazel/test-inventory.sh,
 which the ci job runs on each pull request and merge-bot staging push, names through --rules FILE
 the answer its own graph checks read. Without --rules, or where FILE does not exist yet, it asks
-Bazel. A go_test tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
+Bazel for it. A go_test tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
 packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs.
 A by-hand sh_binary owns the untagged binary its data holds too. Each public entry point is read
 as its binary's package, race, gotags and sources with the effective arguments it passes. A shell
 service test holds no inner Go test, so it is no target here either.
+
+The graph prints a select() in a list as the values of all its branches, one after another, so the
+args it shows give every word some build passes, but a flag of one branch can be hidden by a later
+branch's. So each target whose args give a word that names a selector (gives_selector: a flag of
+READ_FLAGS with one dash or two and any value, empty too, or a wrapper's --test or --tagged), and
+each fuzz target, is read again by one more query, which keeps each select() (scoped_answer) and
+which Bazel runs with --rules too. A select() the build's settings decide in its args, or in the
+srcs, data, env, service or test by which it reaches its binary (GoTest.route, route_problem),
+leaves this check unable to tell what it runs, and it checks no target of its package, as for a
+Make variable in a target's args (make_variables), which Bazel expands from the build's settings.
+A select() of //conditions:default alone, which Bazel makes of a plain value beside a select(), is
+that value (conditional, unselected).
 
 One hole needs no rule here, since the targets cannot make it: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -867,7 +879,9 @@ class GoTest(NamedTuple):
     """A public Go test run: its binary's package, effective arguments, race setting, wrapper
     tag, gotags and sources, its srcs as the graph prints them. opt_in marks a by-hand entry point,
     and a target tagged ci-excluded: CI runs neither. A tagged wrapper runs only the tests its tag
-    adds. binary is the label of the go_test or go_test_binary that builds it."""
+    adds. binary is the label of the go_test or go_test_binary that builds it. route names each
+    (rule, attribute) that decides what the target runs: its args, and the srcs, data, env, service
+    and test by which a wrapper or a service reaches the binary (route_problem)."""
 
     package: str
     args: list
@@ -877,6 +891,7 @@ class GoTest(NamedTuple):
     sources: tuple = ()
     opt_in: bool = False
     binary: str | None = None
+    route: tuple = ()
 
 
 def absolute(label: str, package: str) -> str:
@@ -988,7 +1003,7 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
             if "ci-inner" in tags or label in held_by_hand:
                 inners[label] = test
             else:
-                tests[label] = test._replace(args=target_args(label, test.args))
+                tests[label] = test._replace(args=target_args(label, test.args), route=((label, "args"),))
         elif rule.get("ruleClass") in ("service_test", "timed_service_test", "service_test_binary"):
             kind = rule["ruleClass"]
             for attr in ("test", "service"):
@@ -1025,11 +1040,12 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
                             "so what it passes the inner cannot be read: name the inner once, ahead of the "
                             "inner's arguments")
             continue
+        route = tuple((label, name) for name in ("args", "srcs", "data", "env"))
         if in_env is not None:
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
             inner = inners[in_env]
-            tests[label] = inner._replace(args=args)
+            tests[label] = inner._replace(args=args, route=route)
             continue
         at, inner_label = named[0]
         inner = inners[inner_label]
@@ -1037,7 +1053,7 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
         tag = None
         if "--tagged" in before and before.index("--tagged") + 2 < len(before):
             tag = before[before.index("--tagged") + 2]
-        tests[label] = inner._replace(args=named_test_args(before) + passed, tag=tag)
+        tests[label] = inner._replace(args=named_test_args(before) + passed, tag=tag, route=route)
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -1048,12 +1064,14 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
             problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
             continue
         args = target_args(label, args)
-        service = rules.get(label, {})
+        service, owner = rules.get(label, {}), label
         if kind == "timed_service_test":
             service_label = attributes_of(service).get("service", {}).get("stringValue", "")
-            service = rules.get(absolute(service_label, package), {}) if service_label else {}
+            owner = absolute(service_label, package) if service_label else ""
+            service = rules.get(owner, {})
         runner_label = attributes_of(service).get("test", {}).get("stringValue", "")
-        runner = rules.get(absolute(runner_label, package), {}) if runner_label else {}
+        runner_at = absolute(runner_label, package) if runner_label else ""
+        runner = rules.get(runner_at, {})
         if (service.get("ruleClass") not in ("service_test", "service_test_binary")
                 or runner.get("ruleClass") not in ("sh_test", "sh_binary")
                 or held[0] not in strings(attributes_of(runner), "data")):
@@ -1080,7 +1098,10 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
             if "--tagged" in before and before.index("--tagged") + 2 < len(before):
                 tag = before[before.index("--tagged") + 2]
             args = named_test_args(before) + args
-        tests[label] = inner._replace(args=args, tag=tag)
+        route = ((label, "args"), (label, "data"), (label, "env"),
+                 *(((label, "service"),) if kind == "timed_service_test" else ()),
+                 (owner, "test"), (owner, "env"), (runner_at, "srcs"), (runner_at, "data"), (runner_at, "env"))
+        tests[label] = inner._replace(args=args, tag=tag, route=tuple(dict.fromkeys(route)))
     if whole and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
     return {label: test._replace(opt_in=label in opt_in) for label, test in tests.items()}
@@ -1357,6 +1378,51 @@ def read_args(label: str, args) -> list:
     return read
 
 
+WRAPPER_SELECTORS = ("--test", "--tagged")
+
+
+def names_selector(word: str) -> bool:
+    """Whether `word` names a flag that decides what a target runs: one of READ_FLAGS with one dash or
+    two, as Go's flag package takes either, with or without `=value`, or a wrapper's --test
+    (named_test_args) or --tagged (bazel/go/wrapper.sh)."""
+    name = word.partition("=")[0]
+    return name in WRAPPER_SELECTORS or name in READ_FLAGS or name.removeprefix("-") in READ_FLAGS
+
+
+def gives_selector(graph, label: str) -> bool:
+    """Whether the args of the target `label`, as the graph prints them, give a word that names_selector
+    takes, or quoting Bazel refuses. The graph prints a select() in a list as the values of all its
+    branches, one after another, so args that give no such word pass none in any build."""
+    try:
+        words = bazel_args(strings(graph.rules[label].attrs, "args"))
+    except ValueError:
+        return True
+    return any(map(names_selector, words))
+
+
+def make_variables(args) -> list:
+    """Each Make variable of `args` as Bazel's TemplateExpander reads it: $(NAME), $(f x) with f no
+    function of LABEL_VARIABLE, and $@, $< and $^; $$ is a $. Bazel expands them from the build's
+    settings and toolchains before it splits the words."""
+    found = []
+    for argument in args:
+        at = argument.find("$")
+        while at >= 0:
+            following = argument[at + 1:at + 2]
+            if following == "(":
+                end = argument.find(")", at)
+                if end < 0:
+                    break
+                if not LABEL_VARIABLE.fullmatch(argument[at:end + 1]):
+                    found.append(argument[at:end + 1])
+            else:
+                end = at + 1
+                if following and following in "@<^":
+                    found.append(argument[at:end + 1])
+            at = argument.find("$", end + 1)
+    return found
+
+
 def model_go_tests() -> list:
     """The model manifest's Go test patterns and whether a CI property runs each one."""
     manifest = json.loads(Path("tests/models/manifest.json").read_text())
@@ -1410,9 +1476,10 @@ def fuzz_test_name(name: str) -> bool:
 
 
 FOLLOWED = {("srcs", "filegroup"): ("srcs",), ("embed", "go_library"): ("srcs", "embed")}
-FUZZ_SOURCE_FLAGS = ("--noproto:locations", "--noproto:rule_inputs_and_outputs", "--proto:flatten_selects=false",
-                     "--proto:output_rule_attrs=srcs,embed,output_group,values,define_values,flag_values,"
-                     "constraint_values,args,data,env,gotags,local_test_tags,race,pure,msan,goos,goarch")
+SCOPED_QUERY_FLAGS = ("--noproto:locations", "--noproto:rule_inputs_and_outputs", "--proto:flatten_selects=false",
+                      "--proto:output_rule_attrs=srcs,embed,output_group,values,define_values,flag_values,"
+                      "constraint_values,args,data,env,test,service,gotags,local_test_tags,race,pure,msan,goos,goarch")
+DEFAULT_CONDITION = "//conditions:default"
 CONTROL_SETTING = "//bazel/control:library"
 LISTED_MODES = {"race": ("auto", "off", "on"), "pure": ("auto", "off"), "msan": ("auto", "off"),
                 "goos": ("auto", GOOS), "goarch": ("auto", GOARCH)}
@@ -1476,21 +1543,73 @@ def unnamed(label: str) -> str | None:
 
 def unflattened_sources(labels) -> dict:
     """{label: rule (bazel_patterns.Rule)} for each rule of `labels` that a query can name (quoted), its
-    srcs, embed, output_group, the settings of a config_setting, and the args, data, env, tags and build
-    mode of a test (built_as) as one query prints them with each select() kept
-    (--proto:flatten_selects=false), run as the graph's query is (bazel_patterns.query_lines, BAZEL), so
-    in the same server. There an attribute whose value holds a select() has the type SELECTOR_LIST and
-    its branches in selectorList (Bazel's build.proto, Attribute), where the graph's query gives the
-    values of all its branches and no sign of it."""
+    srcs, embed, output_group, the settings of a config_setting, the args, data, env, service and test by
+    which a target runs its binary (GoTest.route) and the tags and build mode of a binary (built_as) as
+    one query prints them with each select() kept (--proto:flatten_selects=false), run as the graph's
+    query is (bazel_patterns.query_lines, BAZEL), so in the same server. There an attribute whose value
+    holds a select() has the type SELECTOR_LIST and its branches in selectorList (Bazel's build.proto,
+    Attribute), where the graph's query gives the values of all its branches and no sign of it."""
     answer = {}
     text = "set(" + " ".join(filter(None, map(quoted, sorted(labels)))) + ")"
-    for line in bazel_patterns.query_lines(text, "streamed_jsonproto", FUZZ_SOURCE_FLAGS):
+    for line in bazel_patterns.query_lines(text, "streamed_jsonproto", SCOPED_QUERY_FLAGS):
         record = json.loads(line)
         if record.get("type") == "RULE":
             rule = record["rule"]
             attributes = {a["name"]: a for a in rule.get("attribute", [])}
             answer[rule["name"]] = bazel_patterns.Rule(rule["ruleClass"], attributes, line)
     return answer
+
+
+def scoped_answer(labels) -> dict | str:
+    """unflattened_sources(labels), or Bazel's error where the query gives no answer."""
+    try:
+        return unflattened_sources(labels)
+    except (bazel_patterns.QueryFailed, ValueError, KeyError) as error:
+        return str(error)
+
+
+def conditional(held: dict) -> bool:
+    """Whether the attribute `held`, as unflattened_sources prints it, holds a select() whose value the
+    build's settings decide: one with a condition other than //conditions:default, or whose default takes
+    the rule's default value, which the query does not print (isDefaultValue). Bazel writes a plain value
+    beside a select() as a select() of //conditions:default alone (BuildType.java, SelectorList), which
+    is that value in every build."""
+    if held.get("type") != "SELECTOR_LIST":
+        return False
+    elements = held.get("selectorList", {}).get("elements", [])
+    return not elements or any(not element.get("entries") or any(
+        entry.get("label") != DEFAULT_CONDITION or entry.get("isDefaultValue") for entry in element["entries"])
+        for element in elements)
+
+
+def unselected(held: dict) -> dict:
+    """`held` as unflattened_sources prints it, as the plain attribute of its type where it holds no select()
+    the build's settings decide (conditional): the default values of its select()s, one after another."""
+    if held.get("type") != "SELECTOR_LIST" or conditional(held):
+        return held
+    selects = held["selectorList"]
+    values = [element["entries"][0] for element in selects["elements"]]
+    if selects.get("type", "").endswith("LIST"):
+        return {"type": selects["type"], "stringListValue": [item for value in values
+                                                            for item in value.get("stringListValue", [])]}
+    return {"type": selects.get("type"), "stringValue": "".join(value.get("stringValue", "") for value in values)}
+
+
+def route_problem(answer: dict, test: GoTest) -> str | None:
+    """Why this check cannot tell what `test` runs in each build, as `answer` (unflattened_sources) prints
+    the rules of its route (GoTest.route), or None. The graph prints a select() in a list as the values of
+    all its branches, one after another (ProtoOutputFormatter, AggregatingAttributeMapper), and one with
+    several values in a scalar as none, so a flag it shows may be one that no build passes, or be hidden by
+    another branch's later one, and a data item, an env entry or a runner it shows may not be the one a
+    build runs."""
+    for owner, name in test.route:
+        if reason := unnamed(owner):
+            return reason
+        if owner not in answer:
+            return f"the query with each select() kept printed no {owner}"
+        if conditional(answer[owner].attrs.get(name, {})):
+            return f"{owner} has a select() that the build's settings decide in its {name}"
+    return None
 
 
 def control_condition(answer: dict, condition: str, label: str) -> bool:
@@ -1554,25 +1673,22 @@ def exact_values(answer: dict, label: str, attribute: str):
     return control_default(answer, label, attribute, held.get("selectorList", {}))
 
 
-def built_as(answer: dict, label: str, binary: str) -> tuple | str:
-    """The tags go list selects the files of `binary`, the go_test or go_test_binary of the target
-    `label`, under, as `answer` (unflattened_sources) prints that rule, or why this check cannot tell.
-    rules_go compiles the test package with its gotags and its local_test_tags
-    (bazel/patches/rules_go-local-test-tags.patch), and race only where race is "on", outside a
-    --config=race run. A select() in those, in the args of `label`, or in the data or env by which a
-    wrapper names its inner, leaves this check unable to tell what the target fuzzes, as a pure or msan
-    that is on, or a goos or goarch other than the listing's, does (LISTED_MODES)."""
-    read = ((label, ("args",) if label == binary else ("args", "data", "env")),
-            (binary, ("gotags", "local_test_tags", *LISTED_MODES)))
-    for owner, names in read:
-        if reason := unnamed(owner):
-            return reason
-        if owner not in answer:
-            return f"the query of the fuzz targets' srcs and embed printed no {owner}"
-        for name in names:
-            if answer[owner].attrs.get(name, {}).get("type") == "SELECTOR_LIST":
-                return f"the {name} of {owner} holds a select(), so this check cannot tell what the target fuzzes"
-    attributes, tags = answer[binary].attrs, set()
+def built_as(answer: dict, binary: str) -> tuple | str:
+    """The tags go list selects the files of `binary`, a fuzz target's go_test or go_test_binary, under,
+    as `answer` (unflattened_sources) prints that rule, or why this check cannot tell. rules_go compiles
+    the test package with its gotags and its local_test_tags (bazel/patches/rules_go-local-test-tags.patch),
+    and race only where race is "on", outside a --config=race run. A select() in those that the build's
+    settings decide (conditional) leaves this check unable to tell what the target fuzzes, as a pure or
+    msan that is on, or a goos or goarch other than the listing's, does (LISTED_MODES). The args, data and
+    env by which the target runs the binary are its route's (route_problem)."""
+    if reason := unnamed(binary):
+        return reason
+    if binary not in answer:
+        return f"the query of the fuzz targets' srcs and embed printed no {binary}"
+    attributes, tags = {name: unselected(held) for name, held in answer[binary].attrs.items()}, set()
+    for name in ("gotags", "local_test_tags", *LISTED_MODES):
+        if attributes.get(name, {}).get("type") == "SELECTOR_LIST":
+            return f"the {name} of {binary} holds a select(), so this check cannot tell what the target fuzzes"
     for name in ("gotags", "local_test_tags"):
         held = attributes.get(name, {"type": "STRING_LIST"})
         if held.get("type") != "STRING_LIST":
@@ -1589,26 +1705,27 @@ def built_as(answer: dict, label: str, binary: str) -> tuple | str:
     return tuple(sorted(tags))
 
 
-def fuzz_sources(graph, tests: dict) -> dict:
+def fuzz_reach(graph, tests: dict) -> set:
+    """The rules the fuzz check of `tests` reads with each select() kept: each binary, each rule the walk
+    over the graph (source_walk) reaches from it and each config_setting those rules depend on, their
+    conditions among them. The graph prints each select() flattened, so it cannot read them itself."""
+    reached = set().union(set(), *(source_walk(graph, test.binary, partial(flattened_values, graph))[1]
+                                   for test in tests.values()))
+    return reached | {label for rule in reached for label in graph.dependencies.get(rule, ())
+                      if label in graph.rules and graph.rules[label].kind == "config_setting"}
+
+
+def fuzz_sources(graph, tests: dict, answer: dict | str) -> dict:
     """{label: (the paths of the files that the binary of each test of `tests` compiles from its srcs and
     embed (source_walk), the tags it compiles them under (built_as)), or why this check cannot name
-    them}. The graph prints each select() flattened, so one more query (unflattened_sources), of each
-    target, each binary, each rule the walk over the graph reaches and each config_setting those rules
-    depend on (their conditions among them), reads them as a build does. No test asks no query."""
-    if not tests:
-        return {}
-    reached = set().union(*(source_walk(graph, test.binary, partial(flattened_values, graph))[1]
-                            for test in tests.values()))
-    conditions = {label for rule in reached for label in graph.dependencies.get(rule, ())
-                  if label in graph.rules and graph.rules[label].kind == "config_setting"}
-    try:
-        answer = unflattened_sources(reached | conditions | set(tests))
-    except (bazel_patterns.QueryFailed, ValueError, KeyError) as error:
-        return dict.fromkeys(tests, f"the query of their srcs and embed gave no answer: {error}")
+    them}, as `answer` (scoped_answer, of fuzz_reach among others) prints the rules, or gives Bazel's error
+    for."""
+    if isinstance(answer, str):
+        return dict.fromkeys(tests, f"the query of their srcs and embed gave no answer: {answer}")
     found = {}
     for label, test in tests.items():
         files, _, reasons = source_walk(graph, test.binary, partial(exact_values, answer))
-        tags = built_as(answer, label, test.binary)
+        tags = built_as(answer, test.binary)
         found[label] = reasons[0] if reasons else tags if isinstance(tags, str) else (files, tags)
     return found
 
@@ -1693,6 +1810,27 @@ def main() -> str | None:
                             "^(TestA|TestB)$")
             refused.add(package)
     any_race = any(test.race for test in rules.values())
+    for label, test in sorted(rules.items()):
+        if variables := make_variables(strings(graph.rules[label].attrs, "args")):
+            problems.append(f"{label}: its args hold {variables[0]}, which Bazel expands from the build's settings, so "
+                            f"this check cannot tell what it runs, and it checks no target of {test.package}: write "
+                            "the words out")
+            refused.add(test.package)
+    fuzzed = {label: test for label, test in rules.items()
+              if test.package not in refused and flag_value(test.args, "-test.fuzz")}
+    candidates = {label: test for label, test in rules.items() if label in fuzzed or gives_selector(graph, label)}
+    answer = {}
+    if candidates:
+        answer = scoped_answer({owner for test in candidates.values() for owner, _ in test.route}
+                               | fuzz_reach(graph, fuzzed))
+    if isinstance(answer, str):
+        problems.append("the query of the Go test targets whose args give a selector, with each select() kept, gave "
+                        f"no answer, so this check cannot tell whether a select() decides what they run: {answer}")
+    for label, test in sorted(candidates.items()):
+        if isinstance(answer, dict) and (reason := route_problem(answer, test)):
+            problems.append(f"{label}: this check cannot tell what it runs in each build, as {reason}, so it checks "
+                            f"no target of {test.package}")
+            refused.add(test.package)
     rules = {label: test for label, test in rules.items() if test.package not in refused}
     model_tests = [test for test in model_tests if test[2] not in refused]
     needed = {test[2] for test in model_tests}
@@ -1702,8 +1840,8 @@ def main() -> str | None:
         if any(flag_value(test.args, flag) is not None for flag in NAME_FLAGS)
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
-    fuzzed = {label: test for label, test in rules.items() if flag_value(test.args, "-test.fuzz")}
-    fuzz_files = compiled_sources(fuzzed, fuzz_sources(graph, fuzzed))
+    fuzzed = {label: test for label, test in fuzzed.items() if test.package not in refused}
+    fuzz_files = compiled_sources(fuzzed, fuzz_sources(graph, fuzzed, answer))
     selections_of: dict = {}
 
     for label, test in sorted(rules.items()):
