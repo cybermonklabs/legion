@@ -53,7 +53,7 @@ class MainGroupsTest(unittest.TestCase):
             'packages/daemon': 'daemon',
             'packages/daemon/internal/agentsession/e2e': 'sessions',
             'packages/daemon/internal/runtime': 'sessions',
-            'packages/daemon/internal/runtime/sandbox': 'sessions',
+            'packages/daemon/internal/runtime/actors': 'sessions',
             'packages/daemon/internal/runtime-extra': 'daemon',
             'packages/envoy': 'envoy',
             'packages/envoy/internal/bus': 'libraries',

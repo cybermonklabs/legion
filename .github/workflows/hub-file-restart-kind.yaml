@@ -21,7 +21,7 @@ on:
       - packages/envoy/infra/hubfile/*.go
       - packages/envoy/infra/internal/natschart/**
       - scripts/e2e/hub-file-restart-kind.sh
-      - scripts/e2e/lib/kind-sandbox.sh
+      - scripts/e2e/lib/kind-cluster.sh
       - scripts/e2e/lib/run-verdict.sh
       - scripts/e2e/lib/transcript.sh
   workflow_dispatch:

@@ -38,11 +38,10 @@ Its `EXIT` trap ignores `HUP` once it starts, so a second signal does not cut it
 Unlike those body-level traps, [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) installs INT and TERM handlers only after EXIT cleanup begins.
 During proof work it leaves both signals untrapped.
 During cleanup, it records a signal without skipping either cleanup attempt; an existing proof failure keeps its original status.
-The kind proofs that source [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh) and set no body-level trap also set an empty trap for INT and TERM as their cleanup's second step, so that bash ignores a second signal and it does not cut their cleanup short.
+The kind proof that sources [`lib/kind-cluster.sh`](./kind-cluster.md#libkind-clustersh) and sets no body-level trap also sets an empty trap for INT and TERM as its cleanup's second step, so that bash ignores a second signal and it does not cut its cleanup short.
 A second TERM that comes before that step can still end the proof with no cleanup, since bash 5.2 ends a shell at once on a second terminating signal it does not trap while it runs the `EXIT` trap of the first.
-Two TERMs sent back to back, as `timeout` sends them, did so in 2 of 150 runs when the first came during a builtin, and in none of 150 during a call of `lib/kind-sandbox.sh`;
-[that library's page](./kind-sandbox.md#libkind-sandboxsh) gives the numbers before this change and for a burst.
-These proofs accept that loss rather than a body-level trap that would hold a killed proof behind its driver.
+[That library's page](./kind-cluster.md#libkind-clustersh) gives the numbers.
+The proof accepts that loss rather than a body-level trap that would hold a killed proof behind its driver.
 
 Each item below names a function, then what it does.
 
@@ -56,7 +55,7 @@ Each item below names a function, then what it does.
 
 - `run_status STATUS`
 
-  prints STATUS, or 1 for a status of 0 the run did not reach its end with, for a teardown that keeps evidence for a failure (as [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_teardown` does), so a killed run keeps its evidence too
+  prints STATUS, or 1 for a status of 0 the run did not reach its end with, for a teardown that keeps evidence for a failure (as [`lib/kind-cluster.sh`](./kind-cluster.md#libkind-clustersh)'s `kind_teardown` does), so a killed run keeps its evidence too
 
 - `run_verdict STATUS PASSED FAILED`
 

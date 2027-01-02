@@ -1,7 +1,7 @@
 # lib/repository-head.sh
 
-The issues' repository of the role-profile proofs, a public GitHub repository, read by `git ls-remote`.
-[`role-profile-kind.sh`](../role-profile-kind.md#role-profile-kindsh) and [`role-profile-tmux.sh`](../role-profile-tmux.md#role-profile-tmuxsh) source it, each after checking that `LEGION_E2E_REPOSITORY` names `<owner>/<repo>`.
+The issues' repository of the role-profile proof, a public GitHub repository, read by `git ls-remote`.
+[`role-profile-tmux.sh`](../role-profile-tmux.md#role-profile-tmuxsh) sources it, after checking that `LEGION_E2E_REPOSITORY` names `<owner>/<repo>`.
 
 ```sh
 . "$root/scripts/e2e/lib/repository-head.sh"     # sourced, never run

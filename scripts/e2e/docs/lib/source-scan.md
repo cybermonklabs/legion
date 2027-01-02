@@ -141,9 +141,6 @@ Another row compares each complete finding, its carrier included, with the [no-c
 The source scan reads scripts in name order.
 Its separate row permits only the commands it names, each with a reason, so an unread source elsewhere fails.
 
-The composed command strings used by `shared-review-kind.sh` are named exceptions, not programs the reader follows.
-The namespace entry comes from `lib/role-namespaces.sh`; `agent_bash` replays the actual captured agent environment and `agent_proc_bash` reads process metadata.
-Their listed refusals are no claim that these programs were read or that the agent environment is credential-free.
 
 ### Limits and the real scripts
 
@@ -182,9 +179,6 @@ So a new value of a listed whole word is found again, and a new value behind a l
 | File | Finding | Why the value is no credential |
 | --- | --- | --- |
 | `scripts/e2e/lib/tmux-deployment.sh` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` in `route_proof_human_gh` holds that text, which `single_quoted` quotes for the bare `printf` that writes the wrapper. |
-| `scripts/e2e/pack-memory-probe.sh` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
-| `scripts/e2e/pack-memory-probe.sh` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
-| `scripts/e2e/pack-memory-probe.sh` | `"JJ_RANDOMNESS_SEED=$((300 + n))"` | `n` counts the provision steps of `r10_provision` from `0`. |
 | `scripts/e2e/lib/pane-user-box.sh` | `LEGION_E2E_PG_DSN="postgres://$daemon_user@127.0.0.1:5432/$daemon_user"` | The value is `postgres://<daemon user>@127.0.0.1:5432/<daemon user>`, the loopback address of the cluster that `pane_user_box_provision` makes in its throwaway container, with a user and a database and no password; `pane_user_box_provision` writes the daemon's password only to that user's `~/.pgpass`, and `pane_user_box_become_the_daemon_user` passes the URL through `sudo … env`, whose arguments carry a name across sudo's environment reset. |
 
 ### Written settings that hold no credential

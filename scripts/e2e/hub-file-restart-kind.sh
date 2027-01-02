@@ -11,8 +11,8 @@ mkdir -p "$evidence"
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
-# shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
-. "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-cluster.sh
+. "$root/scripts/e2e/lib/kind-cluster.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
@@ -45,7 +45,7 @@ load_nats_layout() {
   for node in $nodes; do
     docker exec -i "$node" ctr -n k8s.io images import --base-name "${nats_image%@*}" --digests - <"$work/nats.tar" >/dev/null ||
       fail "$node could not import the image of $nats_layout"
-    kind_sandbox_await_image "$node" "$nats_image" || fail "$node does not resolve $nats_image after 30 tries"
+    kind_await_image "$node" "$nats_image" || fail "$node does not resolve $nats_image after 30 tries"
   done
 }
 
@@ -59,7 +59,7 @@ cleanup() {
       kind_k_within 120 -n "$namespace" logs --all-containers --prefix --tail=200 -l app.kubernetes.io/component=nats
     done >"$evidence/hub-at-failure.txt" 2>&1 || true
   fi
-  if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
+  if ! kind_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"
     status=1
   fi
@@ -82,7 +82,7 @@ fi
 for tool in docker kubectl go curl tar sha256sum ${nats_layout:+jq}; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-kind_sandbox_install_kind "$work"
+kind_install "$work"
 mkdir "$work/pulumi" "$work/plugin"
 fetch_pinned pulumi-cli "$work/pulumi.tar.gz"
 tar -xzf "$work/pulumi.tar.gz" -C "$work/pulumi" --strip-components=1
@@ -97,7 +97,6 @@ begin cluster
 kind_cluster=legion-hub-file-$$
 kind_context=kind-$kind_cluster
 kind_kubeconfig=$work/kubeconfig
-kind_node=$kind_cluster-control-plane
 cat >"$work/kind-config.yaml" <<'EOF'
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4

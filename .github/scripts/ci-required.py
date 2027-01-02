@@ -74,7 +74,7 @@ DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.d
 BROKER_DECLARATION_PACKAGES = {
     '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
     'packages/contracts', 'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
-    'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
+    'packages/daemon/internal/runtime/actors/actorstart', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
     'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
     'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
 }
@@ -523,7 +523,7 @@ def is_broker_input(path):
         'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
         'packages/daemon/internal/daemon/daemon_credentials.go',
         'packages/daemon/internal/fixturegit/jj_rows.yaml',
-        'packages/daemon/internal/runtime/sandbox/testdata/golden/pod-with-dispatch-broker.json',
+        'packages/daemon/internal/runtime/actors/actorstart/testdata/start-frames/omp-fresh.json',
         'packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json',
         'packages/envoy/internal/cipher/ciphertest/rig.go',
         'packages/envoy/internal/contracts/generated.go',
@@ -538,8 +538,8 @@ def is_broker_input(path):
 
 
 PROOF_SELECTION_PACKAGES = {
-    'packages/daemon/internal/daemon', 'packages/daemon/internal/runtime/sandbox',
-    'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatch', 'scripts/e2e/lib',
+    'packages/daemon/internal/daemon', 'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatch',
+    'scripts/e2e/lib',
 }
 
 

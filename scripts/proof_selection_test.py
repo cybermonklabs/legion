@@ -19,7 +19,6 @@ KINDS = ("unrun", "bazel", "missing")
 
 PACKAGES = (
     "packages/daemon/internal/daemon",
-    "packages/daemon/internal/runtime/sandbox",
     "packages/daemon/internal/runtime/tmux",
     "packages/envoy/cmd/dispatch",
 )

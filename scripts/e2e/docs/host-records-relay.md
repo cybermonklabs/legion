@@ -280,4 +280,3 @@ Use the subprocess-capable remote runner for relay work:
 
 The runner owns `--out`.
 The driver uses `--evidence-dir`.
-Pod proofs require the privileged Linux VM route described in [host-records-pod-kind](host-records-pod-kind.md).

@@ -2048,7 +2048,7 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
 }
 
 /** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
- *  the kind binary to run (lib/kind-sandbox.sh), so `"$kind_bin" create cluster` is that program
+ *  the kind binary to run (lib/kind-cluster.sh), so `"$kind_bin" create cluster` is that program
  *  and not `source` of a file named create. Bazel sets TEST_SRCDIR to a copy of these files, so a
  *  script is read as it runs outside Bazel. */
 const assumptions = { programs: ["LEGION_E2E_KIND"], unset: ["TEST_SRCDIR"] } as const;
@@ -2474,9 +2474,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "kind_sandbox_deadline in lib/kind-sandbox.sh runs the command its callers give after the limit, under timeout. The words that read as a shell are arguments of docker: sh in kind_sandbox_create's probe of the Docker host's /dev and in kind_sandbox_install_gvisor's docker exec, and /bin/bash in first-message-pod-kind.sh's driver docker run. Each runs fixed program text inside a container, not on this host. The driver takes its database DSN through --env-file, a file only its user reads, not through its arguments.",
+        why: "kind_deadline in lib/kind-cluster.sh runs the command its callers give after the limit, under timeout. Its callers give it curl, docker, kind and kubectl with fixed arguments; none of them is a shell.",
         refused: [
-          'scripts/e2e/lib/kind-sandbox.sh:24: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/lib/kind-cluster.sh:91: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
@@ -2511,7 +2511,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The indirect reads are a port, PID, repository name or required input; BASH_REMATCH reads a jj version or the cache-summary suffix.",
+        why: "The indirect reads are a port, PID, repository name or required input; BASH_REMATCH reads a jj version.",
         refused: [
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
@@ -2519,7 +2519,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/rig.sh:202: "${!_pid_var}": an expansion whose variable this reader cannot name',
           'scripts/e2e/multi-repo-acceptance.sh:145: "${!name:-}": an expansion whose variable this reader cannot name',
           'scripts/e2e/nats-callout-sessions.sh:478: "${!required:-}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/repository-cache-burst-probe.sh:1103: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
         ],
       },
       {
@@ -2532,12 +2531,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "psql_env in dispatch-historical-search-two-builds.sh reads DATABASE_URL through database_url, then pg_url_run removes its password from psql's arguments. pg_url_split_into in pg-url.sh calls pg_url_decode with only pg_url_split_password or key as its output variable. pg_url_decode's printf -v fills that shell variable, never a process argument. The reader merges positional taints and cannot resolve the output-variable name through these calls.",
         refused: [
           'packages/envoy/scripts/lib/pg-url.sh:199: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
-        ],
-      },
-      {
-        why: "in_workspace's literal sh -c program in issue-pod-start-kind.sh changes to the workspace, shifts its path, then execs the caller's command. The readiness call supplies true. Its read_in_workspace caller receives jj/git metadata queries and sh -c programs counting tracked and present files. Those calls supply metadata commands and paths, not secret-named settings. The reader combines argument taints rather than reconstructing the command forwarded through $@.",
-        refused: [
-          'scripts/e2e/issue-pod-start-kind.sh:160: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
@@ -2565,7 +2558,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. share-volumes-kind.sh's token is a written-by-pod timestamp, not a credential. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. The claim token in claude-backend-tmux.sh's claims-list readiness check is not a NAME= setting. pane-rig.sh's string starts the pane rig's daemon in the outer tmux session; pane_rig_launch_daemon builds it only from fixed words and quoted paths, and it holds no secret. This rule does not cover credentials in other argument forms.",
+        why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. The claim token in claude-backend-tmux.sh's claims-list readiness check is not a NAME= setting. pane-rig.sh's string starts the pane rig's daemon in the outer tmux session; pane_rig_launch_daemon builds it only from fixed words and quoted paths, and it holds no secret. This rule does not cover credentials in other argument forms.",
         refused: [
           "scripts/e2e/claude-backend-tmux.sh:879: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
           "scripts/e2e/claude-backend-tmux.sh:1019: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
@@ -2577,25 +2570,11 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               line +
               ': sh "$record_pid_sh": a command string that is not literal text, which this reader does not read'
           ),
-          'scripts/e2e/issue-pod-start-kind.sh:159: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/lib/github-apps.sh:489: sh "$command": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/lib/pane-rig.sh:339: /bin/sh "$command": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:263: trap "rm -f $quoted_tmp; cleanup; exit 130": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:265: trap "rm -f $quoted_tmp; cleanup; exit 143": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:554: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
-          "scripts/e2e/repository-cache-burst-probe.sh:518: trap \"rm -rf '$dir'\": a command string that is not literal text, which this reader does not read",
-          'scripts/e2e/share-volumes-kind.sh:190: sh "mkdir -p /tmp/share-check && mount -t nfs $server:/team /tmp/share-check && cat /tmp/share-check/seed.txt; umount /tmp/share-check": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/share-volumes-kind.sh:240: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
-          "scripts/e2e/share-volumes-kind.sh:264: sh \"printf '%s\\n' '$token' >/mnt/scratch/from-issue-pod && ls -ln /mnt/scratch/from-issue-pod\": a command string that is not literal text, which this reader does not read",
-          'scripts/e2e/share-volumes-kind.sh:76: sh "$shutdown": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/shared-clone-kind.sh:341: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/shared-clone-kind.sh:359: sh "cd \\"$clone\\" && jj git fetch": a command string that is not literal text, which this reader does not read',
-          ...[408, 412].map(
-            (line) =>
-              "scripts/e2e/shared-clone-kind.sh:" +
-              line +
-              ': trap "rm -f \\"$tmp\\"": a command string that is not literal text, which this reader does not read'
-          ),
         ],
       },
       {
@@ -2603,17 +2582,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         refused: [
           'scripts/e2e/lib/docker-call.sh:116: trap "docker_call_signal $sig": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/lib/docker-call.sh:158: trap "${handler//"\'\\\'\'"/"\'"}": a command string that is not literal text, which this reader does not read',
-        ],
-      },
-      {
-        why: "shared-review-kind.sh sources role_enter_sh, which lib/role-namespaces.sh composes from its two namespace-entry programs. Its agent_bash and agent_proc_bash assignments combine find_agent with fixed execution or /proc-observation text. as_role_in, as_role_reading_in and agent_proc_in pass the six command-string arguments. They hold that program text, not settings expanded by the harness. agent_bash replays the actual agent's captured environment. These entries record unread programs, not proof that the forwarded environment is credential-free.",
-        refused: [
-          'scripts/e2e/shared-review-kind.sh:171: bash "$agent_bash": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/shared-review-kind.sh:172: bash "$agent_bash": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/shared-review-kind.sh:175: bash "$agent_proc_bash": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/shared-review-kind.sh:171: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/shared-review-kind.sh:172: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/shared-review-kind.sh:175: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
         ],
       },
       {
@@ -2634,11 +2602,10 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "xargs reads find's NUL-separated file names for sha256sum in envoy-session-delivery.sh's tree_sha256 and repository-cache-burst-probe.sh's role_double. In lib/process-tree.sh's procs_naming it reads /proc environ-file paths for the batch's grep. None of that input is a setting.",
+        why: "xargs reads find's NUL-separated file names for sha256sum in envoy-session-delivery.sh's tree_sha256. In lib/process-tree.sh's procs_naming it reads /proc environ-file paths for the batch's grep. None of that input is a setting.",
         refused: [
           "scripts/e2e/envoy-session-delivery.sh:539: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/lib/process-tree.sh:908: xargs: xargs makes its input into arguments, which this reader does not read",
-          "scripts/e2e/repository-cache-burst-probe.sh:792: xargs: xargs makes its input into arguments, which this reader does not read",
         ],
       },
       {
@@ -2703,7 +2670,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "leftovers.sh's refuse_leftovers captures a numeric process owner from a run directory in its arguments/environment match and cwd-target match. The reader carries it into owner, stat and start. repository-cache-burst-probe.sh's read_streams captures the numeric streams count in streams_now. Its run_arm uses that count to update streams_max.",
+        why: "leftovers.sh's refuse_leftovers captures a numeric process owner from a run directory in its arguments/environment match and cwd-target match. The reader carries it into owner, stat and start.",
         refused: [
           ...[131, 68].map(
             (line) =>
@@ -2715,8 +2682,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/leftovers.sh:26: "${stat_fields[0]}": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
           'scripts/e2e/lib/leftovers.sh:34: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
           'scripts/e2e/lib/leftovers.sh:35: "$start": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
-          'scripts/e2e/repository-cache-burst-probe.sh:1209: "$streams_max": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
-          'scripts/e2e/repository-cache-burst-probe.sh:1209: "$streams_now": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
         ],
       },
       {
@@ -2854,32 +2819,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "The fail functions' $* joins diagnostic messages. The names CLEAN_SESSION_STOP_PG_DSN, LEGION_TEST_PG_DSN and ENVOY_SESSION_STATES_PG_DSN are the variable names that require_loopback_env and require_loopback_dsn take, not their DSN values.",
         refused: [
           'scripts/e2e/nats-callout-sessions.sh:236: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN ENVOY_SESSION_STATES_PG_DSN), which may supply its `=`',
-        ],
-      },
-      {
-        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run, repository-cache-burst-run or review-clone-refs-run) and its value.",
-        refused: [
-          ...[407, 413].map(
-            (line) =>
-              "scripts/e2e/pack-memory-job.sh:" +
-              line +
-              ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
-          ),
-          'scripts/e2e/pack-memory-job.sh:438: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
-          ...[450, 456].map(
-            (line) =>
-              "scripts/e2e/repository-cache-burst-job.sh:" +
-              line +
-              ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
-          ),
-          'scripts/e2e/repository-cache-burst-job.sh:620: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/review-clone-refs-job.sh:501: map_yaml "$run_label_key=$run": a setting whose name is a variable, known only at run time',
-          ...[628, 633].map(
-            (line) =>
-              "scripts/e2e/review-clone-refs-job.sh:" +
-              line +
-              ': setsid "$run_label_key=$run": a setting whose name is a variable, known only at run time'
-          ),
         ],
       },
       {
@@ -4606,33 +4545,6 @@ describe("start settings controls", () => {
         `printf '%s\\n' "$(q "$run_gh")" >"$f"`,
       ],
       names: ["4: GH_TOKEN (through $run_gh)"],
-    },
-    {
-      title: "a function that hands its arguments to python3 (pack-memory-probe.sh:530)",
-      lines: [
-        'measure() { local label=$1; shift; python3 "$peak" --label "$label" "$@"; }',
-        "measure first --env JJ_RANDOMNESS_SEED=100",
-        'measure again --env "JJ_RANDOMNESS_SEED=$seed" -- "$jj"',
-      ],
-      names: [
-        "2: JJ_RANDOMNESS_SEED (through $label) JJ_RANDOMNESS_SEED (through $@)",
-        "4: JJ_RANDOMNESS_SEED",
-      ],
-    },
-    {
-      title: "a seed from a function's argument (pack-memory-probe.sh:1498)",
-      lines: ['measure "$copy" "$@" --env "JJ_RANDOMNESS_SEED=$seed" -- "$jj"'],
-      names: ["2: JJ_RANDOMNESS_SEED"],
-    },
-    {
-      title: "a seed from arithmetic (pack-memory-probe.sh:1501)",
-      lines: ['measure "$copy" --env "JJ_RANDOMNESS_SEED=$((seed + 1))" -- "$jj"'],
-      names: ["2: JJ_RANDOMNESS_SEED"],
-    },
-    {
-      title: "a seed in a subshell (pack-memory-probe.sh:1731)",
-      lines: ['(cd "$cwd" && measure "$copy" --env "JJ_RANDOMNESS_SEED=$((300 + n))" -- "$jj")'],
-      names: ["2: JJ_RANDOMNESS_SEED"],
     },
     {
       title: "a password-less loopback DSN handed across sudo (pane-user-box.sh)",
