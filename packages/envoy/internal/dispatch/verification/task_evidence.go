@@ -159,7 +159,7 @@ func (d *decider) namedElsewhere(a *workflowstore.TaskAttempt, launch uint64) []
 }
 
 func (d *decider) refusedElsewhere(task workflowstore.PlanTask, elsewhere []*report.ResultPullRequest, producer *workflowstore.TaskAttempt) *report.ResultPullRequest {
-	for _, pull := range elsewhere {
+	for _, pull := range elsewhere[:min(1, len(elsewhere))] {
 		if !attester(task) || !d.attestsInputsOn(task, pull, producer) {
 			return pull
 		}
