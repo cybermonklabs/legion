@@ -382,7 +382,6 @@ const TESTS: Record<string, string> = {
   both: expects("second", "~/both"),
   tries: expects("missing", "../src/tries"),
   later: `${imports}test("is", async () => expect(await import("../src/far/later").then(() => "there", () => "missing")).toBe("missing"));\n`,
-  copy: `${imports}test("is", async () => expect((await import("../src/one.ts?first")).is + (await import("../src/one.ts?second")).is).toBe("tsts"));\n`,
   list: `${imports}import { readdirSync } from "node:fs";\ntest("is", () => expect(readdirSync(\`\${import.meta.dir}/../src/far\`)).toEqual(["there.ts"]));\n`,
   glob: `${imports}test("is", async () => expect(await Array.fromAsync(new Bun.Glob("*").scan(\`\${import.meta.dir}/../src/far\`))).toEqual(["there.ts"]));\n`,
 };
@@ -447,20 +446,23 @@ test("a test file runs each time where nobody can tell which modules it asks for
     "app/test/made.test.ts": `${imports}const name = "one";\ntest("is", async () => expect((await import(\`../src/\${name}\`)).is).toBe("one"));\n`,
     "app/test/missing.test.ts": `${imports}const name = "two";\ntest("is", () => expect(() => require(\`../src/\${name}\`)).toThrow());\n`,
     "app/test/through.test.ts": `${imports}import { load } from "loader";\ntest("is", () => expect(load(\`\${import.meta.dir}/../src/one.ts\`).is).toBe("one"));\n`,
+    "app/test/copy.test.ts": `${imports}test("is", async () => expect((await import("../src/one.ts?first")).is).toBe("one"));\n`,
+    "app/test/copied.test.ts": `${imports}import { load } from "loader";\nimport { is } from "../src/one";\ntest("is", () => expect(load(\`\${import.meta.dir}/../src/one.ts?first\`).is).toBe(is));\n`,
     "app/test/plain.test.ts": `${imports}import { is } from "../src/one";\ntest("is", () => expect(is).toBe("one"));\n`,
   });
   try {
     expect(project.run()).toMatchObject({
-      ran: ["made", "missing", "plain", "through"],
+      ran: ["copied", "copy", "made", "missing", "plain", "through"],
       failed: [],
     });
     const again = project.run();
     expect(again, again.said).toMatchObject({
-      ran: ["made", "missing", "through"],
+      ran: ["copied", "copy", "made", "missing", "through"],
       kept: ["plain"],
     });
     expect(again.said).toContain("by a name that is made in the run");
     expect(again.said).toContain("it loaded app/src/one.ts, and no import shows that");
+    expect(again.said).toContain("it loaded app/src/one.ts?first, and no import shows that");
   } finally {
     project.remove();
   }

@@ -910,15 +910,12 @@ test.each([
   ["a name that the text shows, for import.meta.resolve", 'import.meta.resolve("./one")', false],
   ["a place for import.meta.resolve", 'import.meta.resolve("./one", `/${name}/`)', true],
   ["a member by a made name", 'import.meta[`${"resolve"}`]("./one")', true],
-  ["a made query", "await import(`./one?${name}`)", false],
-  ["a made query, for require", "require(`./one?${name}`)", false],
-  ["a made name with a query", "await import(`./${name}?1`)", true],
-  ["a made ending with a query", 'await import(`./one${""}?${name}`)', true],
-  [
-    "a made name and nothing before the question mark",
-    "typeof `?${name}` && require(`${`./${name}`}?`)",
-    true,
-  ],
+  ["a made query", "await import(`./one?${name}`)", true],
+  ["a query", 'await import("./one?first")', true],
+  ["a query, for require", 'require("./one?first")', true],
+  ["a query, for import.meta.resolve", 'import.meta.resolve("./one?first")', true],
+  ["a query, for import", '0)); import { one as again } from "./one?first"; void ((again', true],
+  ["a query, for export from", '0)); export * from "./one?first"; void ((0', true],
 ])("nobody can tell what counts where code makes the name of a module: %s", (_, how, isMade) => {
   const files = {
     "main.ts":
@@ -932,7 +929,7 @@ test.each([
   expect(
     new WhatCounts(
       factsOf(files),
-      (_, name) => (name.replace(/\?.*$/s, "") === "./one" ? "one.ts" : null),
+      (_, name) => (name === "./one" ? "one.ts" : null),
       () => "elsewhere"
     ).key(["main.ts"], ran, places).unknown !== null
   ).toBe(isMade);

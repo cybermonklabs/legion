@@ -155,14 +155,9 @@ const FILES: Record<string, string> = {
     'import { asked, given } from "../src/gives";',
     'expect(given).toBe("given");\n  if (Math.PI < 3) console.log(asked);'
   ),
-  "packages/app/src/fresh.ts": 'export const which: string = "one";\n',
   "packages/app/test/resolve.test.ts": file(
     "",
     'expect(import.meta.resolve("named/style.css")).toEndWith("a.css");'
-  ),
-  "packages/app/test/fresh.test.ts": file(
-    "",
-    'const { which } = await import(`../src/fresh.ts?${process.pid}`);\n  expect(which).toBe("one");'
   ),
   "packages/app/test/alone.test.ts": file("", "expect(1 + 1).toBe(2);"),
 };
@@ -311,9 +306,24 @@ export const CHANGES: Change[] = [
     apply: (root) => replace(root, "node_modules/named/package.json", "a.css", "b.css"),
   },
   {
-    name: "a module that is loaded with a made query",
-    red: ["fresh"],
-    apply: (root) => replace(root, app("src/fresh.ts"), '"one"', '"two"'),
+    name: "a value that a test takes from a module",
+    red: ["gives"],
+    apply: (root) => replace(root, app("src/gives.ts"), '= "given"', '= "taken"'),
+  },
+  {
+    name: "a value that a test takes by a name from `paths`",
+    red: ["paths"],
+    apply: (root) => replace(root, app("src/named-a.ts"), '"a"', '"b"'),
+  },
+  {
+    name: "a value that a test takes from the `index` of a directory",
+    red: ["gone"],
+    apply: (root) => replace(root, app("src/far/index.ts"), '"index"', '"other"'),
+  },
+  {
+    name: "a value that a test takes from a neighbour",
+    red: ["exports"],
+    apply: (root) => replace(root, "packages/lib/src/one.ts", '"one"', '"other"'),
   },
   {
     name: "`preload` in bunfig.toml",

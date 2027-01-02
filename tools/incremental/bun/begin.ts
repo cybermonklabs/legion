@@ -59,11 +59,10 @@ function giveMarked(marked: string, ran: Uint8Array[]): void {
     name: "incremental",
     setup(build) {
       build.onLoad({ filter: new RegExp(filter) }, ({ path }) => {
-        const file = path.replace(/\?.*$/s, "");
-        const loader = file.endsWith("tsx") ? "tsx" : file.endsWith("ts") ? "ts" : "jsx";
-        const module = numbers.get(file);
+        const loader = path.endsWith("tsx") ? "tsx" : path.endsWith("ts") ? "ts" : "jsx";
+        const module = numbers.get(path);
         // A file that came after the plug-in looked: the recorder sees that it is read, so its content counts.
-        if (module === undefined) return { contents: readFileSync(file, "utf8"), loader };
+        if (module === undefined) return { contents: readFileSync(path, "utf8"), loader };
         const [, functions, begin, end] = modules[module]!;
         ran[module] ??= new Uint8Array(functions);
         const text = new Uint8Array(end - begin);

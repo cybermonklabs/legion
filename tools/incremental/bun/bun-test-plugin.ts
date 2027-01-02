@@ -521,11 +521,7 @@ async function run(id: number, units: string[]) {
   const all = units.map((unit) => {
     const at = join(scratch, "told", markName(unit));
     const said: Told | null = existsSync(at) ? JSON.parse(readFileSync(at, "utf8")) : null;
-    const loaded = new Set(
-      (said?.modules ?? [])
-        .map((path) => path.replace(/\?.*$/s, ""))
-        .filter((path) => path.startsWith("/"))
-    );
+    const loaded = new Set((said?.modules ?? []).filter((path) => path.startsWith("/")));
     const ran = new Map(
       (said?.ran ?? []).map(([module, functions]) => [
         marked[module]!.path,
@@ -533,7 +529,11 @@ async function run(id: number, units: string[]) {
       ])
     );
     for (const path of ran.keys()) loaded.add(join(ROOT, path));
-    const own = [...loaded].map(below).filter(isModule).sort();
+    // With a question mark in its name, a module was loaded once more, and no import shows that.
+    const own = [...loaded]
+      .map(below)
+      .filter((path) => isModule(path) || path.includes("?"))
+      .sort();
     const used: Used = {
       ran: own.map((path) => [path, ran.get(path) ?? null]),
       places:

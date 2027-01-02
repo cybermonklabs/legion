@@ -12,7 +12,7 @@ import { parseSync } from "oxc-parser";
 import { COLLECTIONS, MARKS_GLOBAL, PLACES_GLOBAL } from "./told";
 
 /** Raise the number with each change of what this file says of the same text. Bun says which modules an import loads, so its version counts. */
-export const FACTS_VERSION = `13 ${Bun.version_with_sha}`;
+export const FACTS_VERSION = `14 ${Bun.version_with_sha}`;
 
 /** A function's own body, without the bodies of the functions in it. */
 export type FunctionFacts = { name: string; digest: string; mentions: string[] };
@@ -149,13 +149,10 @@ function nameOf(value: unknown): string | null {
     return value.type === "PrivateIdentifier" ? `#${value.name}` : value.name;
   return value.type === "Literal" && typeof value.value === "string" ? value.value : null;
 }
-/** The name of a module that the text shows. What stands behind a question mark is no part of it to Bun, so that can be made in the run. */
+/** The name of a module that the text shows. With a question mark in it, Bun loads the module once more, as another one: that is no such name. */
 function writtenName(tree: unknown): string | null {
   const from = unwrap(tree);
-  if (from?.type === "Literal") return typeof from.value === "string" ? from.value : null;
-  const start = from?.type === "TemplateLiteral" ? trees(from.quasis)[0]?.value : null;
-  const isText = typeof start === "object" && start !== null && "cooked" in start;
-  return /^[^?]+\?/.exec(isText ? String(start.cooked) : "")?.[0] ?? null;
+  return typeof from?.value === "string" && !from.value.includes("?") ? from.value : null;
 }
 function isImportMeta(tree: Tree | null): boolean {
   return tree?.type === "MetaProperty" && nameOf(tree.meta) === "import";
@@ -250,6 +247,14 @@ export function readModule(path: string, source: string): ModuleFacts {
   const loads = loadsOf(path, source);
   if (parsed.errors.length || loads === null) return { ...facts, broken: facts.text };
   facts.loads = loads;
+  if (loads.some((name) => name.includes("?")))
+    facts.statements.push({
+      declares: [],
+      digest: "",
+      mentions: ["import()"],
+      acts: true,
+      takes: [],
+    });
   facts.isForBun = !parsed.module.hasModuleSyntax;
   const whole = (why: string) => void (facts.whole.includes(why) || facts.whole.push(why));
   if (facts.isForBun) whole("no import and no export");

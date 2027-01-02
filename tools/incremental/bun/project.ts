@@ -199,10 +199,7 @@ export class Project {
         name,
         resolve(this.#root, from.endsWith("/") ? from : dirname(from))
       );
-      // `./a.ts?first` leads to `a.ts`.
-      return found.startsWith(`${this.#root}/`)
-        ? `.${found.slice(this.#root.length).replace(/\?.*$/s, "")}`
-        : found;
+      return found.startsWith(`${this.#root}/`) ? `.${found.slice(this.#root.length)}` : found;
     } catch {
       return "nowhere";
     }
@@ -366,7 +363,7 @@ export class Project {
     }
     const quoted = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
     const without = [...plain].map((path) => quoted(path)).join("|");
-    const filter = `^${quoted(this.#root)}/(?!.*node_modules/)${without && `(?!(?:${without})(?:\\?|$))`}.*\\.[jt]sx?(?:\\?.*)?$`;
+    const filter = `^${quoted(this.#root)}/(?!.*node_modules/)${without && `(?!(?:${without})$)`}.*\\.[jt]sx?$`;
     writeFileSync(`${out}.texts`, Buffer.concat(texts));
     writeFileSync(`${out}.json`, JSON.stringify({ filter, modules }));
     return list;

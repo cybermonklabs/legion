@@ -139,6 +139,7 @@ function expression(r: Chance, scope: Scope, depth: number): string {
       'new Error("s").stack',
       'new Error("s")["stack"]',
       '(({ stack }) => stack)(new Error("s"))',
+      'Reflect.get(new Error("s"), "stack")',
     ]);
   switch (r.below(9)) {
     case 0:
@@ -467,7 +468,13 @@ function program(r: Chance): Program {
         });
       if (modules.length && r.is(0.15))
         module.items.push({
-          text: `log((await import("./${r.of(modules).path}${r.of(["", "?first"])}")).${r.of(NAMES)});`,
+          text: `log((await import("./${r.of(modules).path}${r.of(["", "", "", "", "?first"])}")).${r.of(NAMES)});`,
+          name: null,
+          kind: "nothing",
+        });
+      if (modules.length && r.is(0.15))
+        module.items.push({
+          text: `try { log(import.meta.resolve("./${r.of(["m1", "m2", "m3", "m4", "m5"])}.ts")); } catch (error) { log(error.name); }`,
           name: null,
           kind: "nothing",
         });
@@ -782,7 +789,7 @@ function edit(r: Chance, modules: Program): string | null {
         return true;
       case "a copy of a module":
         module.items.push({
-          text: `log((await import("./${r.of(canBeAsked(modules).filter(({ path }) => path !== module.path && path !== "m0.ts"))?.path ?? "m9.ts"}?first")).${r.of(NAMES)});`,
+          text: `log((await import("./${r.of(canBeAsked(modules).filter(({ path }) => path !== module.path && path !== "m0.ts"))?.path ?? "m9.ts"}${r.of(["", "", "", "", "?first"])}")).${r.of(NAMES)});`,
           name: null,
           kind: "nothing",
         });
@@ -1000,9 +1007,7 @@ const keyOf = (
   const { key, unknown } = new WhatCounts(
     facts,
     (_, name) =>
-      ((path) => (name.startsWith("./") && facts.has(path) ? path : null))(
-        name.slice(2).replace(/\?.*$/, "")
-      ),
+      ((path) => (name.startsWith("./") && facts.has(path) ? path : null))(name.slice(2)),
     () => "elsewhere"
   ).key(entries, ran, places);
   return unknown === null ? key : `${unknowns++}`;
