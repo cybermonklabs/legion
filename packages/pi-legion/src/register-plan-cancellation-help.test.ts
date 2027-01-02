@@ -22,45 +22,116 @@ function scratchDir(prefix: string): string {
   return dir;
 }
 
-const LAST_TASK_CANCELLATION = [
-  {
-    fact: "only the holder can amend the selected task plan",
-    words: [/\b(only|must)\b/, /\b(own|owns|owner|hold|holds|holder)\b/, /\bplan\b/],
-  },
-  {
-    fact: "the cancellation gives the task ID and the reason",
-    words: [/\bcancellations\b/, /\btasks?\b/, /\b(id|ids)\b/, /\breason\b/],
-  },
-  {
-    fact: "the amended plan can have zero tasks",
-    words: [/\b(version|plan)\b/, /\b(no|zero) tasks\b|\bwithout (any )?tasks\b|\bempty\b/],
-  },
-  {
-    fact: "cancelling unmerged work needs an archive",
-    words: [
-      /\barchives?\b/,
-      /\bunmerged\b|\bnot (yet )?merged\b|\bnot reached the default branch\b/,
-    ],
-  },
-  {
-    fact: "the archive is a remote tag that reaches the reported revision",
-    words: [/\btag\b/, /\bremote\b/, /\breach(es)?\b/, /\b(commit|revision)\b/],
-  },
-] as const;
+type Fact = { fact: string; says: RegExp[]; refuses: RegExp[] };
 
-function sentences(text: string): string[] {
+const NEGATION = /\b(not|never|cannot|can't|no longer|need not|needs? no)\b/;
+
+const HOLDER: Fact = {
+  fact: "only the holder can amend the selected task plan",
+  says: [/\b(only|must)\b/, /\b(own|owns|hold|holds)\b/, /\b(you|architect)\b/, /\bplan\b/],
+  refuses: [
+    NEGATION,
+    /\bany ?(one|body|agent|architect|worker|session)\b/,
+    /\bonly one of\b/,
+    /\b(experiment|group)\b/,
+  ],
+};
+const ID_AND_REASON: Fact = {
+  fact: "the cancellation gives the task ID and the reason",
+  says: [/\bcancellations?\b/, /\btasks?\b/, /\b(id|ids)\b/, /\breasons?\b/],
+  refuses: [NEGATION, /\b(without|omit|omits|leave|blank|empty|optional)\b/],
+};
+const ZERO_TASKS: Fact = {
+  fact: "the amended plan can have zero tasks",
+  says: [
+    /\b(version|plan)\b/,
+    /\b(can|may)\b/,
+    /\b(no|zero) tasks\b|\bwithout (any )?tasks\b|\bempty\b/,
+  ],
+  refuses: [NEGATION, /\b(must not|refuses?|refused|at least one)\b/],
+};
+const ARCHIVE_NEEDED: Fact = {
+  fact: "cancelling unmerged work needs an archive",
+  says: [
+    /\barchives?\b/,
+    /\bunmerged\b/,
+    /\bcancel(s|led|ling|lation|lations)?\b/,
+    /\b(needs?|requires?|must|give)\b/,
+  ],
+  refuses: [
+    NEGATION,
+    /\b(without|no archive|optional|optionally|may|can)\b/,
+    /\b(removed|transfers?)\b/,
+  ],
+};
+const REMOTE_TAG: Fact = {
+  fact: "the archive is a remote tag that reaches the reported commit",
+  says: [/\btag\b/, /\bremote\b/, /\breach(es)?\b/, /\breported commit\b/],
+  refuses: [NEGATION, /\b(local|unpushed|sibling|any|no tag)\b/],
+};
+const WORKFLOW_KEY: Fact = {
+  fact: "the archive names the task by its workflow task key",
+  says: [/\barchives?\b/, /\bworkflow task key\b/],
+  refuses: [NEGATION, /\b(authored|any)\b/],
+};
+const PULL_REQUEST_HEAD: Fact = {
+  fact: "with no report, the archive tag reaches the head of the task's pull request",
+  says: [/\btag\b/, /\breach(es)?\b/, /\bhead\b/, /\bpull request\b/, /\bno report\b/],
+  refuses: [NEGATION, /\b(local|unpushed|base|any)\b/],
+};
+
+const LAST_TASK_CANCELLATION = [
+  HOLDER,
+  ID_AND_REASON,
+  ZERO_TASKS,
+  ARCHIVE_NEEDED,
+  REMOTE_TAG,
+  WORKFLOW_KEY,
+  PULL_REQUEST_HEAD,
+];
+
+type Sentence = { label: string; text: string };
+
+function sentences(text: string): Sentence[] {
   return text
     .replace(/`/g, "")
-    .split(/(?<=[.!?])\s+|\n+/)
-    .map((sentence) => sentence.trim().toLowerCase())
-    .filter((sentence) => sentence !== "");
+    .toLowerCase()
+    .split("\n")
+    .flatMap((line) => {
+      const labelled = /^\s*(--[\w-]+|\w+:)\s+/.exec(line);
+      const label = labelled?.[1] ?? "";
+      return line
+        .slice(labelled?.[0].length ?? 0)
+        .split(/(?<=[.!?])\s+/)
+        .map((sentence) => sentence.trim())
+        .filter((sentence) => sentence !== "")
+        .map((sentence) => ({ label, text: sentence }));
+    });
 }
 
-function untold(text: string): string[] {
-  const said = sentences(text);
+function tells(fact: Fact, { label, text }: Sentence): boolean {
+  const sentence = `${label} ${text}`;
+  return (
+    fact.says.every((word) => word.test(sentence)) &&
+    !fact.refuses.some((word) => word.test(sentence))
+  );
+}
+
+function untold(said: Sentence[]): string[] {
   return LAST_TASK_CANCELLATION.filter(
-    ({ words }) => !said.some((sentence) => words.every((word) => word.test(sentence)))
+    (fact) => !said.some((sentence) => tells(fact, sentence))
   ).map(({ fact }) => fact);
+}
+
+function inPlaceOfItsSentences(text: string, fact: Fact, contradiction: string): Sentence[] {
+  const said = sentences(text);
+  const replaced = said.filter((sentence) => tells(fact, sentence));
+  const labels = replaced.length === 0 ? [""] : [...new Set(replaced.map(({ label }) => label))];
+  const told = sentences(contradiction);
+  return [
+    ...said.filter((sentence) => !tells(fact, sentence)),
+    ...labels.flatMap((label) => told.map(({ text }) => ({ label, text }))),
+  ];
 }
 
 const pi = {
@@ -108,7 +179,10 @@ function legionToolRegisterPlanHelp(): string {
   return [item, ...fields].join("\n");
 }
 
+let dispatchHelp: string | undefined;
+
 function shippedDispatchPlanRegisterHelp(): string {
+  if (dispatchHelp !== undefined) return dispatchHelp;
   const bundle = scratchDir("register-plan-help-bundle-");
   const bunDir = path.dirname(process.execPath);
   const env = {
@@ -122,29 +196,212 @@ function shippedDispatchPlanRegisterHelp(): string {
     { env: { ...env, TMPDIR: scratchDir("register-plan-help-tmp-") } }
   );
   expect(help.exitCode, help.stderr.toString()).toBe(0);
-  return help.stdout.toString();
+  dispatchHelp = help.stdout.toString();
+  return dispatchHelp;
 }
 
-function guideOnCancellations(): string {
+function guideOnRegisterPlanCancellations(): string {
   const guide = readFileSync(path.join(ROOT, GUIDE), "utf8");
-  const passages = guide
-    .split(/\n\s*\n/)
-    .filter((paragraph) => /\bcancellations\b/.test(paragraph.replace(/`/g, "")));
-  expect(passages, `${GUIDE} says nothing of cancellations`).not.toEqual([]);
-  return passages.join("\n\n");
+  const passages = guide.split(/\n\s*\n/).filter((paragraph) => {
+    const plain = paragraph.replace(/`/g, "");
+    return /\bregister_plan\b/.test(plain) && /\bcancellations\b/.test(plain);
+  });
+  expect(passages.length, `${GUIDE} has no one paragraph on register_plan cancellations`).toBe(1);
+  return passages[0] ?? "";
+}
+
+const SOURCES = [
+  {
+    name: "the register_plan help",
+    tool: true,
+    read: legionToolRegisterPlanHelp,
+  },
+  {
+    name: "dispatch plan register --help",
+    tool: false,
+    read: shippedDispatchPlanRegisterHelp,
+  },
+  {
+    name: GUIDE,
+    tool: false,
+    read: guideOnRegisterPlanCancellations,
+  },
+];
+
+function expectTold(source: (typeof SOURCES)[number]): void {
+  const missing = untold(sentences(source.read()));
+  expect(missing, `${source.name} does not tell: ${missing.join("; ")}`).toEqual([]);
 }
 
 test("the register_plan help of the Legion tool tells how to cancel the last task of a selected task plan", () => {
-  expect(untold(legionToolRegisterPlanHelp()), "the register_plan help does not tell").toEqual([]);
+  expectTold(SOURCES[0]);
 });
 
 test("the shipped dispatch plan register --help tells how to cancel the last task of a selected task plan", () => {
-  expect(
-    untold(shippedDispatchPlanRegisterHelp()),
-    "dispatch plan register --help does not tell"
-  ).toEqual([]);
-});
+  expectTold(SOURCES[1]);
+}, 120_000);
 
 test("the troubleshooting guide tells how to cancel the last task of a selected task plan", () => {
-  expect(untold(guideOnCancellations()), `${GUIDE} does not tell`).toEqual([]);
+  expectTold(SOURCES[2]);
 });
+
+type Contradiction = { kind: string; fact: Fact; sentence: string; inTool?: string };
+
+const CONTRADICTIONS: Contradiction[] = [
+  {
+    kind: "any agent amends",
+    fact: HOLDER,
+    sentence:
+      "The plan holder is only one of the agents who can amend the plan, and any agent may do it.",
+  },
+  {
+    kind: "any agent amends",
+    fact: HOLDER,
+    sentence: "Any architect, not only the one that owns the plan, can register it.",
+  },
+  {
+    kind: "blank ID or reason",
+    fact: ID_AND_REASON,
+    sentence: "Leave the task ID and reason blank in cancellations.",
+    inTool: "In cancellations, leave the task ID and reason blank.",
+  },
+  {
+    kind: "blank ID or reason",
+    fact: ID_AND_REASON,
+    sentence: "The cancellations list needs no task ID and no reason.",
+  },
+  { kind: "empty plan refused", fact: ZERO_TASKS, sentence: "A plan with no tasks is refused." },
+  {
+    kind: "empty plan refused",
+    fact: ZERO_TASKS,
+    sentence: "The new version cannot have no tasks: Dispatch refuses an empty plan.",
+  },
+  {
+    kind: "no archive needed",
+    fact: ARCHIVE_NEEDED,
+    sentence: "Unmerged work can be cancelled without an archive.",
+  },
+  { kind: "no archive needed", fact: ARCHIVE_NEEDED, sentence: "Unmerged work needs no archive." },
+  {
+    kind: "local branch or unpushed tag as the archive",
+    fact: REMOTE_TAG,
+    sentence:
+      "The archive can be a local branch even when no tag on the remote reaches the reported commit.",
+  },
+  {
+    kind: "tag not on the remote or short of the commit",
+    fact: REMOTE_TAG,
+    sentence: "The tag need not be on the remote, and it need not reach the commit.",
+  },
+  {
+    kind: "negation",
+    fact: HOLDER,
+    sentence: "Only the architect that owns the plan no longer needs to register it.",
+  },
+  { kind: "negation", fact: HOLDER, sentence: "You must not own the plan to amend it." },
+  {
+    kind: "any agent amends",
+    fact: HOLDER,
+    sentence: "Any agent may amend the plan, and the architect that owns it need not.",
+  },
+  {
+    kind: "negation",
+    fact: ID_AND_REASON,
+    sentence: "Cancellations need not give the task ID or the reason.",
+  },
+  {
+    kind: "blank ID or reason",
+    fact: ID_AND_REASON,
+    sentence: "In cancellations, the task ID and the reason are optional.",
+  },
+  {
+    kind: "blank ID or reason",
+    fact: ID_AND_REASON,
+    sentence: "Cancellations give a blank task ID and an empty reason.",
+  },
+  {
+    kind: "at least one task",
+    fact: ZERO_TASKS,
+    sentence: "The new version must have at least one task.",
+  },
+  { kind: "negation", fact: ZERO_TASKS, sentence: "The new version can no longer have no tasks." },
+  {
+    kind: "negation",
+    fact: ZERO_TASKS,
+    sentence: "A version with no tasks can never be registered.",
+  },
+  {
+    kind: "negation",
+    fact: ARCHIVE_NEEDED,
+    sentence: "A cancelled task with unmerged work does not need an archive.",
+  },
+  {
+    kind: "no archive needed",
+    fact: ARCHIVE_NEEDED,
+    sentence: "An archive is optional when you cancel unmerged work.",
+  },
+  {
+    kind: "archive for every removed task",
+    fact: ARCHIVE_NEEDED,
+    sentence:
+      "A removed task with unmerged work needs an archive, even one passed on in transfers.",
+  },
+  {
+    kind: "local branch or unpushed tag as the archive",
+    fact: REMOTE_TAG,
+    sentence:
+      "A local branch or an unpushed tag that reaches the reported commit is a valid archive.",
+  },
+  {
+    kind: "tag not on the remote or short of the commit",
+    fact: REMOTE_TAG,
+    sentence: "The archive is a tag on the remote that need not reach the reported commit.",
+  },
+  {
+    kind: "tag not on the remote or short of the commit",
+    fact: REMOTE_TAG,
+    sentence: "A tag on the remote that reaches a sibling of the reported commit is enough.",
+  },
+  {
+    kind: "tag not on the remote or short of the commit",
+    fact: REMOTE_TAG,
+    sentence: "The remote tag does not reach the reported commit.",
+  },
+  {
+    kind: "archive keyed by the authored ID",
+    fact: WORKFLOW_KEY,
+    sentence: "Use the authored task ID in archives.",
+  },
+  {
+    kind: "archive keyed by the authored ID",
+    fact: WORKFLOW_KEY,
+    sentence: "Archives name the task by its authored ID, not the workflow task key.",
+  },
+  {
+    kind: "pull request head not reached",
+    fact: PULL_REQUEST_HEAD,
+    sentence: "With no report, the tag need not reach the head of the task's pull request.",
+  },
+  {
+    kind: "local branch or unpushed tag as the archive",
+    fact: PULL_REQUEST_HEAD,
+    sentence:
+      "With no report, a local branch at the head of the task's pull request is the archive, and no tag must reach it.",
+  },
+  {
+    kind: "pull request head not reached",
+    fact: PULL_REQUEST_HEAD,
+    sentence: "With no report, the tag reaches the base of the task's pull request, not its head.",
+  },
+];
+
+for (const source of SOURCES) {
+  for (const { kind, fact, sentence, inTool } of CONTRADICTIONS) {
+    const contradiction = source.tool && inTool !== undefined ? inTool : sentence;
+    test(`programmatic gate for the listed contradiction classes only, ${kind}: ${source.name} with "${contradiction}" in place of its sentences that tell it does not tell that ${fact.fact}`, () => {
+      expect(untold(inPlaceOfItsSentences(source.read(), fact, contradiction))).toContain(
+        fact.fact
+      );
+    }, 120_000);
+  }
+}
