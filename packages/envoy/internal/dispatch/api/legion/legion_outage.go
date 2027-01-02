@@ -41,8 +41,9 @@ type outageWrite struct {
 	input    core.LegionOutageInput
 	writer   core.IssueWriter
 	writerAs func(ctx context.Context, supplied *model.Actor) (core.IssueWriter, error)
-	recovery core.RecoveryHandle[core.OutageRecovery]
 }
+
+var outagePoint core.RecoveryHandle[core.OutageRecovery]
 
 func (s *Server) recordOutage(ctx context.Context, project string, input core.LegionOutageInput, writerAs func(context.Context, *model.Actor) (core.IssueWriter, error)) (core.LegionOutageRecord, error) {
 	writer, err := writerAs(ctx, nil)
@@ -125,7 +126,7 @@ func (s *Server) openOutage(ctx context.Context, write outageWrite) (core.Legion
 		After: func(b *store.WriteBatch, issue, assignee string) error {
 			b.Queue("insert outage item", `insert into core_outage_items (project, item, assignee, dispatch_issue) values ($1, $2, $3, $4)`, project, input.Item, assignee, issue)
 			core.QueueOutageEffect(b, project, input)
-			return write.recovery.Queue(ctx, b, core.OutageRecovery{Answer: core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue}})
+			return outagePoint.Queue(ctx, b, core.OutageRecovery{Answer: core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue}})
 		},
 	}
 	created, err := issuekit.Of(s.Server).CreateIssue(ctx, daemon, create, outage)
@@ -164,7 +165,7 @@ func (s *Server) joinExistingOutage(ctx context.Context, write outageWrite, issu
 	defer tx.Rollback(ctx)
 	answer := core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: ended}
 	if seen {
-		if err := write.recovery.Bind(ctx, tx, core.OutageRecovery{Answer: answer}); err != nil {
+		if err := outagePoint.Bind(ctx, tx, core.OutageRecovery{Answer: answer}); err != nil {
 			return core.LegionOutageRecord{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -181,7 +182,7 @@ func (s *Server) joinExistingOutage(ctx context.Context, write outageWrite, issu
 	}
 	if err := writes.AfterWrites(func(b *store.WriteBatch) error {
 		core.QueueOutageEffect(b, project, input)
-		return write.recovery.Queue(ctx, b, core.OutageRecovery{Answer: answer})
+		return outagePoint.Queue(ctx, b, core.OutageRecovery{Answer: answer})
 	}); err != nil {
 		return core.LegionOutageRecord{}, err
 	}

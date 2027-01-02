@@ -21,7 +21,7 @@ func (s *Server) outageEnd(ctx context.Context, write outageWrite) (core.LegionO
 	if _, err := issuekit.Of(s.Server).WriteIssue(ctx, core.IssueWriteCall{
 		Writer: write.writer, Key: issue, Fields: core.UpdateIssueInput{Status: &status},
 		Outliving: core.Outliving(ctx), AdviceRoute: core.RouteName(ctx),
-		OutageEnd: &core.OutageEndWrite{Project: project, Issue: issue, Input: input, Recovery: write.recovery},
+		OutageEnd: &core.OutageEndWrite{Project: project, Issue: issue, Input: input, Recovery: outagePoint},
 	}); err != nil {
 		return core.LegionOutageRecord{}, err
 	}
