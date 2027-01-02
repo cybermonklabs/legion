@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "envoylogin",
     srcs = [
+        "contacts.go",
         "health.go",
         "introspect.go",
         "look_answers.go",
@@ -30,6 +31,7 @@ go_library(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
@@ -39,6 +41,7 @@ go_test(
     name = "envoylogin_test",
     size = "small",
     srcs = [
+        "contacts_test.go",
         "look_answers_test.go",
         "looks_test.go",
         "migrate_test.go",
@@ -71,6 +74,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
