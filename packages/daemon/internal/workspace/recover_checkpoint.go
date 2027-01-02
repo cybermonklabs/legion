@@ -136,14 +136,19 @@ func (copy staleWorkspace) keepMerge(recorded string) error {
 	if !commitid.Valid(merge) {
 		return fmt.Errorf("read merge revision of workspace %s: jj did not give a single full commit ID", copy.ws.Dir)
 	}
+	if err := copy.pinMerge(merge); err != nil {
+		return err
+	}
+	return copy.writeRecovery(keptMergeFile, copyRecovery{Operation: recorded, Head: merge})
+}
+
+func (copy staleWorkspace) pinMerge(merge string) error {
 	ref, err := copy.keepRef()
 	if err != nil {
 		return err
 	}
-	if _, err = copy.cloneGit("update-ref", ref, merge); err != nil {
-		return err
-	}
-	return copy.writeRecovery(keptMergeFile, copyRecovery{Operation: recorded, Head: merge})
+	_, err = copy.cloneGit("update-ref", ref, merge)
+	return err
 }
 
 func (copy staleWorkspace) cloneGit(args ...string) (string, error) {
@@ -206,8 +211,18 @@ func (copy staleWorkspace) startCollectedRecovery(recorded string, steps Steps, 
 			if copy.ctx.Err() != nil {
 				return copy.ctx.Err()
 			}
+			if taskCheckoutLayoutMismatch(err) {
+				return err
+			}
 			log(fmt.Sprintf("Could not identify a retained merge for %s; using Git HEAD %s: %v", copy.ws.Dir, head, err))
-		} else {
+		} else if match != "" {
+			if err := copy.pinMerge(match); err != nil {
+				if _, readErr := copy.cloneGit("cat-file", "-e", match); readErr != nil {
+					return workspaceLayoutError{fmt.Errorf("workspace %s cannot reopen its recorded merge %s: %w",
+						copy.ws.Dir, match, errors.Join(err, readErr))}
+				}
+				log(fmt.Sprintf("Could not keep Git merge %s for %s: %v", match, copy.ws.Dir, err))
+			}
 			state.Merge = match
 		}
 	}
@@ -320,7 +335,7 @@ func (copy staleWorkspace) recoverCollectedHead(state copyRecovery) error {
 }
 
 func (copy staleWorkspace) squashAndEditRecoveredMerge(state copyRecovery, merge string) error {
-	if err := copy.runCollectedStep(state, "squash", "--from", "@", "--into", byCommitID(merge), "--use-destination-message"); err != nil {
+	if err := copy.runCollectedStep(state, "squash", "--from", "@ & ~empty()", "--into", byCommitID(merge), "--use-destination-message"); err != nil {
 		return err
 	}
 	return copy.editRecoveredMerge(state)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -121,7 +122,9 @@ func (copy staleWorkspace) findCollectedMerge(recorded, head string) (string, er
 	case 1:
 		return candidates[0], nil
 	default:
-		return "", fmt.Errorf("more than one Git merge matches the recorded tree and first parent")
+		slices.Sort(candidates)
+		return "", workspaceLayoutError{fmt.Errorf("workspace %s cannot reopen its recorded operation %s: Git merges %s share its tree and first parent",
+			copy.ws.Dir, recorded, strings.Join(candidates, ", "))}
 	}
 }
 
