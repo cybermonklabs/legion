@@ -112,6 +112,7 @@ type listenerDeliveryHandlerConfig struct {
 	takeoverTerm               termFence
 	consumerGrant              *consumerGrantAnswer
 	keepPublish                keptRolePublish
+	senderKeepWindow           time.Duration
 	sides                      *roleSides
 	roleLaneElsewhere          *metrics.Counter
 	publishDeadLetter          func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error

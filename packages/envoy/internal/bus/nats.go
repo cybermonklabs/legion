@@ -2358,13 +2358,15 @@ var ErrStreamFull = errors.New("stream " + Stream + " is full")
 const (
 	jsStreamStoreFailed = 10077
 	maxBytesExceeded    = "maximum bytes exceeded"
+	maxMessagesExceeded = "maximum messages exceeded"
 )
 
-// IsStreamFull reports whether JetStream refused a write because the stream reached its byte limit.
+// IsStreamFull reports whether JetStream refused a write because the stream reached its limit of bytes or of messages.
 func IsStreamFull(err error) bool {
 	var apiErr *nats.APIError
 	return errors.Is(err, ErrStreamFull) ||
-		errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded
+		errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed &&
+			(apiErr.Description == maxBytesExceeded || apiErr.Description == maxMessagesExceeded)
 }
 
 func streamFull(err error) error {

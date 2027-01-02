@@ -74,8 +74,9 @@ export const PUBLISHED_DELIVERY =
   )}`;
 
 export const NOT_SENT_GUIDE =
-  "Retry later if the error says the message was not sent and does not report an uncertain earlier attempt. " +
-  "An earlier attempt can store the message even if the last attempt did not send it.";
+  "While Envoy stores nothing, or gives no clear answer, the tool sends the same message again for up to two minutes, and Envoy stores it once. " +
+  "Then an error that starts with `Not sent` says that no attempt stored the message: send it again later. " +
+  "An error that says the message may have been sent, or is not confirmed, means that at least one attempt had no clear answer.";
 
 const TOPIC_GUIDE =
   "\n\nTopic guide\n" +

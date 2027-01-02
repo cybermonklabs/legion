@@ -410,6 +410,7 @@ export async function executeFallbackTool(
         message: args.message,
         ...(args.idempotency_key === undefined ? {} : { idempotencyKey: args.idempotency_key }),
         ...toMessageMetadata(args),
+        patient: {},
       })
       if (result.keyTaken !== undefined) {
         return { message: keyTakenText(result, "envoy_send"), ...keyTakenDetails(result) }
@@ -432,6 +433,7 @@ export async function executeFallbackTool(
         topic: args.topic,
         message: args.message,
         ...toMessageMetadata(args),
+        patient: {},
       })
       if (result.keyTaken !== undefined) {
         return { message: keyTakenText(result, "envoy_publish"), ...keyTakenDetails(result) }

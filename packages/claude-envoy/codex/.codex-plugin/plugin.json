@@ -76,6 +76,7 @@
         "XDG_RUNTIME_DIR",
         "XDG_STATE_HOME"
       ],
+      "tool_timeout_sec": 150,
       "tools": {
         "dispatch": {
           "approval_mode": "approve"

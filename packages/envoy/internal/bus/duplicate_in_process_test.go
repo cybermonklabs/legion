@@ -21,7 +21,9 @@ func TestAPublishWhoseMessageIDIsStillInProcessIsNamedErrDuplicateInProcess(t *t
 	}{
 		{name: "the server's refusal of an id still in process", err: inProcess, inProcess: true},
 		{name: "that refusal wrapped on its way up", err: fmt.Errorf("publish the kept copy: %w", inProcess), inProcess: true},
-		{name: "a full stream's refusal", err: full, full: true},
+		{name: "the refusal of a stream at its limit of bytes", err: full, full: true},
+		{name: "the refusal of a stream at its limit of messages", err: &nats.APIError{Code: 503, ErrorCode: jsStreamStoreFailed, Description: "maximum messages exceeded"}, full: true},
+		{name: "a store failure at neither limit", err: &nats.APIError{Code: 503, ErrorCode: jsStreamStoreFailed, Description: "write failed"}},
 		{name: "a write under a last sequence that moved", err: &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 3"}},
 		{name: "a refusal under the code before it", err: &nats.APIError{Code: 400, ErrorCode: 10157, Description: "pedantic mode: refused"}},
 		{name: "an acknowledgement that did not come", err: nats.ErrTimeout},

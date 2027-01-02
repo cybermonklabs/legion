@@ -13733,6 +13733,7 @@ function installEnvoyToolExecute(
             message: stringFor(parameters, "message"),
             ...(typeof idempotencyKey === "string" ? { idempotencyKey } : {}),
             ...toMessageMetadata(parameters as MessageMetadataArguments),
+            patient: { signal },
           });
           if (result.keyTaken !== undefined) {
             return toolSuccess(keyTakenText(result, "envoy_send"), keyTakenDetails(result));
@@ -13760,6 +13761,7 @@ function installEnvoyToolExecute(
             topic,
             message: stringFor(parameters, "message"),
             ...toMessageMetadata(parameters as MessageMetadataArguments),
+            patient: { signal },
           });
           if (result.keyTaken !== undefined) {
             return toolSuccess(keyTakenText(result, "envoy_publish"), keyTakenDetails(result));

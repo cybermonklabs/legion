@@ -126,7 +126,9 @@ func publishHeld(ctx context.Context, reader copyReader, subject string, publish
 }
 
 func publishAndCharge(ctx context.Context, publish storedPublish, record *requestRecord, item contracts.Envelope) (bus.StoredAck, error) {
-	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, item) })
+	ack, err := publishPastFull(ctx, clock.Real(), sendRequestBound(publishDeliveryWindow-sendRequestBudget), func(ctx context.Context) (bus.StoredAck, error) {
+		return publish(ctx, item)
+	})
 	record.charge.published(ack, err)
 	return ack, err
 }

@@ -23,7 +23,7 @@ function endpoint(directory: string, owner: CodexServerEntry): string {
 export async function serveSharedCodexTools(
   directory: string,
   owner: CodexServerEntry,
-  call: (request: ToolCall) => Promise<unknown>,
+  call: (request: ToolCall, signal: AbortSignal) => Promise<unknown>,
 ): Promise<() => Promise<void>> {
   const socketDirectory = await mkdtemp(join(tmpdir(), "codex-envoy-"))
   const unix = join(socketDirectory, "tools.sock")
@@ -42,7 +42,7 @@ export async function serveSharedCodexTools(
         if (request.method !== "POST") return new Response(null, { status: 405 })
         try {
           const tool = ToolCall.parse(await request.json())
-          return Response.json({ result: await call(tool) } satisfies ToolAnswer)
+          return Response.json({ result: await call(tool, request.signal) } satisfies ToolAnswer)
         } catch (error) {
           return Response.json({ error: messageFor(error) } satisfies ToolAnswer)
         }

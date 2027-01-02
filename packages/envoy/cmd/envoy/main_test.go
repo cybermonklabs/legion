@@ -29,6 +29,7 @@ type rig struct {
 	program, server  []asked
 	answers          map[string]string
 	refuses          map[string][]int
+	code             string
 	out, trouble, in bytes.Buffer
 }
 
@@ -50,7 +51,7 @@ func (r *rig) serve(into *[]asked) http.HandlerFunc {
 		if left := r.refuses[name]; len(left) > 0 {
 			r.refuses[name] = left[1:]
 			w.WriteHeader(left[0])
-			_, _ = io.WriteString(w, `{"error":"not now","code":"test"}`)
+			_, _ = io.WriteString(w, `{"error":"not now","code":"`+r.code+`"}`)
 			return
 		}
 		answer, known := r.answers[name]
@@ -64,7 +65,7 @@ func (r *rig) serve(into *[]asked) http.HandlerFunc {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{refuses: map[string][]int{}, answers: map[string]string{
+	r := &rig{code: "test", refuses: map[string][]int{}, answers: map[string]string{
 		"GET /session": `{"session":"` + thisSession + `","title":"INFRA-12 implementer","machine_id":"pod-3","dir":"/work","role":"infra-lead","connected":true,"topics":[{"topic":"notifications.team.infra.all","source":"both"}],"refused":[{"topic":"notifications.team.other.all","reason":"not in the project"}]}`,
 	}}
 	socket := filepath.Join(t.TempDir(), "s")
@@ -171,6 +172,52 @@ func TestAMessageWithoutAnAnswerGoesAgainAsTheSameMessage(t *testing.T) {
 	r.in.WriteString("Another text")
 	require.Equal(t, 0, r.call(t.Context(), "session send session-2 --message-file - --idempotency-key k1"), r.trouble.String())
 	require.Contains(t, r.out.String(), "sent nothing new")
+}
+
+func TestAMessageWaitsWhileEnvoyStoresNothing(t *testing.T) {
+	t.Parallel()
+	const send = "POST /v1/messages/send"
+	for _, c := range []struct {
+		name, code     string
+		refuses, tries int
+		sendWait       time.Duration
+		exit           int
+		says           string
+	}{
+		{"the message log takes messages again", "stream_full", 6, 7, time.Minute, 0, "Sent message e1 to session-2."},
+		{"Envoy cannot say whether it stored the message", "maybe_stored", 6, 7, time.Minute, 0, "Sent message e1 to session-2."},
+		{"the message log stays full", "stream_full", 9, sendTries, 0, failed, "not sent: Envoy stored nothing in 3 tries"},
+		{"Envoy never says whether it stored the message", "maybe_stored", 9, sendTries, 0, outcomeUnknown, "may have been sent"},
+		{"a failure that does not pass", "malformed_record", 9, sendTries, time.Minute, outcomeUnknown, "may have been sent"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			r.code, r.sendWait = c.code, c.sendWait
+			r.answers[send] = `{"event_id":"e1","recipient":"session-2","state":"connected"}`
+			for range c.refuses {
+				r.refuses[send] = append(r.refuses[send], 503)
+			}
+			r.in.WriteString("Is main green?")
+			require.Equal(t, c.exit, r.call(t.Context(), "session send session-2 --message-file -"), r.trouble.String())
+			require.Contains(t, r.out.String()+r.trouble.String(), c.says)
+			require.Len(t, r.server, c.tries)
+			for _, one := range r.server {
+				require.Equal(t, r.server[0].body, one.body, "each try is the same message under the same key")
+			}
+		})
+	}
+}
+
+func TestAMessageToAnEnvoyThatIsNotThereIsNotSent(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	r.listener = gone.URL
+	gone.Close()
+	r.sendWait = sendTryLimit + 50*time.Millisecond
+	r.in.WriteString("Is main green?")
+	require.Equal(t, failed, r.call(t.Context(), "session send session-2 --message-file -"))
+	require.Contains(t, r.trouble.String(), "not sent: Envoy stored nothing")
 }
 
 func TestTheLoginGoesToNoOtherHost(t *testing.T) {

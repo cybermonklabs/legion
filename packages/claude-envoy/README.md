@@ -327,9 +327,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   session's Bash first), with `ENVOY_URL` and `ENVOY_TOKEN_FILE` or `ENVOY_TOKEN` over its `envoy`
   section. With Envoy off it sends nothing and exits 1, saying why. It sends through envoy-client's
   own send (`createEnvoyClient().send`), the transport every other client uses: one idempotency key
-  on every attempt, so the listener stores the message at most once; an attempt with no answer, a
-  408 or a 5xx sent again under that key; and the listener's URL named only as `urlForText` names
-  it, never its user info. It sends the session its shell names (`ENVOY_SESSION_ID`, else
+  on every attempt, so the listener stores the message at most once; an attempt that stored nothing,
+  or that leaves open whether it did, sent again under that key for up to two minutes
+  (`ENVOY_SEND_WAIT_MS` sets another number of milliseconds); and the listener's URL named only as
+  `urlForText` names it, never its user info. Where each attempt stored nothing, it says `Not sent`
+  and exits 1. It sends the session its shell names (`ENVOY_SESSION_ID`, else
   `CLAUDE_CODE_SESSION_ID`) as `source_session`, so the listener's limit on each session's sending
   counts its messages. A send the listener stored without this machine's credential (a listener
   that asks for none takes one whose broker trade failed) prints its `Sent` line, exits 0, and
@@ -492,6 +494,7 @@ its log names the file.
   `bun ./dist/envoy-channel.js --host codex`, run in the plugin's own directory (`"cwd": "./"`;
   Codex expands no `${PLUGIN_ROOT}` in a server's arguments). Codex hands a plugin's server only
   `HOME`, `PATH` and a few more, so `env_vars` names the ones the server reads.
+  `tool_timeout_sec` gives a tool call 150 seconds, because a send goes on for up to two minutes.
 - When Codex installs a plugin version (`codex plugin add`, or the marketplace sync of a plain
   start), it deletes every other version's directory in its plugin cache, also while plugin
   servers it started from one still run (`remove_old_plugin_versions` in Codex 0.179.0's

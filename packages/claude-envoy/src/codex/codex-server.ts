@@ -859,9 +859,10 @@ async function serveCodex(native: NativeBuild | undefined): Promise<void> {
     thread: string | undefined,
     name: string,
     args: unknown,
+    signal: AbortSignal,
   ): Promise<unknown> => {
     if (legacy === undefined) throw new Error(`Envoy is not ready: ${NOT_STARTED_NOTE}`)
-    return await legacy.call(name, args, thread)
+    return await legacy.call(name, args, signal, thread)
   }
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
@@ -930,7 +931,7 @@ async function serveCodex(native: NativeBuild | undefined): Promise<void> {
         ),
       )
     }
-    return mcpResult(await callServed(thread, name, args))
+    return mcpResult(await callServed(thread, name, args, signal))
   })
 
   const toolContext: DispatchToolContext = {
@@ -990,8 +991,10 @@ async function serveCodex(native: NativeBuild | undefined): Promise<void> {
     if (shared) {
       await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
     } else {
-      closeTools = await serveSharedCodexTools(serversDirectory, owning, ({ thread, name, args }) =>
-        callServed(thread, name, args),
+      closeTools = await serveSharedCodexTools(
+        serversDirectory,
+        owning,
+        ({ thread, name, args }, signal) => callServed(thread, name, args, signal),
       ).catch((error: unknown) => {
         warn(
           `the Envoy tools of this codex process's other threads do not work: ${messageFor(error)}`,
@@ -1267,7 +1270,12 @@ interface CodexRuntimeOptions {
 interface CodexThreadRuntime {
   readonly done: Promise<void>
   readonly stop: (retainRegistration?: () => Promise<boolean>) => void
-  readonly call: (tool: string, args: unknown, thread?: string) => Promise<unknown>
+  readonly call: (
+    tool: string,
+    args: unknown,
+    signal: AbortSignal,
+    thread?: string,
+  ) => Promise<unknown>
 }
 
 async function runSharedCodexOwner(
@@ -1287,9 +1295,9 @@ async function runSharedCodexOwner(
   const closeTools = await serveSharedCodexTools(
     serversDirectory,
     owner,
-    async ({ thread, name, args }) => {
+    async ({ thread, name, args }, signal) => {
       const slot = threads.get(thread)
-      if (slot !== undefined) return slot.runtime.call(name, args)
+      if (slot !== undefined) return slot.runtime.call(name, args, signal)
       throw new Error("Envoy is not ready: the calling Codex thread has no active session")
     },
   )
@@ -2580,7 +2588,7 @@ function startCodexThreadRuntime(
   return {
     done,
     stop,
-    async call(tool, args, thread) {
+    async call(tool, args, signal, thread) {
       if (stopping.signal.aborted)
         throw new Error(
           followRefusal(tool, { stopping: true }) ??
@@ -2594,7 +2602,7 @@ function startCodexThreadRuntime(
       if (runtime.identity.id !== (podSession ?? record.session_id)) {
         throw new Error("Envoy is not ready: the calling Codex thread is starting")
       }
-      return executeEnvoyTool(runtime, tool, args)
+      return executeEnvoyTool(runtime, tool, args, signal)
     },
   }
 }

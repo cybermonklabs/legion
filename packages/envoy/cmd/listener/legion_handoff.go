@@ -50,6 +50,7 @@ type legionHandoffTarget struct {
 	hold              *privateHold
 	msgID             string
 	unseen            error
+	senderWaits       bool
 }
 
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
@@ -170,9 +171,13 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if retain == nil {
 		retain = h.client.PublishRetained
 	}
-	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
-		return retain(ctx, subject, data, msgID)
-	})
+	publish := func(ctx context.Context) (bus.StoredAck, error) { return retain(ctx, subject, data, msgID) }
+	var ack bus.StoredAck
+	if target.senderWaits {
+		ack, err = publishPastFull(ctx, clock.Real(), 0, publish)
+	} else {
+		ack, err = publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx) })
+	}
 	if err != nil {
 		return nil, &handoffFailed{handoff: &handoff, err: fmt.Errorf("publish legion hand-off to %s: %w", subject, err)}
 	}
@@ -206,7 +211,7 @@ func workflowRoleToken(token string) bool {
 }
 
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, repeat *keyedRepeat, err error) {
-	target.envelope = *item
+	target.envelope, target.senderWaits = *item, true
 	handed, err = h.handOffToLegion(ctx, target)
 	if err != nil {
 		if !errors.Is(err, errKeyedLookupFailed) {

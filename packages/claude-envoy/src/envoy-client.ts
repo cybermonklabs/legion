@@ -8,6 +8,7 @@ export type SendEnvoyMessageOptions = {
   readonly targetSession: string
   readonly message: string
   readonly idempotencyKey?: string
+  readonly waitMs?: number
 }
 
 export type SentEnvoyMessage = {
@@ -60,12 +61,14 @@ export async function sendEnvoyMessage(
     baseUrl: options.baseUrl,
     fetch: globalThis.fetch,
     credential: kept?.credential,
+    sendWaitMs: options.waitMs,
   })
   const result = await client.send({
     sourceSessionID: options.sourceSession ?? "",
     targetSessionID: options.targetSession,
     message: options.message,
     ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
+    ...(options.waitMs === undefined ? {} : { patient: {} }),
   })
   if (result.keyTaken !== undefined) return result
   return { withoutCredential: kept?.lastFailure() }
