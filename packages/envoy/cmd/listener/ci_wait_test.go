@@ -1510,9 +1510,8 @@ func startCIWaitWithHeldDelete(t *testing.T, held func(), current func(context.C
 			return
 		}
 		defer response.Body.Close()
-		body := make([]byte, len(payload))
-		read, err := io.ReadFull(response.Body, body)
-		answers <- ciWaitHeldReply{code: response.StatusCode, body: string(body[:read]), err: err}
+		body, err := io.ReadAll(response.Body)
+		answers <- ciWaitHeldReply{code: response.StatusCode, body: string(body), err: err}
 	}()
 	return payload, waitUntil, answers, handled
 }
