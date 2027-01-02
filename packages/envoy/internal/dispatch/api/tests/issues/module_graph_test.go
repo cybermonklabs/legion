@@ -4,10 +4,14 @@ package issues_test
 
 import (
 	"net/http"
+	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
@@ -39,6 +43,24 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 		}), setting(map[string]any{
 			"heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": "dispatch://$/verification-md#b-k1",
 		})),
+		issueKeyAnswered("POST /api/v2/nodes", "issue", http.StatusNotFound, "ISSUE_NOT_FOUND", nodeBase(nodes.KindConstraint, func(string) map[string]any {
+			return map[string]any{"standard": "A standard.", "reference": "Its notes."}
+		}), setting(map[string]any{"issue": "$"})),
+		issueKeyAnswered("POST /api/v2/nodes", "on", http.StatusNotFound, "NOT_FOUND", nodeBase(nodes.KindLens, func(string) map[string]any {
+			return map[string]any{"lens_kind": "trade-off"}
+		}), setting(map[string]any{"on": "dispatch://$/spec"})),
+		issueKeyAnswered("POST /api/v2/nodes", "triggered_by", http.StatusNotFound, "NOT_FOUND", nodeBase(nodes.KindLens, func(lens string) map[string]any {
+			return map[string]any{"on": lens, "lens_kind": "trade-off"}
+		}), setting(map[string]any{"triggered_by": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/nodes", "lens", http.StatusNotFound, "NOT_FOUND", nodeBase(nodes.KindRisk, func(string) map[string]any {
+			return map[string]any{"heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard."}
+		}), setting(map[string]any{"lens": "dispatch://$"})),
+		issueKeyVariant(nodes.KindFinding, issueKeyAnswered("POST /api/v2/nodes", "lens", http.StatusNotFound, "NOT_FOUND", nodeBase(nodes.KindFinding, func(string) map[string]any {
+			return map[string]any{"text": "A finding."}
+		}), setting(map[string]any{"lens": "dispatch://$"}))),
+		issueKeyRefused("POST /api/v2/nodes", "prevented_by", http.StatusNotFound, "NOT_FOUND", nodeBase(nodes.KindRisk, func(lens string) map[string]any {
+			return map[string]any{"lens": lens, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard."}
+		}), setting(map[string]any{"prevented_by": "dispatch://$/verification-md#b-k1"})),
 		issueKeyRefused("POST /api/v2/issues/{key}/nodes/{id}/pointers", "to", http.StatusNotFound, "NOT_FOUND", lensBase(func(string) map[string]any {
 			return map[string]any{}
 		}), setting(map[string]any{
@@ -76,6 +98,18 @@ var _ = issueKeyPathRowsByModule.Add("issueKeyPathRowsByModule", map[string][]is
 		issueKeyVariant(graphstore.StateSettled, issueKeyNodeRow("PUT /api/v2/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateSettled})),
 	},
 })
+
+func nodeBase(kind string, members func(lens string) map[string]any) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
+	onLens := lensBase(members)
+	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+		t.Helper()
+		project, request := onLens(t, tour, route)
+		body := request.Body.(map[string]any)
+		body["issue"], body["kind"] = request.Path["key"], kind
+		request.Path = nil
+		return project, request
+	}
+}
 
 func issueKeyVariant(variant string, row issueKeyRow) issueKeyRow {
 	row.variant = variant

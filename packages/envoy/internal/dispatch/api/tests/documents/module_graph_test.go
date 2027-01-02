@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -21,6 +22,7 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 	"GET /api/v2/reference-targets":                       answerLive,
 	"GET /api/v2/nodes":                                   answerLive,
 	"GET /api/v2/lenses":                                  answerLive,
+	"POST /api/v2/nodes":                                  answer410,
 	"POST /api/v2/issues/{key}/lenses":                    answer410,
 	"POST /api/v2/issues/{key}/nodes/{id}/findings":       answer410,
 	"POST /api/v2/issues/{key}/risks":                     answer410,
@@ -48,6 +50,9 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"GET /api/v2/lenses": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/lenses?on=" + url.QueryEscape(s.ref)
 	}, nil),
+	"POST /api/v2/nodes": sentAt(issueDocument, fixedTarget("/api/v2/nodes"), func(f *deletedFixture, s deletedSubject) any {
+		return map[string]any{"issue": f.issue, "kind": nodes.KindLens, "on": s.ref, "lens_kind": "trade-off"}
+	}),
 	"POST /api/v2/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v2", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"on": s.ref, "kind": "trade-off"}
 	}),
