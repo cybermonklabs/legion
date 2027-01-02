@@ -542,7 +542,7 @@ function ReadersTree({
     setOnOthersAtOpening(onOthers);
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
       stopWatching.current();
-      if (first.opensLine()) lines.open({ after: null, parent: null });
+      if (first.opensLine() && !readerMoved.current) lines.open({ after: null, parent: null });
       return;
     }
     const id =
