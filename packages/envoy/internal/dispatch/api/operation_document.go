@@ -36,6 +36,14 @@ func StampedOperations(version int, composed []core.Route) []humaserve.StampedOp
 	return operations
 }
 
+func operationRoutes(version int, composed []core.Route) []core.ApiRoute {
+	var routes []core.ApiRoute
+	for _, operation := range StampedOperations(version, composed) {
+		routes = append(routes, operation.Route())
+	}
+	return routes
+}
+
 // OperationStatement is what the document states of an operation beside its own facts.
 type OperationStatement struct {
 	Extensions   map[string]any
