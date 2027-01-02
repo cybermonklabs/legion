@@ -17,7 +17,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern: "/api/v1/issues/{key}/plans/{id}",
 	Caller:  routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
 	Sight:   routing.SightPath, FullMembersOnly: true,
-	OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
+	OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls, store.OwnerJudgesChecks},
 	Description: "Write the plan for one generation of the issue. " +
 		"The source is owner, with artifact_id and version, or default, with neither. " +
 		"In a positional plan, each task of the tasks array has a unique id and steps (role or role:key, with + between joined steps). " +

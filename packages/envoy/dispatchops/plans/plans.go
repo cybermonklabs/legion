@@ -100,7 +100,7 @@ var Write = routing.Declare(Operations, routing.Operation[WriteInput, WriteAnswe
 		Versions: routing.OnlyV2,
 		Caller:   routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
 		Sight:    routing.SightPath, FullMembersOnly: true,
-		OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls, store.OwnerJudgesChecks},
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Resource: "plans", Kind: routing.KindItem, Key: "{id}",
 		IDs: &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
