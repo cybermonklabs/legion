@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(launchExecutionRow)
+
+func launchExecutionRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: routing.Caller{Kind: routing.CallerTaskExecutionDaemon}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
@@ -32,11 +34,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			core.ProjectNotCoveredRefusal},
 	}
-})
+}
 
 func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) {
+	s.recordLaunchExecution(w, r, core.V2Body[report.LaunchExecution](r))
+}
+
+func (s *Server) recordLaunchExecution(w http.ResponseWriter, r *http.Request, input report.LaunchExecution) {
 	s.mutateRunReport(w, r, false, func(write *runReportWrite) (any, error) {
-		input := core.V2Body[report.LaunchExecution](r)
 		number, err := runReportLaunchNumber(r)
 		if err != nil {
 			return nil, err

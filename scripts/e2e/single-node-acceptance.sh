@@ -1307,9 +1307,9 @@ if [ "$scenario" != relay-control ]; then
   if [ "$expect" = two-merges ]; then
     begin dispatch-app-installation
     foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
-    dispatch_get_v2 "repositories/$foreign_repo/app-installation" | jq -e '.installed == false' >/dev/null ||
+    dispatch_get "repositories/$foreign_repo" internal | jq -e '.installed == false' >/dev/null ||
       fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
-    dispatch_get_v2 "repositories/$repo/app-installation" | jq -e '.installed == true' >/dev/null ||
+    dispatch_get "repositories/$repo" internal | jq -e '.installed == true' >/dev/null ||
       fail "scratch Dispatch did not report the fixture App installed on $repo"
     pass
   fi

@@ -291,6 +291,12 @@ func (a *operation) applyRankOrder(ctx context.Context, tx pgx.Tx, order intake.
 	if err != nil {
 		return false, err
 	}
+	if order.Unread != "" {
+		if d := state.Decision; d != nil && d.Committed == nil && state.Unread == nil {
+			return false, nil
+		}
+		return true, a.putRankUnread(ctx, tx, state, order.Unread)
+	}
 	if d := state.Decision; d != nil && d.Committed != nil {
 		if order.Revision < d.Committed.Revision || order.Revision == d.Committed.Revision &&
 			(state.Unread == nil || !slices.Equal(order.Keys, d.Committed.Keys)) {
@@ -335,6 +341,13 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		return false, nil
 	}
 	answer, refused, stale := fact.Answer, fact.Unread, ""
+	if order := fact.Order; order != nil && order.Project == ask.Project {
+		if applied, err := a.applyRankOrder(ctx, tx, *order); err != nil || applied {
+			a.rankNeedsTaskRead = applied && a.taskAdmission != nil
+			return applied, err
+		}
+		refused = "Dispatch returned an order that does not follow the one the daemon holds."
+	}
 	switch {
 	case refused != "":
 	case answer == nil:

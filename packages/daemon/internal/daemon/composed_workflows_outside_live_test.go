@@ -454,12 +454,13 @@ func (f *composedOutside) ownerPlan(label, issue, artifact string, version int, 
 func (f *composedOutside) selectPlan(label, issue, plan string, body map[string]any) {
 	f.t.Helper()
 	body["actor"] = map[string]string{"kind": "session", "id": dispatch.DaemonSession(f.home.cfg.Project)}
-	f.call(label, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+plan, body, http.StatusOK)
+	body["id"] = plan
+	f.call(label, http.MethodPut, "/api/internal/issues/"+issue+"/plan", body, http.StatusOK)
 }
 
 func (f *composedOutside) take(label, issue, task string, body map[string]any, want int) []byte {
 	f.t.Helper()
-	return f.call(label, http.MethodPost, "/api/v2/issues/"+issue+"/tasks/"+url.PathEscape(task)+"/take", body, want)
+	return f.call(label, http.MethodPost, "/api/internal/issues/"+issue+"/tasks/"+url.PathEscape(task)+"/take", body, want)
 }
 
 func (f *composedOutside) call(label, method, path string, input any, want int) []byte {
@@ -558,7 +559,7 @@ func (w composedOutsideWorkflow) slot(t *testing.T, id string) composedOutsideSl
 func (f *composedOutside) workflow(label, issue string) composedOutsideWorkflow {
 	f.t.Helper()
 	var result composedOutsideWorkflow
-	answer := f.call(label, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, http.StatusOK)
+	answer := f.call(label, http.MethodGet, "/api/internal/issues/"+issue+"/workflow", nil, http.StatusOK)
 	if err := json.Unmarshal(answer, &result); err != nil || result.Issue != issue || result.Tasks == nil || result.Attempts == nil {
 		f.t.Fatalf("UNKNOWN: Dispatch did not enumerate %s's observed task and attempt populations: %s (%v)", issue, answer, err)
 	}

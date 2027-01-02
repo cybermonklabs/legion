@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -198,7 +199,8 @@ func (f *taskRetryFront) passes() int {
 
 func taskRetryLaunchBind(launch uint64) func(*http.Request) bool {
 	return func(r *http.Request) bool {
-		return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, fmt.Sprintf("/launches/%d", launch))
+		return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, fmt.Sprintf("/launches/%d", launch)) &&
+			r.URL.Query().Get("report_write_route") == report.DurableWriteRoute
 	}
 }
 

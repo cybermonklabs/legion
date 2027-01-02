@@ -19,7 +19,7 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 	ctx := t.Context()
 	const production, unrelated = "generated/production/1/default/source", "unrelated"
 	const unrelatedAttempt = "4cbdb693-b574-4da0-8c69-5c00ffeb1343"
-	const agent, path = "independent-worker", "/api/v2/issues/" + custodyTestIssue
+	const agent, path = "independent-worker", "/api/internal/issues/" + custodyTestIssue
 	st := taskCustodyTestStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
 		t.Fatal(err)
@@ -40,8 +40,8 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 	team := productionTake.TeamRun
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
-		case "GET /api/v2/openapi":
-			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+		case "GET /api/internal/openapi":
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 		case "POST " + path + "/tasks/" + unrelated + "/take":
 			var take dispatch.TaskTake
 			if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.TeamRun != team ||

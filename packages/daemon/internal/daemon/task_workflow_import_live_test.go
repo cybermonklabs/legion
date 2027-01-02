@@ -197,8 +197,8 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 		})
 	}
 	proxy := httputil.NewSingleHostReverseProxy(origin)
-	workflowPath := "/api/v2/issues/" + r.key + "/workflow"
-	reportPath := "/api/v2/issues/" + r.key + "/runs/" + run + "/reports"
+	workflowPath := "/api/internal/issues/" + r.key + "/workflow"
+	reportPath := "/api/internal/issues/" + r.key + "/runs/" + run + "/reports"
 	direct := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		direct(req)
@@ -209,6 +209,9 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	}
 	isImport := func(req *http.Request) bool {
 		return req.Method == http.MethodPut && req.URL.Path == "/api/v2/issues/"+r.key+"/workflow/import"
+	}
+	isReport := func(req *http.Request) bool {
+		return req.Method == http.MethodPost && req.URL.Path == reportPath
 	}
 	proxy.ModifyResponse = func(reply *http.Response) error {
 		if reply.Request.Method == http.MethodGet && reply.Request.URL.Path == workflowPath && reply.StatusCode == http.StatusOK {
@@ -229,7 +232,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 			}
 			return nil
 		}
-		if reply.Request.URL.Path == reportPath && reply.Request.Method == http.MethodPut && reply.StatusCode >= http.StatusBadRequest {
+		if isReport(reply.Request) && reply.StatusCode >= http.StatusBadRequest {
 			body, err := io.ReadAll(reply.Body)
 			_ = reply.Body.Close()
 			if err != nil {
@@ -238,14 +241,14 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 			t.Logf("Dispatch refused the retained report with HTTP %d: %s", reply.StatusCode, body)
 			reply.Body = io.NopCloser(bytes.NewReader(body))
 		}
-		if reply.Request.Method != http.MethodPut || reply.StatusCode != http.StatusOK {
+		if reply.StatusCode != http.StatusOK {
 			return nil
 		}
 		var held chan struct{}
 		switch {
 		case isImport(reply.Request) && holdImportReply.Load():
 			held = afterCommit
-		case reply.Request.URL.Path == reportPath && holdReportReply.Load():
+		case isReport(reply.Request) && holdReportReply.Load():
 			held = afterReport
 		default:
 			return nil
@@ -325,7 +328,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	boot := func() { r.d = h.boot(input.Client, input.Client, nil) }
 	read := func() dispatch.WorkflowSnapshot {
 		var snapshot dispatch.WorkflowSnapshot
-		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+r.key+"/workflow", nil, http.StatusOK, &snapshot)
+		r.dispatch.user(http.MethodGet, "/api/internal/issues/"+r.key+"/workflow", nil, http.StatusOK, &snapshot)
 		return snapshot
 	}
 	hasNativeAttempts := func(snapshot dispatch.WorkflowSnapshot) bool {

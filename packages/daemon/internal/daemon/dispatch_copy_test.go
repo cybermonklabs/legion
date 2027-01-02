@@ -321,6 +321,7 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 			return
 		}
 		key, v2 := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		work, ofWork := strings.CutPrefix(r.URL.Path, "/api/internal/issues/")
 		var body any
 		switch issue := b.issues[key]; {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
@@ -328,11 +329,11 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/events") &&
 			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
 			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})
-		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow") && b.workflows[strings.TrimSuffix(key, "/workflow")] != nil:
-			body = b.workflows[strings.TrimSuffix(key, "/workflow")]
+		case r.Method == http.MethodGet && ofWork && strings.HasSuffix(work, "/workflow") && b.workflows[strings.TrimSuffix(work, "/workflow")] != nil:
+			body = b.workflows[strings.TrimSuffix(work, "/workflow")]
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
-		case r.Method == http.MethodGet && v2 && b.noWorkflowRoute && strings.HasSuffix(key, "/workflow"):
+		case r.Method == http.MethodGet && ofWork && b.noWorkflowRoute && strings.HasSuffix(work, "/workflow"):
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}

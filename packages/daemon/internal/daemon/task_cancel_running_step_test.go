@@ -27,7 +27,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	ctx := t.Context()
 	const dropped, kept = "review", "test"
 	const droppedAttempt, keptAttempt = "0f4c3f0e-8f43-4a8e-9a55-0d6f3b1c2a71", "5b7e2d14-3c6a-4f0b-8e1d-9a2c4b6d8e03"
-	const path = "/api/v2/issues/" + custodyTestIssue
+	const path = "/api/internal/issues/" + custodyTestIssue
 	st := taskCustodyTestStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		},
 	}
 	var mu sync.Mutex
-	var executions []report.LaunchExecution
+	var executions []report.LaunchEndInput
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -120,8 +120,8 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		switch req.Method + " " + req.URL.Path {
 		case "GET " + path + "/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
-		case "PUT " + path + "/runs/" + droppedAttempt + "/launches/1/execution":
-			var execution report.LaunchExecution
+		case "POST " + path + "/runs/" + droppedAttempt + "/launches/1/end":
+			var execution report.LaunchEndInput
 			if err := json.NewDecoder(req.Body).Decode(&execution); err != nil {
 				t.Errorf("read the launch execution: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
@@ -179,10 +179,10 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		t.Fatalf("%d outbox rows of kinds %v are left after the drain, %v; want none", left, queued, err)
 	}
 	mu.Lock()
-	gotExecutions := append([]report.LaunchExecution(nil), executions...)
+	gotExecutions := append([]report.LaunchEndInput(nil), executions...)
 	mu.Unlock()
 	if len(gotExecutions) != 1 || gotExecutions[0].BindingID != cancelledRun.launch.BindingID || gotExecutions[0].TeamRun != team ||
-		gotExecutions[0].EndedAt == nil {
+		gotExecutions[0].State != "stopped" || gotExecutions[0].EndedAt == nil {
 		t.Fatalf("launch executions sent to Dispatch = %+v, want one that ends the cancelled task's launch", gotExecutions)
 	}
 

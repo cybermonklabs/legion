@@ -43,6 +43,26 @@ func TestTheConditionsTheRoutesDeclareFollowAMeaningAsOneSentence(t *testing.T) 
 	}
 }
 
+// The entry of a code that only a call under /api/internal answers says so, and no other entry does:
+// the page of the problem types lists both.
+func TestAnEntryOfAnInternalCodeSaysThatNoV2RouteAnswersIt(t *testing.T) {
+	t.Parallel()
+	internal := map[string]bool{}
+	for _, code := range All() {
+		if code.OnlyInternal() {
+			internal[code.Name()] = true
+		}
+	}
+	if len(internal) == 0 {
+		t.Fatal("no code is declared with internalOnly")
+	}
+	for _, item := range ProblemTypes(nil) {
+		if says := strings.Contains(item.Meaning, "Only a call under /api/internal answers it."); says != internal[item.Code] {
+			t.Errorf("%s: says that only an internal call answers it = %t, want %t: %q", item.Code, says, internal[item.Code], item.Meaning)
+		}
+	}
+}
+
 // Meanings joined into one keep each sentence once, in the order it first appears.
 func TestJoinedMeaningsHoldEachSentenceOnce(t *testing.T) {
 	t.Parallel()

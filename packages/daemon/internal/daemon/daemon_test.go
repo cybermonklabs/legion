@@ -2187,7 +2187,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				}
 				return
 			}
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow" {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/internal/issues/"+key+"/workflow" {
 				w.Header().Set("Content-Type", "application/json")
 				board.answerWorkflow(key, r, w)
 				return
@@ -2198,7 +2198,8 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				return
 			}
 			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
-				if !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
+				if !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") &&
+					!strings.HasPrefix(r.URL.Path, "/api/internal/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -2420,7 +2421,7 @@ func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		issue, id, step := strings.Cut(key, "/steps/")
+		work, ofWork := strings.CutPrefix(r.URL.Path, "/api/internal/issues/")
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
@@ -2428,26 +2429,20 @@ func workflowDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
+		case outsideTaskRosterRequest(r, project):
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]any{"grants": []any{}}); err != nil {
+			if err := json.NewEncoder(w).Encode(map[string]any{"held_tasks": []any{}}); err != nil {
 				t.Errorf("write the empty outside-task roster: %v", err)
 			}
-		case r.Method == http.MethodGet && ofIssue && strings.HasSuffix(key, "/workflow"):
+		case r.Method == http.MethodGet && ofWork && strings.HasSuffix(work, "/workflow"):
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]any{"issue": strings.TrimSuffix(key, "/workflow"), "open": false}); err != nil {
+			if err := json.NewEncoder(w).Encode(map[string]any{"issue": strings.TrimSuffix(work, "/workflow"), "open": false}); err != nil {
 				t.Errorf("write the inactive workflow snapshot: %v", err)
 			}
 		case r.Method == http.MethodGet && ofIssue && key != "" && !strings.Contains(key, "/"):
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "external_links": []any{}}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", key, err)
-			}
-		case r.Method == http.MethodPut && ofIssue && step &&
-			issue != "" && !strings.Contains(issue, "/") && id != "" && !strings.Contains(id, "/"):
-			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]any{"id": id}); err != nil {
-				t.Errorf("answer the step record %s of %s: %v", id, issue, err)
 			}
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
@@ -2508,7 +2503,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if sharedScratchBroker().servesBrokerDaemon(w, r) {
 		return true
 	}
-	if serveFixtureRank(t, w, r, project, nil) {
+	if serveFixtureRank(t, w, r, project) {
 		return true
 	}
 	if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
@@ -2520,12 +2515,12 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/role-holder-session-set") {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/internal/issues/") &&
+		strings.HasSuffix(r.URL.Path, "/role-holders") {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/internal/issues/") &&
 		strings.HasSuffix(r.URL.Path, "/role-failures") {
 		w.WriteHeader(http.StatusCreated)
 		return true
@@ -2535,7 +2530,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	}
 	var body any
 	switch {
-	case strings.HasPrefix(r.URL.Path, "/api/v2/repositories/") && strings.HasSuffix(r.URL.Path, "/app-installation"):
+	case strings.HasPrefix(r.URL.Path, "/api/internal/repositories/"):
 		body = map[string]bool{"installed": true}
 	case strings.HasPrefix(r.URL.Path, "/api/v2/artifacts/") &&
 		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/"), "/"):
@@ -2544,12 +2539,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		body = dispatchtest.Page(r.URL.Query(), []any{})
 	case r.URL.Path == "/api/v2/projects":
 		body = dispatchtest.Page(r.URL.Query(), []map[string]string{{"key": project}})
-	case r.URL.Path == "/api/v2/projects/"+project+"/rank-order":
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
-	case r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
-		body = map[string]any{"grants": []any{}}
+	case outsideTaskRosterRequest(r, project):
+		body = map[string]any{"held_tasks": []any{}}
 	default:
 		return false
 	}

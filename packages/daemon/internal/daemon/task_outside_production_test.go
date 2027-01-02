@@ -73,7 +73,7 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 	if ordinaryExit {
 		rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 	}
-	var published atomic.Pointer[report.LaunchExecution]
+	var published atomic.Pointer[report.LaunchEndInput]
 	var provedAt time.Time
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	var endProved bool
@@ -93,14 +93,14 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 	}}
 	rig.sup.deps.Runtime = scope
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi" {
-			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+		if r.Method == http.MethodGet && r.URL.Path == "/api/internal/openapi" {
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 			return
 		}
-		if r.Method == http.MethodPut && r.URL.Path == "/api/v2/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1/execution" {
-			var execution report.LaunchExecution
-			if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || execution.TeamRun != take.TeamRun ||
-				execution.BindingID == "" || execution.EndedAt == nil || execution.ExecutionModel != nil {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/internal/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1/end" {
+			var execution report.LaunchEndInput
+			if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || execution.State != "stopped" || execution.TeamRun != take.TeamRun ||
+				execution.BindingID == "" || execution.EndedAt == nil {
 				t.Errorf("wrong execution observation: %+v, %v", execution, err)
 				w.WriteHeader(http.StatusConflict)
 				return
@@ -109,8 +109,8 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 			writeOutsideTaskTestJSON(t, w, struct{}{})
 			return
 		}
-		if r.Method != http.MethodPut || (r.URL.Path != "/api/v2/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1" &&
-			r.URL.Path != "/api/v2/issues/"+source.Issue+"/runs/"+repair+"/launches/1") {
+		if r.Method != http.MethodPut || (r.URL.Path != "/api/internal/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1" &&
+			r.URL.Path != "/api/internal/issues/"+source.Issue+"/runs/"+repair+"/launches/1") {
 			t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 			return
@@ -465,15 +465,15 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	rig.sup.deps.Runtime = scope
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/openapi":
-			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
-		case "GET /api/v2/issues/LEGION-209/workflow":
+		case "GET /api/internal/openapi":
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
+		case "GET /api/internal/issues/LEGION-209/workflow":
 			body := teamJSON
 			if teamStopped.Load() {
 				body = strings.ReplaceAll(body, `"status":"in_progress"`, `"status":"backlog"`)
 			}
 			_, _ = fmt.Fprint(w, body)
-		case "GET /api/v2/issues/LEGION-210/workflow":
+		case "GET /api/internal/issues/LEGION-210/workflow":
 			current := source
 			current.Tasks = append([]dispatch.WorkflowTaskSlot{}, source.Tasks...)
 			if sourceFolded.Load() {
@@ -488,7 +488,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 				current.Tasks[0].ClosedAt, current.Tasks[0].ReleaseID = &endedAt, *id
 			}
 			writeOutsideTaskTestJSON(t, w, current)
-		case "PUT /api/v2/issues/LEGION-210/runs/" + attemptID + "/launches/1":
+		case "PUT /api/internal/issues/LEGION-210/runs/" + attemptID + "/launches/1":
 			if r.URL.RawQuery != "report_write_route=reports" {
 				t.Errorf("outside launch confirmation did not request the durable report binding: %s", r.URL)
 				w.WriteHeader(http.StatusBadRequest)
@@ -505,27 +505,55 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 				Placement:        &report.Placement{Repository: "example/project", Workspace: "issue", PlaceKey: sourceIssue},
 				ReportWriteRoute: "reports",
 			})
-		case "POST /api/v2/issues/LEGION-210/tasks/build/release/close":
-			var request dispatch.TaskReleaseClose
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun ||
-				request.Attempt != attemptID || !teamStopped.Load() && !sourceFolded.Load() {
-				t.Errorf("closed the wrong task custody: %+v, %v", request, err)
-				w.WriteHeader(http.StatusConflict)
+		case "POST /api/internal/issues/LEGION-210/tasks/build/release":
+			var request report.TaskReleaseInput
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Errorf("decode the task release: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			closed.Add(1)
-			id := request.ReleaseID
-			if id == "" {
-				id = custodyTestRelease
+			switch request.State {
+			case "closed":
+				if request.TeamRun != team.TeamRun || request.Attempt != attemptID || !teamStopped.Load() && !sourceFolded.Load() {
+					t.Errorf("closed the wrong task custody: %+v", request)
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				closed.Add(1)
+				id := request.ReleaseID
+				if id == "" {
+					id = custodyTestRelease
+				}
+				releaseID.CompareAndSwap(nil, &id)
+				writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *releaseID.Load(), ClosedAt: &endedAt,
+					Launches: []dispatch.TaskLaunchEnd{{Attempt: attemptID, Number: 1}}, ScopeEndCensus: true})
+			case "open":
+				if sourceFolded.Load() {
+					opened.Add(1)
+					t.Error("the daemon tried to open the folded source's grant")
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				id := releaseID.Load()
+				launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
+				if request.TeamRun != team.TeamRun || id == nil || request.ReleaseID != *id ||
+					readErr != nil || !found || launch.EndedAt == nil || executionEnd.Load() == nil ||
+					len(request.Ended) != 1 || request.Ended[0] != (report.LaunchEnd{Attempt: attemptID, Number: 1, BindingID: launch.BindingID}) {
+					t.Errorf("opened with the wrong stop proof: %+v, %v", request, readErr)
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				opened.Add(1)
+				writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *id})
+			default:
+				t.Errorf("the task release has an unknown state: %+v", request)
+				w.WriteHeader(http.StatusBadRequest)
 			}
-			releaseID.CompareAndSwap(nil, &id)
-			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *releaseID.Load(), ClosedAt: &endedAt,
-				Launches: []dispatch.TaskLaunchEnd{{Attempt: attemptID, Number: 1}}, ScopeEndCensus: true})
-		case "PUT /api/v2/issues/LEGION-210/runs/" + attemptID + "/launches/1/execution":
-			var execution report.LaunchExecution
+		case "POST /api/internal/issues/LEGION-210/runs/" + attemptID + "/launches/1/end":
+			var execution report.LaunchEndInput
 			launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
-			if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || closed.Load() == 0 ||
-				readErr != nil || !found || launch.ScopeEnd == nil || execution.ExecutionModel != nil ||
+			if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || execution.State != "stopped" || closed.Load() == 0 ||
+				readErr != nil || !found || launch.ScopeEnd == nil ||
 				execution.TeamRun != team.TeamRun || execution.BindingID != launch.BindingID || execution.EndedAt != nil ||
 				!reflect.DeepEqual(execution.ScopeEnd, launch.ScopeEnd) {
 				t.Errorf("recorded the wrong execution end: %+v, decode %v, saved %+v, read %v", execution, err, launch, readErr)
@@ -534,26 +562,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			}
 			executionEnd.Store(&execution.ScopeEnd.At)
 			writeOutsideTaskTestJSON(t, w, report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd})
-		case "POST /api/v2/issues/LEGION-210/tasks/build/release/open":
-			if sourceFolded.Load() {
-				opened.Add(1)
-				t.Error("the daemon tried to open the folded source's grant")
-				w.WriteHeader(http.StatusConflict)
-				return
-			}
-			var request dispatch.TaskReleaseOpen
-			id := releaseID.Load()
-			launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun || id == nil || request.ReleaseID != *id ||
-				readErr != nil || !found || launch.EndedAt == nil || executionEnd.Load() == nil ||
-				len(request.Ended) != 1 || request.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: attemptID, Number: 1, BindingID: launch.BindingID}) {
-				t.Errorf("opened with the wrong stop proof: %+v, %v", request, err)
-				w.WriteHeader(http.StatusConflict)
-				return
-			}
-			opened.Add(1)
-			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *id})
-		case "POST /api/v2/issues/LEGION-210/tasks/build/take":
+		case "POST /api/internal/issues/LEGION-210/tasks/build/take":
 			var request dispatch.TaskTake
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
 				request.TeamIssue != otherIssue || request.TeamRun != otherRun || request.ReadinessRevision != 7 {
@@ -1160,16 +1169,16 @@ func TestOutsideRosterGrantRetainsItsExactReleaseStateAcrossRestart(t *testing.T
 	var laterOnRoster atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/projects/LEGION/outside-task-grants":
+		case "GET /api/internal/projects/LEGION/work":
 			standing := dispatch.OutsideTaskGrant{Issue: prior.Issue, Task: prior.Task, Attempt: prior.Attempt,
 				TeamRun: prior.TeamRun, TeamIssue: prior.Team, Revision: 7}
 			if laterOnRoster.Load() {
 				standing.Attempt, standing.Revision = later.Attempt, 8
 			}
 			writeOutsideTaskTestJSON(t, w, struct {
-				Grants []dispatch.OutsideTaskGrant `json:"grants"`
+				Grants []dispatch.OutsideTaskGrant `json:"held_tasks"`
 			}{Grants: []dispatch.OutsideTaskGrant{standing}})
-		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+		case "GET /api/internal/issues/" + take.Issue + "/workflow":
 			reads.Add(1)
 			http.Error(w, "source issue is private", http.StatusNotFound)
 		default:

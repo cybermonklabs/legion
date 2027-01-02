@@ -132,9 +132,9 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 		if _, err := st.ReserveTaskLaunch(ctx, key, team.TeamRun, worker); !errors.Is(err, store.ErrTaskCustodyChanged) {
 			t.Fatalf("reserve ended launch %d again: %v", key.Launch, err)
 		}
-		path := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/execution", key.Issue, key.Attempt, key.Launch)
-		wants[executionRequest{Path: path, Binding: launch.BindingID, Team: team.TeamRun, Model: models[n]}] = 1
-		wants[executionRequest{Path: path, Binding: launch.BindingID, Team: team.TeamRun,
+		path := fmt.Sprintf("/api/internal/issues/%s/runs/%s/launches/%d", key.Issue, key.Attempt, key.Launch)
+		wants[executionRequest{Call: "PUT " + path, Binding: launch.BindingID, Team: team.TeamRun, Model: models[n]}] = 1
+		wants[executionRequest{Call: "POST " + path + "/end", State: "stopped", Binding: launch.BindingID, Team: team.TeamRun,
 			Scope: report.TaskScopeEnd{Kind: report.TaskScopeStopped, Session: c.Session, Generation: c.Generation, At: ended}}] = 1
 	}
 
@@ -167,23 +167,19 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 	var mu sync.Mutex
 	var calls []executionRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var proof report.LaunchExecution
-		if req.Method != http.MethodPut || json.NewDecoder(req.Body).Decode(&proof) != nil {
-			http.Error(w, "invalid launch execution request", http.StatusBadRequest)
+		seen, err := readExecutionRequest(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
-		}
-		seen := executionRequest{Path: req.URL.Path, Binding: proof.BindingID, Team: proof.TeamRun}
-		if proof.ExecutionModel != nil {
-			seen.Model = *proof.ExecutionModel
-		}
-		if proof.ScopeEnd != nil {
-			seen.Scope = *proof.ScopeEnd
-			seen.Scope.At = seen.Scope.At.UTC()
 		}
 		mu.Lock()
 		calls = append(calls, seen)
 		mu.Unlock()
-		writeOutsideTaskTestJSON(t, w, report.LaunchExecutionReceipt{ScopeEnd: proof.ScopeEnd})
+		var receipt report.LaunchExecutionReceipt
+		if seen.Scope != (report.TaskScopeEnd{}) {
+			receipt.ScopeEnd = &seen.Scope
+		}
+		writeOutsideTaskTestJSON(t, w, receipt)
 	}))
 	t.Cleanup(server.Close)
 	clockNow := time.Now().UTC().Add(time.Hour)
@@ -207,7 +203,7 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 	mu.Lock()
 	defer mu.Unlock()
 	if len(calls) != 5 || !slices.Contains(calls[1:], calls[0]) {
-		t.Fatalf("observed PUTs %+v, want four exact observations and an identical lost-reply retry", calls)
+		t.Fatalf("observed requests %+v, want four exact observations and an identical lost-reply retry", calls)
 	}
 	wants[calls[0]]++
 	got := make(map[executionRequest]int)
@@ -220,8 +216,36 @@ func TestOutsideTaskLaunchExecutionUsesExactObservedEvidenceAndRetries(t *testin
 }
 
 type executionRequest struct {
-	Path, Binding, Team, Model string
-	Scope                      report.TaskScopeEnd
+	Call, State, Binding, Team, Model string
+	Scope                             report.TaskScopeEnd
+}
+
+func readExecutionRequest(req *http.Request) (executionRequest, error) {
+	seen := executionRequest{Call: req.Method + " " + req.URL.RequestURI()}
+	switch req.Method {
+	case http.MethodPut:
+		var input report.LaunchInput
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+			return seen, err
+		}
+		if input.ExecutionModel == nil {
+			return seen, errors.New("the launch write names no model")
+		}
+		seen.Binding, seen.Team, seen.Model = input.BindingID, input.TeamRun, *input.ExecutionModel
+	case http.MethodPost:
+		var input report.LaunchEndInput
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+			return seen, err
+		}
+		seen.State, seen.Binding, seen.Team = input.State, input.BindingID, input.TeamRun
+		if input.ScopeEnd != nil {
+			seen.Scope = *input.ScopeEnd
+			seen.Scope.At = seen.Scope.At.UTC()
+		}
+	default:
+		return seen, fmt.Errorf("%s writes no launch execution", req.Method)
+	}
+	return seen, nil
 }
 
 type configuredExecutionSpecs struct{}

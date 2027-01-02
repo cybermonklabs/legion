@@ -283,8 +283,8 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	var mu sync.Mutex
 	var team, launchBindingID string
 	var observedChildSlot bool
-	childPath := "/api/v2/issues/" + child
-	unrelatedPath := "/api/v2/issues/" + unrelated
+	childPath := "/api/internal/issues/" + child
+	unrelatedPath := "/api/internal/issues/" + unrelated
 	childHistoryPath := "/api/v2/issues/" + child + "/events"
 	childLaunchPath := childPath + "/runs/" + run + "/launches/1"
 	definition := dispatch.WorkflowTask{ID: taskID, BlockID: block, Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}

@@ -34,6 +34,7 @@ type RankDecision struct {
 	ReadSet      RankReadSet     `json:"read_set"`
 	Revisions    *RankReadSet    `json:"rank_revisions,omitempty"`
 	HiddenInputs bool            `json:"hidden_inputs"`
+	NoOrder      string          `json:"no_order,omitempty"`
 	ReadAt       time.Time       `json:"read_at"`
 	RequestedAt  time.Time       `json:"requested_at"`
 	Waiting      []string        `json:"waiting"`
@@ -160,6 +161,7 @@ type AdmissionRank struct {
 	Revision int64       `json:"revision,omitempty"`
 	Order    []string    `json:"order"`
 	ReadAt   *time.Time  `json:"readAt"`
+	NoOrder  string      `json:"noOrder,omitempty"`
 	Unread   *RankUnread `json:"unread"`
 }
 

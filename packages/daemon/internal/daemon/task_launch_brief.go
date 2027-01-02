@@ -344,7 +344,7 @@ func writeTaskReviewReport(text *strings.Builder, issue string, r report.Receipt
 }
 
 func taskBriefReportPath(issue, attempt, receipt string) string {
-	return "/api/v2/issues/" + url.PathEscape(issue) + "/runs/" + url.PathEscape(attempt) + "/reports/" + url.PathEscape(receipt)
+	return "/api/internal/issues/" + url.PathEscape(issue) + "/runs/" + url.PathEscape(attempt) + "/reports/" + url.PathEscape(receipt)
 }
 
 func taskUsesReviewRange(task dispatch.WorkflowTask) bool {

@@ -95,7 +95,7 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if req.Method == http.MethodGet {
-			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok {
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/internal/issues/"); ok {
 				if key, ok = strings.CutSuffix(key, "/workflow"); ok {
 					for _, snapshot := range snapshots {
 						if snapshot.Issue == key {
@@ -103,7 +103,10 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 							return
 						}
 					}
-				} else if req.URL.RawQuery == "exclude=artifacts" {
+				}
+			}
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok {
+				if req.URL.RawQuery == "exclude=artifacts" {
 					for _, snapshot := range snapshots {
 						if snapshot.Issue == key {
 							_ = json.NewEncoder(w).Encode(lateFailRow(snapshot))

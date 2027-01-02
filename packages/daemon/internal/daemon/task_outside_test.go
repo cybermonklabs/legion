@@ -55,7 +55,7 @@ func TestOutsideTaskWakeSurvivesARestartBeforeDispatchCommitsTheTake(t *testing.
 		if !outsideTaskRosterRequest(req, r.cfg.Project) {
 			return false
 		}
-		writeOutsideTaskTestJSON(t, w, map[string]any{"grants": []any{}})
+		writeOutsideTaskTestJSON(t, w, map[string]any{"held_tasks": []any{}})
 		return true
 	})
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
@@ -92,7 +92,7 @@ func TestOutsideTaskWakeSurvivesTheTakeRequest(t *testing.T) {
 			const attempt = "6977ccca-4b0c-4ab2-9aca-4cbd47791156"
 			var takes atomic.Int32
 			queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true, func(w http.ResponseWriter, req *http.Request) bool {
-				if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/SOURCE-102/tasks/needed/take" {
+				if req.Method != http.MethodPost || req.URL.Path != "/api/internal/issues/SOURCE-102/tasks/needed/take" {
 					return false
 				}
 				var take map[string]any
@@ -155,7 +155,7 @@ func TestOutsideTaskTakeRechecksTheArchitectAfterReadsAndBeforeDispatch(t *testi
 	team, run := seedOutsideTaskQueueTeam(t, r)
 	var takes atomic.Int32
 	queue, _ := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, false, func(w http.ResponseWriter, req *http.Request) bool {
-		if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/SOURCE-102/tasks/other/take" {
+		if req.Method != http.MethodPost || req.URL.Path != "/api/internal/issues/SOURCE-102/tasks/other/take" {
 			return false
 		}
 		takes.Add(1)
@@ -259,7 +259,7 @@ func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string,
 			}
 			body = dispatchtest.Page(req.URL.Query(), []any{})
 		case outsideTaskRosterRequest(req, r.cfg.Project):
-			body = map[string]any{"grants": grants}
+			body = map[string]any{"held_tasks": grants}
 		case cutoverSnapshot(req, source):
 			body = map[string]any{
 				"issue": source, "project": "SOURCE", "revision": 8, "repository": liveRepo, "open": true,
@@ -311,7 +311,7 @@ func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string,
 }
 
 func outsideTaskRosterRequest(req *http.Request, project string) bool {
-	return req.Method == http.MethodGet && req.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants"
+	return req.Method == http.MethodGet && req.URL.Path == "/api/internal/projects/"+project+"/work" && req.URL.Query().Get("include") == "held_tasks"
 }
 
 const outsideQueuePlanAttempt = "c55609d2-96f0-4c51-8803-cbf2eaec74ea"
@@ -387,10 +387,10 @@ func TestRefusedOutsideTakeLeavesTheTeamsOwnPlanUnclaimed(t *testing.T) {
 		case cutoverSnapshot(req, team) && planAttempts.Load() == 0:
 			writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{Issue: team, Project: r.cfg.Project, Open: true, Labeled: true, Status: "in_progress",
 				PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Ready: true, ReadinessRevision: 1}})
-		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+team+"/tasks/@plan/take":
+		case req.Method == http.MethodPost && req.URL.Path == "/api/internal/issues/"+team+"/tasks/@plan/take":
 			planAttempts.Add(1)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: "@plan", Attempt: outsideQueuePlanAttempt, TeamRun: run})
-		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/SOURCE-102/tasks/other/take":
+		case req.Method == http.MethodPost && req.URL.Path == "/api/internal/issues/SOURCE-102/tasks/other/take":
 			outsideAttempts.Add(1)
 			w.WriteHeader(http.StatusConflict)
 		default:
@@ -418,7 +418,7 @@ func TestOutsideTaskTakesReadyReplacementInsteadOfObservingTheOldGrant(t *testin
 	const currentInput = "PRODUCER-17"
 	const nextAttempt = "d2a331cc-1038-4946-a59b-72288c859817"
 	queue, _ := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true, func(w http.ResponseWriter, req *http.Request) bool {
-		if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/SOURCE-102/tasks/needed/take" {
+		if req.Method != http.MethodPost || req.URL.Path != "/api/internal/issues/SOURCE-102/tasks/needed/take" {
 			return false
 		}
 		var take dispatch.TaskTake
@@ -480,7 +480,7 @@ func TestOutsideGeneratedDutyTakesOnlyTheRepositoryDispatchNames(t *testing.T) {
 				"pull_requests": []any{}, "defects": []any{}, "ci_failures": []any{},
 			})
 			return true
-		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+source+"/tasks/"+duty+"/take":
+		case req.Method == http.MethodPost && req.URL.Path == "/api/internal/issues/"+source+"/tasks/"+duty+"/take":
 			var take dispatch.TaskTake
 			if err := json.NewDecoder(req.Body).Decode(&take); err != nil {
 				t.Errorf("decode the Take: %v", err)

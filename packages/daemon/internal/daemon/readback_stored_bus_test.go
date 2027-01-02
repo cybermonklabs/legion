@@ -194,7 +194,7 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 	var enabled atomic.Bool
 	var mu sync.Mutex
 	var team string
-	path := "/api/v2/issues/" + issue
+	path := "/api/internal/issues/" + issue
 	definition := map[string]any{
 		"id": taskID, "block_id": block, "role": "implementer", "type": "implementation",
 		"needs": []string{}, "attests": []string{}, "merges": false,
@@ -318,7 +318,7 @@ func cutoverBoard(r *busRig, serve func(http.ResponseWriter, *http.Request) bool
 }
 
 func cutoverSnapshot(req *http.Request, issue string) bool {
-	return req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/workflow"
+	return req.Method == http.MethodGet && req.URL.Path == "/api/internal/issues/"+issue+"/workflow"
 }
 
 func cutoverReads(req *http.Request, event busEvent) bool {

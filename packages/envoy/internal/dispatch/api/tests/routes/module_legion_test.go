@@ -16,6 +16,7 @@ import (
 )
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/internal/issues/{key}/tasks/{task}/release": {postCall: noObject},
 	"POST /api/v2/issues/{key}/parent-approvals": {
 		postCall: postCall{succeeds: true},
 		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {

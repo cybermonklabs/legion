@@ -380,8 +380,8 @@ func (f *composedOutside) reportOwnerAcceptanceAndObserveClose(pull composedPull
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := f.callKeyedWith(client, "owner-acceptance-report", http.MethodPut,
-		"/api/v2/issues/"+pull.issue+"/runs/"+launch.Attempt+"/reports", key, reportWrite, http.StatusOK)
+	body := f.callKeyedWith(client, "owner-acceptance-report", http.MethodPost,
+		"/api/internal/issues/"+pull.issue+"/runs/"+launch.Attempt+"/reports", key, reportWrite, http.StatusOK)
 	var receipt report.Receipt
 	if err := json.Unmarshal(body, &receipt); err != nil || receipt.ID == "" ||
 		!receipt.ForLaunch(pull.issue, launch.Attempt, launch.Launch, session) ||

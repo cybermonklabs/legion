@@ -164,12 +164,12 @@ func (r *architectWaitRig) serveDispatch(w http.ResponseWriter, req *http.Reques
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for issue, waiter := range r.issues {
-		prefix := "/api/v2/issues/" + issue
+		prefix := "/api/internal/issues/" + issue
 		switch {
 		case req.Method == http.MethodGet && req.URL.Path == prefix+"/workflow":
 			_ = json.NewEncoder(w).Encode(waiter.snapshot)
 			return
-		case req.Method == http.MethodGet && req.URL.Path == prefix+"/runs/"+waiter.attempt+"/launches/1":
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/runs/"+waiter.attempt+"/launches/1":
 			if req.URL.Query().Get("task") != "@plan" || req.Header.Get("X-Dispatch-Task-Session") != waiter.session ||
 				req.Header.Get("X-Dispatch-Task-Team") != waiter.take.TeamRun || req.Header.Get("X-Dispatch-Task-Binding") != waiter.launch.BindingID {
 				w.WriteHeader(http.StatusForbidden)
@@ -177,18 +177,16 @@ func (r *architectWaitRig) serveDispatch(w http.ResponseWriter, req *http.Reques
 			}
 			_ = json.NewEncoder(w).Encode(map[string]bool{"eligible": true})
 			return
-		case req.Method == http.MethodPut && req.URL.Path == prefix+"/workflow/waits/"+waiter.waitID+"/acknowledgement":
-			var body struct {
-				Wait report.TaskWaitEnd `json:"task_wait"`
-			}
-			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		case req.Method == http.MethodPut && req.URL.Path == prefix+"/waits/"+waiter.waitID:
+			var body report.WaitInput
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.State != "ended" || body.TaskWait == nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			waiter.ended = append(waiter.ended, body.Wait)
+			waiter.ended = append(waiter.ended, report.TaskWaitEnd{TaskWaitProof: body.TaskWait.TaskWaitProof, EndReason: body.TaskWait.EndReason})
 			finished := *waiter.snapshot.People.Waits[0].TaskWait
 			at := r.now
-			finished.EndedAt, finished.EndReason, finished.Current = &at, body.Wait.EndReason, false
+			finished.EndedAt, finished.EndReason, finished.Current = &at, body.TaskWait.EndReason, false
 			waiter.snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{ID: waiter.waitID, TaskWait: &finished}}}
 			waiter.snapshot.Revision++
 			_ = json.NewEncoder(w).Encode(map[string]any{"task_wait": finished})

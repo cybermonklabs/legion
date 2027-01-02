@@ -114,10 +114,10 @@ func (f *composedOutside) waitForPullOfIssue(pull composedPull, issue string) {
 
 func (f *composedOutside) launchConfirmations(mark int, issue string) []proxyRecord {
 	return slices.DeleteFunc(f.proxy.landedSince(mark), func(sent proxyRecord) bool {
-		route, _, _ := strings.Cut(sent.Route, "?")
+		route, query, _ := strings.Cut(sent.Route, "?")
 		_, number, confirmation := strings.Cut(route, "/launches/")
-		return sent.Method != http.MethodPut || !strings.HasPrefix(route, "/api/v2/issues/"+issue+"/runs/") ||
-			!confirmation || number == "" || strings.Contains(number, "/")
+		return sent.Method != http.MethodPut || !strings.HasPrefix(route, "/api/internal/issues/"+issue+"/runs/") ||
+			query != "report_write_route="+report.DurableWriteRoute || !confirmation || number == "" || strings.Contains(number, "/")
 	})
 }
 

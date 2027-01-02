@@ -543,7 +543,10 @@ type RankOrder struct {
 	Keys     []string `json:"keys"`
 }
 
+// DeliveryRankAnswer is the project's order, or the decision over the daemon's line where Dispatch can read
+// no order, or neither. Unread says why there is no order, or no decision.
 type DeliveryRankAnswer struct {
+	Order    *RankOrder
 	Decision *issues.DeliveryRankDecision
 	Unread   *issues.RankUnread
 }
@@ -578,13 +581,13 @@ type Error struct {
 
 func Missing(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && !NoRoute(err) && !NoRouteAtV2(err)
 }
 
 const reportMissing = "RUN_REPORT_NOT_FOUND"
 
 // ReportMissing reports Dispatch's answer that it holds no such launch or report. Missing also holds for the
-// 404 of a route, a proxy or a resource of another kind.
+// 404 of a proxy or a resource of another kind.
 func ReportMissing(err error) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == reportMissing

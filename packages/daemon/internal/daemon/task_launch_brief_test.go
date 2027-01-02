@@ -61,8 +61,8 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 		"Preserve caller-visible outcomes.", "acme/widgets#17", "2222222222222222222222222222222222222222",
 		"0123456789abcdef0123456789abcdef01234567", "Prepared the exact input.",
 		"review-finding", "The caller retries before observing cancellation.", "The second timeout disappears.", "missing-finding",
-		"/api/v2/issues/LEGION-209/runs/review/reports/review-finding",
-		"/api/v2/issues/LEGION-209/runs/test/reports/test-finding",
+		"/api/internal/issues/LEGION-209/runs/review/reports/review-finding",
+		"/api/internal/issues/LEGION-209/runs/test/reports/test-finding",
 		"Report test-finding from task default/test at revision 3333333333333333333333333333333333333333.",
 		"Checks that did not pass: `a-proof`, `c-proof`.",
 	} {
@@ -352,7 +352,7 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 			 "report":{"id":"other-receipt","run":"review-other","commit":"3333333333333333333333333333333333333333","summary":"This is a different task's review."}}
 		]
 	}`
-	const reference = "/api/v2/issues/LEGION-209/runs/review-previous/reports/previous-receipt"
+	const reference = "/api/internal/issues/LEGION-209/runs/review-previous/reports/previous-receipt"
 	t.Run("repeat review", func(t *testing.T) {
 		got := deliverTaskBriefForTest(t, input, claim.RoleReviewer)
 		briefParagraphWith(t, got, reference, "1111111111111111111111111111111111111111")

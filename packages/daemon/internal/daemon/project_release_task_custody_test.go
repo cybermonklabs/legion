@@ -88,7 +88,7 @@ func newProjectReleaseCustodyFixture(t *testing.T, withPod, outage bool) *projec
 }
 
 func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r *http.Request) {
-	const issuePath = "/api/v2/issues/" + custodyTestIssue
+	const issuePath = "/api/internal/issues/" + custodyTestIssue
 	var answer any
 	switch r.Method + " " + r.URL.Path {
 	case "GET " + issuePath + "/workflow":
@@ -102,54 +102,63 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 		}
 		answer = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 			Tasks: []dispatch.WorkflowTaskSlot{slot, {Key: "outside", TeamRun: "another-team", Attempt: "another-attempt"}}}
-	case "POST " + issuePath + "/tasks/build/release/close":
-		var closeBody dispatch.TaskReleaseClose
-		if err := json.NewDecoder(r.Body).Decode(&closeBody); err != nil || closeBody.TeamRun != f.launch.TeamRun ||
-			closeBody.Attempt != custodyTestAttempt || closeBody.ReleaseID == "" {
-			f.t.Errorf("close custody = %+v, %v", closeBody, err)
-			w.WriteHeader(http.StatusConflict)
+	case "POST " + issuePath + "/tasks/build/release":
+		var release report.TaskReleaseInput
+		if err := json.NewDecoder(r.Body).Decode(&release); err != nil {
+			f.t.Errorf("decode the task release: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		f.pods.mu.Lock()
-		deleted := len(f.pods.deleted)
-		f.pods.mu.Unlock()
-		if deleted != 0 {
-			f.t.Error("the pod was deleted before its task closed")
-		}
-		f.closed.Store(true)
-		f.closeID.CompareAndSwap(nil, &closeBody.ReleaseID)
-		answer = dispatch.TaskRelease{Task: "build", ReleaseID: *f.closeID.Load(), ClosedAt: &f.closeAt,
-			Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}}
-	case "POST " + issuePath + "/tasks/build/release/open":
-		var open dispatch.TaskReleaseOpen
-		wantEnded := []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1, BindingID: f.launch.BindingID}}
-		id := f.closeID.Load()
-		if err := json.NewDecoder(r.Body).Decode(&open); err != nil || id == nil || open.TeamRun != f.launch.TeamRun ||
-			open.ReleaseID != *id || !slices.Equal(open.Ended, wantEnded) {
-			f.t.Errorf("open custody = %+v, %v, without its exact close and launch", open, err)
-			w.WriteHeader(http.StatusConflict)
+		switch release.State {
+		case "closed":
+			if release.TeamRun != f.launch.TeamRun || release.Attempt != custodyTestAttempt || release.ReleaseID == "" {
+				f.t.Errorf("close custody = %+v", release)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			f.pods.mu.Lock()
+			deleted := len(f.pods.deleted)
+			f.pods.mu.Unlock()
+			if deleted != 0 {
+				f.t.Error("the pod was deleted before its task closed")
+			}
+			f.closed.Store(true)
+			f.closeID.CompareAndSwap(nil, &release.ReleaseID)
+			answer = dispatch.TaskRelease{Task: "build", ReleaseID: *f.closeID.Load(), ClosedAt: &f.closeAt,
+				Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}}
+		case "open":
+			wantEnded := []report.LaunchEnd{{Attempt: custodyTestAttempt, Number: 1, BindingID: f.launch.BindingID}}
+			id := f.closeID.Load()
+			if id == nil || release.TeamRun != f.launch.TeamRun || release.ReleaseID != *id || !slices.Equal(release.Ended, wantEnded) {
+				f.t.Errorf("open custody = %+v, without its exact close and launch", release)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			launch, found, err := f.store.LatestTaskLaunch(r.Context(), custodyTestIssue, "build", custodyTestAttempt)
+			if err != nil || !found || launch.EndedAt == nil || launch.BindingID != f.launch.BindingID {
+				f.t.Errorf("open before exact task end was durable: %+v, found %t, %v", launch, found, err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			if f.opened.Swap(true) {
+				f.t.Error("opened the same project release twice")
+			}
+			answer = dispatch.TaskRelease{Task: "build", ReleaseID: *id}
+		default:
+			f.t.Errorf("the task release has an unknown state: %+v", release)
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		launch, found, err := f.store.LatestTaskLaunch(r.Context(), custodyTestIssue, "build", custodyTestAttempt)
-		if err != nil || !found || launch.EndedAt == nil || launch.BindingID != f.launch.BindingID {
-			f.t.Errorf("open before exact task end was durable: %+v, found %t, %v", launch, found, err)
-			w.WriteHeader(http.StatusConflict)
-			return
-		}
-		if f.opened.Swap(true) {
-			f.t.Error("opened the same project release twice")
-		}
-		answer = dispatch.TaskRelease{Task: "build", ReleaseID: *id}
-	case "PUT " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1/execution":
-		var execution report.LaunchExecution
-		if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || f.opened.Load() || execution.TeamRun != f.launch.TeamRun ||
+	case "POST " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1/end":
+		var execution report.LaunchEndInput
+		if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || execution.State != "stopped" || f.opened.Load() || execution.TeamRun != f.launch.TeamRun ||
 			execution.BindingID != f.launch.BindingID || execution.EndedAt == nil {
 			f.t.Errorf("launch end = %+v, %v, want the exact end before the open", execution, err)
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
 		answer = struct{}{}
-	case "GET " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1":
+	case "GET /api/v2/issues/" + custodyTestIssue + "/runs/" + custodyTestAttempt + "/launches/1":
 		if r.URL.Query().Get("task") != "build" || r.Header.Get("X-Dispatch-Task-Session") != releaseCustodySession ||
 			r.Header.Get("X-Dispatch-Task-Binding") != f.launch.BindingID || r.Header.Get("X-Dispatch-Task-Team") != f.launch.TeamRun {
 			f.t.Errorf("eligibility of another launch: %s", r.URL)

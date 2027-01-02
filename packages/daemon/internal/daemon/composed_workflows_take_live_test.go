@@ -130,7 +130,7 @@ func (f *composedOutside) takeFor(label string, team composedTeam, issue, task, 
 func (f *composedOutside) submitTake(label string, team composedTeam, issue, task string, body map[string]any, want int) composedGrant {
 	f.t.Helper()
 	answer := f.callWith(f.clients[team.rig], label, http.MethodPost,
-		"/api/v2/issues/"+issue+"/tasks/"+url.PathEscape(task)+"/take", body, want)
+		"/api/internal/issues/"+issue+"/tasks/"+url.PathEscape(task)+"/take", body, want)
 	var held composedGrant
 	if want == http.StatusOK {
 		if err := json.Unmarshal(answer, &held); err != nil || held.Attempt == "" || held.Task == "" || held.TeamRun != team.run {
@@ -143,7 +143,8 @@ func (f *composedOutside) submitTake(label string, team composedTeam, issue, tas
 func (f *composedOutside) selectAs(label string, actor composedTeam, issue, planID string, body map[string]any, want int) []byte {
 	f.t.Helper()
 	actor.planWriteFields(body)
-	return f.callWith(f.clients[actor.rig], label, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+planID, body, want)
+	body["id"] = planID
+	return f.callWith(f.clients[actor.rig], label, http.MethodPut, "/api/internal/issues/"+issue+"/plan", body, want)
 }
 
 func (team composedTeam) planWriteFields(body map[string]any) {
@@ -158,9 +159,9 @@ func (team composedTeam) planWriteFields(body map[string]any) {
 
 func (f *composedOutside) releasePlan(label string, owner composedTeam, issue string) {
 	f.t.Helper()
-	path := "/api/v2/issues/" + issue + "/tasks/@plan/release/"
-	answer := f.callWith(f.clients[owner.rig], label+"-close", http.MethodPost, path+"close",
-		map[string]string{"team_run": owner.run, "attempt": owner.attempt}, http.StatusOK)
+	path := "/api/internal/issues/" + issue + "/tasks/@plan/release"
+	answer := f.callWith(f.clients[owner.rig], label+"-close", http.MethodPost, path,
+		map[string]string{"state": "closed", "team_run": owner.run, "attempt": owner.attempt}, http.StatusOK)
 	var closed struct {
 		ID       string `json:"release_id"`
 		Launches []struct {
@@ -174,8 +175,8 @@ func (f *composedOutside) releasePlan(label string, owner composedTeam, issue st
 	if len(closed.Launches) != 0 {
 		f.t.Fatalf("UNKNOWN: release %s names live launches without process-end proof: %+v", closed.ID, closed.Launches)
 	}
-	f.callWith(f.clients[owner.rig], label+"-open", http.MethodPost, path+"open", map[string]any{
-		"team_run": owner.run, "release_id": closed.ID, "ended": []any{},
+	f.callWith(f.clients[owner.rig], label+"-open", http.MethodPost, path, map[string]any{
+		"state": "open", "team_run": owner.run, "release_id": closed.ID, "ended": []any{},
 	}, http.StatusOK)
 }
 
@@ -337,7 +338,7 @@ func TestComposedOutsideScopedWakeReachesWorkerReceipt(t *testing.T) {
 	f.home.boot()
 	f.other.boot()
 	team := f.team(f.other, "Executing team with no dependency on the source")
-	roster := "/api/v2/projects/" + team.rig.cfg.Project + "/outside-task-grants"
+	roster := "/api/internal/projects/" + team.rig.cfg.Project + "/work?include=held_tasks"
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the executing daemon's initial grant census", func() bool {
 		return slices.ContainsFunc(f.proxy.landedSince(0), func(request proxyRecord) bool {
 			return request.Method == http.MethodGet && request.Route == roster && request.Status == http.StatusOK

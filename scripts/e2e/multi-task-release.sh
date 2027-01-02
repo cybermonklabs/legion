@@ -253,7 +253,7 @@ m_plan_needs='{"checks":["left","right"],"checks-accept":["checks-review","check
 m_tasks() {
   local steps workflow
   steps=$(dispatch_steps "$issue_m") || return 1
-  workflow=$(dispatch_get_v2 "issues/$issue_m/workflow") || return 1
+  workflow=$(dispatch_get "issues/$issue_m/workflow" internal) || return 1
   plan_tasks "$steps" "$workflow" | jq -c '[.[].task] | sort'
 }
 m_plan_settled() {
@@ -268,7 +268,7 @@ m_plan_taken() {
   architect_ready "$issue_m"
   until_true 2700 "$issue_m's architect to have its plan of nine tasks taken, or refused" m_plan_settled
   steps=$(dispatch_steps "$issue_m" | keep m-plan-taken steps.json)
-  workflow=$(dispatch_get_v2 "issues/$issue_m/workflow" | keep m-plan-taken workflow.json)
+  workflow=$(dispatch_get "issues/$issue_m/workflow" internal | keep m-plan-taken workflow.json)
   held=$(plan_tasks "$steps" "$workflow" 2>&1) || fail "Dispatch's reads of M disagree on its plan: $held"
   tasks=$(jq -c '[.[].task] | sort' <<<"$held")
   if [ "$tasks" != "$m_plan_task_ids" ]; then

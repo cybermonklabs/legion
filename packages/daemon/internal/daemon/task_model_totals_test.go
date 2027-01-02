@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -186,8 +185,8 @@ func (m *taskModelRig) assertCountedOnce(w taskModelWorker, model string) {
 	}
 }
 
-func (m *taskModelRig) executionPath(key claim.TaskLaunch) string {
-	return fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/execution", key.Issue, key.Attempt, key.Launch)
+func (m *taskModelRig) modelCall(key claim.TaskLaunch) string {
+	return fmt.Sprintf("PUT /api/internal/issues/%s/runs/%s/launches/%d", key.Issue, key.Attempt, key.Launch)
 }
 
 func (m *taskModelRig) sender(url string, now time.Time) *outbox {
@@ -202,7 +201,7 @@ func (m *taskModelRig) drain(sender *outbox) {
 	}
 }
 
-// executionDispatch answers launch execution PUTs as Dispatch does: RUN_REPORT_NOT_FOUND until the
+// executionDispatch answers launch execution writes as Dispatch does: RUN_REPORT_NOT_FOUND until the
 // launch is confirmed there, then success. It keeps every request it refused and accepted.
 type executionDispatch struct {
 	mu        sync.Mutex
@@ -212,18 +211,10 @@ type executionDispatch struct {
 }
 
 func (d *executionDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	var proof report.LaunchExecution
-	if req.Method != http.MethodPut || json.NewDecoder(req.Body).Decode(&proof) != nil {
-		http.Error(w, "invalid launch execution request", http.StatusBadRequest)
+	seen, err := readExecutionRequest(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-	seen := executionRequest{Path: req.URL.Path, Binding: proof.BindingID, Team: proof.TeamRun}
-	if proof.ExecutionModel != nil {
-		seen.Model = *proof.ExecutionModel
-	}
-	if proof.ScopeEnd != nil {
-		seen.Scope = *proof.ScopeEnd
-		seen.Scope.At = seen.Scope.At.UTC()
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -341,7 +332,7 @@ func TestAReplayedTaskModelAnswerCountsOnce(t *testing.T) {
 	m.drain(m.sender(server.URL, time.Now().UTC().Add(time.Hour)))
 	assertExecutionCount(t, m.st, 0)
 	refused, accepted := board.seen()
-	want := executionRequest{Path: m.executionPath(w.key), Binding: w.launch.BindingID, Team: m.team, Model: "observed/first-answer"}
+	want := executionRequest{Call: m.modelCall(w.key), Binding: w.launch.BindingID, Team: m.team, Model: "observed/first-answer"}
 	if len(refused) != 0 || !slices.Equal(accepted, []executionRequest{want}) {
 		t.Fatalf("Dispatch refused %+v and accepted %+v; want exactly %+v", refused, accepted, want)
 	}
@@ -363,7 +354,7 @@ func TestATaskModelObservedBeforeDispatchConfirmsTheLaunchStillLands(t *testing.
 	now := time.Now().UTC().Add(time.Hour)
 	m.drain(m.sender(server.URL, now))
 	assertExecutionCount(t, m.st, 1)
-	want := executionRequest{Path: m.executionPath(w.key), Binding: w.launch.BindingID, Team: m.team, Model: "observed/late-launch"}
+	want := executionRequest{Call: m.modelCall(w.key), Binding: w.launch.BindingID, Team: m.team, Model: "observed/late-launch"}
 	refused, accepted := board.seen()
 	if !slices.Equal(refused, []executionRequest{want}) || len(accepted) != 0 {
 		t.Fatalf("before the confirmation Dispatch refused %+v and accepted %+v; want one refusal of %+v", refused, accepted, want)

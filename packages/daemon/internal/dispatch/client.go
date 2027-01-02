@@ -150,50 +150,6 @@ func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses 
 	return issues, nil
 }
 
-func (c *HTTPClient) RankOrder(ctx context.Context, project string) (RankOrder, error) {
-	var response struct {
-		Project  string             `json:"project"`
-		Revision *int64             `json:"revision"`
-		Keys     []string           `json:"keys"`
-		Unread   *issues.RankUnread `json:"unread"`
-	}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/projects/"+url.PathEscape(project)+"/rank-order", nil, &response); err != nil {
-		return RankOrder{}, err
-	}
-	if response.Unread != nil {
-		return RankOrder{}, fmt.Errorf("Dispatch could not read the committed order of %s (%s): %s", project, response.Unread.Code, response.Unread.Reason)
-	}
-	if response.Project != project || response.Keys == nil || response.Revision == nil || *response.Revision < 0 {
-		return RankOrder{}, fmt.Errorf("Dispatch returned an invalid committed order for %s", project)
-	}
-	return RankOrder{Project: project, Revision: *response.Revision, Keys: response.Keys}, nil
-}
-
-func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error) {
-	if returned == nil {
-		returned = []string{}
-	}
-	if starting == nil {
-		starting = []string{}
-	}
-	var response struct {
-		issues.DeliveryRankDecision
-		Unread *issues.RankUnread `json:"unread"`
-	}
-	path := "/api/v2/projects/" + url.PathEscape(project) + "/delivery-rank"
-	body := issues.DeliveryRankRequest{Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
-	if err := c.request(ctx, http.MethodPost, path, body, &response); err != nil {
-		if NoRoute(err) {
-			err = fmt.Errorf("%w: %w", ErrNoDeliveryRankRoute, err)
-		}
-		return DeliveryRankAnswer{}, err
-	}
-	if response.Unread != nil {
-		return DeliveryRankAnswer{Unread: response.Unread}, nil
-	}
-	return DeliveryRankAnswer{Decision: &response.DeliveryRankDecision}, nil
-}
-
 func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
@@ -223,7 +179,7 @@ func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var response githubwire.AppInstallationResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v2/repositories/"+url.PathEscape(owner)+"/"+url.PathEscape(name)+"/app-installation", nil, &response); err != nil {
+	if err := c.request(ctx, http.MethodGet, internalPrefix+"/repositories/"+url.PathEscape(owner)+"/"+url.PathEscape(name), nil, &response); err != nil {
 		return false, err
 	}
 	return response.Installed, nil
@@ -364,7 +320,7 @@ func (c *HTTPClient) PutProjectController(ctx context.Context, project string, p
 		return legion.ProjectControllerRecord{}, err
 	}
 	var stored legion.ProjectControllerRecord
-	if err := c.request(ctx, http.MethodPut, "/api/v2/projects/"+url.PathEscape(project)+"/controller", struct {
+	if err := c.request(ctx, http.MethodPut, internalProjectPath(project)+"/controller", struct {
 		legion.ProjectControllerWrite
 		Actor actor `json:"actor"`
 	}{write, c.actor(project)}, &stored); err != nil {
@@ -388,7 +344,7 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 	if holders == nil {
 		holders = []RoleHolder{}
 	}
-	return c.request(ctx, http.MethodPut, "/api/v2/issues/"+url.PathEscape(key)+"/role-holder-session-set", roleHoldersWrite{
+	return c.request(ctx, http.MethodPut, internalIssuePath(key)+"/role-holders", roleHoldersWrite{
 		Holders: holders,
 		Actor:   c.actor(key),
 	}, nil)
@@ -459,14 +415,15 @@ func (c *HTTPClient) PutStepCommits(ctx context.Context, key, id string, write r
 }
 
 func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan report.PlanWrite) error {
-	return c.request(ctx, http.MethodPut, workflowIssuePath(key)+"/plans/"+url.PathEscape(id), struct {
+	return c.request(ctx, http.MethodPut, internalIssuePath(key)+"/plan", struct {
 		report.PlanWrite
-		Actor actor `json:"actor"`
-	}{plan, c.actor(key)}, nil)
+		ID    string `json:"id"`
+		Actor actor  `json:"actor"`
+	}{plan, id, c.actor(key)}, nil)
 }
 
 func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write report.AttestationWrite) error {
-	path := fmt.Sprintf("%s/attestations/%d/%s/%s/%d", workflowIssuePath(issue), key.Generation,
+	path := fmt.Sprintf("%s/attestations/%d/%s/%s/%d", internalIssuePath(issue), key.Generation,
 		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)
 	return c.request(ctx, http.MethodPut, path, struct {
 		report.AttestationWrite
@@ -1244,6 +1201,10 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 	}
 	if response.Error == "" {
 		response.Error = statusText
+	}
+	if status == http.StatusNotFound && response.Code == noRouteCodeV1 &&
+		strings.HasPrefix(response.Error, noRouteMessagePrefix) && strings.Contains(response.Error, " "+internalPrefix+"/") {
+		response.Code = noRouteCodeV2
 	}
 	return &Error{Status: status, Code: response.Code, Message: response.Error}
 }

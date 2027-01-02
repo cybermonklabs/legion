@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "reason": {
+      "description": "For returned: why. The launch's worker reads it.",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "applied",
+        "returned"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

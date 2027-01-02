@@ -133,8 +133,9 @@ func TestArchitectPersonWait(t *testing.T) {
 			req.Header.Set("Authorization", "DPoP "+token)
 		})
 	}
-	command := func(id, suffix string, body map[string]any) (int, []byte) {
-		return asOwner(http.MethodPut, "/api/v2/issues/"+issue+"/workflow/waits/"+id+suffix, body)
+	putWait := func(id, state string, body map[string]any) (int, []byte) {
+		body["state"] = state
+		return asOwner(http.MethodPut, "/api/internal/issues/"+issue+"/waits/"+id, body)
 	}
 	opened := 0
 	open := func() dispatch.WorkflowAsk {
@@ -210,7 +211,7 @@ func TestArchitectPersonWait(t *testing.T) {
 	}
 	declare := func(ask dispatch.WorkflowAsk, id string, deadline time.Time) dispatch.WorkflowWait {
 		t.Helper()
-		status, raw := command(id, "", map[string]any{"ask_id": ask.ID, "ask_revision": ask.Revision, "deadline": deadline})
+		status, raw := putWait(id, "declared", map[string]any{"ask_id": ask.ID, "ask_revision": ask.Revision, "deadline": deadline})
 		if status != http.StatusOK {
 			t.Fatalf("declare wait %s = %d %s", id, status, raw)
 		}
@@ -311,7 +312,7 @@ func TestArchitectPersonWait(t *testing.T) {
 			t.Fatalf("saved delivery %s of %s = %q, %q, %v", prompt.DeliveryID, claim, binding, body, err)
 		}
 		take(prompt)
-		status, raw := command(w.ID, "/acknowledgement", map[string]any{kind + "_event_id": source, "disposition": "received"})
+		status, raw := putWait(w.ID, "ended", map[string]any{kind + "_event_id": source, "disposition": "received"})
 		if status != http.StatusOK {
 			t.Fatalf("acknowledge %s = %d %s", w.ID, status, raw)
 		}
@@ -370,7 +371,7 @@ func TestArchitectPersonWait(t *testing.T) {
 		{ID: uuid.NewString(), Revision: 1}, {ID: foreign.ID, Revision: r.newestEvent(other, "ask.opened", nil).Seq}, closed,
 	} {
 		id := uuid.NewString()
-		status, raw := command(id, "", map[string]any{"ask_id": invalid.ID, "ask_revision": invalid.Revision, "deadline": deadline})
+		status, raw := putWait(id, "declared", map[string]any{"ask_id": invalid.ID, "ask_revision": invalid.Revision, "deadline": deadline})
 		if status != http.StatusNotFound && status != http.StatusConflict && status != http.StatusBadRequest {
 			t.Fatalf("invalid ask %s = %d %s", invalid.ID, status, raw)
 		}
@@ -386,7 +387,7 @@ func TestArchitectPersonWait(t *testing.T) {
 	if !awaitingIssueAnswer(r.basisWorkflow(issue), time.Now()) {
 		t.Fatal("an open declaration did not defer the first start")
 	}
-	status, raw := command(old.ID, "/acknowledgement", map[string]any{"deadline_event_id": old.Declared.EventID, "disposition": "received"})
+	status, raw := putWait(old.ID, "ended", map[string]any{"deadline_event_id": old.Declared.EventID, "disposition": "received"})
 	if status != http.StatusConflict {
 		t.Fatalf("premature acknowledgement = %d %s", status, raw)
 	}

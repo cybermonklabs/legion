@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "order": {
+      "items": {
+        "$ref": "#/components/schemas/PlacedIssue"
+      },
+      "type": "array"
+    },
+    "rank_revisions": {
+      "$ref": "#/components/schemas/ReadSet"
+    },
+    "read_set": {
+      "$ref": "#/components/schemas/ReadSet"
+    },
+    "unread": {
+      "items": {
+        "$ref": "#/components/schemas/UnreadIssue"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "order",
+    "unread",
+    "read_set",
+    "rank_revisions"
+  ],
+  "type": "object"
+}

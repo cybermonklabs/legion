@@ -31,11 +31,12 @@ type composedPlanResponse struct {
 func (f *composedOutside) planRequest(label string, team composedTeam, issue, id string, body map[string]any) composedPlanWrite {
 	f.t.Helper()
 	team.planWriteFields(body)
+	body["id"] = id
 	data, err := json.Marshal(body)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(f.t.Context(), http.MethodPut, f.origin+"/api/v2/issues/"+issue+"/plans/"+id, bytes.NewReader(data))
+	request, err := http.NewRequestWithContext(f.t.Context(), http.MethodPut, f.origin+"/api/internal/issues/"+issue+"/plan", bytes.NewReader(data))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -191,7 +192,7 @@ func (f *composedOutside) racePlanTakes(source scratchIssue, revision int64, fir
 		if err != nil {
 			f.t.Fatal(err)
 		}
-		path := "/api/v2/issues/" + source.Key + "/tasks/" + url.PathEscape(composedPlanTask) + "/take"
+		path := "/api/internal/issues/" + source.Key + "/tasks/" + url.PathEscape(composedPlanTask) + "/take"
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, f.origin+path, bytes.NewReader(data))
 		if err != nil {
 			f.t.Fatal(err)

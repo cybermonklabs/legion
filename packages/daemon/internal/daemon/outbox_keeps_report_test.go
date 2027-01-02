@@ -127,11 +127,11 @@ func TestAnImplementerReportsToDispatchWhileTheDaemonIsDown(t *testing.T) {
 	}
 	token := sharedScratchBroker().mint(worker.session, r.cfg.Project, false, keyThumbprint(t, key))
 	client := &http.Client{Timeout: 5 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
-	path := "/api/v2/issues/" + issue + "/runs/" + launch.Attempt + "/reports"
+	path := "/api/internal/issues/" + issue + "/runs/" + launch.Attempt + "/reports"
 	submission := report.Submission{Launch: launch.Launch, BindingID: launch.BindingID, Facts: facts}
 	submit := func(write report.Submission) (int, []byte) {
 		t.Helper()
-		return dispatchAnswerWithClient(t, client, r.board.base, http.MethodPut, path, write, func(request *http.Request) {
+		return dispatchAnswerWithClient(t, client, r.board.base, http.MethodPost, path, write, func(request *http.Request) {
 			request.Header.Set("Authorization", "DPoP "+token)
 			request.Header.Set("Idempotency-Key", uuid.NewString())
 		})

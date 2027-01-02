@@ -32,6 +32,6 @@ type roleFailureWrite struct {
 }
 
 func (c *HTTPClient) PostRoleFailure(ctx context.Context, issue string, failure RoleFailure) error {
-	return c.request(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(issue)+"/role-failures",
+	return c.request(ctx, http.MethodPost, internalIssuePath(issue)+"/role-failures",
 		roleFailureWrite{RoleFailure: failure, Actor: c.actor(issue)}, nil)
 }

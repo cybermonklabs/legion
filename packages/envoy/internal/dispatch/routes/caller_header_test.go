@@ -336,8 +336,25 @@ var stateProbeBodies = map[string]string{
 	"PUT /api/v2/results/{id}/state":                       `{"state":"retracted","reason":"a probe"}`,
 }
 
+// authTakes is what a request with any case of the route takes: a route whose cases have different
+// caller rules declares them as "one or another".
+func authTakes(auth string) ([]string, bool) {
+	var takes []string
+	for index, rule := range strings.Split(auth, " or ") {
+		credentials, known := tableRowTakes[rule]
+		if !known {
+			return nil, false
+		}
+		if index == 0 {
+			takes = slices.Clone(credentials)
+		}
+		takes = slices.DeleteFunc(takes, func(credential string) bool { return !slices.Contains(credentials, credential) })
+	}
+	return takes, true
+}
+
 func tableRow(pattern, auth string) (callerRow, bool) {
-	takes, known := tableRowTakes[auth]
+	takes, known := authTakes(auth)
 	method, path, _ := strings.Cut(pattern, " ")
 	path = probeWildcard.ReplaceAllStringFunc(path, func(wildcard string) string {
 		switch probeWildcard.FindStringSubmatch(wildcard)[1] {

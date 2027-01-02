@@ -333,7 +333,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		if err != nil || !matched {
 			return intake.Result{}, err
 		}
-		op.rankNeedsTaskRead = a.taskAdmission != nil
+		op.rankNeedsTaskRead = a.taskAdmission != nil && read.Unread == ""
 	case intake.RankDecisionRead:
 		if err := store.LockAdmission(ctx, tx); err != nil {
 			return intake.Result{}, err
@@ -2766,7 +2766,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					break
 				}
 				current := read.facts
-				if read.err == nil || dispatch.Missing(read.err) {
+				if read.err == nil || dispatch.Missing(read.err) || dispatch.NoRouteAtV2(read.err) {
 					a.answeredReadServed(issue.Key)
 				}
 				switch {

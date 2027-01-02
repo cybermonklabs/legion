@@ -44,7 +44,7 @@ func TestANativeRootStartsItsPlannerOnItsSelectedPlanWhetherOrNotItsDesignIsAppr
 			ctx := t.Context()
 			const planner, child = "plan", "LEGION-210"
 			const plannerAttempt = "6f0c2a52-6a3f-4c36-9d55-0f6b4bb2f1d1"
-			const path = "/api/v2/issues/" + custodyTestIssue
+			const path = "/api/internal/issues/" + custodyTestIssue
 			st := taskCustodyTestStore(t)
 			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
 				t.Fatal(err)
@@ -79,8 +79,8 @@ func TestANativeRootStartsItsPlannerOnItsSelectedPlanWhetherOrNotItsDesignIsAppr
 			var takes, launches atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				switch req.Method + " " + req.URL.Path {
-				case "GET /api/v2/openapi":
-					writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+				case "GET /api/internal/openapi":
+					writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 				case "POST " + path + "/tasks/" + planner + "/take":
 					takes.Add(1)
 					var take dispatch.TaskTake

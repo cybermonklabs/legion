@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -134,7 +136,7 @@ func (r *heldMergeCloseLive) serveFoldWorkflows() {
 	t := r.t
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		key := issueOfDispatchPath(req.URL.Path)
-		path := "/api/v2/issues/" + key
+		path := "/api/internal/issues/" + key
 		var child *heldMergeChild
 		switch key {
 		case r.folded.key:
@@ -153,16 +155,10 @@ func (r *heldMergeCloseLive) serveFoldWorkflows() {
 			if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
 				t.Errorf("write the workflow snapshot of %s: %v", key, err)
 			}
-		case child != nil && req.Method == http.MethodPost && req.URL.Path == path+"/tasks/"+heldMergeFoldTask+"/release/close":
-			r.closeFoldGrant(t, w, req, child)
-		case child != nil && req.Method == http.MethodPost && req.URL.Path == path+"/tasks/"+heldMergeFoldTask+"/release/open":
-			r.board.mu.Lock()
-			child.fold.openCalls++
-			r.board.mu.Unlock()
-			t.Errorf("the daemon tried to reopen %s's task custody", key)
-			http.Error(w, "a folded issue must keep its grant closed", http.StatusConflict)
-		case req.Method == http.MethodPut && key != "" && strings.HasPrefix(req.URL.Path, path+"/runs/") &&
-			strings.HasSuffix(req.URL.Path, "/execution"):
+		case child != nil && req.Method == http.MethodPost && req.URL.Path == path+"/tasks/"+heldMergeFoldTask+"/release":
+			r.releaseFoldGrant(t, w, req, child)
+		case req.Method == http.MethodPost && key != "" && strings.HasPrefix(req.URL.Path, path+"/runs/") &&
+			strings.HasSuffix(req.URL.Path, "/end"):
 			r.writeFoldExecution(t, w, req, child)
 		default:
 			r.board.ServeHTTP(w, req)
@@ -207,14 +203,23 @@ func (r *heldMergeCloseLive) foldWorkflow(key string, child *heldMergeChild) (di
 	return snapshot, present
 }
 
-func (r *heldMergeCloseLive) closeFoldGrant(t *testing.T, w http.ResponseWriter, req *http.Request, c *heldMergeChild) {
+func (r *heldMergeCloseLive) releaseFoldGrant(t *testing.T, w http.ResponseWriter, req *http.Request, c *heldMergeChild) {
 	t.Helper()
-	var input dispatch.TaskReleaseClose
-	if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
-		t.Errorf("decode the daemon's close of %s's task grant: %v", c.key, err)
-		http.Error(w, "invalid close body", http.StatusBadRequest)
+	var release report.TaskReleaseInput
+	if err := json.NewDecoder(req.Body).Decode(&release); err != nil {
+		t.Errorf("decode the daemon's release of %s's task grant: %v", c.key, err)
+		http.Error(w, "invalid release body", http.StatusBadRequest)
 		return
 	}
+	if release.State != "closed" {
+		r.board.mu.Lock()
+		c.fold.openCalls++
+		r.board.mu.Unlock()
+		t.Errorf("the daemon tried to bring %s's task custody to the state %q", c.key, release.State)
+		http.Error(w, "a folded issue must keep its grant closed", http.StatusConflict)
+		return
+	}
+	input := dispatch.TaskReleaseClose{TeamRun: release.TeamRun, Attempt: release.Attempt, ReleaseID: release.ReleaseID}
 	r.board.mu.Lock()
 	allowClose := c.fold.allowClose
 	r.board.mu.Unlock()
@@ -265,6 +270,7 @@ func (r *heldMergeCloseLive) closeFoldGrant(t *testing.T, w http.ResponseWriter,
 }
 
 type foldExecutionEnd struct {
+	State     string    `json:"state"`
 	BindingID string    `json:"binding_id"`
 	TeamRun   string    `json:"team_run"`
 	EndedAt   time.Time `json:"ended_at"`
@@ -280,8 +286,8 @@ func (r *heldMergeCloseLive) writeFoldExecution(t *testing.T, w http.ResponseWri
 		http.Error(w, "expected an end-only execution observation", http.StatusBadRequest)
 		return
 	}
-	if err := decoder.Decode(new(struct{})); !errors.Is(err, io.EOF) || end.EndedAt.IsZero() {
-		t.Errorf("execution write to %s has end %v and trailing body error %v", req.URL.Path, end.EndedAt, err)
+	if err := decoder.Decode(new(struct{})); !errors.Is(err, io.EOF) || end.State != "stopped" || end.EndedAt.IsZero() {
+		t.Errorf("execution write to %s has the state %q, the end %v and trailing body error %v", req.URL.Path, end.State, end.EndedAt, err)
 		http.Error(w, "expected one execution observation with an end time", http.StatusBadRequest)
 		return
 	}
@@ -308,7 +314,7 @@ func (r *heldMergeCloseLive) recordFoldExecutionEnd(child *heldMergeChild, path 
 		return fmt.Errorf("%s has no bound launch with closed custody", child.key)
 	}
 	launch := worker.launch
-	wantPath := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/execution", launch.Issue, launch.Attempt, launch.Launch)
+	wantPath := fmt.Sprintf("/api/internal/issues/%s/runs/%s/launches/%d/end", launch.Issue, launch.Attempt, launch.Launch)
 	if path != wantPath || end.TeamRun != launch.TeamRun || end.BindingID != launch.BindingID {
 		return fmt.Errorf("got %s with team %s and binding %s, want %s with team %s and binding %s",
 			path, end.TeamRun, end.BindingID, wantPath, launch.TeamRun, launch.BindingID)

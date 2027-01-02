@@ -99,7 +99,7 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 					t.Fatalf("the admitted plan take left no matching custody: %s", response.Body.String())
 				}
 			}},
-		{route: "PUT /api/v2/issues/{key}/plans/{id}", request: func(t *testing.T) *http.Request {
+		{route: "PUT /api/v2/issues/{key}/plans/{id}", internal: planCase, request: func(t *testing.T) *http.Request {
 			return putPlan(t, map[string]any{"source": "default", "tasks": []any{implementer, tester}})
 		}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 			if selected := workflow(t, issue).TaskWorkflow; selected == nil || len(selected.Tasks) == 0 {
@@ -115,7 +115,7 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 				t.Fatalf("the admitted take left no matching attempt: %s", response.Body.String())
 			}
 		}},
-		{route: "POST /api/v2/issues/{key}/tasks/{task}/release/close", request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v2/issues/{key}/tasks/{task}/release/close", internal: caseAt("POST /issues/{key}/tasks/{task}/release", map[string]any{"state": "closed"}), request: func(t *testing.T) *http.Request {
 			held := slot(t, issue)
 			return taskWrite(t, issue, held.Key, "/release/close", map[string]any{"team_run": team, "attempt": held.Attempt})
 		}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
@@ -124,7 +124,7 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 				t.Fatalf("the admitted close left no matching release: %s", response.Body.String())
 			}
 		}},
-		{route: "POST /api/v2/issues/{key}/tasks/{task}/release/open", request: func(t *testing.T) *http.Request {
+		{route: "POST /api/v2/issues/{key}/tasks/{task}/release/open", internal: caseAt("POST /issues/{key}/tasks/{task}/release", map[string]any{"state": "open"}), request: func(t *testing.T) *http.Request {
 			closed := slot(t, issue)
 			return taskWrite(t, issue, closed.Key, "/release/open", map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": []any{}})
 		}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
@@ -132,7 +132,7 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 				t.Fatalf("the admitted open retained custody: %s", response.Body.String())
 			}
 		}},
-		{route: "PUT /api/v2/issues/{key}/plans/{id}", also: "the owner's plan that cancels a task", before: func(t *testing.T) {
+		{route: "PUT /api/v2/issues/{key}/plans/{id}", internal: planCase, also: "the owner's plan that cancels a task", before: func(t *testing.T) {
 			writer := apitest.LiveNamedToken(rig.caller.Jkt)
 			writer.Session, writer.Projects = architect, []string{fenceTestProject}
 			rig.Broker.Says(architect, writer)

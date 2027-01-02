@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "rank": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "issue",
+    "rank"
+  ],
+  "type": "object"
+}

@@ -18,7 +18,10 @@ import (
 	"time"
 )
 
-const apiDocumentDir = "../../../contracts/schemas/dispatch-openapi-v2"
+var apiDocumentDirs = []string{
+	"../../../contracts/schemas/dispatch-openapi-v2",
+	"../../../contracts/schemas/dispatch-openapi-internal",
+}
 
 type apiDocument struct {
 	paths   map[string]map[string]*apiOperation
@@ -101,8 +104,10 @@ func (t *apiTypes) UnmarshalJSON(raw []byte) error {
 func readAPIDocument(t *testing.T) *apiDocument {
 	t.Helper()
 	document := &apiDocument{paths: map[string]map[string]*apiOperation{}, schemas: map[string]*apiSchema{}}
-	readEach(t, filepath.Join(apiDocumentDir, "paths"), document.paths)
-	readEach(t, filepath.Join(apiDocumentDir, "components", "schemas"), document.schemas)
+	for _, dir := range apiDocumentDirs {
+		readEach(t, filepath.Join(dir, "paths"), document.paths)
+		readEach(t, filepath.Join(dir, "components", "schemas"), document.schemas)
+	}
 	return document
 }
 
@@ -124,6 +129,9 @@ func readEach[T any](t *testing.T, dir string, into map[string]T) {
 		var value T
 		if err := json.Unmarshal(raw, &value); err != nil {
 			t.Fatalf("read %s of Dispatch's document: %v", name, err)
+		}
+		if known, twice := into[name]; twice && !reflect.DeepEqual(known, value) {
+			t.Fatalf("Dispatch's two documents each state another %s", name)
 		}
 		into[name] = value
 	}

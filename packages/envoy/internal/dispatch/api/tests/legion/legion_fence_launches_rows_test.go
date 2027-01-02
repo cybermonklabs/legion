@@ -112,26 +112,28 @@ func fenceLaunchRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 	}
 	const launch = "/api/v2/issues/{key}/runs/{run}/launches/{number}"
 	return rig, memory, []fenceRouteWrite{
-		{route: "PUT " + launch, before: begin, request: bindStep, admitted: leaves(&step, `session = 'ses-a-deposed-implementer' and not retired`)},
-		{route: "PUT " + launch, also: "a launch that no durable report is bound to", before: begin, request: bindStepWithoutReports,
+		{route: "PUT " + launch, internal: caseAt("PUT /issues/{key}/runs/{run}/launches/{number}", nil), before: begin, request: bindStep, admitted: leaves(&step, `session = 'ses-a-deposed-implementer' and not retired`)},
+		{route: "PUT " + launch, internal: caseAt("PUT /issues/{key}/runs/{run}/launches/{number}", nil), also: "a launch that no durable report is bound to", before: begin, request: bindStepWithoutReports,
 			admitted: leaves(&step, `session = 'ses-a-deposed-implementer' and not retired`)},
-		{route: "DELETE " + launch, before: bound, request: endStep(""), admitted: leaves(&step, `retired`)},
-		{route: "DELETE " + launch, also: "a cancel", before: bound, request: endStep("?cancel=true"), admitted: leaves(&step, `retired`)},
-		{route: "DELETE " + launch, also: "a downgrade's retirement", before: bound, request: endStep("?downgrade=true"), admitted: leaves(&step, `retired`)},
-		{route: "DELETE " + launch, also: "a downgrade's seal of an absent launch", before: begin, request: endStep("?downgrade=true"),
+		{route: "DELETE " + launch, internal: caseAt(launchEnd, map[string]any{"state": "retired"}), before: bound, request: endStep(""), admitted: leaves(&step, `retired`)},
+		{route: "DELETE " + launch, also: "a cancel", internal: caseAt(launchEnd, map[string]any{"state": "cancelled"}), before: bound, request: endStep("?cancel=true"), admitted: leaves(&step, `retired`)},
+		{route: "DELETE " + launch, also: "a downgrade's retirement", internal: caseAt(launchEnd, map[string]any{"state": "sealed"}), before: bound, request: endStep("?downgrade=true"), admitted: leaves(&step, `retired`)},
+		{route: "DELETE " + launch, also: "a downgrade's seal of an absent launch", internal: caseAt(launchEnd, map[string]any{"state": "sealed"}), before: begin, request: endStep("?downgrade=true"),
 			admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 				if seals := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_launch_seals where run_id = $1 and launch = 1`, step); seals != 1 {
 					t.Errorf("the admitted downgrade left %d seals of the absent launch, want one: %s", seals, response.Body.String())
 				}
 			}},
-		{route: "PUT " + launch, also: "a task's launch", request: write(http.MethodPut, launchOf(own, attempt)+apitest.DurableReportBind, binding),
+		{route: "PUT " + launch, internal: caseAt("PUT /issues/{key}/runs/{run}/launches/{number}", nil), also: "a task's launch", request: write(http.MethodPut, launchOf(own, attempt)+apitest.DurableReportBind, binding),
 			admitted: leaves(&attempt, `binding_id is not null and placement->>'repository_id' is not null and not retired`)},
-		{route: "PUT " + launch, also: "a task launch's worker", request: write(http.MethodPut, launchOf(own, attempt)+apitest.DurableReportBind, withWorker),
+		{route: "PUT " + launch, internal: caseAt("PUT /issues/{key}/runs/{run}/launches/{number}", nil), also: "a task launch's worker", request: write(http.MethodPut, launchOf(own, attempt)+apitest.DurableReportBind, withWorker),
 			admitted: leaves(&attempt, `session = 'ses-a-deposed-task-worker' and not retired`)},
-		{route: "PUT " + launch + "/execution", request: write(http.MethodPut, launchOf(own, attempt)+"/execution",
+		{route: "PUT " + launch + "/execution", internal: caseAt("PUT /issues/{key}/runs/{run}/launches/{number}", nil), request: write(http.MethodPut, launchOf(own, attempt)+"/execution",
 			report.LaunchExecution{TeamRun: binding.TeamRun, BindingID: binding.BindingID, ExecutionModel: &model}),
 			admitted: leaves(&attempt, `execution_model = 'anthropic/claude-opus-5'`)},
-		{route: "DELETE " + launch, also: "a checkout mismatch", before: func(t *testing.T) {
+		{route: "DELETE " + launch, also: "a checkout mismatch", internal: fenceCase{launchEnd, func(request *http.Request) map[string]any {
+			return map[string]any{"state": report.CheckoutMismatch, "binding_id": request.Header.Get("X-Dispatch-Task-Binding")}
+		}}, before: func(t *testing.T) {
 			apitest.WantStatus(t, "the task's launch at fence 2", rig.Serve(rig.daemonWrite(t, http.MethodPut,
 				launchOf(misplaced, misplacedAttempt)+apitest.DurableReportBind, 2, misplacedBinding)), http.StatusOK)
 		}, request: func(t *testing.T) *http.Request {
@@ -139,7 +141,7 @@ func fenceLaunchRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 			request.Header.Set("X-Dispatch-Task-Binding", misplacedBinding.BindingID)
 			return request
 		}, admitted: leaves(&misplacedAttempt, `retired and end_result = 'checkout_mismatch'`)},
-		{route: "PUT " + launch + "/execution", also: "the end of another project's launch", request: write(http.MethodPut,
+		{route: "PUT " + launch + "/execution", also: "the end of another project's launch", internal: caseAt(launchEnd, map[string]any{"state": "stopped"}), request: write(http.MethodPut,
 			launchOf(source, grant.Attempt)+"/execution", report.LaunchExecution{TeamRun: teamRun, BindingID: outsideBinding,
 				ScopeEnd: &report.TaskScopeEnd{Kind: report.TaskScopeStopped, Session: outsideWorker, Generation: 1, At: apitest.StepEnd}}),
 			admitted: leaves(&grant.Attempt, `scope_end->>'kind' = 'stopped' and ended_at is not null`)},

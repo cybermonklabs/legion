@@ -971,7 +971,7 @@ func (p *recordingProxy) at(address string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		record := proxyRecord{At: time.Now(), Address: address, Method: request.Method, Route: request.URL.RequestURI()}
 		record.Scheme, record.Token = p.credential(request.Header.Get("Authorization"))
-		if request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, "/api/v2/issues/") &&
+		if request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, "/api/internal/issues/") &&
 			strings.HasSuffix(request.URL.Path, "/take") && request.Body != nil {
 			body, err := io.ReadAll(request.Body)
 			_ = request.Body.Close()
@@ -1263,7 +1263,7 @@ func (p *rigReport) write(name string) string {
 
 func (r *dispatchBrokerRig) names(record proxyRecord) string {
 	route, _, _ := strings.Cut(record.Route, "?")
-	if versioned, ok := strings.CutPrefix(route, "/api/v"); ok {
+	if versioned, ok := strings.CutPrefix(route, "/api/"); ok {
 		_, route, _ = strings.Cut(versioned, "/")
 	}
 	parts := strings.Split(route, "/")

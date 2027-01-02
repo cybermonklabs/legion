@@ -832,7 +832,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 				return err
 			}
 		}
-		runPath := "/api/v2/issues/" + start.Issue + "/runs/" + start.Attempt
+		runPath := "/api/internal/issues/" + start.Issue + "/runs/" + start.Attempt
 		path := runPath + "/reports"
 		payload, err := json.Marshal(report.Submission{Launch: start.Launch, BindingID: start.BindingID, Facts: submission.Facts})
 		if err != nil {
@@ -842,7 +842,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 		sendReport := func() (int, http.Header, []byte, error) {
 			ctx, cancel := replyContext(t)
 			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, http.MethodPut, setup.Dispatch+path, bytes.NewReader(payload))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, setup.Dispatch+path, bytes.NewReader(payload))
 			if err != nil {
 				return 0, nil, nil, err
 			}
@@ -881,7 +881,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 		}
 		client.Transport = transport
 		if refusal != nil {
-			status, answer := dispatchAnswerWithClient(t, client, setup.Dispatch, http.MethodGet, runPath+"/report", nil, func(*http.Request) {})
+			status, answer := dispatchAnswerWithClient(t, client, setup.Dispatch, http.MethodGet, runPath+"/reports/latest", nil, func(*http.Request) {})
 			var missing composedWorkerRefusal
 			if status != http.StatusNotFound || json.Unmarshal(answer, &missing) != nil || missing.Code != "RUN_REPORT_NOT_FOUND" {
 				return fmt.Errorf("stale-completion: wrong worker write left a report or an unexpected read result: HTTP %d %s", status, answer)

@@ -1,0 +1,48 @@
+{
+  "properties": {
+    "answer_event_id": {
+      "description": "For ended: the event of the answer.",
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "ask_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "ask_revision": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "deadline": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deadline_event_id": {
+      "description": "For ended: the event of the declaration whose deadline has passed.",
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "disposition": {
+      "description": "For ended: what became of the answer.",
+      "enum": [
+        "received",
+        "superseded"
+      ],
+      "type": "string"
+    },
+    "state": {
+      "description": "declared, as with no state, or ended.",
+      "enum": [
+        "declared",
+        "ended"
+      ],
+      "type": "string"
+    },
+    "task_wait": {
+      "$ref": "#/components/schemas/TaskWaitInput"
+    }
+  },
+  "type": "object"
+}

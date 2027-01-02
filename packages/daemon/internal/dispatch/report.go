@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
@@ -26,27 +25,19 @@ type RunReports interface {
 	ReturnRunReport(context.Context, string, string, string, string) error
 }
 
-func workflowRunPath(issue, run string) string {
-	return "/api/v2/issues/" + url.PathEscape(issue) + "/runs/" + url.PathEscape(run)
-}
-
-func workflowLaunchPath(issue, run string, launch uint64) string {
-	return workflowRunPath(issue, run) + "/launches/" + strconv.FormatUint(launch, 10)
-}
-
-const durableReportRoute = "/api/v2/issues/{key}/runs/{run}/reports"
+const durableReportRoute = internalPrefix + "/issues/{key}/runs/{run}/reports"
 const durableReportLaunchQuery = "?report_write_route=" + report.DurableWriteRoute
 
 func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
 	var catalogue struct {
 		Paths map[string]struct {
-			Put *struct{} `json:"put"`
+			Post *struct{} `json:"post"`
 		} `json:"paths"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/openapi", nil, &catalogue); err != nil {
+	if err := c.request(ctx, http.MethodGet, internalPrefix+"/openapi", nil, &catalogue); err != nil {
 		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
 	}
-	if catalogue.Paths[durableReportRoute].Put == nil {
+	if catalogue.Paths[durableReportRoute].Post == nil {
 		return errors.New("Dispatch does not advertise durable run reports")
 	}
 	return nil
@@ -56,9 +47,9 @@ func (c *HTTPClient) BindReportLaunch(ctx context.Context, issue, run string, la
 	if err := c.requireDurableReportRoute(ctx); err != nil {
 		return err
 	}
-	path := workflowLaunchPath(issue, run, launch) + durableReportLaunchQuery
+	path := internalLaunchPath(issue, run, launch) + durableReportLaunchQuery
 	err := c.request(ctx, http.MethodPut, path, write, nil)
-	if NoRoute(err) || NoRouteAtV2(err) {
+	if NoRoute(err) {
 		return fmt.Errorf("Dispatch could not confirm the durable report binding: %v", err)
 	}
 	return err
@@ -66,7 +57,7 @@ func (c *HTTPClient) BindReportLaunch(ctx context.Context, issue, run string, la
 
 func (c *HTTPClient) RetireReportLaunch(ctx context.Context, issue, run string, launch uint64) (report.Retirement, error) {
 	var retired report.Retirement
-	err := c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch), nil, &retired)
+	err := c.endLaunch(ctx, issue, run, launch, report.LaunchEndInput{State: launchRetired}, &retired)
 	return retired, err
 }
 
@@ -74,23 +65,21 @@ func (c *HTTPClient) RetireReportLaunch(ctx context.Context, issue, run string, 
 // Dispatch retires a launch that it does hold here, even over an applied report: call RetireReportLaunch first.
 func (c *HTTPClient) SealReportLaunch(ctx context.Context, issue, run string, launch uint64) (report.Retirement, error) {
 	var sealed report.Retirement
-	err := c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch)+"?downgrade=true", nil, &sealed)
+	err := c.endLaunch(ctx, issue, run, launch, report.LaunchEndInput{State: launchSealed}, &sealed)
 	return sealed, err
 }
 
 func (c *HTTPClient) CancelReportLaunch(ctx context.Context, issue, run string, launch uint64) error {
-	return c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch)+"?cancel=true", nil, nil)
+	return c.endLaunch(ctx, issue, run, launch, report.LaunchEndInput{State: launchCancelled}, nil)
 }
 
 func (c *HTTPClient) RunReport(ctx context.Context, issue, run string) (report.Receipt, error) {
-	var receipt report.Receipt
-	err := c.request(ctx, http.MethodGet, workflowRunPath(issue, run)+"/report", nil, &receipt)
-	return receipt, err
+	return c.RunReportReceipt(ctx, issue, run, "latest")
 }
 
 func (c *HTTPClient) RunReportReceipt(ctx context.Context, issue, run, id string) (report.Receipt, error) {
 	var receipt report.Receipt
-	err := c.request(ctx, http.MethodGet, workflowRunPath(issue, run)+"/reports/"+url.PathEscape(id), nil, &receipt)
+	err := c.request(ctx, http.MethodGet, internalRunPath(issue, run)+"/reports/"+url.PathEscape(id), nil, &receipt)
 	return receipt, err
 }
 
@@ -100,7 +89,7 @@ func (c *HTTPClient) SubmitRunReport(ctx context.Context, issue, run string, wri
 	if err != nil {
 		return receipt, err
 	}
-	err = c.requestKeyed(ctx, http.MethodPut, workflowRunPath(issue, run)+"/reports", key, write, &receipt)
+	err = c.requestKeyed(ctx, http.MethodPost, internalRunPath(issue, run)+"/reports", key, write, &receipt)
 	return receipt, err
 }
 
@@ -115,28 +104,30 @@ type ReportAnswer struct {
 // SubmitRunReportBody sends the body of a report byte for byte, and adds nothing to it.
 // An error means that no whole answer came: each status of an answer is the caller's to judge.
 func (c *HTTPClient) SubmitRunReportBody(ctx context.Context, issue, run, key string, body []byte) (ReportAnswer, error) {
-	return c.putBody(ctx, workflowRunPath(issue, run)+"/reports", key, body)
+	return c.sendBody(ctx, http.MethodPost, internalRunPath(issue, run)+"/reports", key, body)
 }
 
-func (c *HTTPClient) putBody(ctx context.Context, path, key string, body []byte) (ReportAnswer, error) {
-	bounded, cancel := c.bounded(ctx, http.MethodPut, path)
+func (c *HTTPClient) sendBody(ctx context.Context, method, path, key string, body []byte) (ReportAnswer, error) {
+	bounded, cancel := c.bounded(ctx, method, path)
 	defer cancel()
-	response, err := c.open(bounded, c.readBack, http.MethodPut, path, key, body, nil)
+	response, err := c.open(bounded, c.readBack, method, path, key, body, nil)
 	if err != nil {
 		return ReportAnswer{}, err
 	}
 	defer response.Body.Close()
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {
-		return ReportAnswer{}, c.unreadAnswer(http.MethodPut, path, err)
+		return ReportAnswer{}, c.unreadAnswer(method, path, err)
 	}
 	answer := ReportAnswer{Status: response.StatusCode, Body: payload}
 	answer.Echoed, answer.Replayed = keyedHeaders(response, key)
 	return answer, nil
 }
 
+// ForwardReportKey is the key of a report that the daemon sends for a worker. It covers the address that
+// daemons sent the report to before `/api/internal`, so a report that got no answer there keeps its key.
 func ForwardReportKey(issue, run string, write report.Submission) (string, error) {
-	path := workflowRunPath(issue, run) + "/reports"
+	path := "/api/v2/issues/" + url.PathEscape(issue) + "/runs/" + url.PathEscape(run) + "/reports"
 	payload, err := json.Marshal(write)
 	if err != nil {
 		return "", err
@@ -146,12 +137,13 @@ func ForwardReportKey(issue, run string, write report.Submission) (string, error
 }
 
 func (c *HTTPClient) ApplyRunReport(ctx context.Context, issue, run, receipt string) error {
-	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-applications/"+url.PathEscape(receipt), nil, nil)
+	return c.settleReport(ctx, issue, run, receipt, report.Settlement{State: "applied"})
 }
 
 func (c *HTTPClient) ReturnRunReport(ctx context.Context, issue, run, receipt, reason string) error {
-	body := struct {
-		Reason string `json:"reason"`
-	}{Reason: reason}
-	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-returns/"+url.PathEscape(receipt), body, nil)
+	return c.settleReport(ctx, issue, run, receipt, report.Settlement{State: "returned", Reason: reason})
+}
+
+func (c *HTTPClient) settleReport(ctx context.Context, issue, run, receipt string, settlement report.Settlement) error {
+	return c.request(ctx, http.MethodPost, internalRunPath(issue, run)+"/reports/"+url.PathEscape(receipt)+"/settle", settlement, nil)
 }

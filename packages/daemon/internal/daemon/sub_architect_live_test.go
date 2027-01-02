@@ -972,8 +972,9 @@ func (d *subArchitectDispatch) ServeHTTP(w http.ResponseWriter, req *http.Reques
 
 func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Request) bool {
 	issue := d.plannerIssue
-	path := "/api/v2/issues/" + issue
+	path := "/api/internal/issues/" + issue
 	launchPrefix := path + "/runs/" + subArchitectPlanRun + "/launches/"
+	eligiblePrefix := "/api/v2/issues/" + issue + "/runs/" + subArchitectPlanRun + "/launches/"
 	b := d.board
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1031,25 +1032,37 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 			return true
 		}
 		answer = dispatch.TaskGrant{Task: subArchitectPlanKey, Attempt: subArchitectPlanRun, TeamRun: take.TeamRun}
-	case req.Method == http.MethodPut && strings.HasPrefix(requestPath, launchPrefix) && strings.HasSuffix(requestPath, "/execution"):
-		launch, bound := d.plannerLaunches[strings.TrimSuffix(requestPath, "/execution")]
-		var execution report.LaunchExecution
-		if err := json.NewDecoder(req.Body).Decode(&execution); err != nil || !bound ||
-			execution.TeamRun != launch.binding.TeamRun || execution.BindingID != launch.binding.BindingID {
-			b.t.Errorf("report the execution of the planning launch %s of %s: %+v (bound %t, binding %+v), decode error %v",
-				requestPath, issue, execution, bound, launch.binding, err)
+	case req.Method == http.MethodPost && strings.HasPrefix(requestPath, launchPrefix) && strings.HasSuffix(requestPath, "/end"):
+		held := strings.TrimSuffix(requestPath, "/end")
+		launch, bound := d.plannerLaunches[held]
+		var end report.LaunchEndInput
+		err := json.NewDecoder(req.Body).Decode(&end)
+		switch {
+		case err != nil || end.State == "stopped" && (!bound || end.TeamRun != launch.binding.TeamRun || end.BindingID != launch.binding.BindingID):
+			b.t.Errorf("report the end of the planning launch %s of %s: %+v (bound %t, binding %+v), decode error %v",
+				requestPath, issue, end, bound, launch.binding, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return true
-		}
-		if execution.ScopeEnd == nil {
-			w.WriteHeader(http.StatusNoContent)
+		case end.State == "stopped":
+			answer = report.LaunchExecutionReceipt{ScopeEnd: end.ScopeEnd}
+		case !bound:
+			answerRefusal(w, http.StatusNotFound, "RUN_NOT_FOUND", "the planning launch does not exist")
 			return true
+		default:
+			launch.retired = true
+			d.plannerLaunches[held] = launch
+			answer = report.Retirement{Retired: true}
 		}
-		answer = report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd}
 	case req.Method == http.MethodPut && strings.HasPrefix(requestPath, launchPrefix):
 		number, unnumbered := strconv.ParseUint(strings.TrimPrefix(requestPath, launchPrefix), 10, 64)
-		var binding report.Binding
-		if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || unnumbered != nil || number == 0 || binding.TeamRun == "" ||
+		var put report.LaunchInput
+		err := json.NewDecoder(req.Body).Decode(&put)
+		binding := put.Binding
+		if put.ExecutionModel != nil {
+			answer = report.Confirmation{}
+			break
+		}
+		if err != nil || unnumbered != nil || number == 0 || binding.TeamRun == "" ||
 			binding.TeamRun != d.plannerTake.TeamRun || binding.BindingID == "" || binding.Repository != liveRepo ||
 			binding.Revision != "" && binding.Revision != subArchitectHead ||
 			req.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
@@ -1075,22 +1088,13 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 		}
 		d.plannerLaunches[requestPath] = subArchitectPlannerLaunch{binding: binding}
 		answer = report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement}
-	case req.Method == http.MethodGet && strings.HasPrefix(requestPath, launchPrefix):
-		launch, ok := d.plannerLaunches[requestPath]
+	case req.Method == http.MethodGet && strings.HasPrefix(requestPath, eligiblePrefix):
+		launch, ok := d.plannerLaunches[launchPrefix+strings.TrimPrefix(requestPath, eligiblePrefix)]
 		answer = map[string]bool{"eligible": ok && !launch.retired && launch.binding.Session != "" &&
 			b.issues[issue].status == "in_progress" && req.URL.Query().Get("task") == subArchitectPlanKey &&
 			req.Header.Get("X-Dispatch-Task-Session") == launch.binding.Session &&
 			req.Header.Get("X-Dispatch-Task-Team") == launch.binding.TeamRun &&
 			req.Header.Get("X-Dispatch-Task-Binding") == launch.binding.BindingID}
-	case req.Method == http.MethodDelete && strings.HasPrefix(requestPath, launchPrefix):
-		launch, ok := d.plannerLaunches[requestPath]
-		if !ok {
-			answerRefusal(w, http.StatusNotFound, "RUN_NOT_FOUND", "the planning launch does not exist")
-			return true
-		}
-		launch.retired = true
-		d.plannerLaunches[requestPath] = launch
-		answer = report.Retirement{Retired: true}
 	default:
 		return false
 	}

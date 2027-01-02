@@ -30,9 +30,9 @@ func TestAReturnedTaskBriefNamesEachRoundFindingOnce(t *testing.T) {
 	}
 	for _, once := range []string{
 		"### Failure round findings",
-		"Report t-report from task t.", "/api/v2/issues/" + snapshot.Issue + "/runs/" + briefFindingsTester + "/reports/t-report",
+		"Report t-report from task t.", "/api/internal/issues/" + snapshot.Issue + "/runs/" + briefFindingsTester + "/reports/t-report",
 		"Test found that A fails the joined-input check.",
-		"Report r-report from task r.", "/api/v2/issues/" + snapshot.Issue + "/runs/" + briefFindingsReviewer + "/reports/r-report",
+		"Report r-report from task r.", "/api/internal/issues/" + snapshot.Issue + "/runs/" + briefFindingsReviewer + "/reports/r-report",
 		"Review found that A omits the required input validation.",
 	} {
 		if n := strings.Count(brief, once); n != 1 {

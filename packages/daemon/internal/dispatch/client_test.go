@@ -157,8 +157,8 @@ func TestRankOrderReadsDispatchsCommittedOrderOfTheProject(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/LEGION/rank-order" || r.URL.RawQuery != "" {
-					t.Errorf("request = %s %s, want GET /api/v2/projects/LEGION/rank-order", r.Method, r.URL)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/internal/projects/LEGION/work" || r.URL.RawQuery != "" {
+					t.Errorf("request = %s %s, want GET /api/internal/projects/LEGION/work", r.Method, r.URL)
 				}
 				assertBearer(t, r)
 				writeJSON(t, w, json.RawMessage(tc.reply))
@@ -178,7 +178,6 @@ func TestRankOrderRefusesAnAnswerForAnotherProjectOrWithNullKeys(t *testing.T) {
 		{"no project", `{"revision":7,"keys":["LEGION-1"]}`},
 		{"null keys", `{"project":"LEGION","revision":7,"keys":null}`},
 		{"unread", `{"project":"LEGION","revision":7,"unread":{"code":"RANK_BOUND","reason":"cycle"}}`},
-		{"no revision", `{"project":"LEGION","keys":[]}`},
 		{"negative revision", `{"project":"LEGION","revision":-1,"keys":[]}`},
 		{"no keys", `{"project":"LEGION","revision":7}`},
 	} {
@@ -207,84 +206,88 @@ func TestRankOrderRefusesAnAnswerForAnotherProjectOrWithNullKeys(t *testing.T) {
 }
 
 func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
+	const ranks = `"ranks":{"order":[{"issue":"LEGION-9","rank":1},{"issue":"LEGION-3","rank":2},{"issue":"LEGION-1","rank":3},{"issue":"LEGION-7","rank":4},{"issue":"LEGION-4","rank":5}],` +
+		`"unread":[{"issue":"LEGION-8","code":"RANK_CYCLE","reason":"Its blockers make a cycle."}],` +
+		`"read_set":{"issues":{"LEGION-1":12,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"rank_revisions":{"issues":{"LEGION-1":2},"projects":{"LEGION":1}}}`
+	const unread = `{"project":"LEGION","revision":7,"unread":{"code":"RANK_BOUND","reason":"A bound stopped the read."}`
+	decision := func(edit func(*issues.DeliveryRankDecision)) DeliveryRankAnswer {
+		d := &issues.DeliveryRankDecision{
+			Project: "LEGION", Setting: "board_rank_alone", Bands: []issues.RankBand{}, Holders: []issues.RankHolder{},
+			ReadSet:   issues.RankReadSet{Issues: map[string]int64{"LEGION-1": 12, "OTHER-5": 31}, Projects: map[string]int64{"LEGION": 7, "OTHER": 3}},
+			Revisions: &issues.RankReadSet{Issues: map[string]int64{"LEGION-1": 2}, Projects: map[string]int64{"LEGION": 1}},
+		}
+		edit(d)
+		return DeliveryRankAnswer{Decision: d, Unread: &issues.RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}}
+	}
 	for _, tc := range []struct {
 		name                                 string
 		returned, starting, holding, waiting []string
-		body, reply                          string
+		reply                                string
 		want                                 DeliveryRankAnswer
 	}{
 		{
-			name:     "decision",
+			name:     "an order that Dispatch reads again is the answer",
+			starting: []string{"LEGION-1"},
+			reply:    `{"project":"LEGION","revision":8,"keys":["LEGION-9","LEGION-1"]}`,
+			want:     DeliveryRankAnswer{Order: &RankOrder{Project: "LEGION", Revision: 8, Keys: []string{"LEGION-9", "LEGION-1"}}},
+		},
+		{
+			name:     "the returned issues stand first as asked, the starting ones by rank",
 			returned: []string{"LEGION-7", "LEGION-3"}, starting: []string{"LEGION-1", "LEGION-9"},
 			holding: []string{"LEGION-4"}, waiting: []string{"LEGION-3", "LEGION-9"},
-			body:  `{"returned":["LEGION-7","LEGION-3"],"starting":["LEGION-1","LEGION-9"],"holding":["LEGION-4"],"waiting":["LEGION-3","LEGION-9"]}`,
-			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"P1","returned":["LEGION-3"],"starting":["LEGION-9","LEGION-1"]},{"band":"none","returned":["LEGION-7"],"starting":[]}],"first":"LEGION-3","holders":[{"issue":"LEGION-4","below_first":true}],"read_set":{"issues":{"LEGION-1":12,"LEGION-3":4,"LEGION-4":10,"LEGION-7":9,"LEGION-9":2,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"hidden_inputs":true,"read_at":"2026-12-01T14:00:00.123456Z"}`,
-			want: DeliveryRankAnswer{Decision: &issues.DeliveryRankDecision{
-				Project: "LEGION", Setting: "priority_first",
-				Bands: []issues.RankBand{
-					{Band: "P1", Returned: []string{"LEGION-3"}, Starting: []string{"LEGION-9", "LEGION-1"}},
-					{Band: "none", Returned: []string{"LEGION-7"}, Starting: []string{}},
-				},
-				First:   new("LEGION-3"),
-				Holders: []issues.RankHolder{{Issue: "LEGION-4", BelowFirst: true}},
-				ReadSet: issues.RankReadSet{
-					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-3": 4, "LEGION-4": 10, "LEGION-7": 9, "LEGION-9": 2, "OTHER-5": 31},
-					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
-				},
-				HiddenInputs: true, ReadAt: time.Date(2026, 12, 1, 14, 0, 0, 123456000, time.UTC),
-			}},
+			reply: unread + "," + ranks + "}",
+			want: decision(func(d *issues.DeliveryRankDecision) {
+				d.Bands = []issues.RankBand{{Band: "all", Returned: []string{"LEGION-7", "LEGION-3"}, Starting: []string{"LEGION-9", "LEGION-1"}}}
+				d.First, d.Holders = new("LEGION-3"), []issues.RankHolder{{Issue: "LEGION-4", BelowFirst: true}}
+			}),
 		},
 		{
-			name:     "decision with no first",
+			name:     "a holder above the first",
+			starting: []string{"LEGION-1"}, holding: []string{"LEGION-9"}, waiting: []string{"LEGION-1"},
+			reply: unread + "," + ranks + "}",
+			want: decision(func(d *issues.DeliveryRankDecision) {
+				d.Bands = []issues.RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}}
+				d.First, d.Holders = new("LEGION-1"), []issues.RankHolder{{Issue: "LEGION-9"}}
+			}),
+		},
+		{
+			name:     "no issue waits",
 			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
-			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"]}`,
-			reply: `{"project":"LEGION","rank_order":"board_rank_alone","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10},"projects":{"LEGION":7}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
-			want: DeliveryRankAnswer{Decision: &issues.DeliveryRankDecision{
-				Project: "LEGION", Setting: "board_rank_alone",
-				Bands:   []issues.RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
-				Holders: []issues.RankHolder{{Issue: "LEGION-4"}},
-				ReadSet: issues.RankReadSet{Issues: map[string]int64{"LEGION-1": 12, "LEGION-4": 10}, Projects: map[string]int64{"LEGION": 7}},
-				ReadAt:  time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC),
-			}},
+			reply: unread + "," + ranks + "}",
+			want: decision(func(d *issues.DeliveryRankDecision) {
+				d.Bands = []issues.RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}}
+				d.Holders = []issues.RankHolder{{Issue: "LEGION-4"}}
+			}),
 		},
 		{
-			name:     "decision with rank revisions",
-			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
-			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"]}`,
-			reply: `{"project":"LEGION","rank_order":"priority_first","bands":[{"band":"all","returned":[],"starting":["LEGION-1"]}],"first":null,"holders":[{"issue":"LEGION-4","below_first":false}],"read_set":{"issues":{"LEGION-1":12,"LEGION-4":10,"OTHER-5":31},"projects":{"LEGION":7,"OTHER":3}},"rank_revisions":{"issues":{"LEGION-1":2,"LEGION-4":0,"OTHER-5":5},"projects":{"LEGION":1,"OTHER":0}},"hidden_inputs":false,"read_at":"2026-12-01T14:00:00Z"}`,
-			want: DeliveryRankAnswer{Decision: &issues.DeliveryRankDecision{
-				Project: "LEGION", Setting: "priority_first",
-				Bands:   []issues.RankBand{{Band: "all", Returned: []string{}, Starting: []string{"LEGION-1"}}},
-				Holders: []issues.RankHolder{{Issue: "LEGION-4"}},
-				ReadSet: issues.RankReadSet{
-					Issues:   map[string]int64{"LEGION-1": 12, "LEGION-4": 10, "OTHER-5": 31},
-					Projects: map[string]int64{"LEGION": 7, "OTHER": 3},
-				},
-				Revisions: &issues.RankReadSet{
-					Issues:   map[string]int64{"LEGION-1": 2, "LEGION-4": 0, "OTHER-5": 5},
-					Projects: map[string]int64{"LEGION": 1, "OTHER": 0},
-				},
-				ReadAt: time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC),
-			}},
+			name:  "an empty line",
+			reply: unread + "," + ranks + "}",
+			want:  decision(func(*issues.DeliveryRankDecision) {}),
 		},
 		{
-			name:  "unread",
-			body:  `{"returned":[],"starting":[]}`,
-			reply: `{"project":"LEGION","unread":{"code":"RANK_BOUND","reason":"A bound stopped the read."},"read_at":"2026-12-01T14:00:00Z"}`,
+			name:     "an issue of the line whose own rank is unread",
+			starting: []string{"LEGION-1", "LEGION-8"},
+			reply:    unread + "," + ranks + "}",
+			want:     DeliveryRankAnswer{Unread: &issues.RankUnread{Code: "RANK_CYCLE", Reason: "Its blockers make a cycle."}},
+		},
+		{
+			name:     "an issue of the line that Dispatch does not rank",
+			starting: []string{"LEGION-2"},
+			reply:    unread + "," + ranks + "}",
+			want:     DeliveryRankAnswer{Unread: &issues.RankUnread{Code: "RANK_INPUT_MISSING", Reason: "Dispatch gave no rank of LEGION-2."}},
+		},
+		{
+			name:  "unread, with no ranks",
+			reply: unread + "}",
 			want:  DeliveryRankAnswer{Unread: &issues.RankUnread{Code: "RANK_BOUND", Reason: "A bound stopped the read."}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/projects/LEGION/delivery-rank" {
-					t.Errorf("request = %s %s, want POST /api/v2/projects/LEGION/delivery-rank", r.Method, r.URL.Path)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/internal/projects/LEGION/work" || r.URL.RawQuery != "" {
+					t.Errorf("request = %s %s, want GET /api/internal/projects/LEGION/work", r.Method, r.URL)
 				}
 				assertBearer(t, r)
-				var body json.RawMessage
-				decodeJSON(t, r, &body)
-				if string(body) != tc.body {
-					t.Errorf("request body = %s, want %s", body, tc.body)
-				}
 				writeJSON(t, w, json.RawMessage(tc.reply))
 			}))
 			defer server.Close()
@@ -301,7 +304,7 @@ func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
 		code, message string
 		missingRoute  bool
 	}{
-		{"NO_ROUTE", "no route for POST /api/v2/projects/LEGION/delivery-rank", true},
+		{"NO_ROUTE", "no route for GET /api/internal/projects/LEGION/work", true},
 		{"PROJECT_NOT_FOUND", "project not found", false},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
@@ -857,9 +860,9 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path {
-		case "/api/v2/repositories/acme/widgets/app-installation":
+		case "/api/internal/repositories/acme/widgets":
 			writeJSON(t, w, map[string]bool{"installed": true})
-		case "/api/v2/repositories/acme/gadgets/app-installation":
+		case "/api/internal/repositories/acme/gadgets":
 			writeJSON(t, w, map[string]bool{"installed": false})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
@@ -875,7 +878,7 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 		}
 	}
 	if _, err := client.WebhookAppInstalled(context.Background(), "acme/older"); !Missing(err) {
-		t.Fatalf("WebhookAppInstalled on a Dispatch without the route = %v, want a 404 Missing reports", err)
+		t.Fatalf("WebhookAppInstalled on a repository that Dispatch does not know = %v, want a 404 Missing reports", err)
 	}
 }
 

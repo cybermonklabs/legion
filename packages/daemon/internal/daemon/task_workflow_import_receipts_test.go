@@ -70,7 +70,7 @@ func TestTaskImportAcknowledgesOnlyTheCurrentDecidedReceipt(t *testing.T) {
 			var applications atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				switch req.Method + " " + req.URL.Path {
-				case "GET /api/v2/issues/" + issue + "/workflow":
+				case "GET /api/internal/issues/" + issue + "/workflow":
 					snapshotProject := project
 					if row.otherProject {
 						snapshotProject = "OSSV"
@@ -80,7 +80,13 @@ func TestTaskImportAcknowledgesOnlyTheCurrentDecidedReceipt(t *testing.T) {
 						Attempts: []dispatch.WorkflowAttempt{{ID: run, Current: true, Decision: row.decision, Report: &saved,
 							Launches: []dispatch.WorkflowLaunch{{Session: session, Number: 3, BindingID: givenBinding, Retired: row.retired}}}},
 					})
-				case "PUT /api/v2/issues/" + issue + "/runs/" + run + "/report-applications/" + id:
+				case "POST /api/internal/issues/" + issue + "/runs/" + run + "/reports/" + id + "/settle":
+					var settlement report.Settlement
+					if err := json.NewDecoder(req.Body).Decode(&settlement); err != nil || settlement.State != "applied" {
+						t.Errorf("settled the report as %+v, %v, want it applied", settlement, err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
 					applications.Add(1)
 					w.WriteHeader(http.StatusOK)
 				default:
@@ -136,9 +142,9 @@ func TestAReportOutsideTheImportSnapshotFollowsTheNativeTaskDecision(t *testing.
 	var decided atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method + " " + req.URL.Path {
-		case "GET /api/v2/issues/" + issue + "/runs/" + launch.Run + "/reports/" + receiptID:
+		case "GET /api/internal/issues/" + issue + "/runs/" + launch.Run + "/reports/" + receiptID:
 			_ = json.NewEncoder(w).Encode(receipt)
-		case "GET /api/v2/issues/" + issue + "/workflow":
+		case "GET /api/internal/issues/" + issue + "/workflow":
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: 1, Open: true}
 			snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: launch.Run, Current: true, Report: &receipt,
 				Launches: []dispatch.WorkflowLaunch{{Session: launch.Session, Number: launch.Launch}}}}
@@ -146,7 +152,13 @@ func TestAReportOutsideTheImportSnapshotFollowsTheNativeTaskDecision(t *testing.
 				snapshot.Attempts[0].Decision = "pass"
 			}
 			_ = json.NewEncoder(w).Encode(snapshot)
-		case "PUT /api/v2/issues/" + issue + "/runs/" + launch.Run + "/report-applications/" + receiptID:
+		case "POST /api/internal/issues/" + issue + "/runs/" + launch.Run + "/reports/" + receiptID + "/settle":
+			var settlement report.Settlement
+			if err := json.NewDecoder(req.Body).Decode(&settlement); err != nil || settlement.State != "applied" {
+				t.Errorf("settled the report as %+v, %v, want it applied", settlement, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			applications.Add(1)
 			w.WriteHeader(http.StatusOK)
 		default:

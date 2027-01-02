@@ -92,16 +92,17 @@ func TestTheRetrosRatingReachesDispatch(t *testing.T) {
 
 func TestAPlanAndARatingWaitForADispatchThatHasNoRouteForThem(t *testing.T) {
 	t.Parallel()
-	notFound := &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for PUT /api/v2/issues/LEGION-1/…"}
 	for _, route := range []struct {
 		name    string
+		address string
 		payload record.OutboxPayload
 		dropped string
 	}{
-		{name: "the plan route", payload: planRecordOf(), dropped: planRefusedLine},
-		{name: "the rating route", payload: ratingRecordOf(), dropped: stepRefusedLine},
+		{name: "the plan route", address: "/api/internal/issues/LEGION-1/plan", payload: planRecordOf(), dropped: planRefusedLine},
+		{name: "the rating route", address: "/api/v2/issues/LEGION-1/…", payload: ratingRecordOf(), dropped: stepRefusedLine},
 	} {
 		t.Run(route.name, func(t *testing.T) {
+			notFound := &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for PUT " + route.address}
 			rig := newStepRecordRigOf(t, route.payload, answersInTurn(notFound, notFound))
 			rig.runner.log = slog.New(slog.NewJSONHandler(rig.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			for attempt := 1; attempt <= 2; attempt++ {

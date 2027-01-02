@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -52,10 +53,11 @@ type TaskPlanWrite struct {
 
 func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan TaskPlanWrite) (WorkflowPlan, error) {
 	var selected WorkflowPlan
-	err := c.request(ctx, http.MethodPut, workflowIssuePath(issue)+"/plans/"+url.PathEscape(id), struct {
+	err := c.request(ctx, http.MethodPut, internalIssuePath(issue)+"/plan", struct {
 		TaskPlanWrite
-		Actor actor `json:"actor"`
-	}{TaskPlanWrite: plan, Actor: c.actor(issue)}, &selected)
+		ID    string `json:"id"`
+		Actor actor  `json:"actor"`
+	}{TaskPlanWrite: plan, ID: id, Actor: c.actor(issue)}, &selected)
 	ownerSelected := plan.Source == "default" && selected.Source == "owner" && selected.Generation >= int64(plan.Generation)
 	if err == nil && !ownerSelected && (selected.ID != id || selected.Generation != int64(plan.Generation)) {
 		err = fmt.Errorf("Dispatch returned another task plan for %s", issue)
@@ -500,20 +502,14 @@ type TaskLaunchEnd struct {
 	BindingID string `json:"binding_id,omitempty"`
 }
 
-type OutsideTaskGrant struct {
-	Issue     string `json:"issue"`
-	Revision  int64  `json:"revision"`
-	Task      string `json:"task"`
-	Attempt   string `json:"attempt"`
-	TeamRun   string `json:"team_run"`
-	TeamIssue string `json:"team_issue"`
-}
+// OutsideTaskGrant is a task of another project's issue that a team of this project holds.
+type OutsideTaskGrant = report.OutsideTaskGrant
 
 func (c *HTTPClient) OutsideTaskGrants(ctx context.Context, project string) ([]OutsideTaskGrant, error) {
 	var response struct {
-		Grants []OutsideTaskGrant `json:"grants"`
+		Grants []OutsideTaskGrant `json:"held_tasks"`
 	}
-	path := "/api/v2/projects/" + url.PathEscape(project) + "/outside-task-grants"
+	path := internalProjectPath(project) + "/work?include=held_tasks"
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
 		return nil, err
 	}
@@ -532,7 +528,7 @@ func (c *HTTPClient) OutsideTaskGrants(ctx context.Context, project string) ([]O
 
 func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (WorkflowSnapshot, error) {
 	var snapshot WorkflowSnapshot
-	if err := c.request(ctx, http.MethodGet, workflowIssuePath(issue)+"/workflow", nil, &snapshot); err != nil {
+	if err := c.request(ctx, http.MethodGet, internalIssuePath(issue)+"/workflow", nil, &snapshot); err != nil {
 		return WorkflowSnapshot{}, err
 	}
 	if issue == "" || snapshot.Issue != issue || snapshot.Project == "" || snapshot.Revision < 0 {
@@ -567,7 +563,7 @@ func (c *HTTPClient) IssuePullRequests(ctx context.Context, issue string) ([]Iss
 
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {
 	var grant TaskGrant
-	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/take", take, &grant)
+	err := c.request(ctx, http.MethodPost, internalIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/take", take, &grant)
 	if err == nil && (grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" ||
 		take.HeldAttempt != "" && grant.Attempt != take.HeldAttempt) {
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)
@@ -576,14 +572,24 @@ func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take Task
 }
 
 func (c *HTTPClient) PutTaskLaunchExecution(ctx context.Context, issue, attempt string, launch uint64, execution report.LaunchExecution) error {
-	if execution.ScopeEnd == nil {
-		return c.request(ctx, http.MethodPut, workflowLaunchPath(issue, attempt, launch)+"/execution", execution, nil)
+	if execution.ExecutionModel != nil {
+		model := report.LaunchInput{Binding: report.Binding{BindingID: execution.BindingID, TeamRun: execution.TeamRun}, ExecutionModel: execution.ExecutionModel}
+		if err := c.request(ctx, http.MethodPut, internalLaunchPath(issue, attempt, launch), model, nil); err != nil {
+			return err
+		}
+	}
+	if execution.EndedAt == nil && execution.ScopeEnd == nil {
+		return nil
 	}
 	var receipt report.LaunchExecutionReceipt
-	if err := c.request(ctx, http.MethodPut, workflowLaunchPath(issue, attempt, launch)+"/execution", execution, &receipt); err != nil {
+	if err := c.endLaunch(ctx, issue, attempt, launch, report.LaunchEndInput{State: launchStopped, BindingID: execution.BindingID,
+		TeamRun: execution.TeamRun, EndedAt: execution.EndedAt, ScopeEnd: execution.ScopeEnd}, &receipt); err != nil {
 		return err
 	}
 	proof, answer := execution.ScopeEnd, receipt.ScopeEnd
+	if proof == nil {
+		return nil
+	}
 	if answer == nil || answer.Kind != proof.Kind || answer.Session != proof.Session ||
 		answer.Generation != proof.Generation || !answer.At.Equal(proof.At) {
 		return fmt.Errorf("Dispatch did not acknowledge scope evidence for %s attempt %s launch %d", issue, attempt, launch)
@@ -596,7 +602,7 @@ func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt strin
 	if err := c.requireDurableReportRoute(ctx); err != nil {
 		return result, err
 	}
-	path := workflowLaunchPath(issue, attempt, launch) + durableReportLaunchQuery
+	path := internalLaunchPath(issue, attempt, launch) + durableReportLaunchQuery
 	if err := c.request(ctx, http.MethodPut, path, binding, &result); err != nil {
 		return report.Confirmation{}, err
 	}
@@ -638,7 +644,8 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 	headers.Set("X-Dispatch-Task-Session", session)
 	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
 	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
-	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
+	path := workflowIssuePath(launch.Issue) + "/runs/" + url.PathEscape(launch.Attempt) + "/launches/" +
+		strconv.FormatUint(launch.Launch, 10) + "?task=" + url.QueryEscape(launch.Task)
 	payload, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
 		return TaskLaunchWord{}, err
@@ -651,16 +658,22 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 }
 
 func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, close TaskReleaseClose) (TaskRelease, error) {
-	return c.taskRelease(ctx, issue, task, "close", close)
+	return c.taskRelease(ctx, issue, task, "close", report.TaskReleaseInput{State: "closed",
+		TeamRun: close.TeamRun, Attempt: close.Attempt, ReleaseID: close.ReleaseID})
 }
 
 func (c *HTTPClient) OpenTaskRelease(ctx context.Context, issue, task string, open TaskReleaseOpen) (TaskRelease, error) {
-	return c.taskRelease(ctx, issue, task, "open", open)
+	ended := make([]report.LaunchEnd, len(open.Ended))
+	for i, launch := range open.Ended {
+		ended[i] = report.LaunchEnd{Attempt: launch.Attempt, Number: int64(launch.Number), BindingID: launch.BindingID}
+	}
+	return c.taskRelease(ctx, issue, task, "open", report.TaskReleaseInput{State: "open",
+		TeamRun: open.TeamRun, ReleaseID: open.ReleaseID, Ended: ended})
 }
 
-func (c *HTTPClient) taskRelease(ctx context.Context, issue, task, operation string, input any) (TaskRelease, error) {
+func (c *HTTPClient) taskRelease(ctx context.Context, issue, task, operation string, input report.TaskReleaseInput) (TaskRelease, error) {
 	var released TaskRelease
-	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/release/"+operation, input, &released)
+	err := c.request(ctx, http.MethodPost, internalIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/release", input, &released)
 	if err == nil && (released.Task != task || released.ReleaseID == "") {
 		err = fmt.Errorf("Dispatch returned another %s result for %s task %s", operation, issue, task)
 	}

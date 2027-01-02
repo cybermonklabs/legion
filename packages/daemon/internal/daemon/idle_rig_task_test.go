@@ -63,6 +63,7 @@ type idleRigTaskTake struct {
 }
 
 type idleRigTaskRelease struct {
+	State     string                   `json:"state"`
 	TeamRun   string                   `json:"team_run"`
 	Attempt   string                   `json:"attempt"`
 	ReleaseID string                   `json:"release_id"`
@@ -85,6 +86,10 @@ func newIdleRigTaskWork(r *idleWakeRig) *idleRigTaskWork {
 	return work
 }
 
+func taskFakeRun(issue, attempt string) string {
+	return "/issues/" + issue + "/runs/" + attempt + "/launches/"
+}
+
 func (w *idleRigTaskWork) launchOf(path string) (string, string, uint64, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -97,7 +102,7 @@ func (w *idleRigTaskWork) launchOf(path string) (string, string, uint64, bool) {
 		if err != nil || number == 0 {
 			continue
 		}
-		attempt := strings.TrimSuffix(strings.TrimPrefix(run, "/api/v2/issues/"+issue+"/runs/"), "/launches/")
+		attempt := strings.TrimSuffix(strings.TrimPrefix(run, "/issues/"+issue+"/runs/"), "/launches/")
 		return issue, attempt, number, true
 	}
 	return "", "", 0, false
@@ -179,25 +184,23 @@ func (w *idleRigTaskWork) reportReadsOf(issue, attempt string) int {
 }
 
 func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
-	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
-	issue, attempt, number, ours := w.launchOf(path)
+	path, ending := strings.CutSuffix(req.URL.Path, "/end")
+	read, public := strings.CutPrefix(path, "/api/v2")
+	issue, attempt, number, ours := w.launchOf(strings.TrimPrefix(read, "/api/internal"))
 	key := issueOfDispatchPath(req.URL.Path)
 	switch {
-	case ours && execution && req.Method == http.MethodPut:
-		w.recordExecution(issue, attempt, number, rw, req)
-	case ours && !execution && req.Method == http.MethodGet:
+	case ours && !public && ending && req.Method == http.MethodPost:
+		w.endLaunch(issue, attempt, number, rw, req)
+	case ours && public && !ending && req.Method == http.MethodGet:
 		w.answerEligibility(issue, attempt, number, rw, req)
-	case ours && !execution && req.Method == http.MethodPut:
-		w.confirmLaunch(issue, attempt, number, rw, req)
-	case ours && !execution && req.Method == http.MethodDelete:
-		w.retireLaunch(issue, attempt, number, rw, req)
-	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/workflow" && len(w.givenTo(key)) != 0:
+	case ours && !public && !ending && req.Method == http.MethodPut:
+		w.putLaunch(issue, attempt, number, rw, req)
+	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/internal/issues/"+key+"/workflow" && len(w.givenTo(key)) != 0:
 		w.serveWorkflow(key, rw, req)
 	case req.Method == http.MethodPost && key != "" && w.takeOf(key, req.URL.Path) != "":
 		w.takeTask(key, w.takeOf(key, req.URL.Path), rw, req)
 	case req.Method == http.MethodPost && key != "" && w.releaseOf(key, req.URL.Path) != "":
-		task, operation, _ := strings.Cut(w.releaseOf(key, req.URL.Path), " ")
-		w.answerRelease(key, task, operation, rw, req)
+		w.answerRelease(key, w.releaseOf(key, req.URL.Path), rw, req)
 	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/events" &&
 		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") && len(w.givenTo(key)) != 0 && !w.rig.board.feeds(key):
 		w.serveEventLog(key, rw, req)
@@ -249,21 +252,23 @@ func (w *idleRigTaskWork) serveEventLog(key string, rw http.ResponseWriter, req 
 const liveLastEventPosition = 1<<31 - 1
 
 func (w *idleRigTaskWork) releaseOf(key, path string) string {
-	tail, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/")
+	tail, ok := strings.CutPrefix(path, "/api/internal/issues/"+key+"/tasks/")
 	if !ok {
 		return ""
 	}
-	task, operation, split := strings.Cut(tail, "/release/")
-	if !split || operation != "close" && operation != "open" || len(w.givenTo(key)) == 0 {
+	task, release := strings.CutSuffix(tail, "/release")
+	if !release || len(w.givenTo(key)) == 0 {
 		return ""
 	}
-	return task + " " + operation
+	return task
 }
 
-func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.ResponseWriter, req *http.Request) {
+func (w *idleRigTaskWork) answerRelease(key, task string, rw http.ResponseWriter, req *http.Request) {
 	var asked idleRigTaskRelease
-	if err := json.NewDecoder(req.Body).Decode(&asked); err != nil {
-		w.t.Errorf("decode the %s of the release of the %s task of %s: %v", operation, task, key, err)
+	err := json.NewDecoder(req.Body).Decode(&asked)
+	operation, known := map[string]string{"closed": "close", "open": "open"}[asked.State]
+	if err != nil || !known {
+		w.t.Errorf("decode the release of the %s task of %s to the state %q: %v", task, key, asked.State, err)
 		rw.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -368,7 +373,7 @@ func (w *idleRigTaskWork) publishChanged(issue, eventID string, stored json.RawM
 }
 
 func (w *idleRigTaskWork) takeOf(key, path string) string {
-	tail, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/")
+	tail, ok := strings.CutPrefix(path, "/api/internal/issues/"+key+"/tasks/")
 	if !ok {
 		return ""
 	}
@@ -414,7 +419,7 @@ func (w *idleRigTaskWork) take(key, task string, take dispatch.TaskTake) (dispat
 	given.attempt, given.team = attempt, take.TeamRun
 	w.held[key][at] = given
 	published := w.custodyChanged(key, task)
-	w.runs["/api/v2/issues/"+key+"/runs/"+attempt+"/launches/"] = key
+	w.runs[taskFakeRun(key, attempt)] = key
 	w.attempts[key+"/"+attempt] = task
 	w.teams[key+"/"+attempt] = take.TeamRun
 	w.takes[key+"/"+take.RequestID] = idleRigTaskTake{attempt: attempt, team: take.TeamRun, revision: take.ReadinessRevision,
@@ -466,11 +471,17 @@ func (w *idleRigTaskWork) write(rw http.ResponseWriter, req *http.Request, statu
 	return req.Context().Err() == nil
 }
 
-func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
-	var binding report.Binding
-	if err := json.NewDecoder(req.Body).Decode(&binding); err != nil {
+func (w *idleRigTaskWork) putLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
+	var put report.LaunchInput
+	if err := json.NewDecoder(req.Body).Decode(&put); err != nil {
 		w.t.Errorf("decode the launch binding of %s: %v", issue, err)
 		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	binding := put.Binding
+	if put.ExecutionModel != nil {
+		w.recordExecution(issue, attempt, number, report.LaunchExecution{BindingID: binding.BindingID, TeamRun: binding.TeamRun,
+			ExecutionModel: put.ExecutionModel}, rw, req)
 		return
 	}
 	durable := req.URL.Query().Get("report_write_route") == report.DurableWriteRoute
@@ -530,8 +541,30 @@ func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, bin
 	return *row.Placement, ""
 }
 
-func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
-	result, cancel := req.URL.Query().Get("result"), req.URL.Query().Get("cancel") == "true"
+func (w *idleRigTaskWork) endLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
+	var end report.LaunchEndInput
+	if err := json.NewDecoder(req.Body).Decode(&end); err != nil {
+		w.t.Errorf("decode the end of launch %d of the attempt %s of %s: %v", number, attempt, issue, err)
+		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	switch end.State {
+	case "retired":
+		w.retireLaunch(issue, attempt, number, "", "", false, rw, req)
+	case "cancelled":
+		w.retireLaunch(issue, attempt, number, "", "", true, rw, req)
+	case "checkout_mismatch":
+		w.retireLaunch(issue, attempt, number, end.State, end.BindingID, false, rw, req)
+	case "stopped":
+		w.recordExecution(issue, attempt, number, report.LaunchExecution{BindingID: end.BindingID, TeamRun: end.TeamRun,
+			EndedAt: end.EndedAt, ScopeEnd: end.ScopeEnd}, rw, req)
+	default:
+		w.t.Errorf("the end of launch %d of the attempt %s of %s has the state %q, which this fake does not model", number, attempt, issue, end.State)
+		rw.WriteHeader(http.StatusBadRequest)
+	}
+}
+
+func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, result, binding string, cancel bool, rw http.ResponseWriter, req *http.Request) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	rows := w.launches[issue+"/"+attempt]
@@ -542,7 +575,7 @@ func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw 
 	}
 	row := rows[at]
 	stale := ""
-	switch binding := req.Header.Get("X-Dispatch-Task-Binding"); {
+	switch {
 	case result == "":
 	case row.Placement == nil:
 		stale = fmt.Sprintf("launch %d has no placement, so the retirement with the result %q is stale", number, result)
@@ -602,13 +635,7 @@ func (w *idleRigTaskWork) eligibility(issue, attempt string, number uint64, task
 	return http.StatusOK, ""
 }
 
-func (w *idleRigTaskWork) recordExecution(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
-	var observed report.LaunchExecution
-	if err := json.NewDecoder(req.Body).Decode(&observed); err != nil {
-		w.t.Errorf("decode the execution of launch %d of the attempt %s of %s: %v", number, attempt, issue, err)
-		rw.WriteHeader(http.StatusBadRequest)
-		return
-	}
+func (w *idleRigTaskWork) recordExecution(issue, attempt string, number uint64, observed report.LaunchExecution, rw http.ResponseWriter, req *http.Request) {
 	if refused := taskFakeExecutionInput(observed); refused != "" {
 		w.refuse(rw, req, http.StatusBadRequest, refused)
 		return
@@ -790,7 +817,7 @@ func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue strin
 	defer w.mu.Unlock()
 	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision,
 		definition: dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: agent}})
-	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+	w.runs[taskFakeRun(issue, attempt)] = issue
 	w.attempts[issue+"/"+attempt] = task
 	w.teams[issue+"/"+attempt] = take.TeamRun
 }
@@ -822,7 +849,7 @@ func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue stri
 			earlier = append(earlier, given.attempt)
 		}
 		w.held[issue][i] = idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, earlier: earlier, revision: revision, definition: definition}
-		w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+		w.runs[taskFakeRun(issue, attempt)] = issue
 		w.attempts[issue+"/"+attempt] = task
 		w.teams[issue+"/"+attempt] = take.TeamRun
 		return attempt

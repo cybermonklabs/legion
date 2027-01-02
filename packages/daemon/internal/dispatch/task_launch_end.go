@@ -16,15 +16,21 @@ type TaskCheckoutMismatchClient interface {
 	EndTaskCheckoutMismatch(context.Context, claim.TaskLaunch, claim.TaskLaunchProof) (report.Retirement, error)
 }
 
+const (
+	launchRetired   = "retired"
+	launchCancelled = "cancelled"
+	launchSealed    = "sealed"
+	launchStopped   = "stopped"
+)
+
+func (c *HTTPClient) endLaunch(ctx context.Context, issue, run string, launch uint64, end report.LaunchEndInput, into any) error {
+	return c.request(ctx, http.MethodPost, internalLaunchPath(issue, run, launch)+"/end", end, into)
+}
+
 func (c *HTTPClient) EndTaskCheckoutMismatch(ctx context.Context, launch claim.TaskLaunch, proof claim.TaskLaunchProof) (report.Retirement, error) {
 	var retired report.Retirement
-	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?result=" + checkoutMismatchResult
-	headers := http.Header{"X-Dispatch-Task-Binding": {proof.BindingID}}
-	body, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodDelete, path, "", nil, true, headers)
-	if err != nil {
-		return report.Retirement{}, err
-	}
-	if err := c.decode(body, &retired); err != nil {
+	if err := c.endLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch,
+		report.LaunchEndInput{State: checkoutMismatchResult, BindingID: proof.BindingID}, &retired); err != nil {
 		return report.Retirement{}, err
 	}
 	receipt := retired.Receipt

@@ -892,7 +892,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	resumeRead := sync.OnceFunc(func() { close(resume) })
 	var held atomic.Bool
 	proxy.ModifyResponse = func(res *http.Response) error {
-		if res.Request.Method != http.MethodGet || res.Request.URL.Path != "/api/v2/issues/"+issue.Key+"/workflow" ||
+		if res.Request.Method != http.MethodGet || res.Request.URL.Path != "/api/internal/issues/"+issue.Key+"/workflow" ||
 			res.StatusCode != http.StatusOK || held.Load() {
 			return nil
 		}

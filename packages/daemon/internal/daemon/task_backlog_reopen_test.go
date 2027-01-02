@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -889,10 +890,16 @@ func TestAClosedIssuesReleaseLeavesItsTaskClosed(t *testing.T) {
 	refusal.Store("ISSUE_CLOSED")
 	var opens atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/close":
+		var release report.TaskReleaseInput
+		if r.Method == http.MethodPost && r.URL.Path == "/api/internal/issues/"+issue+"/tasks/"+task+"/release" {
+			if err := json.NewDecoder(r.Body).Decode(&release); err != nil {
+				t.Errorf("decode the task release: %v", err)
+			}
+		}
+		switch release.State {
+		case "closed":
 			writeOutsideTaskTestJSON(t, w, map[string]any{"task": task, "release_id": custodyTestRelease, "closed_at": time.Now(), "launches": []any{}})
-		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/open":
+		case "open":
 			opens.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)

@@ -6,6 +6,10 @@
     "binding_id": {
       "type": "string"
     },
+    "execution_model": {
+      "description": "The model that the worker of the launch runs on. Send it with team_run and binding_id alone.",
+      "type": "string"
+    },
     "pull_request": {
       "type": "integer"
     },

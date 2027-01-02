@@ -22,33 +22,48 @@ func TestRankReaders(t *testing.T) {
 	const current = `{"project":"B","admission":{"rank":{"order":[],"readAt":null,"unread":null}},"observed_at":"` + since + `"}`
 	const omitted = `{"project":"C","admission":null,"observed_at":null}`
 	const stale = `{"project":"B2","admission":{"rank":{"order":[]}},"observed_at":"2026-12-01T13:59:59Z"}`
-	list := func(projects ...string) string { return `{"projects":[` + strings.Join(projects, ",") + `]}` }
+	list := func(blocks ...string) []string { return blocks }
 	counts := func(projects, blocks int) string {
 		return fmt.Sprintf("listed %d projects with a Legion setting; read %d admission blocks; deploy time %s\n", projects, blocks, since)
 	}
 	for _, tc := range []struct {
-		name, body, want string
-		status, code     int
+		name   string
+		blocks []string
+		want   string
+		code   int
 	}{
-		{"mixed", list(old, current), counts(2, 2) + "A: its admission block holds no rank object\nNAMED 1\n", 200, 1},
-		{"omitted", list(old, current, omitted), counts(3, 2) + "A: its admission block holds no rank object\nC: no admission block\nNAMED 2\n", 200, 1},
-		{"stale", list(current, stale), counts(2, 2) + "B2: its admission block was stored at 2026-12-01T13:59:59Z, before " + since + "\nNAMED 1\n", 200, 1},
-		{"clear", list(current), counts(1, 1) + "CLEAR\n", 200, 0},
-		{"no_list", list(), counts(0, 0) + "UNKNOWN: Dispatch listed no projects with a Legion setting\n", 200, 3},
-		{"refused", `{"code":"PROJECT_SCOPE","error":"private ` + token + ` at https://dispatch.example"}`, "UNKNOWN: Dispatch returned HTTP 403 PROJECT_SCOPE\n", 403, 3},
+		{"mixed", list(old, current), counts(2, 2) + "A: its admission block holds no rank object\nNAMED 1\n", 1},
+		{"omitted", list(old, current, omitted), counts(3, 2) + "A: its admission block holds no rank object\nC: no admission block\nNAMED 2\n", 1},
+		{"stale", list(current, stale), counts(2, 2) + "B2: its admission block was stored at 2026-12-01T13:59:59Z, before " + since + "\nNAMED 1\n", 1},
+		{"clear", list(current), counts(1, 1) + "CLEAR\n", 0},
+		{"no_list", list(), counts(0, 0) + "UNKNOWN: Dispatch listed no projects with a Legion setting\n", 3},
+		{"refused", nil, "UNKNOWN: Dispatch returned HTTP 403 PROJECT_SCOPE\n", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
-				if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v2/legion/admission-blocks" {
-					t.Errorf("request = %s %s, want GET /api/v2/legion/admission-blocks", r.Method, r.URL.RequestURI())
+				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+token {
+					t.Errorf("request = %s %s with %q, want a GET with the fixture bearer", r.Method, r.URL, r.Header.Get("Authorization"))
 				}
-				if r.Header.Get("Authorization") != "Bearer "+token {
-					t.Error("request did not send the fixture bearer")
+				switch project, work := strings.CutPrefix(r.URL.Path, "/api/internal/projects/"); {
+				case tc.name == "refused":
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, `{"code":"PROJECT_SCOPE","error":"private `+token+` at https://dispatch.example"}`)
+				case work && r.URL.RawQuery == "include=admission_block":
+					key := strings.TrimSuffix(project, "/work")
+					_, _ = io.WriteString(w, `{"project":"`+key+`","revision":1,"keys":[]`)
+					for _, block := range tc.blocks {
+						if strings.Contains(block, `"project":"`+key+`"`) {
+							_, _ = io.WriteString(w, `,"admission_block":`+block)
+						}
+					}
+					_, _ = io.WriteString(w, `}`)
+				case r.URL.Path == "/api/v2/projects":
+					_, _ = io.WriteString(w, `{"items":[{"key":"A"},{"key":"B"},{"key":"B2"},{"key":"C"},{"key":"NONE"}],"total":5}`)
+				default:
+					t.Errorf("unexpected request %s", r.URL)
 				}
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
 			}))
 			ln, err := testport.ListenLoopback()
 			if err != nil {
@@ -77,8 +92,12 @@ func TestRankReaders(t *testing.T) {
 			if code != tc.code || stdout.String() != tc.want || stderr.Len() != 0 {
 				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d, stdout %q and no stderr", code, stdout.String(), stderr.String(), tc.code, tc.want)
 			}
-			if got := requests.Load(); got != 1 {
-				t.Errorf("sent %d requests, want exactly one", got)
+			want := int32(6)
+			if tc.name == "refused" {
+				want = 1
+			}
+			if got := requests.Load(); got != want {
+				t.Errorf("sent %d requests, want %d: the list of the projects and the work of each", got, want)
 			}
 		})
 	}

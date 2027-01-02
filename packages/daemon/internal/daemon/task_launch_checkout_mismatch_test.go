@@ -35,20 +35,16 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 	var mismatchEnds atomic.Int32
 	var confirmedBinding atomic.Value
 	const repo = "acme/widgets"
-	const launchPath = "/api/v2/issues/" + custodyTestIssue + "/runs/" + custodyTestAttempt + "/launches/1"
+	const launchPath = "/api/internal/issues/" + custodyTestIssue + "/runs/" + custodyTestAttempt + "/launches/1"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/openapi" {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/internal/openapi" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
-			return
-		}
-		if req.URL.Path != launchPath {
-			http.NotFound(w, req)
+			_, _ = w.Write([]byte(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		switch req.Method {
-		case http.MethodPut:
+		switch req.Method + " " + req.URL.Path {
+		case "PUT " + launchPath:
 			if req.URL.RawQuery != "report_write_route=reports" {
 				http.Error(w, "confirmation lacked the durable report route", http.StatusBadRequest)
 				return
@@ -65,9 +61,10 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 					Repository: binding.Repository, Revision: binding.Revision, PullRequest: binding.PullRequest},
 				ReportWriteRoute: "reports",
 			})
-		case http.MethodDelete:
+		case "POST " + launchPath + "/end":
 			binding, _ := confirmedBinding.Load().(string)
-			if req.URL.Query().Get("result") != "checkout_mismatch" || binding == "" || req.Header.Get("X-Dispatch-Task-Binding") != binding {
+			var end report.LaunchEndInput
+			if err := json.NewDecoder(req.Body).Decode(&end); err != nil || end.State != "checkout_mismatch" || binding == "" || end.BindingID != binding {
 				http.Error(w, "launch end lacked the checkout mismatch result", http.StatusConflict)
 				return
 			}

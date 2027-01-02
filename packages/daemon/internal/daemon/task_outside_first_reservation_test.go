@@ -96,7 +96,7 @@ func TestOutsideTaskTransferKeepsHeldGrant(t *testing.T) {
 	var takes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request dispatch.TaskTake
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/"+take.Issue+"/tasks/"+take.Task+"/take" ||
+		if r.Method != http.MethodPost || r.URL.Path != "/api/internal/issues/"+take.Issue+"/tasks/"+take.Task+"/take" ||
 			json.NewDecoder(r.Body).Decode(&request) != nil || request.HeldAttempt != custodyTestAttempt ||
 			request.TeamIssue != custodyTestIssue || request.TeamRun != take.TeamRun ||
 			request.ArchitectSession != "session-authenticated-architect" || request.ReadinessRevision != take.ReadinessRevision {
@@ -272,9 +272,9 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 	var released atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
+		case "GET /api/internal/issues/" + custodyTestIssue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, own)
-		case "GET /api/v2/issues/" + firstReservationSource + "/workflow":
+		case "GET /api/internal/issues/" + firstReservationSource + "/workflow":
 			writeOutsideTaskTestJSON(t, w, outsideBeforeReservationSnapshot(take, !released.Load()))
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
@@ -363,7 +363,7 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 			})
 		}
 		writeOutsideTaskTestJSON(t, w, dispatchtest.Page(r.URL.Query(), page))
-	case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
+	case "GET /api/internal/issues/" + custodyTestIssue + "/workflow":
 		writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{
 			Issue: custodyTestIssue, Project: "LEGION", Revision: int64(len(history)), Open: true,
 			Status: history[len(history)-1].status, Labeled: true,
@@ -385,7 +385,7 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 			return
 		}
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/issues/" + firstReservationSource + "/workflow":
+		case "GET /api/internal/issues/" + firstReservationSource + "/workflow":
 			sourceReads.Add(1)
 			writeOutsideTaskTestJSON(t, w, outsideBeforeReservationSnapshot(take, !released.Load()))
 		default:
@@ -488,13 +488,13 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 
 	type grant struct {
 		key, attempt string
-		ended        []dispatch.TaskLaunchEnd
+		ended        []report.LaunchEnd
 		closed       atomic.Pointer[dispatch.TaskRelease]
 		opened       atomic.Bool
 	}
 	first := &grant{key: take.Task, attempt: custodyTestAttempt,
-		ended: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1, BindingID: launch.BindingID}}}
-	other := &grant{key: second.Task, attempt: secondAttempt, ended: []dispatch.TaskLaunchEnd{}}
+		ended: []report.LaunchEnd{{Attempt: custodyTestAttempt, Number: 1, BindingID: launch.BindingID}}}
+	other := &grant{key: second.Task, attempt: secondAttempt}
 	grants := []*grant{first, other}
 	unprovedScope := errors.New("the exact task process has not ended")
 	var scopeEnded bool
@@ -513,8 +513,8 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	var firstOpenCalls atomic.Int32
 	var sourceReads atomic.Int32
 	endedAt := time.Now()
-	sourcePath := "/api/v2/issues/" + take.Issue + "/workflow"
-	executionPath := "/api/v2/issues/" + take.Issue + "/runs/" + identity.Attempt + "/launches/1/execution"
+	sourcePath := "/api/internal/issues/" + take.Issue + "/workflow"
+	endPath := "/api/internal/issues/" + take.Issue + "/runs/" + identity.Attempt + "/launches/1/end"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveOutsideResumeTeam(t, w, r, resumed.Load()) {
 			return
@@ -549,11 +549,11 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 			}
 			slices.Reverse(snapshot.Tasks)
 			writeOutsideTaskTestJSON(t, w, snapshot)
-		case "PUT " + executionPath:
-			var input report.LaunchExecution
+		case "POST " + endPath:
+			var input report.LaunchEndInput
 			saved, readErr := st.ReadTaskLaunch(r.Context(), identity, take.TeamRun)
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || readErr != nil || first.closed.Load() == nil ||
-				input.TeamRun != take.TeamRun || input.BindingID != launch.BindingID || input.ExecutionModel != nil ||
+				input.State != "stopped" || input.TeamRun != take.TeamRun || input.BindingID != launch.BindingID ||
 				input.EndedAt != nil || input.ScopeEnd == nil || saved.ScopeEnd == nil ||
 				input.ScopeEnd.Kind != report.TaskScopeStopped || input.ScopeEnd.Generation != 1 || !input.ScopeEnd.At.Equal(saved.ScopeEnd.At) {
 				t.Errorf("scope end for the wrong binding or process: %+v, %v, saved %+v, %v", input, err, saved, readErr)
@@ -567,31 +567,35 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 			writeOutsideTaskTestJSON(t, w, report.LaunchExecutionReceipt{ScopeEnd: input.ScopeEnd})
 		default:
 			for _, g := range grants {
-				path := "/api/v2/issues/" + take.Issue + "/tasks/" + g.key + "/release/"
-				switch r.Method + " " + r.URL.Path {
-				case "POST " + path + "close":
-					var request dispatch.TaskReleaseClose
-					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Attempt != g.attempt ||
-						request.TeamRun != take.TeamRun || request.ReleaseID == "" {
-						t.Errorf("Close %s used the wrong grant: %+v, %v", g.key, request, err)
+				if r.Method != http.MethodPost || r.URL.Path != "/api/internal/issues/"+take.Issue+"/tasks/"+g.key+"/release" {
+					continue
+				}
+				var request report.TaskReleaseInput
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode the release of %s: %v", g.key, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				switch request.State {
+				case "closed":
+					if request.Attempt != g.attempt || request.TeamRun != take.TeamRun || request.ReleaseID == "" {
+						t.Errorf("Close %s used the wrong grant: %+v", g.key, request)
 						w.WriteHeader(http.StatusConflict)
 						return
 					}
 					census := make([]dispatch.TaskLaunchEnd, len(g.ended))
 					for i, end := range g.ended {
-						census[i] = dispatch.TaskLaunchEnd{Attempt: end.Attempt, Number: end.Number}
+						census[i] = dispatch.TaskLaunchEnd{Attempt: end.Attempt, Number: uint64(end.Number)}
 					}
 					g.closed.CompareAndSwap(nil, &dispatch.TaskRelease{Task: g.key, ReleaseID: request.ReleaseID, ClosedAt: &endedAt,
 						Launches: census, ScopeEndCensus: true})
 					writeOutsideTaskTestJSON(t, w, g.closed.Load())
 					return
-				case "POST " + path + "open":
-					var request dispatch.TaskReleaseOpen
+				case "open":
 					closed := g.closed.Load()
-					err := json.NewDecoder(r.Body).Decode(&request)
-					if err != nil || closed == nil || request.ReleaseID != closed.ReleaseID || request.TeamRun != take.TeamRun ||
+					if closed == nil || request.ReleaseID != closed.ReleaseID || request.TeamRun != take.TeamRun ||
 						request.Ended == nil || !slices.Equal(request.Ended, g.ended) {
-						t.Errorf("Open %s did not attest its exact Close and ended launches: %+v, %v", g.key, request, err)
+						t.Errorf("Open %s did not attest its exact Close and ended launches: %+v", g.key, request)
 						w.WriteHeader(http.StatusConflict)
 						return
 					}
@@ -777,11 +781,11 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 	var closes atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+		case "GET /api/internal/issues/" + take.Issue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, snapshot)
-		case "POST /api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/close":
-			var input dispatch.TaskReleaseClose
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Attempt != parked.Attempt ||
+		case "POST /api/internal/issues/" + take.Issue + "/tasks/" + take.Task + "/release":
+			var input report.TaskReleaseInput
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.State != "closed" || input.Attempt != parked.Attempt ||
 				input.TeamRun != take.TeamRun || input.ReleaseID == "" {
 				t.Errorf("Close used another grant: %+v, %v", input, err)
 				w.WriteHeader(http.StatusConflict)
@@ -834,34 +838,44 @@ func checkOutsideTaskReopensAfterSourceClose(t *testing.T, closesDuringRelease b
 		}
 		return source
 	}
-	path := "/api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+		case "GET /api/internal/issues/" + take.Issue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, snapshot())
-		case "POST " + path + "close":
-			var request dispatch.TaskReleaseClose
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Attempt != custodyTestAttempt || request.TeamRun != take.TeamRun {
-				t.Errorf("Close used the wrong grant: %+v, %v", request, err)
-				w.WriteHeader(http.StatusConflict)
+		case "POST /api/internal/issues/" + take.Issue + "/tasks/" + take.Task + "/release":
+			var request report.TaskReleaseInput
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Errorf("decode the task release: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			at := time.Now()
-			if closed.CompareAndSwap(nil, &dispatch.TaskRelease{Task: take.Task, ReleaseID: request.ReleaseID, ClosedAt: &at,
-				Launches: []dispatch.TaskLaunchEnd{}, ScopeEndCensus: true}) {
-				sourceOpen.Store(false)
+			switch request.State {
+			case "closed":
+				if request.Attempt != custodyTestAttempt || request.TeamRun != take.TeamRun {
+					t.Errorf("Close used the wrong grant: %+v", request)
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				at := time.Now()
+				if closed.CompareAndSwap(nil, &dispatch.TaskRelease{Task: take.Task, ReleaseID: request.ReleaseID, ClosedAt: &at,
+					Launches: []dispatch.TaskLaunchEnd{}, ScopeEndCensus: true}) {
+					sourceOpen.Store(false)
+				}
+				writeOutsideTaskTestJSON(t, w, closed.Load())
+			case "open":
+				if !sourceOpen.Load() {
+					refusals.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusConflict)
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": dispatch.IssueClosedCode, "error": "the issue is closed"})
+					return
+				}
+				opens.Add(1)
+				writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: take.Task, ReleaseID: closed.Load().ReleaseID, Launches: []dispatch.TaskLaunchEnd{}})
+			default:
+				t.Errorf("the task release has an unknown state: %+v", request)
+				w.WriteHeader(http.StatusBadRequest)
 			}
-			writeOutsideTaskTestJSON(t, w, closed.Load())
-		case "POST " + path + "open":
-			if !sourceOpen.Load() {
-				refusals.Add(1)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusConflict)
-				_ = json.NewEncoder(w).Encode(map[string]string{"code": dispatch.IssueClosedCode, "error": "the issue is closed"})
-				return
-			}
-			opens.Add(1)
-			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: take.Task, ReleaseID: closed.Load().ReleaseID, Launches: []dispatch.TaskLaunchEnd{}})
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)

@@ -133,7 +133,7 @@ func TestAGatedStepsPublishSendsTheCloseItsOldStepsHeldAgain(t *testing.T) {
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+		case req.Method == http.MethodGet && req.URL.Path == "/api/internal/issues/"+issue+"/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case req.Method == http.MethodPatch && req.URL.Path == "/api/v2/projects/"+project:
 			var patch struct {
@@ -234,7 +234,7 @@ func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T)
 			row: mustOutboxRow(t, "LEGION-208", record.StepRecord{ID: "1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b", Task: "default", Step: 2,
 				Kind: "step", Role: "implementer", Type: "implementation", Agent: "legion-legion-legion-208-implementer", Generation: 1,
 				StartedAt: &started}, now)},
-		{name: "a plan record", waits: true, code: "NO_ROUTE", route: "PUT /api/v2/issues/LEGION-208/plans/5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e",
+		{name: "a plan record", waits: true, code: "NO_ROUTE", route: "PUT /api/internal/issues/LEGION-208/plan",
 			row: mustOutboxRow(t, "LEGION-208", record.PlanRecord{ID: "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e", Generation: 1, Source: "default",
 				Tasks: []record.PlanRecordTask{{ID: "default", Steps: []string{"implementer"}}}}, now)},
 		{name: "the gated steps' publication", code: "NO_ROUTE", route: "PATCH /api/v2/projects/LEGION",

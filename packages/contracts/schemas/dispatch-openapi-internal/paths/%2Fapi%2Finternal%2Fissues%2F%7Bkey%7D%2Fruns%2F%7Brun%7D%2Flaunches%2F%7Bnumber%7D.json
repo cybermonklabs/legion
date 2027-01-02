@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Confirm a task launch as the attempt's executing daemon or bind a projected step run as the issue's daemon. A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. Dispatch uses the repository ID from default-branch preparation when available, then the issue project's recorded repository ID. It confirms pull IDs from recorded observations in that repository. A launch with neither repository ID can use a complete observation of its named pull, provided no newer complete observation under that name identifies a different repository. A launch can proceed without IDs when the placement and its evidence leave them unknown. A placement that supplies a pull ID alone waits for an observation of that ID and number, which can arrive under a renamed repository. The report_write_route query marks a launch for durable report submission. A marked task confirmation returns that route. A projected step run sends session, its positive start ordinal and binding_id. Launch numbers increase within a run. A task confirmation can save the text of the task for the launch's worker, in task_text with the plan and the review inputs that it was written from. Dispatch saves it only while the launch still has these inputs, and a saved text never changes: a later confirmation answers the saved text, also when it brings another one. The task_text of each answer to a task confirmation is empty while the launch has no text. A downgrade seal consumes its exact launch number. A task can confirm the next number once every preceding number is accounted for.",
+    "description": "Confirm a launch as the proven daemon that executes its run: which process works, the session of its worker and the text of its task. Launch numbers increase within a run, and a repeat never opens an ended launch again. A saved text never changes, and each answer gives the one that Dispatch holds. With execution_model, note the model that the worker runs on, which takes team_run and binding_id and nothing else. Another model than the noted one is refused.",
     "operationId": "putApiInternalIssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -38,6 +38,36 @@
         }
       },
       {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
+          "type": "string"
+        }
+      },
+      {
         "name": "session",
         "in": "query",
         "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -50,7 +80,7 @@
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/Binding"
+            "$ref": "#/components/schemas/LaunchInput"
           }
         }
       },
@@ -71,7 +101,7 @@
         "content": {
           "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/Problem"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -92,6 +122,11 @@
             "schema": {
               "$ref": "#/components/schemas/Confirmation"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -111,10 +146,10 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/Problem"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -123,8 +158,15 @@
       }
     },
     "x-auth": "bearer",
-    "x-cli": {
-      "no_command": "program-only:run-launch"
+    "x-cases": {
+      "binding": {
+        "x-auth": "bearer",
+        "x-write-scope": "project"
+      },
+      "execution_model": {
+        "x-auth": "bearer",
+        "x-write-scope": "project"
+      }
     },
     "x-programs": [
       "the Legion daemon"
@@ -147,7 +189,9 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_BODY": 400,
       "INVALID_JSON": 400,
+      "INVALID_KIND": 400,
       "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,

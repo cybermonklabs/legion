@@ -2,6 +2,7 @@ package deliveryrank
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -115,6 +116,62 @@ func ReadProjectOrder(ctx context.Context, tx pgx.Tx, project string) (ProjectOr
 		return ProjectOrder{Revision: revision, Unread: data.Unread}, nil
 	}
 	return ProjectOrder{Revision: revision, Keys: data.inRankOrder(keys)}, nil
+}
+
+// ReadOpenRanks reads project's OpenRanks from tx. An issue of a project that readable leaves out
+// lends no rank.
+func ReadOpenRanks(ctx context.Context, tx pgx.Tx, project string, readable Readable) (issues.OpenRanks, error) {
+	return readOpenRanks(ctx, tx, project, readable, MaxClosure)
+}
+
+func readOpenRanks(ctx context.Context, tx pgx.Tx, project string, readable Readable, closureLimit int) (issues.OpenRanks, error) {
+	var keys []string
+	if err := tx.QueryRow(ctx, `
+		select array(select key from issues where project_key = $1 and status <> 'done' order by key)`, project).Scan(&keys); err != nil {
+		return issues.OpenRanks{}, readFailure(ctx, "read the open issues of the project", err)
+	}
+	data := newLoaded()
+	data.ranked, data.standing = make(map[string]Ranked, len(keys)), make(map[string]Standing, len(keys))
+	open := issues.OpenRanks{Unread: []issues.UnreadIssue{}, ReadSet: data.readSet, Revisions: data.revisions}
+	ordered := make([]string, 0, len(keys))
+	for parts := [][]string{keys}; len(parts) > 0; {
+		part := parts[len(parts)-1]
+		parts = parts[:len(parts)-1]
+		read := Loaded{readSet: data.readSet, revisions: data.revisions}
+		ranked, refusal, err := read.resolveRanks(ctx, tx, part, readable, closureLimit)
+		switch {
+		case err != nil:
+			return issues.OpenRanks{}, err
+		case refusal != nil && len(part) > 1:
+			half := len(part) / 2
+			parts = append(parts, part[half:], part[:half])
+			continue
+		case refusal != nil:
+			open.Unread = append(open.Unread, issues.UnreadIssue{Issue: part[0], RankUnread: *refusal})
+			continue
+		}
+		maps.Copy(data.ranked, ranked)
+		maps.Copy(data.standing, read.standing)
+		for _, key := range part {
+			if _, found := ranked[key]; found {
+				ordered = append(ordered, key)
+			} else {
+				open.Unread = append(open.Unread, issues.UnreadIssue{Issue: key, RankUnread: issues.RankUnread{Code: RankBound, Reason: cycleReason}})
+			}
+		}
+	}
+	ordered = data.inRankOrder(ordered)
+	byRank := slices.Clone(ordered)
+	slices.SortFunc(byRank, func(a, b string) int { return int(CompareRanked(data.ranked[a], data.ranked[b])) })
+	places := make(map[string]int, len(byRank))
+	for at, key := range byRank {
+		places[key] = at + 1
+	}
+	open.Order = make([]issues.PlacedIssue, len(ordered))
+	for at, key := range ordered {
+		open.Order[at] = issues.PlacedIssue{Issue: key, Rank: places[key]}
+	}
+	return open, nil
 }
 
 type RankLink struct {

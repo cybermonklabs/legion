@@ -24,7 +24,7 @@ import (
 )
 
 // TestTheBoardsWorkflowAnswerHoldsToDispatchsContract reads the live board's answer to GET
-// /api/v2/issues/{key}/workflow against the contract Dispatch publishes for it (contracts/schemas/dispatch-openapi-v2,
+// /api/internal/issues/{key}/workflow against the contract Dispatch publishes for it (contracts/schemas/dispatch-openapi-internal,
 // IssueWorkflowSnapshot), and reads it again through the daemon's own client, while the board's state changes: an
 // issue it does not hold, an in-flight issue whose plan the daemon never published, the plan the daemon publishes, a
 // step record, the launches the daemon binds to its run and retires, a stored status event and a blocker that ends.
@@ -42,7 +42,7 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 
 	read := func(what string) map[string]any {
 		t.Helper()
-		status, raw := boardAnswer(t, board, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil)
+		status, raw := boardAnswer(t, board, http.MethodGet, "/api/internal/issues/"+key+"/workflow", nil)
 		if status != http.StatusOK {
 			t.Fatalf("%s: GET the workflow of %s = %d %s, want 200", what, key, status, raw)
 		}
@@ -84,7 +84,7 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 		}
 	}
 
-	if status, raw := boardAnswer(t, board, http.MethodGet, "/api/v2/issues/"+unheld+"/workflow", nil); status != http.StatusNotFound ||
+	if status, raw := boardAnswer(t, board, http.MethodGet, "/api/internal/issues/"+unheld+"/workflow", nil); status != http.StatusNotFound ||
 		len(contract.check("ErrorBody", raw)) != 0 || !strings.Contains(string(raw), `"code":"`+dispatch.IssueNotFound+`"`) {
 		t.Fatalf("GET the workflow of %s, an issue the board does not hold = %d %s, want 404 %s", unheld, status, raw, dispatch.IssueNotFound)
 	}
@@ -106,7 +106,7 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 
 	plan := workflow.PlanID(key, 2)
 	daemon := map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}
-	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/plans/"+plan, map[string]any{"actor": daemon,
+	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/internal/issues/"+key+"/plan", map[string]any{"id": plan, "actor": daemon,
 		"generation": 2, "source": "default", "tasks": []any{map[string]any{"id": "default", "steps": []string{"implement", "review"},
 			"needs": []string{}}}}); status != http.StatusOK {
 		t.Fatalf("publish plan %s = %d %s", plan, status, raw)
@@ -133,12 +133,12 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 		t.Fatalf("bind launch 2 of run %s: %v", step, err)
 	}
 	const route = "?report_write_route=" + report.DurableWriteRoute
-	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/runs/"+step+"/launches/4"+route, map[string]any{
+	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/internal/issues/"+key+"/runs/"+step+"/launches/4"+route, map[string]any{
 		"session": "ses_implementer", "start": 1, "binding_id": "not-a-uuid"}); status != http.StatusBadRequest ||
 		len(contract.check("ErrorBody", raw)) != 0 {
 		t.Fatalf("bind a launch whose binding is no UUID = %d %s, want 400 and an error body", status, raw)
 	}
-	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/v2/issues/"+key+"/runs/"+step+"/launches/3"+route, map[string]any{
+	if status, raw := boardAnswer(t, board, http.MethodPut, "/api/internal/issues/"+key+"/runs/"+step+"/launches/3"+route, map[string]any{
 		"session": "ses_implementer", "start": 1, "binding_id": binding.BindingID}); status != http.StatusOK ||
 		len(contract.check("Confirmation", raw)) != 0 {
 		t.Fatalf("bind launch 3 of run %s = %d %s, want 200 and a Confirmation", step, status, raw)
@@ -147,7 +147,7 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retire launch 1 of run %s: %v", step, err)
 	}
-	if status, raw := boardAnswer(t, board, http.MethodDelete, "/api/v2/issues/"+key+"/runs/"+step+"/launches/1", nil); status != http.StatusOK ||
+	if status, raw := boardAnswer(t, board, http.MethodPost, "/api/internal/issues/"+key+"/runs/"+step+"/launches/1/end", report.LaunchEndInput{State: "retired"}); status != http.StatusOK ||
 		len(contract.check("Retirement", raw)) != 0 {
 		t.Fatalf("retire launch 1 of run %s again = %d %s (first answer %+v), want 200 and a Retirement", step, status, raw, retired)
 	}
@@ -184,7 +184,7 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 	}
 
 	board.refuseWorkflowReads(key, true)
-	if status, raw := boardAnswer(t, board, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil); status != http.StatusServiceUnavailable {
+	if status, raw := boardAnswer(t, board, http.MethodGet, "/api/internal/issues/"+key+"/workflow", nil); status != http.StatusServiceUnavailable {
 		t.Fatalf("GET the workflow of %s while the board refuses it = %d %s, want 503", key, status, raw)
 	}
 	board.refuseWorkflowReads(key, false)
@@ -233,7 +233,7 @@ type workflowContract struct {
 
 func newWorkflowContract(t *testing.T) *workflowContract {
 	t.Helper()
-	return &workflowContract{t: t, dir: filepath.Join("..", "..", "..", "contracts", "schemas", "dispatch-openapi-v2", "components", "schemas"),
+	return &workflowContract{t: t, dir: filepath.Join("..", "..", "..", "contracts", "schemas", "dispatch-openapi-internal", "components", "schemas"),
 		loaded: map[string]map[string]any{}}
 }
 

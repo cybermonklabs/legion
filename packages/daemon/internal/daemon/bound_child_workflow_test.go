@@ -24,7 +24,7 @@ func TestAParentStartsNoWorkerForATaskBoundToItsChild(t *testing.T) {
 	ctx := t.Context()
 	const child, bound, local = "LEGION-210", "delegated", "local"
 	const localAttempt, proxyAttempt = "3f0f5bd8-4b55-4a43-9f0e-5a1d1f2c7e61", "9d3c2b1a-7e6f-4d5c-8b9a-0f1e2d3c4b5a"
-	const path = "/api/v2/issues/" + custodyTestIssue
+	const path = "/api/internal/issues/" + custodyTestIssue
 	st := taskCustodyTestStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
 		t.Fatal(err)
@@ -45,8 +45,8 @@ func TestAParentStartsNoWorkerForATaskBoundToItsChild(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch call := req.Method + " " + req.URL.Path; call {
-		case "GET /api/v2/openapi":
-			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+		case "GET /api/internal/openapi":
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 		case "POST " + path + "/tasks/" + local + "/take":
 			takes = append(takes, call)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: local, TeamRun: team, Attempt: localAttempt})
@@ -143,7 +143,7 @@ func TestTheRequiredPassClosesTheBoundChildOnce(t *testing.T) {
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+		case req.Method == http.MethodGet && req.URL.Path == "/api/internal/issues/"+child+"/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case req.Method == http.MethodGet && req.URL.Path == path+"/events" && req.URL.Query().Get("ids") == "9008":
 			_, _ = w.Write(pass)

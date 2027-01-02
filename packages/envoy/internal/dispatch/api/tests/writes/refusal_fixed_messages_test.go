@@ -62,7 +62,7 @@ type fixedMessageCase struct {
 }
 
 func fixedMessageRoutes() []core.ApiRouteForTest {
-	return api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{}))
+	return core.RoutesAndEntries(api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{})))
 }
 
 func fixedMessageCodeName(code apicode.Code) string { return cmp.Or(code.Name(), code.V1Name()) }

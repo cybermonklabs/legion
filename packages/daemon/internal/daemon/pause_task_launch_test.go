@@ -61,30 +61,35 @@ func (w *pauseTaskWork) launchOf(path string) (string, bool) {
 }
 
 func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
-	if w.closeIssue != "" && req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+w.closeIssue+"/tasks/build/release/close" {
+	if w.closeIssue != "" && req.Method == http.MethodPost && req.URL.Path == "/api/internal/issues/"+w.closeIssue+"/tasks/build/release" {
 		w.closeBackloggedGrant(rw, req)
 		return
 	}
-	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
-	issue, ours := w.launchOf(path)
+	path, ending := strings.CutSuffix(req.URL.Path, "/end")
+	read, public := strings.CutPrefix(path, "/api/v2")
+	issue, ours := w.launchOf(strings.TrimPrefix(read, "/api/internal"))
 	switch {
 	case !ours:
 		w.r.board.ServeHTTP(rw, req)
-	case execution && req.Method == http.MethodPut:
+	case ending && req.Method == http.MethodPost:
 		// The launch's execution report (dispatch.PutTaskLaunchExecution) asks no answer.
-		rw.WriteHeader(http.StatusNoContent)
-	case !execution && req.Method == http.MethodGet:
+		writeOutsideTaskTestJSON(w.r.t, rw, report.LaunchEndAnswer{})
+	case public && !ending && req.Method == http.MethodGet:
 		// The launch's eligibility read (dispatch.TaskLaunchEligible): the issue's team holds the task.
 		writeOutsideTaskTestJSON(w.r.t, rw, map[string]any{"eligible": true})
-	case !execution && req.Method == http.MethodPut:
-		var binding report.Binding
-		if err := json.NewDecoder(req.Body).Decode(&binding); err != nil {
+	case !public && !ending && req.Method == http.MethodPut:
+		var put report.LaunchInput
+		if err := json.NewDecoder(req.Body).Decode(&put); err != nil {
 			w.r.t.Errorf("decode the launch binding of %s: %v", issue, err)
 			rw.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if put.ExecutionModel != nil {
+			writeOutsideTaskTestJSON(w.r.t, rw, report.Confirmation{})
+			return
+		}
 		w.mu.Lock()
-		w.binding[issue] = append(w.binding[issue], binding)
+		w.binding[issue] = append(w.binding[issue], put.Binding)
 		w.mu.Unlock()
 		// The confirmation names the durable report route the daemon asked for (dispatch.ConfirmTaskLaunch).
 		writeOutsideTaskTestJSON(w.r.t, rw, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
@@ -96,12 +101,12 @@ func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 }
 
 func (w *pauseTaskWork) closeBackloggedGrant(rw http.ResponseWriter, req *http.Request) {
-	var input dispatch.TaskReleaseClose
+	var input report.TaskReleaseInput
 	err := json.NewDecoder(req.Body).Decode(&input)
 	board := w.r.board
 	board.mu.Lock()
 	snapshot := board.workflows[w.closeIssue]
-	if err != nil || len(snapshot.Tasks) != 1 || board.issues[w.closeIssue].status != "backlog" ||
+	if err != nil || input.State != "closed" || len(snapshot.Tasks) != 1 || board.issues[w.closeIssue].status != "backlog" ||
 		snapshot.Tasks[0].TeamRun != input.TeamRun || snapshot.Tasks[0].Attempt != input.Attempt {
 		board.mu.Unlock()
 		w.r.t.Errorf("close custody of %s: input %+v, error %v, want its exact backlogged task", w.closeIssue, input, err)
@@ -153,7 +158,7 @@ func (w *pauseTaskWork) give(issue string, role claim.Role) {
 			TeamRun: take.TeamRun, TeamProject: r.cfg.Project, PlanID: "selected-" + issue, Current: true}},
 	})
 	w.mu.Lock()
-	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
+	w.runs[taskFakeRun(issue, attempt)] = issue
 	w.mu.Unlock()
 }
 

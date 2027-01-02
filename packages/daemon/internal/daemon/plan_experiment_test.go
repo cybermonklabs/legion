@@ -156,7 +156,7 @@ func TestAChildsPlanGivenBeforeItStartsYieldsToItsGroup(t *testing.T) {
 			}
 			var selected dispatch.WorkflowSnapshot
 			if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
-				dispatchCall(t, r.baseURL, http.MethodGet, "/api/v2/issues/"+child.Key+"/workflow", nil, &selected)
+				dispatchCall(t, r.baseURL, http.MethodGet, "/api/internal/issues/"+child.Key+"/workflow", nil, &selected)
 				return selected.Plan != nil && selected.Plan.Source == arm.source && selected.Plan.Group == arm.group
 			}) {
 				t.Fatalf("%s, drawn into %s with its owner's plan given before it started, runs the plan %+v; want a plan of the source %s and the group %s",
@@ -270,19 +270,23 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 			t.Parallel()
 			var writes atomic.Int64
 			work, client, snapshot := defaultIssueWithOwnerPlan(t, string(config.PlanGroupDefault), func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/plans/"+workflow.PlanID(custodyTestIssue, 1)) {
+				if r.Method != http.MethodPut || r.URL.Path != "/api/internal/issues/"+custodyTestIssue+"/plan" {
 					t.Errorf("the default steps of %s made %s %s", custodyTestIssue, r.Method, r.URL.Path)
 					http.NotFound(w, r)
 					return
 				}
-				var write dispatch.TaskPlanWrite
-				if err := json.NewDecoder(r.Body).Decode(&write); err != nil || write.Source != record.PlanSourceDefault || write.Group != string(config.PlanGroupDefault) ||
+				var write struct {
+					dispatch.TaskPlanWrite
+					ID string `json:"id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&write); err != nil || write.ID != workflow.PlanID(custodyTestIssue, 1) ||
+					write.Source != record.PlanSourceDefault || write.Group != string(config.PlanGroupDefault) ||
 					write.PassesOverVersion == nil || *write.PassesOverVersion != ownerPlanVersion {
-					t.Errorf("the default steps of %s wrote %+v (%v); want the source default, the group default and passes_over_version %d",
-						custodyTestIssue, write, err, ownerPlanVersion)
+					t.Errorf("the default steps of %s wrote %+v (%v); want the plan %s, the source default, the group default and passes_over_version %d",
+						custodyTestIssue, write, err, workflow.PlanID(custodyTestIssue, 1), ownerPlanVersion)
 				}
 				writes.Add(1)
-				arm.answer(w, write)
+				arm.answer(w, write.TaskPlanWrite)
 			})
 			defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}, {Name: "reviewer", Type: "review"}}
 			if err := work.applyTaskSnapshot(t.Context(), snapshot, client, defaults); (err != nil) != arm.failFirst {
@@ -581,7 +585,7 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 	var selected dispatch.WorkflowSnapshot
 	var started []string
 	testwait.Eventually(r.t, "Dispatch to start the first task of "+issue.key+"'s plan under its approved basis and Legion to launch its worker", func() bool {
-		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.key+"/workflow", nil, &selected)
+		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/internal/issues/"+issue.key+"/workflow", nil, &selected)
 		started = nil
 		for _, slot := range selected.Tasks {
 			if !slot.Cancelled && slot.ClosedAt == nil && (slot.LaunchReady || slot.Attempt != "") {

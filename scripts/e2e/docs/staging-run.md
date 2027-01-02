@@ -98,7 +98,7 @@ Keep the original records with the capture so the operator can check their authe
   Record `readAt` when the response arrives.
   Start paging at the baseline, retain the two query parameters `after` and `limit`, and include the first response shorter than its limit.
   Use `limit=1` while approaching a workflow read that needs the next event, so a later event cannot delay capture of the earlier revision.
-  Take the raw `GET /api/v2/issues/{key}/workflow` snapshot after the version 1 page containing its `revision` has arrived, then record the snapshot time.
+  Take the raw `GET /api/internal/issues/{key}/workflow` snapshot after the version 1 page containing its `revision` has arrived, then record the snapshot time.
   If another revision appears in the workflow response, capture that event and read the workflow again within the same phase.
 
 - For both original launches, match the launcher child, process identifier and `/proc` start ticks to the attempt, launch number, binding, generation and Pod UID.

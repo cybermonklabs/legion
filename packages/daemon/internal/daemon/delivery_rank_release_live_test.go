@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const admissionBlocksPath = "/api/v2/legion/admission-blocks"
-
 type rankStoredBlock struct {
 	Project    string     `json:"project"`
 	ObservedAt *time.Time `json:"observed_at"`
@@ -39,16 +37,13 @@ type rankStoredBlock struct {
 
 func (b *rankBoardRig) block(project string) rankStoredBlock {
 	var answer struct {
-		Projects []rankStoredBlock `json:"projects"`
+		Block *rankStoredBlock `json:"admission_block"`
 	}
-	dispatchCall(b.t, b.server.base, http.MethodGet, admissionBlocksPath, nil, &answer)
-	for _, block := range answer.Projects {
-		if block.Project == project {
-			return block
-		}
+	dispatchCall(b.t, b.server.base, http.MethodGet, "/api/internal/projects/"+project+"/work?include=admission_block", nil, &answer)
+	if answer.Block == nil || answer.Block.Project != project {
+		b.t.Fatalf("Dispatch answered no admission block of the configured project %s: %+v", project, answer.Block)
 	}
-	b.t.Fatalf("Dispatch omitted configured project %s: %+v", project, answer.Projects)
-	return rankStoredBlock{}
+	return *answer.Block
 }
 
 func (r *rankProject) stored(what string, want func(rankStoredBlock) bool) rankStoredBlock {

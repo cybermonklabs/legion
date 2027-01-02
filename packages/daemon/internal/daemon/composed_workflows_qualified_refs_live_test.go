@@ -863,9 +863,9 @@ func (q *qrefsRun) register(label string, team composedTeam, artifact string) qr
 		"grantId": grant, "issue": team.issue, "artifactId": artifact, "version": 1,
 	}, false)
 	var puts []proxyRecord
-	prefix := "/api/v2/issues/" + team.issue + "/plans/"
+	route := "/api/internal/issues/" + team.issue + "/plan"
 	for _, record := range q.f.proxy.since(q.t, mark) {
-		if record.Method == http.MethodPut && strings.HasPrefix(record.Route, prefix) {
+		if record.Method == http.MethodPut && record.Route == route {
 			puts = append(puts, record)
 		}
 	}
@@ -1375,7 +1375,7 @@ func (q *qrefsRun) fallbackChecks() {
 	})
 	reads := []qrefsRead{
 		// The paths that read the plan itself.
-		{"workflow", "/api/v2/issues/" + x + "/workflow", func(answer any) bool {
+		{"workflow", "/api/internal/issues/" + x + "/workflow", func(answer any) bool {
 			qualified := qrefsAt(answer, "plan", "tasks", "*", "qualified_needs", "*", "issue")
 			return qrefsNames(qrefsAt(answer, "plan", "tasks", "*", "needs", "*"), ref) && (len(qualified) == 0 || qrefsNames(qualified, z))
 		}},

@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "generation": {
+      "description": "For assigned: the RFC 3339 UTC timestamp, with up to nine fractional digits, of the watch record that moved the session onto this Sandbox.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "legacy_source_sandbox_uid": {
+      "description": "For assigned: the stopped source Sandbox UID of a legacy move. Only the configured central watch can set it.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "person": {
+      "description": "For assigned and consumed: the owner of the session, as the watch knows them. A legacy move needs the canonical full login.",
+      "type": "string"
+    },
+    "registration_proof": {
+      "description": "For reserved: the proof that the session's current Envoy registration returned to it. Send it in the request body only.",
+      "type": "string"
+    },
+    "sandbox_uid": {
+      "description": "The uid of the Sandbox that the session moves to.",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "reserved",
+        "assigned",
+        "consumed"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "sandbox_uid"
+  ],
+  "type": "object"
+}

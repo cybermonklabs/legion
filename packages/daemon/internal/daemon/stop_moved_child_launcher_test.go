@@ -444,7 +444,7 @@ func TestAnOutsideTeamKeepsItsOriginalAttemptOfAGrandchildsTaskThroughItsGrandpa
 		mu.Lock()
 		requests = append(requests, req.Method+" "+req.URL.Path)
 		mu.Unlock()
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+smlGrandchild+"/workflow" {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/internal/issues/"+smlGrandchild+"/workflow" {
 			_, _ = fmt.Fprint(w, source)
 			return
 		}
@@ -490,7 +490,7 @@ func TestAnOutsideTeamKeepsItsOriginalAttemptOfAGrandchildsTaskThroughItsGrandpa
 		t.Errorf("%s: the outside launch of %s's task is %+v (%v), want it as it was: %+v", stopped, smlGrandchild, after, err, launch)
 	}
 	for _, request := range seen {
-		if strings.HasSuffix(request, "/release/close") || strings.HasSuffix(request, "/release/open") {
+		if strings.HasSuffix(request, "/release") {
 			t.Errorf("%s: Dispatch received %q, want no release of %s's task from its outside team", stopped, request, smlGrandchild)
 		}
 	}
