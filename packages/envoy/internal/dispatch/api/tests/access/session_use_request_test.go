@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -553,7 +554,7 @@ func TestNoProofIsAcceptedWhileAnotherPersonsOlderTieStands(t *testing.T) {
 	}
 	release := sync.OnceFunc(func() { _ = hold.Rollback(context.Background()) })
 	defer release()
-	if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, store.SessionOwnerLock, apitest.BrokerTestPerson); err != nil {
+	if _, err := advisorystore.LockSessionOwners([]string{apitest.BrokerTestPerson}).Exec(t.Context(), hold); err != nil {
 		t.Fatalf("hold the lock that the new person's tie takes first: %v", err)
 	}
 	var held *httptest.ResponseRecorder

@@ -320,8 +320,8 @@ func (g *GateReader) readJoinedBaseTip(ctx context.Context, issue, repo, branch 
 
 // settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
 // pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs): those of a join
-// the gate never approved, and those the gate carried only while a check waited for its decider
-// (awaitsManualResults), which proves no joined input. It reads each input's passed commit against
+// the gate had not approved when it merged, and those the gate carried only while a check waited for
+// its decider (awaitsManualResults), which proves no joined input. It reads each input's passed commit against
 // the protected merge commit, the tree that landed, from the review base of that input's launch,
 // with the joined read the gate uses (joinedHeadContains), so it needs no forward-merge read. The
 // pull request's head is not enough: the landed tree can drop a file the head still holds. Only

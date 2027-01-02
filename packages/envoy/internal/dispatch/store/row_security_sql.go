@@ -318,7 +318,7 @@ var contentStampedLater = append(slices.Clone(retainedDocumentRevisionTables), "
 
 // RowSecurityContentSQL renders the functions and the triggers that fill the key columns.
 func RowSecurityContentSQL() (string, error) {
-	classes := contentSQLRegistry()
+	classes := contentFinalRegistry()
 	statements, err := rowSecuritySQL(classes, contentSQLTables(), contentStampedLater...)
 	if err != nil {
 		return "", err
