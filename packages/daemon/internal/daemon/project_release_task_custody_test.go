@@ -88,10 +88,10 @@ func newProjectReleaseCustodyFixture(t *testing.T, withPod, outage bool) *projec
 }
 
 func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r *http.Request) {
-	const issuePath = "/api/v2/issues/" + custodyTestIssue
+	const issuePath = "/api/internal/issues/" + custodyTestIssue
 	var answer any
 	switch r.Method + " " + r.URL.Path {
-	case "GET " + internalPath(issuePath) + "/workflow":
+	case "GET " + issuePath + "/workflow":
 		if f.outage {
 			http.Error(w, "the task custody service is unavailable", http.StatusServiceUnavailable)
 			return
@@ -102,11 +102,19 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 		}
 		answer = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 			Tasks: []dispatch.WorkflowTaskSlot{slot, {Key: "outside", TeamRun: "another-team", Attempt: "another-attempt"}}}
-	case "POST " + issuePath + "/tasks/build/release/close":
-		var closeBody dispatch.TaskReleaseClose
-		if err := json.NewDecoder(r.Body).Decode(&closeBody); err != nil || closeBody.TeamRun != f.launch.TeamRun ||
-			closeBody.Attempt != custodyTestAttempt || closeBody.ReleaseID == "" {
-			f.t.Errorf("close custody = %+v, %v", closeBody, err)
+	case "POST " + issuePath + "/tasks/build/release":
+		var release report.TaskReleaseInput
+		if err := json.NewDecoder(r.Body).Decode(&release); err != nil || release.TeamRun != f.launch.TeamRun || release.ReleaseID == "" {
+			f.t.Errorf("release custody = %+v, %v", release, err)
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		if release.State == report.TaskOpened {
+			f.openTask(w, r, release)
+			return
+		}
+		if release.State != report.TaskClosed || release.Attempt != custodyTestAttempt {
+			f.t.Errorf("close custody = %+v", release)
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
@@ -117,29 +125,9 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 			f.t.Error("the pod was deleted before its task closed")
 		}
 		f.closed.Store(true)
-		f.closeID.CompareAndSwap(nil, &closeBody.ReleaseID)
+		f.closeID.CompareAndSwap(nil, &release.ReleaseID)
 		answer = dispatch.TaskRelease{Task: "build", ReleaseID: *f.closeID.Load(), ClosedAt: &f.closeAt,
 			Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}}
-	case "POST " + issuePath + "/tasks/build/release/open":
-		var open dispatch.TaskReleaseOpen
-		wantEnded := []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1, BindingID: f.launch.BindingID}}
-		id := f.closeID.Load()
-		if err := json.NewDecoder(r.Body).Decode(&open); err != nil || id == nil || open.TeamRun != f.launch.TeamRun ||
-			open.ReleaseID != *id || !slices.Equal(open.Ended, wantEnded) {
-			f.t.Errorf("open custody = %+v, %v, without its exact close and launch", open, err)
-			w.WriteHeader(http.StatusConflict)
-			return
-		}
-		launch, found, err := f.store.LatestTaskLaunch(r.Context(), custodyTestIssue, "build", custodyTestAttempt)
-		if err != nil || !found || launch.EndedAt == nil || launch.BindingID != f.launch.BindingID {
-			f.t.Errorf("open before exact task end was durable: %+v, found %t, %v", launch, found, err)
-			w.WriteHeader(http.StatusConflict)
-			return
-		}
-		if f.opened.Swap(true) {
-			f.t.Error("opened the same project release twice")
-		}
-		answer = dispatch.TaskRelease{Task: "build", ReleaseID: *id}
 	case "PUT " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1/execution":
 		var execution report.LaunchExecution
 		if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || f.opened.Load() || execution.TeamRun != f.launch.TeamRun ||
@@ -163,6 +151,28 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 		return
 	}
 	if err := json.NewEncoder(w).Encode(answer); err != nil {
+		f.t.Error(err)
+	}
+}
+
+func (f *projectReleaseCustodyFixture) openTask(w http.ResponseWriter, r *http.Request, open report.TaskReleaseInput) {
+	wantEnded := []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1, BindingID: f.launch.BindingID}}
+	id := f.closeID.Load()
+	if id == nil || open.ReleaseID != *id || !slices.Equal(open.Ended, wantEnded) {
+		f.t.Errorf("open custody = %+v, without its exact close and launch", open)
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	launch, found, err := f.store.LatestTaskLaunch(r.Context(), custodyTestIssue, "build", custodyTestAttempt)
+	if err != nil || !found || launch.EndedAt == nil || launch.BindingID != f.launch.BindingID {
+		f.t.Errorf("open before exact task end was durable: %+v, found %t, %v", launch, found, err)
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	if f.opened.Swap(true) {
+		f.t.Error("opened the same project release twice")
+	}
+	if err := json.NewEncoder(w).Encode(dispatch.TaskRelease{Task: "build", ReleaseID: *id}); err != nil {
 		f.t.Error(err)
 	}
 }

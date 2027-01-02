@@ -2036,7 +2036,7 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 		if !ok {
 			return errors.New("Dispatch client cannot write task launch execution")
 		}
-		if err := execution.PutTaskLaunchExecution(ctx, issue, ended.Attempt, ended.Number, written); err != nil {
+		if err := execution.PutTaskLaunchExecution(ctx, issue, ended.Attempt, uint64(ended.Number), written); err != nil {
 			return fmt.Errorf("record execution end for release %s attempt %s launch %d: %w", closed.ReleaseID, ended.Attempt, ended.Number, err)
 		}
 		return nil
@@ -2044,7 +2044,7 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 	proof := make([]dispatch.TaskLaunchEnd, 0, len(closed.Launches))
 	for i, ended := range slices.Concat(closed.Launches, closed.RetiredWithoutEnd) {
 		saved, err := w.bootStore.ReadTaskLaunch(ctx, claim.TaskLaunch{
-			Issue: issue, Task: closed.Task, Attempt: ended.Attempt, Launch: ended.Number,
+			Issue: issue, Task: closed.Task, Attempt: ended.Attempt, Launch: uint64(ended.Number),
 		}, team)
 		if err != nil {
 			return fmt.Errorf("read local process proof for release %s attempt %s launch %d: %w", closed.ReleaseID, ended.Attempt, ended.Number, err)
@@ -2075,8 +2075,7 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 			}
 		}
 		if i < len(closed.Launches) {
-			ended.BindingID = saved.BindingID
-			proof = append(proof, ended)
+			proof = append(proof, dispatch.TaskLaunchEnd{Attempt: ended.Attempt, Number: ended.Number, BindingID: saved.BindingID})
 		}
 	}
 	if !issueOpen {
