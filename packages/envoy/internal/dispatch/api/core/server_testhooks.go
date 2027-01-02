@@ -47,12 +47,19 @@ type TestHooks struct {
 	// ProcessID returns the process's serving registration ID, by which each process acknowledges
 	// the forget hook (HookForgetDatabase). nil acknowledges by the listener's backend PID, as the
 	// other hooks do (cmd/dispatch: processIDTestHook).
-	ProcessID              func() string
-	ListenerRosterUncached bool
+	ProcessID                 func() string
+	ListenerRosterUncached    bool
+	LensesOnConversationNodes bool
 }
 
 // On is Enabled, for a file of both builds: the production build's TestHooks has no field.
 func (hooks TestHooks) On() bool { return hooks.Enabled }
+
+// OpensLensesOnConversationNodes is LensesOnConversationNodes, for a file of both builds: a test
+// server may invoke a lens on a requirement or a check of the conversation tree, which a server of
+// this release answers as an address of no node until every server of a rolling release reads whose
+// issue such a lens stands under.
+func (hooks TestHooks) OpensLensesOnConversationNodes() bool { return hooks.LensesOnConversationNodes }
 
 type serverTestHooks struct {
 	Fanout           *TestHookFanout    `json:"-" dispatch:"private"`

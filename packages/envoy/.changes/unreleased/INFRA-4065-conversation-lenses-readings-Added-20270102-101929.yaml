@@ -10,10 +10,11 @@ body: |-
   node with none, and a read with none, has no such
   member. GET /api/v2/issues/{key}/tree without a view lists `lenses` the same way on each node
   but a child issue, on every page and branch, with the node's address as each own lens's `on`,
-  and on its first page with no branch, cursor or comments_before the lenses on the issue. POST
-  /api/v2/issues/{key}/lenses and GET /api/v2/lenses also take
-  dispatch://requirement/<id> and dispatch://check/<id>, the address of a requirement or a check of
-  the issue's conversation tree.
+  and on its first page with no branch, cursor or comments_before the lenses on the issue. GET
+  /api/v2/lenses also takes dispatch://requirement/<id> and dispatch://check/<id>, the address of a
+  requirement or a check of the issue's conversation tree. POST /api/v2/issues/{key}/lenses answers
+  such an `on` with 404 NOT_FOUND, as before: a lens on a requirement or a check opens in the next
+  release.
 time: 2027-01-02T10:19:29Z
 custom:
   Issue: INFRA-4065
