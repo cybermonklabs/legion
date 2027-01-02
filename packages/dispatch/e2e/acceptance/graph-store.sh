@@ -13,7 +13,7 @@ Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/db FAKE_ENVOY_PORT=9023 \
        must name the database that server serves, on this machine, and FAKE_ENVOY_PORT the fake
        Envoy listener it delivers through. The server must have been started with a bus
        (DISPATCH_E2E_NATS_URLS, which e2e/run-server.sh hands the server as its NATS_URLS):
-       without one the publisher writes no delivered_to tuple and the delivery checks here
+       without one the publisher delivers nothing and the delivery checks here
        wait out their poll. The fake Envoy must hold that same bus, which the harness gives it
        from the same variable, to claim a role there, and the server must read the harness's
        fake broker, e2e/fake-broker.ts, to take the token of a session it proves a person's.)
@@ -327,6 +327,20 @@ want_status 200 G4 "read the page of the raw actor id '$raw_actor'"
 expect G4 "the raw actor id '$raw_actor' resolves to $person" "[\"$person_comment\"]" \
   --arg a "$person_comment" --arg b "$twin_comment_own" '[.items[].id | select(. == $a or . == $b)]'
 
+role_reached() {
+  printf '%s' "($1 && array['notifications.role.' || $2, 'notifications.role._.' || $2])"
+}
+deliveries_of() {
+  printf '%s' "(select r.addressee_kind as to_kind, r.addressee as to_id
+      from event_recipients r join event_delivery e on e.id = r.event_id
+      where r.comment_id = '$1' and case r.addressee_kind
+        when 'session' then 'notifications.agent.' || r.addressee = any(e.published_destinations)
+        when 'role' then $(role_reached e.published_destinations r.addressee) end
+    union
+    select 'session', btrim(d.session_id) from comment_deliveries d
+    where d.comment_id = '$1' and d.state in ('sent', 'queued') and btrim(coalesce(d.session_id, '')) <> '') reached"
+}
+
 comment G5 "a comment that reaches nobody" agent "A note nobody is told about."
 readonly quiet_comment="$comment"
 
@@ -336,26 +350,18 @@ want_status 200 G5 "route the issue to the session that claims no role"
 comment G5 "a comment on the routed issue" "person:$person" \
   "A note for whoever holds this issue's route."
 readonly loose_comment="$comment"
-settles G5 "the store holds one delivered_to tuple of it" 1 \
-  "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$loose_comment'
-     and kind = 'delivered_to' and to_kind = 'session' and to_id = '$loose_session' and asserted" \
-  "A zero here is the bus before it is the store: the publisher writes this tuple only for a
-     batch it delivered. Read the server's log for 'no NATS client' or 'jetstream not enabled',
+settles G5 "the records of its deliveries name that session" 1 \
+  "select count(*) from $(deliveries_of "$loose_comment")
+   where to_kind = 'session' and to_id = '$loose_session'" \
+  "A zero here is the bus before it is the store: the publisher names a session on the event only
+     for a batch it delivered. Read the server's log for 'no NATS client' or 'jetstream not enabled',
      and start the server with DISPATCH_E2E_NATS_URLS naming a bus that holds ENVOY_NOTIFICATIONS:
      natsd -envoy-stream once it logs that it provisioned the stream, or a shared listener's bus
      once that listener's /readyz answers 200"
-want_value G5 "the comment that reached nobody has no delivered_to tuple" 0 \
-  "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$quiet_comment'
-     and kind = 'delivered_to'"
+want_value G5 "the comment that reached nobody has no delivery" 0 \
+  "select count(*) from $(deliveries_of "$quiet_comment")"
 want_value G5 "the delivery reached that session alone" 1 \
-  "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$loose_comment'
-     and kind = 'delivered_to'"
-want_value G5 "the tuple's time and causing write are the record's" "true|true" \
-  "select (t.at >= c.created_at)::text || '|' || (t.source_event = e.id)::text
-   from graph_tuples t
-   join comments c on c.id::text = t.from_id
-   join events e on e.type = 'comment.created' and e.payload->>'id' = c.id::text
-   where t.from_kind = 'comment' and t.from_id = '$loose_comment' and t.kind = 'delivered_to'"
+  "select count(*) from $(deliveries_of "$loose_comment")"
 
 comment G5 "a comment mentioning a session that claimed no role" agent \
   "A mention for a session with no role." "session:$mentioned_session"
@@ -372,9 +378,9 @@ want_value G5 "its page hangs under the session" 1 \
 want_value G5 "a session that claimed no role is part_of no role" 0 \
   "select count(*) from graph_tuples where from_kind = 'session' and from_id = '$mentioned_session'
      and kind = 'part_of'"
-want_value G5 "the mention's delivery is a delivered_to tuple into that session" 1 \
-  "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$mention_comment'
-     and kind = 'delivered_to' and to_kind = 'session' and to_id = '$mentioned_session' and asserted"
+want_value G5 "the mention's event holds the row of that session" 1 \
+  "select count(*) from event_recipients where comment_id = '$mention_comment'
+     and addressee_kind = 'session' and addressee = '$mentioned_session'"
 
 comment G5 "a comment mentioning a session the listener holds stopped" "person:$person" \
   "A mention for a session that is not running." "session:$stopped_session"
@@ -382,9 +388,9 @@ readonly queued_comment="$comment"
 settles G5 "the mention's attempt settles queued against the stopped session" "queued|$stopped_session" \
   "select coalesce(max(state || '|' || coalesce(session_id, '')), 'none') from comment_deliveries
    where comment_id = '$queued_comment'"
-settles G5 "the comment states one delivered_to tuple into the stopped session" 1 \
-  "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$queued_comment'
-     and kind = 'delivered_to' and to_kind = 'session' and to_id = '$stopped_session' and asserted"
+want_value G5 "the comment's event holds the row of the stopped session" 1 \
+  "select count(*) from event_recipients where comment_id = '$queued_comment'
+     and addressee_kind = 'session' and addressee = '$stopped_session'"
 want_value G5 "the stopped session is a node" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$stopped_session' and state = 'live'"
 request "person:$person" GET "/api/v2/nodes?person=$(q "$person")"
@@ -479,17 +485,8 @@ comment G8 "a comment mentioning a session the listener does not hold" agent \
 readonly failed_comment="$comment"
 settles G8 "the attempt settles failed" "failed" \
   "select coalesce(max(state), 'none') from comment_deliveries where comment_id = '$failed_comment'"
-want_value G8 "a failed attempt earns no tuple" 0 \
-  "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$failed_comment'
-     and kind = 'delivered_to' and to_id = '$dead_session'"
-want_value G8 "no delivered_to tuple stands on an attempt the listener did not take" 0 \
-  "select count(*) from graph_tuples t
-   where t.kind = 'delivered_to' and t.to_kind = 'session'
-     and exists (select 1 from comment_deliveries d
-                 where d.comment_id::text = t.from_id and d.session_id = t.to_id)
-     and not exists (select 1 from comment_deliveries d
-                     where d.comment_id::text = t.from_id and d.session_id = t.to_id
-                       and d.state in ('sent', 'queued'))"
+want_value G8 "a failed attempt is no delivery" 0 \
+  "select count(*) from $(deliveries_of "$failed_comment") where to_id = '$dead_session'"
 want_value G8 "a failed attempt earns no node" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$dead_session'"
 
@@ -506,12 +503,10 @@ readonly role_route_event="$answer"
 comment G9 "a comment on the issue the role holds" "person:$person" \
   "A note for whoever holds $role."
 readonly role_comment="$comment"
-settles G9 "the delivery ends at the role node" "role|$role" \
-  "select coalesce(max(to_kind || '|' || to_id), 'none') from graph_tuples
-   where from_kind = 'comment' and from_id = '$role_comment' and kind = 'delivered_to'"
-want_value G9 "the delivery reached no person and no session" 1 \
-  "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$role_comment'
-     and kind = 'delivered_to'"
+settles G9 "the delivery ends at the role" "role|$role" \
+  "select coalesce(max(to_kind || '|' || to_id), 'none') from $(deliveries_of "$role_comment")"
+want_value G9 "the delivery reached no session beside the role" 1 \
+  "select count(*) from $(deliveries_of "$role_comment")"
 want_value G9 "the role is held by the session the claim names, from the write that routed the issue" \
   "true|session|$holder_session|$role_route_event" \
   "select string_agg(asserted || '|' || to_kind || '|' || to_id || '|' || source_event, ' ' order by seq)
@@ -544,9 +539,8 @@ claim_role G9 "$second_holder_session" "$holder_session"
 comment G9 "a comment the role's second holder is forwarded" "person:$person" \
   "Another note for whoever holds $role."
 readonly second_role_comment="$comment"
-settles G9 "the second delivery ends at the role node" "role|$role" \
-  "select coalesce(max(to_kind || '|' || to_id), 'none') from graph_tuples
-   where from_kind = 'comment' and from_id = '$second_role_comment' and kind = 'delivered_to'"
+settles G9 "the second delivery ends at the role" "role|$role" \
+  "select coalesce(max(to_kind || '|' || to_id), 'none') from $(deliveries_of "$second_role_comment")"
 query G9 "read the second comment's event" \
   "select coalesce(max(id), 0) from events where type = 'comment.created' and payload->>'id' = '$second_role_comment'"
 readonly second_role_event="$answer"
@@ -592,9 +586,6 @@ query G10 "read the message's event" \
 readonly message_event="$answer"
 [[ "$message_event" != 0 ]] || fail G10 "read the message's event" "no comment.created event names $message"
 pass G10 "posted message $message (event $message_event) on $message_key, routed by event $route_event"
-role_reached() {
-  printf '%s' "($1 && array['notifications.role.' || $2, 'notifications.role._.' || $2])"
-}
 settles G10 "the outbox delivered the message to the role" "true" \
   "select coalesce((select (published_at is not null
                             and $(role_reached published_destinations "'$message_role'"))::text
@@ -616,8 +607,8 @@ want_value G10 "the message is one node, a comment of $project, live, made by it
   "comment|$project|-|live|$message_event" \
   "select string_agg(concat_ws('|', kind, project_key, coalesce(array_to_string(parties, ' '), '-'), state, source_event), ' ')
    from graph_nodes where id = '$message'"
-want_value G10 "the message's event caused its node, the node's visibility, state and project, its author and its delivery, and nothing else (the route's caused $route_caused tuple(s))" \
-  "1|0|authored_by person:$person delivered_to role:$message_role project value:$project state value:live visibility value:project" \
+want_value G10 "the message's event caused its node, the node's visibility, state and project and its author, and nothing else (the route's caused $route_caused tuple(s))" \
+  "1|0|authored_by person:$person project value:$project state value:live visibility value:project" \
   "select (select count(*) from graph_nodes where source_event = $message_event) || '|'
           || (select count(*) from graph_tuples where source_event = $message_event
                 and not (from_kind = 'comment' and from_id = '$message' and asserted)) || '|'
@@ -681,9 +672,8 @@ want_value G12 "the failed attempt earns its session no node before the answer" 
 query G12 "read the failed attempt's number" \
   "select max(attempt) from comment_deliveries where comment_id = '$unanswered_comment'"
 readonly answered_attempt="$answer"
-want_value G12 "the failed attempt earns no tuple" 0 \
-  "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$unanswered_comment'
-     and kind = 'delivered_to'"
+want_value G12 "the failed attempt is no delivery" 0 \
+  "select count(*) from $(deliveries_of "$unanswered_comment") where to_kind = 'session'"
 send POST "/api/v1/comments/$unanswered_comment/reply" \
   "$(jq -cn --arg s "$answering_session" --argjson a "$answered_attempt" \
     '{body: "The answer to a mention the listener never carried.", attempt: $a, actor: {kind: "session", id: $s}}')"
@@ -702,11 +692,8 @@ want_value G12 "the reply is authored by the answering session, under the commen
   "session|$answering_session|$reply_event" \
   "select string_agg(to_kind || '|' || to_id || '|' || source_event, ' ') from graph_tuples
    where from_kind = 'comment' and from_id = '$reply' and kind = 'authored_by'"
-want_value G12 "the answer states the comment delivered to the answering session, by that session under its comment.answered event" \
-  "session|$answering_session|$reply_event" \
-  "select string_agg(($tuple_writer->>'kind') || '|' || ($tuple_writer->>'id') || '|' || source_event, ' ') from graph_tuples t
-   where from_kind = 'comment' and from_id = '$unanswered_comment' and kind = 'delivered_to'
-     and to_kind = 'session' and to_id = '$answering_session' and asserted"
+want_value G12 "the answer makes the attempt a delivery to the answering session" "session|$answering_session" \
+  "select string_agg(to_kind || '|' || to_id, ' ') from $(deliveries_of "$unanswered_comment") where to_kind = 'session'"
 
 bun "$broker_session" mint "$work/broker.key" "$proved_session" "$person" "$project" \
   >"$work/broker.token" 2>"$work/curl" ||
@@ -783,37 +770,6 @@ tuples_carry G14 "every authored_by tuple of this run carries its comment's auth
    left join events e on e.id = t.source_event and e.type = stored.kind
      and e.payload->>'id' = t.from_id and e.actor = c.author
    where t.kind = 'authored_by' and $run_nodes"
-tuples_carry G14 "every delivered_to tuple of this run carries the outbox's writer or the answering session, and the event that delivered it" \
-  "select format('comment:%s delivered_to %s:%s', t.from_id, t.to_kind, t.to_id) as tuple,
-          t.who, t.source_event, t.at,
-          case when pair.answer then e.actor else '$outbox_writer'::jsonb end as want_who,
-          coalesce(pair.outbox or pair.answer, false) as caused,
-          'a comment.* event of the comment published to that ' || t.to_kind
-            || ', the receipt of an attempt the listener took against that session, or the'
-            || ' comment.answered event of an answer to an attempt of that session it had not taken' as cause,
-          t.at >= greatest(c.created_at, e.created_at) as timely,
-          'no earlier than ' || greatest(c.created_at, e.created_at)::text as when_want
-   from graph_tuples t
-   join comments c on c.id::text = t.from_id
-   left join event_delivery e on e.id = t.source_event
-   cross join lateral (select
-     (e.type like 'comment.%' and e.payload->>'id' = t.from_id
-      and case t.to_kind when 'session' then 'notifications.agent.' || t.to_id = any(e.published_destinations)
-          when 'role' then $(role_reached e.published_destinations t.to_id) end)
-     or (t.to_kind = 'session' and e.payload->>'comment_id' = t.from_id and $(taken_receipt e t.to_id))
-       as outbox,
-     e.type = 'comment.answered' and t.to_kind = 'session' and e.actor->>'kind' = 'session'
-       and exists (select 1 from comment_deliveries d
-                   where d.comment_id::text = t.from_id and d.reply_id::text = e.payload->>'id'
-                     and d.session_id = e.actor->>'id' and btrim(d.session_id) = t.to_id
-                     and not exists (select 1 from events r
-                                     where r.type = 'comment.delivery' and r.id < e.id
-                                       and r.payload->>'comment_id' = t.from_id
-                                       and r.payload->>'target' = d.target
-                                       and r.payload->>'attempt' = d.attempt::text
-                                       and r.payload->>'state' in ('sent', 'queued')))
-       as answer) pair
-   where t.kind = 'delivered_to' and $run_nodes"
 tuples_carry G14 "every part_of tuple of this run's sessions and pages carries the outbox's writer and the event that recorded it" \
   "select format('%s:%s part_of %s:%s%s', t.from_kind, t.from_id, t.to_kind, t.to_id,
                  case when t.asserted then '' else ' (retracted)' end) as tuple,
@@ -922,6 +878,6 @@ want_value G14 "no tuple of a kind this driver holds no rule for stands on this 
   "select count(*) || coalesce(': ' || string_agg(distinct t.from_kind || ' ' || t.kind, ', '), '')
    from graph_tuples t
    where $run_nodes and t.from_kind <> 'person'
-     and t.kind not in ('authored_by', 'delivered_to', 'part_of', 'held_by', 'alias_of', 'visibility', 'state', 'project')"
+     and t.kind not in ('authored_by', 'part_of', 'held_by', 'alias_of', 'visibility', 'state', 'project')"
 
 printf 'graph-store.sh: every check passed\n'
