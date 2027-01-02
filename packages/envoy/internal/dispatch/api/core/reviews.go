@@ -156,8 +156,15 @@ func QueueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 	if len(ids) == 0 {
 		return func() {}
 	}
+	approve := QueueApprovalsOf(ctx, b, ids, newest)
+	return func() { approve(artifacts) }
+}
+
+// QueueApprovalsOf is QueueApprovals for artifacts that the batch itself reads, by their ids. The function
+// that it returns gives those that were read their approvals.
+func QueueApprovalsOf(ctx context.Context, b *pgx.Batch, ids []string, newest func(*model.Artifact) int) func([]*model.Artifact) {
 	facts := QueueApprovalFacts(ctx, b, ids, latestReviewsStatement, openApprovalAsksStatement, openApprovalAsksAtCutStatement)
-	return func() {
+	return func(artifacts []*model.Artifact) {
 		for _, artifact := range artifacts {
 			if artifact.Kind != "doc" {
 				continue

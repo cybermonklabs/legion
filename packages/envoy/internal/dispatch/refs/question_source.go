@@ -68,7 +68,7 @@ func (m QuestionMapMeta) HeldTo(viewer model.Viewer, kind string, scope ScopeMet
 func (m QuestionMapMeta) Sorted() []displaymodel.ReferenceQuestion {
 	questions := make([]displaymodel.ReferenceQuestion, 0, len(m.Questions))
 	for block, ask := range m.Questions {
-		questions = append(questions, displaymodel.ReferenceQuestion{BlockID: block, Ask: ask.ID, Reference: AskRef(ask)})
+		questions = append(questions, questionOf(block, ask))
 	}
 	slices.SortFunc(questions, func(left, right displaymodel.ReferenceQuestion) int {
 		return strings.Compare(left.BlockID, right.BlockID)
