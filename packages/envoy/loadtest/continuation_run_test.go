@@ -289,11 +289,15 @@ func continuationPGBin() (string, error) {
 	if !ok {
 		return "/usr/lib/postgresql/18/bin", nil
 	}
+	path := filepath.FromSlash(value)
 	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
-	if root == "" || !filepath.IsLocal(filepath.FromSlash(value)) {
+	if root == "" && filepath.IsAbs(path) {
+		return filepath.Dir(path), nil
+	}
+	if root == "" || !filepath.IsLocal(path) {
 		return "", fmt.Errorf("%s=%q names no file of the test's runfiles", continuationPGBinEnv, value)
 	}
-	return filepath.Dir(filepath.Join(root, filepath.FromSlash(value))), nil
+	return filepath.Dir(filepath.Join(root, path)), nil
 }
 
 func TestContinuationPGBinTakesARunfilesPathUnderBazelAndAnAbsolutePathOutsideIt(t *testing.T) {
