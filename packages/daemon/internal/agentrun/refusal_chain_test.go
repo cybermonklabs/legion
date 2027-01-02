@@ -107,6 +107,7 @@ func TestARefusalGoesDownTheChainOfOhMyPi(t *testing.T) {
 	for name, tc := range map[string]struct {
 		model, next   string
 		answer        modelfake.Turn
+		triesAgain    bool
 		first, second []string
 	}{
 		"Anthropic refuses": {
@@ -121,6 +122,18 @@ func TestARefusalGoesDownTheChainOfOhMyPi(t *testing.T) {
 			model: sol, next: opus, answer: modelfake.Turn{Stop: "cyber_policy"},
 			first: []string{sol, opus}, second: []string{sol, opus},
 		},
+		"Anthropic refuses after words": {
+			model: opus, next: sol, answer: modelfake.Turn{Text: "First,", Stop: "refusal"}, triesAgain: true,
+			first: []string{opus, sol}, second: []string{sol},
+		},
+		"OpenAI refuses after words": {
+			model: sol, next: opus, answer: modelfake.Turn{Text: "First,", Stop: "cyber_policy"}, triesAgain: true,
+			first: []string{sol, opus}, second: []string{opus},
+		},
+		"OpenAI's filter stops the words": {
+			model: sol, next: opus, answer: modelfake.Turn{Text: "First,", Stop: "content_filter"}, triesAgain: true,
+			first: []string{sol, opus}, second: []string{opus},
+		},
 		"a rate limit": {
 			model: opus, next: sol, answer: modelfake.Turn{Status: 429, ErrorBody: limit},
 			first: []string{opus, sol}, second: []string{sol},
@@ -132,6 +145,12 @@ func TestARefusalGoesDownTheChainOfOhMyPi(t *testing.T) {
 				asked, ends := r.work(t, fmt.Sprintf("Do step %d.", i+1))
 				if !slices.Equal(asked, want) {
 					t.Errorf("step %d asked %q, want %q", i+1, asked, want)
+				}
+				if i == 0 && tc.triesAgain && len(ends) > 1 {
+					if first := ends[0]; first.Reason != launcherwire.EndReasonFailed || first.Error.Code != "model_refused" {
+						t.Errorf("step %d ended %+v first, want a refusal", i+1, first)
+					}
+					ends = ends[1:]
 				}
 				if len(ends) != 1 || ends[0].Reason != launcherwire.EndReasonCompleted {
 					t.Errorf("step %d ended %+v, want one completed turn", i+1, ends)
