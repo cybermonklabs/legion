@@ -30,7 +30,7 @@ func TestStepListReadsOneBoundedPage(t *testing.T) {
 		query        url.Values
 		nextPageLine string
 	}{
-		{"by default", nil, 50, 0, url.Values{"limit": {"50"}}, "Next page: offset 2."},
+		{"by default", nil, 50, 0, url.Values{"limit": {"50"}, "offset": {"0"}}, "Next page: offset 2."},
 		{"from a given page", []string{"--limit", "2", "--offset", "1"}, 2, 1, url.Values{"limit": {"2"}, "offset": {"1"}}, "Next page: offset 3."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

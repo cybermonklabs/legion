@@ -1,78 +1,24 @@
 package projectcmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
-	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/wholelist"
 )
 
-type stepTask struct {
-	Task    string        `json:"task"`
-	Needs   *[]string     `json:"needs"`
-	Planned []plannedStep `json:"planned"`
-	Steps   []stepRecord  `json:"steps"`
-	raw     json.RawMessage
-}
-
-func (t *stepTask) UnmarshalJSON(b []byte) error {
-	type plain struct {
-		Task    string        `json:"task"`
-		Needs   *[]string     `json:"needs"`
-		Planned []plannedStep `json:"planned"`
-		Steps   []stepRecord  `json:"steps"`
-	}
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*t = stepTask{Task: p.Task, Needs: p.Needs, Planned: p.Planned, Steps: p.Steps, raw: bytes.Clone(b)}
-	return nil
-}
-
-type plannedStep struct {
-	Step  int    `json:"step"`
-	Name  string `json:"name"`
-	State string `json:"state"`
-}
-
-type stepRecord struct {
-	Task        *string       `json:"task"`
-	Step        int           `json:"step"`
-	Kind        string        `json:"kind"`
-	Role        *string       `json:"role"`
-	Type        *string       `json:"type"`
-	Attempt     int           `json:"attempt"`
-	Agent       *string       `json:"agent"`
-	Model       *string       `json:"model"`
-	StartedAt   *string       `json:"started_at"`
-	EndedAt     *string       `json:"ended_at"`
-	Result      *string       `json:"result"`
-	SetModel    *string       `json:"set_model"`
-	Answers     *[]stepAnswer `json:"answers"`
-	Profile     *string       `json:"profile"`
-	Repo        *string       `json:"repo"`
-	PullRequest *int64        `json:"pull_request"`
-	StartCommit *string       `json:"start_commit"`
-	EndCommit   *string       `json:"end_commit"`
-	FixCheck    *string       `json:"fix_check"`
-	Generation  int64         `json:"generation"`
-	Experiment  *string       `json:"experiment"`
-	Variant     *string       `json:"variant"`
-}
-
-type stepAnswer struct {
-	Model string `json:"model"`
-	Calls int64  `json:"calls"`
+type stepRow struct {
+	task legion.StepTask
+	raw  json.RawMessage
 }
 
 func runStepList(ctx context.Context, x dispatchcli.Exec, _ []string) error {
@@ -81,21 +27,43 @@ func runStepList(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if err != nil {
 		return err
 	}
+	all, err := projectWantsAll(x)
+	if err != nil {
+		return err
+	}
+	page, err := projectPageQuery(x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
-		return readsDryRun(x, readsInput{"issue", readsIssueName(ref)})
+		inputs := []readsInput{{"issue", readsIssueName(ref)}}
+		for _, arg := range projectGivenArgs(x, "limit", "offset", "all") {
+			inputs = append(inputs, readsInput{arg.name, arg.value})
+		}
+		return readsDryRun(x, inputs...)
 	}
 	key, err := readsIssueKey(ctx, x, ref)
 	if err != nil {
 		return err
 	}
 	path := map[string]string{"key": key}
-	read := func(ctx context.Context, limit, offset int) (wholelist.Page[stepTask], error) {
-		q := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}
-		var page wholelist.Page[stepTask]
-		_, err := x.Step(ctx, "list-step-task", dispatchcli.StepInput{Path: path, Query: q}, &page)
-		return page, err
+	var rows []stepRow
+	total, next := 0, ""
+	if all {
+		read := func(ctx context.Context, limit, offset int) (wholelist.Page[stepRow], error) {
+			got, items, err := readStepTasks(ctx, x, path, dispatchwire.PageQuery{Limit: limit, Offset: offset})
+			return wholelist.Page[stepRow]{Items: items, Total: got.Total}, err
+		}
+		rows, err = wholelist.Read(ctx, read, func(row stepRow) string { return row.task.Task }, wholelist.Moved("/api/v2/issues/"+key+"/step-tasks"))
+		total = len(rows)
+	} else {
+		var answer legion.StepTasks[json.RawMessage]
+		answer, rows, err = readStepTasks(ctx, x, path, page)
+		if answer.Total != nil {
+			total = *answer.Total
+		}
+		next = projectNextPage(answer.Offset, len(rows), total)
 	}
-	tasks, err := wholelist.Read(ctx, read, func(t stepTask) string { return t.Task }, wholelist.Moved("/api/v2/issues/"+key+"/step-tasks"))
 	if err != nil {
 		return err
 	}
@@ -103,19 +71,37 @@ func runStepList(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 		Issue string            `json:"issue"`
 		Items []json.RawMessage `json:"items"`
 		Total int               `json:"total"`
-	}{Issue: key, Items: make([]json.RawMessage, 0, len(tasks)), Total: len(tasks)}
-	for _, task := range tasks {
-		out.Items = append(out.Items, task.raw)
+	}{Issue: key, Items: make([]json.RawMessage, 0, len(rows)), Total: total}
+	tasks := make([]legion.StepTask, 0, len(rows))
+	for _, row := range rows {
+		out.Items = append(out.Items, row.raw)
+		tasks = append(tasks, row.task)
 	}
 	body, err := json.Marshal(out)
 	if err != nil {
 		return err
 	}
-	return x.Print(clikit.List, body, formatSteps(key, tasks))
+	return x.Print(clikit.List, body, formatSteps(key, tasks, next))
 }
 
-func formatSteps(key string, tasks []stepTask) string {
-	var records []stepRecord
+func readStepTasks(ctx context.Context, x dispatchcli.Exec, path map[string]string, page dispatchwire.PageQuery) (legion.StepTasks[json.RawMessage], []stepRow, error) {
+	var answer legion.StepTasks[json.RawMessage]
+	if _, err := x.Step(ctx, "list-step-task", dispatchcli.StepInput{Path: path, Query: legion.StepTasksQuery{PageQuery: page}.Values()}, &answer); err != nil {
+		return answer, nil, err
+	}
+	rows := make([]stepRow, 0, len(answer.Items))
+	for _, item := range answer.Items {
+		row := stepRow{raw: item}
+		if err := json.Unmarshal(item, &row.task); err != nil {
+			return answer, nil, invalidAnswer("the step list")
+		}
+		rows = append(rows, row)
+	}
+	return answer, rows, nil
+}
+
+func formatSteps(key string, tasks []legion.StepTask, next string) string {
+	var records []legion.StepRun
 	var lines []string
 	for _, task := range tasks {
 		records = append(records, task.Steps...)
@@ -129,10 +115,10 @@ func formatSteps(key string, tasks []stepTask) string {
 	out := []string{fmt.Sprintf("%s: %d steps in %d tasks", key, len(records), len(tasks))}
 	out = append(out, stepVariantLines(records)...)
 	out = append(out, lines...)
-	return strings.Join(out, "\n") + "\n"
+	return strings.Join(out, "\n") + next + "\n"
 }
 
-func stepTaskLine(task stepTask) string {
+func stepTaskLine(task legion.StepTask) string {
 	needed := "-"
 	if task.Needs != nil {
 		needed = "[" + strings.Join(*task.Needs, ",") + "]"
@@ -144,7 +130,7 @@ func stepTaskLine(task stepTask) string {
 	return fmt.Sprintf("task %s needs %s: %s", task.Task, needed, strings.Join(states, ", "))
 }
 
-func stepVariantLines(records []stepRecord) []string {
+func stepVariantLines(records []legion.StepRun) []string {
 	if len(records) == 0 {
 		return nil
 	}
@@ -167,7 +153,7 @@ func orDash(value *string) string {
 	return *value
 }
 
-func stepLine(record stepRecord) string {
+func stepLine(record legion.StepRun) string {
 	words := []string{
 		orDash(record.Task), strconv.Itoa(record.Step), record.Kind, orDash(record.Role), orDash(record.Type),
 		"attempt", strconv.Itoa(record.Attempt), orDash(record.Agent), orDash(record.Model), orDash(record.StartedAt),
@@ -206,7 +192,7 @@ func stepCommit(commit *string) string {
 	return readsFirstUnits(*commit, 10)
 }
 
-func stepAnswered(record stepRecord) string {
+func stepAnswered(record legion.StepRun) string {
 	if record.EndedAt == nil {
 		return "running"
 	}

@@ -6,6 +6,7 @@ go_library(
         "handoff.go",
         "issue_state.go",
         "legion.go",
+        "steps.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/legion",
     visibility = ["//visibility:public"],
