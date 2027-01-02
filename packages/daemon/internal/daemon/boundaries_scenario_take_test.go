@@ -2,18 +2,26 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 type boundaryTeam struct {
@@ -28,7 +36,7 @@ type boundaryOutside struct {
 type boundaryState struct {
 	revision                              int64
 	project, parent, status               string
-	siblings                              []string
+	siblings, children                    []string
 	plan, planAttempt, planTeam, released string
 	planReady                             bool
 	attempts                              []string
@@ -36,7 +44,7 @@ type boundaryState struct {
 
 func (a boundaryState) same(b boundaryState) bool {
 	return a.revision == b.revision && a.project == b.project && a.parent == b.parent && a.status == b.status &&
-		slices.Equal(a.siblings, b.siblings) && a.plan == b.plan && a.planAttempt == b.planAttempt &&
+		slices.Equal(a.siblings, b.siblings) && slices.Equal(a.children, b.children) && a.plan == b.plan && a.planAttempt == b.planAttempt &&
 		a.planTeam == b.planTeam && a.released == b.released && a.planReady == b.planReady && slices.Equal(a.attempts, b.attempts)
 }
 
@@ -53,9 +61,18 @@ func (s *boundariesRun) takes(t *testing.T) {
 	revision := readTypedPlan(t, s.client, s.child).PlanTask.ReadinessRevision
 	bodies := []map[string]any{teams[0].take(revision, "planner"), teams[1].take(revision, "planner")}
 	codes, answers := outside.takeAtOnce(t, s.child, "@plan", bodies)
-	won, grant := requireOneBoundaryTakeHolds(t, teams, codes, answers)
+	won, grant, childRace := oneBoundaryTakeHolds(teams, codes, answers, s.child)
+	root := s.rootRace(t, outside, teams)
+	for _, failure := range []string{childRace, root.failure} {
+		if failure != "" {
+			t.Error(failure)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
 	holder, next := teams[won], teams[1-won]
-	s.requireGrantKeepsWork(t, before, holder, grant)
+	s.requireGrantKeepsWork(t, s.child, "@plan", before, holder, grant)
 
 	closed := outside.want(t, holder.name+" closes its plan grant", http.MethodPost, "/api/v2/issues/"+s.child+"/tasks/@plan/release/close",
 		map[string]any{"team_run": holder.run, "attempt": grant.Attempt}, http.StatusOK)
@@ -125,6 +142,7 @@ func (s *boundariesRun) takes(t *testing.T) {
 		after.status != before.status || !slices.Equal(after.siblings, before.siblings) || after.plan != before.plan {
 		t.Fatalf("%s is not unheld work with its links after both grants were released: %+v, was %+v", s.child, after, before)
 	}
+	s.finishRootRace(t, outside, teams, root)
 }
 
 func (s *boundariesRun) outsideDaemon(t *testing.T) boundaryOutside {
@@ -238,48 +256,50 @@ type boundaryGrant struct {
 	TeamRun string `json:"team_run"`
 }
 
-func requireOneBoundaryTakeHolds(t *testing.T, teams []boundaryTeam, codes []int, answers [][]byte) (int, boundaryGrant) {
-	t.Helper()
+func oneBoundaryTakeHolds(teams []boundaryTeam, codes []int, answers [][]byte, issue string) (int, boundaryGrant, string) {
 	winner := -1
 	for i, code := range codes {
 		if code == http.StatusOK {
 			if winner >= 0 {
-				t.Fatalf("both %s and %s took the task: %s and %s", teams[winner].name, teams[i].name, answers[winner], answers[i])
+				return -1, boundaryGrant{}, fmt.Sprintf("both %s and %s took the task: %s and %s (the work of %s)", teams[winner].name, teams[i].name, answers[winner], answers[i], issue)
 			}
 			winner = i
 		}
 	}
 	if winner < 0 {
-		t.Fatalf("no racing take holds the task: the takes answered %v", codes)
+		return -1, boundaryGrant{}, fmt.Sprintf("no racing take holds the task: the takes answered %v (the work of %s)", codes, issue)
 	}
 	var grant boundaryGrant
 	if err := json.Unmarshal(answers[winner], &grant); err != nil || grant.Attempt == "" || grant.TeamRun != teams[winner].run {
-		t.Fatalf("the take of %s answered %s (%v), want an attempt for its team run %s", teams[winner].name, answers[winner], err, teams[winner].run)
+		return -1, boundaryGrant{}, fmt.Sprintf("the take of %s answered %s (%v), want an attempt for its team run %s (the work of %s)", teams[winner].name, answers[winner], err, teams[winner].run, issue)
 	}
 	for i, code := range codes {
-		if i == winner {
-			continue
-		}
-		if code != http.StatusConflict || !strings.Contains(string(answers[i]), "held by team run "+grant.TeamRun) {
-			t.Fatalf("the losing take of %s answered %d %s, want 409 naming the holder's team run %s", teams[i].name, code, answerNote(answers[i]), grant.TeamRun)
+		if i != winner && (code != http.StatusConflict || !strings.Contains(string(answers[i]), "held by team run "+grant.TeamRun)) {
+			return -1, boundaryGrant{}, fmt.Sprintf("the losing take of %s answered %d %s, want 409 naming the holder's team run %s (the work of %s)", teams[i].name, code, answerNote(answers[i]), grant.TeamRun, issue)
 		}
 	}
-	return winner, grant
+	return winner, grant, ""
 }
 
-func (s *boundariesRun) requireGrantKeepsWork(t *testing.T, before boundaryState, holder boundaryTeam, grant boundaryGrant) {
+func (s *boundariesRun) requireGrantKeepsWork(t *testing.T, key, task string, before boundaryState, holder boundaryTeam, grant boundaryGrant) {
 	t.Helper()
-	after := s.boundaryStateOf(t, s.child)
-	if after.project != before.project || after.parent != before.parent || after.status != before.status ||
-		!slices.Equal(after.siblings, before.siblings) || after.plan != before.plan ||
-		after.planAttempt != grant.Attempt || after.planTeam != holder.run || len(after.attempts) != len(before.attempts)+1 {
-		t.Fatalf("the grant of %s changed the work it took: %+v, was %+v, grant %+v", holder.name, after, before, grant)
+	after := s.boundaryStateOf(t, key)
+	custodyKept := after.plan == before.plan
+	if task == "@plan" {
+		custodyKept = custodyKept && after.planAttempt == grant.Attempt && after.planTeam == holder.run
+	} else {
+		custodyKept = custodyKept && after.planAttempt == before.planAttempt && after.planTeam == before.planTeam
 	}
-	view := readTypedPlan(t, s.client, s.child)
+	if after.project != before.project || after.parent != before.parent || after.status != before.status ||
+		!slices.Equal(after.siblings, before.siblings) || !slices.Equal(after.children, before.children) || !custodyKept ||
+		len(after.attempts) != len(before.attempts)+1 {
+		t.Fatalf("the grant of %s changed the work of %s it took: %+v, was %+v, grant %+v", holder.name, key, after, before, grant)
+	}
+	view := readTypedPlan(t, s.client, key)
 	attempt, found := taskAttemptOf(view, grant.Attempt)
-	if !found || view.Issue != s.child || view.Project != s.project || !attempt.Current || attempt.TaskKey != "@plan" ||
+	if !found || view.Issue != key || view.Project != s.project || !attempt.Current || attempt.TaskKey != task ||
 		attempt.TeamProject != s.other || attempt.TeamIssue != holder.issue || attempt.TeamRun != holder.run {
-		t.Fatalf("%s's grant is not the original plan of %s held by %s of %s: %+v", holder.name, s.child, holder.issue, s.other, attempt)
+		t.Fatalf("%s's grant is not the original %s of %s held by %s of %s: %+v", holder.name, task, key, holder.issue, s.other, attempt)
 	}
 }
 
@@ -306,16 +326,166 @@ func (s *boundariesRun) boundaryStateOf(t *testing.T, key string) boundaryState 
 		Scan(&state.project, &state.parent, &state.status); err != nil {
 		t.Fatalf("read the links of %s: %v", key, err)
 	}
-	if state.parent == "" {
-		return state
+	children := func(parent string) []string {
+		rows, err := db.Query(t.Context(), `select key from issues where parent_key = $1 order by key`, parent)
+		if err != nil {
+			t.Fatalf("read the children of %s: %v", parent, err)
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the children of %s: %v", parent, err)
+		}
+		return keys
 	}
-	rows, err := db.Query(t.Context(), `select key from issues where parent_key = $1 order by key`, state.parent)
-	if err != nil {
-		t.Fatalf("read the children of %s: %v", state.parent, err)
-	}
-	state.siblings, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the children of %s: %v", state.parent, err)
+	state.children = children(key)
+	if state.parent != "" {
+		state.siblings = children(state.parent)
 	}
 	return state
+}
+
+type boundaryRoot struct {
+	failure       string
+	release       func()
+	artifact, key string
+	start, before boundaryState
+	bodies        []map[string]any
+	won           int
+	grant         boundaryGrant
+}
+
+const boundaryOutsideTask = "outside"
+
+func (s *boundariesRun) rootRace(t *testing.T, outside boundaryOutside, teams []boundaryTeam) boundaryRoot {
+	t.Helper()
+	root := boundaryRoot{start: s.boundaryStateOf(t, s.root)}
+	held := make(chan struct{})
+	hold := func(ctx context.Context, issue string) {
+		if issue != s.root {
+			return
+		}
+		select {
+		case <-held:
+		case <-ctx.Done():
+		}
+	}
+	var once sync.Once
+	root.release = func() {
+		once.Do(func() {
+			s.holdTaskRead.Store(nil)
+			close(held)
+		})
+	}
+	s.holdTaskRead.Store(&hold)
+	t.Cleanup(root.release)
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	status, answer := s.person(t, http.MethodPost, "/api/v1/issues/"+s.root+"/artifacts", map[string]string{"name": "outside-check.md",
+		"content": ":::plan_task{#" + boundaryOutsideTask + " role=\"tester\"}\nCheck the change from outside the project.\n:::\n"})
+	if status != http.StatusCreated || json.Unmarshal(answer, &uploaded) != nil || uploaded.Artifact.ID == "" {
+		t.Fatalf("upload the plan with one free task on %s: %d %s", s.root, status, answerNote(answer))
+	}
+	root.artifact = uploaded.Artifact.ID
+	status, answer = s.r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: s.architect.grant(), Issue: s.root, ArtifactID: root.artifact, Version: 1}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the architect of %s registers the plan with one free task: %d %s", s.root, status, answerNote(answer))
+	}
+	slot := boundaryRootSlot(t, readTypedPlan(t, s.client, s.root))
+	if !slot.Ready || slot.Attempt != "" || slot.TeamRun != "" {
+		t.Fatalf("the free task of %s is not unheld ready work while the daemon's reads of it wait: %+v", s.root, slot)
+	}
+	root.key, root.before = slot.Key, s.boundaryStateOf(t, s.root)
+	root.bodies = []map[string]any{teams[0].take(slot.ReadinessRevision, "tester"), teams[1].take(slot.ReadinessRevision, "tester")}
+	codes, answers := outside.takeAtOnce(t, s.root, url.PathEscape(root.key), root.bodies)
+	root.won, root.grant, root.failure = oneBoundaryTakeHolds(teams, codes, answers, s.root)
+	return root
+}
+
+func boundaryRootSlot(t *testing.T, view dispatch.WorkflowSnapshot) dispatch.WorkflowTaskSlot {
+	t.Helper()
+	for _, slot := range view.Tasks {
+		if slot.ID == boundaryOutsideTask {
+			return slot
+		}
+	}
+	t.Fatalf("%s holds no task %s: %+v", view.Issue, boundaryOutsideTask, view.Tasks)
+	return dispatch.WorkflowTaskSlot{}
+}
+
+func (s *boundariesRun) finishRootRace(t *testing.T, outside boundaryOutside, teams []boundaryTeam, root boundaryRoot) {
+	t.Helper()
+	holder, next := teams[root.won], teams[1-root.won]
+	task := "/api/v2/issues/" + s.root + "/tasks/" + url.PathEscape(root.key)
+	s.requireGrantKeepsWork(t, s.root, root.key, root.before, holder, root.grant)
+	if slot := boundaryRootSlot(t, readTypedPlan(t, s.client, s.root)); slot.Attempt != root.grant.Attempt || slot.TeamRun != holder.run {
+		t.Fatalf("the free task of %s is not held by the grant of %s: %+v, grant %+v", s.root, holder.name, slot, root.grant)
+	}
+	releaseTask := func(team boundaryTeam, attempt string) {
+		t.Helper()
+		closed := outside.want(t, team.name+" closes its grant of the free task", http.MethodPost, task+"/release/close",
+			map[string]any{"team_run": team.run, "attempt": attempt}, http.StatusOK)
+		var release struct {
+			ID string `json:"release_id"`
+		}
+		if err := json.Unmarshal(closed, &release); err != nil || release.ID == "" {
+			t.Fatalf("%s closed its grant of the free task with no release: %s (%v)", team.name, closed, err)
+		}
+		outside.want(t, team.name+" opens the released free task", http.MethodPost, task+"/release/open",
+			map[string]any{"team_run": team.run, "release_id": release.ID, "ended": []any{}}, http.StatusOK)
+	}
+	releaseTask(holder, root.grant.Attempt)
+	var replacement boundaryGrant
+	taken := outside.want(t, next.name+" takes the released free task", http.MethodPost, task+"/take",
+		next.take(boundaryRootSlot(t, readTypedPlan(t, s.client, s.root)).ReadinessRevision, "tester"), http.StatusOK)
+	if err := json.Unmarshal(taken, &replacement); err != nil || replacement.Attempt == "" || replacement.Attempt == root.grant.Attempt || replacement.TeamRun != next.run {
+		t.Fatalf("%s took the released free task as %s (%v), want a new attempt for its run %s", next.name, taken, err, next.run)
+	}
+	held := s.boundaryStateOf(t, s.root)
+	refused := func(what string, status int, answer []byte, text string) {
+		t.Helper()
+		if status != http.StatusConflict || !strings.Contains(string(answer), "RUN_REPORT_CONFLICT") || !strings.Contains(string(answer), text) {
+			t.Fatalf("the replaced holder %s of the free task: %s answered %d %s, want 409 RUN_REPORT_CONFLICT naming %q", holder.name, what, status, answerNote(answer), text)
+		}
+		if after := s.boundaryStateOf(t, s.root); !after.same(held) {
+			t.Fatalf("the refused request of the replaced holder (%s) changed %s: %+v, was %+v", what, s.root, after, held)
+		}
+	}
+	status, answer := outside.send(t, http.MethodPost, task+"/take", root.bodies[root.won])
+	refused("sends its winning take again", status, answer, "no longer current")
+	status, answer = outside.send(t, http.MethodPost, task+"/take",
+		holder.take(boundaryRootSlot(t, readTypedPlan(t, s.client, s.root)).ReadinessRevision, "tester"))
+	refused("takes the free task again", status, answer, "held by team run "+next.run)
+	releaseTask(next, replacement.Attempt)
+
+	var text struct {
+		Token string `json:"token"`
+	}
+	s.read(t, "/api/v1/artifacts/"+root.artifact+"/text?blocks=true", &text)
+	withdrawn := "The check from outside the project is withdrawn."
+	status, answer = s.person(t, http.MethodPost, "/api/v1/issues/"+s.root+"/artifacts", map[string]any{"name": "outside-check.md",
+		"content": withdrawn + "\n", "precondition": map[string]string{"document": text.Token}})
+	if status != http.StatusCreated {
+		t.Fatalf("upload the plan version without the free task on %s: %d %s", s.root, status, answerNote(answer))
+	}
+	status, answer = s.r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: s.architect.grant(), Issue: s.root, ArtifactID: root.artifact, Version: 2,
+		Cancellations: []report.PlanTaskCancellation{{Task: boundaryOutsideTask, Reason: withdrawn}}}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the architect of %s takes the free task back out: %d %s", s.root, status, answerNote(answer))
+	}
+	if slot := boundaryRootSlot(t, readTypedPlan(t, s.client, s.root)); !slot.Cancelled || slot.Attempt != "" || slot.TeamRun != "" {
+		t.Fatalf("the free task of %s is not cancelled and unheld after the architect took it out: %+v", s.root, slot)
+	}
+	root.release()
+	after := s.boundaryStateOf(t, s.root)
+	kept := slices.DeleteFunc(slices.Clone(after.attempts), func(id string) bool { return id == root.grant.Attempt || id == replacement.Attempt })
+	if after.project != root.start.project || after.parent != root.start.parent || after.status != root.start.status ||
+		!slices.Equal(after.children, root.start.children) || after.planAttempt != root.start.planAttempt || after.planTeam != root.start.planTeam ||
+		after.released != root.start.released || len(after.attempts) != len(root.start.attempts)+2 || !slices.Equal(kept, root.start.attempts) {
+		t.Fatalf("%s changed beyond the attempts of its free task: %+v, was %+v", s.root, after, root.start)
+	}
 }

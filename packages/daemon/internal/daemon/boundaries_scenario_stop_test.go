@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const boundariesStopWait = 20 * time.Second
+
 type boundariesHeldStart struct {
 	mu    sync.Mutex
 	issue string
@@ -97,7 +99,7 @@ func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 	if status, answer := s.person(t, http.MethodPatch, "/api/v1/issues/"+sibling.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}); status != http.StatusOK {
 		t.Fatalf("the person's todo of %s = %d %s, want 200", sibling.Key, status, answerNote(answer))
 	}
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the first start of the second child's architect queued and held", func() bool {
+	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "the first start of the second child's architect queued and held", func() bool {
 		_, held := hold.held()
 		return held
 	})
@@ -111,16 +113,16 @@ func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 	if status, answer := s.person(t, http.MethodPatch, "/api/v1/issues/"+s.root, map[string]any{"status": "backlog"}); status != http.StatusOK {
 		t.Fatalf("the person's move of %s to backlog = %d %s, want 200", s.root, status, answerNote(answer))
 	}
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(boundariesStopWait, 100*time.Millisecond, func() bool {
 		stops, releases := processEnds(r.rt, worker.token)
 		return stops+releases > 0
 	}) {
 		kept, _, err := r.st.ReadClaim(t.Context(), worker.token)
 		t.Fatalf("the launcher left the child's working agent %s running %s after the person moved %s to backlog: its claim is %s on %q with process %+v (%v)",
-			worker.token, stepRecordsWait, s.root, kept.State, kept.Session, kept.Locator, err)
+			worker.token, boundariesStopWait, s.root, kept.State, kept.Session, kept.Locator, err)
 	}
 	var ended supervise.Claim
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the ended worker's claim to settle queued", func() bool {
+	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "the ended worker's claim to settle queued", func() bool {
 		var err error
 		ended, _, err = r.st.ReadClaim(t.Context(), worker.token)
 		return err == nil && ended.State == supervise.StateQueued
@@ -138,14 +140,14 @@ func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 	hold.release()
 	s.resumeTheRoot(t)
 	var last string
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(boundariesStopWait, 100*time.Millisecond, func() bool {
 		var left bool
 		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from outbox where id = $1), coalesce((select last_error from outbox where id = $1), '')`, heldRow.ID).Scan(&left, &last); err != nil {
 			t.Fatalf("read the held first start row %d: %v", heldRow.ID, err)
 		}
 		return !left
 	}) {
-		t.Fatalf("the first start of %s queued in row %d before the root's backlog is still queued %s after its release and the root's todo (last error %q), want it finished", queued, heldRow.ID, stepRecordsWait, last)
+		t.Fatalf("the first start of %s queued in row %d before the root's backlog is still queued %s after its release and the root's todo (last error %q), want it finished", queued, heldRow.ID, boundariesStopWait, last)
 	}
 	if launches := launchesSince(r.rt, queued, 0); len(launches) != 0 {
 		t.Fatalf("the first start of %s, queued before the root's backlog, launched %+v after it; want it refused with no launch", queued, launches)
@@ -163,7 +165,7 @@ func (s *boundariesRun) resumeTheRoot(t *testing.T) {
 		t.Fatalf("the person's todo of %s = %d %s, want 200", s.root, status, answerNote(answer))
 	}
 	var launches []fake.Call
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the root's architect launched again after its todo", func() bool {
+	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "the root's architect launched again after its todo", func() bool {
 		launches = launchesSince(r.rt, s.architect.token, from)
 		return len(launches) != 0
 	})
@@ -222,7 +224,7 @@ func (s *boundariesRun) childTaskTurn(t *testing.T) (*stepClaimant, reportTaskId
 	}
 	var worker *stepClaimant
 	var brief shimwire.Prompt
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the brief of a task of the child", func() bool {
+	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "the brief of a task of the child", func() bool {
 		r.attach(role)
 		for token, c := range r.claims {
 			if c.issue != s.child || c.role != role || r.ended[token] {
@@ -238,7 +240,7 @@ func (s *boundariesRun) childTaskTurn(t *testing.T) (*stepClaimant, reportTaskId
 		return false
 	})
 	var identity reportTaskIdentity
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's launch of the child's task on "+worker.session, func() bool {
+	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "Dispatch's launch of the child's task on "+worker.session, func() bool {
 		for _, attempt := range readTypedPlan(t, s.client, s.child).Attempts {
 			for _, launch := range attempt.Launches {
 				if launch.Session == worker.session && launch.EndedAt == nil {

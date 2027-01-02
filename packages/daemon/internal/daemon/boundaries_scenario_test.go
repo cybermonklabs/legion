@@ -27,11 +27,20 @@ import (
 func TestATreeWithAnExistingChildKeepsItsBoundariesAcrossOneRun(t *testing.T) {
 	t.Parallel()
 	s := newBoundariesRun(t)
-	t.Run("the write routes of the tree", s.routes)
-	t.Run("outside takes of the root and the child", s.takes)
-	t.Run("the existing child is bound admitted and parked", s.bindAdmitAndPark)
-	t.Run("a person parks the root while the child works", s.parkTheRootUnderAWorkingChild)
-	t.Run("the unfinished child closes only as cancelled", s.closeUnfinishedChild)
+	for _, part := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"the write routes of the tree", s.routes},
+		{"outside takes of the root and the child", s.takes},
+		{"the existing child is bound admitted and parked", s.bindAdmitAndPark},
+		{"a person parks the root while the child works", s.parkTheRootUnderAWorkingChild},
+		{"the unfinished child closes only as cancelled", s.closeUnfinishedChild},
+	} {
+		if !t.Run(part.name, part.run) {
+			return
+		}
+	}
 }
 
 type boundariesRun struct {
