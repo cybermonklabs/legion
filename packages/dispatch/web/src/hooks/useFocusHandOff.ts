@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { causedByReader, focusNoScroll, ownStopOf } from "../components/focus-place";
-import { focusIsLoose, watchFocusLeaving } from "../features/shell/roving";
+import { focusIsLoose, watchFocusLeaving } from "../lib/roving";
 
 export function stopUnlessPressed(
   left: HTMLElement,

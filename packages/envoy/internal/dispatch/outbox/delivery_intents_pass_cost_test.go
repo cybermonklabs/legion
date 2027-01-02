@@ -24,7 +24,8 @@ import (
 // (storetest.StatementArgsRecorder, Deps.IntentStore).
 const (
 	// adoptionRead is readOwedAttempts, the adoption's read of the attempts an older build left:
-	// its union of both attempt tables, ordered by the created_at the union selects eleventh.
+	// its union of the mentions' attempts and the carried posts', ordered by the created_at the
+	// union selects eleventh.
 	adoptionRead = "order by 11"
 	// passRead is loadDuePassIntents, the pass's read of the intents due now, which no other
 	// statement of this package tests D2's newest rule in.
@@ -33,11 +34,11 @@ const (
 
 // TestAnOrdinaryPassRunsNoAdoptionRead: the adoption is not what an ordinary pass costs. Every
 // batch that got as far as its record wakes the pass (publishBatch), and so does every insert of
-// intents, so a deployment under load runs passes constantly; the adoption's read goes over the
-// pending rows of both attempt tables and the posts behind them, and finds something only where a
-// build before the delivery intents left an attempt behind. So it runs at the hold's first pass,
-// where what such a build left is already there to be found, and afterwards once in adoptEvery:
-// this test's clock stands still, so no later pass owes it.
+// intents, so a deployment under load runs passes constantly; the adoption's read goes over every
+// pending attempt and the posts behind them, and finds something only where a build before the
+// delivery intents left an attempt behind. So it runs at the hold's first pass, where what such a
+// build left is already there to be found, and afterwards once in adoptEvery: this test's clock
+// stands still, so no later pass owes it.
 func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	t.Parallel()
 	const session = "s-pass-cost"
@@ -101,13 +102,13 @@ func TestAPassReadsOnBehindAFullBatchThatWaits(t *testing.T) {
 	earlier := rig.mention(t, "An earlier comment that names nobody.", nil)
 	held := mention(relayIssue, "s-held-0")
 	behind := mention("T-2", free)
-	laterExec(t, rig.database, "the earlier event held unpublished", `
+	seedExec(t, rig.database, "the earlier event held unpublished", `
 		update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1
 	`, eventOfPost(t, rig.database, "comment.created", earlier))
-	laterExec(t, rig.database, "the two mentions' events, published", `
+	seedExec(t, rig.database, "the two mentions' events, published", `
 		update event_delivery_state set published_at = now() where id = any($1)
 	`, []int64{*held.EventID, *behind.EventID})
-	laterExec(t, rig.database, "a full batch of mentions beside the held one", `
+	seedExec(t, rig.database, "a full batch of mentions beside the held one", `
 		insert into delivery_intents (event_id, event_owner, event_seq, post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at)
 		select event_id, event_owner, event_seq, post_kind, post_id, 'session:s-held-' || n, attempt, 's-held-' || n, reason, delivery, dedupe_id || n, created_at
 		from delivery_intents, generate_series(1, $2::int) n where id = $1
@@ -177,20 +178,20 @@ func TestAPassThatReadsOnKeepsASessionsOrder(t *testing.T) {
 			first := mentionOn(words, "s-both, the first word.", target)
 			waiting := mentionOn(relayIssue, "s-waiting-0, a word.", "session:s-waiting-0")
 			second := mentionOn(words, "s-both, the second word.", target)
-			laterExec(t, rig.database, "the earlier event held unpublished", `
+			seedExec(t, rig.database, "the earlier event held unpublished", `
 				update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1
 			`, earlier)
-			laterExec(t, rig.database, "the three mentions' events, published", `
+			seedExec(t, rig.database, "the three mentions' events, published", `
 				update event_delivery_state set published_at = now() where id = any($1)
 			`, []int64{*first.EventID, *waiting.EventID, *second.EventID})
 			copies := batchSize - 2
 			if row.backOff {
 				copies = batchSize - 1
-				laterExec(t, rig.database, "the first mention's back-off", `
+				seedExec(t, rig.database, "the first mention's back-off", `
 					update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1
 				`, first.ID)
 			}
-			laterExec(t, rig.database, "a full first read with the mention that waits", `
+			seedExec(t, rig.database, "a full first read with the mention that waits", `
 				insert into delivery_intents (event_id, event_owner, event_seq, post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at)
 				select event_id, event_owner, event_seq, post_kind, post_id, 'session:s-waiting-' || n, attempt, 's-waiting-' || n, reason, delivery, dedupe_id || n, created_at
 				from delivery_intents, generate_series(1, $2::int) n where id = $1
@@ -199,7 +200,7 @@ func TestAPassThatReadsOnKeepsASessionsOrder(t *testing.T) {
 			gate, passed := storetest.NewStatementGate(), false
 			gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, intentPassCursorSQL) }, func(context.Context, *pgx.Conn) {
 				passed = true
-				laterExec(t, rig.database, "the end of the back-off and the earlier event's publish", `
+				seedExec(t, rig.database, "the end of the back-off and the earlier event's publish", `
 					with due as (update delivery_intents set next_attempt_at = null where id = $2)
 					update event_delivery_state set published_at = now(), next_attempt_at = null where id = $1
 				`, earlier, first.ID)
@@ -223,7 +224,7 @@ func TestAPassThatReadsOnKeepsASessionsOrder(t *testing.T) {
 			if sends := listener.allSends(); len(sends) != 0 {
 				t.Errorf("the listener took %v from the pass that read on, want none: s-both's first mention goes before its second", sends)
 			}
-			laterExec(t, rig.database, "the end of the batch that waited", `delete from delivery_intents where event_id = $1`, *waiting.EventID)
+			seedExec(t, rig.database, "the end of the batch that waited", `delete from delivery_intents where event_id = $1`, *waiting.EventID)
 			if _, failed, fenced, _ := outbox.relayDueIntents(ctx, unfenced{}, false); failed || fenced {
 				t.Fatalf("the next pass answered failed=%t fenced=%t", failed, fenced)
 			}
