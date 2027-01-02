@@ -42,6 +42,19 @@ test("the list of routes that ignore the key names no route without such a PUT o
   expect([...UNKEYED_V2_ROUTES].sort()).toEqual([...ignoring].sort());
 });
 
+test("each PATCH under /api/v2 reads a key", () => {
+  const patches = Object.entries(PATHS).flatMap(([route, { patch }]) =>
+    patch === undefined ? [] : [{ parameters: patch.parameters ?? [], route }]
+  );
+  expect(patches.length).toBeGreaterThan(5);
+  expect(
+    patches.filter(
+      ({ parameters }) =>
+        !parameters.some(({ in: place, name }) => place === "header" && name === IDEMPOTENCY_KEY_HEADER)
+    )
+  ).toEqual([]);
+});
+
 test("a query is no part of the route, a longer path is another route, and /api/v1 reads no key", () => {
   expect({
     longer: putOrDeleteReadsKey("/api/v2/settings/delivery/history"),
