@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  The first task of an issue's architect, such as its acceptance, now starts when the architect's
+  turn ends. Until now, a task that came while the architect worked on a message could wait for
+  ever: no launch named the architect yet, so the end of its turn told the daemon's task roster
+  nothing, and the task started only when something else happened on the issue.
+time: 2027-01-02T06:05:00Z
+custom:
+    Issue: INFRA-8609

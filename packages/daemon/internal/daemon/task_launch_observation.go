@@ -20,8 +20,8 @@ import (
 )
 
 // taskClaimCustody reads whether the task custody holds the claim, and returns the error of a custody it could not
-// read. When the claim stands in state out of its work, it wakes the task claim's slot, or the outside tasks of the
-// claim's team that the custody does not hold.
+// read. When the claim stands in state out of its work, it wakes the task claim's slot, or the claim's issue and the
+// outside tasks of its team where the custody does not hold the claim.
 func (w *workflowRuntime) taskClaimCustody(c supervise.Claim, state supervise.ClaimState) (bool, error) {
 	if c.Issue == "" || w.bootStore == nil || w.life == nil {
 		return false, nil
@@ -39,8 +39,9 @@ func (w *workflowRuntime) taskClaimCustody(c supervise.Claim, state supervise.Cl
 		if exact {
 			go w.wakeTaskClaimSlot(ctx, c)
 		} else if w.taskIssues != nil {
-			// A slot may still run a retained claim while its team takes an outside task.
-			for _, source := range w.taskIssues.outsideOfTeam(c.Issue) {
+			// The first task of an agent waits for the end of its turn before a launch names the agent, and a slot may
+			// still run a retained claim while its team takes an outside task.
+			for _, source := range append(w.taskIssues.outsideOfTeam(c.Issue), c.Issue) {
 				go w.wakeTaskObservation(ctx, source)
 			}
 		}
