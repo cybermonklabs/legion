@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewbasis"
@@ -301,7 +302,7 @@ func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 }
 
 func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (model.Artifact, error) {
-	artifact := model.Artifact{ID: artifactID}
+	artifact := model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: artifactID}}
 	if err := q.QueryRow(ctx, `select name, issue_key from artifacts where id = $1`, artifactID).Scan(&artifact.Name, &artifact.IssueKey); err != nil {
 		return model.Artifact{}, fmt.Errorf("read the document for its review: %w", err)
 	}

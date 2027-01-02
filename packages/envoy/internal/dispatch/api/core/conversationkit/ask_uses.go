@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -119,7 +120,7 @@ func (s askServer) RefuseDeleted(document *asks.Document) error {
 	case !document.Found:
 		return core.Errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
-	artifact := model.Artifact{Slug: *document.Slug, Name: *document.Name}
+	artifact := model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{Slug: *document.Slug, Name: *document.Name}}
 	var err error
 	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(document.DeletedAt, document.DeletedBy); err != nil {
 		return fmt.Errorf("decode the actor that deleted the artifact: %w", err)

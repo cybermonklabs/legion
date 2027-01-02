@@ -12,7 +12,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheroauth",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/events",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
@@ -79,6 +81,7 @@ go_test(
     embed = [":model"],
     shards = 1,  # keep
     deps = [
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/text/units16cases",

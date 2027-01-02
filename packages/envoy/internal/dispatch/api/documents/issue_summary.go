@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -34,7 +35,7 @@ func (s *Server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return DocumentSummary{}, err
 		}
-		deleted := model.Artifact{Slug: summary.Slug, Name: summary.Name}
+		deleted := model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{Slug: summary.Slug, Name: summary.Name}}
 		if deleted.DeletedAt, deleted.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return DocumentSummary{}, err
 		}

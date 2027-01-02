@@ -17,12 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type workflowWaitRequest struct {
-	AskID       string                      `json:"ask_id,omitempty" format:"uuid"`
-	AskRevision int                         `json:"ask_revision,omitempty" minimum:"1"`
-	Deadline    *time.Time                  `json:"deadline,omitempty"`
-	TaskWait    *report.TaskWaitDeclaration `json:"task_wait,omitempty"`
-}
+type workflowWaitRequest report.WorkflowWaitRequest
 
 func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, end report.TaskWaitEnd, declaration *report.TaskWaitDeclaration) {
 	issue := r.PathValue("key")

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const stranger = "person:other@example.com"
@@ -258,7 +259,7 @@ func TestAHoldersConditionalClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAM
 		claim := rig.postOn(t, token, "/v1/roles/set-if-holder",
 			fmt.Sprintf(`{"session_id":%[1]q,"role":%[2]q,"if_holder_session_id":%[1]q,"previous_session_id":%[3]q}`, claimantOf(id), handedRole(id), id))
 		requireStatus(t, claim, http.StatusOK, "the conditional claim that names "+id)
-		var answer roleSetResponse
+		var answer listenerwire.RoleSetResponse
 		if err := json.Unmarshal(claim.Body.Bytes(), &answer); err != nil {
 			t.Fatalf("decode the claim's answer %s: %v", claim.Body.String(), err)
 		}

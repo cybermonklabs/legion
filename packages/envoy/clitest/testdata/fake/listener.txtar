@@ -1,0 +1,71 @@
+# Answers of one route are served in order, and the last one repeats.
+fake-start listener LISTENER_URL
+fake-route listener GET /v1/sessions sessions.json
+fetch listener GET /v1/sessions?limit=1
+stdout '^200$'
+stdout '^Envoy-Total: 2$'
+! stdout '^Link:'
+stdout 'first session'
+! stdout 'second session'
+fetch listener GET /v1/sessions
+stdout 'first session'
+stdout 'second session'
+! stdout '^Envoy-Total:'
+fetch listener GET /v1/sessions
+stdout 'second session'
+
+# A route with no answer gets 404 and is still recorded.
+fetch listener GET /v1/roles/example
+stdout '^404$'
+
+# A request is recorded with its query, chosen headers, Authorization presence and body.
+fake-route listener POST /v1/publish publish-route.json
+fetch -header 'Authorization:Bearer example' listener POST /v1/publish publish.json
+stdout '^202$'
+fake-expect listener requests.json
+! fake-expect listener wrong-body.json
+! fake-expect listener wrong-authorization.json
+! fake-idle listener
+
+# A fixture that nothing contacted is idle and has no requests.
+fake-start unused UNUSED_URL
+fake-idle unused
+! fake-expect unused requests.json
+
+-- sessions.json --
+[
+  {"status": 200, "headers": {"Envoy-Total": ["2"]}, "body_file": "page.json"},
+  {"status": 200, "body_file": "whole.json"}
+]
+-- page.json --
+[{"session_id": "first session"}]
+-- whole.json --
+[{"session_id": "first session"}, {"session_id": "second session"}]
+-- publish.json --
+{"keep": false, "topic": "notifications.example"}
+-- publish-route.json --
+[{"status": 202}]
+-- requests.json --
+[
+  {"method": "GET", "path": "/v1/sessions", "query": {"limit": ["1"]}, "authorization": false, "headers": {"User-Agent": ["clitest-fetch"]}},
+  {"method": "GET", "path": "/v1/sessions"},
+  {"method": "GET", "path": "/v1/sessions"},
+  {"method": "GET", "path": "/v1/roles/example"},
+  {"method": "POST", "path": "/v1/publish", "authorization": true, "body": {"topic": "notifications.example", "keep": false}}
+]
+-- wrong-body.json --
+[
+  {"method": "GET", "path": "/v1/sessions", "query": {"limit": ["1"]}},
+  {"method": "GET", "path": "/v1/sessions"},
+  {"method": "GET", "path": "/v1/sessions"},
+  {"method": "GET", "path": "/v1/roles/example"},
+  {"method": "POST", "path": "/v1/publish", "body": {"topic": "notifications.example", "keep": true}}
+]
+-- wrong-authorization.json --
+[
+  {"method": "GET", "path": "/v1/sessions", "query": {"limit": ["1"]}, "authorization": true},
+  {"method": "GET", "path": "/v1/sessions"},
+  {"method": "GET", "path": "/v1/sessions"},
+  {"method": "GET", "path": "/v1/roles/example"},
+  {"method": "POST", "path": "/v1/publish", "body": {"topic": "notifications.example", "keep": false}}
+]

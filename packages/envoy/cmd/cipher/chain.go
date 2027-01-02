@@ -461,7 +461,7 @@ func machineSourceAt(ctx context.Context, base cipheraddr.Address, keep bool) (c
 	if err := checkGoogleAudience(base, settings.GoogleExchangeAudience); err != nil {
 		return nil, nil, err
 	}
-	identity, skipped, err := cipherclient.DetectMachineIdentity(ctx, settings.GoogleExchangeAudience)
+	identity, skipped, err := cipherclient.DetectMachineIdentity(ctx, settings.GoogleExchangeAudience, os.Getenv)
 	if err != nil || identity == nil || !keep {
 		return identity, skipped, err
 	}

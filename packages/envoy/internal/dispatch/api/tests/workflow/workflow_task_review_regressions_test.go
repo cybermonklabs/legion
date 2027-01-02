@@ -17,6 +17,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -1575,7 +1576,7 @@ func TestArtifactAttributionProjectsStoredActorsForEachReader(t *testing.T) {
 	source, private := "PUBLIC", "PRIVATE"
 	actor := model.Actor{Kind: "session", ID: "private-document-writer", Project: &private, Proven: true}
 	approval := model.ArtifactApproval{By: &actor, RequestedBy: &actor}
-	document := model.Artifact{Project: source, CreatedBy: actor, DeletedBy: &actor, Approval: &approval}
+	document := model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{Project: source}, CreatedBy: actor, DeletedBy: &actor, Approval: &approval}
 
 	lacksProject := core.WithHeldViewerForTest(t.Context(), model.Viewer{Sees: []string{source}})
 	seesProject := core.WithHeldViewerForTest(t.Context(), model.Viewer{Sees: []string{source, private}})
