@@ -210,6 +210,7 @@ type noticeRig struct {
 	agentDir  string
 	agentBin  string
 	unshown   bool
+	role      string
 	session   string
 	js        jetstream.JetStream
 	proxy     *noticeProxy
@@ -227,7 +228,17 @@ type noticeChild struct {
 
 func newNoticeRig(t *testing.T, unshown bool) *noticeRig {
 	t.Helper()
-	r := &noticeRig{t: t, dir: testtmp.Dir(t, noticeProxySocket), logs: t.TempDir(), scratch: t.TempDir(), agentHome: t.TempDir(), agentDir: t.TempDir(), unshown: unshown}
+	return openNoticeRig(t, unshown, "")
+}
+
+func newRoleNoticeRig(t *testing.T, role string) *noticeRig {
+	t.Helper()
+	return openNoticeRig(t, false, role)
+}
+
+func openNoticeRig(t *testing.T, unshown bool, role string) *noticeRig {
+	t.Helper()
+	r := &noticeRig{t: t, dir: testtmp.Dir(t, noticeProxySocket), logs: t.TempDir(), scratch: t.TempDir(), agentHome: t.TempDir(), agentDir: t.TempDir(), unshown: unshown, role: role}
 	for _, name := range []string{"config", "work"} {
 		if err := os.Mkdir(filepath.Join(r.dir, name), 0o700); err != nil {
 			t.Fatal(err)
@@ -446,6 +457,9 @@ func (r *noticeRig) startAgent() {
 	r.t.Helper()
 	r.agents++
 	cmd := exec.Command(r.agentBin)
+	if r.role != "" {
+		cmd.Args = append(cmd.Args, "-role", r.role)
+	}
 	cmd.Dir = filepath.Join(r.dir, "work")
 	cmd.Env = []string{
 		"HOME=" + r.agentHome, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.TempDir(),
@@ -528,6 +542,72 @@ func (r *noticeRig) send(text string) string {
 		r.t.Fatalf("the listener answered the send with %d %s, want an event id", response.StatusCode, read)
 	}
 	return answer.EventID
+}
+
+func (r *noticeRig) post(path string, fields map[string]any) (int, []byte) {
+	r.t.Helper()
+	body, err := json.Marshal(fields)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.listener+path, bytes.NewReader(body))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		r.t.Fatalf("POST %s: %v", path, err)
+	}
+	defer response.Body.Close()
+	read, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return response.StatusCode, read
+}
+
+func (r *noticeRig) publish(role, text string) string {
+	r.t.Helper()
+	status, read := r.post("/v1/messages/publish", map[string]any{
+		"topic": "notifications.role." + role, "message": text, "source": "agent", "source_session": "notice-rig-sender",
+		"idempotency_key": uuid.NewString(),
+	})
+	var answer struct {
+		EventID string `json:"event_id"`
+	}
+	if status/100 != 2 || json.Unmarshal(read, &answer) != nil || answer.EventID == "" {
+		r.t.Fatalf("the listener answered the publish to role %s with %d %s, want an event id", role, status, read)
+	}
+	return answer.EventID
+}
+
+func (r *noticeRig) holder(role string) string {
+	r.t.Helper()
+	var holder struct {
+		Holder string `json:"holder"`
+	}
+	if r.get("/v1/roles/"+role, &holder) != http.StatusOK {
+		return ""
+	}
+	return holder.Holder
+}
+
+func (r *noticeRig) takeRole(session, role string) {
+	r.t.Helper()
+	status, read := r.post("/v1/interests/subscribe", map[string]any{
+		"session_id": session, "dir": "/", "topics": []string{}, "capabilities": []string{}, "self_subscribed": true,
+		"delivery": map[string]any{"consumer": true, "epoch": "1"},
+	})
+	if status != http.StatusOK {
+		r.t.Fatalf("the listener answered the registration of %s with %d %s", session, status, read)
+	}
+	status, read = r.post("/v1/roles/set", map[string]any{"session_id": session, "role": role})
+	if status != http.StatusOK {
+		r.t.Fatalf("the listener answered the claim of role %s by %s with %d %s", role, session, status, read)
+	}
 }
 
 func (r *noticeRig) consumer() (*jetstream.ConsumerInfo, error) {

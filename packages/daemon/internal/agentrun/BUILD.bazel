@@ -12,6 +12,7 @@ NOTICE_HELD_TESTS = [
     "TestAnEnvoyNoticeHeldBackByAStopBeginsNoTurnWhenItComesAgain",
     "TestAnEnvoyNoticeReachingARunnerThatIsEndingWaitsForTheNextRun",
     "TestAnEnvoyNoticeToABusyRunnerGoesIntoTheRunningTurn",
+    "TestAnEnvoyRoleNoticeBeginsNoTurnOnASessionThatLostTheRole",
 ]
 
 # keep

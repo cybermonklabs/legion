@@ -267,6 +267,46 @@ func TestAnEnvoyNoticeReachingARunnerThatIsEndingWaitsForTheNextRun(t *testing.T
 	}
 }
 
+// TestAnEnvoyRoleNoticeBeginsNoTurnOnASessionThatLostTheRole has envoy-agent fetch a notice to its session's role and
+// offer it to the runner, and hands the role to another session while that offer waits at the runner's socket.
+func TestAnEnvoyRoleNoticeBeginsNoTurnOnASessionThatLostTheRole(t *testing.T) {
+	t.Parallel()
+	const role, next = "infra-lead", "notice-rig-next-holder"
+	r := newRoleNoticeRig(t, role)
+	first := r.send("Say that you are here.")
+	if !testwait.Holds(noticeSettleBound, noticePoll, func() bool { return len(r.turnsOf(first)) == 1 }) {
+		t.Fatalf("notice %s has the turns %v, want one", first, r.turnsOf(first))
+	}
+	if !testwait.Holds(noticeStartBound, noticePoll, func() bool { return r.holder(role) == r.session }) {
+		t.Fatalf("the role %s has the holder %q, want the session %s within %s of its first turn", role, r.holder(role), r.session, noticeStartBound)
+	}
+	r.proxy.holdNextNotice()
+	event := r.publish(role, "Review the change.")
+	notice := r.proxy.heldNotice(noticeStartBound)
+	if notice == "" {
+		t.Fatalf("envoy-agent offered the runner no notice of event %s to role %s within %s", event, role, noticeStartBound)
+	}
+	seq := r.delivered()
+	r.takeRole(next, role)
+	if holder := r.holder(role); holder != next {
+		t.Fatalf("the role %s has the holder %q after the claim, want %s", role, holder, next)
+	}
+	r.proxy.letGo()
+	if _, answered := r.proxy.answerTo(notice, noticeSettleBound, func(noticeAnswer) bool { return true }); !answered {
+		t.Fatalf("the runner did not answer envoy-agent's offer of notice %s", notice)
+	}
+	testwait.Holds(noticeQuiet, noticePoll, func() bool { return len(r.turnsOf(notice)) > 0 })
+	if turns := r.turnsOf(notice); len(turns) > 0 {
+		t.Errorf("the session %s began the turns %v for notice %s of role %s after %s took the role, want none", r.session, turns, notice, role, next)
+	}
+	if m := r.message(notice); m.State == journal.MessageStarted {
+		t.Errorf("the journal proves notice %s in turn %q of the session that lost role %s, want no proof", notice, m.Turn, role)
+	}
+	if all := r.started(); len(all) != 1 {
+		t.Errorf("the runner began %d turns, want only the turn of notice %s: %v (delivered seq %d)", len(all), first, all, seq)
+	}
+}
+
 func (r *noticeRig) holding() noticeTurn {
 	r.t.Helper()
 	first := r.send("HOLD: work until a person stops you.")
