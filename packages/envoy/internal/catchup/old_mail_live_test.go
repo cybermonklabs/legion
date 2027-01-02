@@ -105,7 +105,7 @@ func TestOldMailComesFromTheReplicaThatMayReadIt(t *testing.T) {
 	for _, gap := range p.told {
 		require.Equal(t, old[4], gap.LastLost)
 	}
-	require.NotZero(t, other.metric(t, `envoy_catchup_calls_total{call="mail",outcome="handed_on"}`))
+	other.awaitHandedOn(t)
 	require.Zero(t, reads.metric(t, `envoy_catchup_calls_total{call="mail",outcome="page"}`), "no session asked it")
 	p.handles()
 	require.Empty(t, h.gaps(session))

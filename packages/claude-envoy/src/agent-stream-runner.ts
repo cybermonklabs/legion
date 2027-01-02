@@ -170,7 +170,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let statedSources: TranscriptSources | undefined
   const toolRecords = claudeToolRecords()
   const publisher = new AgentStreamPublisher({
-    describeTools: claudeToolDescriber(toolRecords.read),
+    describeTools: claudeToolDescriber(toolRecords.read, () => work.startedAt),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
     transcriptSources: () => options.transcriptSources(session, runtimeSession),
@@ -184,8 +184,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     publisher.setSubagents(framesSubject(), subagents, kept)
   })
   const work = new ClaudeWork({
+    ended: (ends) => publisher.workEnded(framesSubject(), ends),
     publish: (plan, subagents) => {
       publisher.noteSubagents(subagents)
+      publisher.subagentsEnded(framesSubject(), subagents)
       hold.publish(plan, subagents)
     },
     startedAt: processStarted,
@@ -400,7 +402,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
         placement.releaseHeld()
-        if (replacing) work.reset(now())
+        if (replacing) work.reset()
         hold.release()
       }
     } finally {
@@ -466,10 +468,19 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           const record = claudeChildTranscript(path, agentId)
           if (record === undefined) return { stop: () => undefined }
           return follow({
-            hold: () => (transcript === owner ? hold.hold() : () => undefined),
+            hold: () => {
+              if (transcript !== owner) return () => undefined
+              const held = [work.batch(), hold.hold()]
+              return () => {
+                for (const release of held) release()
+                if (current()) children?.follow(work.followed())
+              }
+            },
             path: record,
             row: (row) => {
-              if (current()) work.child(agentId, row)
+              if (!current()) return
+              work.child(agentId, row)
+              children?.follow(work.followed())
             },
             warn,
           })
@@ -730,7 +741,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (control.stopped || next === runtimeSession) return
     const sameSubject = !options.followsSessionId
     stopTranscript(sameSubject)
-    if (!sameSubject) work.stop(now())
     runtimeSession = next
     options.paneCards?.move(next)
     if (options.followsSessionId) session = next
@@ -751,7 +761,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
       publishSettings()
       publishCommands()
-      work.reset(now())
+      work.reset()
     }
     if (options.followsSessionId) control.moved()
     attachTranscript(sameSubject)
@@ -852,6 +862,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     stop(): void {
       if (!control.stopped) {
         work.stop(now())
+        publisher.endWork(framesSubject())
         hold.release()
       }
       control.stop()

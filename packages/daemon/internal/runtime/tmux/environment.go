@@ -72,7 +72,7 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 		case carried(name):
 			return fmt.Errorf("tmux runtime: provider key %s is a variable every pane already carries", name)
 		case launcherOwned[name]:
-			return fmt.Errorf("tmux runtime: provider key %s is one only a pod's launcher sets, which no pane is told", name)
+			return fmt.Errorf("tmux runtime: provider key %s is one that only a launcher sets for its agent", name)
 		case carried(name + "_FILE"):
 			return fmt.Errorf("tmux runtime: provider key %s would not reach OMP: every pane carries %s_FILE", name, name)
 		}
@@ -90,7 +90,7 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 		case githubSessionOwned[name]:
 			return fmt.Errorf("tmux runtime: pane variable %s belongs to the Cipher GitHub session", name)
 		case launcherOwned[name]:
-			return fmt.Errorf("tmux runtime: pane variable %s is one only a pod's launcher sets, which no pane is told", name)
+			return fmt.Errorf("tmux runtime: pane variable %s is one that only a launcher sets for its agent", name)
 		case isIdentity:
 			return fmt.Errorf("tmux runtime: pane variable %s is part of the git identity each launch sets for its role", name)
 		case runtime.HoldsSecretValue(name):

@@ -1832,6 +1832,24 @@ describe("renderInbound dispatch events", () => {
         )
       ).toMatchObject({ skip: true, content: "" });
     });
+
+    test("a notice keeps its event's actor apart from the actor of a card", () => {
+      const agent = { kind: "session", id: "ses_node_writer" };
+      const byAgent = renderInbound(
+        dispatchEvent(
+          "node.changed",
+          { nodes: [node({ act: "proposed", state_before: null })] },
+          agent
+        ),
+        reader
+      );
+      expect(byAgent.content).toStartWith("On DSP-1, ses_node_writer proposed");
+      expect(byAgent.dispatchActor).toBeUndefined();
+      expect(byAgent.dispatchNoticeActor).toEqual(agent);
+      const byPerson = read(node({}));
+      expect(byPerson.dispatchActor).toBeUndefined();
+      expect(byPerson.dispatchNoticeActor).toEqual(person);
+    });
   });
 
   test("renders subscription.removed as a short plain-text notice, not the generic TOON envelope", () => {
@@ -1939,7 +1957,7 @@ describe("renderInbound dispatch events", () => {
       )
     ).toMatchObject({
       skip: false,
-      content: `No longer following the thread of comment ${thread} on DSP-1 (removed by session-1): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; dispatch follow --comment ${thread} to rejoin.`,
+      content: `No longer following the thread of comment ${thread} on DSP-1 (removed by session-1): its replies no longer reach you as its follower; a reply that mentions you still does, and so does every reply while you hold the issue's claim (dispatch claim --release ends that for later replies) or while the issue's route names you; dispatch follow --comment ${thread} to rejoin.`,
     });
     expect(
       renderInbound(
@@ -2529,7 +2547,6 @@ describe("renderInbound dispatch events", () => {
 
     for (const [name, frame, direct] of [
       ["a direct post", commentPost({ direct_session_id: reader }), true],
-      ["a post to a role that names no owner", commentPost({}, "role:controller"), true],
       ["an issue comment", commentPost({ issue_key: "CORE-1" }), false],
       [
         "an issue comment whose header names no issue",

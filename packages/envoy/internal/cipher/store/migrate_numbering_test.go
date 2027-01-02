@@ -12,13 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The broker's GitHub role migrations are 0090_tmux_launch_enrollment and 0091_github_role_steps,
-// the next free numbers after main's 0089. A change that merges later takes the numbers after
+// The broker's GitHub role migrations are 0093_tmux_launch_enrollment and 0094_github_role_steps,
+// the next free numbers after main's 0092. A change that merges later takes the numbers after
 // them, and a database can hold such a version before this change's, so it meets a lower version
 // after a higher one.
-var roleVersions = []int{90, 91}
+var roleVersions = []int{93, 94}
 
-var othersVersions = []int{92, 93, 94, 95, 96, 97}
+var othersVersions = []int{95, 96, 97, 98, 99, 100}
 
 // A runner applies every version its database has not recorded, whatever its number: over a gap
 // below the versions it records, and when a lower version arrives after a higher one.
@@ -81,7 +81,7 @@ func TestMigrateRefusesTwoFilesOfOneVersionAndAppliesNone(t *testing.T) {
 
 // A database the set without the role migrations made (main's set before them) takes them on
 // upgrade, and that set's runner starts again on the upgraded database (a rollback to the image
-// before them), with 90 and 91 recorded and no file for either. Other changes' versions apply after
+// before them), with 93 and 94 recorded and no file for either. Other changes' versions apply after
 // the role migrations or before them.
 func TestTheRoleMigrationsUpgradeFromAndRollBackToTheSetWithoutThem(t *testing.T) {
 	ctx := context.Background()

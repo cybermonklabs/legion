@@ -2,14 +2,18 @@ import type {
   BlockInvalidEventPayload,
   CheckStateChangedEventPayload,
   CommentDeliveryEventPayload,
+  DispatchEvent,
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
   NodeChangedEventPayload,
   NodeChangedPageEventPayload,
 } from "@legion/contracts";
-import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
-import type { DispatchEvent } from "../../api/types";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  isEventType,
+  type WriteReceipt,
+} from "@legion/contracts/dispatch-api-constants";
 import {
   askQuestionProse,
   askResolvedParts,
@@ -24,6 +28,13 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 import { unsubscribeEventLine } from "./unsubscribe-words";
+
+const WRITE_RECEIPT_LINES: Record<WriteReceipt, string> = {
+  pending: "Session promised to say whether it saved the post",
+  unconfirmed: "Session ended before it said whether it saved the post",
+  written: "Post saved in the session's conversation",
+  not_written: "Post not in the session's conversation, as the session reported",
+};
 
 function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {
   const changed = payload.changed ?? [];
@@ -346,6 +357,15 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Message taken as the session's own turn";
     case "message.withdrawn":
       return "Message withdrawn from the session's queue";
+    case "comment.accepted":
+      return "Post taken as the session's own turn";
+    case "comment.withdrawn":
+      return "Post withdrawn from the session's queue";
+    case "comment.written":
+      return (
+        WRITE_RECEIPT_LINES[event.payload.write_receipt] ??
+        `Write receipt ${event.payload.write_receipt} recorded`
+      );
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":
@@ -360,7 +380,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("comment", event.payload.id, event.issue_key, event.question_document)
+            textSourceOf(
+              "comment",
+              event.payload.id,
+              event.issue_key,
+              event.question_document,
+              event.actor.kind
+            )
           ),
         ]
       );

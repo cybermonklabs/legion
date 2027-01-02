@@ -250,6 +250,10 @@ type AgentSecretsConfig struct {
 	GitHubRoleSessions bool
 }
 
+func (a *AgentSecretsConfig) RegistersPodSessions() bool {
+	return a != nil && a.ExchangeAudience != ""
+}
+
 const DefaultAgentSecretsAudience = "cipher"
 
 const DefaultLauncherService = "legion-daemon"

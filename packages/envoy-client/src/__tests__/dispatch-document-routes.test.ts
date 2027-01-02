@@ -144,17 +144,19 @@ async function dispatchAnswer(request: Request): Promise<Response> {
         }),
         { status: 201 }
       );
-    case "POST /api/v1/artifacts/runbook-3/edits":
+    case "POST /api/v2/artifacts/runbook-3/edits": {
+      const { precondition } = await request.json();
       return Response.json(
-        routeAnswer("POST /api/v1/artifacts/{id}/edits", {
+        routeAnswer("POST /api/v2/artifacts/{id}/edits", {
           applied: 1,
           changed: true,
           lost_ops: [],
-          token: "sha256:edited",
+          ...(precondition?.document === undefined ? {} : { token: "sha256:edited" }),
           written: "",
           version: { ...VERSION, number: 3 },
         })
       );
+    }
   }
   return problemAnswer(404, {
     code: "NOT_FOUND",
@@ -293,12 +295,18 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     ]);
   });
 
+  const removal = [
+    "doc-edit",
+    ...RUNBOOK_FLAGS,
+    "--ops-json",
+    JSON.stringify([{ op: "delete", block: "p-1" }]),
+  ];
+
   test("doc-edit reads the blocks that a delete takes away", async () => {
     const { code, stdout } = await run([
-      "doc-edit",
-      ...RUNBOOK_FLAGS,
-      "--ops-json",
-      JSON.stringify([{ op: "delete", block: "p-1" }]),
+      ...removal,
+      "--precondition-json",
+      JSON.stringify({ document: "sha256:read" }),
     ]);
 
     expect(stdout).toBe("Applied 1 ops (version 3)\nDocument token: sha256:edited\n");
@@ -315,16 +323,28 @@ describe("a document command sends its call to /api/v2 and prints what it printe
         : undefined
     );
 
-    const { code, stdout } = await run([
-      "doc-edit",
-      ...RUNBOOK_FLAGS,
-      "--ops-json",
-      JSON.stringify([{ op: "delete", block: "p-1" }]),
-    ]);
+    const { code, stdout } = await run(removal);
 
     expect(stdout).toContain("NOT_DOCUMENT: artifact is not a document");
     expect(code).toBe(1);
     expect(routes("POST ")).toEqual([]);
+  });
+
+  test("doc-edit prints which read gives the token that a 428 asks for, and sends the edit once, with no token of its own", async () => {
+    const bodies: unknown[] = [];
+    const words =
+      'operation 0: a delete of block "p-1" removes all that the block holds, so it needs the token of a read. Nothing was written. Read the document with dispatch doc-read.';
+    answers.push(async (request) => {
+      if (request.method !== "POST") return undefined;
+      bodies.push(await request.clone().json());
+      return problemAnswer(428, { code: "PRECONDITION_REQUIRED", error: words });
+    });
+
+    const { code, stdout } = await run(removal);
+
+    expect(stdout).toContain(`PRECONDITION_REQUIRED: ${words}`);
+    expect(code).toBe(1);
+    expect(bodies).toEqual([expect.not.objectContaining({ precondition: expect.anything() })]);
   });
 });
 
@@ -338,6 +358,11 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
   };
   const rename = (dispatch: DispatchClient) =>
     dispatch.renameArtifact("runbook-3", { name: "guide.md", actor });
+  const edit = (dispatch: DispatchClient) =>
+    dispatch.docEdit("runbook-3", {
+      ops: [{ op: "replace", find: "Runbook", with: "Guide" }],
+      actor,
+    });
   const message = (dispatch: DispatchClient) =>
     dispatch.message("DSP-1", { body: "It shipped.", actor });
   const corrections = {
@@ -345,6 +370,34 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       dispatch.editMessage("message-1", { body: "It ships at noon.", actor }),
     "a delete of a message": (dispatch: DispatchClient) =>
       dispatch.deleteMessage("message-1", actor),
+  };
+  const commentId = "11111111-2222-4333-8444-555555555555";
+  const comment = (dispatch: DispatchClient) =>
+    dispatch.comment("DSP-1", { body: "It shipped.", actor });
+  const accept = (dispatch: DispatchClient) => dispatch.acceptSuggestion(commentId, actor);
+  const editComment = (id: string) => (dispatch: DispatchClient) =>
+    dispatch.editComment(id, { body: "It ships at noon.", actor });
+  const issueComments = {
+    "a comment": comment,
+    "a suggestion": (dispatch: DispatchClient) =>
+      dispatch.suggest("DSP-1", { replace_with: "It ships at noon.", actor }),
+  };
+  const commentChanges = {
+    "a resolve of a comment": (dispatch: DispatchClient) =>
+      dispatch.resolveComment(commentId, actor),
+    "a reopen of a comment": (dispatch: DispatchClient) => dispatch.reopenComment(commentId, actor),
+    "an accept of a suggestion": accept,
+    "a reject of a suggestion": (dispatch: DispatchClient) =>
+      dispatch.rejectSuggestion(commentId, actor),
+    "an edit of a comment": editComment(commentId),
+    "a delete of a comment": (dispatch: DispatchClient) => dispatch.deleteComment(commentId, actor),
+  };
+  const commentWrites = {
+    ...commentChanges,
+    "a follow of a thread": (dispatch: DispatchClient) =>
+      dispatch.followCommentThread(commentId, "session-1", actor),
+    "an unfollow of a thread": (dispatch: DispatchClient) =>
+      dispatch.unfollowCommentThread(commentId, "session-1", actor),
   };
   const refusals: (readonly [
     string,
@@ -428,6 +481,72 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
         "POST_DELETED: this message is deleted",
       ] as const,
     ]),
+    ...Object.entries(issueComments).flatMap(([name, call]) => [
+      [
+        `${name} on no issue`,
+        call,
+        [404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
+        "NOT_FOUND: not found",
+      ] as const,
+      [
+        `${name} on an issue that is not there, whose words stay`,
+        call,
+        [404, "ISSUE_NOT_FOUND", "issue not found"],
+        "ISSUE_NOT_FOUND: issue not found",
+      ] as const,
+    ]),
+    ...Object.entries(commentWrites).flatMap(([name, call]) => [
+      [
+        `${name} that is not there`,
+        call,
+        [404, "COMMENT_NOT_FOUND", `no comment has the id ${commentId}`],
+        "NOT_FOUND: not found",
+      ] as const,
+      [
+        `${name} that is not there, whose words stay`,
+        call,
+        [404, "COMMENT_NOT_FOUND", "comment not found"],
+        "NOT_FOUND: comment not found",
+      ] as const,
+    ]),
+    [
+      "an edit of a comment by a prefix that starts no id",
+      editComment("11111111"),
+      [404, "COMMENT_NOT_FOUND", 'no comment whose id starts with "11111111"'],
+      'NOT_FOUND: no comment whose id starts with "11111111"',
+    ],
+    [
+      "an edit of a comment by a prefix without the hyphens of a uuid",
+      editComment("abcdef123"),
+      [404, "COMMENT_NOT_FOUND", "no comment has the id abcdef123"],
+      "COMMENT_ID_INPUT: comment id must be a whole uuid or a unique prefix of 8 characters or more",
+    ],
+    [
+      "an edit of a deleted comment, whose words are the same",
+      editComment(commentId),
+      [409, "POST_DELETED", "this comment is deleted"],
+      "POST_DELETED: this comment is deleted",
+    ],
+    ...Object.entries({ ...issueComments, ...commentChanges }).flatMap(([name, call]) => [
+      [
+        `${name} in a plan whose role another session holds`,
+        call,
+        [403, "RUN_REPORT_FORBIDDEN", "another session holds the role"],
+        "ROLE_HOLDER_FORBIDDEN: another session holds the role",
+      ] as const,
+      [
+        `${name} in a plan that moved`,
+        call,
+        [409, "RUN_REPORT_CONFLICT", "the plan moved"],
+        "STATE_STALE: the plan moved",
+      ] as const,
+      [
+        `${name} that makes the document too large`,
+        call,
+        [413, "REQUEST_TOO_LARGE", "document too large to store"],
+        "CAP_EXCEEDED: document too large to store",
+      ] as const,
+    ]),
     [
       "a round trip of text",
       (dispatch) => dispatch.markdownRoundTrip("# Notes\n"),
@@ -454,6 +573,30 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
           "CAP_EXCEEDED: document too large to store: 300 KiB of text",
         ] as const
     ),
+    [
+      "an edit that makes a document too large to store",
+      edit,
+      [413, "REQUEST_TOO_LARGE", "operation 0: document too large to store: 11 MiB of text"],
+      "CAP_EXCEEDED: operation 0: document too large to store: 11 MiB of text",
+    ],
+    [
+      "an edit past the bound of a request, whose codes are the same",
+      edit,
+      [413, "REQUEST_TOO_LARGE", "request body too large"],
+      "REQUEST_TOO_LARGE: request body too large",
+    ],
+    [
+      "an edit of a plan whose role another session holds",
+      edit,
+      [403, "RUN_REPORT_FORBIDDEN", "another session holds the role"],
+      "ROLE_HOLDER_FORBIDDEN: another session holds the role",
+    ],
+    [
+      "an edit of a plan that moved",
+      edit,
+      [409, "RUN_REPORT_CONFLICT", "the plan moved"],
+      "STATE_STALE: the plan moved",
+    ],
     [
       "a comment past the bound of a request, whose codes are the same",
       (dispatch) => dispatch.artifactComment("runbook-3", { body: "Looks good.", actor }),
@@ -497,6 +640,34 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       corrections["a delete of a message"],
       "DELETE /api/v2/messages/message-1",
       [404, "MESSAGE_NOT_FOUND", "no message has the id message-1"],
+      "NOT_FOUND: not found",
+    ],
+    [
+      "a comment on no issue",
+      comment,
+      "POST /api/v2/issues/DSP-1/comments",
+      [404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
+      "NOT_FOUND: not found",
+    ],
+    [
+      "an accept of a suggestion that is not there, whose words stay",
+      accept,
+      `PUT /api/v2/comments/${commentId}/state`,
+      [404, "COMMENT_NOT_FOUND", "comment not found"],
+      "NOT_FOUND: comment not found",
+    ],
+    [
+      "a delete of a comment that is not there",
+      commentWrites["a delete of a comment"],
+      `DELETE /api/v2/comments/${commentId}`,
+      [404, "COMMENT_NOT_FOUND", `no comment has the id ${commentId}`],
+      "NOT_FOUND: not found",
+    ],
+    [
+      "an unfollow of a thread that is not there",
+      commentWrites["an unfollow of a thread"],
+      `DELETE /api/v2/comments/${commentId}/followers/session-1`,
+      [404, "COMMENT_NOT_FOUND", `no comment has the id ${commentId}`],
       "NOT_FOUND: not found",
     ],
   ] as const)(

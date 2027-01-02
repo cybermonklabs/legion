@@ -309,9 +309,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PluginRelaunchable:  p.pluginRelaunchable,
 		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
 		ProjectReleaseHolds: p.release.held,
+		PodRoundYields:      p.taskEnds.waitsForOthers,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 		StopRow:             outboxStopRow(st),
 		LiftStop:            st.LiftClaimStop,
+	}
+	if p.agentRuns != nil {
+		sup.deps.TaskWorkerKeyReady = p.agentRuns.readsIssuesOf
 	}
 	recorder := registryRecorder(cfg, p, st, log)
 	restoreRegistry := func(ctx context.Context) {

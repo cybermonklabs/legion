@@ -51,7 +51,7 @@ func readRoleTypes(value *yaml.Node, key string) ([]plan.Type, error) {
 }
 
 func checkDeploymentRoleKeys(cfg Config) error {
-	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", claim.Roles); err != nil {
+	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "a Legion role", claim.RolesByCommand); err != nil {
 		return err
 	}
 	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", RoleConfigRoles); err != nil {

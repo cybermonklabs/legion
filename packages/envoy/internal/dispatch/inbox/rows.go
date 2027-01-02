@@ -140,6 +140,7 @@ type Page struct {
 	// (delivery.ResolveSessionTitlesQuery); Trees the stored display trees of its texts
 	// (texttrees.ReadStatement), where the request asks for them.
 	Gates  Gates
+	Labels []Record
 	Titles []Record
 	Trees  []Record
 	Counts Counts
@@ -175,6 +176,14 @@ type Record struct {
 
 // Held says whether the read holds the record at all.
 func (record Record) Held() bool { return record.raw != nil }
+
+// FieldCount is how many fields the record has, and 0 for one the read does not hold.
+func (record Record) FieldCount() int {
+	if record.raw == nil {
+		return 0
+	}
+	return pgtype.NewCompositeBinaryScanner(record.types, record.raw).FieldCount()
+}
 
 // Scan reads the record's fields into dest, one destination a field.
 func (record Record) Scan(dest ...any) error {

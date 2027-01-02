@@ -25,6 +25,7 @@ func programsOnNewServers() []program {
 	readService := []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout"}
 	roleService := []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes"}
 	fanout := []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}
+	moveTool := []string{"KV_envoy_session_records", "KV_envoy_fanout"}
 	programs := []program{
 		{kind: config.NATSCatchupStore, user: "catchup-store", account: "CATCHUP_STORE", inbox: natsgrant.CatchupStoreInbox,
 			right: natsgrant.CatchupStore(), describes: readService, reads: readService},
@@ -33,6 +34,8 @@ func programsOnNewServers() []program {
 			right: natsgrant.RoleStorage(), describes: roleService, reads: roleService, unsaid: roleMail},
 		{kind: config.NATSRoleService, user: "role-service", account: "CLIENTS", inbox: natsgrant.RoleServiceInbox, right: natsgrant.RoleService()},
 		{kind: config.NATSDispatch, user: "service", account: "CLIENTS", inbox: "_INBOX_envoy.dispatch.example-hub"},
+		{kind: config.NATSSessionMove, user: "service", account: "MOVETOOL", inbox: natsgrant.SessionMoveInbox,
+			right: natsgrant.SessionMove(), describes: moveTool, reads: moveTool},
 		{kind: config.NATSTopology, user: "service", account: "TOPOLOGY", inbox: natsgrant.TopologyInbox,
 			right: natsgrant.Topology(), describes: []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}},
 		{kind: config.NATSFanout, user: natscred.FanoutUser, account: "FANOUT", inbox: natsgrant.FanoutInbox,
@@ -196,6 +199,10 @@ func TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone(t *testing.T) {
 			t.Errorf("no %s was refused, so this test says nothing about it", kind)
 		}
 	}
+	s.requireOneMoreRefusal(t, onNewServersLabel, "program", "a program that follows topics", "no_credential", "on the new servers", func() (*nats.Conn, error) {
+		token := s.platformToken(t, "system:serviceaccount:billing:billing-watch")
+		return nats.Connect(s.native.url(), nats.UserInfo(natscred.ProgramUser, token), nats.NoReconnect(), nats.Timeout(10*time.Second))
+	})
 	s.requireOnlyTheAuthServiceInG(t)
 }
 

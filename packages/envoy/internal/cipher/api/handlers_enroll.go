@@ -150,7 +150,7 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		Claim:      body.Claim,
 		Generation: body.Generation,
 	})
-	if answered, _ := writePodPersonRefusal(w, err); answered {
+	if answered, _ := writePodPersonRefusal(w, err); answered || refuseEndedRight(w, err) {
 		return
 	}
 	switch {

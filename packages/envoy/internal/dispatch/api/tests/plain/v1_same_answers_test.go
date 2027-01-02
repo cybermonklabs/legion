@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -96,24 +97,13 @@ func TestDumpTheV1Answers(t *testing.T) {
 	adminURL := testdb.DatabaseURL(*server, "postgres")
 	rows := make([]core.ApiRouteForTest, 0)
 	writeDBs := map[string]string{}
-	leftOut := map[string]bool{}
 	for _, route := range apptest.ReadOnlyTable() {
 		if route.Method != http.MethodGet || (route.Pattern != "/api/v1" && !strings.HasPrefix(route.Pattern, "/api/v1/")) {
-			continue
-		}
-		if reason, left := v1AnswerLeftOut[route.Pattern]; left {
-			leftOut[route.Pattern] = true
-			t.Logf("left out GET %s: %s", route.Pattern, reason)
 			continue
 		}
 		rows = append(rows, route)
 		if route.Read.Writes == core.ReadWritesStateForTest || route.Pattern == "/api/v1/issues/{key}/results" {
 			writeDBs[route.Pattern] = testdb.DatabaseOn(t, adminURL, cfg.Database, "v1_same")
-		}
-	}
-	for pattern := range v1AnswerLeftOut {
-		if !leftOut[pattern] {
-			t.Fatalf("left out GET %s: the server serves no such /api/v1 GET row", pattern)
 		}
 	}
 	if len(rows) == 0 {
@@ -136,7 +126,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 	answers := 0
 	for _, route := range rows {
 		row := "GET " + route.Pattern
-		drive, ok := testserver.ReadRowDrives[row]
+		drive, ok := routedrives.ReadRowDrives[row]
 		if route.Read.Writes == core.ReadWritesStateForTest {
 			drive, ok = apitest.GetWriteDrives[row]
 		}
@@ -161,7 +151,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 	t.Logf("wrote %d answers from %d GET rows", answers, len(rows))
 }
 
-func requireTheCutLeavesOutALaterReply(t *testing.T, world *testserver.DriveWorld, state v1AnswerState) {
+func requireTheCutLeavesOutALaterReply(t *testing.T, world *routedrives.DriveWorld, state v1AnswerState) {
 	t.Helper()
 	present := "/api/v1/asks/" + state.Largest["ask"]
 	past := present + "?as_of=" + url.QueryEscape(state.Cut.Format(time.RFC3339Nano))
@@ -192,7 +182,7 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	state := v1AnswerState{Keys: apitest.NewDriveKeys(t)}
 	database := openV1AnswersDB(t, dsn)
 	facts.LoadHandWrittenRows(t, database.Pool)
-	world := testserver.NewDriveRigOn(t, database, state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
+	world := routedrives.NewDriveRigOn(t, database, state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
 	apitest.SeedPeople(t, world.Raw, apitest.DrivePerson)
 	state.Machine = world.MintTokensUntil(t, time.Now().Add(30*24*time.Hour))
 	for i := range apitest.V1SampleSize {
@@ -263,9 +253,9 @@ func readV1AnswerState(t *testing.T, statePath string) v1AnswerState {
 	return state
 }
 
-func replayV1World(t *testing.T, dsn string, state v1AnswerState) *testserver.DriveWorld {
+func replayV1World(t *testing.T, dsn string, state v1AnswerState) *routedrives.DriveWorld {
 	t.Helper()
-	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
+	world := routedrives.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
 	world.StageMachineTokens(state.Machine)
 	world.PersonalReadOnly, world.PersonalWriter = state.PersonalReadOnly, state.PersonalWriter
 	world.Github.ServeDriveResults(state.ResultIssues)
@@ -273,7 +263,7 @@ func replayV1World(t *testing.T, dsn string, state v1AnswerState) *testserver.Dr
 	return world
 }
 
-func seedV1DeploysAndResults(t *testing.T, w *testserver.DriveWorld, i int) {
+func seedV1DeploysAndResults(t *testing.T, w *routedrives.DriveWorld, i int) {
 	t.Helper()
 	project, session, _ := apitest.DriveSampleIdentity(i)
 	owner, repo := apitest.DriveRepository(i)
@@ -301,7 +291,7 @@ func seedV1DeploysAndResults(t *testing.T, w *testserver.DriveWorld, i int) {
 	}
 }
 
-func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[string]string) {
+func seedV1LargeSample(t *testing.T, w *routedrives.DriveWorld) (string, map[string]string) {
 	t.Helper()
 	h, values := w.Rig.Handler, w.Values
 	issue, document := "/api/v1/issues/"+values["issue"], "/api/v1/artifacts/"+values["guide"]
@@ -346,7 +336,7 @@ func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[stri
 		apitest.DrivePerson, values["issue"])
 	for _, statement := range []string{
 		`update user_threads set login = $1 where thread_id in (select id from comments where issue_key = $2 and body like 'Comparison personal root %')`,
-		`update messages set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where body like 'Comparison direct ask %'`,
+		`update comments set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where direct_session_id is not null and body like 'Comparison direct ask %'`,
 	} {
 		args := []any{apitest.DrivePerson}
 		if strings.Contains(statement, "$2") {
@@ -410,10 +400,6 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/writes/_test/attempts":                          {"method": "the write's method", "path": "the write's path"},
 }
 
-var v1AnswerLeftOut = map[string]string{
-	"/api/v1/request-keys/{key}/received": "its {key} is an Idempotency-Key, not a seeded object, so the dump cannot select it; the drive names a literal key",
-}
-
 var v1AnswerPathParts = map[string]string{
 	"{phase}":  "phase of the selected issue's handoffs",
 	"{number}": "version of the selected object",
@@ -430,7 +416,7 @@ type v1Target struct {
 	path, person, object string
 }
 
-func v1AnswerTargets(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, pattern, template string) []v1Target {
+func v1AnswerTargets(t *testing.T, world *routedrives.DriveWorld, state v1AnswerState, pattern, template string) []v1Target {
 	t.Helper()
 	u, err := url.Parse(template)
 	if err != nil {
@@ -525,7 +511,7 @@ func v1AnswerTargets(t *testing.T, world *testserver.DriveWorld, state v1AnswerS
 	return result
 }
 
-func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, route core.ApiRouteForTest, drive apitest.RowDrive, encoder *json.Encoder) int {
+func dumpV1Row(t *testing.T, world *routedrives.DriveWorld, state v1AnswerState, route core.ApiRouteForTest, drive apitest.RowDrive, encoder *json.Encoder) int {
 	t.Helper()
 	row := "GET " + route.Pattern
 	cutVolatile := drive.Volatile

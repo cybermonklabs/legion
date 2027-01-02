@@ -45,6 +45,7 @@ func (b *expiringBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		PodToken   string `json:"pod_token"`
 		Session    string `json:"session"`
 		Thumbprint string `json:"thumbprint"`
+		Generation int64  `json:"generation"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		b.t.Errorf("the registration's body does not decode: %v", err)
@@ -60,7 +61,8 @@ func (b *expiringBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.writes = append(b.writes, podSessionWrite{pod: pod, session: body.Session, thumbprint: body.Thumbprint, bearer: r.Header.Get("Authorization"), at: at})
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"pod_uid": pod, "session": body.Session, "thumbprint": body.Thumbprint, "expires_at": at.Add(podSessionRetention)})
+	_ = json.NewEncoder(w).Encode(map[string]any{"pod_uid": pod, "session": body.Session, "thumbprint": body.Thumbprint,
+		"generation": body.Generation, "expires_at": at.Add(podSessionRetention)})
 }
 
 func (b *expiringBroker) exchangeAdmitted(pod, session string) bool {

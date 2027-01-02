@@ -17,6 +17,7 @@ import {
   hostRecord,
   type LegacyEvidence,
   type LegacySourcePosition,
+  type ProjectedCompletion,
   projectRecords,
   type RecordView,
   type RowReference,
@@ -29,6 +30,7 @@ import {
   savedFollows,
   withoutEmptyTopics,
 } from "@legion/envoy-client/host/saved-follows"
+import { recordLost } from "@legion/envoy-client/host/session-mail-news"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
 import type { ClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperCapability, ClaudeKeeperFailure } from "./claude-keeper"
@@ -93,19 +95,35 @@ export function personIdentity(
   }
 }
 
+function endsOf(view: RecordView, identity: HandledIdentity): readonly ProjectedCompletion[] {
+  return namesOf(identity).flatMap(({ rule, text }) =>
+    rule === "event" ? (view.completionsByName.get(text) ?? []) : [],
+  )
+}
+
 function hasStopEnd(view: RecordView, identity: HandledIdentity): boolean {
-  return namesOf(identity).some(({ rule, text }) => {
-    if (rule !== "event") return false
-    const ends = view.completionsByName.get(text) ?? []
-    return ends.some(({ outcome: { kind } }) => kind === "withdrawn" || kind === "stop-not-known")
-  })
+  return endsOf(view, identity).some(
+    ({ outcome: { kind } }) => kind === "withdrawn" || kind === "stop-not-known",
+  )
+}
+
+function isPostUnnamed(view: RecordView, identity: HandledIdentity): boolean {
+  const ends = endsOf(view, identity)
+  return (
+    identity.postId !== undefined &&
+    ends.length > 0 &&
+    ends.every(({ identity: { person, postId } }) => person === undefined && postId === undefined)
+  )
 }
 
 interface EarlierRow {
   readonly row: RowReference
   readonly identity: HandledIdentity
   readonly legacy?: true
+  readonly markedAt?: number
 }
+
+const COMES_AGAIN_MS = (72 * 60 + 5) * 60_000
 
 export type TakeoverRecords = Pick<
   HostFileRecords,
@@ -216,7 +234,8 @@ export async function takeOverClaudeRecords(options: {
     ): Promise<Exclude<HostRead<readonly HostRecord[]>, { kind: "absent" }>> => {
       const unhandled = rows.filter(
         ({ identity }) =>
-          decideDelivery(view, identity, undefined, now).kind !== "handled" &&
+          (decideDelivery(view, identity, undefined, now).kind !== "handled" ||
+            isPostUnnamed(view, identity)) &&
           !hasStopEnd(view, identity),
       )
       if (unhandled.length === 0) return { kind: "found", value: [] }
@@ -405,6 +424,11 @@ export async function takeOverClaudeRecords(options: {
     const completions = await completionsOf(historical.kind === "found" ? historical.value : [])
     if (completions.kind !== "found") return completions
     const imports: HostRecord[] = [...completions.value]
+    const isLost =
+      (missing || view.initialization === undefined) &&
+      historical.kind === "found" &&
+      historical.value.some(({ markedAt = -Infinity }) => markedAt > now - COMES_AGAIN_MS)
+    if (isLost) imports.push(hostRecord(binding, "native-session", recordLost(now), now))
     imports.push(
       ...computed.value.map((record) => {
         if (record.kind === "follow-change" && record.payload.operation === "replace") {

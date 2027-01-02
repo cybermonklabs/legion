@@ -61,7 +61,7 @@ func gapOf(r copywrite.Result) standingGap {
 }
 
 // proof is what a session's mailbox proves of each message of the log above one number. Its stored times are in
-// milliseconds, but for those of the gaps, which a message's own stored time is compared with.
+// milliseconds, but for before and those of the gaps, which a message's own stored time is compared with.
 type proof struct {
 	above   uint64
 	newest  uint64
@@ -70,7 +70,7 @@ type proof struct {
 	highest map[uint64]uint64
 	covers  []coveringGap
 	gaps    []standingGap
-	before  uint64
+	before  int64
 	served  struct{ through, change uint64 }
 	stay    uint64
 	// older are the gaps below the entries that prove something, down to those stored at gapsFrom.
@@ -108,7 +108,7 @@ func (p *proof) take(r copywrite.Result, bound uint64) {
 		}
 	case !message:
 	case r.Header.LogSeq > bound:
-		p.before = max(p.before, millis(r.Header.LogTime))
+		p.before = max(p.before, r.Header.LogTime)
 	default:
 		p.named[r.Header.LogSeq] = append(p.named[r.Header.LogSeq], namedMessage{at: millis(r.Header.LogTime), change: r.Header.Change, earlier: earlier})
 		p.highest[r.Header.Change] = max(p.highest[r.Header.Change], r.Header.LogSeq)
@@ -120,8 +120,8 @@ func (p *proof) take(r copywrite.Result, bound uint64) {
 func (p *proof) takeServed(r copywrite.Result, bound uint64) {
 	switch {
 	case r.Header.Kind == native.SessionLiveGap:
-	case bound != everyEntry:
-		p.before = max(p.before, millis(r.Header.LogTime))
+	case r.Header.LogSeq > bound:
+		p.before = max(p.before, r.Header.LogTime)
 	default:
 		p.served.through, p.served.change = r.Header.LogSeq, r.Header.Change
 	}
@@ -146,7 +146,7 @@ func (p *proof) of(c route.Copy, m route.Message, missing bool) finding {
 	}
 	switch {
 	case slices.ContainsFunc(p.covers, func(g coveringGap) bool { return g.through >= m.Seq && g.at >= m.StoredAt }),
-		p.before >= at && p.before != 0:
+		p.before >= m.StoredAt && p.before != 0:
 		return given
 	}
 	if found := p.below(c, m); found != absent || missing || p.highest[c.Change] <= m.Seq {

@@ -198,6 +198,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   message: (client) => client.message("DSP-1", { body: "Shipped.", actor }),
   agentMessage: (client) =>
     client.agentMessage("session-1", { body: "DSP-1: please take this.", delivery: "aside" }),
+  agentComment: (client) =>
+    client.agentComment("session-1", { body: "DSP-1: please take this.", delivery: "aside" }),
   directReply: (client) =>
     client.directReply("comment-1", { body: "Done.", attempt: 1, actor }, { followUp: true }),
   messageReply: (client) => client.messageReply("message-1", { body: "Done.", actor } as never),
@@ -234,7 +236,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   unfollowCommentThread: (client) => client.unfollowCommentThread("comment-1", "session-1", actor),
   listCommentThreadFollowers: (client) => client.listCommentThreadFollowers("comment-1"),
   getComment: (client) => client.getComment("comment-1", AT),
-  commentBlocks: (client) => client.commentBlocks("comment-1"),
   resolveComment: (client) => client.resolveComment("comment-1", actor),
   reopenComment: (client) => client.reopenComment("comment-1", actor),
   acceptSuggestion: (client) => client.acceptSuggestion("comment-1", actor),
@@ -243,7 +244,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   deleteComment: (client) => client.deleteComment("comment-1", actor),
   commentHistory: (client) => client.commentHistory("comment-1", AT),
   getComments: (client) => client.getComments("DSP-1", AT),
-  getIssueReferences: (client) => client.getIssueReferences("DSP-1"),
   getIssueReferenceSummary: (client) => client.getIssueReferenceSummary("DSP-1"),
   getIssueMentions: (client) =>
     client.getIssueMentions("DSP-1", { relation: "mentions_in", limit: 200, offset: 0 }),

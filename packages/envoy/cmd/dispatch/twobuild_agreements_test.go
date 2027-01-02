@@ -611,16 +611,14 @@ func agreeAcrossTheMigration(t *testing.T, build previousBuild) {
 	s.requireShown(t, "after a restart on the new schema", older)
 }
 
-func TestAgreementsOfTwoBuildsStandBesideEachOther(t *testing.T) {
+func TestThePreviousReleaseAgreesBesideThisBuild(t *testing.T) {
 	t.Parallel()
-	t.Run("previous-release", func(t *testing.T) {
-		t.Parallel()
-		agreeBesideEachOther(t, openReleaseBeforeBuild(t))
-	})
-	t.Run("rollback-floor", func(t *testing.T) {
-		t.Parallel()
-		agreeBesideEachOther(t, openRollbackFloorBuild(t))
-	})
+	agreeBesideEachOther(t, openReleaseBeforeBuild(t))
+}
+
+func TestTheRollbackFloorAgreesBesideThisBuild(t *testing.T) {
+	t.Parallel()
+	agreeBesideEachOther(t, openRollbackFloorBuild(t))
 }
 
 func agreeBesideEachOther(t *testing.T, build previousBuild) {
@@ -675,6 +673,18 @@ func agreeBesideEachOther(t *testing.T, build previousBuild) {
 	for _, login := range []string{"bela", "ada"} {
 		s.takeBack(t, login, "pair")
 		s.requireShown(t, "after "+login+" took back the agreement with pair", older, newer)
+	}
+
+	elsewhere := uniqueProjectKey(t, "AGM")
+	older.createProject(t, elsewhere, "Where the document goes")
+	migrateSQL(t, b.database, `update artifacts set project_key = $1 where id = $2`, elsewhere, s.document)
+	s.requireShown(t, "after the document moved to another project", older, newer)
+	agree(older, ada, "pair", postKeep)
+	agree(older, bela, "pair", postKeep)
+	agree(newer, cleo, "pair", postKeep)
+	for _, login := range []string{"cleo", "bela", "ada"} {
+		s.takeBack(t, login, "pair")
+		s.requireShown(t, "after "+login+" took back the agreement with pair in the other project", older, newer)
 	}
 
 	stop(t, older, newer)

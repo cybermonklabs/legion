@@ -303,7 +303,7 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
 			return issuekit.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
 				Targets: []string{key}, Provided: true, Field: core.BlockedByMemberForTest,
-			}), nil)
+			}), []string{key}, nil)
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
@@ -910,6 +910,7 @@ func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	above := rig.Issue(t, apitest.PrivateTestProject, "Set above a public issue", nil)
 	key := rig.Issue(t, apitest.BrokerTestProject, "Moved below a private issue", nil)
 	rig.MakePrivate(t)
+	testserver.AwaitSettledDocuments(t, rig.Database)
 	holder, err := rig.Database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -21,7 +22,7 @@ const controllerSessionEnds = 2
 const (
 	sessionReplacedLine    = "supervise: the controller's session ended two launches in a row before it finished a turn; this launch starts a fresh session in its place"
 	sessionAgedOutLine     = "supervise: the controller's session is older than controller_session_max_age_hours; this relaunch starts a fresh session in its place"
-	sessionUnagedLine      = "supervise: the controller's session id is no UUIDv7, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
+	sessionUnagedLine      = "supervise: the controller's session id is no UUIDv7 and no start of it is recorded, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
 	sessionNotReplacedLine = "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced, and the keeper retries it with its waits"
 	freshSessionReadyLine  = "supervise: the controller's fresh session is ready in place of the session it replaced"
 )
@@ -40,6 +41,7 @@ type SessionRun struct {
 	Endings        []string   `json:"endings,omitempty"`
 	TurnFinished   bool       `json:"turnFinished,omitempty"`
 	TurnFinishedAt time.Time  `json:"turnFinishedAt,omitzero"`
+	Began          time.Time  `json:"began,omitzero"`
 
 	// GitHubLeaseRole is runtime.SpawnSpec.GitHubLeaseRole of the last start: the Cipher GitHub lease role of
 	// Role that the start's read of the role gave, or NoGitHubRoleStep (resolveGitHubLeaseRole).
@@ -50,11 +52,71 @@ type SessionRun struct {
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
+
+	OwedTurnGeneration uint64 `json:"owedTurnGeneration,omitempty"`
+	LastTurn           string `json:"lastTurn,omitempty"`
 }
+
+// OwesTurn says whether the agent owes a turn. OwedTurnGeneration is the generation of the process that asked
+// the model in it.
+func (s SessionRun) OwesTurn() bool { return s.OwedTurnGeneration != 0 }
 
 func (s *SessionRun) resetCodexHome(generation uint64) {
 	s.CodexFreshGeneration = generation
 	s.CodexHomeGeneration = 0
+}
+
+func (m *Machine) noteTurn(start StreamTurnStart) bool {
+	run := &m.claim.SessionRun
+	owed, turn := run.OwedTurnGeneration, cmp.Or(start.Turn, run.LastTurn)
+	switch {
+	case start.Stopped:
+		owed = 0
+	case !start.NoWork && m.agentRun():
+		owed = m.claim.Generation
+	}
+	changed := owed != run.OwedTurnGeneration || turn != run.LastTurn
+	run.OwedTurnGeneration, run.LastTurn = owed, turn
+	return changed
+}
+
+func (m *Machine) dropTurn() bool {
+	owed := m.claim.SessionRun.OwesTurn()
+	m.claim.SessionRun.OwedTurnGeneration = 0
+	return owed
+}
+
+// DropEndedTurn ends the turn that the agent owes from the process of generation, if the claim runs nothing.
+func (m *Machine) DropEndedTurn(ctx context.Context, generation uint64) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	drops := m.claim.RunsNothing() && m.claim.SessionRun.OwedTurnGeneration == generation && m.dropTurn()
+	if !drops && m.owedWrite == nil {
+		return nil
+	}
+	return m.persist(ctx)
+}
+
+func (m *Machine) savedEndSettles(end StreamTurnEnd) bool {
+	resting := m.claim.State == StateReady || m.claim.State == StateIdle
+	return end.Saved == m.claim.SessionRun.LastTurn || resting && end.Generation == m.claim.Generation
+}
+
+func (m *Machine) sessionBegins(session string) {
+	if m.claim.Role != claim.RoleController {
+		return
+	}
+	if _, told := sessionStarted(session); told {
+		m.claim.SessionRun.Began = time.Time{}
+	} else if session != m.claim.Session {
+		m.claim.SessionRun.Began = m.deps.Clock.Now()
+	}
 }
 
 func (c *Claim) authorizeFreshCodexLaunch() bool {
@@ -139,7 +201,7 @@ func (m *Machine) sessionLeft() {
 	m.leaving = nil
 	m.forget(leaving.abandoned)
 	if task := leaving.task; task != nil {
-		m.claim.Role, m.claim.AnsweredModel = task.role, ""
+		m.claim.takeRole(task.role)
 		m.lostCause = SessionLossTaskModelChanged
 		if m.deps.SessionLost != nil {
 			m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: m.lostCause, detail: task.detail}})
@@ -173,6 +235,9 @@ func (m *Machine) agedSession(ctx context.Context, exempt bool) *leavingSession 
 		return nil
 	}
 	started, ok := sessionStarted(old)
+	if began := m.claim.SessionRun.Began; !ok && !began.IsZero() {
+		started, ok = began, true
+	}
 	if !ok {
 		if m.unagedSession != old {
 			m.unagedSession = old

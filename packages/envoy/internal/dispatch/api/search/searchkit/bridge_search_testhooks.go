@@ -129,6 +129,18 @@ func SearchConditionMetForTest(p SearchParameters, engine searchEngine, most int
 
 func SearchParametersLookedRowsForTest(v *SearchParameters) *int { return &v.lookedRows }
 
+func SearchConditionRowsForTest(ctx context.Context, tx pgx.Tx, p SearchParameters, engine searchEngine) (kinds, items []string, matched *int64, err error) {
+	found, err := p.conditionRows(ctx, tx, engine, searchBM25Narrow, nil, p.boundClock().Now().Add(SearchStatementBoundForAPI))
+	return found.kinds, found.items, found.matched, err
+}
+
+func SearchConditionOfKindForTest(p SearchParameters, engine searchEngine, kind int, most int64) (settings []string, statement string, arguments []any) {
+	arguments = append(searchBM25CountArguments(p, engine), most)
+	return searchConditionScan, searchConditionOfKindSQL(p.projectScope(), searchBM25ReadParams(p.conditionWindow()), kind), arguments
+}
+
+var SearchConditionKindsReadForTest = searchConditionKindsRead
+
 const SearchEngineReadingForTest = searchEngineReadingSQL
 
 var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead) SearchKeywordLists {
@@ -195,6 +207,11 @@ func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet
 		}
 	}
 	return reads, keywordPages, meaningPages
+}
+
+func SearchReferencesTextsForTest() []string {
+	statements := searchReferencesByScope[searchOneProject]()
+	return []string{statements.issue, statements.items, searchReferencesPage}
 }
 
 var SearchAsOfEditedAtForTest = searchAsOfEditedAt
@@ -321,7 +338,7 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
-const SearchCommentKindForTest = searchCommentKind
+const SearchCommentKindForTest = SearchCommentKind
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
@@ -361,11 +378,7 @@ var SearchMeaningAskProjectionForTest = searchMeaningAskProjection
 
 var SearchMeaningIssueProjectionForTest = searchMeaningIssueProjection
 
-var SearchMeaningMessageProjectionForTest = searchMeaningMessageProjection
-
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
-
-const SearchMessageKindForTest = searchMessageKind
 
 const SearchIssueKindForTest = searchIssueKind
 
@@ -516,6 +529,8 @@ const SearchStepMeaningSlotForTest = searchStepMeaningSlot
 const SearchStepNumnodeForTest = searchStepNumnode
 
 const SearchStepPostMarksForTest = searchStepPostMarks
+
+const SearchStepReferencesForTest = searchStepReferences
 
 const SearchStepStatementForTest = searchStepStatement
 
@@ -803,8 +818,6 @@ func MeaningVectorArmKindKindForTest(v *meaningVectorArmKind) string { return v.
 
 func MeaningVectorArmKindNameForTest(v *meaningVectorArmKind) string { return v.name }
 
-var MeaningVectorParamsNextForTest = meaningVectorParams.next
-
 func MeaningVectorResidencyClockForTest(v *MeaningVectorResidency) *clock.Clock { return &v.clock }
 
 func MeaningVectorResidencyPassBudgetForTest(v *MeaningVectorResidency) *int64 { return &v.passBudget }
@@ -909,14 +922,6 @@ func NewMeaningVectorArmKindForTest(f MeaningVectorArmKindFieldsForTest) *meanin
 	return &meaningVectorArmKind{name: f.Name, kind: f.Kind, selection: f.Selection, live: f.Live, readable: f.Readable, filters: f.Filters, projection: f.Projection, exactWhenUnwalkable: f.ExactWhenUnwalkable, exactWhenShort: f.ExactWhenShort, graph: f.Graph}
 }
 
-type MeaningVectorParamsFieldsForTest struct {
-	First int
-}
-
-func NewMeaningVectorParamsForTest(f MeaningVectorParamsFieldsForTest) *meaningVectorParams {
-	return &meaningVectorParams{first: f.First}
-}
-
 func NewRelatedMeaningSlotForTest(f core.RelatedMeaningSlotFieldsForTest) *relatedMeaningSlot {
 	return &relatedMeaningSlot{slots: f.Slots}
 }
@@ -947,7 +952,7 @@ var ServerMeaningGraphKindOfForTest = func(s *core.Server, arm *meaningVectorArm
 	return Of(s).meaningGraphKindOf(arm)
 }
 
-var ServerMeaningVectorArmsFillForTest = func(s *core.Server, ctx apicontext.Context, q apistore.Queryer, asked bool) core.FillState {
+var ServerMeaningVectorArmsFillForTest = func(s *core.Server, ctx apicontext.Context, q apistore.Queryer, asked core.MeaningVectorArms) core.FillState {
 	return Of(s).meaningVectorArmsFill(ctx, q, asked)
 }
 
@@ -972,8 +977,6 @@ var CrossProjectDropReasonForTest = crossProjectDropReason
 var ErrMeaningSlotWaitForTest = errMeaningSlotWait
 
 var MeaningArmColumnNamesForTest = meaningArmColumnNames
-
-var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
 
 const MeaningArmsExportSQLForTest = meaningArmsExportSQL
 
@@ -1065,11 +1068,7 @@ var MeaningVectorIssueArmForTest = meaningVectorIssueArm
 
 const MeaningVectorLocksSQLForTest = meaningVectorLocksSQL
 
-var MeaningVectorMessageArmForTest = meaningVectorMessageArm
-
 const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
-
-var MeaningVectorReachedForTest = meaningVectorReached
 
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
 

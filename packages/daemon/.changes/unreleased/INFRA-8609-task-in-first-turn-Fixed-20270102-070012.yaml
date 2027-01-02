@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  An agent whose program was started again gets its task in its first turn.
+  The daemon recorded the new start in Dispatch only after that turn, so each `dispatch task start` of the turn was refused with "login refused".
+time: 2027-01-02T07:00:12Z
+custom:
+  Issue: INFRA-8609

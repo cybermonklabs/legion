@@ -101,26 +101,38 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 			}
 			todo := movedByPerson(t, board.base, issue, "todo")
 			hint := scratchLinkedRootEvent(t, board.base, issue, todo.LastSeq, "issue.updated", "todo", "status")
-			checkTodo := func(stage string) {
+			checkTodo := func(stage, status string) {
 				t.Helper()
 				got := recordOf(t, w.pool, w.records, issue)
-				t.Logf("%s at Todo %d: generation=%d readmission=%d cursor=%d phase=%s parent=%q hold=%q verified close=%v",
-					stage, todo.LastSeq, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Phase,
+				t.Logf("%s at Todo %d: status=%s generation=%d readmission=%d cursor=%d phase=%s parent=%q hold=%q verified close=%v",
+					stage, todo.LastSeq, got.Status, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Phase,
 					intake.ParentKey(got.Parent), got.StoppedBy, got.ClosedOnChecksAt)
 				if got.Tree != issue || got.Parent != nil || got.Generation != 2 || got.ReadmittedSeq != todo.LastSeq ||
 					got.LastDispatchSeq != todo.LastSeq || got.StoppedBy != "" || got.Phase != phase.Admitted ||
-					got.Status != "todo" || got.DispatchStatus != "todo" ||
+					got.Status != status || got.DispatchStatus != "todo" ||
 					got.ClosedOnChecksAt == nil || !got.ClosedOnChecksAt.Equal(*closed.ClosedOnChecksAt) {
-					t.Fatalf("%s: want generation 2 admitted at Todo with the verified close retained: %+v", stage, got)
+					t.Fatalf("%s: want generation 2 admitted at Todo, with status %s and the verified close retained: %+v", stage, status, got)
+				}
+				var started []string
+				if status == "in_progress" {
+					started = []string{issue}
+				}
+				if held := slotHolders(t, w.pool); !slices.Equal(held, started) {
+					t.Fatalf("%s: %v hold slots, want %v", stage, held, started)
+				}
+				var moves int
+				if err := w.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
+					and payload->>'status' = 'in_progress' and payload->>'observedStatus' = 'todo'`, issue).Scan(&moves); err != nil || moves != len(started) {
+					t.Fatalf("%s: the outbox holds %d moves to in_progress, want %d, error %v", stage, moves, len(started), err)
 				}
 			}
-			listings := 1
+			wanted := []string{"todo", "in_progress"}
 			if delivery == "direct" {
 				deliver(hint)
-				checkTodo("after direct delivery")
-				listings = 2
+				checkTodo("after direct delivery", "todo")
+				wanted = []string{"in_progress", "in_progress"}
 			}
-			for listing := range listings {
+			for listing, want := range wanted {
 				listed, err := client.ListIssues(ctx, before.Project, []string{"todo"})
 				if err != nil || !slices.ContainsFunc(listed, func(row dispatch.IssueSummary) bool {
 					return row.Key == issue && row.Status == "todo" && row.Parent == nil && row.LastSeq == todo.LastSeq
@@ -134,7 +146,7 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 					t.Fatal(err)
 				}
 				(&gcRig{t: t, queue: queue}).settle()
-				checkTodo(fmt.Sprintf("after listing %d", listing+1))
+				checkTodo(fmt.Sprintf("after listing %d, where the pass that readmits a root leaves its start to the next one, since the root first owes the return of its members", listing+1), want)
 			}
 		})
 	}

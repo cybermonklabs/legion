@@ -6,6 +6,7 @@ A Dispatch process whose roles include `worker` reads CI copies from `ENVOY_CI_C
 The copies cover GitHub workflow jobs, workflow runs, check runs, check suites, commit statuses, merge groups, and pull requests that enter or leave a merge queue (`enqueued`, `dequeued`).
 A copy holds only the members of its kind's body that the intake reads, which is the shape the intake decodes (`githubbody`'s CI copy shapes; the listener stores `githubbody.ProjectCICopy` of the body).
 Check runs, check suites, workflow runs, commit statuses and workflow jobs update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
+The intake acknowledges a copy of a merge group or of a pull request's queue move and records nothing of it: only sessions that follow its subject read it, and Dispatch takes those events from `notifications.github.<owner>.<repo>.merge_group` and `.pr.<n>`.
 A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`, and the intake replays the rows it parked as `lock_conflict` (below) the same way.
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
 From its fifth delivery the intake applies a message alone, and an error of its handlers then parks it as poison, unless a handler asks for a later retry or the error is a lock conflict.
@@ -22,6 +23,28 @@ A `lock_conflict` row whose apply a lock conflict or such a statement still ends
 The intake tries that batch again at its first fetch that comes 30 seconds or more after the try failed (`ciReplayRetryPause`), until the row applies.
 An empty fetch waits at most 5 seconds (`ciFetchWait`) and a fetch that brings messages returns at once, so without that pause a try could follow a failed one within a second.
 Each try runs in the intake's loop before its next fetch, so a live delivery waits for it as long as the try takes, once in 30 seconds at most.
+
+The intake sends a batch's statements to the database in groups, one round trip for a group, and each message still reads what the messages before it in the stream wrote.
+Where the database refuses a statement of a group, or another transaction stored a row that the batch had read as absent, the intake takes the batch's writes back and applies its messages again in the same transaction.
+A batch of up to 100 messages then goes one message at a time.
+A larger one goes in pieces of 100, each in groups as before, and only a piece that the database refuses goes one message at a time.
+`envoy_dispatch_ci_intake_one_by_one_batches_total` counts these batches by reason, `refused` or `overtaken`.
+Such a batch takes many round trips, so a count that rises all the time makes the intake slow.
+A lock conflict ends the whole batch instead, as above.
+The receipts of a batch are stored with one insert.
+
+The merge window's view of a head is written after the commit of the batch that changed the head.
+A worker beside the intake's loops writes it, once for all batches that changed the head since the worker last read it.
+It writes the views of up to 20 heads in one transaction, and a view that fails takes no other view with it.
+Until then the merge window has the head's checks as unread.
+A view that cannot be written is logged, counted in `envoy_dispatch_ci_intake_window_failures_total` and tried again, after 1 second at first and at most 30 seconds.
+A view waits at most 2 seconds for a row that another transaction holds, and then it is such a view too.
+`envoy_dispatch_ci_intake_noted_heads` is the number of heads that wait for their view, and `envoy_dispatch_ci_intake_oldest_noted_head_seconds` is how long the oldest of them has waited.
+`envoy_dispatch_ci_intake_view_wait_seconds` counts each head's whole wait once its view is written, from the first change that the view did not show.
+A write that is refused because the head changed again does not end the wait, and the next rounds take that head after all others.
+A write that is refused because a receipt of the head has no copy yet is not counted: the head waits again from the message that covers the receipt.
+After each round the worker reads and writes the oldest head that was refused and has waited more than 2 seconds, alone, because one head is read faster than 20 and so changes less often in between.
+The waiting heads are held in memory only, so a process that binds `dispatch-ci`, `dispatch-ci-receipts` or `dispatch-ci-notifications` finds every open head whose view is behind the record and writes those views.
 
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 Such a mark says that a CI fact alone set it (`check_states_owed.ci`), and the settler drops it unread where none of the issue's `before_merge` checks rests on CI.

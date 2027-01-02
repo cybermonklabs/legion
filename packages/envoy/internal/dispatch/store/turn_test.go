@@ -55,10 +55,18 @@ func newTurnProcess(t *testing.T, database *Store, name string, limits TurnLimit
 
 func newTracedTurnProcess(t *testing.T, database *Store, name string, limits TurnLimits, tracer pgx.QueryTracer) *turnProcess {
 	t.Helper()
+	return newTurnProcessWith(t, database, name, limits, func(config *pgxpool.Config) {
+		if tracer != nil {
+			config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
+		}
+	})
+}
+
+// newTurnProcessWith is newTurnProcess whose pool's configuration edit changes first.
+func newTurnProcessWith(t *testing.T, database *Store, name string, limits TurnLimits, edit func(*pgxpool.Config)) *turnProcess {
+	t.Helper()
 	config := database.Pool.Config()
-	if tracer != nil {
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
-	}
+	edit(config)
 	config.MaxConns, config.MinConns, config.MinIdleConns = turnTestPool, 0, 0
 	config.ConnConfig.RuntimeParams["application_name"] = name
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
@@ -110,6 +118,18 @@ func (p *turnProcess) awaitCounts(what string, want turnCounts) {
 	testwait.Until(p.t, fmt.Sprintf("%s: %+v in %s", what, want, p.name), func() (turnCounts, bool) {
 		got := p.counts()
 		return got, got == want
+	})
+}
+
+func (p *turnProcess) awaitAtLock(what string, database *Store) {
+	p.t.Helper()
+	testwait.Eventually(p.t, what+" to wait for a lock in PostgreSQL", func() bool {
+		var stands bool
+		if err := database.Pool.QueryRow(context.Background(), `select exists (select from pg_stat_activity
+			where datname = current_database() and application_name = $1 and wait_event_type = 'Lock')`, p.name).Scan(&stands); err != nil {
+			p.t.Fatalf("read where %s stands: %v", p.name, err)
+		}
+		return stands
 	})
 }
 

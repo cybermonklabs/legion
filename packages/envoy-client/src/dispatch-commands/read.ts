@@ -16,6 +16,7 @@ import {
   readPictures,
 } from "../dispatch-picture-tools";
 import { type DatedText, picturesNewestFirst } from "../dispatch-pictures";
+import { normalizeUUID } from "../uuid";
 import { LEFT_OUT, type ReadCut } from "./as-of";
 import { readAskRef } from "./asks";
 import {
@@ -46,14 +47,7 @@ import {
 } from "./failures";
 import { mentionsViewRead } from "./mentions-view";
 import { planViewRead } from "./plan-view";
-import {
-  messageIdOf,
-  normalizeUUID,
-  refOwnerName,
-  refTarget,
-  refuseItemOffRef,
-  resolveIdPrefix,
-} from "./refs";
+import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import {
   askPartNoun,
   blockLines,
@@ -74,7 +68,6 @@ import {
   logSummary,
   olderServerWarnings,
   readIssueCheckIn,
-  readIssueReferences,
   routeOf,
   sessionsNamedBy,
   sessionsOf,
@@ -267,7 +260,7 @@ export async function readCommand(
           "Comment",
           commentRef,
           id,
-          await throughPostCorrections(input.tool, configUrl, client.commentHistory(id, cut))
+          await throughPostCorrections(configUrl, client.commentHistory(id, cut))
         ),
         details:
           ref.owner.kind === "project"
@@ -308,7 +301,6 @@ export async function readCommand(
           dispatchChildRef(dispatchIssueRef(messageIssue), "message", id),
           id,
           await throughPostCorrections(
-            input.tool,
             configUrl,
             client.messageHistory(id, hostSession === "" ? undefined : hostSession, cut)
           )
@@ -499,7 +491,8 @@ export async function readCommand(
     text: issueSummary(
       read.issue,
       read.events,
-      await readIssueReferences(client, read.issue.key, references, setOnPurposeIn, cut),
+      references,
+      setOnPurposeIn,
       inside,
       pictures.lines,
       outgoing,

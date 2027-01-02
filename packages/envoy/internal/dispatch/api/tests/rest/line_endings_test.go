@@ -59,21 +59,21 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 		}},
 		{"an insert", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "Intro.\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": eol(document)}},
 			}, "alice"), "insert")
 			return testserver.DocumentMarkdown(t, handler, artifactID)
 		}},
 		{"a replace in text", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "Intro.\n\nBody.\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": eol("One\ntwo.")}},
 			}, "alice"), "replace")
 			return testserver.DocumentMarkdown(t, handler, artifactID)
 		}},
 		{"a replace in code", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "Intro.\n\n```\nfoo\n```\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "foo", "with": eol("a\nb")}},
 			}, "alice"), "replace in code")
 			return testserver.DocumentMarkdown(t, handler, artifactID)
@@ -91,23 +91,24 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 		}},
 		{"an insert of rows into a table", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "| h |\n| :- |\n| old |\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "old", "markdown": eol("| a |\n| b |\n")}},
 			}, "alice"), "insert rows")
 			return testserver.DocumentMarkdown(t, handler, artifactID)
 		}},
 		{"a retype's attributes", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "Question here\n")
-			blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
-				"ops": []map[string]any{{"op": "retype", "block": blocks[0].ID, "type": "callout", "attributes": map[string]any{"kind": "note", "title": eol("One\ntwo")}}},
+			blocks := apitest.DocumentBlocks(t, handler, artifactID, "alice")
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
+				"ops":          []map[string]any{{"op": "retype", "block": blocks[0].ID, "type": "callout", "attributes": map[string]any{"kind": "note", "title": eol("One\ntwo")}}},
+				"precondition": apitest.UploadBase(t, handler, artifactID),
 			}, "alice"), "retype")
 			return strings.ReplaceAll(testserver.DocumentMarkdown(t, handler, artifactID), blocks[0].ID, "block")
 		}},
 		{"an answer written into its ask block", func(t *testing.T, eol func(string) string) string {
 			key, artifactID := issue(t, "Context\n")
 			blockID := "decision-" + strings.ToLower(key)
-			ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"actor": apitest.SessionActor(),
 				"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": strings.Replace(apitest.TransportAsk, "#decision", "#"+blockID, 1)}},
 			}), "write ask block")
@@ -121,7 +122,7 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 		{"a block ask's edited text", func(t *testing.T, eol func(string) string) string {
 			key, artifactID := issue(t, "Context\n")
 			blockID := "decision-" + strings.ToLower(key)
-			ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"actor": apitest.SessionActor(),
 				"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": strings.Replace(apitest.TransportAsk, "#decision", "#"+blockID, 1)}},
 			}), "write ask block")
@@ -162,6 +163,18 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 		created := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("MB%c%c", 'A'+projects/26, 'A'+projects%26), "line endings of a body", "Intro.\n")
 		return created.Key
 	}
+	onlyComment := func(t *testing.T, key string) string {
+		t.Helper()
+		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, "alice")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("list comments: status=%d body=%s", listed.Code, listed.Body.String())
+		}
+		comments := apitest.DecodeBody[[]model.Comment](t, listed)
+		if len(comments) != 1 {
+			t.Fatalf("the issue lists %d comments, want the one written", len(comments))
+		}
+		return comments[0].Body
+	}
 	const body = "Lead **bold**\n\n:::a\nbody words\n:::\n\nAfter"
 	for _, entry := range []struct {
 		name  string
@@ -173,11 +186,7 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 			if posted.Code != http.StatusCreated {
 				t.Fatalf("create message: status=%d body=%s", posted.Code, posted.Body.String())
 			}
-			rows := testserver.IssueMessageRows(t, handler, key)
-			if len(rows) != 1 {
-				t.Fatalf("the issue lists %d messages, want the one sent", len(rows))
-			}
-			return rows[0].Message.Body
+			return onlyComment(t, key)
 		}},
 		{"a comment's body", func(t *testing.T, sent string) string {
 			key := issueKey(t)
@@ -185,15 +194,7 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 			if written.Code != http.StatusCreated {
 				t.Fatalf("create comment: status=%d body=%s", written.Code, written.Body.String())
 			}
-			listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, "alice")
-			if listed.Code != http.StatusOK {
-				t.Fatalf("list comments: status=%d body=%s", listed.Code, listed.Body.String())
-			}
-			comments := apitest.DecodeBody[[]model.Comment](t, listed)
-			if len(comments) != 1 {
-				t.Fatalf("the issue lists %d comments, want the one written", len(comments))
-			}
-			return comments[0].Body
+			return onlyComment(t, key)
 		}},
 		{"an edited comment's body", func(t *testing.T, sent string) string {
 			key := issueKey(t)
@@ -206,15 +207,7 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit comment: status=%d body=%s", edited.Code, edited.Body.String())
 			}
-			listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, "alice")
-			if listed.Code != http.StatusOK {
-				t.Fatalf("list comments: status=%d body=%s", listed.Code, listed.Body.String())
-			}
-			comments := apitest.DecodeBody[[]model.Comment](t, listed)
-			if len(comments) != 1 {
-				t.Fatalf("the issue lists %d comments, want the one written", len(comments))
-			}
-			return comments[0].Body
+			return onlyComment(t, key)
 		}},
 		{"an edited message's body", func(t *testing.T, sent string) string {
 			key := issueKey(t)
@@ -227,11 +220,7 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit message: status=%d body=%s", edited.Code, edited.Body.String())
 			}
-			rows := testserver.IssueMessageRows(t, handler, key)
-			if len(rows) != 1 {
-				t.Fatalf("the issue lists %d messages, want the one sent", len(rows))
-			}
-			return rows[0].Message.Body
+			return onlyComment(t, key)
 		}},
 	} {
 		t.Run(entry.name, func(t *testing.T) {

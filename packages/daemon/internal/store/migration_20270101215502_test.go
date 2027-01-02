@@ -29,6 +29,7 @@ const outboxFirstAttemptRelease = "the release that counts a task end's bound fr
 func TestTheWayBackOfTheFirstAttemptParksEachTaskEndAndTheBootAfterTheRollForwardPutsItBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
+	st.Pool().UseProject("LEGION")
 	migrateThrough(t, st, outboxFirstAttemptVersion)
 	if got := rowsAsText(t, st, `select version::text from schema_version where version = $1`, outboxFirstAttemptVersion); len(got) != 1 {
 		t.Fatalf("the store migrated through %d records %v, want the first-attempt migration applied", outboxFirstAttemptVersion, got)
@@ -261,6 +262,7 @@ func TestTheWayBackOfTheFirstAttemptParksEachTaskEndAndTheBootAfterTheRollForwar
 func TestAWayBackOfTheFirstAttemptWithNoTaskEndQueuedLeavesTheSchemaOfTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
+	st.Pool().UseProject("LEGION")
 	migrateThrough(t, st, outboxFirstAttemptVersion)
 	const firstAttemptColumns = `select table_name::text from information_schema.columns
 		where table_schema = current_schema() and column_name = 'first_attempt_at' order by 1`

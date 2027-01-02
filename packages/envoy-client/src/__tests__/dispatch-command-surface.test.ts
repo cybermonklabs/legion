@@ -18,6 +18,7 @@ import {
   askBody,
   askReadBody,
   checkResultRecordedBody,
+  checksPageBody,
   commentBody,
   commentFollowersBody,
   coverageBody,
@@ -157,7 +158,7 @@ function answerFor(
       return response({ items: [deployBody()], total: 1, limit: 200, offset: 0 });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
-    case "GET /api/v2/merge-bot/shadow":
+    case "GET /api/internal/merge-bot/shadow":
       return response({
         groups: [],
         queue_reads: [],
@@ -184,8 +185,6 @@ function answerFor(
           },
         })
       );
-    case "GET /api/v1/references":
-      return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
     case "GET /api/v2/references":
       return response({ node: { kind: "issue", id: ISSUE }, items: [], total: 0 });
     case "GET /api/v2/me/inbox":
@@ -224,6 +223,10 @@ function answerFor(
       due_date: null,
       due_date_by: null,
       due_date_set_at: null,
+      expected_at: "2030-04-05T12:00:00Z",
+      expected_first_at: "2030-04-05T12:00:00Z",
+      expected_set_at: AT,
+      expected_set_by: actor,
       updated_at: AT,
       updated_by: actor,
     };
@@ -315,7 +318,9 @@ function answerFor(
     if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
-    if (rest === "comments" && method === "POST") return response(commentBody(), 201);
+    if (segments[1] === "v2" && rest === "comments" && method === "POST") {
+      return response(commentBody(), 201);
+    }
     if (rest === "comments") return response([]);
     if (segments[1] === "v2" && rest === "messages" && method === "POST") {
       return response(messageBody(), 201);
@@ -336,7 +341,7 @@ function answerFor(
       return response({ links: none, linked_from: none });
     }
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
-    if (rest === "results") return response(issueResultsBody());
+    if (rest === "checks") return response(checksPageBody(issueResultsBody()));
     if (rest === "coverage") return response(coverageBody());
     if (rest === "handoffs" && method === "POST") return response(handoffBody(), 201);
     if (rest === "handoffs" && query.has("phase")) {
@@ -439,12 +444,17 @@ function answerFor(
     }
   }
   if (segments[2] === "comments" && segments.length >= 4) {
-    if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {
-      return response(commentBody());
+    if (rest === "") return response(commentBody());
+    if (rest === "state" && method === "PUT") {
+      const { state } = JSON.parse(String(body)) as { state: string };
+      return response({ ...commentBody(), ...(state === "accepted" ? { lost: false } : {}) });
     }
-    if (rest === "accept") return response({ ...commentBody(), lost: false });
     if (rest === "followers" && method === "GET") return response(commentFollowersBody());
-    if (rest.startsWith("followers")) return new Response(null, { status: 204 });
+    if (rest.startsWith("followers")) {
+      return method === "PUT"
+        ? response({ session_id: SESSION, how: "explicit" })
+        : new Response(null, { status: 204 });
+    }
   }
   if (segments[2] === "messages" && segments.length >= 4) {
     if (rest === "reply" && method === "POST") {

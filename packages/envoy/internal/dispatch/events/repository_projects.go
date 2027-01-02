@@ -26,9 +26,22 @@ func RepositoryProjects(ctx context.Context, q store.Queryer, repo string) ([]st
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// LockRepositoryProjects takes the owner lock of each project that names repo, and answers these
-// projects. A write that appends on them (AppendOnProjects) calls it before it locks or changes a
-// row. It appends on these projects alone: with the lock of one more project, taken after these, it
+// LockProjectRows takes the row of each of projects, in which their events are numbered, in one
+// statement and in the order of the keys. A write takes them before its first write: in its opening
+// where no work on a document follows, and else right before it writes.
+func LockProjectRows(ctx context.Context, tx pgx.Tx, projects ...string) error {
+	if len(projects) == 0 {
+		return nil
+	}
+	if _, err := store.LockRows(ctx, tx, `select 1 from projects where key = any($1) order by key for no key update`, projects); err != nil {
+		return fmt.Errorf("lock the rows of the projects: %w", err)
+	}
+	return nil
+}
+
+// LockRepositoryProjects takes the owner lock of each project that names repo, then their rows, and
+// answers these projects. A write that appends on them (AppendOnProjects) calls it before it locks or
+// changes another row. It appends on these projects alone: with the lock of one more project, taken after these, it
 // could meet a write that takes them all in order, and each would wait for the other.
 func (b *Broker) LockRepositoryProjects(ctx context.Context, tx pgx.Tx, repo string) ([]string, error) {
 	projects, err := RepositoryProjects(ctx, tx, repo)
@@ -39,7 +52,10 @@ func (b *Broker) LockRepositoryProjects(ctx context.Context, tx pgx.Tx, repo str
 	for index := range projects {
 		owners[index].ProjectKey = &projects[index]
 	}
-	return projects, b.LockOwners(ctx, tx, owners...)
+	if err := b.LockOwners(ctx, tx, owners...); err != nil {
+		return nil, err
+	}
+	return projects, LockProjectRows(ctx, tx, projects...)
 }
 
 // AppendOnProjects appends e on each of projects, whose locks the caller holds (LockRepositoryProjects).

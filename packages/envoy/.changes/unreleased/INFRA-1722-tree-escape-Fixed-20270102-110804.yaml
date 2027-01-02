@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In an issue's conversation tree, Escape discards an empty draft and returns focus to the previous
+  line. A second Escape moves focus out of the tree and keeps it there.
+time: 2027-01-02T11:08:04Z
+custom:
+  Issue: INFRA-1722

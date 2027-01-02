@@ -129,13 +129,15 @@
       "$KV.envoy_consumer_repairs.>",
       "$JS.API.STREAM.INFO.KV_envoy_presence",
       "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+      "$JS.API.DIRECT.GET.KV_envoy_presence",
       "$KV.envoy_presence.*.*",
       "$KV.envoy_presence._listeners",
       "envoy.private.direct_send.origin.*.*.*",
       "envoy.private.direct_send.handled.*.*.*.*.*.*",
       "$JS.API.STREAM.INFO.KV_envoy_transfers",
       "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
-      "envoy.roles.v1.successors.listener.__MACHINE_ID__"
+      "envoy.roles.v1.successors.listener.__MACHINE_ID__",
+      "$JS.API.DIRECT.GET.KV_envoy_roles"
     ],
     "deny": [
       "notifications.dispatch.>",

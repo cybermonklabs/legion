@@ -364,7 +364,9 @@ An upload that does replace a document the owner already holds under that name s
 Read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload with `--force --precondition-json '{"document":"sha256:…"}'`: `--force` asks the command for the document's next version, which it otherwise refuses before it sends the upload, and Dispatch checks the token against the live document under the write's own lock.
 The read also prints `Delete count: <n>` under the token, the document's count of deletes; send it with the token as `--delete-count <n>`, so the upload is judged at the read its content was made at, and Dispatch refuses it `409 DOCUMENT_DELETED_SINCE_READ` if the document was deleted since that read.
 The count goes in that flag alone: `--precondition-json` holds no count, and a `delete_count` inside it is refused before anything is sent.
-`dispatch doc-edit` and `dispatch edit-ask` take the count the same way, and `dispatch doc-edit` prints the token and the count it was made at, which the next guarded edit sends.
+`dispatch doc-edit` and `dispatch edit-ask` take the count the same way, and `dispatch doc-edit` prints the count it was made at.
+An edit that carried the document's token also prints the document's new token, which the next guarded edit sends; after any other edit, read the document again before you send a token.
+Dispatch refuses an edit without a token that removes text it does not quote, such as a delete by block id, with status 428, and nothing is written; `dispatch doc-edit --help` lists these edits.
 The count is the number the read printed, never the number of blocks or deletes in your own change: a document never deleted has count 0, and a write naming a count above the document's is refused `400 DELETE_COUNT_NOT_READ`, with a message that names both counts, and nothing is written.
 A call that names no count reads the document's text just before it writes and sends that read's count.
 An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token it carries now, decide what that version says, and upload again naming that token.
@@ -459,9 +461,8 @@ any comment of the thread or its `dispatch://` reference. Its later replies, the
 deletes, the edit and delete of its first comment, and, where you wrote that first comment, its
 resolution and reopening stop reaching you, whether you wrote in the thread, wrote the document it
 is on, or wrote the issue's spec on an issue nobody routes or claims; a reply that mentions you
-still reaches you, as the mention. While you hold the issue's claim, every reply still reaches you
-until you release the claim (`dispatch claim --release`), and while the issue's route names you,
-every reply reaches you that way. Writing in the thread again rejoins it,
+still reaches you, as the mention. Every reply written while you hold the issue's claim, or while
+the issue's route names you, still reaches you that way. Writing in the thread again rejoins it,
 and so does `dispatch follow --comment <id>`, which also lets you hear a thread you never wrote in.
 For an ask's thread use `--ask <id>` instead.
 
@@ -484,6 +485,8 @@ in it since, is not listed, whichever way it followed. One rule of delivery is n
 an issue a session claims, a person's comment does not reach a session the thread's document alone
 credits, which the list still names as `document`. The claim holder, the session the issue is
 routed to and a session a reply mentions are reached by their own rules, and are not listed.
+The list also leaves out a session that you may not see, such as an agent that works in a private
+project that is hidden from you. A reply still reaches that session.
 `dispatch followers --issue <KEY>` prints the sessions subscribed to the issue's topics, each with
 the state the Envoy listener holds for it. A session with an open request to end its subscription
 stays in the list, marked `(unsubscribe requested)`, for as long as Envoy knows the session.
@@ -492,9 +495,10 @@ While you hold an issue's claim, a person's answers, comments and messages on th
 directly too: their answer, hand-back or resolution of an ask, their new, edited, resolved or
 reopened comment, and their message. A new comment that mentions you arrives once, as the mention,
 when the mention reached you; when the mention's send fails, the comment still reaches you
-directly. A message a person sends to one session reaches only that session. By default Dispatch
-reads the claim when it sends the event, so whoever holds the claim then receives it. On a server
-with `DISPATCH_RECIPIENTS_AT_COMMIT` on, it is whoever held the claim when the event was written.
+directly. A message a person sends to one session reaches only that session. The
+session that held the claim when the event was written receives it. On a server with
+`DISPATCH_RECIPIENTS_AT_COMMIT` off, it is the session that holds the claim when Dispatch sends the
+event.
 An event that also reaches you as a follower, an author or the issue's route arrives once.
 
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
@@ -561,9 +565,9 @@ A person can also message you from the Agents page:
 ## Claiming and status
 
 Before you implement an issue, claim it with `dispatch claim`, and release the claim when you
-stop. While you hold it, a person's answers, comments and messages on the issue reach you
-([What reaches you](#what-reaches-you)). A refusal that names another holder means someone else is
-working on it; do not work it in parallel. Move the issue's status as the work moves, with
+stop. A person's answers, comments and messages on the issue reach you where you hold the claim at
+the moment they are written ([What reaches you](#what-reaches-you)). A refusal that names another
+holder means someone else is working on it; do not work it in parallel. Move the issue's status as the work moves, with
 `dispatch issue-update`. When an issue, or an issue above it, carries the `legion` label, Legion
 moves its status, and an agent never writes it. The one exception is an architect's close of work
 that ended without delivery, below.
@@ -745,6 +749,7 @@ A person turns on, changes, pauses, moves and removes a check-in with `PATCH /ap
   `thread_id` is a comment of the issue, and the check-in takes the thread of that comment.
   Add `prompt` (1 to 4000 characters) or `interval_hours` (1, 2, 4, 12 or 24) to replace the default prompt or the default interval of 2 hours.
   The person who turns it on is its owner.
+  A limited member can name only an agent of theirs of which a login named the issue's project: any other session is one that Dispatch does not know (`400 INVALID_INPUT`).
 - To change it, send only the members to change: `session_id`, `prompt` or `interval_hours`.
 - To pause or resume it, send `"state": "paused"` or `"state": "active"`.
   A resume starts a new interval from now.
@@ -800,7 +805,8 @@ at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
 Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
-`dispatch artifact-delete`, `dispatch claim`, `dispatch delete-message`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
+`dispatch artifact-delete`, `dispatch claim`, `dispatch delete-message`, `dispatch delete-comment`, `dispatch resolve-comment`,
+`dispatch reopen-comment`, `dispatch accept-suggestion`, `dispatch reject-suggestion`, `dispatch follow` and `dispatch unfollow` send their `PUT` or `DELETE` under one too.
 The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, not writes that can remain unsettled.
 `dispatch api` and `dispatch config` send a new key with each `PUT` or `DELETE` to `/api/v2` whose route reads one, but do not repeat the request under it after a lost answer.
 Their other requests carry no key.
@@ -888,9 +894,7 @@ nothing, after `503 TRANSACTION_OUTCOME_UNKNOWN` it says the outcome is unknown,
 it says that sending the write again is safe.
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
-Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow --comment`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
-`dispatch unfollow --comment` and `dispatch claim --release`, and the `DELETE` of
-`dispatch delete-comment`, are not repeated under a key.
+Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, and the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, are not repeated under a key.
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline.
@@ -970,8 +974,10 @@ It sends no other write. A tool reads much and writes little. Where a `dispatch`
 write, the write goes through that command, and the proxy's refusal of the write names that
 command. Where no other `dispatch` command sends a write under `/api/v1`, and for each write under
 `/api/v2` that the proxy ties to no command, the refusal names `dispatch api --method`, which sends
-it with no `Idempotency-Key`. No `dispatch` command sends a session move other than the
-reservation, `POST /api/v2/session-moves`, and its refusal says so. The
+it with no `Idempotency-Key`. `dispatch api` also sends the reservation of a session's move,
+`PUT /api/internal/session-moves/<session id>` or `POST /api/v2/session-moves`, and the refusal names
+that call. No `dispatch` command sends another session move or another write under
+`/api/internal`, and the refusal says so. The
 comment is the one write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
@@ -1033,7 +1039,7 @@ answers 403 or 404 itself, so each 403 and 404 is Dispatch's answer.
 | Answer | When |
 | --- | --- |
 | `400 PROXY_TARGET_REFUSED` | The request target names a host: `http://…` or `//…`. |
-| `405 PROXY_METHOD_REFUSED` | Each other method or path, and a comment POST with no `Idempotency-Key`. The error names the `dispatch` command to use, where one exists. For a write under `/api/v1` that no other `dispatch` command sends, and for a write under `/api/v2` that the proxy ties to no command, it names `dispatch api --method`, except that for a session move other than the reservation it says that no `dispatch` command sends the write. The proxy also refuses a target that holds a `#` or a control character, and a path with a `.` or `..` segment (plain or percent-encoded), a backslash, or `%2F` or `%5C` in either case: each can reach another route than the one the target names. |
+| `405 PROXY_METHOD_REFUSED` | Each other method or path, and a comment POST with no `Idempotency-Key`. The error names the `dispatch` command to use, where one exists. For a write under `/api/v1` that no other `dispatch` command sends, and for a write under `/api/v2` that the proxy ties to no command, it names `dispatch api --method`, except that for a session move other than the reservation, as for each other write under `/api/internal`, it says that no `dispatch` command sends the write. The proxy also refuses a target that holds a `#` or a control character, and a path with a `.` or `..` segment (plain or percent-encoded), a backslash, or `%2F` or `%5C` in either case: each can reach another route than the one the target names. |
 | `502 PROXY_TRADE_REFUSED` | The token has ended and the broker refused a new one. The error is in the broker's words, and the proxy sends nothing to Dispatch. |
 | `502 PROXY_DISPATCH_UNREACHABLE` | Dispatch did not answer. |
 

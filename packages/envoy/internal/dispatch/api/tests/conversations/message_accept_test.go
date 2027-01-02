@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -36,7 +36,7 @@ func bearerRetryDelivery(t *testing.T, handler http.Handler, messageID, delivery
 
 // A person's direct message is taken as the session's own turn at most once, and only by the
 // session its attempt went to: the accept records it on the attempt, every read of the thread
-// then says so, and one message.accepted event tells the page, owned by the conversation.
+// then says so, and one comment.accepted event tells the page, owned by the conversation.
 func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
@@ -72,15 +72,15 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 
 	events := apitest.AcceptedEvents(t, database, root.ID)
 	if len(events) != 1 {
-		t.Fatalf("message.accepted events = %v, want one", events)
+		t.Fatalf("comment.accepted events = %v, want one", events)
 	}
 	want := map[string]any{
-		"message_id": root.ID, "attempt": float64(1), "session_id": "s1",
-		"accepted_as": "user_turn", "target": "session:s1",
+		"comment_id": root.ID, "attempt": float64(1), "session_id": "s1",
+		"accepted_as": "user_turn", "target": "session:s1", "direct_session_id": "s1",
 		"actor": map[string]any{"kind": "session", "id": "s1"},
 	}
 	if fmt.Sprint(events[0]) != fmt.Sprint(want) {
-		t.Fatalf("message.accepted = %v, want %v", events[0], want)
+		t.Fatalf("comment.accepted = %v, want %v", events[0], want)
 	}
 
 	again := apitest.AcceptDelivery(t, handler, root.ID, 1, "s1")
@@ -88,7 +88,7 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 		t.Fatalf("second accept: status=%d body=%s, want 409 ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
 	}
 	if len(apitest.AcceptedEvents(t, database, root.ID)) != 1 {
-		t.Fatal("a refused accept appended a message.accepted event")
+		t.Fatal("a refused accept appended a comment.accepted event")
 	}
 }
 
@@ -100,7 +100,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	var sent []map[string]any
 	listener := apitest.SessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Metrics: registry, Relay: true})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Metrics: registry, Relay: true, Clock: clocktest.Held()})
 	const body = "The private body of the test Send"
 	var sum float64
 	const storedAt = "2026-12-03T04:05:06.123456789Z"
@@ -166,7 +166,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		t.Logf("the %s accept %s", apiVersion, row.name)
 		apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before),
 			"message_id="+root.ID, "envoy_stored_at="+wantStoredAt, "plugin_receipt_to_accept_ms="+wantElapsed)
-		delivery := apitest.DecodeBody[conversations.AcceptedDeliveryForTest](t, accepted)
+		delivery := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, accepted)
 		if delivery.AcceptedAt == nil || delivery.MessageID != root.ID || delivery.Body != body {
 			t.Fatalf("the %s accept did not return the Send's id, body and acceptance time", apiVersion)
 		}
@@ -178,7 +178,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		if repeat.Code != repeatStatus {
 			t.Errorf("the repeated %s accept answered %d, want %d", apiVersion, repeat.Code, repeatStatus)
 		} else if apiVersion == "v2" {
-			replayed := apitest.DecodeBody[conversations.AcceptedDeliveryForTest](t, repeat)
+			replayed := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, repeat)
 			if replayed.AcceptedAt == nil || !replayed.AcceptedAt.Equal(*delivery.AcceptedAt) ||
 				replayed.MessageID != root.ID || replayed.Body != body ||
 				!apitest.DecodeBody[apitest.AcceptedAttempt](t, repeat).AlreadyAccepted {
@@ -207,37 +207,27 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 	})
 	const body = "The private body of the keyed Send"
 	input := map[string]any{"body": body, "delivery": "steer"}
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			path := "/api/" + version + "/agents/s1/messages"
-			key := "telemetry-" + version
-			first := apitest.KeyedRequest(t, web, http.MethodPost, path, input, "alice", key)
-			again := apitest.KeyedRequest(t, web, http.MethodPost, path, input, "alice", key)
-			if first.Code != http.StatusCreated || apitest.Replayed(first) ||
-				again.Code != http.StatusCreated || !apitest.Replayed(again) {
-				t.Fatalf("first=%d replayed=%t, repeat=%d replayed=%t, want 201 and 201 replayed",
-					first.Code, apitest.Replayed(first), again.Code, apitest.Replayed(again))
-			}
-			original := apitest.DecodeBody[model.Message](t, first)
-			replay := apitest.DecodeBody[model.Message](t, again)
-			if original.ID == "" || replay.ID != original.ID ||
-				len(original.Deliveries) != 1 || len(replay.Deliveries) != 1 ||
-				core.DerefForTest(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
-				core.DerefForTest(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
-				t.Fatal("the repeat must return the original message and listener envelope")
-			}
-			timingID := first.Header().Get(contracts.DispatchTimingIDHeader)
-			if version == "v1" {
-				if timingID == "" {
-					t.Error("the fresh timed v1 Send must return a request ID")
-				}
-			} else if timingID != "" {
-				t.Error("the v2 Send must not return a browser timing ID")
-			}
-			if again.Header().Get(contracts.DispatchTimingIDHeader) != "" {
-				t.Error("the replay must not return a browser timing ID")
-			}
-		})
+	const path, key = "/api/v2/agents/s1/comments", "telemetry"
+	first := apitest.KeyedRequest(t, web, http.MethodPost, path, input, "alice", key)
+	again := apitest.KeyedRequest(t, web, http.MethodPost, path, input, "alice", key)
+	if first.Code != http.StatusCreated || apitest.Replayed(first) ||
+		again.Code != http.StatusCreated || !apitest.Replayed(again) {
+		t.Fatalf("first=%d replayed=%t, repeat=%d replayed=%t, want 201 and 201 replayed",
+			first.Code, apitest.Replayed(first), again.Code, apitest.Replayed(again))
+	}
+	original := apitest.DecodeBody[model.Comment](t, first)
+	replay := apitest.DecodeBody[model.Comment](t, again)
+	if original.ID == "" || replay.ID != original.ID ||
+		len(original.Deliveries) != 1 || len(replay.Deliveries) != 1 ||
+		core.DerefForTest(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
+		core.DerefForTest(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
+		t.Fatal("the repeat must return the original message and listener envelope")
+	}
+	if first.Header().Get(contracts.DispatchTimingIDHeader) == "" {
+		t.Error("the fresh timed Send must return a request ID")
+	}
+	if again.Header().Get(contracts.DispatchTimingIDHeader) != "" {
+		t.Error("the replay must not return a browser timing ID")
 	}
 }
 
@@ -260,24 +250,7 @@ func TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased(t *testing.T) {
 		t.Fatalf("accepted = %#v, want attempt 2 accepted as user_turn", got)
 	}
 	if len(apitest.AcceptedEvents(t, database, root.ID)) != 1 {
-		t.Fatalf("message.accepted events = %d, want 1", len(apitest.AcceptedEvents(t, database, root.ID)))
-	}
-}
-
-func assertNothingAccepted(t *testing.T, database *store.Store, messageID string, attempt, before int) {
-	t.Helper()
-	if got := len(apitest.AcceptedEvents(t, database, messageID)); got != before {
-		t.Fatalf("a refused accept left %d message.accepted events, want %d", got, before)
-	}
-	var accepted int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from message_deliveries
-		where message_id = $1 and attempt = $2 and (accepted_at is not null or accepted_as is not null)
-	`, messageID, attempt).Scan(&accepted); err != nil {
-		t.Fatalf("read the refused attempt: %v", err)
-	}
-	if accepted != 0 {
-		t.Fatal("a refused accept recorded the attempt as accepted")
+		t.Fatalf("comment.accepted events = %d, want 1", len(apitest.AcceptedEvents(t, database, root.ID)))
 	}
 }
 
@@ -338,7 +311,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 			message: func(t *testing.T) (http.Handler, *store.Store, string) {
 				handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
 				if _, err := database.Pool.Exec(context.Background(), `
-					update message_deliveries set session_id = 's2' where message_id = $1 and attempt = 1
+					update comment_deliveries set session_id = 's2' where comment_id = $1 and attempt = 1
 				`, root.ID); err != nil {
 					t.Fatalf("re-point the attempt: %v", err)
 				}
@@ -356,12 +329,12 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 			if refused.Code != http.StatusConflict || apitest.ResponseCode(t, refused) != "ACCEPT_NOT_DIRECT" {
 				t.Fatalf("accept: status=%d body=%s, want 409 ACCEPT_NOT_DIRECT", refused.Code, refused.Body.String())
 			}
-			assertNothingAccepted(t, database, messageID, 1, 0)
+			apitest.AssertNothingAccepted(t, database, messageID, 1, 0)
 		})
 	}
 }
 
-const acceptWaitsForTheMessage = "select 1 from messages where id = $1 for no key update"
+const waitsForThePost = "select 1 from comments where id = $1 for no key update"
 
 func awaitWaitingStatements(t *testing.T, database *store.Store, statement string, want int) {
 	t.Helper()
@@ -375,26 +348,27 @@ func awaitWaitingStatements(t *testing.T, database *store.Store, statement strin
 }
 
 // A replayed frame can reach the session twice at once; both reads pass, both accept, and only
-// one may inject. The two race on the message's row lock and exactly one wins.
+// one may inject. The two race on the post's row lock and exactly one wins.
 func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
 	ctx := context.Background()
+	apitest.AwaitPublished(t, database, root.ID)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin holder: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, `select 1 from messages where id = $1 for update`, root.ID); err != nil {
-		t.Fatalf("hold the message row: %v", err)
+	if _, err := holder.Exec(ctx, `select 1 from comments where id = $1 for update`, root.ID); err != nil {
+		t.Fatalf("hold the post's row: %v", err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	for range 2 {
 		go func() { responses <- apitest.AcceptDelivery(t, handler, root.ID, 1, "s1") }()
 	}
-	awaitWaitingStatements(t, database, acceptWaitsForTheMessage, 2)
+	awaitWaitingStatements(t, database, waitsForThePost, 2)
 	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the message row: %v", err)
+		t.Fatalf("release the post's row: %v", err)
 	}
 	outcomes := []string{}
 	for range 2 {
@@ -406,30 +380,18 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 		t.Fatalf("two concurrent accepts answered %v, want %v", outcomes, want)
 	}
 	if got := len(apitest.AcceptedEvents(t, database, root.ID)); got != 1 {
-		t.Fatalf("message.accepted events = %d, want one", got)
+		t.Fatalf("comment.accepted events = %d, want one", got)
 	}
 }
 
-// The accept, a claim of the message's next attempt and the session's reply to the same attempt
-// take the message row and the attempt row in two orders. The accept and the claim take the
-// message row and then the attempt row; the reply takes the attempt row and then, through its
-// insert's foreign key, the message row FOR KEY SHARE. So the accept and the claim take the message
-// row FOR NO KEY UPDATE, which that key share does not wait for: whichever of the two holds the
-// message row while the reply holds the attempt, all three land and none deadlocks. The outbox's
-// record of a sent message waits for the attempt row too, so the test waits for each call's own
-// statement and not for a number of sessions. It names the head of a long statement, since
-// pg_stat_activity shows only its first 1,024 bytes.
+// The accept, a claim of the post's next attempt and the session's reply to the same attempt each lock the
+// post's row before any other row of it. So while the reply holds that row and waits for the attempt's, the
+// other two wait for the post's row in the order in which they came: all three land and none deadlocks. The
+// outbox's record of a sent post waits for the attempt row too, so the test waits for each call's own
+// statement and not for a number of sessions.
 func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 	t.Parallel()
-	const replyWaitsForTheAttempt = "select message_id::text%from message_deliveries where message_id = $1 and attempt = $2 for update"
-	waitsForTheAttempt := map[string]string{
-		"accept": "%select session_id, delivery, state,%",
-		"claim":  "%select attempt, delivery, session_id, urgency,%",
-	}
-	waitsForTheMessage := map[string]string{
-		"accept": acceptWaitsForTheMessage,
-		"claim":  "select target from messages where id = $1 for no key update",
-	}
+	const replyWaitsForTheAttempt = "select comment_id::text%from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update"
 	for _, test := range []struct {
 		first, second string
 		want          map[string]string
@@ -437,11 +399,12 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 		{first: "accept", second: "claim", want: map[string]string{"accept": "200 ", "claim": "201 ", "reply": "201 "}},
 		{first: "claim", second: "accept", want: map[string]string{"accept": "409 ACCEPT_SUPERSEDED", "claim": "201 ", "reply": "201 "}},
 	} {
-		t.Run("the "+test.first+" holds the message row", func(t *testing.T) {
+		t.Run("the "+test.first+" comes before the "+test.second, func(t *testing.T) {
 			handler, database, root, reply, _ := testserver.DirectConversationFrom(t, "alice")
 			ctx := context.Background()
+			apitest.AwaitPublished(t, database, root.ID)
 			if _, err := database.Pool.Exec(ctx, `
-				update message_deliveries set state = 'pending' where message_id = $1 and attempt = 1
+				update comment_deliveries set state = 'pending' where comment_id = $1 and attempt = 1
 			`, root.ID); err != nil {
 				t.Fatalf("hold attempt 1 in its send: %v", err)
 			}
@@ -454,7 +417,7 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := holder.Exec(ctx, `
-				select 1 from message_deliveries where message_id = $1 and attempt = 1 for update
+				select 1 from comment_deliveries where comment_id = $1 and attempt = 1 for update
 			`, root.ID); err != nil {
 				t.Fatalf("hold the attempt row: %v", err)
 			}
@@ -468,13 +431,16 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 				"accept": func() *httptest.ResponseRecorder { return apitest.AcceptDelivery(t, handler, root.ID, 1, "s1") },
 				"claim":  func() *httptest.ResponseRecorder { return apitest.RetryDelivery(t, handler, root.ID, "steer", "alice") },
 			}
-			for _, step := range []struct{ call, waitsIn string }{
-				{"reply", replyWaitsForTheAttempt},
-				{test.first, waitsForTheAttempt[test.first]},
-				{test.second, waitsForTheMessage[test.second]},
+			for _, step := range []struct {
+				call, waitsIn string
+				waiting       int
+			}{
+				{"reply", replyWaitsForTheAttempt, 1},
+				{test.first, waitsForThePost, 1},
+				{test.second, waitsForThePost, 2},
 			} {
 				go func() { outcomes <- outcome{call: step.call, response: calls[step.call]()} }()
-				awaitWaitingStatements(t, database, step.waitsIn, 1)
+				awaitWaitingStatements(t, database, step.waitsIn, step.waiting)
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release the attempt row: %v", err)
@@ -563,7 +529,7 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 	}
 	var acceptedAs *string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select accepted_as from message_deliveries where message_id = $1 and attempt = 1
+		select accepted_as from comment_deliveries where comment_id = $1 and attempt = 1
 	`, message.ID).Scan(&acceptedAs); err != nil {
 		t.Fatalf("read attempt 1's acceptance: %v", err)
 	}
@@ -571,10 +537,10 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 		t.Fatalf("attempt 1's accepted_as after the settle = %v, want user_turn", acceptedAs)
 	}
 	if receipts := apitest.MessageDeliveryReceiptRows(t, database, message.ID); len(receipts) != 1 || receipts[0] != (apitest.DeliveryReceipt{Attempt: 1, State: "sent"}) {
-		t.Fatalf("message.delivery receipts = %+v, want the one the settle owes attempt 1", receipts)
+		t.Fatalf("comment.delivery receipts = %+v, want the one the settle owes attempt 1", receipts)
 	}
 	if got := len(apitest.AcceptedEvents(t, database, message.ID)); got != 1 {
-		t.Fatalf("message.accepted events = %d, want one", got)
+		t.Fatalf("comment.accepted events = %d, want one", got)
 	}
 }
 
@@ -587,7 +553,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 	t.Parallel()
 	alice := &model.Actor{Kind: "user", ID: "alice"}
 	bob := &model.Actor{Kind: "user", ID: "bob"}
-	session := &model.Actor{Kind: "session", ID: "s2"}
+	session := &model.Actor{Kind: "session", ID: "s1"}
 	assertRequester := func(t *testing.T, database *store.Store, messageID string, attempt int, want *model.Actor) {
 		t.Helper()
 		got := apitest.Requester(t, database, messageID, attempt)
@@ -603,7 +569,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 			t.Fatalf("person's retry: status=%d body=%s", retry.Code, retry.Body.String())
 		}
 		assertRequester(t, database, root.ID, 2, bob)
-		if retry := bearerRetryDelivery(t, handler, root.ID, "steer", "s2"); retry.Code != http.StatusCreated {
+		if retry := bearerRetryDelivery(t, handler, root.ID, "steer", "s1"); retry.Code != http.StatusCreated {
 			t.Fatalf("bearer retry: status=%d body=%s", retry.Code, retry.Body.String())
 		}
 		assertRequester(t, database, root.ID, 3, session)
@@ -636,18 +602,11 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 		assertRequester(t, database, reply.ID, 1, bob)
 	})
 
-	t.Run("a new mode supersedes a stranded attempt; the same mode resumes it", func(t *testing.T) {
+	t.Run("a Retry over a stranded attempt records who asked for it, and leaves the first one's requester", func(t *testing.T) {
 		handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
 		strandMessageAttempt(t, database, root.ID)
-		if resumed := bearerRetryDelivery(t, handler, root.ID, "aside", "s2"); resumed.Code != http.StatusCreated || apitest.DecodeBody[apitest.AcceptedAttempt](t, resumed).Attempt != 1 {
-			t.Fatalf("same-mode retry of a stranded attempt: status=%d, want attempt 1 resumed", resumed.Code)
-		}
-		assertRequester(t, database, root.ID, 1, alice)
-
-		strandMessageAttempt(t, database, root.ID)
-		superseded := apitest.RetryDelivery(t, handler, root.ID, "steer", "bob")
-		if superseded.Code != http.StatusCreated || apitest.DecodeBody[apitest.AcceptedAttempt](t, superseded).Attempt != 2 {
-			t.Fatalf("mode-change retry of a stranded attempt: status=%d, want attempt 2", superseded.Code)
+		if retried := apitest.RetryDelivery(t, handler, root.ID, "aside", "bob"); retried.Code != http.StatusCreated || apitest.DecodeBody[apitest.AcceptedAttempt](t, retried).Attempt != 2 {
+			t.Fatalf("a same-mode Retry over a stranded attempt: status=%d, want attempt 2", retried.Code)
 		}
 		assertRequester(t, database, root.ID, 1, alice)
 		assertRequester(t, database, root.ID, 2, bob)

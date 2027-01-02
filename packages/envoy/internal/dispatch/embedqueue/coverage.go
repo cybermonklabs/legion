@@ -447,14 +447,12 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 }
 
 func readCoverage(ctx context.Context, database *store.Store, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := database.Pool.BeginLocked(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		store.StatementTimeoutSetting(coverageStatementTimeout), store.OwnerReadsSearchCoverage, upkeep.HoldUpkeepSwitchSQL)
 	if err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
+		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	defer store.RollbackDetached(ctx, tx)
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
-	}
 	var report model.SearchCoverage
 	if err := store.AsOwner(ctx, tx, store.OwnerReadsSearchCoverage, func(tx pgx.Tx) error {
 		var err error
@@ -467,9 +465,6 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 }
 
 func readCoverageAsOwner(ctx context.Context, tx pgx.Tx, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
-	if err := upkeep.HoldUpkeepSwitch(ctx, tx); err != nil {
-		return model.SearchCoverage{}, coverageFailed(ctx, err)
-	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)

@@ -9,7 +9,8 @@ import (
 
 // AgentState is what a pod's launcher says about the agent of one run: the connection it says it on,
 // the login it made for the agent, the conversation once it is open, and the turn that runs now.
-// Compacting says that this turn is a compaction of the conversation, and Unasked that it has not asked the model yet.
+// Compacting says that this turn is a compaction of the conversation, Unasked that it has not asked the model yet, and
+// Stopped that somebody stopped it.
 // The launcher says all this at each new connection and at each change, so the same state comes more than once.
 // EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed; a
 // daemon that restarted learns of that end from it.
@@ -22,6 +23,8 @@ type AgentState struct {
 	EndsUnsent   bool
 	Compacting   bool
 	Unasked      bool
+	Stopped      bool
+	LastUnasked  string
 	Thumbprint   string
 	PodToken     string
 }
@@ -34,7 +37,7 @@ func (s AgentState) login() *supervise.AgentSecretsIdentity {
 }
 
 func (s AgentState) turnStart(token claim.Token, again bool) supervise.Event {
-	return supervise.StreamTurnStart{Claim: token, Generation: s.Generation, Again: again, NoWork: s.Compacting || s.Unasked}
+	return supervise.StreamTurnStart{Claim: token, Generation: s.Generation, Again: again, NoWork: s.Compacting || s.Unasked, Stopped: s.Stopped, Turn: s.Turn}
 }
 
 // Agents turns those states into the events a claim's machine takes, the same ones a shim makes on
@@ -103,7 +106,7 @@ func (a *Agents) Took(token claim.Token, state AgentState) []supervise.Event {
 	// A run that ends takes its turn with it, and the death of its process ends the claim's turn. An
 	// end here would say that the agent of the new run finished a turn it never ran.
 	if !newRun && held.Turn != "" && held.Turn != state.Turn {
-		events = append(events, supervise.StreamTurnEnd{Claim: token, Generation: state.Generation})
+		events = append(events, supervise.StreamTurnEnd{Claim: token, Generation: state.Generation, NoWork: held.Compacting || held.Unasked})
 		a.owe(token, state.Generation, held.Turn, held.Unasked)
 	}
 	if again := !newRun && held.Turn == state.Turn; state.Turn != "" && (open || !again) {
@@ -135,7 +138,7 @@ func (a *Agents) endsOf(token claim.Token, generation uint64) turnEnds {
 }
 
 // Ended takes the end of a turn that the launcher sent. It says whether the launcher's last state with this turn said that
-// the turn had asked the model nothing.
+// the turn had asked the model nothing. An end that comes again, also at the same time as the first one, says it no second time.
 func (a *Agents) Ended(token claim.Token, generation uint64, turn string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -151,8 +154,9 @@ func (a *Agents) Ended(token claim.Token, generation uint64, turn string) bool {
 		delete(ends.owed, turn)
 		return unasked
 	}
+	again := ends.early[turn]
 	ends.early[turn] = true
-	return seen.Generation == generation && seen.Turn == turn && seen.Unasked
+	return !again && seen.Generation == generation && seen.Turn == turn && seen.Unasked
 }
 
 // OwesTurnEnd says whether the run of that generation has ended a turn whose end the launcher has

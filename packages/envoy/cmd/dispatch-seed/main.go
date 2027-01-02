@@ -7,12 +7,13 @@
 // holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
-// document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
+// document's blocks, refs.IndexItem for a comment's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueueIn) and
-// the keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
-// no rest between them, filltest.ToHorizonUnpaced, to the newest seeded event). A Dispatch
+// the search words of the document versions, the search table's queue (drained with the server's
+// own batch, store.DrainSearchItemsQueueIn) and the keyword fill's cursor (settleKeywordFill,
+// which runs the batches of the server's own fill with no rest between them,
+// filltest.ToHorizon, to the newest seeded event). A Dispatch
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
 // ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
@@ -98,7 +99,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version and its parts, as an ask written before the cap holds it; nothing else is written, and the Dispatch that serves the database writes the search windows of the parts")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
-	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as legion-envoy-v88.0.0 or a later release migrated it")
+	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as the build that this seed comes from or a later one migrated it")
 	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	answered := flags.Int("answered-questions", 0, "with --answered-in-largest, how many answered questions the default corpus holds in all; more than it answers by itself")
 	answeredInLargest := flags.Int("answered-in-largest", 0, "with --answered-questions, how many of them are in the largest project")
@@ -201,11 +202,9 @@ type Options struct {
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
 // data set it is building, and then builds the search indexes and drops the retired indexes as a
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
-// measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool, and that release's schema may hold none of the indexes this release builds
-// (TestSeedWithoutMigratingBuildsNoSearchIndex). That schema must be the one of
-// legion-envoy-v88.0.0 or a later release: v88.0.0 is the first that holds each table, column and
-// function that this release's writers need.
+// measurement needs (TestSeedWithoutMigratingBuildsNoSearchIndex). The schema must then be the one of
+// this tool's own build or of a later one, since an older one lacks a column that this build's writers
+// need: such a measurement fills both of its databases with the seed of the older build.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -235,11 +234,14 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
-	if held, err := schemaCarriesTable(ctx, database, "event_delivery_state"); err != nil {
-		return err
-	} else if !held {
-		return errors.New("the database has no table event_delivery_state, in which the seed writes when each event was published; " +
-			"migrate it to legion-envoy-v88.0.0 or later, or seed it without --no-migrate")
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from information_schema.columns
+		where table_schema = 'public' and table_name = 'document_block_versions' and column_name = 'texts_written_at')`).Scan(&held); err != nil {
+		return fmt.Errorf("look for the column document_block_versions.texts_written_at: %w", err)
+	}
+	if !held {
+		return errors.New("the database has no column document_block_versions.texts_written_at, in which the seed writes when block texts were written; " +
+			"migrate it with the build that this seed comes from or a later one, or seed it without --no-migrate")
 	}
 	_, err = seed(ctx, database, options.Sizes, out)
 	return err

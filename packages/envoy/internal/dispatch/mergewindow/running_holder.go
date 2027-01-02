@@ -10,8 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type RunningHolderLimits map[string]time.Duration
@@ -41,7 +41,7 @@ func parseRunningHolderLimits(raw string, repos []string, listed bool) (RunningH
 		switch {
 		case err != nil || limit < time.Minute:
 			return nil, fmt.Errorf("entry %q: the limit must be a Go duration of at least 1m, such as 90m", entry)
-		case !listed && conflicts.CheckRepo(repo) != nil:
+		case !listed && dispatchsettings.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
 		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
@@ -200,9 +200,10 @@ func OwnCIAfterCutover(repo string, required []string) bool {
 // WaitingOwnCI is the pull request's own ci while the Dispatch CI record of its head shows ci from
 // GitHub Actions queued or running, or, with no run of ci yet, another run of that App running (its
 // Evidence). Own ci is the merge bot's gate, not one of GitHub's rules, so GitHub's facts hold no
-// run of it. The caller also checks the merge bot's own-ci fact.
+// run of it. The record can be a moment older than GitHub's facts, and its caller first reads the
+// merge bot's own-ci fact, which says that ci waits.
 func WaitingOwnCI(pr PullRequest) RunningCheck {
-	if _, unread := pr.NotPassedChecks[contracts.CIJob]; unread || pr.ChecksHead == "" || pr.ChecksHead != pr.Head {
+	if _, unread := pr.NotPassedChecks[contracts.CIJob]; unread {
 		return RunningCheck{}
 	}
 	for _, run := range pr.CheckRuns {

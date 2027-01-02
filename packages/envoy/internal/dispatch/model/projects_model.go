@@ -61,8 +61,9 @@ type ProjectRankOrder struct {
 }
 
 // ProjectUpdatedEventPayload is `project.updated`: the project as the write left it. The write of a
-// project's rank order alone names that field in Changed and carries the order; every other write
-// leaves both out.
+// project's rank order alone names that field in Changed and carries the order. One that names the
+// field and carries no order asks the project's Legion daemon to read its issues and its order again.
+// Every other write leaves both out.
 type ProjectUpdatedEventPayload struct {
 	Project
 	Changed   []string          `json:"changed,omitempty"`
@@ -73,6 +74,16 @@ type ProjectUpdatedEventPayload struct {
 func (p ProjectUpdatedEventPayload) WithRankRevision(revision *int64) any {
 	p.RankRevision = revision
 	return p
+}
+
+// OwnRankRevision is the revision of the order that the payload carries, and nil where it carries
+// none. The order is published after the writes that moved it, so the project's stored revision can
+// be a later one at the insert, and a reader refuses an event whose two revisions differ.
+func (p ProjectUpdatedEventPayload) OwnRankRevision() *int64 {
+	if p.RankOrder == nil {
+		return nil
+	}
+	return &p.RankOrder.Revision
 }
 
 // The two visibilities a project has (projects.visibility). Every full member sees a public

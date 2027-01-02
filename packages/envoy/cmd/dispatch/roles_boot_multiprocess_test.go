@@ -694,23 +694,33 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	ctx := testwait.Context(t)
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
-		with message as (
-			insert into messages (issue_key, author, body, target)
-			values ($1, '{"kind":"user","id":"alice"}', 'Owed at the pool floors', 'session:' || $2)
-			returning id, author
-		), attempt as (
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-			select id, 1, 'steer', $2, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author from message
-			returning message_id
+		with made as (
+			insert into comments (issue_key, author, body, moved)
+			values ($1, '{"kind":"user","id":"alice"}', 'Owed at the pool floors', true)
+			returning id
+		)
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		select id, 'session:' || $2, 'steer', $2 from made
+		returning comment_id::text
+	`, issue, resumeSession.SessionID).Scan(&messageID); err != nil {
+		t.Fatalf("seed the message of an owed delivery: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		with attempt as (
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at, requested_by,
+				queues_unknown_session)
+			select id, 'session:' || $2, 1, 'steer', $2, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author, true
+			from comments where id = $1::uuid
+			returning comment_id
 		)
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, created_at)
-		select $3, message_id, 'session:' || $2, 1, $2, $4, 'steer', message_id::text || ':steer',
+		select $3, comment_id, 'session:' || $2, 1, $2, $4, 'steer', comment_id::text || ':steer',
 		       now() - interval '5 minutes', now() - interval '5 minutes'
-		from attempt returning post_id::text
-	`, issue, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect).Scan(&messageID); err != nil {
+		from attempt
+	`, messageID, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect); err != nil {
 		t.Fatalf("seed an owed delivery: %v", err)
 	}
-	owed := messageDelivery("the delivery at the pool floors", messageID+":steer")
+	owed := commentDelivery("the delivery at the pool floors", messageID+":steer")
 	testwait.Until(t, "the owed delivery to finish", func() ([]string, bool) {
 		if hasExited(p) {
 			t.Fatalf("Dispatch exited before the owed delivery finished:\n%s", p.Output.String())

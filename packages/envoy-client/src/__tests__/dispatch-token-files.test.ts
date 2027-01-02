@@ -92,7 +92,6 @@ const READS: Readonly<Record<string, unknown>> = {
   "/api/v2/issues/DSP-1": issue,
   "/api/v1/whoami": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
-  "/api/v1/issues/DSP-1/references": { members: [], truncated: false },
   "/api/v1/issues/DSP-1/coverage": {
     issue: "DSP-1",
     spec_artifact_id: null,
@@ -100,14 +99,14 @@ const READS: Readonly<Record<string, unknown>> = {
     requirements: [],
     gaps: [],
   },
-  "/api/v1/references": { node: { kind: "issue", id: "DSP-1" }, edges: [] },
+  "/api/v2/references": { node: { kind: "issue", id: "DSP-1" }, items: [], total: 0 },
 };
 
 function dispatchAnswer(call: FakeDispatchCall): Response {
   const { pathname } = call.url;
   const read = READS[pathname];
   if (call.method === "GET" && read !== undefined) return Response.json(read);
-  if (call.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
+  if (call.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
     return Response.json(READ_ONLY_REFUSAL, { status: 403 });
   }
   if (call.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
@@ -622,7 +621,7 @@ describe("the dispatch command's token files", () => {
     expect(write.code).toBe(1);
     const writes = dispatch.presented.splice(0);
     expect(writes.map(({ method, url }) => `${method} ${url.pathname}`)).toContain(
-      "POST /api/v1/issues/DSP-1/comments"
+      "POST /api/v2/issues/DSP-1/comments"
     );
     for (const presented of writes) {
       expectFileCredential(presented, copy.token, copy.key, dispatch.url);
@@ -1115,7 +1114,7 @@ describe("the dispatch command's token files", () => {
           fetchImpl
         );
         const writes = asked.splice(0);
-        const comment = `POST ${mount}/api/v1/issues/DSP-1/comments`;
+        const comment = `POST ${mount}/api/v2/issues/DSP-1/comments`;
         seen.push(
           `${row} write exits ${write.code}`,
           ...(writes.some((one) => routeOf(one) === comment)

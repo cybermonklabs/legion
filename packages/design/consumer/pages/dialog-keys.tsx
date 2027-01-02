@@ -1,10 +1,5 @@
 import {
   Button,
-  Combobox,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxPopup,
   Dialog,
   DialogClose,
   DialogPopup,
@@ -12,7 +7,12 @@ import {
   DialogTrigger,
   Field,
   Input,
+  Listbox,
+  ListboxOption,
   NOTICE_LAYER,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
 } from "@legion/design/ui";
 import { useState } from "react";
 
@@ -33,18 +33,18 @@ export function Page() {
           <Field label="Name">
             <Input />
           </Field>
-          <Combobox inline items={OWNERS}>
-            <ComboboxInput aria-label="Owner" />
-            <ComboboxPopup>
-              <ComboboxList aria-label="Owners">
-                {(owner: string) => (
-                  <ComboboxItem key={owner} value={owner}>
+          <Popover>
+            <PopoverTrigger>Owner</PopoverTrigger>
+            <PopoverPopup aria-label="Owner">
+              <Listbox aria-label="Owners">
+                {OWNERS.map((owner) => (
+                  <ListboxOption active={false} key={owner} mark="check" selected={false}>
                     {owner}
-                  </ComboboxItem>
-                )}
-              </ComboboxList>
-            </ComboboxPopup>
-          </Combobox>
+                  </ListboxOption>
+                ))}
+              </Listbox>
+            </PopoverPopup>
+          </Popover>
           <DialogClose>Close</DialogClose>
         </DialogPopup>
       </Dialog>

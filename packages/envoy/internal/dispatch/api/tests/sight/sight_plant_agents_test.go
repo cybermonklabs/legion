@@ -92,17 +92,17 @@ func (p sightPlanter) plantAgentsWork(session string, issue sightSeeded) {
 	p.keep("message", message.ID)
 
 	direct, sent := p.wrote("the member's direct message to its agent", p.as(apitest.SightControl, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
-		"body": "To my agent." + p.f.Plant("planted90direct", "a direct message by the member to that agent", "messages, session "+session), "delivery": "btw",
+		"body": "To my agent." + p.f.Plant("planted90direct", "a direct message by the member to that agent", "comments, session "+session), "delivery": "btw",
 	}), http.StatusCreated, "planted90direct")
 	if sent {
 		answer, _ := p.wrote("the agent's reply to it", p.signed(http.MethodPost, "/api/v1/messages/"+direct.ID+"/reply", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1,
-			"body": "From your agent." + p.f.Plant("planted90directreply", "that agent's reply", "messages, session "+session),
+			"body": "From your agent." + p.f.Plant("planted90directreply", "that agent's reply", "comments, session "+session),
 		}), http.StatusCreated, "planted90directreply")
 		p.keep("message", direct.ID, answer.ID)
 	}
 	other, _ := p.wrote("the agent's message to another agent of HIDDEN", p.signed(http.MethodPost, "/api/v1/agents/"+p.f.HiddenSession+"/messages", map[string]any{
-		"body": "From one agent to another." + p.f.Plant("planted90crossmessage", "a direct message by that agent to another agent of HIDDEN", "messages, session "+p.f.HiddenSession), "delivery": "btw",
+		"body": "From one agent to another." + p.f.Plant("planted90crossmessage", "a direct message by that agent to another agent of HIDDEN", "comments, session "+p.f.HiddenSession), "delivery": "btw",
 	}), http.StatusCreated, "planted90crossmessage")
 	p.keep("message", other.ID)
 
@@ -172,7 +172,7 @@ func (p sightPlanter) plantAnsweredByBoth(visible string) {
 	}
 	for _, one := range conversations {
 		said, _ := p.wrote("a hidden agent's answer in that conversation", p.signed(http.MethodPost, direct(sightAnswersInSeen), map[string]any{
-			"body":     "Or this way." + p.f.Plant(one.word, "what a hidden agent says in the outsider's conversation with a visible one", "messages, session "+sightAnswersInSeen),
+			"body":     "Or this way." + p.f.Plant(one.word, "what a hidden agent says in the outsider's conversation with a visible one", "comments, session "+sightAnswersInSeen),
 			"delivery": "btw", "in_reply_to": one.asked.ID}), http.StatusCreated, one.word)
 		p.keep("named", said.ID)
 		p.reply(said.ID)
@@ -186,8 +186,8 @@ func (p sightPlanter) plantAnsweredByBoth(visible string) {
 		"GET /api/v2/me/threads": {"/api/v2/me/threads" + threads, "/api/v2/me/threads" + threads + "&state=inbox", "/api/v2/me/threads" + threads + "&state=unread"},
 		"GET /api/v2/me/inbox":   {"/api/v2/me/inbox"},
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		route, path := "GET "+version+"/agents/{session_id}/messages", version+"/agents/"+sightAnswersInSeen+"/messages"
+	for _, list := range []string{"/api/v1/agents/{session_id}/messages", "/api/v2/agents/{session_id}/messages", "/api/v2/agents/{session_id}/comments"} {
+		route, path := "GET "+list, strings.Replace(list, "{session_id}", sightAnswersInSeen, 1)
 		p.call(route, path, nil)
 		p.silent.reads[route] = []string{path}
 	}
@@ -218,7 +218,7 @@ func (p sightPlanter) plantAskedOfHidden() {
 		})
 	}
 	p.tour.Listener.Mu.Unlock()
-	failure := "It does not take it." + p.f.Plant("planted125error", "why a question of the outsider's side did not reach a hidden agent", "message_deliveries and events, message.delivery")
+	failure := "It does not take it." + p.f.Plant("planted125error", "why a question of the outsider's side did not reach a hidden agent", "comment_deliveries and events, comment.delivery")
 	asker := sightAgentOf(p.t, p.tour, "session-of-outsider-that-asks", apitest.SightOutsider, apitest.SightHidden)
 	p.silent.asker = &asker
 	p.silent.asked = map[string][]string{
@@ -262,15 +262,15 @@ func (p sightPlanter) plantAskedOfHidden() {
 			}
 			said, _ := p.wrote("the hidden agent's answer to it", hidden("/api/v1/messages/"+message.ID+"/reply", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1,
-				"body": "This." + p.f.Plant(word, "what a hidden agent answers somebody of the outsider's side", "messages, session "+session),
+				"body": "This." + p.f.Plant(word, "what a hidden agent answers somebody of the outsider's side", "comments, session "+session),
 			}), http.StatusCreated, word)
 			p.keep("named", said.ID)
 			p.reply(said.ID)
 			p.exec("the event of a failed delivery of that question", `insert into events (project_key, issue_key, artifact_id, seq, type, actor, payload, notify)
-				select project_key, issue_key, artifact_id, seq, 'message.delivery', actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw',
+				select project_key, issue_key, artifact_id, seq, 'comment.delivery', actor, jsonb_build_object('comment_id', $1::text, 'direct_session_id', $2::text, 'attempt', 1, 'delivery', 'btw',
 					'session_id', $2::text, 'target', 'session:' || $2::text, 'title', $3::text, 'state', 'failed', 'error', $4::text), false
-				from events where type = 'message.created' and payload->>'id' = $1`, message.ID, session, title, failure)
-			p.exec("the failure of that attempt", `update message_deliveries set state = 'failed', error = $2 where message_id = $1`, message.ID, failure)
+				from events where type = 'comment.created' and payload->>'id' = $1`, message.ID, session, title, failure)
+			p.exec("the failure of that attempt", `update comment_deliveries set state = 'failed', error = $2 where comment_id = $1`, message.ID, failure)
 			for _, version := range []string{"/api/v1", "/api/v2"} {
 				route, path := "GET "+version+"/messages/{id}", version+"/messages/"+message.ID
 				p.call(route, path, nil)
@@ -281,8 +281,8 @@ func (p sightPlanter) plantAskedOfHidden() {
 		}
 	}
 	for _, session := range []string{sightAskedByOutsider, sightAskedSigns} {
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			route, path := "GET "+version+"/agents/{session_id}/messages", version+"/agents/"+session+"/messages"
+		for _, list := range []string{"/api/v1/agents/{session_id}/messages", "/api/v2/agents/{session_id}/messages", "/api/v2/agents/{session_id}/comments"} {
+			route, path := "GET "+list, strings.Replace(list, "{session_id}", session, 1)
 			p.call(route, path, nil)
 			p.silent.asked[route] = append(p.silent.asked[route], path)
 		}
@@ -293,18 +293,18 @@ func (p sightPlanter) plantRefusedSends(visible string) {
 	p.t.Helper()
 	target := "session:" + p.f.HiddenSession
 	refusal := "session " + p.f.HiddenSession + " (An agent." + p.f.Plant("planted126title", "the title of a hidden agent, in the reason why a mention of it and a message to it on a visible issue failed",
-		"comment_deliveries and message_deliveries of "+visible) + ") does not advertise btw"
+		"comment_deliveries of "+visible) + ") does not advertise btw"
 	message, sent := p.wrote("a message on a visible issue to the hidden agent", p.as(apitest.SightControl, http.MethodPost, "/api/v1/issues/"+visible+"/messages",
 		map[string]any{"body": "Is it ready?", "target": target, "delivery": "btw"}), http.StatusCreated)
 	comment, mentioned := p.wrote("a comment on a visible issue that mentions the hidden agent", p.as(apitest.SightControl, http.MethodPost, "/api/v1/issues/"+visible+"/comments",
 		map[string]any{"body": "Is this ready?", "mentions": []map[string]any{{"target": target}}, "delivery": "btw"}), http.StatusCreated)
 	testserver.AwaitBackgroundWrites(p.t, p.tour.Served)
 	if sent {
-		p.exec("why that message failed, as an earlier release wrote it", `update message_deliveries set state = 'failed', error = $2 where message_id = $1`, message.ID, refusal)
+		p.change("why that message failed, as an earlier release wrote it", `update comment_deliveries set state = 'failed', error = $2 where comment_id = $1`, message.ID, refusal)
 		p.reply(message.ID)
 	}
 	if mentioned {
-		p.exec("why that mention failed, as an earlier release wrote it", `update comment_deliveries set state = 'failed', error = $2, resolve_error = $2 where comment_id = $1`, comment.ID, refusal)
+		p.change("why that mention failed, as an earlier release wrote it", `update comment_deliveries set state = 'failed', error = $2, resolve_error = $2 where comment_id = $1`, comment.ID, refusal)
 		p.call("GET /api/v1/comments/{id}", "/api/v1/comments/"+comment.ID, nil)
 		p.call("GET /api/v2/comments/{id}", "/api/v2/comments/"+comment.ID, nil)
 	}

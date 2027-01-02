@@ -196,13 +196,11 @@ func TestARequestForChangesIsNotGated(t *testing.T) {
 
 func readAuthorAsk(t *testing.T, handler http.Handler, ask string) model.Ask {
 	t.Helper()
-	read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask, nil)
+	read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/asks/"+ask, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("the author reads ask %s: status=%d body=%s", ask, read.Code, read.Body.String())
 	}
-	return apitest.DecodeBody[struct {
-		Ask model.Ask `json:"ask"`
-	}](t, read).Ask
+	return apitest.DecodeBody[model.Ask](t, read)
 }
 
 func jsonString(t *testing.T, value string) string {
@@ -395,10 +393,10 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	if read.InScope || read.Scope != "outside" || read.RefusesApproval || !reflect.DeepEqual(read.Findings, fault.Findings(uncovered, 1)) {
 		t.Fatalf("an uncovered document's read = %#v, want out of scope with its finding listed", read)
 	}
-	if response := apitest.SessionRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil); response.Code != http.StatusOK {
+	if response := apitest.SessionRequest(t, tree.Handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil); response.Code != http.StatusOK {
 		t.Fatalf("an agent's read: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, ""); response.Code != http.StatusUnauthorized {
+	if response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, ""); response.Code != http.StatusUnauthorized {
 		t.Fatalf("a read with no credential: status=%d body=%s, want 401", response.Code, response.Body.String())
 	}
 
@@ -433,7 +431,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 		{path + "?number=1", http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
 		{path + "?version=99", http.StatusNotFound, "VERSION_NOT_FOUND"},
 		{"/artifacts/00000000-0000-0000-0000-00000000c0de/spec-form", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
-		{"/artifacts/" + file + "/spec-form", http.StatusBadRequest, "NOT_DOCUMENT"},
+		{"/artifacts/" + file + "/spec-form", http.StatusBadRequest, "INVALID_INPUT"},
 		{"/artifacts/" + unsettled.ID + "/spec-form", http.StatusConflict, "NO_VERSION"},
 	} {
 		response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2"+refused.path, nil, "alice")

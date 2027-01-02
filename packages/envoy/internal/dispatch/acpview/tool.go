@@ -237,11 +237,11 @@ type diffRoom struct{ lines, chars, bytes int }
 func (d *diff) add(path string, hunk diffHunk, room *diffRoom) {
 	last := len(d.Files) - 1
 	begins := last < 0 || d.Files[last].Path != path
-	if room.bytes -= hunkBytes; begins {
-		room.bytes -= len(encode(path)) + hunkBytes
-	}
 	lines := hunk.Lines
 	hunk.Lines = nil
+	if room.bytes -= len(encode(hunk)) + 1; begins {
+		room.bytes -= len(encode(path)) + hunkBytes
+	}
 	for i, l := range lines {
 		l.Text = shownLine(l.Text)
 		room.lines--
@@ -359,6 +359,7 @@ func shownPlan(entries []planEntry) *plan {
 			continue
 		}
 		entry.Content = capText(entry.Content, contracts.AgentStreamWorkTextChars)
+		entry.Phase = capText(entry.Phase, contracts.AgentStreamWorkTextChars)
 		shown.Entries = append(shown.Entries, entry)
 	}
 	return shown

@@ -143,10 +143,9 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	reads := &apitest.AccessCaseReads{}
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
-		Register:           apptest.RegisterModules,
-		RecipientsAtCommit: true,
-		Store:              storetest.TracedStore(t, storetest.Open(t), reads),
-		RewriteDefine:      requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		Register:      apptest.RegisterModules,
+		Store:         storetest.TracedStore(t, storetest.Open(t), reads),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	world := &accessCaseWorld{PrivateDocumentRig: rig, reads: reads}
 	world.absent = accessCasePlace{
@@ -322,7 +321,7 @@ func (world *accessCaseWorld) seedShortItems(t *testing.T) {
 			apitest.SeedExec(t, world.Database, "a comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
 				id, place.issue, apitest.IdPrefixAuthor, "A remark, "+name+".")
 		case "message":
-			apitest.SeedExec(t, world.Database, "a message", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+			apitest.SeedExec(t, world.Database, "a message", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, $4, true)`,
 				id, place.issue, apitest.IdPrefixAuthor, "A note, "+name+".")
 		case "artifact":
 			slug := strings.ReplaceAll(name, " ", "-") + "-md"

@@ -21,6 +21,7 @@ import {
   artifactBody,
   askBody,
   askReadBody,
+  checksPageBody,
   commentBody,
   coverageBody,
   ISSUE,
@@ -331,6 +332,7 @@ const TABLE: readonly TableRow[] = [
     calledBy: [
       "read: an issue's comment by an id prefix",
       "read: an issue's comments",
+      "read: --history of a message by an id prefix",
       "doc-read: an issue's primary document",
       "doc-read: an issue named owner/repo#n",
       "doc-read: --version",
@@ -500,7 +502,12 @@ const TABLE: readonly TableRow[] = [
   {
     routes: ["GET /api/v1/issues/{key}/results"],
     kind: "answers",
-    calledBy: ["results: an issue named owner/repo#n"],
+    calledAtACutBy: ["results: an issue named owner/repo#n"],
+  },
+  {
+    routes: ["GET /api/v2/issues/{key}/checks"],
+    kind: "no history",
+    calledAtThePresentBy: ["results: an issue named owner/repo#n"],
   },
   {
     routes: ["GET /api/v1/search", "GET /api/v1/search/results"],
@@ -519,13 +526,12 @@ const TABLE: readonly TableRow[] = [
   },
   { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
-  { routes: ["GET /api/v1/references", "GET /api/v2/references"], kind: "no history" },
+  { routes: ["GET /api/v2/references"], kind: "no history" },
   {
     routes: ["GET /api/v2/artifacts/{id}/reviews"],
     kind: "no history",
     calledAtThePresentBy: ["doc-read: --version"],
   },
-  { routes: ["GET /api/v1/issues/{key}/references"], kind: "no history" },
   { routes: ["GET /api/v2/issues/{key}/reference-summary"], kind: "no history" },
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v2/agents/states"], kind: "no history" },
@@ -866,6 +872,8 @@ function answerFor(
       return Response.json([RUNBOOK_BLOCK]);
     case "GET /api/v1/issues/{key}/results":
       return Response.json(issueResultsBody());
+    case "GET /api/v2/issues/{key}/checks":
+      return Response.json(checksPageBody(issueResultsBody()));
     case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return Response.json(fakeSearchResponse([]));
@@ -879,13 +887,12 @@ function answerFor(
         counts: { asks_waiting: 0, threads_unread: 0, needs_you: 0, by_type: {} },
         total: 0,
       });
-    case "GET /api/v1/references":
+    case "GET /api/v2/references":
       return Response.json({
         node: { kind: "issue", id: query.get("to") ?? query.get("from") ?? "" },
-        edges: [],
+        items: [],
+        total: 0,
       });
-    case "GET /api/v1/issues/{key}/references":
-      return Response.json({ members: [], truncated: false });
     case "GET /api/v1/issues/{key}/coverage":
       return Response.json(coverageBody());
     case "GET /api/v2/agents/states":
