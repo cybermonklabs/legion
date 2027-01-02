@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -38,6 +39,12 @@ func (c *conversationsOfAda) tryMute(p *dispatchProcess, seen conversationRow, m
 		body["newest_reply"], body["unread_replies"] = seen.Reply.ID, append([]string{}, seen.Unread...)
 	}
 	_, err := c.tryAda(p, http.MethodPatch, "/api/v2/me/marks/message/"+seen.Root, body)
+	return err
+}
+
+func (c *conversationsOfAda) tryReplySaying(p *dispatchProcess, agent, root, body string) error {
+	_, err := c.try(p, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true",
+		map[string]any{"actor": seedSession(agent), "attempt": 1, "body": body}, agentBearer())
 	return err
 }
 
@@ -109,9 +116,11 @@ func TestAMutedConversationStaysDismissedAndReadOnBothBuilds(t *testing.T) {
 			t.Errorf("%s, the %s lists the conversation with muted %t, want %t", when, c.builds.buildName(c.newer), got, muted)
 		}
 	}
+	replies := 0
 	reply := func(p *dispatchProcess, what string, stands conversationMarks, muted bool) {
 		t.Helper()
-		step(p, what, c.tryReply(p, agent, root), stands, muted)
+		replies++
+		step(p, what, c.tryReplySaying(p, agent, root, fmt.Sprintf("It burns, %d.", replies)), stands, muted)
 	}
 
 	reply(c.older, "the first reply", conversationMarks{unread: 1}, false)
@@ -166,7 +175,7 @@ func TestWithoutTheMuteRuleAReplyEndsTheMuteOnBothBuilds(t *testing.T) {
 		t.Fatalf("begin a conversation with %s: %q %v", agent, root, err)
 	}
 	c.awaitDelivered(t, root)
-	if err := c.tryReply(c.older, agent, root); err != nil {
+	if err := c.tryReplySaying(c.older, agent, root, "It burns."); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.tryMute(c.newer, c.listed(t, c.newer, "inbox", root), true); err != nil {
@@ -175,7 +184,7 @@ func TestWithoutTheMuteRuleAReplyEndsTheMuteOnBothBuilds(t *testing.T) {
 	if !c.mutedOn(t, c.newer, root) {
 		t.Fatalf("the %s lists the conversation as not muted after the mute", c.builds.buildName(c.newer))
 	}
-	if err := c.tryReply(c.older, agent, root); err != nil {
+	if err := c.tryReplySaying(c.older, agent, root, "It still burns."); err != nil {
 		t.Fatal(err)
 	}
 	want := conversationsShown{marks: map[string]conversationMarks{root: {unread: 1}}, counts: map[string]int{agent: 1}}
