@@ -5514,10 +5514,8 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 	fact := intake.DispatchArtifact{Key: cmp.Or(approval.IssueKey, row.Issue), ArtifactID: payload.ArtifactID, Kind: read.Kind, Version: read.Version,
 		Reason: read.Reason, Mark: read.Mark, Actor: read.Actor, Latest: approval.LatestVersion, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
 		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
-		ReviewKind: read.ReviewKind, CarriesVersion: read.CarriesVersion, CarryKnown: read.CarryKnown}
-	if verdict && approval.State == "awaiting" {
-		fact.Ask = approval.AskID
-	}
+		ReviewKind: read.ReviewKind, CarriesVersion: read.CarriesVersion, CarryKnown: read.CarryKnown,
+		WithoutReview: verdict && (approval.State == "awaiting" || approval.State == "draft")}
 	found := ""
 	if verdict {
 		found = fmt.Sprintf(":latest:%d", approval.LatestVersion) + approval.DigestFound()

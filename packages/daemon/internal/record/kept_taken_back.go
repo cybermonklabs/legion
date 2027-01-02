@@ -79,6 +79,15 @@ func ForgetKeptSending(ctx context.Context, tx pgx.Tx, key string) error {
 	return nil
 }
 
+// ForgetUnconfirmedKeptDelivery drops the recorded recipient of a delivery whose confirmation was taken back.
+func ForgetUnconfirmedKeptDelivery(ctx context.Context, tx pgx.Tx, key string) error {
+	if _, err := tx.Exec(ctx, `delete from processed_events where source = any($1::text[]) and event_id::jsonb->>'key' = $2`,
+		[]string{keptToldToSource, keptToldSessionSource}, key); err != nil {
+		return fmt.Errorf("forget who received the unconfirmed delivery %s: %w", key, err)
+	}
+	return nil
+}
+
 // DecisionTakeBackSubject names the told decisions on the ask of ref for TellTakenBack.
 func DecisionTakeBackSubject(ref string) string {
 	return "decision " + ref

@@ -60,6 +60,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 				stays.KeptApproval = record.KeptApproval{}
 			}
 		}
+		var takenBack record.KeptDecisions
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
 				continue
@@ -72,7 +73,20 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 				left = append(left, mark)
 				continue
 			}
+			withdrawn, err := record.KeptDecisionTakenBack(ctx, tx, w.records, mark)
+			if err != nil {
+				return err
+			}
+			if withdrawn {
+				takenBack.Decisions = append(takenBack.Decisions, mark)
+				continue
+			}
 			stays.Decisions = append(stays.Decisions, mark)
+		}
+		if len(takenBack.Decisions) > 0 {
+			if _, err := w.records.ForgetKeptDecisions(ctx, tx, c.Tree, takenBack, 0); err != nil {
+				return err
+			}
 		}
 		gates, err := workflow.ForgetSuperseded(ctx, tx, w.records, w.gatedSteps, c.Tree, stays)
 		if err != nil {

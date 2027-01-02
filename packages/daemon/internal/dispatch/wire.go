@@ -176,6 +176,7 @@ type reviewResponse struct {
 	Actor          actor           `json:"actor"`
 	Reason         *string         `json:"reason"`
 	CreatedAt      time.Time       `json:"created_at"`
+	WithdrawnAt    time.Time       `json:"withdrawn_at"`
 }
 
 type versionBlocksResponse struct {

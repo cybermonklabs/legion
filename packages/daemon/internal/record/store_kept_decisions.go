@@ -64,9 +64,10 @@ func (s *Postgres) keepDecision(ctx context.Context, tx pgx.Tx, decision ParkedD
 const keptAskReopenedSource = "kept-ask-reopened:"
 
 const (
-	keptApprovalGivenSource = "kept-approval-given"
-	approvalWithdrawnSource = "approval-withdrawn"
-	approvalAnswerSource    = "approval-answer"
+	keptApprovalGivenSource        = "kept-approval-given"
+	approvalWithdrawnSource        = "approval-withdrawn"
+	approvalAnswerSource           = "approval-answer"
+	carriedApprovalWithdrawnSource = "carried-approval-withdrawn"
 )
 
 func (s *Postgres) ForgetReopenedAsk(ctx context.Context, tx pgx.Tx, issue, ref string, opened EventMark, answerAt *time.Time) (DecisionKind, error) {
@@ -112,7 +113,7 @@ func (s *Postgres) KeptAskReopened(ctx context.Context, tx pgx.Tx, mark Decision
 	return reopened, nil
 }
 
-const parkedApprovalTakenBack = `exists (
+const parkedApprovalTakenBack = `(exists (
 	select 1 from processed_events withdrawal where withdrawal.source = '` + approvalWithdrawnSource + `'
 	and withdrawal.event_id::jsonb->>'artifact' = kept.artifact
 	and (withdrawal.event_id::jsonb->>'at')::timestamptz = kept.at
@@ -123,7 +124,15 @@ const parkedApprovalTakenBack = `exists (
 		and (answer.event_id::jsonb->>'at')::timestamptz = kept.at
 		and (kept.seq is null or (answer.event_id::jsonb->>'seq')::bigint = kept.seq)
 		and (kept.version is null or (answer.event_id::jsonb->>'version')::integer = kept.version)
-		and coalesce(answer.event_id::jsonb->>'ask', '') not in ('', withdrawal.event_id::jsonb->>'ask'))))`
+		and coalesce(answer.event_id::jsonb->>'ask', '') not in ('', withdrawal.event_id::jsonb->>'ask'))))
+	or ` + carriedApprovalTakenBack + `)`
+
+const carriedApprovalTakenBack = `exists (select 1 from processed_events withdrawal where withdrawal.source = '` + carriedApprovalWithdrawnSource + `'
+		and withdrawal.event_id::jsonb->>'issue' = kept.issue
+		and withdrawal.event_id::jsonb->>'artifact' = kept.artifact
+		and (withdrawal.event_id::jsonb->>'version')::integer = kept.version
+		and withdrawal.event_id::jsonb->>'actor' = kept.actor
+		and (withdrawal.event_id::jsonb->>'at')::timestamptz = kept.at)`
 
 // KeptDecisionTakenBack reports whether a kept decision's answer was withdrawn or its ask reopened.
 func KeptDecisionTakenBack(ctx context.Context, tx pgx.Tx, store Store, mark DecisionMark) (bool, error) {
@@ -135,8 +144,8 @@ func KeptDecisionTakenBack(ctx context.Context, tx pgx.Tx, store Store, mark Dec
 	}
 	var taken bool
 	err := tx.QueryRow(ctx, `select `+parkedApprovalTakenBack+`
-		from (values ($1::text, $2::text, $3::timestamptz, nullif($4::bigint, 0), nullif($5::integer, 0)))
-		as kept(issue, artifact, at, seq, version)`, mark.Issue, mark.Artifact, mark.At, mark.Seq, mark.Version).Scan(&taken)
+		from (values ($1::text, $2::text, $3::timestamptz, nullif($4::bigint, 0), nullif($5::integer, 0), $6::text))
+		as kept(issue, artifact, at, seq, version, actor)`, mark.Issue, mark.Artifact, mark.At, mark.Seq, mark.Version, mark.Actor).Scan(&taken)
 	if err != nil {
 		return false, fmt.Errorf("read whether a person took back the approval on %s: %w", mark.Ref, err)
 	}
@@ -151,6 +160,11 @@ func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
 		where owner.tree = $1 order by kept.issue, kept.ref for update of kept`, tree); err != nil {
 		return nil, KeptApproval{}, fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from parked_decisions kept using issues owner
+		where owner.tree = $1 and kept.issue = owner.key and kept.decision = $2
+		and `+parkedApprovalTakenBack, tree, DecisionDesignApproved); err != nil {
+		return nil, KeptApproval{}, fmt.Errorf("forget the withdrawn decisions owed to %s: %w", tree, err)
 	}
 	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, tree); err != nil {
 		return nil, KeptApproval{}, fmt.Errorf("lock the approval kept for %s: %w", tree, err)
@@ -172,31 +186,31 @@ func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([
 		approval = KeptApproval{}
 	}
 	if approval.Approved > 0 {
-		if _, approval.AnswerAt, approval.Ask, err = keptApprovalAnswer(ctx, tx, tree, approval); err != nil {
+		if _, err = keptApprovalAnswer(ctx, tx, tree, &approval); err != nil {
 			return nil, KeptApproval{}, err
 		}
 	}
 	return decisions, approval, nil
 }
 
-// keptApprovalAnswer answers the document, the moment and the approval request of the answer that gave approval,
-// the approval kept for root, as the keep recorded them, or a zero moment where it recorded none.
-func keptApprovalAnswer(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) (string, time.Time, string, error) {
-	var document, ask string
-	var at time.Time
+// keptApprovalAnswer fills in the review's identity as the keep recorded it and returns its document.
+func keptApprovalAnswer(ctx context.Context, tx pgx.Tx, root string, approval *KeptApproval) (string, error) {
+	var document string
 	err := tx.QueryRow(ctx, `select event_id::jsonb->>'artifact', (event_id::jsonb->>'at')::timestamptz,
-		coalesce(event_id::jsonb->>'ask', '') from processed_events
+		coalesce(event_id::jsonb->>'ask', ''), coalesce(event_id::jsonb->>'review_issue', ''),
+		coalesce(event_id::jsonb->>'reviewer', '') from processed_events
 		where source = $1 and event_id::jsonb->>'issue' = $2 and event_id::jsonb->>'step' = $3
 		and ($4::text = '' or event_id::jsonb->>'artifact' = $4) and (event_id::jsonb->>'approved')::integer = $5
 		order by event_id limit 1`, keptApprovalGivenSource, root, string(approval.Step.OrSpec()), approval.Artifact,
-		approval.Approved).Scan(&document, &at, &ask)
+		approval.Approved).Scan(&document, &approval.AnswerAt, &approval.Ask, &approval.ReviewIssue, &approval.Reviewer)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", time.Time{}, "", nil
+		return "", nil
 	}
 	if err != nil {
-		return "", time.Time{}, "", fmt.Errorf("read the answer that gave the approval kept for %s: %w", root, err)
+		return "", fmt.Errorf("read the answer that gave the approval kept for %s: %w", root, err)
 	}
-	return document, at.UTC(), ask, nil
+	approval.AnswerAt = approval.AnswerAt.UTC()
+	return document, nil
 }
 
 func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool) ([]ParkedDecision, error) {
@@ -204,7 +218,9 @@ func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool)
 		coalesce(kept.seq, 0), kept.artifact, coalesce(kept.version, 0), coalesce(kept.claimed_by, 0),
 		coalesce(kept.held_by_claim, ''), coalesce(kept.held_by_delivery, '')
 		from parked_decisions kept join issues owner on owner.key = kept.issue
-		where owner.tree = $1 and (not $2 or (`+string(keptNameable)+`)) order by kept.at desc, kept.ref`, tree, nameable)
+		where owner.tree = $1 and (not $2 or ((`+string(keptNameable)+`)
+			and not (kept.decision = $3 and `+parkedApprovalTakenBack+`)))
+		order by kept.at desc, kept.ref`, tree, nameable, DecisionDesignApproved)
 	if err != nil {
 		return nil, fmt.Errorf("read the decisions owed to %s: %w", tree, err)
 	}
@@ -266,7 +282,7 @@ func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root s
 // hold it: the document, the moment a person gave it and the approval request it answered. It names no
 // answer where the gate holds no such approval or no moment of it.
 func (s *Postgres) givenApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) (KeptApproval, error) {
-	approval.AnswerAt, approval.Ask = time.Time{}, ""
+	approval.AnswerAt, approval.Ask, approval.ReviewIssue, approval.Reviewer = time.Time{}, "", "", ""
 	gates, err := s.GatesOf(ctx, tx, root)
 	if err != nil {
 		return KeptApproval{}, err
@@ -279,12 +295,8 @@ func (s *Postgres) givenApproval(ctx context.Context, tx pgx.Tx, root string, ap
 	if person == nil || person.Version != approval.Approved || gate.ArtifactID == "" || person.Mark.At.IsZero() {
 		return approval, nil
 	}
-	ask, err := recordedApprovalAsk(ctx, tx, gate.ArtifactID, person.Version, person.Mark.At)
-	if err != nil {
-		return KeptApproval{}, err
-	}
-	approval.Artifact, approval.AnswerAt, approval.Ask = gate.ArtifactID, person.Mark.At.UTC(), ask
-	return approval, nil
+	approval.Artifact, approval.AnswerAt = gate.ArtifactID, person.Mark.At.UTC()
+	return recordedApprovalIdentity(ctx, tx, approval, person.Mark.Seq)
 }
 
 // rememberGivenApproval replaces what the daemon remembers of the answer that gave the approval kept for
@@ -299,10 +311,10 @@ func rememberGivenApproval(ctx context.Context, tx pgx.Tx, root string, approval
 	}
 	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
 		values ($1, jsonb_build_object('issue', $2::text, 'step', $3::text, 'artifact', $4::text, 'approved', $5::integer,
-			'at', $6::timestamptz, 'ask', $7::text)::text)
+			'at', $6::timestamptz, 'ask', $7::text, 'review_issue', $8::text, 'reviewer', $9::text)::text)
 		on conflict do nothing`,
 		keptApprovalGivenSource, root, string(approval.Step.OrSpec()), approval.Artifact, approval.Approved, approval.AnswerAt,
-		approval.Ask); err != nil {
+		approval.Ask, approval.ReviewIssue, approval.Reviewer); err != nil {
 		return fmt.Errorf("remember when the approval kept for %s was given: %w", root, err)
 	}
 	return nil
@@ -328,33 +340,56 @@ func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string,
 	return rememberGivenApproval(ctx, tx, root, approval)
 }
 
-// RecordApprovalAnswer records the answer by which a person approved version of artifact on issue at mark,
-// with the approval request it answered, where it answered one. A keep of the approval names that answer
-// (KeepReadmittedApproval), and a take-back of it finds the version it approved (ForgetWithdrawnApproval).
-func RecordApprovalAnswer(ctx context.Context, tx pgx.Tx, issue, artifact string, version int, mark EventMark, ask string) error {
+// RecordApprovalAnswer records a person's review and the approval request it answered, where it answered one.
+func RecordApprovalAnswer(ctx context.Context, tx pgx.Tx, issue, artifact string, version int, mark EventMark, ask, reviewer string) error {
 	if artifact == "" || version <= 0 || mark.At.IsZero() {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
 		values ($1, jsonb_build_object('issue', $2::text, 'artifact', $3::text, 'version', $4::integer, 'seq', $5::bigint,
-			'at', $6::timestamptz, 'ask', $7::text)::text)
-		on conflict do nothing`, approvalAnswerSource, issue, artifact, version, mark.Seq, mark.At, ask); err != nil {
+			'at', $6::timestamptz, 'ask', $7::text, 'reviewer', $8::text)::text)
+		on conflict do nothing`, approvalAnswerSource, issue, artifact, version, mark.Seq, mark.At, ask, reviewer); err != nil {
 		return fmt.Errorf("record the answer that approved version %d of %s on %s: %w", version, artifact, issue, err)
 	}
 	return nil
 }
 
-// recordedApprovalAsk answers the approval request that the recorded answer which approved version of
-// artifact at answerAt answered, or an empty request where the daemon recorded none.
-func recordedApprovalAsk(ctx context.Context, tx pgx.Tx, artifact string, version int, answerAt time.Time) (string, error) {
-	var ask string
-	err := tx.QueryRow(ctx, `select coalesce(max(event_id::jsonb->>'ask'), '') from processed_events where source = $1
+func recordedApprovalIdentity(ctx context.Context, tx pgx.Tx, approval KeptApproval, seq int64) (KeptApproval, error) {
+	err := tx.QueryRow(ctx, `with answers as (
+		select event_id::jsonb as answer from processed_events where source = $1
 		and event_id::jsonb->>'artifact' = $2 and (event_id::jsonb->>'version')::integer = $3
-		and (event_id::jsonb->>'at')::timestamptz = $4::timestamptz`, approvalAnswerSource, artifact, version, answerAt).Scan(&ask)
+		and (event_id::jsonb->>'at')::timestamptz = $4::timestamptz),
+	witnesses as (
+		select distinct answer->>'issue' as issue, answer->>'reviewer' as reviewer from answers
+		where nullif(answer->>'reviewer', '') is not null and ($5::bigint = 0 or (answer->>'seq')::bigint = $5))
+	select coalesce((select max(answer->>'ask') from answers), ''),
+		coalesce((select min(issue) from witnesses having count(*) = 1), ''),
+		coalesce((select min(reviewer) from witnesses having count(*) = 1), '')`,
+		approvalAnswerSource, approval.Artifact, approval.Approved, approval.AnswerAt, seq).
+		Scan(&approval.Ask, &approval.ReviewIssue, &approval.Reviewer)
 	if err != nil {
-		return "", fmt.Errorf("read the approval request that the approval of version %d of %s answered: %w", version, artifact, err)
+		return KeptApproval{}, fmt.Errorf("read who approved version %d of %s and which request it answered: %w",
+			approval.Approved, approval.Artifact, err)
 	}
-	return ask, nil
+	return approval, nil
+}
+
+// CarriedApprovalReview identifies a review Dispatch carried from an earlier approval.
+type CarriedApprovalReview struct {
+	Artifact string
+	Version  int
+	Actor    string
+	At       time.Time
+}
+
+func recordWithdrawnCarriedApproval(ctx context.Context, tx pgx.Tx, issue string, review CarriedApprovalReview) error {
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+		values ($1, jsonb_build_object('issue', $2::text, 'artifact', $3::text, 'version', $4::integer,
+			'actor', $5::text, 'at', $6::timestamptz)::text)
+		on conflict do nothing`, carriedApprovalWithdrawnSource, issue, review.Artifact, review.Version, review.Actor, review.At); err != nil {
+		return fmt.Errorf("record that the carried approval of %s version %d was taken back: %w", review.Artifact, review.Version, err)
+	}
+	return nil
 }
 
 // ApprovalWithdrawal is what a take-back of an answer on an approval request did to the approvals the
@@ -362,8 +397,9 @@ func recordedApprovalAsk(ctx context.Context, tx pgx.Tx, artifact string, versio
 // each approval of a document that the answer reviewed, kept or told before the daemon recorded which
 // answer gave it, that the take-back could not be matched to: it stays as it was.
 type ApprovalWithdrawal struct {
-	Forgotten KeptApproval
-	Unmatched []KeptApproval
+	Forgotten       KeptApproval
+	Unmatched       []KeptApproval
+	UnmatchedParked []string
 }
 
 // ForgetWithdrawnApproval records that a person took back the answer they gave at answerAt on the
@@ -374,7 +410,7 @@ type ApprovalWithdrawal struct {
 // (withdrawnVersion); where that version is unknown the approval stays and is answered as unmatched.
 // An approval given at another moment, or of another document, stays owed.
 func (s *Postgres) ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue, ask string, documents []string,
-	answerAt time.Time) (ApprovalWithdrawal, error) {
+	answerAt time.Time, carries []CarriedApprovalReview) (ApprovalWithdrawal, error) {
 	var root string
 	err := tx.QueryRow(ctx, `select tree from issues where key = $1`, issue).Scan(&root)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -384,6 +420,14 @@ func (s *Postgres) ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue
 		return ApprovalWithdrawal{}, fmt.Errorf("read the tree of %s: %w", issue, err)
 	}
 	named := slices.DeleteFunc(slices.Clone(documents), func(document string) bool { return document == "" })
+	for _, review := range carries {
+		if !slices.Contains(named, review.Artifact) {
+			continue
+		}
+		if err := recordWithdrawnCarriedApproval(ctx, tx, issue, review); err != nil {
+			return ApprovalWithdrawal{}, err
+		}
+	}
 	versions := make(map[string]int, len(named))
 	for _, document := range named {
 		version, err := s.withdrawnVersion(ctx, tx, root, document, ask, answerAt)
@@ -397,36 +441,56 @@ func (s *Postgres) ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue
 			return ApprovalWithdrawal{}, fmt.Errorf("remember that a person took back the answer on %s of %s: %w", issue, document, err)
 		}
 	}
+	var withdrawal ApprovalWithdrawal
 	if len(named) > 0 {
 		if _, err := tx.Exec(ctx, `delete from parked_decisions kept
-			where kept.issue = $1 and kept.decision = $2 and kept.at = $3 and kept.artifact = any($4::text[])
-			and `+parkedApprovalTakenBack, issue, DecisionDesignApproved, answerAt, named); err != nil {
-			return ApprovalWithdrawal{}, fmt.Errorf("forget the parked approval on %s: %w", issue, err)
+			where kept.issue = $1 and kept.decision = $2 and kept.artifact = any($3::text[])
+			and `+parkedApprovalTakenBack, issue, DecisionDesignApproved, named); err != nil {
+			return ApprovalWithdrawal{}, fmt.Errorf("forget the parked approvals on %s: %w", issue, err)
+		}
+		rows, err := tx.Query(ctx, `select ref from parked_decisions
+			where issue = $1 and decision = $2 and (artifact = '' or (artifact = any($3::text[]) and version is null))
+			order by ref`, issue, DecisionDesignApproved, named)
+		if err != nil {
+			return ApprovalWithdrawal{}, fmt.Errorf("read the unmatched parked approvals on %s: %w", issue, err)
+		}
+		if withdrawal.UnmatchedParked, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return ApprovalWithdrawal{}, fmt.Errorf("read the unmatched parked approvals on %s: %w", issue, err)
 		}
 	}
-	var withdrawal ApprovalWithdrawal
 	kept, document, found, err := s.readmittedWithAnswer(ctx, tx, root)
 	if err != nil {
 		return ApprovalWithdrawal{}, err
 	}
 	if found && slices.Contains(named, document) {
 		version := versions[document]
+		carried := false
+		if len(carries) > 0 && kept.ReviewIssue != "" && kept.Reviewer != "" {
+			carried, err = s.KeptApprovalWithdrawn(ctx, tx, kept)
+			if err != nil {
+				return ApprovalWithdrawal{}, err
+			}
+		}
 		switch {
-		case kept.NamesAnswer() && kept.AnswerAt.Equal(answerAt) && asksAgree(kept.Ask, ask),
+		case carried, kept.NamesAnswer() && kept.AnswerAt.Equal(answerAt) && asksAgree(kept.Ask, ask),
 			!kept.NamesAnswer() && version > 0 && version == kept.Approved:
 			if err := s.DropReadmittedApproval(ctx, tx, root); err != nil {
 				return ApprovalWithdrawal{}, err
 			}
 			withdrawal.Forgotten = kept
-		case !kept.NamesAnswer() && version == 0:
+		case !kept.NamesAnswer() && version == 0, unmatchedCarriedApproval(kept, document, carries):
 			withdrawal.Unmatched = append(withdrawal.Unmatched, kept)
 		}
 	}
-	told, err := toldApprovalsWithoutAnswer(ctx, tx, named, versions)
+	told, err := unmatchedToldApprovals(ctx, tx, named, versions, carries)
 	if err != nil {
 		return ApprovalWithdrawal{}, err
 	}
-	withdrawal.Unmatched = append(withdrawal.Unmatched, told...)
+	for _, approval := range told {
+		if !slices.Contains(withdrawal.Unmatched, approval) {
+			withdrawal.Unmatched = append(withdrawal.Unmatched, approval)
+		}
+	}
 	return withdrawal, nil
 }
 
@@ -494,11 +558,10 @@ func (s *Postgres) readmittedWithAnswer(ctx context.Context, tx pgx.Tx, root str
 	if err != nil {
 		return KeptApproval{}, "", false, fmt.Errorf("read the approval kept for %s: %w", root, err)
 	}
-	document, at, ask, err := keptApprovalAnswer(ctx, tx, root, approval)
+	document, err := keptApprovalAnswer(ctx, tx, root, &approval)
 	if err != nil {
 		return KeptApproval{}, "", false, err
 	}
-	approval.AnswerAt, approval.Ask = at, ask
 	document = cmp.Or(document, approval.Artifact)
 	if document == "" {
 		gates, err := s.GatesOf(ctx, tx, root)
@@ -510,13 +573,10 @@ func (s *Postgres) readmittedWithAnswer(ctx context.Context, tx pgx.Tx, root str
 	return approval, document, true, nil
 }
 
-// toldApprovalsWithoutAnswer answers each approval of documents that a told catch-up named with no answer
-// that gave it, where versions holds no version that the answer taken back approved of its document: the
-// take-back cannot be matched to it.
-func toldApprovalsWithoutAnswer(ctx context.Context, tx pgx.Tx, documents []string, versions map[string]int) ([]KeptApproval, error) {
+func unmatchedToldApprovals(ctx context.Context, tx pgx.Tx, documents []string, versions map[string]int, carries []CarriedApprovalReview) ([]KeptApproval, error) {
 	var subjects []string
 	for _, document := range documents {
-		if versions[document] == 0 {
+		if versions[document] == 0 || slices.ContainsFunc(carries, func(review CarriedApprovalReview) bool { return review.Artifact == document }) {
 			subjects = append(subjects, ApprovalTakeBackSubject(document))
 		}
 	}
@@ -524,7 +584,7 @@ func toldApprovalsWithoutAnswer(ctx context.Context, tx pgx.Tx, documents []stri
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id::jsonb->>'subject' = any($2::text[])
-		and event_id::jsonb->'approval' is not null and event_id::jsonb->'approval'->>'answer_at' is null order by event_id`,
+		and event_id::jsonb->'approval' is not null order by event_id`,
 		keptToldToSource, subjects)
 	if err != nil {
 		return nil, fmt.Errorf("read the told approvals of %v that name no answer: %w", documents, err)
@@ -539,11 +599,22 @@ func toldApprovalsWithoutAnswer(ctx context.Context, tx pgx.Tx, documents []stri
 		if err := json.Unmarshal([]byte(record), &told); err != nil {
 			return nil, fmt.Errorf("read a told approval of %v: %w", documents, err)
 		}
-		if told.Approval != nil && !slices.Contains(unmatched, *told.Approval) {
-			unmatched = append(unmatched, *told.Approval)
+		if approval := told.Approval; approval != nil && !slices.Contains(unmatched, *approval) &&
+			(!approval.NamesAnswer() && versions[approval.Artifact] == 0 || unmatchedCarriedApproval(*approval, approval.Artifact, carries)) {
+			unmatched = append(unmatched, *approval)
 		}
 	}
 	return unmatched, nil
+}
+
+func unmatchedCarriedApproval(approval KeptApproval, document string, carries []CarriedApprovalReview) bool {
+	if approval.NamesAnswer() && approval.ReviewIssue != "" && approval.Reviewer != "" {
+		return false
+	}
+	return slices.ContainsFunc(carries, func(review CarriedApprovalReview) bool {
+		return review.Artifact == document && review.Version == approval.Approved &&
+			(!approval.NamesAnswer() || review.At.Equal(approval.AnswerAt))
+	})
 }
 
 // KeptApprovalWithdrawn answers whether a person took back the answer that gave approval. An approval
@@ -567,8 +638,10 @@ func (s *Postgres) KeptApprovalWithdrawn(ctx context.Context, tx pgx.Tx, approva
 				and ($3::text = '' or event_id::jsonb->>'artifact' = $3::text)
 				and ($4::text = '' or coalesce(event_id::jsonb->>'ask', '') in ('', $4::text))
 			else $3::text <> '' and event_id::jsonb->>'artifact' = $3::text
-				and coalesce((event_id::jsonb->>'version')::integer, 0) = $5::integer end)`,
-		approvalWithdrawnSource, answerAt, approval.Artifact, approval.Ask, approval.Approved).Scan(&withdrawn)
+				and coalesce((event_id::jsonb->>'version')::integer, 0) = $5::integer end)
+		or `+carriedApprovalTakenBack+`
+		from (values ($6::text, $3::text, $2::timestamptz, $5::integer, $7::text)) as kept(issue, artifact, at, version, actor)`,
+		approvalWithdrawnSource, answerAt, approval.Artifact, approval.Ask, approval.Approved, approval.ReviewIssue, approval.Reviewer).Scan(&withdrawn)
 	if err != nil {
 		return false, fmt.Errorf("read whether a person took back the approval of version %d of %q: %w", approval.Approved, approval.Artifact, err)
 	}

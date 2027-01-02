@@ -919,7 +919,7 @@ func decodeReviews(artifactID string, response []reviewResponse) ([]Review, erro
 			return nil, fmt.Errorf("Dispatch artifact %q review %d of the list: %w", artifactID, i+1, err)
 		}
 		reviews[i] = Review{Version: review.Version, State: review.State, Actor: Actor(review.Actor), At: review.CreatedAt.UTC(),
-			Reason: deref(review.Reason), Kind: DecodeReviewKind(review.Kind), CarriesVersion: carries, CarryKnown: known}
+			WithdrawnAt: review.WithdrawnAt.UTC(), Reason: deref(review.Reason), Kind: DecodeReviewKind(review.Kind), CarriesVersion: carries, CarryKnown: known}
 	}
 	return reviews, nil
 }

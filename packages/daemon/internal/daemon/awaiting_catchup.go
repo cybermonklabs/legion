@@ -346,11 +346,17 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		if fact == nil {
 			continue
 		}
-		apply := ctx
-		if !preparedLive(fact) {
-			apply = intake.WithDispatchMark(ctx, event.dispatchID)
+		if opened, ok := fact.(intake.DispatchAskOpened); ok {
+			fact, err = w.prepareApprovalWithdrawal(ctx, opened)
 		}
-		if err := w.applyCatchUp(apply, event.id, fact); err != nil {
+		if err == nil {
+			apply := ctx
+			if !preparedLive(fact) {
+				apply = intake.WithDispatchMark(ctx, event.dispatchID)
+			}
+			err = w.applyCatchUp(apply, event.id, fact)
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return 0, 0, err
 			}
