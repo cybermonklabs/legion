@@ -137,7 +137,6 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 	carry("restated", "mentions", "issue", issue, true)
 	tuple("uncarried", "mentions", "issue", issue, true)
 	tuple("gone", "mentions", "issue", issue, true)
-	carry("gone", "mentions", "issue", issue, true)
 	tuple("private", "mentions", "issue", issue, true)
 	carry("private", "mentions", "issue", issue, true)
 	tuple("pointer", linkSeedPointer, "issue", issue, true)
