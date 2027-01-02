@@ -778,8 +778,14 @@ export async function bootRecordedHost(
       useTool(fixture, context, name, parameters),
     follow: (topic: string | readonly string[], signal?: AbortSignal) =>
       useTool(fixture, context, "envoy_subscribe", { topics: [topic].flat() }, signal),
-    unfollow: (topic: string, signal?: AbortSignal) =>
-      useTool(fixture, context, "envoy_unsubscribe", { topics: [topic] }, signal),
+    unfollow: (topics: string | readonly string[] | undefined, signal?: AbortSignal) =>
+      useTool(
+        fixture,
+        context,
+        "envoy_unsubscribe",
+        topics === undefined ? {} : { topics: [topics].flat() },
+        signal
+      ),
     announceSwitch: (reason: "new" | "resume"): Promise<void> =>
       emit("session_before_switch", { reason }),
     takeRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),

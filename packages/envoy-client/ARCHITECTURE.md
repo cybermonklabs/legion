@@ -273,23 +273,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The check and the change are one step.
   A topic that another process of the session brought takes no number here, since only the saved time of its ask can say whether a removal is the later word.
   It stays where a removal was asked for no more than `FOLLOW_CLOCK_ALLOWANCE_MS` after that ask, since a topic too many is better than a lost one.
-  A call of the agent is counted from when it is asked for, not from when its turn comes.
-  In Oh My Pi a follow that was carried out keeps the number of its ask beside the one of its landing, the agent's unfollow compares with the former at its turn, and what it ends gets a new number then.
-  A follow that the program makes for a role, a notice or a start is no ask of the agent, so an unfollow that waits does not leave the topic to it.
-  Oh My Pi can move to another session in the same process, so the numbers, the follows that wait and the late calls that can still come are kept apart for each session (`moveTo`).
+  A change takes its number when it is carried out, and a follow counts from the time at which the agent asked for it, also where it waited for its turn.
+  A host in which a change can wait gives its removals `inChange`: a person's request then takes its turn among the changes of its topics, and reads and ends there what is followed.
+  Claude Code and Codex make each change in one step, so no change waits there and they give none.
+  Oh My Pi can move to another session in the same process, so the numbers and the late calls that can still come are kept apart for each session (`moveTo`).
+  A person's removal whose save ends after such a move changes the numbers of the session that it was asked for in, and not those of the next one (`remove`).
   A session that continues another one, such as a fork, starts with the numbers of that one.
   Each try of a removal reads the newest number when it is sent (`newest`), since an unsubscribe leaves after each subscribe asked for before it, so its answer also ends the debt of a newer unfollow from before that try.
-  While a person's removal waits for its save, it overtakes each follow that was asked for before it, and changes nothing else (`waitToRemove`).
-  Such a removal keeps the number of its ask and ends with a newer one (`leftAt`), so a read of the listener's list that began between the two does not bring the topic back.
-  Two follows that still wait are left alone: one that the agent asked for after the person's request, and, where the request names `X.>`, one that names `X` itself.
-  Neither keeps the topic: the request ends the follow that stands, and the one that waits follows the topic anew at its turn.
-  It may never have that turn, since the call can be stopped or the session left, and then the topic stays gone.
   Once the save stands, only the topics that it ended count as removed, so a topic that it left keeps the time of its follow.
-  A removal that nobody asks for at that moment takes no number for a topic that a waiting follow asks for, and leaves it at the listener (`removeUnawaited`).
-  Such removals are the end of a role or of a task subagent, what a start takes out of the row, and a request that goes on after a kill.
-  So a follow that still waits is not carried out where the topic was unfollowed after it, and its answer says so.
-  In Oh My Pi this counts from the turn of the agent's unfollow: a follow whose turn comes first is carried out, and the unfollow then ends it.
-  An unsubscribe that names no topic ends each follow that still waits, too (`awaited`).
   The numbers are in memory only: a restart gives each saved follow its saved time, and sends each unfollow again that the listener has not confirmed.
   A host saves that time when the follow is asked for (`adoptFollows`), not when its registration is answered: the registration can wait behind another one, and a saved follow without a time counts as older than every removal.
 
@@ -582,15 +573,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
   In Oh My Pi the agent's unfollow changes nothing until its turn, so one that is stopped before then leaves every topic and every name as it was.
-  A follow and an unfollow of one topic wait in different queues (`subscriptionTurns` and `sharedInterestTurns`), so their turns need not run in the order of the asks.
-  That is why a follow that was carried out keeps the number of its ask, and so does a name: at its turn the unfollow ends only what was asked for before it (`unfollow` in `src/host/removals.ts`).
-  The follow keeps the number of its landing beside that, since it is new to a removal that was sent before it landed, whenever it was asked for.
-  A follow from before the unfollow that still waits loses the topic, unless the unfollow names only `<topic>.>` and the follow names `<topic>`.
-  The unfollow leaves `<topic>` to such a follow and to each newer one that waits: the topic stays on the listener's row, so no mail is lost while the follow waits, but the saved list leaves it out.
-  Where that follow is stopped before its turn, `<topic>` goes on to each other follow that still waits for it, and with none of them it is unfollowed then.
-  A follow that begins to wait only while the unfollow saves keeps nothing: the unsubscribe goes out, and that follow registers the topic anew at its turn.
-  Where the process stops or is killed before that turn, or the session is left before the follow is registered, the session's next start takes `<topic>` out of the row.
-  The same function decides what a person's removal ends, but there only follows that were carried out count, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
+  The follows and the unfollows of a topic share one queue there, so at that turn each name counts that was asked for before the unfollow, and none that was asked for after it.
+  The same function decides what a person's removal ends, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
   The step that saves the request asks it with the names in the records at that moment (`claimIn` in `src/host/removals.ts`), so a name that another process of the session saved or dropped counts, and a restart or a second process ends the saved topics and no others.
   A name that the own process has not saved yet counts too: the host first hands its list over, and the claim adds what a failed save left open.
   No list says which follows the agent asked for after the request, so `createRemovals` names the topics of those that were carried out to the claim, and it leaves them out.

@@ -1462,14 +1462,19 @@ describe("a change that waits for its turn while the records do not answer", () 
   const STOPPED =
     "the call was stopped while it waited for an earlier change of the same topics, so the session changed nothing";
 
-  const behindAnOpenFollow = async (label: string, path: "native" | "relay", follows = TOPIC) => {
+  const behindAnOpenFollow = async (
+    label: string,
+    path: "native" | "relay",
+    follows: string | readonly string[] = TOPIC,
+    opens: readonly string[] = [TOPIC, TEAM]
+  ) => {
     const requesting = requestingDispatch();
     const envoy = new StandInEnvoy(path === "native" ? undefined : "legacy");
     const { host } = await start(label, envoy, { dispatch: requesting.dispatch });
     await host.follow(follows);
     const journal = host.journal();
     journal.hold(() => true);
-    const first = host.follow([TOPIC, TEAM]);
+    const first = host.follow(opens);
     await settle();
     return { ...requesting, envoy, host, journal, first };
   };
@@ -1524,6 +1529,154 @@ describe("a change that waits for its turn while the records do not answer", () 
         const { topics } = followsIn(journal.rows) ?? {};
         expect(topics).toEqual(expect.arrayContaining([OTHER, TEAM]));
         expect(topics).not.toContain(TOPIC);
+      })()
+  );
+
+  type Waiting = readonly [
+    call: "follow" | "unfollow",
+    topics: readonly string[] | undefined,
+    end: "is stopped" | "runs",
+  ];
+
+  const WAITING: readonly (readonly [
+    what: string,
+    followed: readonly string[],
+    calls: readonly Waiting[],
+    stays: readonly string[],
+  ])[] = [
+    [
+      "an unfollow that is stopped leaves the follow before it",
+      [],
+      [
+        ["follow", [TEAM, ISSUE], "runs"],
+        ["unfollow", [TEAM, ISSUE], "is stopped"],
+      ],
+      [ISSUE],
+    ],
+    [
+      "an unfollow of the wide form that is stopped leaves the follow before it",
+      [],
+      [
+        ["follow", [TEAM, TOPIC], "runs"],
+        ["unfollow", [TEAM, TOPIC], "is stopped"],
+      ],
+      FORMS,
+    ],
+    [
+      "an unfollow of everything that is stopped leaves the follow before it",
+      [ISSUE],
+      [
+        ["unfollow", [TEAM, ISSUE], "runs"],
+        ["follow", [TEAM, ISSUE], "runs"],
+        ["unfollow", undefined, "is stopped"],
+      ],
+      [ISSUE],
+    ],
+    [
+      "a follow and an unfollow that are stopped leave both forms",
+      [TOPIC],
+      [
+        ["follow", [TEAM, ISSUE], "is stopped"],
+        ["unfollow", [TEAM, TOPIC], "is stopped"],
+      ],
+      FORMS,
+    ],
+    [
+      "a follow that is stopped keeps no topic by its name",
+      [TOPIC],
+      [
+        ["follow", [TEAM, ISSUE], "is stopped"],
+        ["unfollow", [TEAM, TOPIC], "runs"],
+      ],
+      [],
+    ],
+    [
+      "an unfollow that is stopped leaves the topic its name",
+      FORMS,
+      [
+        ["unfollow", [TEAM, ISSUE], "is stopped"],
+        ["unfollow", [TEAM, TOPIC], "runs"],
+      ],
+      [ISSUE],
+    ],
+  ];
+
+  test.each(
+    (["relay", "native"] as const).flatMap((path) => WAITING.map((row) => [path, ...row] as const))
+  )("on the %s path, %s", async (path, what, followed, calls, stays) =>
+    await inRow(async () => {
+      const label = `waiting-${path}-${what.replaceAll(" ", "-")}`;
+      const { host, journal, first } = await behindAnOpenFollow(
+        label,
+        path,
+        [TEAM, ...followed],
+        [TEAM, OTHER]
+      );
+      const answers: Promise<string>[] = [];
+      for (const [call, topics, end] of calls) {
+        const stop = new AbortController();
+        const answer = textOf(
+          call === "follow"
+            ? host.follow(topics ?? [], stop.signal)
+            : host.unfollow(topics, stop.signal)
+        );
+        await settle();
+        if (end === "is stopped") stop.abort(new Error("stopped by the person"));
+        answers.push(answer);
+      }
+      await settle();
+      journal.release();
+      await first;
+      const told = await Promise.all(answers);
+      await settle();
+      expect(told.map((text) => text.includes(STOPPED))).toEqual(
+        calls.map(([, , end]) => end === "is stopped")
+      );
+      const saved = followsIn(journal.rows)?.topics ?? [];
+      expect({
+        followed: FORMS.filter(host.listed),
+        saved: FORMS.filter((topic) => saved.includes(topic)),
+      }).toEqual({ followed: [...stays], saved: [...stays] });
+    })()
+  );
+
+  test.each(
+    (["relay", "native"] as const).flatMap((path) =>
+      (["is stopped", "runs"] as const).map((end) => [path, end] as const)
+    )
+  )(
+    "on the %s path, goes by the times of the asks where a person asked first and the newer follow %s",
+    async (path, end) =>
+      await inRow(async () => {
+        const { host, journal, first, envoy } = await behindAnOpenFollow(
+          `older-person-${path}-${end.length}`,
+          path,
+          [TEAM, TOPIC],
+          [TEAM, OTHER]
+        );
+        const now = Date.now();
+        const notice = removalNotice(now + MINUTE);
+        setSystemTime(new Date(now + 2 * MINUTE));
+        try {
+          const stop = new AbortController();
+          const newer = textOf(host.follow([TEAM, TOPIC], stop.signal));
+          await settle();
+          const given = path === "native" ? envoy.library.give("m-1", notice) : host.relay(1, notice);
+          await settle();
+          if (end === "is stopped") stop.abort(new Error("stopped by the person"));
+          await settle();
+          journal.release();
+          await Promise.all([first, newer, given]);
+          await settle();
+        } finally {
+          setSystemTime();
+        }
+        const stays = end === "runs" ? FORMS : [];
+        const saved = followsIn(journal.rows)?.topics ?? [];
+        expect({
+          followed: FORMS.filter(host.listed),
+          saved: FORMS.filter((topic) => saved.includes(topic)),
+        }).toEqual({ followed: stays, saved: stays });
       })()
   );
 });

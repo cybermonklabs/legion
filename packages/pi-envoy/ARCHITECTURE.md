@@ -125,15 +125,24 @@ claude-envoy is the same design for Claude Code.
   Oh My Pi writes only into the session that it has open, so a change that waits for an earlier save is handed over before a switch, before a branch and at the end of the process (`leave` of the delivery ledger), and each of the three waits at most `SHUTDOWN_SETTLE_MS` for it.
   Where the records of the session never opened, nothing is saved, and the answer says the same.
   A person's unsubscribe counts only once it is saved.
-  A change of a topic first waits for the change of it that is ahead in the same queue, so its answer can take longer than that limit.
-  A Stop ends this wait too: the tool then answers that it changed nothing.
-  The session's follows have one queue; its unfollows, a person's unsubscribe and each change of a task subagent share the other.
+
+- The follows, the unfollows and a person's unsubscribes of a topic have one queue (`inChangeTurn` in `extensions/envoy.ts`): each starts when the one before it is saved, so what was asked for last decides.
+  A turn ends with the save and not with the listener's answer, so a listener that is silent holds no change up, and the change behind it is saved too before a stop or a kill.
+  On the native path the line of a change is written with its registration, so there the turn ends with the whole change.
+  An unsubscribe that names no topic waits for each change before it, and each later change waits for it (`EVERY_TOPIC`).
+  Before it changes anything, a call of the agent waits at most `CHANGE_WAIT_MS` for its turn and for the read of the saved records together, however many changes are ahead of it.
+  At that limit or at a Stop it changes nothing, and its answer says so and names the topics that the session still follows.
+  The wait for the records at the start of a session comes before that and has a limit of its own (`RECORDS_WAIT_MS`), so a call at a start can wait for 45 s in all.
+  A person's unsubscribe waits for its turn without a limit, since no agent waits for its answer, and it is carried out in the end.
+  It holds its turn for at most `FOLLOW_SAVE_WAIT_MS`, so its save holds no later change up: that save goes on, and a follow that the agent asked for after the request stays.
+  The changes of a task subagent have their turns in its own plugin instance, so they hold no call of the parent session.
+  The topics of the Legion plugin's notices have a queue of their own, since they are no change of the agent.
+  The calls to the listener keep their order in another queue (`sharedInterestTurns`).
   A follow by the agent after an unfollow starts anew, also while the listener has not confirmed that unfollow, so it shows no message from the time between them.
   A person's unsubscribe and the registrations wait for each other at the listener, since a registration that was sent first can still name the topic.
   A task subagent whose follow it ends gets a notice in its own conversation, since only the process knows that follow.
   What it ends there is decided by the names that the subagent asked for, not by those of the session.
   The time of that follow also decides: one that the subagent asked for after the request stays, and so does one that it asked for again.
-  A newer follow that only waits for its turn keeps no topic, neither the session's nor a subagent's: the request ends the topic, and that follow starts it anew at its turn.
   A topic that the session itself asked for after the request stays out of the saved removal, since the saved unfollow would end that follow too.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.

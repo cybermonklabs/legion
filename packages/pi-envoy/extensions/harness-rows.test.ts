@@ -553,7 +553,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test("a follow that still waits behind another one does not bring a topic back that was unfollowed after it", async () => {
+  test("a follow behind an open one does not bring a topic back that was unfollowed after it", async () => {
     const sessionID = "ses_rows_waiting_follow";
     const topic = "notifications.team.rows-waiting-follow";
     const listener = createListenerModel();
@@ -585,7 +585,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
       const followed = await scheduler.settled("p1's followed topics", host.followed());
 
       expect({ late: late.details, removal: removal.details }).toEqual({
-        late: { added: [], already: [], refused: [], warnings: [expect.stringContaining(topic)] },
+        late: { added: [], already: [topic], refused: [], warnings: [] },
         removal: { removed: [topic], kept: [] },
       });
       expect({
@@ -1702,7 +1702,7 @@ describe("a role that a Pi session holds", () => {
   );
 });
 
-describe("a follow that waits for its turn, and a topic that the agent asked for by its own name", () => {
+describe("a follow behind an open one, and a topic that the agent asked for by its own name", () => {
   const FIRST = "notifications.team.rows-first";
   const TOPIC = "notifications.team.rows-named";
   const WIDE = `${TOPIC}.>`;
@@ -1832,7 +1832,7 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       ).map((end) => [what, end, held] as [string, typeof end, string])
     )
   )(
-    "%s ends a topic, though a newer follow of it waits, which then %s",
+    "%s leaves a topic that was followed behind an open follow, where that follow then %s",
     async (what, end, held) => {
       const sessionID = `ses_rows_relied_${what.length}_${end.length}`;
       const listener = createListenerModel();
@@ -1904,21 +1904,10 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
         }
         const after = await seenOf(processes, listener, host, entries, [ISSUE, `${ISSUE}.>`]);
 
-        expect({
-          whileItWaits: followed.includes(ISSUE),
-          added,
-          after,
-        }).toEqual({
-          whileItWaits: what === AGENTS_UNFOLLOW,
-          added: {
-            "is stopped": undefined,
-            "goes with its session": [],
-            "goes with its session as it registers": [],
-            "goes at the stop": undefined,
-            "dies with the process": undefined,
-            runs: what === AGENTS_UNFOLLOW ? [] : [ISSUE],
-          }[end],
-          after: { [ISSUE]: end === "runs" ? STAYS : GONE, [`${ISSUE}.>`]: GONE },
+        expect({ isFollowed: followed.includes(ISSUE), added, after }).toEqual({
+          isFollowed: true,
+          added: end === "dies with the process" ? undefined : [],
+          after: { [ISSUE]: STAYS, [`${ISSUE}.>`]: GONE },
         });
       } finally {
         await scheduler.settled("the last shutdown", host.shutdown());
@@ -2045,7 +2034,7 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       STAYS,
     ],
     [
-      "ends once a second unfollow came after each wide follow and each one that names it is stopped",
+      "stays by its own name alone after a second unfollow of the wide form",
       [
         ["follow", "named", ISSUE],
         ["unfollow", "", `${ISSUE}.>`],
@@ -2060,70 +2049,10 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       GONE,
     ],
   ] as const)(
-    "a topic that an unfollow of its wide form left to a follow which is stopped then %s",
-    async (_what, steps, end) => {
+    "a topic whose follow is stopped only once it counts %s",
+    async (_what, steps, wide) => {
       const seen = await afterWaiting(`ses_rows_heirs_${steps.length}`, [`${ISSUE}.>`], steps);
-      expect(seen).toEqual({ [ISSUE]: end, [`${ISSUE}.>`]: end });
-    }
-  );
-
-  test.each(["refuses", "takes"] as const)(
-    "the log names a topic left to a stopped follow only where its removal failed: the listener %s it",
-    async (answer) => {
-      const sessionID = `ses_rows_cleanup_${answer}`;
-      const listener = createListenerModel();
-      const processes = useSimProcesses(listener, entry, { seed: 180 });
-      const { scheduler } = processes;
-      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
-        sessionID,
-        entries: [],
-      });
-      const warnings: unknown[] = [];
-      const stopSink = rowLogSink(({ level, message, context }) => {
-        if (level === "warn") warnings.push({ message, ...context });
-      });
-      try {
-        await acted(scheduler, host, "follow", () =>
-          host.tool("envoy_subscribe", { topics: [`${ISSUE}.>`] })
-        );
-        const opening = listener.holdNext(
-          ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
-          "before-apply"
-        );
-        const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
-        await opening.reached;
-        const stop = new AbortController();
-        const { pending: named } = await act(scheduler, host, "named-follow", () =>
-          host.tool("envoy_subscribe", { topics: [FIRST, ISSUE] }, stop.signal)
-        );
-        const { pending: wide } = await act(scheduler, host, "unfollow-wide", () =>
-          host.tool("envoy_unsubscribe", { topics: [`${ISSUE}.>`] })
-        );
-        listener.holdEvery(removes(ISSUE), "before-apply", (hold) =>
-          answer === "refuses" ? hold.fail(400) : hold.release()
-        );
-        stop.abort(new Error("stopped by the person"));
-        await scheduler.settle();
-        opening.release();
-        await scheduler.settled("the calls", Promise.all([first, named, wide]));
-        await scheduler.settle();
-        expect(listener.log().filter(removes(ISSUE))).toHaveLength(1);
-        expect(warnings).toEqual(
-          answer === "takes"
-            ? []
-            : [
-                {
-                  message: "envoy: could not take out the topics of a follow that was stopped",
-                  topics: [ISSUE, "notifications.dispatch.issue.INFRA-81"],
-                  sessionID,
-                  error: expect.stringContaining("status 400"),
-                },
-              ]
-        );
-      } finally {
-        stopSink();
-        await scheduler.settled("the shutdown", host.shutdown());
-      }
+      expect(seen).toEqual({ [ISSUE]: STAYS, [`${ISSUE}.>`]: wide });
     }
   );
 
@@ -2147,7 +2076,6 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
 
   type QueuedStep =
     | readonly [what: "follow" | "unfollow", call: string, topics?: readonly string[]]
-    | readonly [what: "stop", call: string]
     | readonly [what: "answer"];
 
   const queuedCalls = async (
@@ -2165,19 +2093,15 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       entries,
     });
     const calls = new Map<string, Promise<unknown>>();
-    const stops = new Map<string, AbortController>();
     const call = async (
       what: "follow" | "unfollow",
       name: string,
       topics?: readonly string[]
     ): Promise<void> => {
-      const stop = new AbortController();
-      stops.set(name, stop);
       const { pending } = await act(scheduler, host, name, () =>
         host.tool(
           what === "follow" ? "envoy_subscribe" : "envoy_unsubscribe",
-          topics === undefined ? {} : { topics },
-          stop.signal
+          topics === undefined ? {} : { topics }
         )
       );
       calls.set(name, pending);
@@ -2206,33 +2130,15 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
         next.release();
         await scheduler.settle();
       };
-      const stopped: string[] = [];
       for (const step of steps) {
         await scheduler.advance(1_000);
         if (step[0] === "answer") await answer();
-        else if (step[0] === "stop") {
-          stopped.push(step[1]);
-          stops.get(step[1])?.abort(new Error("stopped by the person"));
-          await scheduler.settle();
-        } else await call(...step);
+        else await call(...step);
       }
       while (answers.length > 0) await answer();
-      const told = new Map<string, string>();
-      for (const [name, pending] of calls) {
-        told.set(name, JSON.stringify(await scheduler.settled(name, pending)));
-      }
+      for (const [name, pending] of calls) await scheduler.settled(name, pending);
       await scheduler.settle();
-      for (const name of stopped) {
-        expect(told.get(name), `setup: ${name} is stopped before its turn`).toInclude(
-          "it changed nothing"
-        );
-      }
-      return {
-        overtaken: [...told]
-          .filter(([, text]) => text.includes("was unsubscribed while this subscribe waited"))
-          .map(([name]) => name),
-        ...(await seenOf(processes, listener, host, entries, [ISSUE, WIDE_ISSUE])),
-      };
+      return await seenOf(processes, listener, host, entries, [ISSUE, WIDE_ISSUE]);
     } finally {
       await scheduler.settled("the shutdown", host.shutdown());
     }
@@ -2245,57 +2151,26 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       readonly isFollowFirst?: boolean;
       readonly steps: readonly QueuedStep[];
       readonly topic: boolean;
-      readonly wide?: boolean;
-      readonly overtaken?: readonly string[];
     }
   ) => [what, row] as const;
 
   test.each([
-    ...(
-      [
-        ["the topic", [OTHER, ISSUE], [FIRST, ISSUE], false],
-        ["its wide form", [OTHER, WIDE_ISSUE], [FIRST, WIDE_ISSUE], true],
-      ] as const
-    ).map(([what, unfollowed, asked, wide]) =>
-      queuedRow(`a follow that waits is carried out where a later unfollow of ${what} is stopped`, {
-        steps: [
-          ["follow", "waits", asked],
-          ["unfollow", "stopped", unfollowed],
-          ["stop", "stopped"],
-        ],
-        topic: true,
-        wide,
-      })
-    ),
-    queuedRow(
-      "a follow that waits is carried out where a later unfollow of everything is stopped",
-      {
-        steps: [
-          ["unfollow", "before", [OTHER, ISSUE]],
-          ["follow", "waits", [FIRST, ISSUE]],
-          ["unfollow", "stopped"],
-          ["stop", "stopped"],
-        ],
-        topic: true,
-      }
-    ),
-    queuedRow("a later unfollow ends a follow that has its turn first", {
+    queuedRow("a later unfollow ends a follow where both name an open topic", {
       steps: [
         ["follow", "waits", [FIRST, ISSUE]],
         ["unfollow", "later", [OTHER, ISSUE]],
       ],
       topic: false,
     }),
-    queuedRow("a later unfollow that has its turn first ends a follow that waits", {
+    queuedRow("a later unfollow ends a follow where only the follow names an open topic", {
       steps: [
         ["follow", "waits", [FIRST, ISSUE]],
         ["unfollow", "later", [ISSUE]],
       ],
       topic: false,
-      overtaken: ["waits"],
     }),
     queuedRow(
-      "a later unfollow of the wide form leaves the topic to a follow that waits and names it",
+      "a later unfollow of the wide form leaves a topic that the follow names",
       {
         followed: [WIDE_ISSUE],
         steps: [
@@ -2305,17 +2180,6 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
         topic: true,
       }
     ),
-    queuedRow("both forms stay where that unfollow and that follow are stopped", {
-      followed: [WIDE_ISSUE],
-      steps: [
-        ["follow", "waits", [FIRST, ISSUE]],
-        ["unfollow", "stopped", [OTHER, WIDE_ISSUE]],
-        ["stop", "stopped"],
-        ["stop", "waits"],
-      ],
-      topic: true,
-      wide: true,
-    }),
     queuedRow("the last unfollow of the wide form ends a topic that was unfollowed before it", {
       followed: [ISSUE],
       steps: [
@@ -2338,73 +2202,41 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       ],
       topic: true,
     }),
-    ...(["behind it", "after it"] as const).map((when) =>
-      queuedRow(
-        `a topic whose unfollow is stopped keeps its name for one of the wide form ${when}`,
-        {
-          followed: [ISSUE, WIDE_ISSUE],
-          steps: [
-            ["unfollow", "stopped", [OTHER, ISSUE]],
-            ...(when === "behind it" ? ([["unfollow", "wide", [WIDE_ISSUE]]] as const) : []),
-            ["stop", "stopped"],
-            ["answer"],
-            ["answer"],
-            ...(when === "after it" ? ([["unfollow", "wide", [WIDE_ISSUE]]] as const) : []),
-          ],
-          topic: true,
-        }
-      )
-    ),
     ...(
       [
-        ["a follow carried out before a later unfollow of it is stopped stays", [], "stop"],
-        ["a topic followed again before a later unfollow of it is stopped stays", [ISSUE], "stop"],
-        ["an unfollow ends a follow from before it that is carried out first", [], "run"],
-        ["an unfollow leaves a follow from after it that is carried out first", [], "again"],
+        ["an unfollow ends a follow from before it that is answered first", "run"],
+        ["an unfollow leaves a follow from after it that is answered first", "again"],
       ] as const
-    ).map(([what, followed, then]) =>
+    ).map(([what, then]) =>
       queuedRow(what, {
-        followed,
         isFollowFirst: true,
         steps: [
           ["follow", "waits", [FIRST, ISSUE]],
           ["unfollow", "later", [OTHER, ISSUE]],
           ["answer"],
-          ...(then === "stop" ? ([["stop", "later"]] as const) : []),
           ...(then === "again" ? ([["follow", "again", [FIRST, ISSUE]]] as const) : []),
         ],
         topic: then !== "run",
       })
     ),
   ])(
-    "where a follow and an unfollow wait for different calls: %s",
-    async (what, {
-      followed = [],
-      isFollowFirst = false,
-      steps,
-      topic,
-      wide = false,
-      overtaken = [],
-    }) => {
+    "behind an open follow and an open unfollow of other topics: %s",
+    async (what, { followed = [], isFollowFirst = false, steps, topic }) => {
       const seen = await queuedCalls(
         `ses_rows_queued_${what.replaceAll(" ", "_")}`,
         [OTHER, ...followed],
         isFollowFirst,
         steps
       );
-      expect(seen).toEqual({
-        overtaken,
-        [ISSUE]: topic ? STAYS : GONE,
-        [WIDE_ISSUE]: wide ? STAYS : GONE,
-      });
+      expect(seen).toEqual({ [ISSUE]: topic ? STAYS : GONE, [WIDE_ISSUE]: GONE });
     }
   );
 
   test.each([
-    ["ends where that follow is stopped", [["follow", ISSUE]], "stopped", GONE],
-    ["ends where that follow is of the wide form", [["follow", `${ISSUE}.>`]], "stopped", GONE],
+    ["stays where that follow is stopped as it registers", [["follow", ISSUE]], "stopped", GONE],
+    ["stays with its wide form, which it names", [["follow", `${ISSUE}.>`]], "stopped", STAYS],
     [
-      "ends where a newer unfollow of the wide form left it to that follow too",
+      "stays by its own name after a newer unfollow of the wide form",
       [
         ["follow", ISSUE],
         ["follow", `${ISSUE}.>`],
@@ -2413,10 +2245,10 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       "stopped",
       GONE,
     ],
-    ["stays where that follow is carried out", [["follow", ISSUE]], "carried out", STAYS],
+    ["stays where that follow is answered", [["follow", ISSUE]], "answered", GONE],
   ] as const)(
-    "a topic that an unfollow at its turn leaves to a newer follow which still waits %s",
-    async (_what, steps, fate, end) => {
+    "a topic that is followed again behind its open unfollow %s",
+    async (_what, steps, fate, wide) => {
       const sessionID = `ses_rows_left_${steps.length}_${fate.length}_${steps[0][1].length}`;
       const listener = createListenerModel();
       const processes = useSimProcesses(listener, entry, { seed: 178 });
@@ -2433,7 +2265,7 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
           host.tool("envoy_subscribe", { topics: [ISSUE, `${ISSUE}.>`] })
         );
         const removing = listener.holdNext(({ op }) => op === "unsubscribe", "before-apply");
-        const { pending: wide } = await unfollow("unfollow-wide", `${ISSUE}.>`);
+        const { pending: both } = await unfollow("unfollow-wide", `${ISSUE}.>`);
         await removing.reached;
         const { pending: named } = await unfollow("unfollow-named", ISSUE);
         const registering = listener.holdNext(({ op }) => op === "subscribe", "before-apply");
@@ -2444,7 +2276,7 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
           "before-apply"
         );
         const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
-        const calls: Promise<unknown>[] = [wide, named, first];
+        const calls: Promise<unknown>[] = [both, named, first];
         const stop = new AbortController();
         for (const [at, [what, topic]] of steps.entries()) {
           const { pending } =
@@ -2471,14 +2303,14 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
         expect({
           savedMeanwhile,
           ...(await seenOf(processes, listener, host, entries, [ISSUE, `${ISSUE}.>`])),
-        }).toEqual({ savedMeanwhile: false, [ISSUE]: end, [`${ISSUE}.>`]: GONE });
+        }).toEqual({ savedMeanwhile: true, [ISSUE]: STAYS, [`${ISSUE}.>`]: wide });
       } finally {
         await scheduler.settled("the shutdown", host.shutdown());
       }
     }
   );
 
-  test("a fork does not take along a topic that an unfollow left to a follow which still waited", async () => {
+  test("a fork takes along a topic that was asked for by its own name behind an open follow, and not its wide form", async () => {
     const sessionID = "ses_rows_left_to_a_fork";
     const fork = `${sessionID}_fork`;
     const listener = createListenerModel();
@@ -2510,7 +2342,7 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
         ])
       ).toEqual([
         [true, true],
-        [false, false],
+        [true, true],
         [false, false],
       ]);
     } finally {
@@ -2519,12 +2351,12 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
   });
 
   test.each([
-    ["unfollowed after it", false],
-    ["stopped before its turn", true],
+    ["was unfollowed after it", true],
+    ["stands", false],
   ])(
-    "a removal that the listener confirmed leaves no debt, though a newer follow waited then and was %s",
-    async (_what, isStopped) => {
-      const sessionID = `ses_rows_paid_debt_${isStopped}`;
+    "a person's removal behind an open follow leaves no debt, where a newer follow %s",
+    async (_what, isUnfollowed) => {
+      const sessionID = `ses_rows_paid_debt_${isUnfollowed}`;
       const issue = "notifications.dispatch.issue.INFRA.INFRA-79";
       const listener = createListenerModel();
       const processes = useSimProcesses(listener, entry, { seed: 151 });
@@ -2548,16 +2380,12 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
           dispatchRemoval(host, "rows-paid-debt", 1, host.process.now(), [issue])
         );
         await takeFrame(scheduler, host);
-        const stop = new AbortController();
-        const { pending: newer } = await act(scheduler, host, "newer-follow", () =>
-          host.tool("envoy_subscribe", { topics: [issue] }, stop.signal)
-        );
-        const removing = isStopped
-          ? undefined
-          : await act(scheduler, host, "unfollow", () =>
+        const { pending: newer } = await subscribe(scheduler, host, "newer", [issue]);
+        const removing = isUnfollowed
+          ? await act(scheduler, host, "unfollow", () =>
               host.tool("envoy_unsubscribe", { topics: [issue] })
-            );
-        if (isStopped) stop.abort(new Error("stopped by the person"));
+            )
+          : undefined;
         await scheduler.settle();
         held.release();
         const [, late] = await scheduler.settled(
@@ -2572,10 +2400,10 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
           owed: savedIn(entries).state?.unfollowed,
           registered: registered(listener, sessionID, issue),
         }).toEqual({
-          added: isStopped ? undefined : [issue],
-          confirmed: isStopped ? 1 : 2,
+          added: [issue],
+          confirmed: isUnfollowed ? 2 : 0,
           owed: undefined,
-          registered: false,
+          registered: !isUnfollowed,
         });
       } finally {
         await scheduler.settled("p1's shutdown", host.shutdown());
@@ -2583,7 +2411,7 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   );
 
-  test("an unfollow of everything also ends a follow that still waits behind another one", async () => {
+  test("an unfollow of everything also ends a follow behind an open one", async () => {
     const sessionID = "ses_rows_all_waiting";
     const listener = createListenerModel();
     const processes = useSimProcesses(listener, entry, { seed: 141 });
@@ -2611,8 +2439,8 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       );
 
       expect({ added: late.details.added, removed: removal.details.removed }).toEqual({
-        added: [],
-        removed: [FIRST],
+        added: [TOPIC],
+        removed: [FIRST, TOPIC],
       });
       expect(await seenOf(processes, listener, host, entries, [FIRST, TOPIC])).toEqual({
         [FIRST]: GONE,
@@ -2791,12 +2619,9 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   });
 
-  test.each([
-    ["is stopped", GONE],
-    ["runs", STAYS],
-  ] as const)(
-    "a topic that is followed again while its unfollow saves goes by that follow, which waits and then %s",
-    async (end, seen) => {
+  test.each(["is stopped as it registers", "runs"] as const)(
+    "a topic that is followed again in the step of its unfollow stays, where that follow %s",
+    async (end) => {
       const sessionID = `ses_rows_followed_while_saving_${end.length}`;
       const listener = createListenerModel();
       const processes = useSimProcesses(listener, entry, { seed: 186 });
@@ -2823,12 +2648,13 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
             follow([FIRST, TOPIC], stop.signal),
           ])
         );
-        if (end === "is stopped") stop.abort(new Error("stopped by the person"));
+        if (end !== "runs") stop.abort(new Error("stopped by the person"));
         await scheduler.settle();
         held.release();
-        await scheduler.settled("p1's calls", Promise.all([first, both]));
+        const [, [, again]] = await scheduler.settled("p1's calls", Promise.all([first, both]));
+        expect(again.details.added).toEqual([TOPIC]);
         expect(await seenOf(processes, listener, host, entries, [TOPIC])).toEqual({
-          [TOPIC]: seen,
+          [TOPIC]: STAYS,
         });
       } finally {
         await scheduler.settled("p1's shutdown", host.shutdown());

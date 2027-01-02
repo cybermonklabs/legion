@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A subscribe and an unsubscribe of the same topic now take turns: each starts when the one before it
+  is saved, so the last one that was asked for counts. Until now one could overtake the other while it
+  waited, a stop or a kill could lose a second one that waited behind the first, and on Envoy's native
+  path an unsubscribe right behind a subscribe of its topic could be lost.
+  Such a call now waits for at most 15 seconds before it changes anything. After that it changes
+  nothing, and its answer says so and names the topics that the session still follows.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-9352
