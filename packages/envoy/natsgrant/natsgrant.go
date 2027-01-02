@@ -186,6 +186,12 @@ func DispatchEndpointsReplyPrefix(machineID string) string {
 	return DispatchReplyPrefix(machineID) + ".endpoints"
 }
 
+// DispatchPublisherReplyPrefix is where the stream acknowledges what Dispatch's own publisher stores
+// (envoybus.ConnectPublisher).
+func DispatchPublisherReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".publisher"
+}
+
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -594,10 +600,11 @@ func DispatchOutboxInbox(machineID string) string {
 // envoy-dispatch's outbox publishes every event there as this user.
 //
 // The auth service issues this grant, and a hub renders it, with the protected families' denies
-// (FamilyDeny), which refuse both barriers. A deployment's pin rule compares this function's output
-// (cmd/dispatch-grant) across releases, so a deny that Dispatch's grant gains goes there and not
-// here. For the same reason this grant allows the CI lane, which Dispatch never publishes. No
-// session connects as this user, so no session publishes on that lane through it.
+// (FamilyDeny), which refuse both barriers. A deployment compares Dispatch's entry, which holds
+// this function's output (cmd/dispatch-grant), across releases, so a deny that Dispatch's grant
+// gains goes there and not here. For the same reason this grant allows the CI lane, which Dispatch
+// never publishes. No session connects as this user, so no session publishes on that lane through
+// it.
 //
 // Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
@@ -950,7 +957,7 @@ func StepDown() Permissions {
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + native.MailboxStream + ".>",
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
 	}
-	streams := []string{native.MailboxStream, native.RoleMailboxStream}
+	streams := []string{native.MailboxStream}
 	for n := range topology.RoleMailStreams {
 		streams = append(streams, n.Name())
 	}

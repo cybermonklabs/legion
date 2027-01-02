@@ -32,7 +32,7 @@ type MentionListener struct {
 	stalls          map[string]*mentionStall
 	answers         map[string]*mentionStall
 	dedupe          bool
-	delivered       map[string]struct{}
+	Delivered       map[string]struct{}
 	Landed          func(MentionListenerSend)
 	arrived         chan string
 	lookupsHeld     int
@@ -65,7 +65,7 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 		Refused:   map[string]struct{}{},
 		stalls:    map[string]*mentionStall{},
 		answers:   map[string]*mentionStall{},
-		delivered: map[string]struct{}{},
+		Delivered: map[string]struct{}{},
 		arrived:   make(chan string, 64),
 	}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -146,8 +146,8 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 			repeat := false
 			if state.dedupe && !refused {
 				frame := request.TargetSession + " " + request.IdempotencyKey
-				_, repeat = state.delivered[frame]
-				state.delivered[frame] = struct{}{}
+				_, repeat = state.Delivered[frame]
+				state.Delivered[frame] = struct{}{}
 			}
 			landedSend := MentionListenerSend{
 				Session: request.TargetSession, Role: request.Role, Body: request.Message, Payload: request.Payload,
@@ -234,6 +234,13 @@ func (l *MentionListener) HoldLookups(path string) func() {
 	l.HeldLookups[path] = gate
 	l.Mu.Unlock()
 	return sync.OnceFunc(func() { close(gate) })
+}
+
+func ListenerLookupPath(target string) string {
+	if role, isRole := strings.CutPrefix(target, "role:"); isRole {
+		return "/v1/roles/" + role
+	}
+	return "/v1/registry/" + strings.TrimPrefix(target, "session:")
 }
 
 const PastAnyRun = 24 * time.Hour

@@ -885,9 +885,9 @@ func fillTable(t *builder) {
 		StateQueued)
 	t.ignore(onSessionConflict, failedClaim, StateFailed)
 
-	t.row(onNewTriesSpent, "the launcher used up its new tries after a model error: a worker ends exhausted with its process stopped, so its architect hears of it once; an architect keeps its process and its state",
-		newTriesSpent, []ClaimState{StateExhausted}, live...)
-	t.ignore(onNewTriesSpent, "no process runs: a launch of the claim starts its own tries, and the launcher's report at their limit decides it then",
+	t.row(onNewTriesSpent, "the launcher tries no more after a model error: an error that the next message would meet too fails the claim; at the end of the new tries, or when the model refused the content, a worker ends exhausted and an architect keeps its process and its state; a claim that ends has its process stopped, and its architect hears of it once",
+		newTriesSpent, []ClaimState{StateFailed, StateExhausted}, live...)
+	t.ignore(onNewTriesSpent, "no process runs: a launch of the claim starts its own tries, and the launcher's report of its last one decides it then",
 		StateQueued)
 	t.ignore(onNewTriesSpent, failedClaim, gone...)
 
@@ -2579,6 +2579,10 @@ func (m *Machine) dropsUpdateTask() bool {
 
 func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	ended := ev.(PodUpdateEnded)
+	if ended.Round != m.claim.UpdateRound && m.waitsOnRoundPod(ended.Round) {
+		m.log.Info(roundEndUnjoinedStartLine, "ended", ended.Round, "round", m.claim.UpdateRound)
+		return m.startAfterPodRound(ctx)
+	}
 	if m.claim.UpdateRound == "" {
 		m.log.Info("supervise: this claim is in no update round; the end posted for it decides nothing")
 		return nil
@@ -2594,6 +2598,16 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	return m.startAfterPodRound(ctx)
+}
+
+const roundEndUnjoinedStartLine = "supervise: this claim is in no update round of the pod that its start waited for, and that round or that pod is gone; the start goes again"
+
+func (m *Machine) waitsOnRoundPod(round string) bool {
+	if m.awaitsPod == nil {
+		return false
+	}
+	pod := locatorPod(&m.awaitsPod.pod)
+	return pod != "" && PodRound(pod) == round
 }
 
 // startAfterPodRound tries again, as its pod's update round ends, a start that waited for that round, rather

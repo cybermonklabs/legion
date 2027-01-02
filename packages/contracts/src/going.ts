@@ -102,6 +102,8 @@ export interface GoingEndEvent {
   readonly data: {
     readonly words: number;
     readonly items: number;
+    /** How many distinct items the run gave its model to read; absent when it gave none, and from a server older than this field. `items` counts only the ones the answer linked. */
+    readonly given?: number;
     readonly text_tree?: DisplayTree;
   };
 }

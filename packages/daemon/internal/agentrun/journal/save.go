@@ -42,6 +42,8 @@ type state struct {
 	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
 	Held         []Held            `json:"held,omitempty"`
+	Told         []Told            `json:"told,omitempty"`
+	Taking       []string          `json:"taking,omitempty"`
 	Choices      []Choice          `json:"choices,omitempty"`
 	Halted       bool              `json:"halted,omitempty"`
 }
@@ -67,6 +69,7 @@ type entry struct {
 	Lost         int                `json:"lost,omitempty"`
 	Since        time.Time          `json:"since,omitzero"`
 	Went         time.Time          `json:"went,omitzero"`
+	TakenBack    bool               `json:"taken_back,omitempty"`
 	At           time.Time          `json:"at"`
 	Cancelled    *Cancelled         `json:"cancelled,omitempty"`
 }
