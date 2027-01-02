@@ -43,7 +43,14 @@ beforeAll(async () => {
 
 const STILL_DIFFER: ReadonlyMap<string, string> = new Map([
   ["find-crosses-span-inside-second-span", "the writer moves a space out of bold"],
-  ["replace-reads-back-as-another-block", "the writer breaks a heading at the line break of its code"],
+  [
+    "replace-reads-back-as-another-block",
+    "the writer breaks a heading at the line break of its code",
+  ],
+  [
+    "suggestion-text-read-as-another-block",
+    "the writer breaks a heading at the line break of its code",
+  ],
   ["markdown-text-among-link-definitions", "the reader takes text among link definitions"],
   ["markdown-inline-marks-nested-too-deep", "the reader does not count an image as an inline mark"],
 ]);

@@ -119,7 +119,10 @@ func acceptedSuggestion(ctx context.Context, codec doctext.Codec, start *batchTr
 		return edit.decided()
 	}
 	next, err := acceptedSuggestionTree(valid, match, id, with)
-	return decidedSuggestion{tree: next}, err
+	if err != nil {
+		return decidedSuggestion{}, err
+	}
+	return decidedSuggestion{tree: pmdoc.SettleDerived(start.node, next, nil)}, nil
 }
 
 func (e *editorEdit) decided() (decidedSuggestion, error) {

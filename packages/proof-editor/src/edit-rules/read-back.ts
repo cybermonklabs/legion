@@ -13,7 +13,7 @@ import { schemaRefusal } from "./reader-refusals.js";
 import { invalidOp, Lacking, type Run } from "./run.js";
 import { changesBetween } from "./seats.js";
 import { inGoQuotes, outsideSchema, typedBlockOf, typedContentRefusal } from "./shape.js";
-import { DocumentWriter, eachBlock, opensWithItsFrontmatter } from "./writing.js";
+import { DocumentWriter, eachBlock, footnotesOf, opensWithItsFrontmatter } from "./writing.js";
 
 type Nodes = readonly ProseMirrorNode[];
 
@@ -123,8 +123,13 @@ export function refersAhead({ doc, labels }: Run, written: Nodes): boolean {
   return labels.some((label) => referred.has(labelKey(label)) && !defined.has(labelKey(label)));
 }
 
+function losesAFootnote(run: Run, before: ProseMirrorNode): boolean {
+  const kept = new Set(footnotesOf(run, run.doc).map(labelKey));
+  return footnotesOf(run, before).some((label) => !kept.has(labelKey(label)));
+}
+
 export function misreadSince(run: Run, before: ProseMirrorNode): string | undefined {
-  if (changesReadAlike(run, before)) return undefined;
+  if (!losesAFootnote(run, before) && changesReadAlike(run, before)) return undefined;
   if (!run.whole) throw new Lacking({ is: "document" });
   return newMisread(run, before);
 }
