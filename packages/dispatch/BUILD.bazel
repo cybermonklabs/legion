@@ -1959,7 +1959,7 @@ bun_script_test(
         "iphone-load",
     ]
     for group, grep in [
-        ("load", "@views|@typeface|@acts"),
+        ("load", "@views|@typeface|@acts|@room"),
     ]
 ]
 
