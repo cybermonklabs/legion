@@ -160,14 +160,6 @@ func (s WorkingCopyStart) Prepare(ctx context.Context, run func(args ...string) 
 		if err != nil {
 			return StartedAt{}, err
 		}
-		if move && fallback {
-			if move, err = startHolds(ctx, inGit, retries, at, old); err != nil {
-				return StartedAt{}, err
-			}
-			if !move {
-				s.Log(fmt.Sprintf("Branch %s stays at %s: origin no longer holds %s, and the recorded default branch %s, at %s, does not hold that commit.", s.Branch, old, s.Base, base, at))
-			}
-		}
 		if move {
 			prepare = func() error {
 				if err := checkOrigin(); err != nil {
