@@ -4753,12 +4753,12 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 	return nil
 }
 
-const moveInboxBound = 2 * time.Second
+const inboxBound = 2 * time.Second
 
 func (r *outbox) inboxDecided(ctx context.Context, token claim.Token) (bool, error) {
 	done := make(chan struct{})
 	r.supervisor.drained(token, done)
-	bound := time.NewTimer(moveInboxBound)
+	bound := time.NewTimer(inboxBound)
 	defer bound.Stop()
 	select {
 	case <-done:
@@ -4771,9 +4771,9 @@ func (r *outbox) inboxDecided(ctx context.Context, token claim.Token) (bool, err
 }
 
 func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, issue record.Issue, request supervise.RequestEnd) (still string, stopped bool, err error) {
-	held := machine.Claim()
-	token := held.Token
-	if held.Tree == issue.Tree || held.RunsNothing() {
+	seen := machine.View().Claim
+	token := seen.Token
+	if seen.Tree == issue.Tree {
 		return "", false, nil
 	}
 	decided, err := r.inboxDecided(ctx, token)
@@ -4781,10 +4781,11 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 		return "", false, err
 	}
 	if !decided {
-		return fmt.Sprintf("%s:%s in tree %s, whose machine has not decided the events in its inbox within %s", token, held.State,
-			held.Tree, moveInboxBound), false, nil
+		return fmt.Sprintf("%s:%s in tree %s, whose machine has not decided the events in its inbox within %s", token, seen.State,
+			seen.Tree, inboxBound), false, nil
 	}
-	if held = machine.Claim(); held.Tree == issue.Tree || held.RunsNothing() {
+	held := machine.Claim()
+	if held.Tree == issue.Tree || held.RunsNothing() {
 		return "", false, nil
 	}
 	request.Claim = token
