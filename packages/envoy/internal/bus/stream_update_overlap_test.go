@@ -101,7 +101,7 @@ func TestAnUpdateWhoseOwnReadTheServerRefusesIsNotSent(t *testing.T) {
 
 	_, err := ensureStreamWithConfig(t.Context(), slog.Default(), plainCalls{js}, heldNoConsumer, streamCfg, capsAnUnsetStream, atStart)
 
-	if want := "ENVOY_NOTIFICATIONS STREAM.INFO: nats: insufficient resources"; err == nil || err.Error() != want {
+	if want := "ENVOY_NOTIFICATIONS STREAM.INFO: nats: temporarily unavailable"; err == nil || err.Error() != want {
 		t.Fatalf("a start whose update could not read the stream = %v, want %s", err, want)
 	}
 	if js.config.MaxAge != time.Minute {
@@ -116,7 +116,7 @@ type refusedSecondRead struct {
 
 func (js *refusedSecondRead) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	if js.reads.Add(1) == 2 {
-		return nil, &nats.APIError{Code: 503, ErrorCode: 10023, Description: "insufficient resources"}
+		return nil, &nats.APIError{Code: 503, ErrorCode: 10008, Description: "temporarily unavailable"}
 	}
 	return js.streamInfoJetStream.StreamInfo(stream, opts...)
 }
