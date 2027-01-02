@@ -30,7 +30,7 @@ A test of `internal/dispatch/api` or `internal/dispatch/docs`, and a helper it c
 testing keeps a finished parallel test, and every closure its cleanups captured, until the package's last parallel test ends, so an API test's server with its route tables, route index and delivery attributor, or a document service, a room of a 400 KB document or a peer that a cleanup shuts down, stays live for the rest of the run;
 `testcleanup.Add` lets go of it once the cleanup has run.
 Under the race detector every live byte costs about three (the heap and the detector's shadow of it), and each package's race targets share the runner's memory with the leg's other tests: the `resources:memory` tag of each, in its package's `BUILD.bazel` or, for the API's tests, in `packages/envoy/internal/dispatch/api/tests/parts.bzl` (`SHARD_TAGS` for the shards of each package's go_test but `dependencies`', and the part's own tags for a target that runs a group of its tests), is what Bazel sets aside for it.
-Each shard of an API test package's go_test but `dependencies`' also reserves five CPUs (`cpu:5` in `SHARD_TAGS`), since it runs eight tests at once under the race detector beside its own PostgreSQL server.
+Each shard of an API test package's go_test but `dependencies`' also reserves five CPUs (`cpu:5` in `SHARD_TAGS`), since it runs up to eight parallel tests by default under the race detector beside its own PostgreSQL server.
 
 A docs test stays serial, and gives what it measured in that directive, when run alone it adds far more memory than the others:
 a few hundred megabytes or more of live heap after a collection, about three times that under the race detector.
