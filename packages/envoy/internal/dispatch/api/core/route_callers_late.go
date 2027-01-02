@@ -368,8 +368,7 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 }
 
 // bodyActor is the actor that the body names, read as the handler of route gets it: with the server's
-// decoder, or as Huma reads a body, which takes a member by its exact name alone. The gate goes on with
-// the request that it returns (CallerAfterBody).
+// decoder, or as Huma reads a body, which takes a member by its exact name alone.
 func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, route ApiRoute) (read *http.Request, supplied *model.Actor, ok bool) {
 	var body struct {
 		Actor *model.Actor `json:"actor"`

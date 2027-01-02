@@ -60,7 +60,7 @@ func (s *Server) GateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 	if facts.ScopeRefuses != nil {
 		next = s.RefusingGate(route, facts.ScopeRefuses, next)
 	}
-	admitted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	admitted := s.HoldProjectSettings(route, func(w http.ResponseWriter, r *http.Request) {
 		actor, _, _ := core.AdmittedCallerOf(r)
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
@@ -72,9 +72,6 @@ func (s *Server) GateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		}
 		next(w, r)
 	})
-	if route.Sight == routing.SightProjectSettings {
-		admitted = s.HoldOpenViewer(projectSettingsRefusal, admitted)
-	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
@@ -90,6 +87,14 @@ func (s *Server) GateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 }
 
 const projectSettingsRefusal = "limited members cannot change project settings"
+
+// HoldProjectSettings is the part of GateCallerScopes that judges by the viewer.
+func (s *Server) HoldProjectSettings(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	if route.Sight != routing.SightProjectSettings {
+		return next
+	}
+	return s.HoldOpenViewer(projectSettingsRefusal, next)
+}
 
 func callerScopesRefusal(actor model.Actor, facts core.CallerKindFacts) error {
 	if facts.Alternative == routing.ControllerRule && ProvesControllerSession(actor) {

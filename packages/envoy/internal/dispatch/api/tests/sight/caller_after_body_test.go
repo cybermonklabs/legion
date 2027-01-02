@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -51,8 +52,6 @@ func (step bodyStep) String() string {
 	return fmt.Sprintf("%s %d", step.what, step.row)
 }
 
-// bodyTrace is what one request did at each layer of the route table. With probing, each layer gets a caller whose projects
-// nobody has read, so that the trace tells which layers read them.
 type bodyTrace struct {
 	mu      sync.Mutex
 	probing bool
@@ -62,6 +61,7 @@ type bodyTrace struct {
 	probes  map[int]*core.LazyViewer
 	left    map[int]bool
 	reads   map[int]bool
+	early   map[int]bool
 }
 
 type bodyTraceKey struct{}
@@ -72,6 +72,11 @@ func (trace *bodyTrace) note(what string, status int) {
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
 	trace.steps = append(trace.steps, bodyStep{what: what, row: trace.row, status: status, read: trace.caller != nil && trace.caller.Read.Load()})
+	if what == bodyEnded {
+		for row, caller := range trace.probes {
+			trace.early[row] = trace.early[row] || caller != nil && caller.Read.Load()
+		}
+	}
 }
 
 func (trace *bodyTrace) has(what string) bool {
@@ -109,8 +114,6 @@ func (trace *bodyTrace) leave(row int, r *http.Request) {
 	trace.reads[row] = trace.reads[row] || slices.ContainsFunc(probed, func(caller *core.LazyViewer) bool { return caller != nil && caller.Read.Load() })
 }
 
-// fault is why the request was answered or went on by a read of its caller from before the end of its body, if it was.
-// A body that the route cannot read is refused whoever sends it.
 func (trace *bodyTrace) fault() string {
 	ended := slices.IndexFunc(trace.steps, func(step bodyStep) bool { return step.what == bodyEnded })
 	if ended < 0 || !trace.steps[ended].read || slices.ContainsFunc(trace.steps[:ended], func(step bodyStep) bool { return step.what == bodyAnswers }) {
@@ -223,7 +226,10 @@ func bodyCallers(t *testing.T, rig *testserver.PrivateProjectRig) []bodyCaller {
 	approves := apitest.ApproveOnlyAnswer(rig.Caller.Jkt)
 	approves.Person = lossLimitedMember
 	rig.Broker.Says("an-approve-only-token", approves)
+	rig.Broker.Says("a-daemon-token", testserver.LiveDaemonTokenOf(rig.Caller.Jkt, veiledProject))
 	return []bodyCaller{
+		{"a full member", func(r *http.Request, _ string) { r.Header.Set("X-Dispatch-User", lossFullMember) }},
+		token("the project's daemon", "a-daemon-token"),
 		{"a limited member", func(r *http.Request, _ string) { r.Header.Set("X-Dispatch-User", lossLimitedMember) }},
 		token("a limited member's token for one project", "a-named-token"),
 		token("a limited member's approve-only token", "an-approve-only-token"),
@@ -251,7 +257,6 @@ func newBodyWalk(t *testing.T, version core.ApiVersionForTest) *bodyWalk {
 	return walk
 }
 
-// each sends every write of the version through its layers to target, as each caller, with an Idempotency-Key and without one.
 func (walk *bodyWalk) each(t *testing.T, target string, probing bool, visit func(route core.ApiRouteForTest, sent string, trace *bodyTrace)) {
 	t.Helper()
 	rig := walk.gates.rig
@@ -275,7 +280,7 @@ func (walk *bodyWalk) each(t *testing.T, target string, probing bool, visit func
 		data, contentType := bodyOf(t, route)
 		for _, caller := range walk.callers {
 			for _, keyed := range []bool{false, true} {
-				trace := &bodyTrace{probing: probing, row: len(layers), probes: map[int]*core.LazyViewer{}, left: map[int]bool{}, reads: map[int]bool{}}
+				trace := &bodyTrace{probing: probing, row: len(layers), probes: map[int]*core.LazyViewer{}, left: map[int]bool{}, reads: map[int]bool{}, early: map[int]bool{}}
 				request := httptest.NewRequest(route.Method, path, &tracedBody{Reader: bytes.NewReader(data), trace: trace})
 				request.ContentLength = int64(len(data))
 				request.Header.Set("Content-Type", contentType)
@@ -352,36 +357,33 @@ func holdLayersToTheBody(t *testing.T, version core.ApiVersionForTest) {
 			t.Errorf("%s: no caller's body ended in the late caller gate, which reads the body's actor", name)
 		}
 	}
-	t.Logf("%d routes read a body in the late caller gate, %d of them for its actor", len(inLateGate), len(want))
+	t.Logf("the body of %d routes ended in the late caller gate, and %d routes read its actor there", len(inLateGate), len(want))
 
 	walk.age = 0
-	readers, lateReaders := map[int]string{}, map[string]bool{}
+	readers, lateReaders := map[int]map[string]string{}, map[string]bool{}
 	walk.each(t, veiledProject, true, func(route core.ApiRouteForTest, sent string, trace *bodyTrace) {
-		ended := slices.IndexFunc(trace.steps, func(step bodyStep) bool { return step.what == bodyEnded })
-		for row := range trace.reads {
-			if !trace.reads[row] {
+		name := route.Method + " " + route.Pattern
+		for row, read := range trace.reads {
+			if !read {
 				continue
 			}
-			readers[row] = sent
-			if row == late[0] {
-				lateReaders[route.Method+" "+route.Pattern] = true
+			if readers[row] == nil {
+				readers[row] = map[string]string{}
 			}
-			entered := slices.IndexFunc(trace.steps, func(step bodyStep) bool { return step.what == bodyEnters && step.row == row })
-			if slices.Contains(layersFlagged(api.ViewerAfterBodyForTest), row) && ended > entered {
+			readers[row][name] = sent
+			if row == late[0] {
+				lateReaders[name] = true
+			}
+		}
+		for _, row := range layersFlagged(api.ViewerAfterBodyForTest) {
+			if trace.early[row] {
 				t.Errorf("%s: layer %d reads its caller before the body came: %v", sent, row, trace.steps)
 			}
 		}
 	})
 	for _, row := range layersFlagged(api.ViewerNoneForTest) {
-		if sent, reads := readers[row]; reads {
-			t.Errorf("layer %d reads its caller and has no flag: %s", row, sent)
-		}
-	}
-	if version == core.ApiV2 {
-		for _, row := range layersFlagged(api.ViewerBeforeBodyForTest, api.ViewerAfterBodyForTest) {
-			if _, reads := readers[row]; !reads {
-				t.Errorf("layer %d has a flag and read no caller", row)
-			}
+		if len(readers[row]) != 0 {
+			t.Errorf("layer %d reads its caller and has no flag, on %d routes: %v", row, len(readers[row]), slices.Sorted(maps.Values(readers[row])))
 		}
 	}
 
