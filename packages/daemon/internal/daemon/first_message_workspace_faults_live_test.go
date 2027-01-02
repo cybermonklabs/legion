@@ -34,6 +34,7 @@ import (
 )
 
 const workspaceLauncherCheckout = "WORKSPACE_PROOF_LAUNCHER_CHECKOUT"
+const workspaceStopPeerFault = "stop-peer-after-refusal"
 
 type workspaceTraceTransport struct {
 	http.RoundTripper
@@ -352,6 +353,15 @@ func (p *podWorkspaceProof) runFault(client *dispatch.HTTPClient, impl supervise
 		p.verifyAssignedWorkspaceFault(client, writer)
 	case "issue-directory":
 		p.verifyIssueDirectoryRefusal(client)
+	case workspaceStopPeerFault:
+		leftLaunch, rightLaunch := p.attached(client, "left"), p.attached(client, "right")
+		left, right := p.processRead("left", "before"), p.processRead("right", "before")
+		if !p.assignedWorkspaceObservations(leftLaunch, rightLaunch, left, right, p.faultPodRoles()) {
+			p.t.Fatal("the checkout refusal control needs both original assigned worktrees")
+		}
+		leftIntact, rightIntact, detail := p.observeCheckoutRefusal(client, leftLaunch, rightLaunch, left, right)
+		p.verify([]string{podWorkspaceCheck}, workspaceStopPeerFault, leftIntact && !rightIntact,
+			"the unchanged isolated-files predicate rejected the stopped right worker: %s", detail)
 	case "fallback":
 		obstructed := p.attached(client, "obstructed")
 		read := p.processRead("obstructed", "before")

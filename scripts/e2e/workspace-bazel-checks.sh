@@ -9,7 +9,7 @@ fail() {
 check=${WORKSPACE_CHECK:?WORKSPACE_CHECK is required}
 case $check in
   v-pod-workspace)
-    required='assigned-worktrees isolated-files shared-attach refused-checkout drop-workspace drop-place-key issue-directory swap-revisions fallback earlier-init shared-only tmux-only'
+    required='assigned-worktrees isolated-files shared-attach refused-checkout drop-workspace drop-place-key issue-directory swap-revisions fallback earlier-init shared-only tmux-only stop-peer-after-refusal'
     ;;
   v-own-worktree | v-own-worktree-combined)
     required='concurrent-shared background-attach branch-file-preserved separate-worktree separate-pod git-trace index-read-only force-new-copy wait-turn wait-background reset-branch ignore-separate-worktree ignore-separate-pod launcher-checkout sandbox-status index-build index-incomplete index-unreadable'

@@ -110,6 +110,7 @@ type podWorkspaceProof struct {
 	owner    string
 	fault    string
 	model    *issueCreateStandin
+	runtime  *sandbox.Runtime
 
 	mu     sync.Mutex
 	starts map[claim.Token]podWorkspaceStart
@@ -273,10 +274,14 @@ func (p *podWorkspaceProof) tasks() []dispatch.WorkflowTask {
 		return dispatch.WorkflowTask{ID: id, Agent: id, Role: string(role), Type: string(roles[string(role)].Type), Workspace: workspace,
 			Needs: needs, Attests: attests, Merges: new(false)}
 	}
+	obstructedNeeds := []string{"implementer"}
+	if p.fault == "" || p.fault == workspaceStopPeerFault {
+		obstructedNeeds = append(obstructedNeeds, "reviewer")
+	}
 	tasks := []dispatch.WorkflowTask{
 		task("left", claim.RoleImplementer, &worktree, []string{"implementer"}, nil),
 		task("right", claim.RoleTester, &worktree, []string{"implementer"}, []string{"implementer"}),
-		task("obstructed", claim.RoleImplementer, &worktree, []string{"implementer"}, nil),
+		task("obstructed", claim.RoleImplementer, &worktree, obstructedNeeds, nil),
 		task("background", claim.RoleTester, nil, []string{"left"}, []string{"left"}),
 		task("obstructed-check", claim.RoleTester, nil, []string{"obstructed"}, []string{"obstructed"}),
 	}
@@ -421,11 +426,11 @@ func (p *podWorkspaceProof) attached(client *dispatch.HTTPClient, id string) dis
 	return launch
 }
 
-func (p *podWorkspaceProof) resolveLeft(client *dispatch.HTTPClient) {
+func (p *podWorkspaceProof) completeWorkspaceTask(client *dispatch.HTTPClient, task string, facts report.Facts) {
 	p.t.Helper()
-	attempt, launch := p.taskLaunch(client, "left")
+	attempt, launch := p.taskLaunch(client, task)
 	var binding string
-	p.r.await("the daemon saves the left task's binding", time.Minute, func() bool {
+	p.r.await("the daemon saves the "+task+" task's binding", time.Minute, func() bool {
 		local, found, err := p.r.st.LatestTaskLaunch(p.t.Context(), p.issue, attempt.TaskKey, attempt.ID)
 		if err != nil {
 			p.t.Fatal(err)
@@ -433,11 +438,18 @@ func (p *podWorkspaceProof) resolveLeft(client *dispatch.HTTPClient) {
 		binding = local.BindingID
 		return found && local.Session == launch.Session && binding != ""
 	})
-	done, err := client.SubmitRunReport(p.t.Context(), p.issue, attempt.ID, report.Submission{Launch: launch.Number, BindingID: binding,
-		Session: launch.Session, Facts: report.Facts{Summary: "The first separate worktree is ready", Commit: firstMessagePodRepository.base, Body: `{}`}})
-	if err != nil || !done.ForLaunch(p.issue, attempt.ID, launch.Number, launch.Session) {
-		p.t.Fatalf("report the first separate worktree: %+v %v", done, err)
+	done, err := client.SubmitRunReport(p.t.Context(), p.issue, attempt.ID, report.Submission{
+		Launch: launch.Number, BindingID: binding, Session: launch.Session, Facts: facts,
+	})
+	if err != nil || !done.ForLaunch(p.issue, attempt.ID, launch.Number, launch.Session) ||
+		(done.Status != report.Accepted && done.Status != report.Applied) {
+		p.t.Fatalf("report task %s: %+v %v", task, done, err)
 	}
+}
+
+func (p *podWorkspaceProof) resolveLeft(client *dispatch.HTTPClient) {
+	p.t.Helper()
+	p.completeWorkspaceTask(client, "left", report.Facts{Summary: "The first separate worktree is ready", Commit: firstMessagePodRepository.base, Body: `{}`})
 }
 
 func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Claim) {
@@ -449,8 +461,6 @@ func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Clai
 	leaseObserved := p.t.Run("first-launch-lease", func(t *testing.T) {
 		p.firstLaunchLease(t, impl)
 	})
-	badDir := p.assignedDir("obstructed")
-	p.mustExec("sh", "-eu", "-c", `mkdir -p "$(dirname "$1")"; test ! -e "$1"; touch "$1"`, "obstruct-checkout", badDir)
 	p.advance(".proof-foreground")
 	p.advance(".proof-background")
 	globalBefore := p.sandboxTraceStart()
@@ -484,23 +494,7 @@ func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Clai
 	}
 	p.verify([]string{parallelWorkspaceCheck}, "concurrent-distinct-worktrees", assigned, "both installed tasks read their own directories in pod %s", p.pod.PodUID)
 
-	refusals, _ := p.awaitWorkspaceRefusals("obstructed", filepath.Join(badDir, ".git")+": not a directory", false)
-	var rejected supervise.Claim
-	p.r.await("the daemon to keep the obstructed role's checkout failure", time.Minute, func() bool {
-		var found bool
-		rejected, found = firstMessageRecordedClaim(p.t, p.r, p.token("obstructed"))
-		return found && rejected.Budgets.LaunchFailures == p.r.cfg.LaunchFailureLimit
-	})
-	missed := p.startOf("obstructed")
-	p.verify([]string{podWorkspaceCheck}, "refused-checkout", len(refusals) == p.r.cfg.LaunchFailureLimit &&
-		missed.after != nil && missed.after.Name == workspace.NativeTaskWorktree(p.issue, p.issue+"/default/obstructed") &&
-		missed.after.Revision == firstMessagePodRepository.base && p.workspaceProcessReceipt("obstructed") == "absent" &&
-		p.faultPodRoles()["obstructed"] == 0 && rejected.EndedWork.Death == runtime.DeathMissingCheckout &&
-		rejected.EndedWork.Generation == rejected.Generation,
-		"assigned checkout %s at %s reported %s on generation %d and refused before any shim in all %d attempts: %v",
-		badDir, firstMessagePodRepository.base, rejected.EndedWork.Death, rejected.EndedWork.Generation, len(refusals), refusals)
-	p.mustExec("touch", workspaceProofState+"/read-again")
-	leftAfter, rightAfter := p.processRead("left", "after"), p.processRead("right", "after")
+	leftIntact, rightIntact, detail := p.observeCheckoutRefusal(client, leftLaunch, rightLaunch, left, right)
 	leftWrites := filepath.Join(left.dir, ".proof-left-writes")
 	backgroundWrites := filepath.Join(p.dir, ".proof-background")
 	leftBefore, bgBefore := p.lineCount(leftWrites), p.lineCount(backgroundWrites)
@@ -513,11 +507,11 @@ func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Clai
 	backgroundTraceOK := p.sharedAttachTrace(globalBefore, "background")
 	p.mustExec("touch", workspaceProofState+"/after-attach")
 	leftAfterAttach, rightAfterAttach := p.processRead("left", "after-attach"), p.processRead("right", "after-attach")
-	p.verify([]string{podWorkspaceCheck}, "isolated-files", leftAfter == left && rightAfter == right &&
+	p.verify([]string{podWorkspaceCheck}, "isolated-files", leftIntact && rightIntact &&
 		leftAfterAttach == left && rightAfterAttach == right &&
 		left.left == "left-dirty" && left.right == "absent" && left.shared == "absent" &&
 		right.right == "right-dirty" && right.left == "absent" && right.shared == "absent",
-		"independent process re-reads after the checkout refusal and later attach: left=%+v right=%+v", leftAfterAttach, rightAfterAttach)
+		"%s; separate process reads after later attach: left=%+v right=%+v", detail, leftAfterAttach, rightAfterAttach)
 	p.verify(ownWorktreeChecks, "git-trace", firstTraceOK && backgroundTraceOK, "runtime, launcher and pod-wide Git traces for the three shared attaches")
 	preserved := sameSharedWorkspace(tester, writer) && sameSharedWorkspace(reviewer, writer) &&
 		sameSharedWorkspace(writerAfter, writer) && sameSharedWorkspace(background, writer)
@@ -537,6 +531,114 @@ func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Clai
 	} else {
 		p.verdict(ownWorktreeChecks, workspaceIndexReadOnly, "FAIL", "The first launch did not expose a readable held CodeGraph lease and build record.")
 	}
+}
+
+func (p *podWorkspaceProof) observeCheckoutRefusal(client *dispatch.HTTPClient, leftLaunch, rightLaunch dispatch.WorkflowLaunch, left, right workspaceProcessRead) (bool, bool, string) {
+	p.t.Helper()
+	peer := func(task string, launch dispatch.WorkflowLaunch) (string, runtime.Locator) {
+		attempt, current := p.taskLaunch(client, task)
+		c := firstMessagePodClaim(p.t, p.r, p.token(task))
+		loc := *c.Locator
+		if current.Number != launch.Number || current.Session != launch.Session || c.Session != launch.Session ||
+			loc.Sandbox.PodUID != p.pod.PodUID || loc.Sandbox.Container != runtime.IssuePodContainer {
+			p.t.Fatalf("%s changed before the checkout was opened: launch %+v, locator %+v", task, current, loc)
+		}
+		p.r.await(task+" to be alive before opening the obstructed checkout", time.Minute, func() bool {
+			return p.workspacePeerState(loc) == runtime.Alive
+		})
+		p.t.Logf("before opening obstructed task: role=%s attempt=%s launch=%d session=%s incarnation=%s pod=%s generation=%d",
+			task, attempt.ID, launch.Number, launch.Session, loc.Incarnation, loc.Sandbox.PodUID, loc.Sandbox.Generation)
+		return attempt.ID, loc
+	}
+	leftAttempt, leftLoc := peer("left", leftLaunch)
+	rightAttempt, rightLoc := peer("right", rightLaunch)
+	held, err := client.WorkflowSnapshot(p.t.Context(), p.issue)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	heldObstructed := false
+	for _, task := range held.Tasks {
+		if task.ID == "obstructed" {
+			heldObstructed = !task.Ready && !task.LaunchReady
+		}
+	}
+	if !heldObstructed || p.startOf("obstructed").after != nil {
+		p.t.Fatal("the obstructed checkout became eligible before both peer processes were read")
+	}
+	badDir := p.assignedDir("obstructed")
+	p.mustExec("sh", "-eu", "-c", `mkdir -p "$(dirname "$1")"; test ! -e "$1"; touch "$1"`, "obstruct-checkout", badDir)
+	p.completeWorkspaceTask(client, "reviewer", report.Facts{
+		Summary: "Open the held checkout after reading both peer processes", Commit: firstMessagePodRepository.head, Verdict: "pass", Body: `{}`,
+	})
+
+	refusals, _ := p.awaitWorkspaceRefusals("obstructed", filepath.Join(badDir, ".git")+": not a directory", false)
+	var rejected supervise.Claim
+	p.r.await("the daemon to keep the obstructed role's checkout failure", time.Minute, func() bool {
+		var found bool
+		rejected, found = firstMessageRecordedClaim(p.t, p.r, p.token("obstructed"))
+		return found && rejected.Budgets.LaunchFailures == p.r.cfg.LaunchFailureLimit
+	})
+	missed := p.startOf("obstructed")
+	if len(refusals) != p.r.cfg.LaunchFailureLimit || missed.after == nil ||
+		missed.after.Name != workspace.NativeTaskWorktree(p.issue, p.issue+"/default/obstructed") ||
+		missed.after.Revision != firstMessagePodRepository.base || p.workspaceProcessReceipt("obstructed") != "absent" ||
+		p.faultPodRoles()["obstructed"] != 0 || rejected.EndedWork.Death != runtime.DeathMissingCheckout ||
+		rejected.EndedWork.Generation != rejected.Generation {
+		p.t.Fatalf("checkout %s did not refuse before every shim: start=%+v ended=%+v refusals=%v", badDir, missed, rejected.EndedWork, refusals)
+	}
+	if p.fault == "" {
+		p.verdict([]string{podWorkspaceCheck}, "refused-checkout", "PASS",
+			fmt.Sprintf("assigned checkout %s at %s reported %s on generation %d and refused before any shim in all %d attempts: %v",
+				badDir, missed.after.Revision, rejected.EndedWork.Death, rejected.EndedWork.Generation, len(refusals), refusals))
+	} else if p.fault == workspaceStopPeerFault {
+		if err := p.runtime.Stop(testwait.Context(p.t), rightLoc); err != nil {
+			p.t.Fatalf("plant the checkout refusal's stop of right: %v", err)
+		}
+		p.r.await("the original right worker to stop", time.Minute, func() bool {
+			state := p.workspacePeerState(rightLoc)
+			return state == runtime.Gone || state == runtime.NotRecordedProcess
+		})
+	}
+
+	p.mustExec("touch", workspaceProofState+"/read-again")
+	leftIntact, leftDetail := p.readWorkspacePeerAfterRefusal(client, "left", leftAttempt, leftLaunch, leftLoc, left)
+	rightIntact, rightDetail := p.readWorkspacePeerAfterRefusal(client, "right", rightAttempt, rightLaunch, rightLoc, right)
+	return leftIntact, rightIntact, fmt.Sprintf("after %d pre-shim refusals: %s; %s", len(refusals), leftDetail, rightDetail)
+}
+
+func (p *podWorkspaceProof) workspacePeerState(loc runtime.Locator) runtime.ObservationKind {
+	p.t.Helper()
+	observation, err := p.runtime.Probe(testwait.Context(p.t), loc)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return observation.Kind
+}
+
+func (p *podWorkspaceProof) readWorkspacePeerAfterRefusal(client *dispatch.HTTPClient, task, attemptID string, launch dispatch.WorkflowLaunch, loc runtime.Locator, before workspaceProcessRead) (bool, string) {
+	p.t.Helper()
+	target := fmt.Sprintf("%s pod=%s generation=%d attempt=%s launch=%d session=%s", task, loc.Sandbox.PodUID, loc.Sandbox.Generation,
+		attemptID, launch.Number, launch.Session)
+	if state := p.workspacePeerState(loc); state != runtime.Alive {
+		return false, fmt.Sprintf("%s original process=%s", target, state)
+	}
+	after := p.processRead(task, "after")
+	snapshot, err := client.WorkflowSnapshot(p.t.Context(), p.issue)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	sameLaunch := false
+	for _, attempt := range snapshot.Attempts {
+		if attempt.ID == attemptID && attempt.Current && len(attempt.Launches) == 1 {
+			current := attempt.Launches[0]
+			sameLaunch = current.Number == launch.Number && current.Session == launch.Session && !current.Retired && current.EndedAt == nil
+		}
+	}
+	c, found := firstMessageRecordedClaim(p.t, p.r, p.token(task))
+	sameClaim := found && c.Session == launch.Session && c.Locator != nil && c.Locator.Sandbox != nil &&
+		c.Locator.Incarnation == loc.Incarnation && *c.Locator.Sandbox == *loc.Sandbox
+	return sameLaunch && sameClaim && before == after,
+		fmt.Sprintf("%s same launch=%t same registered process=%t before=%+v after=%+v", target, sameLaunch, sameClaim, before, after)
 }
 
 func workspaceLaunchMatches(launch dispatch.WorkflowLaunch, head, issue, id string) bool {

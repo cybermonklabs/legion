@@ -164,6 +164,7 @@ func runFirstMessageInIssuePod(t *testing.T, fault string) {
 			r.built.conns, r.built.address = listener, address
 			r.built.mu.Unlock()
 			if proof != nil {
+				proof.runtime = rt
 				return &podWorkspaceRuntime{Runtime: rt, proof: proof}, nil
 			}
 		}

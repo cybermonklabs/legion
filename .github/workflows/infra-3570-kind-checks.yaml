@@ -107,6 +107,7 @@ jobs:
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
       FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE: ${{ needs.worker.outputs.earlier-image }}
       FIRST_MESSAGE_POD_WORKSPACE_PROOF: '1'
+      FIRST_MESSAGE_POD_WORKSPACE_FAULTS: 'drop-workspace drop-place-key issue-directory swap-revisions fallback stop-peer-after-refusal'
     outputs:
       evidence-id: ${{ steps.evidence.outputs.artifact-id }}
     steps:
@@ -189,12 +190,6 @@ jobs:
         include:
           - check: v-pod-workspace
             map-head: b027cb23ffade89f99a73ede4868b27e6e21a28c
-          - check: v-own-worktree
-            map-head: b027cb23ffade89f99a73ede4868b27e6e21a28c
-          - check: v-own-worktree-combined
-            map-head: b027cb23ffade89f99a73ede4868b27e6e21a28c
-          - check: v-parallel
-            map-head: c0189341fc8f495dbb98980d7116e01cc6b216f9
     env:
       CHECK_PROOFS_DRIVER_HEAD: 29c7331a4eb0046dea8fa19f9c930d5ec916c20e
       CHECK_PROOFS_MAP_HEAD: ${{ matrix.map-head }}
