@@ -29,6 +29,9 @@ Envoy carries events between GitHub, Slack, Dispatch, Legion, and agent sessions
   marked delivered only when the session has it, so a session that was down or disconnected gets
   them when it is back ([Messages a session missed](#messages-a-session-missed)).
 
+A program that is no agent gets messages with the command `envoy-follow`
+([Follow Envoy's topics from a program](/legion/dispatch/follow-from-a-program/)).
+
 ## How GitHub events arrive
 
 GitHub sends webhooks to the listener's public route `/webhook/github`, for example
