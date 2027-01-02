@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -1002,9 +1001,6 @@ func (r *liveRun) open(t *testing.T) {
 	r.seen = &recorder{Program: program, updates: updates, subagents: make(map[acp.SessionId]bool),
 		said: r.said, orders: r.daemon.orders}
 	r.host = &liveHost{errors: r.settings.Log}
-	if r.said != nil {
-		r.host.rewrite = r.said.rewrite
-	}
 	r.settings.Conversation = r.opened
 	ctx, stop := context.WithCancel(context.Background())
 	listener, clients := &pipes{open: make(chan net.Conn), closed: make(chan struct{})}, &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
@@ -1166,7 +1162,6 @@ func (p *recorder) threads() []string {
 type liveHost struct {
 	errors    *slog.Logger
 	processes []*liveProcess
-	rewrite   func(line []byte) []byte
 }
 
 // Start starts the adapter in a group of its own. The test is the child subreaper of what it starts, as the
@@ -1199,10 +1194,7 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 	}
 	_, _ = inRead.Close(), outWrite.Close()
 	leader, _, _ := statOf(cmd.Process.Pid)
-	p := &liveProcess{cmd: cmd, in: inWrite, to: inWrite, out: outRead, exited: make(chan struct{}), leader: leader.start, known: known}
-	if h.rewrite != nil {
-		p.to = &lineWriter{to: inWrite, rewrite: h.rewrite}
-	}
+	p := &liveProcess{cmd: cmd, in: inWrite, out: outRead, exited: make(chan struct{}), leader: leader.start, known: known}
 	go func() {
 		p.err = cmd.Wait()
 		close(p.exited)
@@ -1273,7 +1265,6 @@ func (h *liveHost) end() {
 type liveProcess struct {
 	cmd     *exec.Cmd
 	in, out *os.File
-	to      io.Writer
 	exited  chan struct{}
 	err     error
 	// leader is the start of the program, which tells it from a process that takes its number later.
@@ -1286,7 +1277,7 @@ type liveProcess struct {
 }
 
 func (p *liveProcess) Read(b []byte) (int, error)  { return p.out.Read(b) }
-func (p *liveProcess) Write(b []byte) (int, error) { return p.to.Write(b) }
+func (p *liveProcess) Write(b []byte) (int, error) { return p.in.Write(b) }
 func (p *liveProcess) Close() error                { return errors.Join(p.in.Close(), p.out.Close()) }
 
 func (p *liveProcess) Wait() error {
@@ -1364,30 +1355,6 @@ func reap(ctx context.Context, pid int) error {
 			return ctx.Err()
 		case <-time.After(10 * time.Millisecond):
 		}
-	}
-}
-
-// lineWriter gives the program each line that the runner writes after rewrite changed it.
-type lineWriter struct {
-	mu      sync.Mutex
-	to      io.Writer
-	rewrite func(line []byte) []byte
-	held    []byte
-}
-
-func (w *lineWriter) Write(b []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.held = append(w.held, b...)
-	for {
-		end := bytes.IndexByte(w.held, '\n')
-		if end < 0 {
-			return len(b), nil
-		}
-		if _, err := w.to.Write(w.rewrite(w.held[:end+1])); err != nil {
-			return 0, err
-		}
-		w.held = w.held[end+1:]
 	}
 }
 

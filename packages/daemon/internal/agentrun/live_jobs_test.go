@@ -1,7 +1,6 @@
 package agentrun_test
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -30,8 +28,7 @@ import (
 //
 // It writes each message of Claude Code about its tasks and turns, with what the gate said just before it, and each
 // change of what the gate says, as it reads it every 20 milliseconds: a moment shorter than that between two messages
-// can go unseen. For that record alone the adapter also passes on task_started and task_updated, which the launcher
-// does not read. A case fails with "the model sent no task" when the model did other things than it was asked; such
+// can go unseen. A case fails with "the model sent no task" when the model did other things than it was asked; such
 // a run says nothing about the launcher.
 func TestBackgroundJobsOnClaudeCode(t *testing.T) {
 	install, gateway, token := liveSettings(t, "LEGION_TEST_CLAUDE_ACP")
@@ -39,9 +36,6 @@ func TestBackgroundJobsOnClaudeCode(t *testing.T) {
 	wantAdapterPinned(t, install)
 	said := &timeline{start: time.Now()}
 	r := liveClaude(t, install, gateway, token, cmp.Or(os.Getenv("LEGION_TEST_CLAUDE_MODEL"), "anthropic/claude-haiku-5-5"), said)
-	if !said.asked() {
-		t.Fatalf("no request of the runner asked the adapter for Claude Code's messages (emitRawSDKMessages), so the record would have no task messages")
-	}
 	stop := said.watch(r)
 	t.Cleanup(func() {
 		stop()
@@ -203,9 +197,6 @@ type timeline struct {
 	// polled is what the gate said at the last read of watch.
 	polled     agentrun.Admission
 	polledOnce bool
-	// rewrites counts the requests of the runner that rewrite changed. It is apart from mu: poll reads the gate
-	// while it holds mu, and the runner can write a request while it holds its own lock, which the gate takes.
-	rewrites atomic.Int32
 }
 
 type moment struct {
@@ -240,28 +231,6 @@ type sdkTask struct {
 	Kind    string `json:"task_type"`
 	Ambient bool   `json:"ambient"`
 }
-
-// recordOnly are the kinds of Claude Code's messages that the adapter passes on for the record alone.
-const recordOnly = `{"type":"system","subtype":"task_started"},{"type":"system","subtype":"task_updated"}`
-
-// rewrite adds recordOnly to the kinds of messages that the runner asks the adapter for. The runner writes its
-// requests with encoding/json, which puts no space in them; asked says whether a request had the list.
-func (l *timeline) rewrite(line []byte) []byte {
-	const list = `"emitRawSDKMessages":[`
-	at := bytes.Index(line, []byte(list))
-	if at < 0 {
-		return line
-	}
-	at += len(list)
-	added := recordOnly + ","
-	if bytes.HasPrefix(line[at:], []byte("]")) {
-		added = recordOnly
-	}
-	l.rewrites.Add(1)
-	return slices.Concat(line[:at], []byte(added), line[at:])
-}
-
-func (l *timeline) asked() bool { return l.rewrites.Load() > 0 }
 
 func status(orders agentrun.Orders) (agentrun.Admission, bool) {
 	if orders == nil {

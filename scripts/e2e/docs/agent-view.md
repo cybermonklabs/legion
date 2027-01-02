@@ -32,7 +32,7 @@
 
   runs `TestBackgroundJobsOnClaudeCode`: a command and a subagent that the model sends to the background count as jobs that run in the launcher's turn admission (`jobsRunning`) once the turn that started them is over, until they end, and at no row of its record between such an end and Claude Code's next idle, when it has taken the end up, does the gate say that the agent has nothing to do.
   It then kills Claude Code while a command runs in the background, and fails unless the command ran just before the death and was gone after the kill, before the new start, at a time when it could not yet have ended by itself: the test is the child subreaper of what it starts and ends all that a dead program left, as the launcher does before the next start.
-  Its record has each message of Claude Code about its tasks and turns, with what the gate said just before it, and each change of what the gate says as it reads it every 20 milliseconds, so a moment shorter than that between two messages can go unseen; for that record the adapter also passes on `task_started` and `task_updated`.
+  Its record has each message of Claude Code about its tasks and turns, with what the gate said just before it, and each change of what the gate says as it reads it every 20 milliseconds, so a moment shorter than that between two messages can go unseen.
   Run it before a version of the adapter or of `.claude-code-pin` moves: the count rests on Claude Code's `background_tasks_changed`, `task_notification` and `session_state_changed`.
   It needs the variables that the item above names.
 
