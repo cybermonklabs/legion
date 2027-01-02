@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Each service of the one-machine setup (`single-node.compose.yml`) but NATS and `init` runs under a
+  user number of its own. **The next `up` stops where `.env` says `ENVOY_IMAGE_TAG=latest`:** write the
+  release that you checked out, such as `ENVOY_IMAGE_TAG=105.0.0` for the tag `legion-envoy-v105.0.0`.
+  A Dispatch that runs from the same directory reads the same setting, so it moves to that release at
+  its own next `up`. The setup's `up` also stops where a user in the machine's `/etc/passwd` has one of
+  these numbers. Such an `up` may already have stopped NATS and the listener, so first run
+  `docker compose -f single-node.compose.yml run --rm init`: it stops nothing, and it says what to
+  change. Then run `docker compose -f single-node.compose.yml up -d --wait`.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-10180

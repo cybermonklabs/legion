@@ -10,7 +10,7 @@ ONE_MACHINE_EVIDENCE_DIR=<dir> bash scripts/e2e/one-machine-setup.sh     # → "
 
 Run it on an amd64 Linux machine that nobody needs, such as a GitHub-hosted `ubuntu-24.04` runner.
 It needs Docker with the Compose plugin, Go, systemd and `sudo` without a password.
-It restarts Docker, and it uses the setup's own project name, ports and volume.
+It restarts Docker, makes a user `clash` with the number 61102 and removes it again, and uses the setup's own project name, ports and volume.
 So it refuses a machine that holds the setup already.
 
 The workflow `.github/workflows/setup-proofs.yaml` runs it.
@@ -29,10 +29,10 @@ The evidence directory gets the script's transcript, the image build's log, the 
 
 | case | what it holds |
 | :--- | :--- |
-| `move-in-place` | the setup first runs as it did before its server had a settings file; after the next `up`, NATS reports that it forces each message to disk before it answers, and the message that waited arrives |
+| `refused` | beside the setup as it ran before its server had a settings file, `init` refuses the tag `latest` and a user of the machine with the number of `stores`, and NATS runs on |
+| `move-in-place` | after the guide's commands for an upgrade, NATS reports that it forces each message to disk before it answers, and the message that waited arrives |
 | `stores` | `envoy-infra topology check` finds every store that this release declares, each with one copy, with the login that `init` made |
 | `second-up` | NATS runs on, `init` keeps that login, and the message that waited arrives |
 | `docker-restart` | `systemctl restart docker` alone brings NATS and the listener back, with the settings file, and both the message that waited and a new one arrive |
 
-`move-in-place` starts NATS and `buckets` anew.
-The listener runs on, since both setups use the same image, while an operator who also takes a later version of Envoy gets a new listener.
+`move-in-place` starts NATS, `buckets` and the listener anew: each gets other settings from the new Compose file, and `buckets` and the listener run under a number of their own from then on.

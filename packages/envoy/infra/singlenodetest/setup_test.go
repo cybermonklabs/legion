@@ -54,9 +54,25 @@ func TestTheOneMachineSetup(t *testing.T) {
 		name string
 		run  func(t *testing.T)
 	}{
+		{"refused", func(t *testing.T) {
+			before := readHub(t)
+			init := append([]string{"docker"}, current.arguments([]string{"run", "--rm", "init"})...)
+			out, err := try(t, "env", append([]string{"ENVOY_IMAGE_TAG=latest"}, init...)...)
+			require.Error(t, err, "init takes the tag latest")
+			require.Contains(t, out, "ENVOY_IMAGE_TAG=latest names another release")
+			command(t, "sudo", "-n", "useradd", "--no-create-home", "--uid", "61102", "clash")
+			out, err = try(t, "env", init...)
+			command(t, "sudo", "-n", "userdel", "clash")
+			require.Error(t, err, "init takes a number that a user of the machine has")
+			require.Contains(t, out, "the user clash of this machine has the number 61102")
+			require.Equal(t, before, readHub(t), "a refused init stopped NATS")
+		}},
 		{"move-in-place", func(t *testing.T) {
 			send(t, "before the move")
+			current.compose(t, "run", "--rm", "init")
 			current.compose(t, "up", "-d", "--wait")
+			current.compose(t, "restart", "nats")
+			awaitSetup(t, "")
 			require.True(t, readHub(t).syncsEachWrite, "NATS answers a write before it is on disk")
 			receive(t, attend(t), "before the move")
 		}},
@@ -81,16 +97,7 @@ func TestTheOneMachineSetup(t *testing.T) {
 			send(t, "before Docker stopped")
 			before := readHub(t)
 			command(t, "sudo", "-n", "systemctl", "restart", "docker")
-			testwait.Until(t, "the setup runs again after Docker's restart", func() (error, bool) {
-				now, err := askHub(t.Context())
-				if err == nil && now.start == before.start {
-					err = errors.New("NATS still runs from " + before.start)
-				}
-				if err == nil {
-					_, err = answer(t.Context(), http.MethodGet, listenerURL+"/readyz", nil)
-				}
-				return err, err == nil
-			})
+			awaitSetup(t, before.start)
 			require.True(t, readHub(t).syncsEachWrite, "NATS lost its settings file with Docker's restart")
 			session := attend(t)
 			receive(t, session, "before Docker stopped")
@@ -104,20 +111,44 @@ func TestTheOneMachineSetup(t *testing.T) {
 	}
 }
 
+func awaitSetup(t *testing.T, earlierStart string) {
+	t.Helper()
+	testwait.Until(t, "NATS and the listener answer after the restart", func() (error, bool) {
+		now, err := askHub(t.Context())
+		if err == nil && now.start == earlierStart {
+			err = errors.New("NATS still runs from " + earlierStart)
+		}
+		if err == nil {
+			_, err = answer(t.Context(), http.MethodGet, listenerURL+"/readyz", nil)
+		}
+		return err, err == nil
+	})
+}
+
 func (s setup) compose(t *testing.T, args ...string) string {
 	t.Helper()
+	return command(t, "docker", s.arguments(args)...)
+}
+
+func (s setup) arguments(args []string) []string {
 	all := []string{"compose", "-p", "envoy-single-node"}
 	for _, file := range s {
 		all = append(all, "-f", file)
 	}
-	return command(t, "docker", append(all, args...)...)
+	return append(all, args...)
 }
 
 func command(t *testing.T, name string, args ...string) string {
 	t.Helper()
-	out, err := exec.CommandContext(testwait.Context(t), name, args...).CombinedOutput()
+	out, err := try(t, name, args...)
 	require.NoError(t, err, "%s %s:\n%s", name, strings.Join(args, " "), out)
-	return string(out)
+	return out
+}
+
+func try(t *testing.T, name string, args ...string) (string, error) {
+	t.Helper()
+	out, err := exec.CommandContext(testwait.Context(t), name, args...).CombinedOutput()
+	return string(out), err
 }
 
 func answer(ctx context.Context, method, url string, body any) ([]byte, error) {

@@ -15,16 +15,21 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-const usageText = `usage: envoy-infra single-node init --user stores:<number> --stores-seed <dir> --hub-logins <dir>
+const usageText = `usage: envoy-infra single-node init --user <service>:<number> [--user ...] --passwd <file> --image-tag <tag> --stores-seed <dir> --hub-logins <dir>
   init makes the login with which the setup makes its hub's stores. Run it before the hub starts, at
   each start of the setup: a later run keeps that login.
-  --user is the number of the user that the service stores runs under.
-  --stores-seed gets stores.seed, the seed of that login, mode 0600 and owned by that user. Where the
-    file is there and holds no seed of a user, init ends with an error and changes nothing.
+  --user is the number that a service of the setup runs under. init makes nothing where --passwd, the
+    machine's /etc/passwd, gives one of the numbers to a user of the machine. It sees no user that
+    only a directory service knows.
+  --image-tag is the release of the setup's listener. init refuses latest.
+  --stores-seed gets stores.seed, the seed of that login, mode 0600 and owned by the number of the
+    service stores. Where the file is there and holds no seed of a user, init ends with an error and
+    changes nothing.
   --hub-logins gets logins.conf, which the hub's settings file includes. It names two users: the
     login above by its public key, and the one that every connection with no credential gets. Both
     may do everything. init writes the file again where its text differs from that.
-  Exit codes: 0 done; 1 a file could not be read or written; 2 usage.
+  Exit codes: 0 done; 1 init refused the machine or the tag, or could not read or write a file; 2
+    usage.
 `
 
 const (
@@ -55,6 +60,8 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	services := users{}
 	flags.Func("user", "", services.add)
+	passwd := flags.String("passwd", "", "")
+	tag := flags.String("image-tag", "", "")
 	seedDir := flags.String("stores-seed", "", "")
 	loginsDir := flags.String("hub-logins", "", "")
 	switch err := flags.Parse(args[1:]); {
@@ -65,12 +72,16 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		return usage(err.Error())
 	case flags.NArg() > 0:
 		return usage(fmt.Sprintf("unexpected argument %q", flags.Arg(0)))
-	case *seedDir == "" || *loginsDir == "":
-		return usage("--stores-seed and --hub-logins are required")
+	case *passwd == "" || *tag == "" || *seedDir == "" || *loginsDir == "":
+		return usage("--passwd, --image-tag, --stores-seed and --hub-logins are required")
 	case services[storesService] == 0:
 		return usage("--user names no number for " + storesService)
 	}
-	if err := start(services[storesService], *seedDir, *loginsDir, stdout); err != nil {
+	err := errors.Join(fixedRelease(*tag), services.free(*passwd))
+	if err == nil {
+		err = start(services[storesService], *seedDir, *loginsDir, stdout)
+	}
+	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-infra single-node init: %v\n", err)
 		return 1
 	}

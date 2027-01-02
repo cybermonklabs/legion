@@ -35,7 +35,7 @@ func newFirstStart(t *testing.T) firstStart {
 func (f firstStart) run(args ...string) (int, string) {
 	var out bytes.Buffer
 	all := append([]string{
-		"init", fmt.Sprintf("--user=stores:%d", f.number), "--stores-seed=" + f.seed, "--hub-logins=" + f.logins,
+		"init", fmt.Sprintf("--user=stores:%d", f.number), "--passwd=/dev/null", "--image-tag=105.0.0", "--stores-seed=" + f.seed, "--hub-logins=" + f.logins,
 	}, args...)
 	return singlenode.Command(all, &out, &out), out.String()
 }
@@ -172,16 +172,48 @@ func TestTheSeedIsItsOwnersAlone(t *testing.T) {
 	require.NotContains(t, out, seed, "init printed the seed")
 }
 
+func TestInitMakesNothingOnAMachineThatItRefuses(t *testing.T) {
+	t.Parallel()
+	passwd := filepath.Join(t.TempDir(), "passwd")
+	require.NoError(t, os.WriteFile(passwd, []byte(`root:x:0:0:root:/root:/bin/bash
+#gone:x:61104:1000::/home/gone:/bin/bash
+alice:x:061103:1000::/home/alice:/bin/bash
++::::::
+`), 0o600))
+	for name, refused := range map[string]struct {
+		args []string
+		says string
+	}{
+		"a-number-that-a-user-has": {[]string{"--user=listener:61103", "--passwd=" + passwd}, "alice of this machine has the number 61103, which the service listener"},
+		"no-list-of-users":         {[]string{"--passwd=" + passwd + "-gone"}, passwd + "-gone"},
+		"the-tag-latest":           {[]string{"--image-tag=latest"}, "ENVOY_IMAGE_TAG=105.0.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			first := newFirstStart(t)
+			code, out := first.run(refused.args...)
+			require.Equal(t, 1, code, out)
+			require.Contains(t, out, refused.says)
+			require.NoFileExists(t, filepath.Join(first.seed, "stores.seed"))
+			require.NoFileExists(t, filepath.Join(first.logins, "logins.conf"))
+		})
+	}
+	first := newFirstStart(t)
+	code, out := first.run("--user=listener:61104", "--passwd="+passwd)
+	require.Zero(t, code, out)
+}
+
 func TestInitRefusesACommandThatItCannotServe(t *testing.T) {
 	t.Parallel()
 	whole := func(more ...string) []string {
-		return append([]string{"init", "--stores-seed=a", "--hub-logins=b"}, more...)
+		return append([]string{"init", "--passwd=a", "--image-tag=105.0.0", "--stores-seed=b", "--hub-logins=c"}, more...)
 	}
 	for name, args := range map[string][]string{
 		"no-command": nil, "another-command": {"start"},
 		"no-number-for-the-stores": whole("--user=listener:61103"), "a-user-by-name": whole("--user=stores:envoy"), "root": whole("--user=stores:0"),
 		"two-numbers-for-one": whole("--user=stores:61102", "--user=stores:61103"), "another-argument": whole("--user=stores:61102", "c"),
 		"no-seed-directory": whole("--user=stores:61102", "--stores-seed="), "no-logins-directory": whole("--user=stores:61102", "--hub-logins="),
+		"no-list-of-users": whole("--user=stores:61102", "--passwd="), "no-tag": whole("--user=stores:61102", "--image-tag="),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

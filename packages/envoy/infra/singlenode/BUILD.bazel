@@ -4,6 +4,7 @@ go_library(
     name = "singlenode",
     srcs = [
         "init.go",
+        "machine.go",
         "users.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/singlenode",

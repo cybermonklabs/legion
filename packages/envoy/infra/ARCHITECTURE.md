@@ -155,6 +155,8 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - On the one-machine setup every connection to the hub may do everything, with a login or without one.
   So its server listens on the loopback address alone, and the machine is the boundary.
   Only the services `init` and `stores` mount the seed of the stores' login.
+  Each service runs under a user number of its own, so that no other one can read its files, and `init` refuses a machine where a user has one of these numbers.
+  NATS alone keeps root, because the files that an earlier setup's server wrote belong to root, and a server under another number could not open them.
   The server reads the logins only when it starts, so a new seed takes effect at its next start.
   It forces each write to disk before it answers, so that a loss of power takes no stored message, and each write waits for the disk.
   Its room for stores is a fixed number above what all of them may take, not a part of the free disk: a machine with a small disk then gets its stores, and the operator watches the disk.

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,6 +41,8 @@ func (m *mount) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type service struct {
+	Image   string
+	User    string
 	Command []string
 	Volumes []mount
 }
@@ -82,9 +85,12 @@ func (m machine) command(t *testing.T, name string) []string {
 	for _, mounted := range run.Volumes {
 		source := m.volumes[mounted.Source]
 		if mounted.Type == "bind" {
-			var err error
-			source, err = filepath.Abs(filepath.Join(composeDir, mounted.Source))
-			require.NoError(t, err)
+			source = mounted.Source
+			if !filepath.IsAbs(source) {
+				var err error
+				source, err = filepath.Abs(filepath.Join(composeDir, source))
+				require.NoError(t, err)
+			}
 		}
 		require.NotEmpty(t, source, "the setup has no volume %s", mounted.Source)
 		target := filepath.Join(root, mounted.Target)
@@ -127,6 +133,7 @@ func (m machine) init(t *testing.T) {
 			}
 		}
 	}
+	args = append(args, "--passwd=/dev/null", "--image-tag=105.0.0")
 	var out bytes.Buffer
 	require.Zero(t, singlenode.Command(args[1:], &out, &out), out.String())
 }
@@ -144,6 +151,38 @@ func startHub(t *testing.T, command []string) (server *natsserver.Server, conn *
 	opts.Port, opts.HTTPPort, opts.NoSigs = -1, -1, true
 	server, stop = testnats.StartOptions(t, opts)
 	return server, testnats.Connect(t, server.ClientURL()), stop
+}
+
+func TestInitKnowsTheNumberOfEachService(t *testing.T) {
+	t.Parallel()
+	setup := newMachine(t)
+	init := setup.services["init"]
+	services := map[string]string{}
+	for _, arg := range init.Command {
+		if value, found := strings.CutPrefix(arg, "--user="); found {
+			service, number, _ := strings.Cut(value, ":")
+			require.NotContains(t, services, number, "two services have one number")
+			services[number] = service
+		}
+	}
+	passwd := slices.IndexFunc(init.Volumes, func(m mount) bool { return m.Target == flagValue(t, init.Command, "--passwd") })
+	require.GreaterOrEqual(t, passwd, 0, "init reads the users of its own container")
+	require.Equal(t, "/etc/passwd", init.Volumes[passwd].Source)
+	require.Equal(t, "ghcr.io/cybermonklabs/legion/envoy:"+flagValue(t, init.Command, "--image-tag"), setup.services["listener"].Image,
+		"init checks another release than the listener's")
+	for name, run := range setup.services {
+		switch name {
+		case "init":
+			require.Equal(t, "0:0", run.User)
+		case "nats":
+			require.Empty(t, run.User, "the server owns what an earlier setup's server wrote as root")
+		default:
+			number, group, _ := strings.Cut(run.User, ":")
+			require.Equal(t, number, group, name)
+			require.Equal(t, name, services[number], "init does not check the number of %s", name)
+		}
+	}
+	require.Len(t, services, len(setup.services)-2, "init checks the number of a service that the setup does not have")
 }
 
 //nolint:paralleltest // natsserver.ConfigureOptions writes nats-server's package-level FlagSnapshot.

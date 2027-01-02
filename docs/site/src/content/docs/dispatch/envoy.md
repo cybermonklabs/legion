@@ -2454,12 +2454,14 @@ request or check events reach the sessions. NATS takes no credential, so every u
 machine can read and send messages through it: run it on a machine whose users you trust.
 
 You need Linux with Docker Engine and the Compose plugin (`docker compose version` answers), and a
-checkout of this repository. The NATS and listener images are public. The `buckets` service runs
-`envoy-infra`, which the Envoy image carries only from the release that added it, and the tag you
-set may name an older one, so `up` builds its image from the checkout, on the pinned Go image from
-`ghcr.io` with the Go modules from `proxy.golang.org`. The services listen on `4222` (NATS),
-`8222` (NATS monitoring) and `9020` (the listener). When something else on the machine uses one,
-move it in `.env` (`NATS_PORT`, `NATS_MONITOR_PORT`, `ENVOY_LISTENER_PORT`) and use that port
+checkout of this repository at a release of Envoy. Take one that the repository's
+[releases](https://github.com/cybermonklabs/legion/releases?q=legion-envoy-v) list: a tag
+`legion-envoy-v…` that is not listed there can lack its image. The NATS and listener images are
+public. The services `init`, `buckets` and `stores` run `envoy-infra` from the checkout, so `up`
+builds their image, on the pinned Go image from `ghcr.io` with the Go modules from
+`proxy.golang.org`. The services listen on `4222` (NATS), `8222` (NATS monitoring) and `9020` (the
+listener). When something else on the machine uses one, move it in `.env` (`NATS_PORT`,
+`NATS_MONITOR_PORT`, `ENVOY_LISTENER_PORT`) and use that port
 wherever a command or the `envoy.json` below names the default.
 
 The file pins nats-server 2.15.4 by digest: the upstream release of the version Envoy's go.mod
@@ -2471,9 +2473,8 @@ does refuse is a change of a cap the stream already holds: before v2.12.5 that u
 `nats: stream configuration update can not change MaxConsumers`, which stops the listener's
 start; a server that creates the stream takes the cap at any version. A machine that ran an
 earlier version of this file has an older server and a stream in its `envoy-single-node_nats-data`
-volume: update your checkout, then
-`docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait`,
-which starts 2.15.4 on the same volume, and the listener's next start sets the cap. A store
+volume. "Upgrade to another release" in the table at the end of this section
+starts 2.15.4 on the same volume, and the listener's next start sets the cap. A store
 written by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers
 intact.
 
@@ -2504,10 +2505,15 @@ as above.
    cp -n single-node.env.example .env
    ```
 
-   Set `ENVOY_MACHINE_ID` in `.env` to what `hostname -s` prints; the file says
-   what its other settings do. The other compose files here read the same `.env`, so `cp -n` leaves
-   one that already exists alone (it may print `not replacing`): add to it the template's settings
-   it lacks.
+   Set `ENVOY_MACHINE_ID` in `.env` to what `hostname -s` prints, and `ENVOY_IMAGE_TAG` to the
+   release that you checked out, the number after `legion-envoy-v` in its tag
+   (`git describe --tags --exact-match --match 'legion-envoy-v*'` prints the tag). The other compose
+   files here read the same `.env`, so `cp -n` leaves one that already exists alone (it may print
+   `not replacing`): add to it the template's settings it lacks. They take their Envoy image from
+   the same `ENVOY_IMAGE_TAG`, so a Dispatch that runs from this directory moves to that release at
+   its next `up`. Where Dispatch's deployer, `autodeploy.sh`, runs here, keep a checkout of its own
+   for this setup: the deployer writes its own image to that setting after each deployment, and goes
+   back to the one it finds there when a deployment fails.
 
 2. Start it:
 
@@ -2523,9 +2529,9 @@ as above.
    exited 0 and NATS and the listener pass their health checks, so `/healthz` answers `200`. Its
    `status` is `healthy` once the listener receives, and can be `degraded` for a moment before that
    ([Health and readiness](#health-and-readiness)). NATS and the listener restart with
-   Docker unless you stop them. `up` refuses an empty `ENVOY_MACHINE_ID` and an `ENVOY_IMAGE_TAG`
-   that was never published; when one of the three fails or a container stays unhealthy instead (a port
-   already in use, say), `docker compose -f single-node.compose.yml logs --tail 50` says why.
+   Docker unless you stop them. `up` refuses an empty `ENVOY_MACHINE_ID` or `ENVOY_IMAGE_TAG`,
+   the tag `latest`, and a tag that was never published; when one of the three fails or a container
+   stays unhealthy instead (a port already in use, say), `docker compose -f single-node.compose.yml logs --tail 50` says why.
 
 3. Point the sessions at it in `~/.config/legion/envoy.json` (`mkdir -p ~/.config/legion` first):
 
@@ -2614,6 +2620,20 @@ Messages that had no limit, as an earlier version of this setup kept them, get t
 next `up`. Where they already take more than 70% of it, they keep no limit and can fill the disk: the
 log of `stores` names `ENVOY_NOTIFICATIONS` as owed. Then set a limit yourself with the command above.
 
+Each service but NATS and `init` runs under a user number of its own, so that beside `init` only
+`stores` can read its login. The `user:` lines of `single-node.compose.yml` name the numbers. `up`
+stops when `/etc/passwd` gives one of them to a user of the machine, and the log of `init` names that
+user. It does not see a user whom only a directory service such as LDAP knows, so check those yourself.
+
+**An `up` that `init` refuses may already have stopped NATS and the listener.** So on a setup that runs,
+run `init` alone first: `docker compose -f single-node.compose.yml run --rm init` names what `up` would
+refuse, and stops nothing. The command for an upgrade in the table below starts with it.
+
+Two more things are yours to keep. No other user may change the checkout, because its files say what
+runs as root in a container. And whoever may use Docker can read and change everything here, and so
+can the agent sessions that they start. A session that must not do so needs a user without access to
+Docker.
+
 NATS takes a connection without a credential and lets it do everything: only programs on this machine
 reach the server. It refuses an unknown user, a password or a token, and each key but the one of the
 stores. It reads that key when it starts. So after you delete the volume of the key, run the `up`
@@ -2628,10 +2648,10 @@ same volume, with its messages.
 
 NATS reads `single-node.nats.conf` from the checkout at each start, also when Docker or the machine
 starts again. Without that file NATS doesn't start, so keep the checkout where it is, and run the
-`up` command again after you move it. After you change its version, run the `up` command at once,
-because a NATS that runs since before can lack a file that the new settings name. Then run
-`docker compose -f single-node.compose.yml restart nats`: `up` alone leaves NATS on the old settings
-where only the text of that file changed.
+`up` command again after you move it. After you change its version, run the command for an upgrade
+in the table below at once, because a NATS that runs since before can lack a file that the new
+settings name. It ends with a restart of NATS, because `up` alone leaves NATS on the old settings where
+only the text of that file changed.
 
 A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
 session still running; once NATS is back, each session shows what was sent to it, or published on
@@ -2644,7 +2664,7 @@ and recovers what the stream kept for them.
 
 | Task | Command, from `packages/envoy/deploy/compose` |
 | --- | --- |
-| Upgrade to the newest published image | `docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait` (`pull` skips `init`, `buckets` and `stores`, whose image `up` builds from the checkout, so update the checkout first) |
+| Upgrade to another release | Check that release out and write its number as `ENVOY_IMAGE_TAG` in `.env`, then `docker compose -f single-node.compose.yml run --rm init && docker compose -f single-node.compose.yml up -d --wait && docker compose -f single-node.compose.yml restart nats` |
 | Read the logs | `docker compose -f single-node.compose.yml logs -f` |
 | Stop it, keeping its data | `docker compose -f single-node.compose.yml down` |
 | Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (the next `up` makes the buckets, the stores and their login again) |
