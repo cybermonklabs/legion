@@ -33,6 +33,8 @@ type Result struct {
 	Losses          []Loss          `json:"losses,omitempty"`
 	Longer          []Loss          `json:"longer_outside_their_statements,omitempty"`
 	Spread          []Loss          `json:"the_same_build_twice,omitempty"`
+	Chances         []Loss          `json:"more_by_no_more_than_its_rounds_differ,omitempty"`
+	Sometimes       []Sometimes     `json:"statements_of_some_requests,omitempty"`
 	LeftOut         []Loss          `json:"left_out,omitempty"`
 	Changed         []ItemOf        `json:"changed_beside_a_migration,omitempty"`
 	Uncompared      []string        `json:"without_a_compared_item,omitempty"`
@@ -612,7 +614,7 @@ func (r *run) judgeThree(h *Half) {
 		result.GoneInPlans = inPlans
 	}
 	found := Compare(result.same(before), result.same(after))
-	result.Losses, result.Longer, result.LeftOut = found.Losses, found.Longer, found.LeftOut
+	result.Losses, result.Longer, result.LeftOut, result.Chances, result.Sometimes = found.Losses, found.Longer, found.LeftOut, found.Chances, found.Sometimes
 	earlier := h.Items[aloneOf(head)]
 	twice := Compare(result.same(earlier), result.same(before)).and(Compare(result.same(before), result.same(earlier)))
 	result.Spread = slices.Concat(twice.Losses, twice.Longer)
@@ -638,6 +640,15 @@ func (r *run) judgeThree(h *Half) {
 	}
 	for _, longer := range result.Longer {
 		r.sayLoss("part 3 names a write that takes longer, and not by its statements", longer)
+	}
+	for _, chance := range result.Chances {
+		r.sayLoss("an item reads more by no more than its rounds differ, which decides nothing", chance)
+	}
+	for _, one := range result.Sometimes {
+		r.log.Say("a statement that not every request sends", Name("subject", Word(one.Subject)), Placed("item", one.Item), ID("statement", one.ID),
+			Count("in_requests_before", one.Before.Runs), Count("of_before", one.Before.Of), Count("in_requests_after", one.After.Runs), Count("of_after", one.After.Of),
+			Count("calls_before", one.Before.Calls), Count("calls_after", one.After.Calls), Count("pages_each_before", one.Before.Each), Count("pages_each_after", one.After.Each),
+			Yes("more_than_chance", one.More), Yes("counts", one.Counts))
 	}
 	for _, apart := range result.Spread {
 		r.sayLoss("the head differs from itself in two passes, which decides nothing", apart)

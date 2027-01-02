@@ -298,6 +298,9 @@ func (b *Bench) items(ctx context.Context, turns []*Turn) ([]Item, error) {
 		}
 		taken, whole := b.found(turn.plans, texts, all)
 		item.Runs, item.Pages, item.Median, item.Request, item.Takes = whole.Runs, whole.Pages, whole.Median, whole.Request, taken
+		if taken != nil {
+			taken.Often = b.often(turn, texts, *taken)
+		}
 		if item.Write {
 			item.Plans = turn.plans
 			for _, one := range append(slices.Collect(maps.Values(item.Sets)), item) {

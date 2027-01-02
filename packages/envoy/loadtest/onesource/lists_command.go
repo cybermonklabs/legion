@@ -184,6 +184,9 @@ func (in *listsInputs) checked() error {
 	if in.ranged < 1 {
 		return Refuse("-event-range is at least 1")
 	}
+	if in.warm%time.Second != 0 || in.hour%time.Second != 0 {
+		return Refuse("-warm and -hour are in whole seconds, as the load takes them")
+	}
 	switch Word(in.three) {
 	case "":
 		if in.own {

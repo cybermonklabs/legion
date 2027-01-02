@@ -1069,6 +1069,20 @@ For a write, its whole group runs again, on another issue of the same size.
 The head before the deletion has two passes, and an item that differs clearly between them gets its three more rounds before the `rollout`, since nobody can measure that head later.
 The result names what still differs between the two, which decides nothing.
 
+Two passes of one build differ too, so an item with its three more rounds fails by its pages only where chance does not explain them.
+It fails in three cases:
+
+- All rounds of both builds tell them apart: of all the ways to deal the same numbers to the two builds, fewer than one in eighty is as clear.
+
+- With one set of statistics, each later round is over the limit against each earlier one.
+  This does not count where a build differs from itself by as much with one set.
+
+- Its requests read over a tenth and over ten pages more on average, and the later build sends a statement in more requests than chance explains, at one in a hundred.
+
+A statement that not every request sends counts on average as often as each build sent it.
+The result names each of them with the number of requests that sent it, and each item that was over the limit and passed by this rule.
+A question by an agent has words that only its own pass writes, since the server looks for questions like a new one and would find those of each earlier pass.
+
 The pass of the server that ends overdue short answers reads each one of the last hour.
 So the head before the deletion runs it after its writes, and the head that deletes runs it before its own, with as many short answers.
 Its `rows` are those answers, and part 3 judges it like a list.

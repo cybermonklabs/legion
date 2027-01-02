@@ -789,3 +789,20 @@ func TestOnMaskedClonesOnlyATrialTakesWhatATrialNeeds(t *testing.T) {
 		t.Error("a trial on masked clones runs each item 29 times")
 	}
 }
+
+func TestALengthOfTheLoadIsInWholeSeconds(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		args    []string
+		refuses bool
+	}{
+		"whole seconds":                     {[]string{"-warm", "90s", "-hour", "50m"}, false},
+		"a warm-up with a part of a second": {[]string{"-warm", "90500ms"}, true},
+		"an hour with a part of a second":   {[]string{"-hour", "500ms"}, true},
+	} {
+		_, err := onesource.OptionsOf(append([]string{"-dir", "x"}, c.args...)...)
+		if said := err != nil && strings.Contains(err.Error(), "-warm and -hour are in whole seconds"); said != c.refuses {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

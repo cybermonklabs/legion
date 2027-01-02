@@ -26,6 +26,7 @@ type Taken struct {
 	Aside     map[string]Sends   `json:"aside,omitempty"`
 	RequestMs float64            `json:"request_ms,omitempty"`
 	Within    map[string]Inner   `json:"within,omitempty"`
+	Often     map[string]Often   `json:"often,omitempty"`
 }
 
 // Inner is a statement that runs within those of a request, as in a trigger, where the database counts such

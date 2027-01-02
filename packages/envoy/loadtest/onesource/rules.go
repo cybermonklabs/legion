@@ -502,6 +502,8 @@ type Item struct {
 	Aged    *int64          `json:"rows_by_their_age,omitempty"`
 
 	Otherwise map[string]string `json:"with_the_statistics_of_the_start"`
+
+	added float64
 }
 
 func (i Item) rows() int64 {
@@ -537,6 +539,7 @@ func (i Item) beside(other Item) Item {
 		return i
 	}
 	taken := i.Takes.with(*other.Takes)
+	i.added = taken.pages() - i.Takes.pages()
 	i.Takes, i.Pages, i.Median = &taken, taken.pages(), taken.work()
 	return i
 }
@@ -617,14 +620,19 @@ func deeper(before, after Item) (all []Deeper) {
 }
 
 // Comparison is what a later pass is beside an earlier one. Longer are the writes whose request takes clearly
-// longer while its statements do not, which a person has to explain.
+// longer while its statements do not, which a person has to explain. Chances are the items that read more by no more
+// than their own rounds differ.
 type Comparison struct {
-	Losses, Longer, LeftOut []Loss
-	Compared                int
+	Losses, Longer, LeftOut, Chances []Loss
+	Sometimes                        []Sometimes
+	Compared                         int
 }
 
 func (c Comparison) and(more Comparison) Comparison {
-	return Comparison{slices.Concat(c.Losses, more.Losses), slices.Concat(c.Longer, more.Longer), slices.Concat(c.LeftOut, more.LeftOut), c.Compared + more.Compared}
+	return Comparison{
+		slices.Concat(c.Losses, more.Losses), slices.Concat(c.Longer, more.Longer), slices.Concat(c.LeftOut, more.LeftOut), slices.Concat(c.Chances, more.Chances),
+		slices.Concat(c.Sometimes, more.Sometimes), c.Compared + more.Compared,
+	}
 }
 
 func longerThan(before, after float64) bool {
@@ -684,10 +692,16 @@ func Compare(before, after []Item) (found Comparison) {
 			}
 		}
 		found.Compared++
+		found.Sometimes = append(found.Sometimes, sometimes(b, a)...)
+		more, reads, chance := readsMore(b, a, pages)
+		if chance {
+			found.Chances = append(found.Chances, loss.by(more))
+		}
 		switch {
 		case a.Runs == 0 || b.Runs == 0:
 			loss.Why = missing
-		case readsMore(&loss, b, a, pages):
+		case reads:
+			loss = loss.by(more)
 		case longerThan(b.Median, a.Median):
 			loss.Why, loss.Most = longer, grown(b, a, func(s Sends) float64 { _, work := s.takes(); return work })
 		case a.Write && longerThan(b.Request, a.Request):
@@ -702,20 +716,24 @@ func Compare(before, after []Item) (found Comparison) {
 	return found
 }
 
-func readsMore(loss *Loss, before, after Item, pages func(Sends) float64) (more bool) {
+func (l Loss) by(more Loss) Loss {
+	l.Why, l.Set, l.Before, l.After, l.Most, l.Within = more.Why, more.Set, more.Before, more.After, more.Most, more.Within
+	return l
+}
+
+func inTheMiddle(before, after Item, pages func(Sends) float64) (loss Loss, more bool) {
+	loss = Loss{Why: morePages, Before: before.Pages, After: after.Pages, Most: grown(before, after, pages), Within: deeper(before, after)}
 	if len(before.Sets) == 0 || len(after.Sets) == 0 {
-		loss.Why = morePages
-		return morePagesThan(before, after)
+		return loss, morePagesThan(before, after)
 	}
 	for _, set := range slices.Sorted(maps.Keys(after.Sets)) {
 		was, both := before.Sets[set]
 		is := after.Sets[set]
 		if was, is = was.beside(is), is.beside(was); both && morePagesThan(was, is) && (!more || is.Pages-was.Pages > loss.After-loss.Before) {
-			loss.Why, loss.Set, loss.Before, loss.After, loss.Most, more = morePages, set, was.Pages, is.Pages, grown(was, is, pages), true
-			loss.Within = deeper(was, is)
+			loss, more = Loss{Why: morePages, Set: set, Before: was.Pages, After: is.Pages, Most: grown(was, is, pages), Within: deeper(was, is)}, true
 		}
 	}
-	return more
+	return loss, more
 }
 
 func morePagesThan(before, after Item) bool {

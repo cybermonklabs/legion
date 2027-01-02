@@ -55,6 +55,7 @@ type world struct {
 	runs       map[onesource.Build]int
 	changed    map[onesource.Build][]onesource.ItemOf
 	more       []onesource.Item
+	later      map[onesource.Build][]onesource.Item
 	shares     map[string]float64
 	worked     map[onesource.Build]float64
 	fixed      map[onesource.Build]float64
@@ -307,7 +308,11 @@ func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.P
 			return nil, errors.New("the control measures every list")
 		}
 	}
-	items := append([]onesource.Item{item}, w.more...)
+	more := w.more
+	if later, known := w.later[build]; known {
+		more = later
+	}
+	items := append([]onesource.Item{item}, more...)
 	if old, known := w.lacks[build]; known {
 		answers := onesource.Item{Subject: "an agent's answers", Item: "#1 one", Runs: 30, Rows: 40, Pages: 9, Median: 1, Request: 1, Limit: 300}
 		if old {

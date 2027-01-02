@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"slices"
@@ -38,6 +39,7 @@ type Shop struct {
 	Session   string
 	Marked    string
 
+	words  string
 	of     *Shop
 	mu     sync.Mutex
 	turn   int
@@ -53,8 +55,22 @@ func (s *Shop) As(name string) *Shop {
 }
 
 // Newcomer is the shop for an agent that has written nothing yet. An agent's write reads the questions
-// that it has asked before, so one agent for all of them would make each later write read more.
-func (s *Shop) Newcomer() *Shop { return s.As(strconv.Itoa(s.nextAgent())) }
+// that it has asked before, so one agent for all of them would make each later write read more. So would one
+// wording, since the server looks for questions like a new one: those of a newcomer have words that nobody else
+// writes, in whichever pass.
+func (s *Shop) Newcomer() *Shop {
+	own := s.As(strconv.Itoa(s.nextAgent()))
+	own.words = madeUpWord() + " " + madeUpWord()
+	return own
+}
+
+func madeUpWord() string {
+	word := make([]byte, 14)
+	for i := range word {
+		word[i] = "bcdfghjklmnpqrstvwxz"[rand.N(20)]
+	}
+	return string(word)
+}
 
 func (s *Shop) beside(ctx context.Context, write Write) (Timed, error) {
 	s = s.As("load-" + strconv.Itoa(s.nextAgent()%ownPeople))
@@ -640,7 +656,7 @@ func Writes() []Write {
 		{"a reopened comment", false, "", after((*Shop).comment, resolve, func(s *Shop, id string) Call { return post(s.Person, onComment(id, "reopen"), nil) })},
 		{"a deleted comment", false, "", onOne((*Shop).comment, (*Shop).gone)},
 		{"a question by an agent", false, "", always(func(s *Shop) Call {
-			return post("", onIssue(s.issue(), "asks"), s.agent(map[string]any{"question": plainWords}))
+			return post("", onIssue(s.issue(), "asks"), s.agent(map[string]any{"question": cmp.Or(s.words, plainWords)}))
 		})},
 		{"an answered question", false, "", onOne((*Shop).question, func(s *Shop, id string) Call {
 			return post(s.Person, onAsk(id, "answer"), map[string]any{"text": plainWords, "expected_edited_at": nil})

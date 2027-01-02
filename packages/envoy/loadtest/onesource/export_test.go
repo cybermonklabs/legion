@@ -372,6 +372,12 @@ func Breaks(ctx context.Context, a *Acts, do func() error) error {
 // OfReads is the group of the items that only read.
 const OfReads = ofReads
 
+// The reasons for which an item reads more.
+const (
+	MorePages = morePages
+	OnAverage = onAverage
+)
+
 // NewTurn makes an item whose rounds a test gives: the time and the pages of each run of a round.
 func NewTurn(subject string, group int, round func(runs int) (took, pages float64)) *Turn {
 	return &Turn{item: Item{Subject: subject, Item: "#1"}, group: group, plans: map[string]Plan{}, run: func(_ context.Context, _ *Turn, runs int) (part, error) {
