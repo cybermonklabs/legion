@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -141,7 +142,37 @@ func TestASpecDecisionNobodyInItsTreeHearsIsKeptForItsTreesNextArchitect(t *test
 			t.Fatal(err)
 		}
 
+		root.Phase = phase.Admitted
+		checkGateReport := func(wantApproval bool) {
+			t.Helper()
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				start, err := workflow.ArchitectStartOf(ctx, tx, records, ghrepo.Renames{}, steps, root)
+				if err != nil {
+					return err
+				}
+				task := workflow.ArchitectStartTask(start)
+				if !start.Gate.ToldOpen() || strings.Contains(task, "a person has approved") != wantApproval {
+					t.Errorf("the architect's start says %q, want the gate open with standing approval %t", task, wantApproval)
+				}
+				catchUp, _, err := workflow.TreeCatchUp(ctx, tx, records, steps, root)
+				if err != nil {
+					return err
+				}
+				wantVersion := 0
+				if wantApproval {
+					wantVersion = 3
+				}
+				if len(catchUp.Gates) != 1 || !catchUp.Gates[0].Open || catchUp.Gates[0].Approved != wantVersion {
+					t.Errorf("catch-up gates = %+v, want the open spec gate and approved version %d", catchUp.Gates, wantVersion)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checkGateReport(true)
 		takeBackCarriedApproval(t, pool, records, root.Key, engine, given, restored)
+		checkGateReport(false)
 		if after := keptDecisions(t, pool, records, root.Key); len(after) != 0 {
 			t.Errorf("after take-back the tree keeps %+v, want the carried approval forgotten", after)
 		}
@@ -316,17 +347,20 @@ func TestASpecDecisionNobodyInItsTreeHearsIsKeptForItsTreesNextArchitect(t *test
 		event, page := carriedApprovalWithdrawal(root.Key, given, restored)
 		client := &carriedApprovalBootDispatch{seedDispatch: newSeedDispatch(t), event: event}
 		client.answerWith(carriedApprovalDocument+"/reviews", seedAnswer{status: 503, body: []byte(`{"error":"try later"}`)})
+		admission := admit.New(records, engine, 1, "LEGION", quietLogger())
+		admission.HoldForCatchUp(root.Key)
 		work := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", dispatch: client,
-			handlers: []intake.Handler{engine}, log: quietLogger()}
-		if read, failed, err := work.catchUpWindow(ctx, catchUpRoot{issue: root}, 0); err != nil || read != 12 || failed != 12 {
-			t.Errorf("first boot read %d, failed at %d, error %v; want the withdrawal left for retry", read, failed, err)
+			admission: admission, handlers: []intake.Handler{engine}, log: quietLogger()}
+		boot := catchUpRoot{issue: root, hasCursor: true}
+		if err := work.catchUpWithRetries(ctx, boot); err == nil || !slices.Equal(admission.CatchUpHeld(), []string{root.Key}) {
+			t.Errorf("first boot returned %v and holds %v, want the withdrawal and its tree held for retry", err, admission.CatchUpHeld())
 		}
 		if applied, err := intake.Applied(ctx, pool, "dispatch", []string{intake.DispatchEventID(201)}); err != nil || applied[intake.DispatchEventID(201)] {
 			t.Errorf("the unsuccessful review read marked the withdrawal applied: %+v, error %v", applied, err)
 		}
 		client.answer(carriedApprovalDocument+"/reviews", page)
-		if read, failed, err := work.catchUpWindow(ctx, catchUpRoot{issue: root}, 0); err != nil || read != 12 || failed != 0 {
-			t.Errorf("retrying boot read %d, failed at %d, error %v; want the withdrawal applied", read, failed, err)
+		if err := work.catchUpWithRetries(ctx, boot); err != nil || len(admission.CatchUpHeld()) != 0 {
+			t.Errorf("retrying boot returned %v and holds %v, want the withdrawal applied and the tree released", err, admission.CatchUpHeld())
 		}
 		if kept := keptDecisions(t, pool, records, root.Key); len(kept) != 0 {
 			t.Errorf("boot replay still owes %+v after the source answer was taken back", kept)
@@ -379,6 +413,7 @@ func TestASpecDecisionNobodyInItsTreeHearsIsKeptForItsTreesNextArchitect(t *test
 		if rows := keptDecisions(t, rig.pool, rig.records, root.Key); len(rows) != 0 {
 			t.Fatalf("the confirmed start did not consume the parked row: %+v", rows)
 		}
+		putDelivery(time.Time{})
 		takeBackCarriedApproval(t, rig.pool, rig.records, root.Key, rig.engine, given, restored)
 		var corrected string
 		if err := rig.pool.QueryRow(ctx, `select payload->>'session' from outbox where issue = $1 and kind = $2
@@ -386,7 +421,6 @@ func TestASpecDecisionNobodyInItsTreeHearsIsKeptForItsTreesNextArchitect(t *test
 			root.Key, record.OutboxKindRoleMessage).Scan(&corrected); err != nil || corrected != holder.Session {
 			t.Errorf("the correction went to %q (read: %v), want the session %q that received the start", corrected, err, holder.Session)
 		}
-		putDelivery(time.Time{})
 		work := &workflowRuntime{pool: rig.pool, records: rig.records, gatedSteps: rig.engine.GatedSteps()}
 		task, rewritten, _, err := work.rootTask(ctx, holder, delivery)
 		if err != nil || len(rewritten) != 0 || strings.Contains(task, mark.Ref) {
@@ -431,6 +465,10 @@ func takeBackCarriedApproval(t *testing.T, pool *store.Pool, records record.Stor
 type carriedApprovalBootDispatch struct {
 	*seedDispatch
 	event json.RawMessage
+}
+
+func (d *carriedApprovalBootDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	return dispatch.Issue{Key: key, LastSeq: 12}, nil
 }
 
 func (d *carriedApprovalBootDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
