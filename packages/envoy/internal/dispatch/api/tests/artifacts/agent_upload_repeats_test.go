@@ -1239,7 +1239,6 @@ func TestTheLargeRepeatOfAnAgentsUploadTakesRoom(t *testing.T) {
 		t.Fatalf("with room: answered %d %s, want 422 %s", judged.Code, judged.Body.String(), contracts.IdempotencyKeyReused)
 	}
 	bodies := api.ServerLargeBodiesForTest(rig.Served)
-	bodies.Wait = time.Millisecond
 	form, formType, err := apitest.MultipartUpload(map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", bytes.Repeat([]byte("a"), 2*core.LargeBodyBytes))
 	if err != nil {
 		t.Fatal(err)
@@ -1260,6 +1259,7 @@ func TestTheLargeRepeatOfAnAgentsUploadTakesRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer leave()
+	bodies.Wait = time.Millisecond
 	if refused := repeat(t); refused.Code != http.StatusServiceUnavailable || apitest.RefusalCode(refused.Body.Bytes()) != "REQUEST_BODIES_BUSY" {
 		t.Errorf("with no room: answered %d %s, want 503 REQUEST_BODIES_BUSY", refused.Code, refused.Body.String())
 	}

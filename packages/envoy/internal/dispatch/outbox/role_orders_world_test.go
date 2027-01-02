@@ -463,11 +463,21 @@ func (w *orderWorld) exec(t *testing.T, statement string, args ...any) {
 // pass is one pass of a Dispatch that has just started, up to where the order stops it.
 func (w *orderWorld) pass(t *testing.T) {
 	t.Helper()
-	w.exec(t, `with intents as (update delivery_intents set next_attempt_at = now() where state = 'pending' and next_attempt_at is not null)
-		update event_delivery_state set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
+	var owes bool
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		with intents as (
+			update delivery_intents set next_attempt_at = now()
+			where state = 'pending' and next_attempt_at is not null
+		), deliveries as (
+			update event_delivery_state set next_attempt_at = now()
+			where published_at is null and next_attempt_at is not null
+		)
+		select exists (select from event_delivery where id = $1 and published_at is null)
+	`, w.event).Scan(&owes); err != nil {
+		t.Fatalf("%s: make the next attempts due and read whether the event is owed: %v", w.order, err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	_, _, owes := w.open(t)
 	w.mu.Lock()
 	w.stop, w.owes = cancel, owes
 	deps := w.atWay[w.service]
@@ -544,12 +554,16 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 	}
 	w.mu.Unlock()
 
-	w.exec(t, `update event_delivery_state set published_at = now() where published_at is null`)
-	w.exec(t, `update delivery_intents set state = 'failed', settled_at = now() where state = 'pending'`)
+	setup := &pgx.Batch{}
+	setup.Queue(`update event_delivery_state set published_at = now() where published_at is null`)
+	setup.Queue(`update delivery_intents set state = 'failed', settled_at = now() where state = 'pending'`)
 	// A comment also goes to each session that has written in its thread, so orders that shared one would each
 	// send to the sessions of all orders before them.
 	w.root = uuid.NewString()
-	w.exec(t, `insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'The thread.')`, w.root, relayIssue)
+	setup.Queue(`insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'The thread.')`, w.root, relayIssue)
+	if err := w.database.Pool.SendBatch(t.Context(), setup).Close(); err != nil {
+		t.Fatalf("%s: clear the last order and start a new thread: %v", w.order, err)
+	}
 	follows := []storetest.ThreadFollow{{Root: w.root, Session: w.f, Follows: true}}
 	if o.reader == aFollows {
 		follows = append(follows, storetest.ThreadFollow{Root: w.root, Session: w.a, Follows: true})

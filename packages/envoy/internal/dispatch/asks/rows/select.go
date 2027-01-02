@@ -328,12 +328,10 @@ const WhoseTurn = `case
 			when a.kind = 'approval' and lr.id = a.handed_back_reply_id then 'human'
 			when a.state = 'open' and a.kind <> 'approval' and coalesce(lr.turn, a.turn) = 'agent'
 			then case when exists (
-				with openings as materialized (
-					select e.created_at, e.payload from events e
-					where e.type = 'ask.opened' and e.payload->>'id' = a.id::text
-				)
-				select from openings where payload ? 'withdrawn_answer'
-					and created_at > coalesce(lr.created_at, '-infinity')
+				select from events e
+				where e.id = any(array(select id from public.dispatch_ask_event_keys(array[a.id::text])))
+					and e.type = 'ask.opened' and e.payload ? 'withdrawn_answer'
+					and e.created_at > coalesce(lr.created_at, '-infinity')
 			) then 'human' else 'agent' end
 			else coalesce(lr.turn, a.turn, 'human') end`
 
