@@ -534,7 +534,19 @@ func (l *wireLint) judgeType(typ types.Type, top bool, wire string) string {
 	return l.judge(typ, top, wire, map[*types.TypeParam]bool{})
 }
 
+func (l *wireLint) stdType(typ types.Type, path, name string) bool {
+	pkg := l.checked[path]
+	if pkg == nil {
+		return false
+	}
+	obj, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+	return ok && types.Identical(types.Unalias(typ), types.Unalias(obj.Type()))
+}
+
 func (l *wireLint) judge(typ types.Type, top bool, wire string, seen map[*types.TypeParam]bool) string {
+	if !top && (l.stdType(typ, "encoding/json", "RawMessage") || l.stdType(typ, "time", "Time")) {
+		return ""
+	}
 	switch t := types.Unalias(typ).(type) {
 	case *types.Named:
 		obj := t.Obj()
@@ -550,8 +562,6 @@ func (l *wireLint) judge(typ types.Type, top bool, wire string, seen map[*types.
 				}
 			}
 			return ""
-		case !top && (path == "encoding/json" && obj.Name() == "RawMessage" || path == "time" && obj.Name() == "Time"):
-			return ""
 		}
 		return fmt.Sprintf("%s, a type of %s, not of %s", typeString(typ), cmpOr(path, "no package"), wire)
 	case *types.Pointer:
@@ -566,6 +576,15 @@ func (l *wireLint) judge(typ types.Type, top bool, wire string, seen map[*types.
 		}
 	case *types.Struct:
 		if !top && t.NumFields() == 0 {
+			return ""
+		}
+		embedded := t.NumFields() > 0
+		for field := range t.Fields() {
+			if !field.Embedded() || l.judge(field.Type(), true, wire, seen) != "" {
+				embedded = false
+			}
+		}
+		if embedded {
 			return ""
 		}
 	case *types.TypeParam:
@@ -650,8 +669,7 @@ func (l *wireLint) decodes(p *examinedPackage) {
 
 func (l *wireLint) answerBytes(p *examinedPackage, decl *ast.FuncDecl, expr ast.Expr, seen map[types.Object]bool) bool {
 	expr = ast.Unparen(expr)
-	if named, ok := types.Unalias(p.info.TypeOf(expr)).(*types.Named); ok && named.Obj().Pkg() != nil &&
-		named.Obj().Pkg().Path() == "encoding/json" && named.Obj().Name() == "RawMessage" {
+	if l.stdType(p.info.TypeOf(expr), "encoding/json", "RawMessage") {
 		return true
 	}
 	switch expr := expr.(type) {
@@ -756,7 +774,7 @@ func TestDispatchCallsUseWireTypes(t *testing.T) {
 	if len(l.sites) == 0 || l.transport == 0 || l.raw == 0 {
 		t.Fatalf("the lint found %d command call sites, %d calls of the frame and %d raw calls of dispatch api: UNKNOWN", len(l.sites), l.transport, l.raw)
 	}
-	for _, finding := range l.findings {
+	for _, finding := range slices.Compact(slices.Sorted(slices.Values(l.findings))) {
 		t.Error(finding)
 	}
 }
@@ -768,7 +786,7 @@ func TestDispatchWireLintFindsEachFault(t *testing.T) {
 	l := loadWireLint(t, "./testdata/wireprobe")
 	l.run()
 	var got []string
-	for _, finding := range l.findings {
+	for _, finding := range slices.Compact(slices.Sorted(slices.Values(l.findings))) {
 		if strings.Contains(finding, "/testdata/wireprobe/") {
 			got = append(got, finding[strings.Index(finding, "wireprobe/"):])
 		}

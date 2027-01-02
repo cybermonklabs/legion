@@ -78,8 +78,9 @@ func lineDocPaths(name string, source []byte, pattern *regexp.Regexp) []string {
 // string, a testdata line or a Bazel label that names a path under skills/ or docs/ (a string
 // that is skills or docs, or starts with them after ./ and ../). Under Bazel the test reads the
 // all_files of those packages that its data declares, and fails UNKNOWN when a package that
-// dispatch links under internal/dispatchcli has no BUILD.bazel there. A control runs the three
-// readers over a test, a script line and a label that do name such paths.
+// dispatch links under internal/dispatchcli has no BUILD.bazel there. It skips its own file, whose
+// readers name the two directories. A control runs the three readers over a test, a script line
+// and a label that do name such paths.
 func TestDispatchTestsReadNoSkillsOrDocs(t *testing.T) {
 	fset := token.NewFileSet()
 	control, err := goTestDocPaths(fset, "control_test.go", []byte("package x\nimport \"os\"\nvar _, _ = os.ReadFile(\"../../../../skills/dispatch/SKILL.md\")\nvar _ = []string{\"docs\", \"site\"}\n"))
@@ -103,6 +104,9 @@ func TestDispatchTestsReadNoSkillsOrDocs(t *testing.T) {
 				return err
 			}
 			rel = filepath.ToSlash(rel)
+			if rel == "internal/dispatchcli/dispatchmain/docfiles_test.go" {
+				return nil
+			}
 			inTestdata := strings.Contains("/"+rel, "/testdata/")
 			base := entry.Name()
 			if !inTestdata && base != "BUILD.bazel" && !strings.HasSuffix(base, "_test.go") {
