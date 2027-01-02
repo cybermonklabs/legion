@@ -30,11 +30,15 @@ func TestParseReference(t *testing.T) {
 	} {
 		t.Run(tc.ref, func(t *testing.T) {
 			got, err := Parse(tc.ref)
-			if err != nil || got.Kind != tc.kind || got.Issue != tc.issue || got.Project != tc.project || got.Session != tc.session || got.External != tc.external || value(got.Version) != tc.version {
+			if err != nil || got.Kind != tc.kind || got.Issue != tc.issue || got.Project != tc.project || got.Session != tc.session || got.External != tc.external {
 				t.Fatalf("Parse = %+v, %v, want %+v", got, err, tc)
 			}
-			if tc.version == 0 && got.Version != nil {
-				t.Fatalf("Parse supplied a version for %q", tc.ref)
+			if tc.version == 0 {
+				if got.Version != nil {
+					t.Fatalf("Parse supplied a version for %q", tc.ref)
+				}
+			} else if got.Version == nil || *got.Version != tc.version {
+				t.Fatalf("Parse did not select version %d for %q", tc.version, tc.ref)
 			}
 		})
 	}
@@ -57,7 +61,7 @@ func TestResolveProjectDocumentFromFallbackPage(t *testing.T) {
 		},
 	}}
 	got, err := Resolve(t.Context(), x, "DSP/artifact/Notes.txt@v2", "")
-	if err != nil || got.ID != testID || got.Project != "DSP" || got.Slug != "notes-txt" || value(got.Version) != 2 {
+	if err != nil || got.ID != testID || got.Project != "DSP" || got.Slug != "notes-txt" || got.Version == nil || *got.Version != 2 {
 		t.Fatalf("resolved %+v, %v, want the ID and version of Notes.txt", got, err)
 	}
 	if len(x.Calls) != 3 || x.Calls[0].In.Path["slug"] != "Notes.txt" || x.Calls[1].In.Query.Get("reference") != "Notes.txt" || x.Calls[2].In.Query.Has("reference") || x.Calls[2].In.Query.Get("limit") != "200" || x.Calls[2].In.Query.Get("issue") != "none" {
@@ -99,7 +103,7 @@ func TestResolvePlanUsesItsIssuePointerAtCut(t *testing.T) {
 	}
 	const cut = "2026-10-01T08:00:00Z"
 	got, err := ResolveRef(t.Context(), x, ref, cut, Steps{Issue: "read-plan-owner"})
-	if err != nil || got.ID != testID || got.Role != "plan" || got.Slug != "renamed-plan" || value(got.Version) != 2 {
+	if err != nil || got.ID != testID || got.Role != "plan" || got.Slug != "renamed-plan" || got.Version == nil || *got.Version != 2 {
 		t.Fatalf("resolved %+v, %v, want the plan pointed to by the issue", got, err)
 	}
 	if len(x.Calls) != 2 || x.Calls[0].Name != "read-plan-owner" || x.Calls[0].In.Query.Get("as_of") != cut || x.Calls[1].In.Query.Get("as_of") != cut {

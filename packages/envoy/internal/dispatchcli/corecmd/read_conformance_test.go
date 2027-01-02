@@ -19,12 +19,7 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	stdio := dispatchcli.Stdio{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
-	decls := []tools.Declaration{readToolDeclaration(), searchToolDeclaration(), relatedToolDeclaration()}
-	os.Exit(dispatchcli.Main(os.Args[1:], os.Getenv, stdio, decls, func(r dispatchcli.Registrar) {
-		addRead(r)
-		addSearch(r)
-		addRelated(r)
-	}))
+	os.Exit(dispatchcli.Main(os.Args[1:], os.Getenv, stdio, tools.All(), Add))
 }
 
 func TestReadLeafConformance(t *testing.T) {
