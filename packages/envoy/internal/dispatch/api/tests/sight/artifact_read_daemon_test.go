@@ -40,6 +40,8 @@ func TestAProjectsDaemonReadsWhoOfItsHiddenProjectWroteAVersion(t *testing.T) {
 		{"document versions", document + "/versions"},
 		{"document version=1", document + "?version=1"},
 		{"document version=1 in the past", document + "?version=1&include=text,blocks&" + past},
+		{"document versions/1", document + "/versions/1"},
+		{"document versions/1 in the past", document + "/versions/1?include=blocks&" + past},
 		{"picture version=1", file + "?version=1"},
 		{"picture version=1 in the past", file + "?version=1&" + past},
 	} {

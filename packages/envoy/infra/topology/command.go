@@ -221,7 +221,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	if !isSet(*set) {
 		return usage(setRefusal)
 	}
-	lanes, err := lanesToAdd(os.Getenv(addLanesEnvVar), *set)
+	lanes, err := lanesToAdd(os.Getenv(AddLanesVariable), *set)
 	if err != nil {
 		return usage(err.Error())
 	}

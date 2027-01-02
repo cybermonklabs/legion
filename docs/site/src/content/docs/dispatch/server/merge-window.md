@@ -97,6 +97,8 @@ A request that names a proxy of its own, as the merge bot's do, goes through tha
 A push time more than `envelopeClockLead` after Dispatch received the push, one at or before the Unix epoch, or none, counts as no push time, and the window then records the push as the branch's newest move.
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
+GitHub's answer to that comparison holds each commit that it names whole, with the commit's signed text, which holds its whole message, so one long squash message can make the answer larger than 1 MiB.
+The read keeps only the comparison's status and merge base as the answer arrives, and takes at most 16 MiB of it, so a long message does not make the read fail.
 A read that begins less than `windowBaseLag` after Dispatch applied a push to the branch, and finds an older tip that the stored tip descends from, takes it for GitHub's lag: it keeps the stored tip, records no invalidation, and does not count as a complete read.
 A read that begins `windowBaseLag` or more after that push and still finds that tip takes it for a reset to an older commit, and records an invalidation.
 A push that Dispatch applies to the branch while the read compares the tips keeps the stored tip, even where it moves the branch away and back to the same commit, so the read records no invalidation and the next pass compares again.
@@ -173,6 +175,7 @@ After a push to the default branch, the last result of a pull request into it co
 Where the default branch moves faster than GitHub computes test merges, GitHub answers `MERGEABLE` with a test merge that joins the current head to an older commit of the branch, hours behind its tip.
 Where GitHub names the default branch as the pull request's base and its comparison places that commit in the history of the tip that the read saw, the read keeps the answer as the result at that commit (`base_behind_read`), and the same exception counts it.
 A test merge on a commit outside that history, as one that GitHub kept from the branch that a retargeted pull request left, gives no result, and neither does one where the comparison fails.
+That comparison is read as the one of a moved tip: only its status and merge base are kept, so a test merge on a commit with a long message gives its result.
 A member of a staging that passed has no such exception: it is about to land, so it counts only at the tip that its read saw, and the readiness repair reads it again at once.
 On another base branch, a test merge of an older commit gives no result either.
 A `CONFLICTING` answer is a conflict result only where GitHub computed it on the tip that the read saw: GitHub names that commit as `baseRefOid`, or as the first parent of a test merge of the current head.

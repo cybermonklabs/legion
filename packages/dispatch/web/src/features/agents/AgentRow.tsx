@@ -83,7 +83,7 @@ export function AgentRow({
   agent: Agent;
   /** Whether the row shows its conversation and its composer. The page holds this, not the row:
    *  the list is windowed, and the rows it keeps drawn wherever they have scrolled to are the
-   *  ones a reader has opened (`rowWindow.ts`, D1). */
+   *  ones a reader has opened (`RowWindow`, `kept`). */
   expanded: boolean;
   /** A row a closed fold or the filters hide, which the page draws only while the reader has it
    *  open: hidden, so what that row holds survives the fold and the filter, as it survives a

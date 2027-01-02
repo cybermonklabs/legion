@@ -1,11 +1,11 @@
-# Test cases that may run longer than 60 s, each up to the seconds its row gives: the limit today's
-# case ledger gave it when this file began, or, for a case no ledger timed (Playwright's), its
-# target's Bazel limit. bazel/slow_tests.py refuses a case over 60 s (Go, Bun, or another runner's)
-# that no row names, and a listed case over its row's seconds. A command case (the one `command` case
-# of a `command` suite, as a command-result writer writes it) that no row names may take up to the
-# legion.command-deadline its report records, where that is over 60 s. bazel/test-inventory.sh
-# refuses any row a change adds and any raise of a row's seconds. The one row a change may add is a
-# move, once per removed row, with no more seconds than that row: a renamed case, whose note reads
+# Timing exceptions for individual cases. In bazel/slow_tests.py a case's limit is its row's seconds,
+# else 60 s. The case cap that a Go or Bun test action selects can lower that limit, never raise it; a
+# Playwright try's limit is the lower of its row and the try's timeout. A command case
+# (the one `command` case of a `command` suite, as a command-result writer writes it) that no row
+# names may take up to the legion.command-deadline its report records, where that is over 60 s; a
+# row decides a command case, whatever deadline its report records.
+# bazel/test-inventory.sh refuses added rows and increases. The one row a change may add is a move, once
+# per removed row, with no more seconds than that row: a renamed case, whose note reads
 # `moved from <label> <case>` and whose old row the same change removes; or a new test that takes
 # over the limit of a test above 60 s that the same change removes or cuts, with case - and seconds -
 # and the note `moved from <label>`. With that same row, a new test of one shard may instead take one
