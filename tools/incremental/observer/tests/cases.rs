@@ -1030,7 +1030,13 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
             left.retain(|place| bad.iter().all(|(other, _)| other != place));
             let is_proof = |(place, _): &(usize, String)| {
                 let case = &all[*place];
-                matches!(run(case, way, None), End::Good) && matches!(run(case, way, Some(call)), End::Bad(_))
+                match run(case, way, None) {
+                    End::Good => matches!(run(case, way, Some(call)), End::Bad(_)),
+                    End::Bad(why) | End::Refused(why) => {
+                        println!("{way}: call {call}: {} is no evidence, with nothing hidden: {why}", case.name);
+                        false
+                    }
+                }
             };
             if let Some((_, first)) = bad.into_iter().find(is_proof) {
                 return Some(first);
