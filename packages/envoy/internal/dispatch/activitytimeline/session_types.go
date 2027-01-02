@@ -108,25 +108,28 @@ type SessionStep struct {
 // SpanTime is where a session's time inside the window went, in milliseconds, each part counted once
 // where calls overlap and clipped to the window: ActiveMs is the union of its model and tool calls,
 // ModelMs the union of its model calls and ToolMs the union of its tool calls. ActiveMs is divided
-// into WorkMs, WaitingMs and UnknownMs, which do not overlap and sum to it. A tool call is of one
-// part, by the rule of the store's hour table: a shell call (bash, Bash, exec_command, shell) that
-// names no wait kind is unknown; a shell call of wait kind mixed_poll waits where it ran longer than
-// 15 seconds as a background job (async true), is unknown where it ran longer and async is not
-// known, and else works; a shell call of wait kind sleep or poll_loop that was not such a background
-// job is unknown where it ran longer and async is not known, and else waits; a call longer than 15
-// seconds that ran as a background job waits; a wait tool (wait, collab.wait, clock.sleep, Monitor)
-// waits; another call longer than 15 seconds whose async is not known is unknown; a call of wait
-// kind poll waits; every other call works. Time in a call that works is work, then time in an
-// unknown call is unknown, then time in a waiting call is waiting, and time in a model call that
-// none of these holds is work. SpanMs is the time from the start of its first span to the end of its
-// newest, clipped the same way; the rest of SpanMs is between steps. ByTool holds each tool's union
-// and count of calls. Time after the newest span is not known, and no part counts it.
+// into WorkMs, WaitingMs, StalledMs and UnknownMs, which do not overlap and sum to it. Each tool
+// call has one state of a session's hour, and its part is that state's group (activity.StateGroup),
+// as on every other Activity page: a shell call (bash, Bash, exec_command, shell) that names no wait
+// kind is unknown_tool_kind; a shell call of wait kind mixed_poll is stalled where it ran longer than
+// 15 seconds as a background job (async true), unknown_async where it ran longer and async is not
+// known, and else tool_work; a shell call of wait kind sleep or poll_loop that was not such a
+// background job is unknown_async where it ran longer and async is not known, and else poll_loop;
+// another call longer than 15 seconds that ran as a background job is stalled; a wait tool (wait,
+// collab.wait, clock.sleep, Monitor) is poll_loop; another call longer than 15 seconds whose async
+// is not known is unknown_async; a call of wait kind poll is poll_loop; every other call is
+// tool_work. Time in a call of the work group is work, then time in an unknown call is unknown, then
+// time in a stalled call is stalled, then time in a waiting call is waiting, and time in a model call
+// that none of these holds is work. SpanMs is the time from the start of its first span to the end
+// of its newest, clipped the same way; the rest of SpanMs is between steps. ByTool holds each tool's
+// union and count of calls. Time after the newest span is not known, and no part counts it.
 type SpanTime struct {
 	ActiveMs  int64               `json:"active_ms"`
 	WorkMs    int64               `json:"work_ms"`
 	ModelMs   int64               `json:"model_ms"`
 	ToolMs    int64               `json:"tool_ms"`
 	WaitingMs int64               `json:"waiting_ms"`
+	StalledMs int64               `json:"stalled_ms"`
 	UnknownMs int64               `json:"unknown_ms"`
 	SpanMs    int64               `json:"span_ms"`
 	ByTool    map[string]ToolTime `json:"by_tool" nullable:"false"`
@@ -140,9 +143,9 @@ type ToolTime struct {
 }
 
 // SpanBucket is one bucket of the window in which a session did something: its number from the
-// window's start and the instant it starts, the time of model calls, tool calls, waits, unknown
-// calls, work and activity inside it, each as SpanTime counts it, and how many compactions. A bucket with nothing
-// in it is left out.
+// window's start and the instant it starts, the time of model calls, tool calls, waits, stalled
+// calls, unknown calls, work and activity inside it, each as SpanTime counts it, and how many
+// compactions. A bucket with nothing in it is left out.
 type SpanBucket struct {
 	Bucket      int       `json:"bucket"`
 	At          time.Time `json:"at"`
@@ -151,6 +154,7 @@ type SpanBucket struct {
 	ModelMs     int64     `json:"model_ms"`
 	ToolMs      int64     `json:"tool_ms"`
 	WaitingMs   int64     `json:"waiting_ms"`
+	StalledMs   int64     `json:"stalled_ms"`
 	UnknownMs   int64     `json:"unknown_ms"`
 	Compactions int       `json:"compactions"`
 }

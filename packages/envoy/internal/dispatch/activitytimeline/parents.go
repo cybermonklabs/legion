@@ -155,6 +155,7 @@ func subagentSum(sessions []string, figuresOf map[string]figures) SubagentSum {
 		sum.TimeByPart.ModelMs += f.time.ModelMs
 		sum.TimeByPart.ToolMs += f.time.ToolMs
 		sum.TimeByPart.WaitingMs += f.time.WaitingMs
+		sum.TimeByPart.StalledMs += f.time.StalledMs
 		sum.TimeByPart.UnknownMs += f.time.UnknownMs
 		sum.TimeByPart.WorkMs += f.time.WorkMs
 		sum.TimeByPart.SpanMs += f.time.SpanMs

@@ -20,15 +20,7 @@ var (
 	waitTools  = []string{"wait", "collab.wait", "clock.sleep", "Monitor"}
 )
 
-type toolPart int
-
-const (
-	toolWork toolPart = iota
-	toolWaiting
-	toolUnknown
-)
-
-func partOf(span Span) toolPart {
+func stateOf(span Span) string {
 	long := spanEnd(span).Sub(span.StartTime) > longCall
 	polled := span.WaitKind == "poll"
 	stalled := long && span.Async == "true"
@@ -36,28 +28,30 @@ func partOf(span Span) toolPart {
 	shell := slices.Contains(shellTools, span.Name) && !polled
 	switch {
 	case shell && span.WaitKind == "":
-		return toolUnknown
+		return "unknown_tool_kind"
 	case shell && span.WaitKind == "mixed_poll":
 		switch {
 		case stalled:
-			return toolWaiting
+			return "stalled"
 		case unsure:
-			return toolUnknown
+			return "unknown_async"
 		}
-		return toolWork
+		return "tool_work"
 	case shell && (span.WaitKind == "sleep" || span.WaitKind == "poll_loop") && !stalled:
 		if unsure {
-			return toolUnknown
+			return "unknown_async"
 		}
-		return toolWaiting
-	case stalled, slices.Contains(waitTools, span.Name):
-		return toolWaiting
+		return "poll_loop"
+	case stalled:
+		return "stalled"
+	case slices.Contains(waitTools, span.Name):
+		return "poll_loop"
 	case unsure:
-		return toolUnknown
+		return "unknown_async"
 	case polled:
-		return toolWaiting
+		return "poll_loop"
 	}
-	return toolWork
+	return "tool_work"
 }
 
 // BucketOf is the bucket a detail page divides its window into, in milliseconds, and how many
@@ -112,7 +106,7 @@ func measure(spans []Span, window activity.Window) figures {
 	if slices.ContainsFunc(spans, func(span Span) bool { return span.Kind == SpanModel }) {
 		modelKind = SpanModel
 	}
-	var model, tool, waiting, unknown, work, all []interval
+	var model, tool, waiting, stalled, unknown, work, all []interval
 	byTool := map[string][]interval{}
 	buckets := map[int]*SpanBucket{}
 	bucket := func(at time.Time) *SpanBucket {
@@ -151,13 +145,15 @@ func measure(spans []Span, window activity.Window) figures {
 			if ok {
 				tool = append(tool, clipped)
 				byTool[span.Name] = append(byTool[span.Name], clipped)
-				switch partOf(span) {
-				case toolWaiting:
-					waiting = append(waiting, clipped)
-				case toolUnknown:
-					unknown = append(unknown, clipped)
-				default:
+				switch activity.StateGroup(stateOf(span)) {
+				case activity.GroupWork:
 					work = append(work, clipped)
+				case activity.GroupWaiting:
+					waiting = append(waiting, clipped)
+				case activity.GroupStalled:
+					stalled = append(stalled, clipped)
+				default:
+					unknown = append(unknown, clipped)
 				}
 			}
 			calls := f.time.ByTool[span.Name]
@@ -184,9 +180,11 @@ func measure(spans []Span, window activity.Window) figures {
 	f.startedAt, f.lastEventAt = &first, &last
 	model, tool, work = union(model), union(tool), union(work)
 	unknown = minus(union(unknown), work)
-	waiting = minus(minus(union(waiting), work), unknown)
-	work = union(append(work, minus(minus(model, unknown), waiting)...))
-	f.time.ModelMs, f.time.ToolMs, f.time.WaitingMs, f.time.UnknownMs, f.time.WorkMs = total(model), total(tool), total(waiting), total(unknown), total(work)
+	stalled = minus(minus(union(stalled), work), unknown)
+	waiting = minus(minus(minus(union(waiting), work), unknown), stalled)
+	work = union(append(work, minus(minus(minus(model, unknown), stalled), waiting)...))
+	f.time.ModelMs, f.time.ToolMs, f.time.WorkMs = total(model), total(tool), total(work)
+	f.time.WaitingMs, f.time.StalledMs, f.time.UnknownMs = total(waiting), total(stalled), total(unknown)
 	active := union(append(slices.Clone(model), tool...))
 	f.time.ActiveMs = total(active)
 	if clipped, ok := clip(first, last, window); ok {
@@ -200,6 +198,7 @@ func measure(spans []Span, window activity.Window) figures {
 	spread(model, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).ModelMs += ms })
 	spread(tool, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).ToolMs += ms })
 	spread(waiting, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).WaitingMs += ms })
+	spread(stalled, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).StalledMs += ms })
 	spread(unknown, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).UnknownMs += ms })
 	spread(work, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).WorkMs += ms })
 	spread(active, window.From, step, func(n int, ms int64) { bucketAt(buckets, window.From, step, n).ActiveMs += ms })

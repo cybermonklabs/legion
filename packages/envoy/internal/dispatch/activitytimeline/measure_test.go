@@ -50,7 +50,7 @@ func TestAWaitToolWaitsAndAShellCallWithNoWaitKindIsUnknown(t *testing.T) {
 	}
 }
 
-func TestEachToolCallFallsInOnePartByTheHourTablesRule(t *testing.T) {
+func TestEachToolCallHasOneStateOfTheHour(t *testing.T) {
 	call := func(name, waitKind, async string, minutes float64) Span {
 		s := span("A", name+waitKind+async, SpanTool, name, 0, minutes)
 		s.WaitKind, s.Async = waitKind, async
@@ -58,27 +58,37 @@ func TestEachToolCallFallsInOnePartByTheHourTablesRule(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		span Span
-		want toolPart
+		want string
 	}{
-		{call("bash", "", "false", 0.1), toolUnknown},
-		{call("bash", "poll", "", 10), toolUnknown},
-		{call("bash", "mixed_poll", "true", 10), toolWaiting},
-		{call("bash", "mixed_poll", "", 10), toolUnknown},
-		{call("bash", "mixed_poll", "false", 10), toolWork},
-		{call("bash", "sleep", "false", 10), toolWaiting},
-		{call("bash", "poll_loop", "", 10), toolUnknown},
-		{call("bash", "sleep", "true", 10), toolWaiting},
-		{call("read", "", "true", 10), toolWaiting},
-		{call("wait", "", "", 10), toolWaiting},
-		{call("read", "", "", 10), toolUnknown},
-		{call("read", "", "", 0.1), toolWork},
-		{call("read", "poll", "false", 10), toolWaiting},
-		{call("read", "", "false", 10), toolWork},
+		{call("bash", "", "false", 0.1), "unknown_tool_kind"},
+		{call("bash", "poll", "", 10), "unknown_async"},
+		{call("bash", "mixed_poll", "true", 10), "stalled"},
+		{call("bash", "mixed_poll", "", 10), "unknown_async"},
+		{call("bash", "mixed_poll", "false", 10), "tool_work"},
+		{call("bash", "sleep", "false", 10), "poll_loop"},
+		{call("bash", "poll_loop", "", 10), "unknown_async"},
+		{call("bash", "sleep", "true", 10), "stalled"},
+		{call("read", "", "true", 10), "stalled"},
+		{call("wait", "", "", 10), "poll_loop"},
+		{call("read", "", "", 10), "unknown_async"},
+		{call("read", "", "", 0.1), "tool_work"},
+		{call("read", "poll", "false", 10), "poll_loop"},
+		{call("read", "", "false", 10), "tool_work"},
 	} {
-		if got := partOf(tc.span); got != tc.want {
-			t.Errorf("%s wait kind %q async %q over %v: part %d, want %d", tc.span.Name, tc.span.WaitKind, tc.span.Async,
+		if got := stateOf(tc.span); got != tc.want {
+			t.Errorf("%s wait kind %q async %q over %v: state %q, want %q", tc.span.Name, tc.span.WaitKind, tc.span.Async,
 				spanEnd(tc.span).Sub(tc.span.StartTime), got, tc.want)
 		}
+	}
+}
+
+func TestAStalledCallIsNeitherWorkNorWaiting(t *testing.T) {
+	long := span("A", "l1", SpanTool, "read", 0, 10)
+	long.Async = "true"
+	f := measure([]Span{long, span("A", "w1", SpanTool, "wait", 5, 15)}, activityWindow(8*time.Hour))
+	min := func(m float64) int64 { return int64(m * 60000) }
+	if f.time.StalledMs != min(10) || f.time.WaitingMs != min(5) || f.time.WorkMs != 0 || f.time.UnknownMs != 0 || f.time.ActiveMs != min(15) {
+		t.Errorf("time = %+v, want stalled 10 minutes, waiting the 5 after it, no work or unknown, 15 active", f.time)
 	}
 }
 
