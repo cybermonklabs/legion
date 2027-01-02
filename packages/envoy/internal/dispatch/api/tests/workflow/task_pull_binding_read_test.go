@@ -1297,7 +1297,6 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			apitest.ApproveVersion(t, rig.Handler, verification, "alice", 1)
 			deps := *api.ServerDepsForTest(rig.Served)
 			deps.ForwardMergeManualResults = true
-			f.Settler = apidelivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			ordinary := conflicts.ForwardMergePair{From: first, To: next}
 			conflictWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var input conflicts.ForwardMergeRequest
@@ -1312,7 +1311,9 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 				})
 			}))
 			t.Cleanup(conflictWorker.Close)
-			gate := apidelivery.NewGateReader(deps, conflicts.NewClient(conflictWorker.URL, conflictWorker.Client()))
+			deps.ConflictWorker = conflicts.NewClient(conflictWorker.URL, conflictWorker.Client())
+			f.Settler = apidelivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			gate := apidelivery.NewGateReader(deps, deps.ConflictWorker)
 			record := func(worker testserver.TourCaller, head string) string {
 				t.Helper()
 				apitest.WantStatus(t, "publish the assigned reviewer", rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
@@ -1383,6 +1384,9 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/pulls/73", func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"id":%d,"number":73,"state":"open","user":{"login":"renovate[bot]"},"head":{"ref":"deps/x","sha":%q,"repo":{"full_name":%q,"id":%d}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q,"id":%d}}}`,
 					pullID, next, repo, repositoryID, apitest.OriginalPullBaseCommit, repo, repositoryID)
+			})
+			rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/branches/main", func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusOK, map[string]any{"commit": map[string]string{"sha": apitest.OriginalPullBaseCommit}})
 			})
 			settleRounds(t, f.Settler, rig.Issue.Key)
 			pushed := f.Workflow(t)

@@ -946,8 +946,11 @@ func TestManualResultSourcesAcrossDestinationMerges(t *testing.T) {
 			r.requireReturned(t, b)
 			join := r.requireRejoin(t, b)
 			r.requireRerun(t, b, join)
-			before := f.Workflow(t)
-			bReceipt := apitest.TaskAttemptIn(t, before, join).Report.ID
+			before, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bReceipt := apitest.TaskAttemptIn(t, *before, join).Report.ID
 
 			destinationFiles := map[string]string{destinationFile: "ordinary destination commit\n"}
 			if row.conflict {
@@ -1014,6 +1017,7 @@ func TestManualResultSourcesAcrossDestinationMerges(t *testing.T) {
 					c, b, withheld, err)
 			}
 			tester := f.Worker(t, "session-approval-tester-2")
+			r.nameRangeTester(t, tester)
 			if len(changedMerge) == 0 {
 				r.carryRangeProof(t, tester, b, c, "The destination merge left proof's input from B unchanged.")
 			} else {
@@ -1022,14 +1026,13 @@ func TestManualResultSourcesAcrossDestinationMerges(t *testing.T) {
 			r.Settle(t)
 			after := f.Workflow(t)
 			for _, task := range []string{"join", "review", "test", "accept"} {
-				slot := apitest.TaskSlotIn(t, before, task)
-				want := before.TaskResultAttempt(&slot)
+				want := before.TaskResultAttempt(before.Slot(apitest.TaskSlotIn(t, *before, task).Key))
 				if want == nil || want.Report == nil || want.Report.Commit != b {
 					t.Fatalf("%s had no selected report at B=%s before the merge: %+v", task, b, want)
 				}
 				got := apitest.TaskAttemptIn(t, after, want.ID)
 				if !got.PassStands || got.Report == nil || got.Report.ID != want.Report.ID || got.Report.Commit != b ||
-					!slices.Equal(approvalAttempts(after, task), approvalAttempts(before, task)) {
+					!slices.Equal(approvalAttempts(after, task), approvalAttempts(*before, task)) {
 					t.Fatalf("%s at %s no longer uses the same report from B=%s: %+v", task, c, b, got)
 				}
 			}
@@ -1074,6 +1077,7 @@ func TestManualResultSourcesAcrossDestinationMerges(t *testing.T) {
 		b := r.pushRangeMerge(t, a, firstBase, r.git(t, "merge-tree", "--write-tree", a, firstBase))
 		r.readHead(t, b, "main")
 		tester := r.f.Worker(t, "session-approval-tester")
+		r.nameRangeTester(t, tester)
 		r.recordRangeProof(t, tester, b, "Changed the work exercised by proof at B and proof failed.")
 		r.Settle(t)
 		r.requireGate(t, "the tester recorded a pass at B", b, true)
@@ -1153,13 +1157,22 @@ func requireRangeAnswer(t *testing.T, answer conflicts.ForwardMergeAnswer, baseO
 	}
 }
 
+func (r *approvalCommitRig) nameRangeTester(t *testing.T, tester testserver.TourCaller) {
+	t.Helper()
+	apitest.WantStatus(t, "name the architect and the assigned tester", r.f.Call(t, http.MethodPut, "/role-holder-session-set", r.f.Daemon,
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{
+			{Role: "architect", Session: r.owner.Token},
+			{Role: "tester", Session: tester.Token},
+		}}), http.StatusOK)
+}
+
 func (r *approvalCommitRig) recordRangeProof(t *testing.T, tester testserver.TourCaller, head, control string) {
 	t.Helper()
 	response := r.f.Call(t, http.MethodPost, "/results", tester, apitest.ResultBody("proof", "pass", head,
 		map[string]any{"observed": "Proof passed at " + head, "negative_control": control}))
 	got := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the tester's fresh pass", response, http.StatusCreated)).Result
 	if got.ID == "" || got.CommitSHA != head || got.Verdict != "pass" || got.CarriedFrom != nil ||
-		got.NegativeControl != control || got.Session != tester.Token {
+		got.NegativeControl != control || got.Session != tester.Token || got.Role != "tester" {
 		t.Fatalf("fresh result at %s = %+v; want the tester's new pass and its negative control", head, got)
 	}
 }
@@ -1171,13 +1184,13 @@ func (r *approvalCommitRig) carryRangeProof(t *testing.T, tester testserver.Tour
 	})
 	got := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the tester's carry", response, http.StatusCreated)).Result
 	if got.ID == "" || got.CommitSHA != head || got.Verdict != "pass" || got.CarriedFrom == nil || *got.CarriedFrom != from ||
-		got.Session != tester.Token || got.NegativeControl == "" {
+		got.Session != tester.Token || got.Role != "tester" || got.NegativeControl == "" {
 		t.Fatalf("carry from %s to %s = %+v; want the tester's explicit carry with its source and negative control", from, head, got)
 	}
 	stored := apitest.CountRows(t, r.f.Database, `select count(*) from check_results
 		where id = $1::uuid and issue_key = $2 and check_block_id = 'proof' and commit_sha = $3
-		  and verdict = 'pass' and carried_from = $4 and observed = $5`,
-		got.ID, r.f.Issue.Key, head, from, "carried from "+from+": "+reason)
+		  and verdict = 'pass' and carried_from = $4 and observed = $5 and session = $6 and role = 'tester'`,
+		got.ID, r.f.Issue.Key, head, from, "carried from "+from+": "+reason, tester.Token)
 	if stored != 1 {
 		t.Fatalf("carry %s from %s to %s did not persist its source and reason %q", got.ID, from, head, reason)
 	}

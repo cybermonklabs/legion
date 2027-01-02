@@ -1772,13 +1772,19 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							t.Fatalf("the strict reads stored %d results at %s before the reviewer recorded one, want zero", n, next)
 						}
 
+						apitest.WantStatus(t, "name the architect and assigned reviewer", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+							map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{
+								{Role: "architect", Session: owner.Token},
+								{Role: "reviewer", Session: finalReviewer.Token},
+							}}), http.StatusOK)
 						const control = "Removed the runner component from the joined tree and Verification failed."
 						response := f.Call(t, http.MethodPost, "/results", finalReviewer, apitest.ResultBody(forwardManual, "pass", next,
-							map[string]any{"observed": "Both joined components passed at " + next, "negative_control": control}))
+							map[string]any{"observed": "Both joined components passed at " + next, "negative_control": control, "ran": true}))
 						pass := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "the reviewer records a new pass",
 							response, http.StatusCreated)).Result
 						if pass.ID == "" || pass.ID == originalManual || pass.CommitSHA != next || pass.Verdict != "pass" ||
-							pass.CarriedFrom != nil || pass.NegativeControl != control || pass.Session != finalReviewer.Token {
+							pass.CarriedFrom != nil || pass.NegativeControl != control || pass.Session != finalReviewer.Token ||
+							pass.Role != "reviewer" || pass.Ran == nil || !*pass.Ran {
 							t.Fatalf("the reviewer's fresh pass at %s has the wrong evidence: %+v", next, pass)
 						}
 						settleRounds(t, strictSettler, f.Issue.Key)
