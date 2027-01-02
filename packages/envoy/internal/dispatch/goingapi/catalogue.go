@@ -63,7 +63,8 @@ import (
 // attempt answered"); Picks names the body members that every write of the route sends with the
 // value given, which the person never chooses ("role": "acceptance"); and New names the path
 // value that the bar fills with a new random (version 4) uuid, for a write that makes a record
-// under an id its caller chooses.
+// under an id its caller chooses. Parts names the body members that each write one part of the
+// route's record alone in the body, each offered as a write of its own (Part).
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -99,6 +100,7 @@ type Declared struct {
 	Unfilled      map[string]string
 	Picks         map[string]any
 	New           string
+	Parts         []Part
 }
 
 // Leaves is what an Undo of the run leaves behind of a write that has no Undo: LeavesNothing says
@@ -164,6 +166,21 @@ type Arm struct {
 	Needs   []string
 	Row     string
 	Example string
+}
+
+// Part is one write of a body member that writes one part of the route's record and goes alone in
+// the body, as an issue's check_in does. The write sends Member the object whose members the person
+// fills, or null where Null says the write removes the part. Says is what the write does, as a
+// route's description opens, and Row, Example, Records and Words are as a route declares them for
+// its own write, Records and Words naming members of that object.
+type Part struct {
+	Member  string
+	Null    bool
+	Says    string
+	Row     string
+	Example string
+	Records map[string]string
+	Words   map[string]string
 }
 
 // Own is an act that only the person makes: a write that is one never runs on the bar's own
@@ -283,7 +300,8 @@ type Parameter struct {
 // Heading, Count, Words, Example, Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves,
 // Unfilled and New are as the route declares them, Records naming each read, Copied its read and
 // Same a write by the name of its operation in the catalogue, and Of a served pattern; Needs holds
-// the arm's.
+// the arm's. Within, on the write of a Part, names the body member whose object holds the members a
+// call fills, Body being that object's schema: a call sends the member alone.
 type Operation struct {
 	Name          string
 	Method        string
@@ -329,7 +347,37 @@ type Operation struct {
 	Leaves        Leaves
 	Unfilled      map[string]string
 	New           string
+	Within        string
 }
+
+// Members are the body members a call of the operation fills: those of the object its Within
+// member holds, or the whole body.
+func (o Operation) Members(body map[string]any) map[string]any {
+	if o.Within == "" {
+		return body
+	}
+	inner, _ := body[o.Within].(map[string]any)
+	return inner
+}
+
+// Member is the name that Members gives a member a row names: a row names a member inside Within
+// after it and a dot ("check_in.prompt").
+func (o Operation) Member(name string) string {
+	if o.Within == "" {
+		return name
+	}
+	inner, _ := strings.CutPrefix(name, o.Within+".")
+	return inner
+}
+
+func (o Operation) shownName(member string) string {
+	if o.Within == "" {
+		return member
+	}
+	return o.Within + "." + member
+}
+
+func (o Operation) armed() bool { return len(o.Picks) != 0 || o.Within != "" }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
 // when the route's declaration lets the bar's own judgment approve it. A route that says nothing
@@ -366,7 +414,8 @@ type Catalogue struct {
 }
 
 // New orders the operations by name and holds them in one catalogue. It refuses two operations of
-// one name, an operation whose method or pattern is empty, a member of Records that names no
+// one name, an operation whose method or pattern is empty, the write of a Part that reads, keeps an
+// issue change or picks a member, a member of Records that names no
 // read of the catalogue or sends it a query key it does not take or a path value the write has
 // not, and a Copied whose read is no read of the catalogue that the write's own path names.
 func New(operations []Operation, left []LeftOut, definitions map[string]json.RawMessage) (Catalogue, error) {
@@ -428,6 +477,8 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s copies members from a record with no read of it, or names options without their labels: %+v", operation.Name, operation.Copied)
 		case slices.Contains(slices.Collect(maps.Values(operation.Unfilled)), ""):
 			return Catalogue{}, fmt.Errorf("%s leaves members out of the writes the bar builds and gives no reason for one: %v", operation.Name, operation.Unfilled)
+		case operation.Within != "" && (!operation.Writes() || operation.Kept != "" || len(operation.Picks) != 0):
+			return Catalogue{}, fmt.Errorf("%s writes the part %s alone, and it reads, keeps an issue change or picks a member", operation.Name, operation.Within)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,
@@ -595,18 +646,22 @@ func (c Catalogue) InGroup(group string) []Operation {
 
 // Match is the operation a call of that method and path names, with the values its path
 // placeholders hold. A write whose route has arms is matched on the body member the arms pick, so
-// a body that names no arm, or one the catalogue does not offer, matches nothing.
+// a body that names no arm, or one the catalogue does not offer, matches nothing. An arm, or the
+// write of a Part, is matched before its route's own write: a body that holds the member of a Part
+// as an object is a write of that Part.
 func (c Catalogue) Match(method, path string, body map[string]any) (Operation, map[string]string, bool) {
 	taken := strings.Split(strings.TrimSuffix(path, "/"), "/")
-	for _, operation := range c.operations {
-		if !strings.EqualFold(operation.Method, method) {
-			continue
+	for _, armed := range []bool{true, false} {
+		for _, operation := range c.operations {
+			if operation.armed() != armed || !strings.EqualFold(operation.Method, method) {
+				continue
+			}
+			values, fits := pathValues(operation.Pattern, taken)
+			if !fits || !picks(operation, body) {
+				continue
+			}
+			return operation, values, true
 		}
-		values, fits := pathValues(operation.Pattern, taken)
-		if !fits || !picks(operation, body) {
-			continue
-		}
-		return operation, values, true
 	}
 	return Operation{}, nil, false
 }
@@ -623,6 +678,9 @@ func (c Catalogue) EditedDocument(method, path string) (string, bool) {
 }
 
 func picks(operation Operation, body map[string]any) bool {
+	if _, object := body[operation.Within].(map[string]any); operation.Within != "" && !object {
+		return false
+	}
 	for member, value := range operation.Picks {
 		held, named := body[member]
 		want, _ := json.Marshal(value)

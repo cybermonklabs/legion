@@ -153,7 +153,7 @@ func ReadCall(target string) (Call, error) {
 
 // Resolve matches the call to the catalogue's operation, and checks its query and its body against
 // what that operation declares: a query key sends one value, or more than one where its schema
-// takes a list. The answer names what is wrong in words Dispatch writes, never in an upstream's.
+// takes a list, and the write of a Part sends its member alone, as an object of that schema. The answer names what is wrong in words Dispatch writes, never in an upstream's.
 func (c Catalogue) Resolve(call Call) (Operation, map[string]string, error) {
 	operation, values, held := c.Match(call.Method, call.Path, call.Body)
 	if !held {
@@ -188,8 +188,16 @@ func (c Catalogue) Resolve(call Call) (Operation, map[string]string, error) {
 	if err := json.Unmarshal(operation.Body, &schema); err != nil {
 		return Operation{}, nil, fmt.Errorf("the body schema of %s does not read", operation.Name)
 	}
-	checked := make(map[string]any, len(call.Body))
-	for member, value := range call.Body {
+	if operation.Within != "" {
+		for member := range call.Body {
+			if member != operation.Within {
+				return Operation{}, nil, fmt.Errorf("%s sends %s alone, and the body also holds %s", operation.Name, operation.Within, member)
+			}
+		}
+	}
+	members := operation.Members(call.Body)
+	checked := make(map[string]any, len(members))
+	for member, value := range members {
 		checked[member] = value
 	}
 	declared, _ := c.Schema(schema)["properties"].(map[string]any)
@@ -206,7 +214,7 @@ func (c Catalogue) Resolve(call Call) (Operation, map[string]string, error) {
 		return Operation{}, nil, fmt.Errorf("%s: %s", operation.Name, why)
 	}
 	for _, member := range operation.Needs {
-		if _, named := call.Body[member]; !named {
+		if _, named := members[member]; !named {
 			return Operation{}, nil, fmt.Errorf("%s: body.%s is required", operation.Name, member)
 		}
 	}
