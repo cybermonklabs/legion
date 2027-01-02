@@ -3,16 +3,22 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -25,33 +31,46 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fakeDockerdEnv names the file a fake dockerd-rootless.sh records each of its starts in. The fake
-// is this test binary: like dockerd, it refuses a pid file that names a live process and a socket
-// path that is taken, and it answers GET /_ping with OK on its socket.
-const fakeDockerdEnv = "LEGION_LAUNCHER_TEST_FAKE_DOCKERD"
+const (
+	fakeDockerdEnv       = "LEGION_LAUNCHER_TEST_FAKE_DOCKERD"
+	dockerdCoverEnv      = "LEGION_LAUNCHER_TEST_DOCKERD_COVER"
+	dockerdCoverProbeEnv = "LEGION_LAUNCHER_TEST_DOCKERD_COVER_PROBE"
+)
 
-func init() { mainHelpers[fakeDockerdEnv] = fakeDockerd }
+func init() {
+	mainHelpers[fakeDockerdEnv] = fakeDockerd
+	mainHelpers[dockerdCoverEnv] = dockerdCover
+	mainHelpers[dockerdCoverProbeEnv] = dockerdCoverProbe
+}
 
 type fakeDockerdStart struct {
 	Args       []string `json:"args"`
 	Home       string   `json:"home"`
 	RuntimeDir string   `json:"runtimeDir"`
+	StateDir   string   `json:"stateDir"`
+	Dockerd    string   `json:"dockerd"`
+	Child      string   `json:"child"`
 	Path       string   `json:"path"`
 	PID        int      `json:"pid"`
 }
 
 func fakeDockerd() {
+	record := os.Getenv(fakeDockerdEnv)
 	dir := os.Getenv("XDG_RUNTIME_DIR")
-	line, err := json.Marshal(fakeDockerdStart{Args: os.Args[1:], Home: os.Getenv("HOME"), RuntimeDir: dir, Path: os.Getenv("PATH"), PID: os.Getpid()})
+	state := cmp.Or(os.Getenv(dockerStateVariable), filepath.Join(dir, dockerStateDirName))
+	line, err := json.Marshal(fakeDockerdStart{
+		Args: os.Args[1:], Home: os.Getenv("HOME"), RuntimeDir: dir, StateDir: state,
+		Dockerd: os.Getenv(dockerdVariable), Child: os.Getenv(dockerChildVariable), Path: os.Getenv("PATH"), PID: os.Getpid(),
+	})
 	if err != nil {
 		os.Exit(2)
 	}
-	record, err := os.OpenFile(os.Getenv(fakeDockerdEnv), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	log, err := os.OpenFile(record, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		os.Exit(2)
 	}
-	_, _ = record.Write(append(line, '\n'))
-	_ = record.Close()
+	_, _ = log.Write(append(line, '\n'))
+	_ = log.Close()
 	pidFile := filepath.Join(dir, "docker.pid")
 	if body, err := os.ReadFile(pidFile); err == nil {
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(body))); err == nil && syscall.Kill(pid, 0) == nil {
@@ -62,11 +81,19 @@ func fakeDockerd() {
 	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
 		os.Exit(4)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "dockerd-rootless"), 0o700); err != nil {
+	if err := os.MkdirAll(state, 0o700); err != nil {
 		os.Exit(4)
 	}
-	if err := os.WriteFile(filepath.Join(dir, dockerChildPID), []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+	child := os.Getpid()
+	if _, err := os.Stat(record + ".foreign"); err == nil {
+		child = os.Getppid()
+	}
+	if err := os.WriteFile(filepath.Join(state, "child_pid"), []byte(strconv.Itoa(child)), 0o644); err != nil {
 		os.Exit(4)
+	}
+	if os.Remove(record+".mute") == nil {
+		time.Sleep(time.Hour)
+		os.Exit(7)
 	}
 	listener, err := net.Listen("unix", filepath.Join(dir, dockerSocketName))
 	if err != nil {
@@ -86,8 +113,6 @@ type dockerRig struct {
 	cfg               Config
 }
 
-// newDockerRig is a fixed root whose docker directory the image made, and a fake
-// dockerd-rootless.sh that records its starts.
 func newDockerRig(t *testing.T) *dockerRig {
 	t.Helper()
 	self, err := os.Executable()
@@ -107,7 +132,7 @@ func newDockerRig(t *testing.T) *dockerRig {
 		t.Fatal(err)
 	}
 	r.mounted.Store(true)
-	r.cfg = Config{roleFixedRoot: r.root, dockerProgram: program, dockerRestartDelay: 10 * time.Millisecond,
+	r.cfg = Config{RolesDir: filepath.Join(r.root, "roles"), PodUID: "actor-1", roleFixedRoot: r.root, dockerProgram: program, dockerRestartDelay: 10 * time.Millisecond,
 		volumeMounted: func() (bool, error) { return r.mounted.Load(), nil }}
 	return r
 }
@@ -127,6 +152,14 @@ func (r *dockerRig) serve(t *testing.T) (cancel func()) {
 	}
 	t.Cleanup(cancel)
 	return cancel
+}
+
+func (r *dockerRig) startCount() int {
+	body, err := os.ReadFile(r.record)
+	if err != nil {
+		return 0
+	}
+	return strings.Count(string(body), "\n")
 }
 
 func (r *dockerRig) starts(t *testing.T) []fakeDockerdStart {
@@ -149,8 +182,13 @@ func (r *dockerRig) starts(t *testing.T) []fakeDockerdStart {
 	return starts
 }
 
-// served waits until the log says dockerd serves its socket count times, and checks that the
-// socket answers.
+func (r *dockerRig) said(t *testing.T, want string) {
+	t.Helper()
+	if !testwait.Holds(waitBound(t), 10*time.Millisecond, func() bool { return strings.Contains(r.log.String(), want) }) {
+		t.Fatalf("the launcher's log does not say %q; the log:\n%s", want, r.log.String())
+	}
+}
+
 func (r *dockerRig) served(t *testing.T, count int) {
 	t.Helper()
 	want := "launcher: docker: serving at " + filepath.Join(r.dir, dockerSocketName)
@@ -168,18 +206,28 @@ func (r *dockerRig) served(t *testing.T, count int) {
 	}
 }
 
-// dockerd starts only once the issue volume is mounted, and then with its data root on that volume,
-// the image's daemon.json, HOME the image's home and XDG_RUNTIME_DIR the docker directory, where its
-// socket lies. The control is the wait itself: while the volume is not mounted no dockerd starts.
+func touch(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dockerd starts only once the issue volume is mounted, and then through dockerd-rootless.sh, whose
+// child runs this binary's dockerd subcommand (DOCKERD) over the cover every role's namespace is
+// built over, then dockerd with its data root on that volume and the image's daemon.json; HOME is
+// the image's home, XDG_RUNTIME_DIR the docker directory, and rootlesskit's state is there too.
+// The control is the wait itself: while the volume is not mounted no dockerd starts.
 func TestTheActorsDockerdStartsWithItsDataRootOnTheIssueVolumeOnceItIsMounted(t *testing.T) {
 	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := newDockerRig(t)
 	r.mounted.Store(false)
 	r.serve(t)
-	waiting := "launcher: docker: dockerd waits until the issue volume is mounted at " + VolumeRoot
-	if !testwait.Holds(waitBound(t), 10*time.Millisecond, func() bool { return strings.Contains(r.log.String(), waiting) }) {
-		t.Fatalf("the launcher's log does not say %q; the log:\n%s", waiting, r.log.String())
-	}
+	r.said(t, "launcher: docker: dockerd waits until the issue volume is mounted at "+VolumeRoot)
 	time.Sleep(2 * dockerVolumePoll)
 	if starts := r.starts(t); len(starts) != 0 {
 		t.Fatalf("dockerd started %d times before the issue volume was mounted: %+v", len(starts), starts)
@@ -191,19 +239,27 @@ func TestTheActorsDockerdStartsWithItsDataRootOnTheIssueVolumeOnceItIsMounted(t 
 		t.Fatalf("dockerd started %d times, want once: %+v", len(starts), starts)
 	}
 	start := starts[0]
-	if want := []string{"--config-file", "/home/legion/.config/docker/daemon.json", "--data-root", "/legion/.docker"}; !slices.Equal(start.Args, want) {
-		t.Errorf("dockerd-rootless.sh ran with %q, want %q", start.Args, want)
+	dockerd := []string{"--", "--config-file", "/usr/share/legion/docker/daemon.json", "--data-root", "/legion/.docker"}
+	if len(start.Args) < 2+len(dockerd) || !slices.Equal(start.Args[:2], []string{"launcher", "dockerd"}) || !slices.Equal(start.Args[len(start.Args)-len(dockerd):], dockerd) {
+		t.Fatalf("dockerd-rootless.sh ran with %q, want launcher dockerd, the cover's flags and then %q", start.Args, dockerd)
 	}
-	if !strings.HasPrefix(DockerDataRoot, VolumeRoot+"/") {
-		t.Errorf("the data root %s is not on the issue volume %s", DockerDataRoot, VolumeRoot)
+	flags := flag.NewFlagSet("launcher "+DockerdSubcommand, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	read := RoleCoverFlags(flags)
+	if err := flags.Parse(start.Args[2 : len(start.Args)-len(dockerd)]); err != nil || flags.NArg() != 0 {
+		t.Fatalf("the cover's flags %q are refused or leave %q: %v", start.Args[2:len(start.Args)-len(dockerd)], flags.Args(), err)
 	}
-	if start.Home != Home || start.RuntimeDir != r.dir || !strings.HasSuffix(start.Path, ":/usr/sbin:/sbin") {
-		t.Errorf("dockerd-rootless.sh ran with HOME=%q XDG_RUNTIME_DIR=%q PATH=%q, want HOME=%s, XDG_RUNTIME_DIR=%s and a PATH that ends in /usr/sbin:/sbin",
-			start.Home, start.RuntimeDir, start.Path, Home, r.dir)
+	if got, roles := read(), r.cfg.cover(); got != roles {
+		t.Errorf("dockerd's start covers %+v, want the cover every role's namespace is built over, %+v", got, roles)
 	}
-	if want := "rootlesskit's child " + strconv.Itoa(start.PID) + " is in no user namespace of its own"; !strings.Contains(r.log.String(), want) {
-		t.Errorf("the launcher's log does not say %q: it would end its own user namespace with dockerd; the log:\n%s", want, r.log.String())
+	if start.Dockerd != self || start.Child != "" {
+		t.Errorf("dockerd-rootless.sh ran with DOCKERD=%q and %s=%q, want DOCKERD this binary %s and no child marker", start.Dockerd, dockerChildVariable, start.Child, self)
 	}
+	if start.Home != Home || start.RuntimeDir != r.dir || start.StateDir != filepath.Join(r.dir, "dockerd-rootless") || !strings.HasSuffix(start.Path, ":/usr/sbin:/sbin") {
+		t.Errorf("dockerd-rootless.sh ran with HOME=%q XDG_RUNTIME_DIR=%q rootlesskit's state %q PATH=%q, want HOME=%s, XDG_RUNTIME_DIR=%s, the state under it and a PATH that ends in /usr/sbin:/sbin",
+			start.Home, start.RuntimeDir, start.StateDir, start.Path, Home, r.dir)
+	}
+	r.said(t, "rootlesskit's child "+strconv.Itoa(start.PID)+" is in no user namespace of its own")
 }
 
 // After a cold start the docker directory still holds what the last activation's dockerd left: a
@@ -245,6 +301,107 @@ func TestTheActorsDockerdStartsAgainAfterAColdStartAndWhenItEnds(t *testing.T) {
 	}
 }
 
+// A dockerd that lives and never answers would keep Docker from every role until the actor stops:
+// at the readiness bound the launcher ends it, and starts another, which serves. The fake's first
+// start writes its pid file and rootlesskit's child and opens no socket.
+func TestTheLauncherEndsADockerdThatNeverAnswersAndStartsAnother(t *testing.T) {
+	t.Parallel()
+	r := newDockerRig(t)
+	r.cfg.dockerReadyBound = 300 * time.Millisecond
+	touch(t, r.record+".mute")
+	r.serve(t)
+	r.served(t, 1)
+	sock := filepath.Join(r.dir, dockerSocketName)
+	for _, want := range []string{"launcher: docker: dockerd does not answer at " + sock + ": no answer within 300ms", "; the launcher ends it", "launcher: docker: dockerd ended (signal: terminated) after "} {
+		if !strings.Contains(r.log.String(), want) {
+			t.Errorf("the launcher's log does not say %q; the log:\n%s", want, r.log.String())
+		}
+	}
+	if starts := r.starts(t); len(starts) != 2 {
+		t.Errorf("dockerd started %d times, want the mute one and then one that serves: %+v", len(starts), starts)
+	}
+}
+
+// What an earlier dockerd left in the docker directory and the launcher cannot remove would turn
+// the next dockerd away, or name the last one's child for this one's: no dockerd starts while it is
+// there. Once it can be removed, dockerd starts and serves.
+func TestTheLauncherStartsNoDockerdWhileWhatAnEarlierOneLeftCannotBeCleared(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a file from a directory whose mode forbids it")
+	}
+	r := newDockerRig(t)
+	stuck := filepath.Join(r.dir, "stuck")
+	if err := os.Mkdir(stuck, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(stuck, "left"))
+	if err := os.Chmod(stuck, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stuck, 0o700) })
+	r.serve(t)
+	r.said(t, "launcher: docker: dockerd did not start: ")
+	if n := r.startCount(); n != 0 {
+		t.Fatalf("dockerd started %d times while what an earlier one left could not be cleared; the log:\n%s", n, r.log.String())
+	}
+	if err := os.Chmod(stuck, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.served(t, 1)
+}
+
+// rootlesskit's child_pid lies in the docker directory, which every role can write: the launcher
+// holds the user namespace of the process it names only when that process is rootlesskit's own
+// child. The fake names its parent, the launcher, which is no child of rootlesskit.
+func TestTheLauncherHoldsNoNamespaceOfAProcessThatIsNoChildOfRootlesskit(t *testing.T) {
+	t.Parallel()
+	r := newDockerRig(t)
+	touch(t, r.record+".foreign")
+	r.serve(t)
+	r.served(t, 1)
+	starts := r.starts(t)
+	r.said(t, fmt.Sprintf("rootlesskit's child %d is no child of rootlesskit %d", os.Getpid(), starts[0].PID))
+}
+
+// The launcher holds rootlesskit's user namespace while dockerd still lives, even one that never
+// answers, and starts no dockerd until what the last one left there is ended: it tries the end
+// again until it succeeds. The hold refuses a process that no longer lives, as the namespace file
+// of one does, so only a hold taken before the mute dockerd was ended has anything to end.
+func TestNoDockerdStartsUntilWhatTheLastOneLeftIsEnded(t *testing.T) {
+	t.Parallel()
+	r := newDockerRig(t)
+	r.cfg.dockerReadyBound = 300 * time.Millisecond
+	touch(t, r.record+".mute")
+	held := filepath.Join(t.TempDir(), "user")
+	touch(t, held)
+	r.cfg.dockerHoldNamespace = func(pid int) (*os.File, error) {
+		if err := syscall.Kill(pid, 0); err != nil {
+			return nil, fmt.Errorf("process %d: %w", pid, err)
+		}
+		return os.Open(held)
+	}
+	var mu sync.Mutex
+	var startsAtEnd []int
+	r.cfg.dockerEndNamespace = func(*os.File) error {
+		mu.Lock()
+		defer mu.Unlock()
+		startsAtEnd = append(startsAtEnd, r.startCount())
+		if len(startsAtEnd) == 1 {
+			return errors.New("a planted survivor")
+		}
+		return nil
+	}
+	r.serve(t)
+	r.served(t, 1)
+	r.said(t, `launcher: docker: what dockerd left still runs ("a planted survivor"); no dockerd starts until it is ended`)
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(startsAtEnd, []int{1, 1}) {
+		t.Errorf("the launcher ended what dockerd left with %v dockerd starts at each try, want two tries, both before the second start; the log:\n%s", startsAtEnd, r.log.String())
+	}
+}
+
 // A worker image with no Docker layers has no dockerd-rootless.sh: the launcher says so and serves
 // no dockerd, and its loop ends at once. An image with no docker directory is refused the same way.
 func TestALauncherServesNoDockerdWhereTheImageHasNone(t *testing.T) {
@@ -280,20 +437,24 @@ func TestALauncherServesNoDockerdWhereTheImageHasNone(t *testing.T) {
 
 // Every role of a launcher run with --docker is told the one socket, under the fixed root that no
 // role's cover replaces or hides, and in the actor's network namespace, which no role leaves: each
-// role reaches the same dockerd and the ports of the others' containers. A role of a launcher run
-// without it is told no Docker host, whatever its start command carried.
+// role reaches the same dockerd and the ports of the others' containers. A Docker CLI context its
+// start command carried, which the CLI takes over DOCKER_HOST, is dropped. A role of a launcher run
+// without it keeps the Docker host and context its start command carried.
 func TestEveryRoleIsToldTheActorsDockerSocket(t *testing.T) {
 	t.Parallel()
-	carried := []string{"PATH=/usr/bin", DockerHostVariable + "=tcp://elsewhere:2375"}
+	carried := []string{"PATH=/usr/bin", DockerHostVariable + "=tcp://elsewhere:2375", "DOCKER_CONTEXT=elsewhere"}
 	served := dockerEnv(slices.Clone(carried), true, FixedRoot)
 	if got, want := shimwire.EnvValue(served, DockerHostVariable), "unix:///var/run/legion/docker/docker.sock"; got != want {
 		t.Errorf("a role of a launcher serving dockerd is told %s=%q, want %q", DockerHostVariable, got, want)
 	}
+	if slices.ContainsFunc(served, func(entry string) bool { return strings.HasPrefix(entry, "DOCKER_CONTEXT=") }) {
+		t.Errorf("a role of a launcher serving dockerd keeps DOCKER_CONTEXT, which the Docker CLI takes over %s: %v", DockerHostVariable, served)
+	}
 	if got := shimwire.EnvValue(served, "PATH"); got != "/usr/bin" {
 		t.Errorf("the environment lost PATH (%q)", got)
 	}
-	if none := dockerEnv(slices.Clone(carried), false, FixedRoot); slices.ContainsFunc(none, func(entry string) bool { return strings.HasPrefix(entry, DockerHostVariable+"=") }) {
-		t.Errorf("a role of a launcher serving no dockerd is told %v, want no %s", none, DockerHostVariable)
+	if none := dockerEnv(slices.Clone(carried), false, FixedRoot); !slices.Equal(none, carried) {
+		t.Errorf("a role of a launcher serving no dockerd is told %v, want what its start command carried, %v", none, carried)
 	}
 	if DockerDir != "/var/run/legion/docker" {
 		t.Errorf("DockerDir = %s, want the image's /var/run/legion/docker", DockerDir)
@@ -317,7 +478,138 @@ func TestEveryRoleIsToldTheActorsDockerSocket(t *testing.T) {
 		t.Errorf("a generation of a launcher run with --docker ran with %s=%q, want the actor's socket", DockerHostVariable, got)
 	}
 	off := newSessionRig(t, Config{})
-	if got := off.told(1, "${"+DockerHostVariable+"-unset}", carried, ""); got != "unset" {
-		t.Errorf("a generation of a launcher run without --docker ran with %s=%q, want no such variable", DockerHostVariable, got)
+	if got := off.told(1, "${"+DockerHostVariable+"-unset}", carried, ""); got != "tcp://elsewhere:2375" {
+		t.Errorf("a generation of a launcher run without --docker ran with %s=%q, want the one its start command carried", DockerHostVariable, got)
+	}
+}
+
+type dockerdCoverPlan struct {
+	Cover     RoleCover
+	System    string
+	Argv      []string
+	Report    string
+	Baits     []string
+	Workspace string
+}
+
+type dockerdCoverReport struct {
+	Args      []string `json:"args"`
+	Read      []string `json:"read"`
+	Workspace string   `json:"workspace"`
+}
+
+func dockerdCover() {
+	var plan dockerdCoverPlan
+	if err := json.Unmarshal([]byte(os.Getenv(dockerdCoverEnv)), &plan); err != nil {
+		fmt.Println("dockerd cover:", err)
+		os.Exit(1)
+	}
+	plan.Cover.systemRoot = plan.System
+	fmt.Println(Dockerd(plan.Cover, plan.Argv))
+	os.Exit(1)
+}
+
+func dockerdCoverProbe() {
+	var plan dockerdCoverPlan
+	if err := json.Unmarshal([]byte(os.Getenv(dockerdCoverProbeEnv)), &plan); err != nil {
+		fmt.Println("dockerd cover probe:", err)
+		os.Exit(1)
+	}
+	report := dockerdCoverReport{Args: os.Args[1:]}
+	for _, bait := range plan.Baits {
+		if _, err := os.ReadFile(bait); err == nil {
+			report.Read = append(report.Read, bait)
+		}
+	}
+	if body, err := os.ReadFile(plan.Workspace); err == nil {
+		report.Workspace = string(body)
+	}
+	encoded, err := json.Marshal(report)
+	if err == nil {
+		err = os.WriteFile(plan.Report, encoded, 0o600)
+	}
+	if err != nil {
+		fmt.Println("dockerd cover probe:", err)
+		os.Exit(1)
+	}
+}
+
+// dockerd-rootless.sh's child runs this binary's dockerd subcommand, which covers what every role's
+// cover replaces before it execs dockerd, in the mount namespace whose view dockerd, containerd and
+// every container's bind mounts take. A stand-in dockerd, started as rootlesskit's child is, in a
+// user and mount namespace of its own, reads no bait under any of those paths save the container's
+// /proc, which a role of a microVM sees too; it reads the workspace and gets dockerd's arguments.
+// The control is the launcher's own view, where every bait still reads.
+func TestDockerdSeesNothingThatEveryRolesCoverHides(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := namespaceScratch(t, "")
+	cover := coverUnder(t, dir)
+	system := filepath.Join(dir, "system")
+	useRoleSystemRoot(t, &cover, system)
+	plan := dockerdCoverPlan{
+		Cover:     cover,
+		System:    system,
+		Argv:      []string{"--config-file", DockerConfigFile, "--data-root", DockerDataRoot},
+		Report:    filepath.Join(t.TempDir(), "report.json"),
+		Workspace: filepath.Join(dir, "workspaces", "acme", "widgets", "marker"),
+	}
+	planted := plantReplacedBait(t, cover, system, time.Now())
+	proc := filepath.Join(plan.System, "proc")
+	var seen []string
+	for what, baits := range planted {
+		for _, bait := range baits {
+			if body, err := os.ReadFile(bait.path); err != nil || string(body) != bait.content {
+				t.Fatalf("control: the launcher reads %s (%s) as %q, %v; want %q", bait.path, what, body, err, bait.content)
+			}
+			plan.Baits = append(plan.Baits, bait.path)
+			if !strings.HasPrefix(bait.path, proc+"/") {
+				seen = append(seen, bait.path)
+			}
+		}
+	}
+	mkdirFixture(t, filepath.Dir(plan.Workspace))
+	if err := os.WriteFile(plan.Workspace, []byte("workspace"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\nunset " + dockerdCoverEnv + "\n" + dockerdCoverProbeEnv + "=" + shellprefix.Literal(string(encoded)) + " exec " + shellprefix.Literal(self) + " \"$@\"\n"
+	if err := testexec.WriteFile(filepath.Join(bin, "dockerd"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.CommandContext(testwait.Context(t), self)
+	helper.Env = append(os.Environ(), dockerdCoverEnv+"="+string(encoded), dockerChildVariable+"=1", "PATH="+bin+":"+os.Getenv("PATH"))
+	helper.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+	}
+	if out, err := helper.CombinedOutput(); err != nil {
+		t.Fatalf("dockerd's start in a namespace of its own: %v: %s", err, out)
+	}
+	body, err := os.ReadFile(plan.Report)
+	if err != nil {
+		t.Fatalf("the stand-in dockerd wrote no report: %v", err)
+	}
+	var report dockerdCoverReport
+	if err := json.Unmarshal(body, &report); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(report.Args, plan.Argv) {
+		t.Errorf("dockerd ran with %q, want %q", report.Args, plan.Argv)
+	}
+	if report.Workspace != "workspace" {
+		t.Errorf("dockerd reads the workspace's marker as %q, want it readable: a bind mount of the workspace would show a container nothing", report.Workspace)
+	}
+	if read := slices.DeleteFunc(slices.Clone(report.Read), func(path string) bool { return strings.HasPrefix(path, proc+"/") }); len(read) != 0 {
+		t.Errorf("dockerd reads %d of the %d baits that every role's cover hides: %q", len(read), len(seen), read)
 	}
 }

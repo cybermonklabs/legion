@@ -1,0 +1,5 @@
+kind: Added
+body: '`legion launcher --actor --docker` serves every role of an issue actor one rootless dockerd, at `DOCKER_HOST=unix:///var/run/legion/docker/docker.sock`, with its data root `/legion/.docker` on the issue volume, so images and containers outlive a cold start. dockerd starts once the volume is mounted, again at each cold start and whenever it ends, and sees nothing that every role''s cover hides. `runtime.actors.egress.registries` names the image registries that dockerd pulls from.'
+time: 2027-01-02T05:56:25Z
+custom:
+    Issue: INFRA-9380

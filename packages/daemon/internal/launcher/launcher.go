@@ -129,6 +129,9 @@ type Config struct {
 	testPG                                               testPGConfig
 	dockerProgram                                        string
 	dockerRestartDelay                                   time.Duration
+	dockerReadyBound                                     time.Duration
+	dockerHoldNamespace                                  func(pid int) (*os.File, error)
+	dockerEndNamespace                                   func(user *os.File) error
 }
 
 func (c Config) cover() RoleCover {

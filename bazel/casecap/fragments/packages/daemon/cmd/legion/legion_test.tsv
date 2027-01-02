@@ -453,6 +453,7 @@
 ["TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt"]	300
 ["TestTheLauncherCommandWritesNoURLCredentials"]	300
 ["TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads"]	300
+["TestTheLaunchersCommandLineForItsDockerdIsOneDockerdReads"]	300
 ["TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads"]	300
 ["TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads"]	300
 ["TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads"]	300

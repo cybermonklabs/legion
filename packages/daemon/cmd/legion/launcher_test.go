@@ -409,6 +409,38 @@ func TestTheLaunchersDockerFlagIsAnActorsAlone(t *testing.T) {
 	}
 }
 
+// The launcher's command line for dockerd-rootless.sh, which rootlesskit's child hands on to this
+// binary, is one that legion launcher dockerd reads: every flag of the cover and dockerd's own
+// arguments after --. Read by hand, it is refused, since it runs only in rootlesskit's child; a
+// cover with a relative path is refused first.
+func TestTheLaunchersCommandLineForItsDockerdIsOneDockerdReads(t *testing.T) {
+	t.Parallel()
+	cover := launcher.RoleCover{
+		RolesDir: "/var/run/legion/roles", Home: "/home/legion", HomeMounts: "/var/run/legion/home",
+		FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp", HomeLayers: "/legion/.role-homes/actor-1",
+	}
+	relative := cover
+	relative.RolesDir = "roles"
+	for _, tc := range []struct {
+		name, says string
+		cover      launcher.RoleCover
+	}{
+		{"the launcher's own command line", "dockerd: runs only in rootlesskit's child", cover},
+		{"a relative roles directory", `dockerd: roles directory "roles" is not absolute`, relative},
+	} {
+		argv := launcher.DockerdArgv(tc.cover)
+		dockerd := []string{"--", "--config-file", launcher.DockerConfigFile, "--data-root", launcher.DockerDataRoot}
+		if len(argv) < 2+len(dockerd) || argv[0] != "launcher" || argv[1] != launcher.DockerdSubcommand || !slices.Equal(argv[len(argv)-len(dockerd):], dockerd) {
+			t.Fatalf("the launcher runs dockerd-rootless.sh with %q, want this binary's launcher %s, the cover and then %q", argv, launcher.DockerdSubcommand, dockerd)
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), append([]string{"legion"}, argv...), &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), tc.says) || stdout.Len() != 0 {
+			t.Errorf("%s (%q): exit %d, stdout %q, stderr %q; want exit 1, %q and nothing on stdout", tc.name, argv, code, stdout.String(), stderr.String(), tc.says)
+		}
+	}
+}
+
 func TestTheLauncherAdoptsOrphansOnlyWhenItsCommandLineSaysSo(t *testing.T) {
 	t.Parallel()
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")

@@ -770,7 +770,7 @@ var nestedKeys = []memberGroup{
 		{Name: "grade_endpoints", Default: "`[]`", RequiredBy: "no",
 			Description: "The control-plane endpoints of the grade clusters' Kubernetes APIs: inspected."},
 		{Name: "registries", Default: "`[]`", RequiredBy: "no",
-			Description: "The image registries the dockerd of a Docker project's actor pulls from, each `host[:port]`, with any host that serves the registry's layers: passed through."},
+			Description: "The image registries the dockerd of a Docker project's actor pulls from, each `host[:port]`, with any host that serves the registry's tokens or layers, such as Docker Hub's `auth.docker.io`: passed through."},
 	}},
 	{Path: kubernetesKey, Members: []member{
 		{Name: "namespace", Default: "none: a block that names no namespace is refused", RequiredBy: "yes",

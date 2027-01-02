@@ -1163,6 +1163,8 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 	return nil
 }
 
+func containDockerd(cover RoleCover) error { return containCovered(cover, procContainer, false) }
+
 func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home string, release func(), err error) {
 	reviews, _ := workspace.ReviewRootOf(dir)
 	if err := containEveryRoleCover(cover, reviews, microVM); err != nil {

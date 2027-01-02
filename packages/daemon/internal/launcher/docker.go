@@ -11,8 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -28,23 +30,31 @@ const (
 		", with its data root " + DockerDataRoot + " on the issue volume once that volume is mounted, again at each cold start and whenever it ends; each role reaches it at " +
 		DockerHostVariable + "=unix://" + DockerDir + "/" + dockerSocketName
 
+	// DockerdSubcommand is dockerd's start in rootlesskit's child, which dockerd-rootless.sh runs as
+	// DOCKERD: it covers what every role's cover hides, so that no bind mount shows a container what
+	// no role sees, and then execs dockerd.
+	DockerdSubcommand = "dockerd"
 	// DockerDir is dockerd's XDG_RUNTIME_DIR, which holds the socket every role reaches. The
 	// worker image makes it, the launcher's user's alone.
 	DockerDir = FixedRoot + "/" + dockerDirName
 	// DockerDataRoot is dockerd's data root, on the issue volume.
 	DockerDataRoot = VolumeRoot + "/.docker"
-	// DockerConfigFile is the worker image's daemon.json, which names no data root.
-	DockerConfigFile   = Home + "/.config/docker/daemon.json"
+	// DockerConfigFile is the worker image's daemon.json, which names no data root. It lies outside
+	// the home, which dockerd's cover hides.
+	DockerConfigFile   = "/usr/share/legion/docker/daemon.json"
 	DockerHostVariable = "DOCKER_HOST"
 )
 
 const (
-	dockerDirName    = "docker"
-	dockerSocketName = "docker.sock"
-	dockerProgram    = "dockerd-rootless.sh"
-	// dockerChildPID is where rootlesskit writes the PID of its child, dockerd, in rootlesskit's
-	// user namespace (the state directory dockerd-rootless.sh gives it).
-	dockerChildPID = "dockerd-rootless/child_pid"
+	dockerDirName         = "docker"
+	dockerSocketName      = "docker.sock"
+	dockerProgram         = "dockerd-rootless.sh"
+	dockerStateDirName    = "dockerd-rootless"
+	dockerStateVariable   = "DOCKERD_ROOTLESS_ROOTLESSKIT_STATE_DIR"
+	dockerChildPID        = dockerStateDirName + "/child_pid"
+	dockerContextVariable = "DOCKER_CONTEXT"
+	dockerdVariable       = "DOCKERD"
+	dockerChildVariable   = "_DOCKERD_ROOTLESS_CHILD"
 
 	dockerVolumePoll   = time.Second
 	dockerReadyBound   = 2 * time.Minute
@@ -54,24 +64,46 @@ const (
 	dockerSteadyRun    = 15 * time.Minute
 )
 
+var errDockerChildUnknown = errors.New("rootlesskit's child is unknown")
+
 func (c Config) dockerDir() string { return filepath.Join(c.fixedRoot(), dockerDirName) }
 
 func dockerSocket(dir string) string { return filepath.Join(dir, dockerSocketName) }
 
-// dockerEnv tells a role where the launcher's dockerd listens, and tells a role of a launcher that
-// serves none no Docker host at all.
 func dockerEnv(env []string, serves bool, fixedRoot string) []string {
 	if !serves {
-		return shimwire.WithoutEnv(env, DockerHostVariable)
+		return env
 	}
+	env = shimwire.WithoutEnv(env, DockerHostVariable, dockerContextVariable)
 	return mergeEnv(env, []string{DockerHostVariable + "=unix://" + dockerSocket(filepath.Join(fixedRoot, dockerDirName))})
 }
 
-// serveDocker runs dockerd for the launcher's life: it waits until the issue volume is mounted, then
-// starts dockerd-rootless.sh, and starts it again with a growing delay whenever it ends. Each start
-// first clears what an earlier dockerd left in its runtime directory: after a cold start the pid
-// file of the last activation can name a live process of this one, which dockerd takes for itself
-// still running.
+// DockerdArgv is what the launcher gives dockerd-rootless.sh, which rootlesskit's child passes on to
+// this binary (DOCKERD): the launcher's dockerd subcommand over cover, then dockerd's own arguments.
+func DockerdArgv(cover RoleCover) []string {
+	return slices.Concat([]string{"launcher", DockerdSubcommand}, cover.flags(), []string{"--", "--config-file", DockerConfigFile, "--data-root", DockerDataRoot})
+}
+
+// Dockerd runs in rootlesskit's child, whose mount namespace dockerd, containerd and every container
+// inherit: it covers there what every role's cover hides, and then execs dockerd with argv. It
+// returns only when it cannot.
+func Dockerd(cover RoleCover, argv []string) error {
+	if err := cover.validate(DockerdSubcommand); err != nil {
+		return err
+	}
+	if os.Getenv(dockerChildVariable) != "1" {
+		return fmt.Errorf("%s: runs only in rootlesskit's child, which dockerd-rootless.sh starts for the launcher with %s=1", DockerdSubcommand, dockerChildVariable)
+	}
+	program, err := exec.LookPath("dockerd")
+	if err != nil {
+		return fmt.Errorf("%s: no dockerd on PATH (%s)", DockerdSubcommand, os.Getenv("PATH"))
+	}
+	if err := containDockerd(cover); err != nil {
+		return fmt.Errorf("%s: cover what every role's cover hides: %w", DockerdSubcommand, err)
+	}
+	return syscall.Exec(program, append([]string{program}, argv...), os.Environ())
+}
+
 func serveDocker(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
 	dir := cfg.dockerDir()
@@ -86,10 +118,7 @@ func serveDocker(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard)
 		close(done)
 		return done
 	}
-	delay := cfg.dockerRestartDelay
-	if delay == 0 {
-		delay = dockerRestartDelay
-	}
+	delay := cmp.Or(cfg.dockerRestartDelay, dockerRestartDelay)
 	go func() {
 		defer close(done)
 		if !awaitIssueVolume(ctx, cfg, log) {
@@ -98,7 +127,7 @@ func serveDocker(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard)
 		wait := delay
 		for {
 			began := time.Now()
-			ended := runDockerd(ctx, cfg, program, dir, log, guard)
+			ended := runDockerd(ctx, cfg, program, dir, delay, log, guard)
 			if ctx.Err() != nil {
 				return
 			}
@@ -118,9 +147,6 @@ func serveDocker(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard)
 	return done
 }
 
-// awaitIssueVolume waits until the issue volume is mounted at VolumeRoot, so that dockerd never
-// writes its data root into the image's own directory there. It is false when the launcher stops
-// first.
 func awaitIssueVolume(ctx context.Context, cfg Config, log *roleLog) bool {
 	mounted := cfg.volumeMounted
 	if mounted == nil {
@@ -148,8 +174,6 @@ func awaitIssueVolume(ctx context.Context, cfg Config, log *roleLog) bool {
 	}
 }
 
-// clearDockerDir removes what is in dir and keeps dir, which the image made. It names what it
-// removed.
 func clearDockerDir(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -167,15 +191,21 @@ func clearDockerDir(dir string) ([]string, error) {
 	return cleared, failed
 }
 
-func runDockerd(ctx context.Context, cfg Config, program, dir string, log *roleLog, guard *pidGuard) string {
-	if cleared, err := clearDockerDir(dir); err != nil {
-		log.linef("launcher: docker: %v", err)
-	} else if len(cleared) != 0 {
+func runDockerd(ctx context.Context, cfg Config, program, dir string, delay time.Duration, log *roleLog, guard *pidGuard) string {
+	cleared, err := clearDockerDir(dir)
+	if err != nil {
+		return fmt.Sprintf("did not start: %v", err)
+	}
+	if len(cleared) != 0 {
 		log.linef("launcher: docker: cleared %s, which an earlier dockerd left in %s", strings.Join(cleared, ", "), dir)
 	}
-	cmd := exec.CommandContext(ctx, program, "--config-file", DockerConfigFile, "--data-root", DockerDataRoot)
-	// iptables and sysctl, which rootlesskit and dockerd run, are in /usr/sbin and /sbin.
-	cmd.Env = mergeEnv(os.Environ(), []string{"HOME=" + Home, "XDG_RUNTIME_DIR=" + dir, "PATH=" + os.Getenv("PATH") + ":/usr/sbin:/sbin"})
+	self, err := os.Executable()
+	if err != nil {
+		return fmt.Sprintf("did not start: find this binary, which covers dockerd's view: %v", err)
+	}
+	cmd := exec.CommandContext(ctx, program, DockerdArgv(cfg.cover())...)
+	cmd.Env = mergeEnv(shimwire.WithoutEnv(os.Environ(), dockerChildVariable), []string{"HOME=" + Home, "XDG_RUNTIME_DIR=" + dir,
+		dockerStateVariable + "=" + filepath.Join(dir, dockerStateDirName), dockerdVariable + "=" + self, "PATH=" + os.Getenv("PATH") + ":/usr/sbin:/sbin"})
 	_, output := log.writers("dockerd")
 	cmd.Stdout, cmd.Stderr = output, output
 	procgroup.Configure(cmd)
@@ -188,14 +218,34 @@ func runDockerd(ctx context.Context, cfg Config, program, dir string, log *roleL
 		waited = cmd.Wait()
 		close(exited)
 	}()
-	sock := dockerSocket(dir)
+	hold := cfg.dockerHoldNamespace
+	if hold == nil {
+		hold = holdRoleNamespace
+	}
 	var user *os.File
-	switch err := awaitDockerPing(ctx, exited, sock); {
+	unheld := errDockerChildUnknown
+	look := func() {
+		if user == nil && errors.Is(unheld, errDockerChildUnknown) {
+			user, unheld = holdDockerNamespace(dir, cmd.Process.Pid, hold)
+		}
+	}
+	sock := dockerSocket(dir)
+	switch err := awaitDockerPing(ctx, exited, sock, cmp.Or(cfg.dockerReadyBound, dockerReadyBound), look); {
 	case err == nil:
 		log.linef("launcher: docker: serving at %s", sock)
-		user = holdDockerNamespace(dir, log)
-	case ctx.Err() == nil:
-		log.linef("launcher: docker: dockerd does not answer at %s: %v", sock, err)
+	case ctx.Err() != nil:
+	default:
+		select {
+		case <-exited:
+			log.linef("launcher: docker: dockerd does not answer at %s: %v", sock, err)
+		default:
+			log.linef("launcher: docker: dockerd does not answer at %s: %v; the launcher ends it", sock, err)
+			_ = cmd.Cancel()
+		}
+	}
+	look()
+	if user == nil && ctx.Err() == nil {
+		log.linef("launcher: docker: what dockerd leaves when it ends is not ended: %v", unheld)
 	}
 	<-exited
 	guard.done(cmd.Process.Pid)
@@ -208,22 +258,40 @@ func runDockerd(ctx context.Context, cfg Config, program, dir string, log *roleL
 	}
 	if user != nil {
 		defer func() { _ = user.Close() }()
-		if err := guard.endNamespace(user); err != nil {
-			ended += fmt.Sprintf(", and left processes the launcher could not end (%q)", err.Error())
+		end := cfg.dockerEndNamespace
+		if end == nil {
+			end = guard.endNamespace
 		}
+		endDockerNamespace(ctx, end, user, delay, log)
 	}
 	return ended
 }
 
-// awaitDockerPing waits until dockerd answers GET /_ping on sock, for at most dockerReadyBound.
-func awaitDockerPing(ctx context.Context, exited <-chan struct{}, sock string) error {
+func endDockerNamespace(ctx context.Context, end func(*os.File) error, user *os.File, delay time.Duration, log *roleLog) {
+	wait := delay
+	for {
+		err := end(user)
+		if err == nil {
+			return
+		}
+		log.linef("launcher: docker: what dockerd left still runs (%q); no dockerd starts until it is ended, and the launcher tries again in %s", err.Error(), wait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, dockerRestartMax)
+	}
+}
+
+func awaitDockerPing(ctx context.Context, exited <-chan struct{}, sock string, bound time.Duration, look func()) error {
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 		},
 	}}
 	defer client.CloseIdleConnections()
-	bound := time.After(dockerReadyBound)
+	deadline := time.After(bound)
 	last := errors.New("no answer yet")
 	for {
 		if answer, err := dockerPing(ctx, client); err == nil && answer == "OK" {
@@ -233,13 +301,14 @@ func awaitDockerPing(ctx context.Context, exited <-chan struct{}, sock string) e
 		} else {
 			last = fmt.Errorf("GET /_ping answered %q", answer)
 		}
+		look()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-exited:
 			return fmt.Errorf("dockerd ended before it answered (last: %w)", last)
-		case <-bound:
-			return fmt.Errorf("no answer within %s (last: %w)", dockerReadyBound, last)
+		case <-deadline:
+			return fmt.Errorf("no answer within %s (last: %w)", bound, last)
 		case <-time.After(dockerReadyPoll):
 		}
 	}
@@ -263,32 +332,31 @@ func dockerPing(ctx context.Context, client *http.Client) (string, error) {
 	return strings.TrimSpace(string(body[:n])), nil
 }
 
-// holdDockerNamespace holds the user namespace of rootlesskit's child, in which dockerd, containerd
-// and every container run, so that once dockerd ends the launcher ends what it left there before the
-// next dockerd starts on the same data root. It holds nothing when that child is in the launcher's
-// own user namespace, whose end would be the launcher's.
-func holdDockerNamespace(dir string, log *roleLog) *os.File {
+func holdDockerNamespace(dir string, parent int, hold func(pid int) (*os.File, error)) (*os.File, error) {
 	body, err := os.ReadFile(filepath.Join(dir, dockerChildPID))
+	if errors.Is(err, os.ErrNotExist) || err == nil && strings.TrimSpace(string(body)) == "" {
+		return nil, errDockerChildUnknown
+	}
 	if err != nil {
-		log.linef("launcher: docker: what dockerd leaves when it ends is not ended: rootlesskit's child is unknown (%q)", err.Error())
-		return nil
+		return nil, fmt.Errorf("read rootlesskit's child: %w", err)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
 	if err != nil || pid <= 1 {
-		log.linef("launcher: docker: what dockerd leaves when it ends is not ended: rootlesskit names its child %q", body)
-		return nil
+		return nil, fmt.Errorf("rootlesskit names its child %q", body)
 	}
-	user, err := holdRoleNamespace(pid)
+	user, err := hold(pid)
 	if err != nil {
-		log.linef("launcher: docker: what dockerd leaves when it ends is not ended: %v", err)
-		return nil
+		return nil, err
+	}
+	if _, ppid, _, _, ok, _ := readStat("/proc", pid); pid != parent && (!ok || ppid != parent) {
+		_ = user.Close()
+		return nil, fmt.Errorf("rootlesskit's child %d is no child of rootlesskit %d", pid, parent)
 	}
 	own, err := os.Stat("/proc/self/ns/user")
 	held, heldErr := user.Stat()
 	if err != nil || heldErr != nil || os.SameFile(own, held) {
 		_ = user.Close()
-		log.linef("launcher: docker: what dockerd leaves when it ends is not ended: rootlesskit's child %d is in no user namespace of its own", pid)
-		return nil
+		return nil, fmt.Errorf("rootlesskit's child %d is in no user namespace of its own", pid)
 	}
-	return user
+	return user, nil
 }

@@ -756,7 +756,7 @@ RUN set -eu; \
     printf 'legion:100000:65536\n' > /etc/subuid; \
     printf 'legion:100000:65536\n' > /etc/subgid; \
     install -d -m 0700 -o 1000 -g 1000 /var/run/legion/docker; \
-    install -d -m 0755 -o 1000 -g 1000 /home/legion/.config /home/legion/.config/docker
+    install -d -m 0755 /usr/share/legion/docker
 
 # newuidmap and newgidmap from shadow's release, hardened, as agent-infra's session image builds them:
 # Debian's uidmap offers the fd: map write, which the check refuses (its control runs first).
@@ -1148,7 +1148,7 @@ COPY --from=gopls /out/gopls /usr/local/bin/gopls
 RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
 COPY --from=tar-checked --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
 COPY --from=shadow-idmap --chown=0:0 --chmod=04755 /out/newuidmap /out/newgidmap /usr/bin/
-COPY --chown=1000:1000 --chmod=0644 packages/daemon/docker/docker-daemon.json /home/legion/.config/docker/daemon.json
+COPY --chown=0:0 --chmod=0644 packages/daemon/docker/docker-daemon.json /usr/share/legion/docker/daemon.json
 USER 1000:1000
 RUN --mount=type=bind,from=tar-checked,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \

@@ -1,11 +1,6 @@
 #!/bin/sh
 set -eu
 
-# The checks of agent-infra's session image (sessions/image/check-rootless-docker.sh at
-# d1d28b87dd446ad7d116e113a878ed8e99ee6dff), for the worker image's Docker layers. The launcher
-# gives dockerd its data root on the command line (launcher/docker.go), so daemon.json must name
-# none: dockerd refuses a directive set both ways.
-
 check_idmap_helper() {
   helper="$1"
   [ "$(stat -Lc '%u:%g:%a' "$helper")" = 0:0:4755 ] || {
@@ -76,8 +71,7 @@ for map in /etc/subuid /etc/subgid; do
 done
 command -v iptables
 command -v sysctl
-config="${XDG_CONFIG_HOME:-$HOME/.config}/docker/daemon.json"
-dockerd --validate --config-file "$config" --data-root /legion/.docker
+dockerd --validate --config-file /usr/share/legion/docker/daemon.json --data-root /legion/.docker
 docker --version
 dockerd --version
 XDG_RUNTIME_DIR="$(mktemp -d)"

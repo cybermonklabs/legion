@@ -193,7 +193,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr), newDockerdCommand(stderr))
 	return cmd
 }
 
@@ -410,6 +410,32 @@ func newWatchmanCommand(stdout, stderr io.Writer) *cobra.Command {
 			return launcher.WatchmanSetupFailedExit
 		}
 		return 0
+	})
+	return cmd
+}
+
+const dockerdUsage = "usage: legion launcher dockerd --roles-dir <dir> --home-layers <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] -- <dockerd argv…> (dockerd's start in rootlesskit's child, which dockerd-rootless.sh runs for an actor's launcher run with --docker: run by hand, it refuses unless _DOCKERD_ROOTLESS_CHILD=1)"
+
+func newDockerdCommand(stderr io.Writer) *cobra.Command {
+	own := redact.Writer(stderr)
+	cmd := &cobra.Command{
+		Use:    strings.TrimPrefix(dockerdUsage, "usage: legion launcher "),
+		Short:  "dockerd's start in rootlesskit's child, over the cover of every role (the launcher runs it through dockerd-rootless.sh, never a person)",
+		Hidden: true,
+	}
+	cover := launcher.RoleCoverFlags(cmd.Flags())
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		fmt.Fprintf(own, "legion launcher dockerd: %v\n%s\n", err, dockerdUsage)
+		return clicmd.ExitCode(1)
+	})
+	cmd.RunE = clicmd.Runs(func(_ context.Context, args []string) int {
+		argv, err := afterDash(cmd, args)
+		if err != nil {
+			fmt.Fprintf(own, "legion launcher dockerd: %v\n%s\n", err, dockerdUsage)
+			return 1
+		}
+		fmt.Fprintln(own, launcher.Dockerd(cover(), argv))
+		return 1
 	})
 	return cmd
 }
