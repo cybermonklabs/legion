@@ -14,4 +14,4 @@
 +				ErrPartial, server, offset, len(p.connections), p.count, p.total)}
  		}
  		for _, c := range p.connections {
- 			if !slices.Contains(accounts, c.Account) {
+ 			if !r.anyAccount && !slices.Contains(accounts, c.Account) {
