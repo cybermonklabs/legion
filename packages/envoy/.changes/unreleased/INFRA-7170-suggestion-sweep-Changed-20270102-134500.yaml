@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch reads far less of the event log when it judges whether a writer acted on the items it
+  suggested. Each pass reads the events after its last position once, and the ones since its newest
+  suggestions were made. Before, it read the whole history of an issue for each open suggestion there.
+time: 2027-01-02T13:45:00Z
+custom:
+    Issue: INFRA-7170
