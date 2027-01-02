@@ -520,7 +520,7 @@ function ReadersTree({
   const openedOn = useRef<string | null | undefined>(undefined);
   const openedOnTurn = useRef<string | undefined>(undefined);
   const turnId = turn?.id;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (
       opened.current ||
       read.loading ||
@@ -550,6 +550,17 @@ function ReadersTree({
       return;
     }
     setSelected(id);
+    const row = document.getElementById(rowDomId(id));
+    if (
+      row !== null &&
+      !first.chose() &&
+      !first.scrolled(row) &&
+      !readerMoved.current &&
+      !theReaderCameBack()
+    ) {
+      row.scrollIntoView({ block: "nearest" });
+      afterOwnScroll.current();
+    }
     first.focusSoon(rowDomId(id), (scroll) => {
       stopWatching.current();
       if (!readerMoved.current) focusRow(id, scroll && !theReaderCameBack());

@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http } from "msw";
+import { holdFrames } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
@@ -347,6 +348,22 @@ test("an address lands on its row once the tree is drawn after its questions' re
     await waitFor(() => expect(document.activeElement).toBe(tab.row(R3)), SEEN);
     expect(tab.row(R3).getAttribute("aria-selected")).toBe("true");
     expect(intoTree(), "the landing scrolled no row into view").toBe(true);
+  });
+});
+
+test("the landing scrolls its row into view in the commit that draws the rows, before their first frame, and focuses it in the frame after", async () => {
+  await withoutTheWait(async () => {
+    const intoTree = watchScrollsIntoView();
+    const given = reads(sampleNodes().filter((node) => node.id === IDS.q2 || node.id === IDS.post));
+    const release = holdFrames();
+    const tab = openTab(given, treeClient());
+    try {
+      await waitFor(() => expect(tab.row(Q2)).toBeTruthy(), SEEN);
+      expect(intoTree(), "the landing's scroll waited for a frame").toBe(true);
+    } finally {
+      await release();
+    }
+    await waitFor(() => expect(document.activeElement).toBe(tab.row(Q2)), SEEN);
   });
 });
 
