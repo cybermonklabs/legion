@@ -1,0 +1,49 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# Scratch fixture for INFRA-10286 (branch scratch/pg-settings-fixture, deleted after use): four
+# targets, one test each, that print the pg_settings of the server their service starts. The size
+# and service pick the branch of bazel/postgres/pg_server_in_memory.sh that CI takes for them.
+
+go_test(
+    name = "small_postgres_test",
+    size = "small",
+    srcs = [
+        "dump_test.go",
+        "small_postgres_test.go",
+    ],
+    services = ["postgres"],  # keep
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+)
+
+go_test(
+    name = "medium_postgres_test",
+    size = "medium",
+    srcs = [
+        "dump_test.go",
+        "medium_postgres_test.go",
+    ],
+    services = ["postgres"],  # keep
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+)
+
+go_test(
+    name = "medium_postgres_dispatch_test",
+    size = "medium",
+    srcs = [
+        "dump_test.go",
+        "medium_postgres_dispatch_test.go",
+    ],
+    services = ["postgres_dispatch"],  # keep
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+)
+
+go_test(
+    name = "large_postgres_test",
+    size = "large",
+    srcs = [
+        "dump_test.go",
+        "large_postgres_test.go",
+    ],
+    services = ["postgres"],  # keep
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+)
