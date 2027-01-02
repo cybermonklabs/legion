@@ -3423,7 +3423,13 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-8`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+Login level 9 guarantees that only the listener grants and Dispatch's can publish on the controller subjects: the delivery service and its replies, the delivery permits and duplicates on the kept lane, the marked expiries, and the answers to an edge's claim and to a feed's intake.
+Only the grants of the listeners that relay a session can publish a feed receipt: the listener beside Dispatch relays none.
+An edge's grant may also publish its own claim and intake.
+Only the cutover operator's grant may publish a request for a projection install to a Dispatch worker.
+To raise the hub to level 9, deploy the `envoy-infra` release that holds its record and each auth service that offers level 9 before applying the new hub setting.
+
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-9`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3521,7 +3527,8 @@ whose deny the lower level does not promise:
 For a level below the session watch's level, level 7, this must hold too: no auth service that answers the hub lists a `session-watch` entry in `BROKER_NATS_SERVICES`.
 Below that level the hub can sign in an auth service without the kind, a release before legion-envoy 89.0.0, and the watch's durable loses its protection only where such an auth service answers; the checks of subject families do not see that.
 
-On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4, for a step from level 9 to a level below 9 and for a step from any level to 0.
+A step from level 9 to a level below it fails because the stream captures the kept lane's delivery permits and duplicates, whose denies no level below 9 promises.
 Never take one there.
 A step over several levels has the conditions and the costs of each step between them.
 From level 8 to 7 it passes, since both deny the same subjects.

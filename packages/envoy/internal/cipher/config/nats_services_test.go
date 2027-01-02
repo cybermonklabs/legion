@@ -494,6 +494,40 @@ func TestParseNATSServicesRefusesInvalidConsumerDrillEntries(t *testing.T) {
 	require.ErrorContains(t, err, strconv.Quote(second))
 }
 
+const cutoverOperatorAccount = "system:serviceaccount:dispatch:dispatch-cutover-operator"
+
+func TestParseNATSServicesReadsTheCutoverOperatorKind(t *testing.T) {
+	const raw = "cutover-operator/-/*=" + cutoverOperatorAccount
+	services, err := ParseNATSServices(raw, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{Kind: NATSCutoverOperator, Account: inCluster(cutoverOperatorAccount), AllProjects: true, Text: raw}}, services)
+	require.Equal(t, NATSServiceKind("cutover-operator"), services[0].Kind)
+	require.Equal(t, "cutover-operator/"+cutoverOperatorAccount, services[0].Name())
+	require.Equal(t, "service", services[0].User())
+	require.Equal(t, []string{"service"}, services[0].Users())
+	require.Contains(t, NATSServiceKinds(), NATSCutoverOperator)
+
+	named, err := ParseNATSServices(raw+"=second", issuersOf(t, twoIssuers))
+	require.NoError(t, err)
+	require.Equal(t, []string{"second"}, named[0].Issuers)
+}
+
+func TestParseNATSServicesRefusesInvalidCutoverOperatorEntries(t *testing.T) {
+	const entry = "cutover-operator/-/*=" + cutoverOperatorAccount
+	const second = "cutover-operator/-/*=system:serviceaccount:dispatch:second-cutover-operator"
+	for _, tc := range []struct{ name, raw, why string }{
+		{"machine ID", "cutover-operator/host-a/*=" + cutoverOperatorAccount, "names a machine id, which a cutover-operator's grant does not take"},
+		{"exchange scope", "cutover-operator/-/-=" + cutoverOperatorAccount, "holds the cutover operator to its exchange projects"},
+		{"project scope", "cutover-operator/-/EXAMPLE=" + cutoverOperatorAccount, "must be <kind>/<machine id or ->/<scope>=<account>"},
+		{"second entry", entry + " " + second, "lists a second cutover-operator entry, " + strconv.Quote(second) + ", beside " + strconv.Quote(entry)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-worker"

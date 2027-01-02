@@ -4712,6 +4712,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Dispatch, the listeners and the auth service deploy apart, so each release carries the rights that its auth service gives, `dispatch-grant.json` and `listener-grant.json`, and a deployment can compare the files of two releases before it moves one of these programs.
   `cmd/dispatch-grant` writes both files, and its package comment says for which stand-in machine ids and project.
+  A release also carries `dispatch-grant-staged.json`, the rights `natsgrant.DispatchStaged` that the auth service gives a `dispatch` entry beyond `dispatch-grant.json`.
+  A deployment counts them on the broker's side alone, so its brokers can serve rights before a Dispatch release requires them, and a later release moves them into `natsgrant.Dispatch`.
   `natsgrant.ListenerEntry` alone composes the grant of an entry that a listener signs in under, for the auth service's answer and for `listener-grant.json`, so the two differ only by the denies that the service adds as it issues the grant.
 
 - Dispatch and the listener beside it sign in for one machine id under an entry of its own kind each, `dispatch` and `dispatch-listener`, so that a fault in one cannot use the rights of the other.

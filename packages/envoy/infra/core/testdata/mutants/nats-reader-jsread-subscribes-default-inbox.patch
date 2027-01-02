@@ -7,7 +7,7 @@
 @@ -1047,7 +1047,7 @@
  			jsAPI + "CONSUMER.LIST.*",
  			jsAPI + "CONSUMER.INFO.*.*",
- 		},
+ 		}, JSReadMessageReads()...),
 -		Subscribe: []string{JSReadInbox + ".>"},
 +		Subscribe: []string{"_INBOX.>"},
  	})
