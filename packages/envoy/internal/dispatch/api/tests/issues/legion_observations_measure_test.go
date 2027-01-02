@@ -32,7 +32,7 @@ func TestMeasureADayOfAdmissions(t *testing.T) {
 	})
 	for index, key := range keys {
 		if index%3 == 0 {
-			document := testserver.CreateIssueDocument(t, rig.Handler, key, "spec.md", "What it must do.\n").ID
+			document := testserver.CreateIssueDocument(t, rig.Handler, key, fmt.Sprintf("measured-%d.md", index), "What it must do.\n").ID
 			apitest.SeedExec(t, rig.Database, "a gate", `insert into design_gates (issue, step, artifact_id, holds) values ($1, 'spec', $2, true)`, key, document)
 		}
 	}
