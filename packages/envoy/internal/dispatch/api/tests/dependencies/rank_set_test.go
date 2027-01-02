@@ -80,16 +80,16 @@ func TestAPriorityWriteBesideANewLinkLosesNoRankRevision(t *testing.T) {
 		roles.set("issue root", `rank = 'M' || regexp_replace(key, '[^0-9]', '', 'g')`)
 	})
 	for i, write := range []struct {
-		name    string
-		request func(dependencyRoles) *http.Request
-		blocker string
+		name            string
+		request         func(dependencyRoles) *http.Request
+		blocker, passed string
 	}{
 		{"an own priority with a higher board rank", requesting(http.MethodPatch, "v2", "issue", "", func(roles dependencyRoles) map[string]any {
 			return map[string]any{"priority": 1, "rank": map[string]string{"before": roles.key("issue root")}}
-		}), "blocker"},
+		}), "blocker", "-1"},
 		{"a create", creating("v2", func(roles dependencyRoles) map[string]any {
 			return map[string]any{"needs": []string{roles.key("unranked")}, "priority": 1, "parent": roles.key("issue root")}
-		}), "unranked"},
+		}), "unranked", "-3"},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			roles := seed(t, rig, fmt.Sprintf("RANKED%d", i))
@@ -98,9 +98,9 @@ func TestAPriorityWriteBesideANewLinkLosesNoRankRevision(t *testing.T) {
 			if answer := linkWhileItWaits(t, rig, roles.project, roles.makesWait(write.blocker), []string{far}, begin); answer.Code/100 != 2 {
 				t.Fatalf("the write answered %d %s", answer.Code, answer.Body)
 			}
-			up, down := far+"-4", far+"-1"
-			if orders := rankOrderEventsOf(t, rig.Database, far); len(orders) != 1 || !slices.Contains(orders[0], up) || slices.Index(orders[0], up) > slices.Index(orders[0], down) {
-				t.Errorf("%s published the orders %v, want one with the issue that the write ranks up, %s, before %s", far, orders, up, down)
+			up, passed := far+"-4", far+write.passed
+			if orders := rankOrderEventsOf(t, rig.Database, far); len(orders) != 1 || !slices.Contains(orders[0], up) || slices.Index(orders[0], up) > slices.Index(orders[0], passed) {
+				t.Errorf("%s published the orders %v, want one with the issue that the write ranks up, %s, before %s", far, orders, up, passed)
 			}
 		})
 		t.Run(write.name+" whose projects change at each attempt", func(t *testing.T) {
