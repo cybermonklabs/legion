@@ -554,6 +554,7 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
 			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
 			exec := func(sql string, args ...any) {

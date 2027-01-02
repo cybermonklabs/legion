@@ -99,6 +99,14 @@ func StandInLineAtOnce(database *store.Store) {
 	database.Pool.SetTurnLimitsForTest(limits)
 }
 
+// LengthenHolds lets the server's own steps on database hold their locks for a minute, for tests that
+// run one step over a large document: on a loaded machine it can need longer than the usual limit.
+func LengthenHolds(database *store.Store) {
+	limits := database.Pool.TurnLimits()
+	limits.Hold = time.Minute
+	database.Pool.SetTurnLimitsForTest(limits)
+}
+
 // RequireOneTimeToGiveWay runs pass while two writes of database's own process hold first and second,
 // for which pass runs one step after another, in either order. It fails t when the step for the one that
 // pass takes first gets no place in the order after a while, when the step for the other does not take

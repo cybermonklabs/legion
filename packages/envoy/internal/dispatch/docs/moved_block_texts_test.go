@@ -254,6 +254,7 @@ func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
 			database, posts := copiedPostsOfIssues(t, count+1)
 			var order []string

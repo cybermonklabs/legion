@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,11 +43,11 @@ func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 			t.Fatalf("GET %s answered %d before the repair acquired ACME-1's owner lock; ACME-1 is %s, want in_progress before serving",
 				answers[0].path, answers[0].status, status)
 		}
-		waiting, err := storetest.SessionsBehind(t.Context(), database, holder, storetest.ConnOf(holder).Config().RuntimeParams["application_name"], store.OwnerLockStatement)
+		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, storetest.ConnOf(holder).Config().RuntimeParams["application_name"])
 		if err != nil {
 			t.Fatal(err)
 		}
-		return len(waiting) > 0
+		return waiting > 0
 	})
 	asker.waitUnanswered(t, process, "requests sent while the repair waits for the owner lock")
 
@@ -92,11 +91,11 @@ func TestAStopDuringParentStatusRepairExitsCleanly(t *testing.T) {
 	process := startRepairBoot(t, database, repairBootListed)
 	testwait.Eventually(t, "the boot repair to wait for ACME-1's owner lock", func() bool {
 		requireRepairBootRunning(t, process)
-		waiting, err := storetest.SessionsBehind(t.Context(), database, holder, storetest.ConnOf(holder).Config().RuntimeParams["application_name"], store.OwnerLockStatement)
+		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, storetest.ConnOf(holder).Config().RuntimeParams["application_name"])
 		if err != nil {
 			t.Fatal(err)
 		}
-		return len(waiting) > 0
+		return waiting > 0
 	})
 	stopRepairBoot(t, process)
 	requireRepairBootIssues(t, database, repairBootLoaded())

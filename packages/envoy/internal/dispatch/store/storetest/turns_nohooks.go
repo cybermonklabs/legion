@@ -44,3 +44,6 @@ func RequireWaitBehindWrite(t testing.TB, _ *store.Store, _ store.Owner, _ strin
 // StandInLineAtOnce changes nothing: only a build with testhooks sets the limits, and in this one a
 // step queues behind the lock after it let writes go first.
 func StandInLineAtOnce(*store.Store) {}
+
+// LengthenHolds changes nothing: only a build with testhooks sets the limits.
+func LengthenHolds(*store.Store) {}
