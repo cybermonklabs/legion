@@ -57,9 +57,9 @@ const AGENT: AgentRow = {
   },
   stop: { at: NOW - HOUR, failed: true },
   work: [
-    { ms: HOUR, start: NOW - 4 * HOUR, waitMs: 15 * MINUTE, workMs: 30 * MINUTE },
-    { ms: HOUR, start: NOW - 3 * HOUR, waitMs: 30 * MINUTE, workMs: 60 * MINUTE },
-    { ms: HOUR, start: NOW - 2 * HOUR, waitMs: 20 * MINUTE, workMs: 0 },
+    { ms: HOUR, start: NOW - 4 * HOUR, unknownMs: 0, waitMs: 15 * MINUTE, workMs: 30 * MINUTE },
+    { ms: HOUR, start: NOW - 3 * HOUR, unknownMs: 0, waitMs: 30 * MINUTE, workMs: 60 * MINUTE },
+    { ms: HOUR, start: NOW - 2 * HOUR, unknownMs: 10 * MINUTE, waitMs: 20 * MINUTE, workMs: 0 },
   ],
 };
 
@@ -152,8 +152,22 @@ test("an agent row draws each hour's work as tall as its worked share, with its 
     "30 Dec 02:00: 60 min work, 30 min waiting"
   );
   expect(waitOnly?.parentElement?.querySelector("title")?.textContent).toBe(
-    "30 Dec 03:00: 20 min waiting"
+    "30 Dec 03:00: 20 min waiting, 10 min not known"
   );
+});
+
+test("an hour's time not known as work or waiting draws hatched grey on top, and the legend names it", () => {
+  show([AGENT]);
+  const unknown = [...rowOf("architect").querySelectorAll('[data-chart-bar="unknown"]')];
+  expect(unknown).toHaveLength(1);
+  const [band] = unknown;
+  const wait = band?.parentElement?.querySelector('[data-chart-bar="wait"]');
+  expect(numberOf(band, "y") + numberOf(band, "height")).toBeCloseTo(numberOf(wait, "y"));
+  expect(numberOf(band, "height") / numberOf(wait, "height")).toBeCloseTo(0.5);
+  const fill = band?.getAttribute("fill") ?? "";
+  const id = /^url\(#(.+)\)$/u.exec(fill)?.[1] ?? "";
+  expect(document.getElementById(id)?.tagName.toLowerCase()).toBe("pattern");
+  expect(legendWords()).toContain("not known if work or waiting");
 });
 
 test("an agent row draws its open time as a thin line, a tick per compaction, its stage dots and a red stop bar when it failed", () => {
@@ -229,6 +243,7 @@ test("a mark row draws a tick per mark inside the window, merges tall, and the l
     "at work, taller = more of the hour",
     "subagents, taller = more of them",
     "waiting",
+    "not known if work or waiting",
     "open, not working",
     "▼ compaction",
     "stopped, failed",

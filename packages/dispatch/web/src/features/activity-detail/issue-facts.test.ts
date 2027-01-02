@@ -83,7 +83,9 @@ function time(parts: Partial<SpanTime>): SpanTime {
     by_tool: {},
     model_ms: 0,
     span_ms: 0,
+    stalled_ms: 0,
     tool_ms: 0,
+    unknown_ms: 0,
     waiting_ms: 0,
     work_ms: 0,
     ...parts,
@@ -258,12 +260,21 @@ test("an agent with no record of its hold stays neither open nor stopped, and a 
   expect(agentState(stopped, NOW).text).toMatch(/^stopped · last step /u);
 });
 
-test("work is Go's work time; model is part of it, tools the rest; waiting is active time without work", () => {
+test("work is Go's work time, model part of it and tools the rest; waiting holds stalled time, and not-known time stays apart", () => {
   expect(
     workSplit(
-      time({ active_ms: 100, model_ms: 70, span_ms: 180, tool_ms: 60, waiting_ms: 45, work_ms: 80 })
+      time({
+        active_ms: 100,
+        model_ms: 70,
+        span_ms: 180,
+        stalled_ms: 5,
+        tool_ms: 60,
+        unknown_ms: 3,
+        waiting_ms: 12,
+        work_ms: 80,
+      })
     )
-  ).toEqual({ idle: 80, model: 70, tools: 10, waiting: 20, work: 80 });
+  ).toEqual({ idle: 80, model: 70, tools: 10, unknown: 3, waiting: 17, work: 80 });
 });
 
 test("time sums add each part and merge the tools by name; no known time sums to none", () => {
@@ -272,7 +283,9 @@ test("time sums add each part and merge the tools by name; no known time sums to
     by_tool: { bash: { calls: 2, ms: 6 } },
     model_ms: 4,
     span_ms: 20,
+    stalled_ms: 0,
     tool_ms: 6,
+    unknown_ms: 0,
     waiting_ms: 1,
     work_ms: 9,
   });
@@ -282,28 +295,38 @@ test("time sums add each part and merge the tools by name; no known time sums to
     by_tool: { bash: { calls: 3, ms: 9 }, read: { calls: 4, ms: 1 } },
     model_ms: 8,
     span_ms: 40,
+    stalled_ms: 0,
     tool_ms: 12,
+    unknown_ms: 0,
     waiting_ms: 2,
     work_ms: 18,
   });
   expect(sumTimes([null])).toBeNull();
 });
 
-test("a bucket draws its work and its active time less its work as waiting, within the bucket", () => {
+test("a bucket draws its work, its waiting and stalled time as waiting, and its not-known time apart, within the bucket", () => {
   const bucket = {
     active_ms: 70 * MINUTE,
     at: new Date(NOW - HOUR).toISOString(),
     bucket: 23,
     compactions: 0,
     model_ms: 40 * MINUTE,
+    stalled_ms: 4 * MINUTE,
     tool_ms: 30 * MINUTE,
-    waiting_ms: 30 * MINUTE,
+    unknown_ms: 6 * MINUTE,
+    waiting_ms: 10 * MINUTE,
     work_ms: 50 * MINUTE,
   };
   expect(workBuckets([bucket], HOUR)).toEqual([
-    { ms: HOUR, start: NOW - HOUR, waitMs: 10 * MINUTE, workMs: 50 * MINUTE },
+    {
+      ms: HOUR,
+      start: NOW - HOUR,
+      unknownMs: 6 * MINUTE,
+      waitMs: 14 * MINUTE,
+      workMs: 50 * MINUTE,
+    },
   ]);
-  expect(workBuckets([{ ...bucket, active_ms: 55 * MINUTE }], HOUR)[0]?.waitMs).toBe(5 * MINUTE);
+  expect(workBuckets([{ ...bucket, work_ms: 2 * HOUR }], HOUR)[0]?.workMs).toBe(HOUR);
 });
 
 test("subagents count once in each bucket the session read names them active in, from the window's start", () => {

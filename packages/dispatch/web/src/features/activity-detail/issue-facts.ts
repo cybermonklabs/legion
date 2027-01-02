@@ -253,15 +253,14 @@ export function agentState(facts: AgentFacts, now: number): ChartState {
 }
 
 export function workBuckets(activity: readonly SpanBucket[], bucketMs: number): WorkBucket[] {
-  return activity.map((bucket) => {
-    const workMs = Math.max(0, Math.min(bucketMs, bucket.work_ms));
-    return {
-      ms: bucketMs,
-      start: Date.parse(bucket.at),
-      waitMs: Math.max(0, Math.min(bucketMs, bucket.active_ms) - workMs),
-      workMs,
-    };
-  });
+  const part = (ms: number) => Math.max(0, Math.min(bucketMs, ms));
+  return activity.map((bucket) => ({
+    ms: bucketMs,
+    start: Date.parse(bucket.at),
+    unknownMs: part(bucket.unknown_ms),
+    waitMs: part(bucket.waiting_ms + bucket.stalled_ms),
+    workMs: part(bucket.work_ms),
+  }));
 }
 
 export function countBuckets(activity: readonly SubagentBucket[], bucketMs: number): CountBucket[] {
@@ -323,6 +322,7 @@ export interface WorkSplit {
   readonly idle: number;
   readonly model: number;
   readonly tools: number;
+  readonly unknown: number;
   readonly waiting: number;
   readonly work: number;
 }
@@ -334,9 +334,14 @@ export function workSplit(time: SpanTime): WorkSplit {
     idle: Math.max(0, time.span_ms - time.active_ms),
     model,
     tools: work - model,
-    waiting: Math.max(0, time.active_ms - work),
+    unknown: Math.max(0, time.unknown_ms),
+    waiting: Math.max(0, time.waiting_ms + time.stalled_ms),
     work,
   };
+}
+
+export function splitMs(split: WorkSplit): number {
+  return split.work + split.waiting + split.unknown;
 }
 
 export function sumTimes(times: readonly (SpanTime | null)[]): SpanTime | null {
@@ -356,16 +361,16 @@ export function sumTimes(times: readonly (SpanTime | null)[]): SpanTime | null {
     by_tool: byTool,
     model_ms: add((time) => time.model_ms),
     span_ms: add((time) => time.span_ms),
+    stalled_ms: add((time) => time.stalled_ms),
     tool_ms: add((time) => time.tool_ms),
+    unknown_ms: add((time) => time.unknown_ms),
     waiting_ms: add((time) => time.waiting_ms),
     work_ms: add((time) => time.work_ms),
   };
 }
 
 export function shownMs(time: SpanTime | null): number {
-  if (time === null) return 0;
-  const split = workSplit(time);
-  return split.work + split.waiting;
+  return time === null ? 0 : splitMs(workSplit(time));
 }
 
 export function compactionTimes(compactions: readonly SessionCompaction[]): number[] {

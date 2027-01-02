@@ -2,14 +2,12 @@ import type {
   IssueAgent,
   IssueSessions,
   PageOfIssuePullRequestV2,
-  PageOfIssueRow,
   SessionDetail,
   SessionStep,
   SessionSubagent,
   SessionToolCall,
   SpanBucket,
   SpanTime,
-  StuckLine,
   SubagentBucket,
   SubagentSum,
   TimelineMark,
@@ -300,14 +298,17 @@ function bucketsOf(
     const toolMs = Math.round(busy * 0.4);
     const modelMs = Math.round(busy - toolMs);
     const waitingMs = Math.round(toolMs * 0.2);
+    const unknownMs = bucket % 3 === 0 ? Math.round(waitingMs / 2) : 0;
     rows.push({
       active_ms: modelMs + toolMs,
       at: new Date(from).toISOString(),
       bucket,
       compactions,
       model_ms: modelMs,
+      stalled_ms: 0,
       tool_ms: toolMs,
-      waiting_ms: waitingMs,
+      unknown_ms: unknownMs,
+      waiting_ms: waitingMs - unknownMs,
       work_ms: modelMs + toolMs - waitingMs,
     });
   }
@@ -343,7 +344,9 @@ function timeOf(
     by_tool: byTool(agent),
     model_ms: modelMs,
     span_ms: active.length === 0 ? 0 : Math.min(end, lastRun) - Math.max(start, firstRun),
+    stalled_ms: sum((bucket) => bucket.stalled_ms),
     tool_ms: toolMs,
+    unknown_ms: sum((bucket) => bucket.unknown_ms),
     waiting_ms: sum((bucket) => bucket.waiting_ms),
     work_ms: sum((bucket) => bucket.work_ms),
   };
@@ -435,7 +438,9 @@ function addTime(into: { -readonly [K in keyof SpanTime]: SpanTime[K] }, time: S
   into.active_ms += time.active_ms;
   into.model_ms += time.model_ms;
   into.span_ms += time.span_ms;
+  into.stalled_ms += time.stalled_ms;
   into.tool_ms += time.tool_ms;
+  into.unknown_ms += time.unknown_ms;
   into.waiting_ms += time.waiting_ms;
   into.work_ms += time.work_ms;
 }
@@ -451,7 +456,9 @@ function subagentSum(window: Window, now: number, parent: string | null): Subage
     by_tool: {},
     model_ms: 0,
     span_ms: 0,
+    stalled_ms: 0,
     tool_ms: 0,
+    unknown_ms: 0,
     waiting_ms: 0,
     work_ms: 0,
   };
@@ -607,106 +614,6 @@ export function fixtureSessionDetail(
   };
 }
 
-const FIXTURE_TELEMETRY = { note: null, state: "configured" } as const;
-
-function issueLine(now: number): StuckLine {
-  return {
-    last_moved_at: at(now, 150),
-    last_moved_by: "a Dispatch status change",
-    last_moved_reason: null,
-    next_actor: {
-      basis: null,
-      kind: "none",
-      label: null,
-      login: null,
-      reason: "Dispatch records no requested reviewer of an issue in review.",
-      session: null,
-      url: null,
-    },
-    waits_on: {
-      ask: null,
-      issue: FIXTURE_ISSUE,
-      kind: "review",
-      label: "Needs review",
-      reason: null,
-      session: null,
-      since: at(now, 150),
-      since_basis: "When the issue entered review.",
-      since_unknown: null,
-      url: null,
-    },
-  };
-}
-
-function pullLine(now: number): StuckLine {
-  const reviewer = FIXTURE_AGENTS[3];
-  return {
-    last_moved_at: at(now, 160),
-    last_moved_by: "a new head commit",
-    last_moved_reason: null,
-    next_actor: {
-      basis: "The session that holds the claim of the credited issue.",
-      kind: "session",
-      label: "Reviewer",
-      login: null,
-      reason: null,
-      session: reviewer?.id ?? null,
-      url: null,
-    },
-    waits_on: {
-      ask: null,
-      issue: null,
-      kind: "review",
-      label: "No approval recorded",
-      reason: null,
-      session: null,
-      since: at(now, 160),
-      since_basis: "When the current head commit was pushed.",
-      since_unknown: null,
-      url: `https://github.com/${FIXTURE_PULL.repo}/pull/${FIXTURE_PULL.number}`,
-    },
-  };
-}
-
-export function fixtureStuckPage(window: Window, now: number): PageOfIssueRow {
-  return {
-    items: [
-      {
-        key: FIXTURE_ISSUE,
-        parent: "INFRA-9300",
-        state: "needs_review",
-        stuck: {
-          line: issueLine(now),
-          pulls: [
-            {
-              issues: [FIXTURE_ISSUE],
-              line: pullLine(now),
-              number: FIXTURE_PULL.number,
-              repo: FIXTURE_PULL.repo,
-              title: "Queue grading Jobs on the Kueue cluster queue",
-              url: `https://github.com/${FIXTURE_PULL.repo}/pull/${FIXTURE_PULL.number}`,
-            },
-          ],
-        },
-        title: FIXTURE_TITLE,
-      },
-    ],
-    limit: 200,
-    offset: 0,
-    stuck: {
-      as_of: new Date(now).toISOString(),
-      inactivity_ms: 2 * 60 * MINUTE,
-      lines: 1,
-      movement: { issues: "events", pulls: "github" },
-      notes: [],
-    },
-    telemetry: FIXTURE_TELEMETRY,
-    total: 1,
-    total_unknown: null,
-    window,
-  };
-}
-
 export function fixturePulls(): PageOfIssuePullRequestV2 {
   return {
     items: [
@@ -724,5 +631,33 @@ export function fixturePulls(): PageOfIssuePullRequestV2 {
     offset: 0,
     revision: "r1",
     total: 3,
+  };
+}
+
+const SPANS_NOT_KNOWN = {
+  detail: "The store did not answer the read of the spans, so no figure of work is known.",
+  reason: "store_refused",
+} as const;
+
+export function fixtureIssueSessionsNotKnown(window: Window, now: number): IssueSessions {
+  const known = fixtureIssueSessions(window, now);
+  return {
+    ...known,
+    items: known.items.map((agent) => ({
+      ...agent,
+      activity: [],
+      compactions: [],
+      cost: null,
+      cost_unknown: SPANS_NOT_KNOWN,
+      errors: null,
+      last_event_at: null,
+      last_step: null,
+      longest_tool_calls: [],
+      started_at: null,
+      subagents: null,
+      time_by_part: null,
+    })),
+    spans_unknown: SPANS_NOT_KNOWN,
+    subagents_parent_unknown: null,
   };
 }

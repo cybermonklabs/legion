@@ -59,6 +59,7 @@ import {
   newestFirst,
   noStepWords,
   resultDots,
+  splitMs,
   subagentCounts,
   subagentState,
   sumTimes,
@@ -211,6 +212,7 @@ function countParts(detail: SessionDetail, facts: SessionFacts): ReactNode[] {
       <>
         {before ? `${utcDay(windowStart)} to ${end === null ? "now" : utcDayClock(end)}: ` : ""}
         <b>{hoursFigure(split.work)} h</b> work, {hoursFigure(split.waiting)} h waiting
+        {split.unknown > 0 ? `, ${hoursFigure(split.unknown)} h not known` : ""}
       </>
     );
   }
@@ -397,9 +399,8 @@ function SessionTime({
     rowsMax([own]),
     ...Object.values(time?.by_tool ?? {}).map((tool) => tool.ms)
   );
-  const hasOwn = time !== null && workSplit(time).work + workSplit(time).waiting > 0;
-  const hasSubagents =
-    subagentTime !== null && workSplit(subagentTime).work + workSplit(subagentTime).waiting > 0;
+  const hasOwn = time !== null && splitMs(workSplit(time)) > 0;
+  const hasSubagents = subagentTime !== null && splitMs(workSplit(subagentTime)) > 0;
   if (!hasOwn && !hasSubagents) return null;
   const now = Date.parse(detail.observed_at);
   const windowStart = Date.parse(detail.window.from);

@@ -1,8 +1,4 @@
-import type {
-  IssuePullRequestV2,
-  IssueSessions,
-  StuckPull,
-} from "@legion/contracts/dispatch-api-v2";
+import type { IssueSessions } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -35,7 +31,7 @@ import {
   projectOfKey,
   useDetailScope,
 } from "./detail-address";
-import { pageMoment } from "./detail-read";
+import { type IssuePull, pageMoment } from "./detail-read";
 import { EventLog } from "./EventLog";
 import type { LogEntry } from "./event-log-model";
 import { eventWho } from "./event-who";
@@ -247,7 +243,7 @@ interface PullView {
   readonly number: number;
   readonly repo: string;
   readonly state: string;
-  readonly title: string;
+  readonly title: string | null;
   readonly url: string;
 }
 
@@ -255,9 +251,7 @@ const LIVE = new Set(["draft", "open"]);
 
 const KNOWN_STATES = new Set(["closed", "draft", "merged", "open"]);
 
-const WAIT_WORDS: Readonly<Record<string, string>> = { changes_requested: "changes" };
-
-function checksHold(pull: IssuePullRequestV2, now: number): PullView["hold"] {
+function checksHold(pull: IssuePull, now: number): PullView["hold"] {
   const failing = [...pull.failed_checks].sort(
     (a, b) => (b.at === null ? 0 : Date.parse(b.at)) - (a.at === null ? 0 : Date.parse(a.at))
   );
@@ -270,23 +264,30 @@ function checksHold(pull: IssuePullRequestV2, now: number): PullView["hold"] {
   };
 }
 
-function pullHold(
-  pull: IssuePullRequestV2,
-  held: StuckPull | undefined,
-  holdsRead: boolean,
-  now: number
-): PullView["hold"] {
+function pullHold(pull: IssuePull, now: number): PullView["hold"] {
+  if (pull.state === "merged") {
+    return pull.merged_at == null
+      ? null
+      : { text: `merged ${utcDayClock(pull.merged_at)}`, tone: "done" };
+  }
+  if (pull.state === "closed") {
+    return {
+      text:
+        pull.closed_at == null
+          ? "not merged"
+          : `not merged · closed ${utcDayClock(pull.closed_at)}`,
+      tone: "muted",
+    };
+  }
+  if (pull.state !== "open") return null;
   const checks = checksHold(pull, now);
   if (checks !== null) return checks;
-  if (!holdsRead) return { text: "no record", tone: "muted" };
-  if (held === undefined) return null;
-  const wait = held.line.waits_on;
-  if (wait.kind === "none" || wait.kind === "check") return null;
-  const since = wait.since === null ? null : Date.parse(wait.since);
-  const actor = held.line.next_actor.label;
+  if (pull.approved === true) return { text: "approved", tone: "plain" };
+  const wait = pull.review_wait;
+  if (wait == null) return null;
+  const reviewer = wait.reviewer === null ? "" : ` ${wait.reviewer}`;
   return {
-    text: `waits for ${WAIT_WORDS[wait.kind] ?? wait.kind}${actor === null ? "" : ` ${actor}`}${since === null ? "" : ` · ${agoWords(now - since)}`}`,
-    title: wait.label,
+    text: `waits for review${reviewer} · ${agoWords(Math.max(0, now - Date.parse(wait.since)))}`,
     tone: "plain",
   };
 }
@@ -313,7 +314,10 @@ function PullRow({ pull }: { readonly pull: PullView }): ReactNode {
         {known ? pull.state : "no record"}
       </span>
       <span className="min-w-0 [grid-area:ti]">
-        <TruncatedText className="block" title={`#${pull.number} ${pull.title}`}>
+        <TruncatedText
+          className="block"
+          title={`${pull.id}${pull.title === null ? "" : ` ${pull.title}`}`}
+        >
           {href === null ? (
             <span className="font-mono text-xs text-ink-secondary">#{pull.number}</span>
           ) : (
@@ -325,8 +329,8 @@ function PullRow({ pull }: { readonly pull: PullView }): ReactNode {
             >
               #{pull.number}
             </a>
-          )}{" "}
-          {pull.title}
+          )}
+          {pull.title === null ? null : ` ${pull.title}`}
         </TruncatedText>
       </span>
       <span
@@ -346,9 +350,7 @@ function PullCard({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { now, ownPulls, pullPages, pulls, pullsMixed, pullsWhole, stuck, stuckData } =
-    useIssueView(issueKey, scope);
-  const holdsRead = stuckData !== undefined || stuck.isPending;
+  const { now, pullPages, pulls, pullsMixed, pullsWhole } = useIssueView(issueKey, scope);
   const {
     fetchNextPage,
     hasNextPage,
@@ -364,18 +366,17 @@ function PullCard({
   }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, pullsMixed, refetch]);
   const views: PullView[] = (pullsMixed ? [] : pullPages)
     .flatMap((page) => page.items ?? [])
-    .map((pull) => {
+    .map((pull: IssuePull) => {
       const id = `${pull.repo}#${pull.number}`;
-      const held = ownPulls.get(id);
       const live = pull.state === "open";
       return {
-        hold: live ? pullHold(pull, held, holdsRead, now) : null,
+        hold: pullHold(pull, now),
         id,
         number: pull.number,
         repo: pull.repo,
         state: live && pull.draft === true ? "draft" : pull.state,
-        title: held?.title ?? pull.repo,
-        url: held?.url ?? `https://github.com/${pull.repo}/pull/${pull.number}`,
+        title: pull.title ?? null,
+        url: pull.url ?? `https://github.com/${pull.repo}/pull/${pull.number}`,
       };
     })
     .sort((a, b) => Number(LIVE.has(b.state)) - Number(LIVE.has(a.state)) || b.number - a.number);

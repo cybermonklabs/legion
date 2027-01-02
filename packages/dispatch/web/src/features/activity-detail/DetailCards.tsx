@@ -11,7 +11,10 @@ import {
   spanWords,
   utcDayClock,
 } from "../activity-strip/design-words";
-import { workSplit } from "./issue-facts";
+import { splitMs, workSplit } from "./issue-facts";
+
+const HATCH =
+  "repeating-linear-gradient(135deg, var(--color-line-strong) 0 1px, var(--color-surface-muted) 1px 4px)";
 
 const MINUTE = 60_000;
 
@@ -81,8 +84,7 @@ function CostWords({ usd }: { readonly usd: number | null }): ReactNode {
 
 function hasSplit(time: SpanTime | null): boolean {
   if (time === null) return false;
-  const split = workSplit(time);
-  return split.work + split.waiting > 0;
+  return splitMs(workSplit(time)) > 0;
 }
 
 export function anyTimeSplit(rows: readonly TimeRowData[]): boolean {
@@ -122,6 +124,13 @@ function SplitBar({ max, time }: { readonly max: number; readonly time: SpanTime
         style={{ width: width(split.waiting) }}
         title={`waiting ${hoursFigure(split.waiting)} h`}
       />
+      {split.unknown > 0 ? (
+        <span
+          className="block h-3"
+          style={{ background: HATCH, width: width(split.unknown) }}
+          title={`not known if work or waiting ${hoursFigure(split.unknown)} h`}
+        />
+      ) : null}
     </div>
   );
 }
@@ -136,6 +145,7 @@ function SplitWords({ time }: { readonly time: SpanTime | null }): ReactNode {
       <b className="font-semibold text-ink-primary">{hoursFigure(split.work)} h work</b> · model{" "}
       {hoursFigure(split.model)} · tools {hoursFigure(split.tools)} · waiting{" "}
       {hoursFigure(split.waiting)} ·{" "}
+      {split.unknown > 0 ? `not known ${hoursFigure(split.unknown)} · ` : ""}
       <span className="whitespace-nowrap text-ink-muted">
         open, not working {hoursFigure(split.idle)} h
       </span>
@@ -187,9 +197,7 @@ export function rowsMax(rows: readonly TimeRowData[]): number {
   return Math.max(
     1,
     ...rows.map((row) => {
-      if (row.time === null) return 0;
-      const split = workSplit(row.time);
-      return split.work + split.waiting;
+      return row.time === null ? 0 : splitMs(workSplit(row.time));
     })
   );
 }
@@ -208,6 +216,10 @@ export function TimeLegend(): ReactNode {
       <span>
         <i className="mr-1 inline-block h-2 w-2.5 bg-progress/30" />
         waiting
+      </span>
+      <span>
+        <i className="mr-1 inline-block h-2 w-2.5" style={{ background: HATCH }} />
+        not known if work or waiting
       </span>
     </div>
   );

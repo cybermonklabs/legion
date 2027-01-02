@@ -218,7 +218,7 @@ function seedEvents(seeded: World, now: number, asks: readonly AskThread[]): voi
   });
 }
 
-export function activityScenario(): Scenario {
+export function activityScenario(agentData = true): Scenario {
   const now = Date.now();
   const at = (minAgo: number) => new Date(now - minAgo * MINUTE).toISOString();
   const asks = [
@@ -263,14 +263,16 @@ export function activityScenario(): Scenario {
   });
   seedEvents(seeded, now, asks);
   return {
-    description: "the Activity detail pages of one issue with five agents and three days of events",
+    description: agentData
+      ? "the Activity detail pages of one issue with five agents and three days of events"
+      : "the Activity detail pages of one issue whose agents the store gives no figure for",
     endpoints: [
       ...shellEndpoints,
       ...threadEndpoints,
       ...issueEndpoints,
       ...agentEndpoints,
       agentStates,
-      ...activityEndpoints,
+      ...activityEndpoints(agentData),
     ],
     start: `/activity/issues/${FIXTURE_ISSUE}`,
     world: seeded,

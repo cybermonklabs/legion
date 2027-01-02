@@ -1,7 +1,7 @@
 import type {
+  IssuePullRequestV2,
   IssueReadV2,
   PageOfIssuePullRequestV2,
-  PageOfIssueRow,
 } from "@legion/contracts/dispatch-api-v2";
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { ApiError, api, isNoRoute, isNotOfferedYet, isReadRefusal } from "../../api/client";
@@ -77,12 +77,6 @@ export function issueMoment(scope: DetailScope): string | null {
   return scope.pinned ? pageMoment(scope) : null;
 }
 
-export function stuckWindow(scope: DetailScope) {
-  return scope.pinned
-    ? detailWindow(scope.from, pageMoment(scope), "", 0)
-    : detailWindow("", "", "", Date.now());
-}
-
 function noRefusalRetry(count: number, error: Error): boolean {
   return !isReadRefusal(error) && queryRetry(count, error);
 }
@@ -112,48 +106,6 @@ export function issueAtQuery(key: string | null, at: string | null) {
     },
     queryKey: ["activity", "issue", key, at] as const,
     retry: noRefusalRetry,
-  });
-}
-
-const STUCK_PAGE = 200;
-
-const STUCK_OVERLAP = 20;
-
-const STUCK_TRIES = 3;
-
-export function issueStuckQuery(key: string, scope: DetailScope) {
-  return queryOptions({
-    enabled: readsWindow(scope),
-    queryFn: async ({ signal }): Promise<PageOfIssueRow> => {
-      const query = {
-        ...stuckWindow(scope),
-        by: "issue",
-        limit: STUCK_PAGE,
-        project: scope.project,
-        root: key,
-        state: "stuck",
-      } as const;
-      const read = (offset: number) =>
-        api.get("/api/v2/activity", {}, { ...query, offset }, { signal });
-      let first = await read(0);
-      for (let tries = 1; ; tries += 1) {
-        const rows = new Map((first.items ?? []).map((row) => [row.key, row]));
-        let page = first;
-        let offset = 0;
-        let moved = false;
-        while ((page.items?.length ?? 0) === STUCK_PAGE && !rows.has(key)) {
-          offset += STUCK_PAGE - STUCK_OVERLAP;
-          page = await read(offset);
-          moved = page.total !== first.total;
-          if (moved) break;
-          for (const row of page.items ?? []) if (!rows.has(row.key)) rows.set(row.key, row);
-        }
-        if (!moved || tries === STUCK_TRIES) return { ...first, items: [...rows.values()] };
-        first = await read(0);
-      }
-    },
-    queryKey: ["activity", "issue-stuck", key, ...scopeKey(scope)] as const,
-    refetchInterval: liveReread(scope),
   });
 }
 
@@ -213,6 +165,15 @@ export function markEventsQuery(issueKey: string, ids: readonly number[], at: st
 }
 
 const PULLS_PAGE = 200;
+
+export type IssuePull = IssuePullRequestV2 & {
+  readonly approved?: boolean | null;
+  readonly closed_at?: string | null;
+  readonly merged_at?: string | null;
+  readonly review_wait?: { readonly reviewer: string | null; readonly since: string } | null;
+  readonly title?: string | null;
+  readonly url?: string;
+};
 
 export function issuePullsQuery(key: string) {
   return infiniteQueryOptions({

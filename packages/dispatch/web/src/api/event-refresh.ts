@@ -1717,7 +1717,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { matchesKey: (read) => read[3] === null, queryKey: ["activity", "issue", key] },
     { matchesKey: (read) => read[3] === null, queryKey: ["activity", "record", key] },
     { matchesKey: (read) => read[4] === null, queryKey: ["activity", "issue-sessions", key] },
-    { matchesKey: (read) => read[4] === null, queryKey: ["activity", "issue-stuck", key] },
     { queryKey: ["activity", "issue-pulls", key] },
     {
       ...(movesIssueCounts(event) ? undefined : { matchesKey: (read) => read[3] !== "count" }),

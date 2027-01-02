@@ -31,7 +31,6 @@ import {
   issuePullsQuery,
   issueRecordQuery,
   issueSessionsQuery,
-  issueStuckQuery,
   pageMoment,
   readableData,
 } from "./detail-read";
@@ -49,9 +48,7 @@ import {
 import {
   type Blocker,
   type FailedCheck,
-  failedChecks,
   headRule,
-  issuePulls,
   pullChecks,
   type WaitsRule,
   waitsTone,
@@ -384,14 +381,12 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
   const record = useQuery(issueRecordQuery(issueKey, moment));
   const inherited = useAncestorRecords([issueKey], moment);
   const sessions = useQuery(issueSessionsQuery(issueKey, scope));
-  const stuck = useQuery(issueStuckQuery(issueKey, scope));
   const pulls = useInfiniteQuery({ ...issuePullsQuery(issueKey), enabled: !scope.pinned });
-  const stuckData = readableData(stuck);
   const sessionsData = readableData(sessions);
   const agentsKnown = empty || sessionsData !== undefined || !sessions.isPending;
   const ordered = useMemo(() => newestFirst(record.data ?? []), [record.data]);
   const now = Math.max(
-    Date.parse(sessionsData?.observed_at ?? stuckData?.stuck?.as_of ?? pageMoment(scope)),
+    Date.parse(sessionsData?.observed_at ?? pageMoment(scope)),
     newestEventAt(ordered),
     newestEventAt(inherited.events)
   );
@@ -434,10 +429,7 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
   const pullPages = pullData?.pages ?? [];
   const pullsMixed = pullPages.some((page) => page.revision !== pullPages[0]?.revision);
   const pullsWhole = pullData !== undefined && !pulls.hasNextPage && !pullsMixed;
-  const ownPulls = issuePulls(stuckData?.items ?? [], issueKey);
-  const checks = pullsWhole
-    ? pullChecks(pullPages.flatMap((page) => page.items ?? []))
-    : failedChecks(ownPulls.values());
+  const checks = pullChecks(pullsMixed ? [] : pullPages.flatMap((page) => page.items ?? []));
   const checksPartial = !scope.pinned && !pullsWhole && !pulls.isPending && !pulls.isFetching;
   const refused = [issue, record].find((read) => accessRefusal(read.error));
   return {
@@ -452,7 +444,6 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
     names,
     now,
     ordered,
-    ownPulls,
     parent,
     pullPages,
     pulls,
@@ -463,8 +454,6 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
     rule,
     sessions,
     sessionsData,
-    stuck,
-    stuckData,
   };
 }
 

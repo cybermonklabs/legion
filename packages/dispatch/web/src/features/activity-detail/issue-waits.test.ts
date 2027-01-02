@@ -1,17 +1,10 @@
 import { expect, test } from "bun:test";
-import type { IssueAgent, IssueRow, StuckPull } from "@legion/contracts/dispatch-api-v2";
+import type { IssueAgent } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
 import { fixtureIssueSessions } from "./activity-fixture";
 import { eventWho } from "./event-who";
 import { agentFacts, agentNames } from "./issue-facts";
-import {
-  failedChecks,
-  issuePulls,
-  type WaitsInput,
-  type WaitsIssue,
-  waitsRule,
-  waitsTone,
-} from "./issue-waits";
+import { type WaitsInput, type WaitsIssue, waitsRule, waitsTone } from "./issue-waits";
 
 type Asks = WaitsIssue["open_asks"];
 
@@ -187,37 +180,6 @@ test("the last hand-off is the newest role given to a session, else the newest c
   });
   const claimed = waitsRule(input({ agents }));
   expect(claimed.kind === "stepless" ? claimed.handed?.how : null).toBe("claimed");
-});
-
-test("failed checks come from the stuck holds of pulls credited to the issue, newest first", () => {
-  const pull = (number: number, issues: string[], kind: string, minutesAgo: number) =>
-    ({
-      issues,
-      line: {
-        next_actor: { label: null },
-        waits_on: { kind, label: "ci", since: at(minutesAgo) },
-      },
-      number,
-      repo: "acme/app",
-      title: null,
-      url: `https://github.com/acme/app/pull/${number}`,
-    }) as unknown as StuckPull;
-  const rows = [
-    { key: "INFRA-9412", stuck: { pulls: [pull(1, ["INFRA-9412"], "check", 300)] } },
-    {
-      key: "INFRA-9413",
-      stuck: {
-        pulls: [
-          pull(2, ["INFRA-9413"], "check", 10),
-          pull(3, ["INFRA-9412", "INFRA-9413"], "check", 60),
-          pull(4, ["INFRA-9412"], "review", 5),
-        ],
-      },
-    },
-  ] as unknown as IssueRow[];
-  const own = issuePulls(rows, "INFRA-9412");
-  expect([...own.keys()]).toEqual(["acme/app#1", "acme/app#3", "acme/app#4"]);
-  expect(failedChecks(own.values()).map((check) => check.number)).toEqual([3, 1]);
 });
 
 test("with no agent data, agents that wrote in the last 30 minutes write on it; else none in these days", () => {

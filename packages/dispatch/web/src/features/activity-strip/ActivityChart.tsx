@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
+import { type ReactNode, useId, useLayoutEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { TruncatedText } from "../../components/TruncatedText";
@@ -31,6 +31,7 @@ const COLOR = {
   inkMuted: "var(--color-ink-muted)",
   line: "var(--color-line)",
   lineStrong: "var(--color-line-strong)",
+  surfaceMuted: "var(--color-surface-muted)",
   wait: "var(--color-sky-200)",
   work: "var(--color-progress)",
 } as const;
@@ -44,6 +45,9 @@ const MARK_COLOR: Readonly<Record<MarkKind, string>> = {
   question: COLOR.bad,
   wrote: COLOR.inkMuted,
 };
+
+const HATCH =
+  "repeating-linear-gradient(135deg, var(--color-line-strong) 0 1px, var(--color-surface-muted) 1px 4px)";
 
 const GRID =
   "grid grid-cols-[150px_270px_minmax(0,1fr)_56px] items-center gap-x-3 px-3 max-[720px]:grid-cols-[minmax(0,1fr)_44px] max-[720px]:gap-x-2";
@@ -62,6 +66,7 @@ type LegendKind =
   | "pass"
   | "stop"
   | "stopBad"
+  | "unknown"
   | "wait"
   | "work"
   | MarkKind;
@@ -70,6 +75,7 @@ const LEGEND: readonly (readonly [LegendKind, string])[] = [
   ["work", "at work, taller = more of the hour"],
   ["count", "subagents, taller = more of them"],
   ["wait", "waiting"],
+  ["unknown", "not known if work or waiting"],
   ["open", "open, not working"],
   ["comp", "compaction"],
   ["stop", "stopped"],
@@ -113,6 +119,7 @@ function bucketWords(bucket: WorkBucket): string {
   const parts = [
     bucket.workMs > 0 ? `${minuteWords(bucket.workMs)} work` : null,
     bucket.waitMs > 0 ? `${minuteWords(bucket.waitMs)} waiting` : null,
+    bucket.unknownMs > 0 ? `${minuteWords(bucket.unknownMs)} not known` : null,
   ].filter((part) => part !== null);
   return `${utcDayClock(bucket.start)}: ${parts.join(", ")}`;
 }
@@ -123,7 +130,7 @@ function laneHeight(row: ChartRow, narrow: boolean): number {
   return row.kind === "subagents" ? 16 : 22;
 }
 
-function agentLane(row: AgentRow, axis: ChartAxis, height: number): Lane {
+function agentLane(row: AgentRow, axis: ChartAxis, height: number, hatch: string): Lane {
   const xOf = (at: number) => axis.x(at) * WIDTH;
   const base = height - 1;
   const room = base - MARKS_TOP;
@@ -153,13 +160,17 @@ function agentLane(row: AgentRow, axis: ChartAxis, height: number): Lane {
     if (bucket.ms <= 0 || !seen(axis, bucket.start, bucket.start + bucket.ms)) continue;
     const work = Math.min(1, Math.max(0, bucket.workMs / bucket.ms));
     const wait = Math.min(1 - work, Math.max(0, bucket.waitMs / bucket.ms));
-    if ((work <= 0 && wait <= 0) || !fresh(`work-${bucket.start}`)) continue;
+    const unknown = Math.min(1 - work - wait, Math.max(0, bucket.unknownMs / bucket.ms));
+    if ((work <= 0 && wait <= 0 && unknown <= 0) || !fresh(`work-${bucket.start}`)) continue;
     const newer = xOf(bucket.start + bucket.ms);
     const width = Math.max(1.2, xOf(bucket.start) - newer);
     const workPx = work > 0 ? Math.max(2, work * room) : 0;
     const waitPx = wait <= 0 ? 0 : work > 0 ? wait * room : Math.max(2, wait * room);
+    const unknownPx =
+      unknown <= 0 ? 0 : work > 0 || wait > 0 ? unknown * room : Math.max(2, unknown * room);
     if (work > 0) kinds.push("work");
     if (wait > 0) kinds.push("wait");
+    if (unknown > 0) kinds.push("unknown");
     shapes.push(
       <g key={`work-${bucket.start}`}>
         <title>{bucketWords(bucket)}</title>
@@ -181,6 +192,16 @@ function agentLane(row: AgentRow, axis: ChartAxis, height: number): Lane {
             width={width}
             x={newer}
             y={base - workPx - waitPx}
+          />
+        ) : null}
+        {unknown > 0 ? (
+          <rect
+            data-chart-bar="unknown"
+            fill={`url(#${hatch})`}
+            height={unknownPx}
+            width={width}
+            x={newer}
+            y={base - workPx - waitPx - unknownPx}
           />
         ) : null}
       </g>
@@ -314,11 +335,11 @@ function markLane(row: MarkRow, axis: ChartAxis, height: number): Lane {
   return { height, kinds, shapes };
 }
 
-function laneOf(row: ChartRow, axis: ChartAxis, narrow: boolean): Lane {
+function laneOf(row: ChartRow, axis: ChartAxis, narrow: boolean, hatch: string): Lane {
   const height = laneHeight(row, narrow);
   switch (row.kind) {
     case "agent":
-      return agentLane(row, axis, height);
+      return agentLane(row, axis, height, hatch);
     case "subagents":
       return subagentLane(row, axis, height, laneHeight({ ...row, size: "kid" }, narrow));
     case "marks":
@@ -516,6 +537,8 @@ function Swatch({
       return <i className="mr-1 inline-block h-2 w-2.5" style={{ background: COLOR.work }} />;
     case "wait":
       return <i className="mr-1 inline-block h-2 w-2.5" style={{ background: COLOR.wait }} />;
+    case "unknown":
+      return <i className="mr-1 inline-block h-2 w-2.5" style={{ background: HATCH }} />;
     case "open":
       return (
         <i className="mr-1 inline-block h-0.5 w-2.5" style={{ background: COLOR.lineStrong }} />
@@ -588,10 +611,11 @@ export function ActivityChart({
   readonly window: ChartWindow;
 }): ReactNode {
   const narrow = useMediaQuery("(max-width: 719px)");
+  const hatch = `activity-hatch-${useId().replaceAll(":", "")}`;
   const axis = useMemo(() => chartAxis(window, narrow), [window, narrow]);
   const drawn = useMemo(
-    () => rows.map((row) => ({ lane: laneOf(row, axis, narrow), row })),
-    [rows, axis, narrow]
+    () => rows.map((row) => ({ lane: laneOf(row, axis, narrow, hatch), row })),
+    [rows, axis, narrow, hatch]
   );
   const kinds = useMemo(() => {
     const shown = new Set<LegendKind>(drawn.flatMap(({ lane }) => lane.kinds));
@@ -600,6 +624,20 @@ export function ActivityChart({
   }, [axis.fold, drawn]);
   return (
     <figure aria-label={label} className="m-0 min-w-0 rounded-lg border border-line bg-surface">
+      <svg aria-hidden="true" className="absolute" height={0} width={0}>
+        <defs>
+          <pattern
+            height={4}
+            id={hatch}
+            patternTransform="rotate(45)"
+            patternUnits="userSpaceOnUse"
+            width={4}
+          >
+            <rect fill={COLOR.surfaceMuted} height={4} width={4} />
+            <line stroke={COLOR.lineStrong} strokeWidth={1.5} x1={0} x2={0} y1={0} y2={4} />
+          </pattern>
+        </defs>
+      </svg>
       <AxisLine axis={axis} narrow={narrow} />
       {drawn.map(({ lane, row }) => {
         const kid = row.kind === "subagents" && row.size === "kid";

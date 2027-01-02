@@ -1,9 +1,4 @@
-import type {
-  IssuePullRequestV2,
-  IssueReadV2,
-  IssueRow,
-  StuckPull,
-} from "@legion/contracts/dispatch-api-v2";
+import type { IssuePullRequestV2, IssueReadV2 } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
 import type { DesignTone } from "../activity-strip/design-tone";
 import { roleName } from "../activity-strip/design-words";
@@ -238,16 +233,6 @@ export function waitsTone(rule: WaitsRule): DesignTone {
   }
 }
 
-export function issuePulls(items: readonly IssueRow[], issueKey: string): Map<string, StuckPull> {
-  const pulls = new Map<string, StuckPull>();
-  for (const item of items) {
-    for (const pull of item.stuck?.pulls ?? []) {
-      if (pull.issues.includes(issueKey)) pulls.set(`${pull.repo}#${pull.number}`, pull);
-    }
-  }
-  return pulls;
-}
-
 export function pullChecks(pulls: readonly IssuePullRequestV2[]): FailedCheck[] {
   return pulls
     .filter((pull) => pull.state === "open")
@@ -259,17 +244,5 @@ export function pullChecks(pulls: readonly IssuePullRequestV2[]): FailedCheck[] 
         since: check.at === null ? null : Date.parse(check.at),
       }))
     )
-    .sort((a, b) => (b.since ?? 0) - (a.since ?? 0));
-}
-
-export function failedChecks(pulls: Iterable<StuckPull>): FailedCheck[] {
-  return [...pulls]
-    .filter((pull) => pull.line.waits_on.kind === "check")
-    .map((pull) => ({
-      label: pull.line.waits_on.label,
-      number: pull.number,
-      repo: pull.repo,
-      since: pull.line.waits_on.since === null ? null : Date.parse(pull.line.waits_on.since),
-    }))
     .sort((a, b) => (b.since ?? 0) - (a.since ?? 0));
 }

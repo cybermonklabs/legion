@@ -5,7 +5,8 @@ import type { Scenario } from "./scenario";
 import { shellScenario } from "./shell";
 
 export const scenarios: Readonly<Record<string, () => Scenario>> = {
-  activity: activityScenario,
+  activity: () => activityScenario(),
+  "activity-no-agent-data": () => activityScenario(false),
   "agent-held": agentHeldScenario,
   "agent-send": agentSendScenario,
   shell: shellScenario,

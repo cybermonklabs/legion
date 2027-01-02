@@ -2,9 +2,9 @@ import type { TimelineMark } from "@legion/contracts/dispatch-api-v2";
 import {
   FIXTURE_ISSUE,
   fixtureIssueSessions,
+  fixtureIssueSessionsNotKnown,
   fixturePulls,
   fixtureSessionDetail,
-  fixtureStuckPage,
 } from "../../../web/src/features/activity-detail/activity-fixture";
 import {
   type Ask,
@@ -125,17 +125,24 @@ function missingIssue(key: string | undefined) {
   return refusal("ISSUE_NOT_FOUND", `issue ${key ?? ""} not found`, 404);
 }
 
-const issueSessions: Endpoint = {
-  answer: (world, ask) => {
-    const { key } = named(issueSessions, ask);
-    if (key !== FIXTURE_ISSUE) return missingIssue(key);
-    const { now, window } = windowOf(world, ask);
-    return answers(fixtureIssueSessions(window, now, singleQuery(ask, "role")));
-  },
-  method: "GET",
-  path: "/api/v2/issues/{key}/activity/sessions",
-  queries: [...READ_QUERIES, "role"],
-};
+function issueSessionsOf(agentData: boolean): Endpoint {
+  const endpoint: Endpoint = {
+    answer: (world, ask) => {
+      const { key } = named(endpoint, ask);
+      if (key !== FIXTURE_ISSUE) return missingIssue(key);
+      const { now, window } = windowOf(world, ask);
+      return answers(
+        agentData
+          ? fixtureIssueSessions(window, now, singleQuery(ask, "role"))
+          : fixtureIssueSessionsNotKnown(window, now)
+      );
+    },
+    method: "GET",
+    path: "/api/v2/issues/{key}/activity/sessions",
+    queries: [...READ_QUERIES, "role"],
+  };
+  return endpoint;
+}
 
 const sessionActivity: Endpoint = {
   answer: (world, ask) => {
@@ -154,20 +161,6 @@ const sessionActivity: Endpoint = {
   queries: READ_QUERIES,
 };
 
-const stuckRows: Endpoint = {
-  answer: (world, ask) => {
-    const { now, window } = windowOf(world, ask);
-    const page = fixtureStuckPage(window, now);
-    const root = singleQuery(ask, "root");
-    return answers(
-      root === undefined || root === FIXTURE_ISSUE ? page : { ...page, items: [], total: 0 }
-    );
-  },
-  method: "GET",
-  path: "/api/v2/activity",
-  queries: ["by", "from", "limit", "offset", "project", "root", "state", "to", "view"],
-};
-
 const issuePulls: Endpoint = getEndpoint(
   "/api/v2/issues/{key}/pull-requests",
   (_world, ask) => {
@@ -178,9 +171,6 @@ const issuePulls: Endpoint = getEndpoint(
   ["limit", "offset", "session"]
 );
 
-export const activityEndpoints: readonly Endpoint[] = [
-  issueSessions,
-  sessionActivity,
-  stuckRows,
-  issuePulls,
-];
+export function activityEndpoints(agentData = true): readonly Endpoint[] {
+  return [issueSessionsOf(agentData), sessionActivity, issuePulls];
+}

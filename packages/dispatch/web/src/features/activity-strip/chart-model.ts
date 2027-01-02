@@ -10,6 +10,7 @@ export interface ChartWindow {
 export interface WorkBucket {
   readonly ms: number;
   readonly start: number;
+  readonly unknownMs: number;
   readonly waitMs: number;
   readonly workMs: number;
 }
