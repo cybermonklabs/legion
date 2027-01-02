@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "topologyrun_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/infra/cmd/topologyrun",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/infra/topology"],
+)
+
+go_binary(
+    name = "topologyrun",
+    embed = [":topologyrun_lib"],
+    visibility = ["//visibility:public"],
+)

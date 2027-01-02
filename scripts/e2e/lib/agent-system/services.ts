@@ -24,6 +24,8 @@ export type ServicesSettings = {
   listenerEnv: Settings;
   webhookSecret: string;
   names?: Names;
+  /** Runs between the start of the listener and that of Dispatch. */
+  afterListener?: () => Promise<void>;
 };
 export type Services = {
   postgres: string;
@@ -117,22 +119,26 @@ async function natsPort(listen: string, port: number): Promise<number> {
   return behind;
 }
 
-/** Starts PostgreSQL and NATS, which every other service needs. */
-export async function startStores(settings: ServicesSettings) {
+/** Starts one NATS server that lets every client in. */
+async function startNats(settings: ServicesSettings): Promise<string> {
   const { processes, built, directory, listen, ports } = settings;
-  const postgres = settings.postgres ?? (await startPostgres(processes, directory));
   const store = join(directory, "nats");
   const nats = `nats://${near(listen)}:${ports.nats}`;
   const natsAt = `${await natsPort(listen, ports.nats)}`;
   const ready = () =>
     run([join(built, "bin/fixturebuckets"), "-url", nats, "-ci-evidence", "-private-projects"]);
-  const [databases] = await Promise.all([
-    makeDatabases(postgres),
-    processes.start("nats", {
-      argv: [join(built, "bin/natsd"), "-a", near(listen), "-p", natsAt, "-store_dir", store],
-      healthy: ready,
-    }),
-  ]);
+  await processes.start("nats", {
+    argv: [join(built, "bin/natsd"), "-a", near(listen), "-p", natsAt, "-store_dir", store],
+    healthy: ready,
+  });
+  return nats;
+}
+
+/** Starts PostgreSQL and NATS, which every other service needs. */
+export async function startStores(settings: ServicesSettings, natsOf = startNats) {
+  const { processes, directory } = settings;
+  const postgres = settings.postgres ?? (await startPostgres(processes, directory));
+  const [databases, nats] = await Promise.all([makeDatabases(postgres), natsOf(settings)]);
   return { postgres, databases, nats };
 }
 
@@ -171,6 +177,7 @@ export async function startServices(
     },
     healthy: answers(`${listener}/readyz`),
   });
+  await settings.afterListener?.();
   await processes.start("dispatch", {
     argv: [join(built, "bin/dispatch")],
     env: {
