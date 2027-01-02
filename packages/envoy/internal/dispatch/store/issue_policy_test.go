@@ -130,7 +130,7 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 		want int
 	}{{outsider, 0}, {member, 1}} {
 		var edges int
-		if err := request.QueryRow(row.ctx, `select count(*) from graph_edges where from_kind = 'issue' and from_id = 'PRIV-1' and kind = 'child_of'`).Scan(&edges); err != nil || edges != row.want {
+		if err := request.QueryRow(row.ctx, `select count(*) from graph_ties where from_kind = 'issue' and from_id = 'PRIV-1' and kind = 'child_of'`).Scan(&edges); err != nil || edges != row.want {
 			t.Fatalf("hidden child_of edges=%d, want %d: %v", edges, row.want, err)
 		}
 	}

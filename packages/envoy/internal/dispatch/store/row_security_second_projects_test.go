@@ -6,10 +6,16 @@ import (
 	"testing"
 )
 
+const secondsNoRequestReads = "no request reads the table any more, since text_links holds its links"
+
 var secondsOfItsOwn = map[string]string{
 	"agent_sessions":          "they are the projects that the session has written to, which its own writer keeps and its policy does not read",
 	"pull_request_item_heads": "they are the projects of the issues that claim its pull request, and no table takes its project from it",
 	"pull_request_items":      "they are the projects of the issues that claim the pull request, and no table takes its project from it",
+	"ask_block_refs":          secondsNoRequestReads,
+	"block_refs":              secondsNoRequestReads,
+	"comment_block_refs":      secondsNoRequestReads,
+	"refs":                    secondsNoRequestReads,
 }
 
 // TestTheRegistryKnowsEveryTableThatStoresSecondProjects compares the registry with the columns of a migrated database.

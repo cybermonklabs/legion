@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-var laterClosed = []string{"issues", "text_links", "refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples"}
+var laterClosed = []string{"issues", "text_links", "graph_nodes", "graph_tuples"}
 
 // TestAWriterMentionsAnIssueThatTheyDoNotSee writes HID-1 in a comment and in a document, and takes it out again, by
 // a person who doesn't see its project. Each time the references change and the change names HID-1.
