@@ -220,6 +220,7 @@ type reviewCaseRig struct {
 	t       *testing.T
 	st      *store.Store
 	issues  *issueRig
+	epoch   uint64
 	runtime *workflowRuntime
 	queue   *taskIssueQueue
 
@@ -237,7 +238,11 @@ func newReviewCaseRig(t *testing.T) *reviewCaseRig {
 	st := taskCustodyTestStore(t)
 	issues := newIssueRig(t)
 	issues.sup.store, issues.sup.deps.Store = st, st
-	r := &reviewCaseRig{t: t, st: st, issues: issues, snapshots: map[string]dispatch.WorkflowSnapshot{},
+	life, err := st.OpenTreeLifecycle(t.Context(), issues.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &reviewCaseRig{t: t, st: st, issues: issues, epoch: life.Epoch, snapshots: map[string]dispatch.WorkflowSnapshot{},
 		reviews: map[int64]wireevents.GitHubReviewSubmitted{}, eventIssue: map[int64]string{},
 		holders: map[string]string{}, lookups: map[string]int{}}
 	server := httptest.NewServer(http.HandlerFunc(r.serve))
@@ -378,11 +383,7 @@ func reviewCaseReview(number int, pull, id int64, branch string) wireevents.GitH
 func (r *reviewCaseRig) branchLaunch(branch string) (claim.Token, string) {
 	r.t.Helper()
 	t, ctx := r.t, r.t.Context()
-	life, err := r.st.OpenTreeLifecycle(ctx, r.issues.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker, machine, _ := readyExecutionWorker(t, r.issues, life.Epoch, "review-branch-worker")
+	worker, machine, _ := readyExecutionWorker(t, r.issues, r.epoch, "review-branch-worker")
 	session := machine.Claim().Session
 	take, err := r.st.ReserveTaskTake(ctx, custodyTestIssue, "build", 1)
 	if err != nil {
