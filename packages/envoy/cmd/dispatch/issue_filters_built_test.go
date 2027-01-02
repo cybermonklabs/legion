@@ -258,7 +258,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 		t.Fatalf("read a session that claims an issue of AccessTree: %v", err)
 	}
 	roster := startV1Roster(t, []string{claimant, "unclaiming-a", "unclaiming-b"})
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{"ENVOY_URL": roster.server.URL}})
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), roster.reached(dispatchOptions{}))
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s\n%s", dispatchOutputHeading, process.Output.String())

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
@@ -151,9 +152,9 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 		_, _ = w.Write([]byte("[]"))
 	}))
 	t.Cleanup(github.Close)
-	rig.listener = newEventLinesListener(t)
+	rig.listener = newEventLinesListener(t, natsURL)
 	env := githubAppEnv(t, github.URL)
-	env["ENVOY_URL"] = rig.listener.url
+	maps.Copy(env, rig.listener.env())
 	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL:       proxy.URL(),
 		SkipProvision: true,
@@ -497,72 +498,56 @@ func number(value any) float64 {
 	return n
 }
 
+// eventLinesListener is an Envoy that takes the sends of the sessions named to takes, and keeps the messages
+// for the roles named to keeps.
 type eventLinesListener struct {
-	url string
+	*busEnvoy
 
-	mu      sync.Mutex
-	holders map[string]string
-	taken   map[string]bool
-	kept    map[string]bool
+	mu    sync.Mutex
+	taken map[string]bool
+	kept  map[string]bool
 }
 
-func newEventLinesListener(t *testing.T) *eventLinesListener {
+func newEventLinesListener(t *testing.T, natsURL string) *eventLinesListener {
 	t.Helper()
-	l := &eventLinesListener{holders: map[string]string{}, taken: map[string]bool{}, kept: map[string]bool{}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/")
-		role, roleLookup := strings.CutPrefix(r.URL.Path, "/v1/roles/")
-		switch {
-		case r.Method == http.MethodGet && lookup:
-			_, _ = fmt.Fprintf(w, `{"session_id":%q,"title":"agent","capabilities":["steer"]}`, session)
-		case r.Method == http.MethodGet && roleLookup:
-			l.mu.Lock()
-			holder := l.holders[role]
-			l.mu.Unlock()
-			if holder == "" {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = fmt.Fprintf(w, `{"error":"no session holds role %s","reason":"unclaimed"}`, role)
-				return
-			}
-			_, _ = fmt.Fprintf(w, `{"holder":%q,"holder_state":"live","title":"agent","dir":"","host":"","capabilities":["steer"],"claim_revision":1}`, holder)
-		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/publish"):
-			var request struct {
-				TargetSession string `json:"target_session"`
-				Topic         string `json:"topic"`
-			}
-			body := new(bytes.Buffer)
-			_, _ = body.ReadFrom(r.Body)
-			_ = json.Unmarshal(body.Bytes(), &request)
-			l.mu.Lock()
-			taken := request.TargetSession != "" && l.taken[request.TargetSession]
-			kept := l.kept[request.Topic]
-			l.mu.Unlock()
-			if kept {
-				w.WriteHeader(http.StatusAccepted)
-				_, _ = fmt.Fprintf(w, `{"event_id":"kept-envelope","topic":%q,"kept":true,"kept_reason":"unclaimed","kept_until":%d}`,
-					request.Topic, time.Now().Add(time.Hour).UnixMilli())
-				return
-			}
-			if !taken {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = fmt.Fprint(w, `{"error":"service starting"}`)
-				return
-			}
-			_, _ = fmt.Fprintf(w, `{"event_id":"mention-envelope","recipient":%q}`, request.TargetSession)
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	l := &eventLinesListener{busEnvoy: serveBusEnvoy(t, natsURL), taken: map[string]bool{}, kept: map[string]bool{}}
+	l.Anyone(eventLinesSession)
+	l.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskResolve && call.Ask != envoytest.AskRoleSend {
+			return nil
 		}
-	}))
-	t.Cleanup(server.Close)
-	l.url = server.URL
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if !l.taken[call.Send.Session] {
+			return envoytest.Unavailable("service starting")
+		}
+		return nil
+	})
+	l.AnswerPublish(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Topic string `json:"topic"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		l.mu.Lock()
+		kept := l.kept[request.Topic]
+		l.mu.Unlock()
+		if !kept {
+			envoytest.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "service starting"})
+			return
+		}
+		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
+			"event_id": "kept-envelope", "topic": request.Topic, "kept": true, "kept_reason": "unclaimed",
+			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
+		})
+	})
 	return l
 }
 
+func eventLinesSession(id string) envoytest.Session { return envoytest.Live(id, "agent", "steer") }
+
 func (l *eventLinesListener) names(role, holder string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.holders[role] = holder
+	l.Set(eventLinesSession(holder))
+	l.Hold(role, holder)
 }
 
 func (l *eventLinesListener) keeps(role string) {

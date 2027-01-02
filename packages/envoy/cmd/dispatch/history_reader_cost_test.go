@@ -55,7 +55,7 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 	if os.Getenv(historyReaderCostEnv) != "1" {
 		t.Skipf("set %s=1 to run it: it builds the base commit, writes 50,000 blocks into each of two databases and takes 400 timed readings", historyReaderCostEnv)
 	}
-	head, base := startCostArms(t, costEnvoy(t))
+	head, base := startCostArms(t)
 	commits := map[*costArm]string{head: testbaseline.Git(t, ".", "rev-parse", "HEAD"), base: testbaseline.Commit(t)}
 	arms := []*costArm{head, base}
 	for _, arm := range arms {

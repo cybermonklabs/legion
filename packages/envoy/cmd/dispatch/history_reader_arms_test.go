@@ -22,8 +22,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,18 +47,25 @@ type costArm struct {
 	pool        *pgxpool.Pool
 }
 
-func startCostArms(t *testing.T, envoyURL string) (*costArm, *costArm) {
+func startCostArms(t *testing.T) (*costArm, *costArm) {
 	t.Helper()
+	listener := startBusEnvoy(t)
+	listener.Anyone(func(id string) envoytest.Session {
+		return envoytest.Live(id, "the cost run's session", "btw", "aside", "steer")
+	})
+	_, baseNATS := testnats.Start(t)
 	older := baseBuild(t)
 	head := startCostArm(t, "this child", true, dispatchOptions{
+		NATSURL:    listener.natsURL,
 		SigningKey: costSigningKey,
-		Env:        map[string]string{"ENVOY_URL": envoyURL},
+		Env:        listener.env(),
 	})
 	base := startCostArm(t, "the base build", false, dispatchOptions{
 		Binary:       older,
 		EarlierBuild: true,
+		NATSURL:      baseNATS,
 		SigningKey:   costSigningKey,
-		Env:          map[string]string{"ENVOY_URL": envoyURL},
+		Env:          map[string]string{"ENVOY_URL": olderListener(t)},
 	})
 	t.Logf("arm %q is this working copy's build, serving %s", head.name, costDatabaseName(head.databaseURL))
 	t.Logf("arm %q is %s, serving %s", base.name, older, costDatabaseName(base.databaseURL))
@@ -123,7 +132,8 @@ func costDatabaseName(databaseURL string) string {
 	return strings.TrimPrefix(parsed.Path, "/")
 }
 
-func costEnvoy(t *testing.T) string {
+// olderListener answers what the base build asks a listener.
+func olderListener(t *testing.T) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

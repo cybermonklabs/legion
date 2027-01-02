@@ -3,146 +3,118 @@
 package main
 
 import (
-	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
+	"context"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type listenerRoute string
-
-const (
-	listenerRegistry listenerRoute = "GET /v1/registry/{session_id}"
-	listenerSessions listenerRoute = "GET /v1/sessions"
-	listenerSend     listenerRoute = "POST /v1/messages/send"
-)
-
-type listenerSession struct {
-	SessionID    string   `json:"session_id"`
-	Title        string   `json:"title"`
-	Roles        []string `json:"roles"`
-	Capabilities []string `json:"capabilities"`
-}
-
-type listenerSendRecord struct {
-	Key, Recipient, Urgency string
-	Duplicate               bool
-}
-
-type heldRequest struct {
-	route   listenerRoute
-	subject string
-	gone    <-chan struct{}
-}
-
+// listenerHold holds each call of one ask until it is released. The caller ends a call after its window and asks
+// again, so arrived names each subject once.
 type listenerHold struct {
-	arrived chan heldRequest
+	arrived chan string
 	release chan struct{}
 	once    sync.Once
+
+	mu   sync.Mutex
+	seen map[string]bool
 }
 
 func (h *listenerHold) Release() { h.once.Do(func() { close(h.release) }) }
 
-func (h *listenerHold) released() bool {
+func (h *listenerHold) next(t *testing.T, what string) string {
+	t.Helper()
+	return testwait.Receive(t, what+" to reach Envoy", h.arrived)
+}
+
+func (h *listenerHold) await(ctx context.Context, subject string) error {
 	select {
 	case <-h.release:
-		return true
+		return nil
 	default:
-		return false
+	}
+	h.mu.Lock()
+	first := !h.seen[subject]
+	h.seen[subject] = true
+	h.mu.Unlock()
+	if first {
+		h.arrived <- subject
+	}
+	select {
+	case <-h.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
-func (h *listenerHold) next(t *testing.T, what string) heldRequest {
-	t.Helper()
-	return testwait.Receive(t, what+" to reach the listener", h.arrived)
-}
-
-func requireAbandoned(t *testing.T, held ...heldRequest) {
-	t.Helper()
-	for _, request := range held {
-		testwait.Receive(t, fmt.Sprintf("the caller of %s %s to go away", request.route, request.subject), request.gone)
-	}
-}
-
+// fakeListener is an Envoy that holds its callers, or that is being replaced.
 type fakeListener struct {
-	server *httptest.Server
+	*busEnvoy
+
+	// sending, where a test sets it before a process starts, sees each question of a send from its arrival on.
+	sending func(key string) (ended func())
 
 	mu             sync.Mutex
-	sessions       []listenerSession
-	sessionLists   int
-	answered       []listenerSendRecord
-	holds          map[listenerRoute]*listenerHold
+	known          []string
+	holds          map[string]*listenerHold
 	takeOverFrom   time.Time
 	takeOverPhases [4]time.Duration
 	takeOverReads  map[string]int
 	gateMet        map[string]time.Time
 }
 
-func startFakeListener(t *testing.T, sessions ...listenerSession) *fakeListener {
+func startFakeListener(t *testing.T, natsURL string, sessions ...envoytest.Session) *fakeListener {
 	t.Helper()
 	f := &fakeListener{
-		sessions: sessions, holds: map[listenerRoute]*listenerHold{},
+		busEnvoy: serveBusEnvoy(t, natsURL), holds: map[string]*listenerHold{},
 		takeOverReads: map[string]int{}, gateMet: map[string]time.Time{},
 	}
-	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
-	t.Cleanup(func() {
-		f.mu.Lock()
-		for _, hold := range f.holds {
-			hold.Release()
-		}
-		f.mu.Unlock()
-		f.server.Close()
-	})
+	f.setSessions(sessions...)
+	f.Before(f.meet)
 	return f
-}
-
-func (f *fakeListener) processEnv() map[string]string {
-	return map[string]string{"ENVOY_URL": f.server.URL}
 }
 
 const quickMaintenanceSweep = 2 * time.Second
 
 func (f *fakeListener) quickSweepEnv() map[string]string {
-	env := f.processEnv()
+	env := f.env()
 	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = quickMaintenanceSweep.String()
 	return env
 }
 
-func (f *fakeListener) setSessions(sessions ...listenerSession) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.sessions = sessions
+func (f *fakeListener) setSessions(sessions ...envoytest.Session) {
+	f.t.Helper()
+	f.Forget(f.known...)
+	f.known = nil
+	f.Set(sessions...)
+	for _, session := range sessions {
+		f.known = append(f.known, session.ID)
+	}
 }
 
-func (f *fakeListener) sessionListings() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.sessionLists
-}
+func (f *fakeListener) sessionListings() int { return f.Calls(envoytest.AskRoles, "") }
 
-func (f *fakeListener) hold(route listenerRoute) *listenerHold {
-	hold := &listenerHold{arrived: make(chan heldRequest, 64), release: make(chan struct{})}
+// hold holds each call of ask from now on: envoytest.AskResolve for the sends, by key, or envoytest.AskRead for
+// the lookups of a session, by session.
+func (f *fakeListener) hold(ask string) *listenerHold {
+	hold := &listenerHold{arrived: make(chan string, 4096), release: make(chan struct{}), seen: map[string]bool{}}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if previous := f.holds[route]; previous != nil {
+	if previous := f.holds[ask]; previous != nil {
 		previous.Release()
 	}
-	f.holds[route] = hold
+	f.holds[ask] = hold
 	return hold
 }
 
-func (f *fakeListener) sendsUnder(key string) []listenerSendRecord {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var sends []listenerSendRecord
-	for _, send := range f.answered {
+func (f *fakeListener) sendsUnder(key string) []envoytest.Send {
+	f.t.Helper()
+	var sends []envoytest.Send
+	for _, send := range f.Sends() {
 		if send.Key == key {
 			sends = append(sends, send)
 		}
@@ -207,132 +179,47 @@ func (f *fakeListener) metStartingGate(key string) bool {
 	return !f.gateMet[key].IsZero()
 }
 
-func answerStarting(w http.ResponseWriter) {
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": "service starting"})
-}
-
-func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		return
+func (f *fakeListener) meet(ctx context.Context, call envoytest.Call) error {
+	key, subject := "", ""
+	if len(call.Sessions) > 0 {
+		subject = call.Sessions[0]
 	}
-	w.Header().Set("Content-Type", "application/json")
-	sending := r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send"
-	var send struct {
-		TargetSession  string `json:"target_session"`
-		IdempotencyKey string `json:"idempotency_key"`
-		Urgency        string `json:"urgency"`
-	}
-	if sending {
-		if err := json.Unmarshal(body, &send); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
+	if call.Ask == envoytest.AskResolve {
+		key = call.Send.Key
+		subject = key
+		if f.sending != nil {
+			defer f.sending(key)()
 		}
 	}
-	phase := f.takeOverPhase(send.IdempotencyKey)
-	if phase != takeOverOver && phase != takeOverHandingOver &&
-		r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+	phase := f.takeOverPhase(key)
+	if call.Ask == envoytest.AskRead && phase != takeOverOver && phase != takeOverHandingOver {
 		f.mu.Lock()
-		f.takeOverReads[strings.TrimPrefix(r.URL.Path, "/v1/registry/")]++
+		f.takeOverReads[subject]++
 		f.mu.Unlock()
-	}
-	switch phase {
-	case takeOverRefusing:
-		if connection, _, err := http.NewResponseController(w).Hijack(); err == nil {
-			_ = connection.Close()
-		}
-		return
-	case takeOverStarting:
-		answerStarting(w)
-		return
-	case takeOverHandingOver:
-		if sending {
-			f.mu.Lock()
-			if f.gateMet[send.IdempotencyKey].IsZero() {
-				f.gateMet[send.IdempotencyKey] = time.Now()
-			}
-			f.mu.Unlock()
-			answerStarting(w)
-			return
-		}
 	}
 	switch {
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
-		if !f.await(listenerRegistry, sessionID, r) {
-			return
-		}
-		session, ok := f.session(sessionID)
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + sessionID})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(session)
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-		if !f.await(listenerSessions, "", r) {
-			return
-		}
+	case phase == takeOverRefusing:
+		return envoytest.Unavailable("no responders")
+	case phase == takeOverStarting:
+		return envoytest.Unavailable("service starting")
+	case phase == takeOverHandingOver && call.Ask == envoytest.AskResolve:
 		f.mu.Lock()
-		f.sessionLists++
-		sessions := f.sessions
+		if f.gateMet[key].IsZero() {
+			f.gateMet[key] = time.Now()
+		}
 		f.mu.Unlock()
-		if sessions == nil {
-			sessions = []listenerSession{}
-		}
-		_ = json.NewEncoder(w).Encode(sessions)
-	case sending:
-		if !f.await(listenerSend, send.IdempotencyKey, r) {
-			return
-		}
-		if _, ok := f.session(send.TargetSession); !ok || phase == takeOverUnknown {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + send.TargetSession})
-			return
-		}
-		f.mu.Lock()
-		duplicate := false
-		for _, prior := range f.answered {
-			duplicate = duplicate || (prior.Key == send.IdempotencyKey && prior.Recipient == send.TargetSession)
-		}
-		f.answered = append(f.answered, listenerSendRecord{
-			Key: send.IdempotencyKey, Recipient: send.TargetSession, Urgency: send.Urgency, Duplicate: duplicate,
-		})
-		envelope := fmt.Sprintf("envelope-%d", len(f.answered))
-		f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"event_id": envelope, "recipient": send.TargetSession, "duplicate": duplicate,
-		})
-	default:
-		w.WriteHeader(http.StatusNotFound)
+		return envoytest.Unavailable("service starting")
 	}
-}
-
-func (f *fakeListener) await(route listenerRoute, subject string, r *http.Request) bool {
 	f.mu.Lock()
-	hold := f.holds[route]
+	hold := f.holds[call.Ask]
 	f.mu.Unlock()
-	if hold == nil || hold.released() {
-		return true
-	}
-	hold.arrived <- heldRequest{route: route, subject: subject, gone: r.Context().Done()}
-	select {
-	case <-hold.release:
-		return r.Context().Err() == nil
-	case <-r.Context().Done():
-		return false
-	}
-}
-
-func (f *fakeListener) session(sessionID string) (listenerSession, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, session := range f.sessions {
-		if session.SessionID == sessionID {
-			return session, true
+	if hold != nil {
+		if err := hold.await(ctx, subject); err != nil {
+			return err
 		}
 	}
-	return listenerSession{}, false
+	if phase == takeOverUnknown && call.Ask == envoytest.AskResolve {
+		return envoytest.NoSession(call.Send.Session)
+	}
+	return nil
 }
