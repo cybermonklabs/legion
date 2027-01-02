@@ -272,7 +272,7 @@ type fileConfig struct {
 	Models                      []string
 	RepositoryRenames           []ghrepo.Rename
 	LeakCheck                   *fileLeakCheck
-	Hooks                       *[]Hook
+	Hooks                       []Hook
 	Warnings                    []string
 }
 

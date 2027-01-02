@@ -578,7 +578,7 @@ For work limited to an external record, see [The next change without a pull requ
   An input whose last step is that implementation counts `reviewing-implementing` where the GitHub review's event ends the round, and `implementing-implementing` where the reviewer's own report ends it.
   A passed task whose last step is its implementation counts `implementing-implementing` too, when it returns to that step because its head lacks an input.
   When a failed attestation sends an input back to its implementer, the dependent task waits for that input before it runs the step again.
-  The `work_back` hook counts these returns as it counts every other.
+  A `work_back` hook counts these returns as it counts every other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an
   issue that has had no move back.
 - **Hooks** put a deployment's own words in front of the workers on a move back. A hook is an
@@ -590,9 +590,9 @@ For work limited to an external record, see [The next change without a pull requ
   `Legion hook <name> fired at <N> moves back: <from> to <to>. Prompted: <role>, <role>.` on the
   issue, which ends `Task: <id>.` for an issue with a plan, whose counts are the task's. It gates
   nothing: the phase the move opened starts its worker whether a hook fired or
-  not, and a role that reads the words answers in its own turn. A deployment that writes no
-  `hooks:` key runs one shipped hook, which prompts the implementer, the tester and the reviewer
-  every fifth move back of any kind to say what is in their way.
+  not, and a role that reads the words answers in its own turn. The daemon runs the hooks a
+  deployment names and no other: a deployment that writes no `hooks:` key runs none, and no move
+  back puts words in front of a worker.
 
 ## The merge
 

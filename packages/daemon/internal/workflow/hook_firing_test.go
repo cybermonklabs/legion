@@ -120,7 +120,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		}
 	})
 
-	t.Run("each hook that fires writes its own message, not Legion's shipped words", func(t *testing.T) {
+	t.Run("each hook that fires writes its own message", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := workBackEngine(
 			Hook{Name: "work-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar},
@@ -145,9 +145,6 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 			if !strings.Contains(prompt.Prompt, words) || strings.Contains(prompt.Prompt, other) {
 				t.Fatalf("the %s's message from hook %s carries %q, want its own hook's words %q and not the other hook's %q",
 					prompt.Role, prompt.Hook, prompt.Prompt, words, other)
-			}
-			if message := prompt.Message("LEGION-208"); strings.Contains(message, config.DefaultWorkBackPrompt) {
-				t.Fatalf("the %s reads %q, want the words of hook %s and not the ones Legion ships with no hooks configured", prompt.Role, message, prompt.Hook)
 			}
 		}
 		if hooks := []string{prompts[0].Hook, prompts[1].Hook}; !slices.Contains(hooks, "work-back") || !slices.Contains(hooks, "review-loop") {

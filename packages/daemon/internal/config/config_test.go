@@ -249,7 +249,6 @@ func defaultsFor(port int) Config {
 		StalledTreeNotice:       6 * time.Hour,
 		ControllerLaunch:        ControllerLaunchOperator,
 		ControllerSessionMaxAge: 72 * time.Hour,
-		Hooks:                   DefaultHooks(),
 	}
 }
 

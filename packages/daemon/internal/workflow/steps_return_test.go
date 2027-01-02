@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -21,12 +20,15 @@ import (
 
 const changesBody = "Name the rollback path."
 
+// everyFifthMoveBack is a hook a deployment can name: it prompts the implementer, the tester and
+// the reviewer at every fifth move back of any kind. The daemon runs no hook the deployment does
+// not name, so the engines of these tests name it themselves.
+var everyFifthMoveBack = Hook{Name: "work-back", On: HookEventWorkBack, Every: 5,
+	Roles: []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, Prompt: saySoFar}
+
 func returnEngine() *Engine {
 	engine := stepEngine(nil)
-	for _, hook := range config.DefaultHooks() {
-		engine.cfg.Hooks = append(engine.cfg.Hooks, Hook{Name: hook.Name, On: hook.On, Moves: hook.Moves, Every: hook.Every,
-			Roles: hook.Roles, Prompt: hook.Prompt})
-	}
+	engine.cfg.Hooks = []Hook{everyFifthMoveBack}
 	return engine
 }
 

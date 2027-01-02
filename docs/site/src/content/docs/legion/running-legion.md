@@ -1149,9 +1149,11 @@ What each part is for:
   ([what it writes](/legion/legion/concepts/#review-signalling)). Each refusal at load names the
   hook by its place in the list and the key at fault, as `hooks[0].every`. The daemon reads every
   `prompt_file` at boot, so an edited file reaches the workers at the next start of the daemon and
-  the daemon does not come up while one of them is missing, unreadable or blank. A file that names
-  no `hooks:` key runs one shipped hook: `work-back`, over any move, every 5 of them, to the
-  implementer, the tester and the reviewer. `hooks: []` runs none.
+  the daemon does not come up while one of them is missing, unreadable or blank. The daemon runs
+  the hooks the file names and no other: a file with no `hooks:` key, or `hooks: []`, runs none,
+  and no move back puts words in front of a worker. To prompt the implementer, the tester and the
+  reviewer at every fifth move back of any kind, name that hook, as the first `hooks:` entry of
+  `deploy/kubernetes/daemon/legion.yaml.example` does.
 - **`provider_keys`** (optional) maps a variable Oh My Pi reads to a key of the providers Secret
   ([below](#secrets-and-files)); each pod gets those keys alone, in Oh My Pi's environment.
 - **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles.

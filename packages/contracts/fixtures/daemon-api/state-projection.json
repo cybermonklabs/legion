@@ -91,21 +91,7 @@
         "worker_backends": {},
         "role_config_files": {},
         "repository_renames": [],
-        "hooks": [
-          {
-            "name": "work-back",
-            "on": "work_back",
-            "moves": [
-              "any"
-            ],
-            "every": 5,
-            "roles": [
-              "implementer",
-              "tester",
-              "reviewer"
-            ]
-          }
-        ]
+        "hooks": []
       },
       "admission": {
         "cap": 1,
@@ -266,21 +252,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -440,21 +412,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -611,21 +569,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -786,21 +730,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -961,21 +891,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -1136,21 +1052,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -1311,21 +1213,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -1483,21 +1371,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -1660,21 +1534,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -1839,21 +1699,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -2023,21 +1869,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -2198,21 +2030,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -2373,21 +2191,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -2549,21 +2353,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -2724,21 +2514,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -2899,21 +2675,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -3074,21 +2836,7 @@
           "worker_backends": {},
           "role_config_files": {},
           "repository_renames": [],
-          "hooks": [
-            {
-              "name": "work-back",
-              "on": "work_back",
-              "moves": [
-                "any"
-              ],
-              "every": 5,
-              "roles": [
-                "implementer",
-                "tester",
-                "reviewer"
-              ]
-            }
-          ]
+          "hooks": []
         },
         "admission": {
           "cap": 1,
@@ -3220,21 +2968,7 @@
       "worker_backends": {},
       "role_config_files": {},
       "repository_renames": [],
-      "hooks": [
-        {
-          "name": "work-back",
-          "on": "work_back",
-          "moves": [
-            "any"
-          ],
-          "every": 5,
-          "roles": [
-            "implementer",
-            "tester",
-            "reviewer"
-          ]
-        }
-      ]
+      "hooks": []
     },
     "admission": {
       "cap": 1,
@@ -3406,21 +3140,7 @@
         "worker_backends": {},
         "role_config_files": {},
         "repository_renames": [],
-        "hooks": [
-          {
-            "name": "work-back",
-            "on": "work_back",
-            "moves": [
-              "any"
-            ],
-            "every": 5,
-            "roles": [
-              "implementer",
-              "tester",
-              "reviewer"
-            ]
-          }
-        ]
+        "hooks": []
       },
       "at": "2026-11-18T16:00:01Z"
     },

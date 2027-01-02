@@ -2326,7 +2326,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestLoadRefusesFailedPrivateKeyCommandEvenWhenItPrintsPEM"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadRefusesProjectCommitIssueTrailerRepos"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadResolvesPrivateKeySecretWithDaemonEnvironment"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestLoadRunsTheShippedHookWithoutTheKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestLoadingAnswersReadsNoProviderKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestMaterializeInstructionsRefusesAnUnusableFile"]	300	-
