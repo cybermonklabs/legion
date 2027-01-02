@@ -97,7 +97,7 @@ func TestFinalWorkerReportRefusalOwesOneNoticeToTheArchitect(t *testing.T) {
 	if reason == "" {
 		t.Fatal("the final refusal gave no reason")
 	}
-	got := apitest.CountRows(t, f.Database, `select count(*) from messages
+	got := apitest.CountRows(t, f.Database, `select count(*) from comments
 		where issue_key = $1 and strpos(body, $2) > 0 and strpos(body, 'RUN_REPORT_CONFLICT') > 0`, f.Issue.Key, reason)
 	if got != 1 {
 		t.Fatalf("a final refusal owed one notice with the original reason, got %d", got)
@@ -129,7 +129,7 @@ func TestFinalWorkerReportWithAnIncompletePullIdentityKeepsItsReason(t *testing.
 	if got := refusal.Error; got != reason {
 		t.Fatalf("refusal reason = %q, want %q", got, reason)
 	}
-	got := apitest.CountRows(t, f.Database, `select count(*) from messages
+	got := apitest.CountRows(t, f.Database, `select count(*) from comments
 		where issue_key = $1 and strpos(body, $2) > 0 and strpos(body, 'RUN_REPORT_INPUT') > 0`, f.Issue.Key, reason)
 	if got != 1 {
 		t.Fatalf("a final input refusal owed one notice with the original reason, got %d", got)
@@ -188,7 +188,7 @@ func TestFinalWorkerReportWithAnInvalidPredecessorOwesOneNotice(t *testing.T) {
 	if err := api.ServerSettleOwedDeliveriesForTest(f.Served, t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := apitest.CountRows(t, f.Database, `select count(*) from messages
+	if got := apitest.CountRows(t, f.Database, `select count(*) from comments
 		where issue_key = $1 and strpos(body, $2) > 0 and strpos(body, 'RUN_REPORT_INPUT') > 0`, f.Issue.Key, reason); got != 1 {
 		t.Fatalf("the malformed predecessor owed %d notices with the original reason, want one", got)
 	}
@@ -249,7 +249,7 @@ func TestPendingWorkerReportKeepsItsKeyAndNeverOwesANotice(t *testing.T) {
 		if err := api.ServerSettleOwedDeliveriesForTest(f.Served, t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if got := apitest.CountRows(t, f.Database, `select count(*) from messages where issue_key = $1 and strpos(body, 'saved report') > 0`, f.Issue.Key); got != 0 {
+		if got := apitest.CountRows(t, f.Database, `select count(*) from comments where issue_key = $1 and strpos(body, 'saved report') > 0`, f.Issue.Key); got != 0 {
 			t.Fatalf("the pending report produced %d Dispatch notices", got)
 		}
 		f.CheckKeptRefusals(t, key, 0)

@@ -28,11 +28,7 @@ import { parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery } from "../refs/reference-target";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
-import {
-  issueAskThreadsQuery,
-  issueCommentThreadsQuery,
-  issueMessageThreadsQuery,
-} from "./useIssueThreads";
+import { issueAskThreadsQuery, issueCommentThreadsQuery } from "./useIssueThreads";
 
 const ISSUE = {
   key: "CORE-1",
@@ -128,9 +124,11 @@ function drawThreadsTab(width: number) {
   });
   undo.push(() => client.clear());
   const replies = { as_of: "2026-11-26T12:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
-  client.setQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey, page([COMMENT]));
-  client.setQueryData(issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey, page([]));
-  client.setQueryData(issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey, page([]));
+  client.setQueryData(
+    issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+    page([COMMENT])
+  );
+  client.setQueryData(issueCommentThreadsQuery(ISSUE.key, { person: "none" }).queryKey, page([]));
   client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, page([ask]));
   client.setQueryData(handoffsQuery(ISSUE.key).queryKey, []);
   client.setQueryData(myRepliesOwnerQuery({ issue: ISSUE.key }).queryKey, replies);
@@ -154,10 +152,10 @@ function drawThreadsTab(width: number) {
   client.setQueryData(askThreadQuery("ask-1").queryKey, askRead);
   client.setQueryData(askQuery("ask-1").queryKey, askRead);
   const reads = [
-    spyOn(api, "listCommentThreads").mockResolvedValue(
-      page([COMMENT]).pages[0] as CommentThreadPage
+    spyOn(api, "listCommentThreads").mockImplementation(
+      async (_key, narrowing) =>
+        (narrowing?.person === "none" ? page([]) : page([COMMENT])).pages[0] as CommentThreadPage
     ),
-    spyOn(api, "listMessageThreads").mockRejectedValue(absent()),
     spyOn(api, "listAskThreads").mockResolvedValue(page([ask]).pages[0] as never),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "getIssue").mockImplementation(
@@ -165,7 +163,6 @@ function drawThreadsTab(width: number) {
     ),
     spyOn(api, "getComment").mockResolvedValue(commentRead()),
     spyOn(api, "getAsk").mockResolvedValue(askRead),
-    spyOn(api, "getMessage").mockRejectedValue(absent()),
     spyOn(api, "getHandoff").mockRejectedValue(absent()),
   ];
   undo.push(() => {

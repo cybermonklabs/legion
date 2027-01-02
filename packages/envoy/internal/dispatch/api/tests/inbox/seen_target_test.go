@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -261,7 +260,7 @@ func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
 	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
 	createsIssueComment := func(route core.ApiRouteForTest) bool {
-		_, comment := route.Shape.Response.(conversationkit.CommentWriteResponseForTest)
+		_, comment := route.Shape.Response.(core.CommentWriteResponseForTest)
 		return route.Method == http.MethodPost && strings.Contains(route.Pattern, "/issues/{key}/") && comment
 	}
 	visits := apptest.VisitsOfEntries(t, false, createsIssueComment)

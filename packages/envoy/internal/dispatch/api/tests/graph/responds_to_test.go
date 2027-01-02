@@ -199,7 +199,6 @@ func TestRespondsToThatNamesNoRowBesideTheWriteIsRefusedAlike(t *testing.T) {
 			for _, target := range []struct{ name, respondsTo, under string }{
 				{"missing", f.missingCommentRef, ""},
 				{"deleted comment", f.deletedCommentRef, ""},
-				{"a message", f.messageRef, ""},
 				{"of another issue", f.otherCommentRef, ""},
 				{"the issue itself", top, ""},
 				{"a requirement", "dispatch://requirement/" + requirement, ""},
@@ -237,8 +236,11 @@ func TestRespondsToThatNamesNoRowBesideTheWriteIsRefusedAlike(t *testing.T) {
 			for key, value := range route.body {
 				body[key] = value
 			}
-			if response := apitest.DispatchRequest(t, f.handler, http.MethodPost, route.path, body, "bob"); response.Code != http.StatusCreated {
-				t.Errorf("the same writer responding to the post: status=%d body=%s, want 201", response.Code, response.Body.String())
+			for _, address := range []string{post, strings.Replace(post, "/comment/", "/message/", 1)} {
+				body["responds_to"] = address
+				if response := apitest.DispatchRequest(t, f.handler, http.MethodPost, route.path, body, "bob"); response.Code != http.StatusCreated {
+					t.Errorf("the same writer responding to %s: status=%d body=%s, want 201", address, response.Code, response.Body.String())
+				}
 			}
 		})
 	}

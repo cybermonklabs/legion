@@ -40,6 +40,12 @@
     "body": {
       "type": "string"
     },
+    "broadcast_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
@@ -68,6 +74,12 @@
       "type": [
         "array",
         "null"
+      ]
+    },
+    "direct_session_id": {
+      "type": [
+        "null",
+        "string"
       ]
     },
     "edited_at": {
@@ -153,6 +165,8 @@
     "id",
     "issue_key",
     "artifact_id",
+    "direct_session_id",
+    "broadcast_id",
     "author",
     "body",
     "anchor",

@@ -16,21 +16,10 @@ test("a row names its record's kind in the page's words", () => {
   expect(threadRow(record("b5979723"), names).kind).toBe("Comment");
   expect(threadRow(record("c1d04870"), names).kind).toBe("Comment on text");
   expect(threadRow(record("b6099daa"), names).kind).toBe("Comment on text");
-  expect(threadRow(record("99945b76"), names).kind).toBe("Message");
-  expect(threadRow(record("b788d337"), names).kind).toBe("Message");
-});
-
-test("a message whose root targets an agent names that agent: a role by its token, a session as the row names its author", () => {
-  expect(threadRow(record("2dc5b959"), names).kind).toBe("Message to planner");
-  expect(threadRow(record("a92a5f53"), names).kind).toBe("Message to Planner (threads)");
-});
-
-test("a row gives the agent a message's root targets apart from its kind's words, and none for any other record", () => {
-  expect(threadRow(record("2dc5b959"), names).agent).toBe("planner");
-  expect(threadRow(record("a92a5f53"), names).agent).toBe("Planner (threads)");
-  expect(threadRow(record("99945b76"), names).agent).toBeUndefined();
-  expect(threadRow(record("59ab65ed"), names).agent).toBeUndefined();
-  expect(threadRow(record("b5979723"), names).agent).toBeUndefined();
+  expect(threadRow(record("99945b76"), names).kind).toBe("Comment");
+  expect(threadRow(record("b788d337"), names).kind).toBe("Comment on text");
+  expect(threadRow(record("2dc5b959"), names).kind).toBe("Comment");
+  expect(threadRow(record("a92a5f53"), names).kind).toBe("Comment");
 });
 
 test("a row names each author of its record once, in the order of their first write, and the Legion daemon by its words and its project", () => {
