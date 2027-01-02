@@ -136,7 +136,7 @@ func (d *decider) carry(commit string) (*Carry, bool) {
 		return nil, true
 	}
 	answer, asked := d.answers[d.carryPair(commit)]
-	if !asked || !answer.Carries() {
+	if !asked || answer.Name() != "never" {
 		return nil, false
 	}
 	return &Carry{From: commit, Answer: answer.Name()}, true
