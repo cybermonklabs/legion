@@ -5563,6 +5563,41 @@ describe("what a start gives back", () => {
     }
   });
 
+  const onTheRelay = (followed: Readonly<Record<string, number>>): NewRecord => ({
+    kind: "relay-position",
+    payload: { consumer: "stream-a", sequence: 4, follows: followed },
+  });
+  const askedFor: NewRecord = {
+    kind: "follow-change",
+    payload: { operation: "change", added: { asked: ["alerts"] }, removed: {} },
+  };
+  test.each<{
+    readonly of: string;
+    readonly seeds: readonly NewRecord[];
+    readonly given: "not-known" | readonly TopicChange[];
+  }>([
+    { of: "followed nothing on the relay", seeds: [onTheRelay({})], given: [] },
+    {
+      of: "followed a topic on the relay and has no list of it",
+      seeds: [onTheRelay({ "notifications.team.alerts": T0 })],
+      given: "not-known",
+    },
+    {
+      of: "asked for a topic that no list has",
+      seeds: [askedFor, onTheRelay({})],
+      given: "not-known",
+    },
+    {
+      of: "lost its records before it ran on the relay",
+      seeds: [native({ recordLostAt: T0 }), onTheRelay({})],
+      given: "not-known",
+    },
+    { of: "never ran on the relay", seeds: [], given: "not-known" },
+  ])("the whole list of a session that $of is $given", async ({ seeds, given }) => {
+    const { host } = (await new World(...seeds).start()).mail;
+    expect(await host.wholeList()).toEqual(given);
+  });
+
   test("a follow says that its topic was followed before only after an answer had taken one", async () => {
     const world = new World(follows("alerts"));
     const { mail } = await world.start();
