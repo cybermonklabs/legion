@@ -427,7 +427,7 @@ func settleGivenUpBefore(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 		if key, _, _ := subjectforms.IssueEventKey(given.Subject); key != issue.Key {
 			continue
 		}
-		decoded, err := decodeMessage(given.Subject, spec.Project, given.Payload, nil)
+		decoded, err := decodeMessage(given.Subject, spec.Project, given.Payload)
 		earlier, ok := decoded.Fact.(DispatchIssue)
 		if err != nil || !ok || earlier.Seq >= issue.Seq {
 			continue
