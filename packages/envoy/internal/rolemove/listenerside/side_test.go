@@ -649,27 +649,43 @@ func TestThePersonOfAHolderIsTheOneThatWasRecordedLast(t *testing.T) {
 }
 
 func TestASideNeedsTheKnownSessionsOnlyToRead(t *testing.T) {
-	f := start(t)
-	f.store(claimSubjects+reviewer.Key(), "", nil, []byte(`{"holder_session_id":"ses_holder"}`))
 	stream := "KV_" + bus.KnownSessionBucket
-	made, err := f.js.StreamInfo(stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.js.DeleteStream(stream); err != nil {
-		t.Fatal(err)
-	}
-	f.side = f.newSide()
-	if read := f.readToItsEnd(); read.State != rolemove.ReadMissing || !strings.Contains(read.Cause, stream) {
-		t.Errorf("without the known sessions the reading gives %d (%s), want a missing store and its name", read.State, read.Cause)
-	}
-	if _, err := f.js.AddStream(&made.Config); err != nil {
-		t.Fatal(err)
-	}
-	f.register("ses_holder", "who")
-	read := f.read()
-	if len(read.Holders) != 1 || read.Holders[0].Lease.Holder.Principal != rolelease.PrincipalDigest(ciphertoken.IdentityPrincipal("who")) {
-		t.Errorf("once the store is there the holders read as %+v, want one with its person", read.Holders)
+	for _, row := range []struct {
+		name, state string
+		want        rolemove.ReadState
+		cause       string
+	}{
+		{"no store", "", rolemove.ReadMissing, stream},
+		{"a store that cannot be opened", `{"state":{"last_seq":1}}`, rolemove.ReadUnknown, "open the registrations of the sessions: "},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := start(t)
+			f.store(claimSubjects+reviewer.Key(), "", nil, []byte(`{"holder_session_id":"ses_holder"}`))
+			made, err := f.js.StreamInfo(stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.js.DeleteStream(stream); err != nil {
+				t.Fatal(err)
+			}
+			f.side = f.newSide()
+			through := f.side.known.from.request
+			if row.state != "" {
+				f.side.known.from.request = func(context.Context, *nats.Msg) (*nats.Msg, error) { return answerWith(row.state) }
+			}
+			if read := f.readToItsEnd(); read.State != row.want || !strings.Contains(read.Cause, row.cause) {
+				t.Errorf("the reading gives %d (%s), want %d and %q", read.State, read.Cause, row.want, row.cause)
+			}
+			f.side.known.from.request = through
+			if _, err := f.js.AddStream(&made.Config); err != nil {
+				t.Fatal(err)
+			}
+			f.register("ses_holder", "who")
+			read := f.read()
+			if len(read.Holders) != 1 || read.Holders[0].Lease.Holder.Principal != rolelease.PrincipalDigest(ciphertoken.IdentityPrincipal("who")) {
+				t.Errorf("once the store is there the holders read as %+v, want one with its person", read.Holders)
+			}
+		})
 	}
 }
 

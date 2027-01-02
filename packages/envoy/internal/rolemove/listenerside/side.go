@@ -139,6 +139,9 @@ func (s *Side) Read(ctx context.Context, request rolemove.ReadRequest) rolemove.
 }
 
 func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rolemove.SideRead, err error) {
+	if !request.Stopped {
+		s.public = nil
+	}
 	q := question{group: s.group, small: map[string]bool{}, place: request.Place, cutoffs: map[uint8]uint64{}}
 	for _, key := range request.Small {
 		q.small[key] = true
@@ -199,7 +202,7 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 	if err := s.log.hold(ctx, owed); err != nil {
 		return read, err
 	}
-	public := s.publicIn(ctx, request.Stopped)
+	public := s.publicIn(ctx)
 	for _, m := range owed {
 		if fromDispatch(m.mail) && s.dispatch == "" {
 			return read, fmt.Errorf("message %d on %s is from Dispatch, and ENVOY_DISPATCH_IDENTITY says that this stack has none. Correct that setting", m.seq, m.subject)

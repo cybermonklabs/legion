@@ -65,7 +65,7 @@ func TestWhoeverSaysNothingIsGivenUp(t *testing.T) {
 			return s.WriteCutoff(ctx, rolemove.CutoffWrite{Store: logAt, Number: 7}).State == rolemove.WriteUnknown
 		}},
 		"the private projects": {"none", func(s *Side, ctx context.Context) bool {
-			return s.publicIn(ctx, false)("ACME") == rolelease.Unknown
+			return s.publicIn(ctx)("ACME") == rolelease.Unknown
 		}},
 		"what a session has read": {"none", func(s *Side, ctx context.Context) bool {
 			return s.confirmations(ctx, []*mail{{session: "ses_a"}}) != nil

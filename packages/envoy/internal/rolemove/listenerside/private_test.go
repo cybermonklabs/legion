@@ -100,6 +100,28 @@ func TestAReadingLooksAtThePrivateProjectsOnceAndAStoppedGroupsNot(t *testing.T)
 	}
 }
 
+func TestAStopTakesNoListFromBeforeTheLastReading(t *testing.T) {
+	f := start(t)
+	request := rolemove.ReadRequest{Small: []string{reviewer.Key()}}
+	f.lists(func(context.Context) ([]string, error) { return nil, nil })
+	done := f.keep(envelope("publish.a", "event-a"))
+	if before := f.noticesUnderTheirProject(request); len(before) != 0 {
+		t.Fatalf("no project is private, and the notice goes under %v", before)
+	}
+	asked := f.lists(func(context.Context) ([]string, error) { return []string{reviewer.Project}, nil })
+	f.mark(bus.KeptRoleCursor{Kept: done})
+	for range 3 {
+		f.owes(f.read())
+	}
+	f.keep(envelope("publish.b", "event-b"))
+	request.Stopped = true
+	for range 2 {
+		if inStop := f.noticesUnderTheirProject(request); *asked != 1 || !slices.Equal(inStop, []string{reviewer.Project}) {
+			t.Errorf("a stop behind readings without a message asks %d times and puts the notices of %v under their project, want one question and %s", *asked, inStop, reviewer.Project)
+		}
+	}
+}
+
 func TestThePrivateProjectsAreAskedForOnlyWhereAMessageNeedsThem(t *testing.T) {
 	f := start(t)
 	asked := f.lists(func(context.Context) ([]string, error) { return nil, nil })

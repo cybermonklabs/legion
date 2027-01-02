@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 )
 
 func (f *fixture) leaderStartsAt(first uint64) (lift func()) {
@@ -106,6 +107,33 @@ func TestTheMarkBeforeACutoffCountsAlsoInAFrontThatIsReadAgain(t *testing.T) {
 	}
 	lift()
 	f.owes(f.read(mine), "publish.b")
+}
+
+func TestAnEndStaysToldOnceTheEarlierOfTwoEqualNoticesExpires(t *testing.T) {
+	f := start(t)
+	log, err := f.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Config.Duplicates = 100 * time.Millisecond
+	if _, err := f.js.UpdateStream(&log.Config); err != nil {
+		t.Fatal(err)
+	}
+	early := f.notice(nonceOfTheNotice, 1)
+	kept := f.keep(envelope("publish.a", "event-a"))
+	f.mark(bus.KeptRoleCursor{Claiming: kept, DeadLetter: string(rolenotice.Expired), Notice: beganOf(nonceOfTheNotice)})
+	for late := early; late == early; {
+		late = f.notice(nonceOfTheNotice, kept)
+	}
+	sent := sentBy(sessionSends, "publish.a")
+	lift := f.leaderStartsAt(early + 1)
+	f.hasEnded("the damaged leader has the later notice alone", asks{}, sent, true)
+	lift()
+	f.hasEnded("the whole leader has both", asks{}, sent, true)
+	if err := f.js.PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Sequence: early + 1}); err != nil {
+		t.Fatal(err)
+	}
+	f.hasEnded("the earlier notice has expired", asks{}, sent, true)
 }
 
 // TestTheNextReadingGoesOnBackWhereTheLeaderFellSilent has a lost front of two parts, and one message of the earlier part without an answer.

@@ -49,13 +49,12 @@ func (s *Side) sender(m *mail) (from rolelease.Sender, daemonLane string) {
 	return rolelease.Sender{Kind: rolelease.CallerUnnamed}, ""
 }
 
-func (s *Side) publicIn(ctx context.Context, stopped bool) rolelease.Public {
-	looked := stopped && s.public != nil
+func (s *Side) publicIn(ctx context.Context) rolelease.Public {
 	return func(project string) rolelease.Answer {
-		if !looked {
+		if s.public == nil {
 			ctx, cancel := context.WithTimeout(ctx, atleader.AnswerLimit)
 			defer cancel()
-			s.public, looked = rolemove.PublicBut(s.private(ctx)), true
+			s.public = rolemove.PublicBut(s.private(ctx))
 		}
 		return s.public(project)
 	}
