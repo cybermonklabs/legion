@@ -53,7 +53,8 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 			if node.Relation != "document_search" {
 				continue
 			}
-			for arm, input := at, at; tree.Nodes[arm].Parent >= 0 && tree.Nodes[arm].SubplanName == ""; arm, input = tree.Nodes[arm].Parent, arm {
+			inArm := func(at int) bool { return tree.Nodes[at].SubplanName == "" || tree.Nodes[at].SubplanName == "CTE hits" }
+			for arm, input := at, at; tree.Nodes[arm].Parent >= 0 && inArm(arm); arm, input = tree.Nodes[arm].Parent, arm {
 				parent := tree.Nodes[tree.Nodes[arm].Parent].Type
 				if parent == "Append" || parent == "Merge Append" {
 					if tree.Nodes[arm].Type == "Subquery Scan" {
