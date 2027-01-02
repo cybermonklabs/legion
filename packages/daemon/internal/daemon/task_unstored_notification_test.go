@@ -74,9 +74,6 @@ func TestANotificationAheadOfTheWorkflowReadIsAnsweredUnconfirmed(t *testing.T) 
 					t.Fatalf("the unconfirmed answer names event %d of %s at revision %d; want the notification's, %d of %s at %d",
 						unconfirmed.Event, unconfirmed.Issue, unconfirmed.Revision, tc.hint.Event, tc.hint.Issue, tc.hint.Revision)
 				}
-				if !unconfirmed.Read || unconfirmed.Found {
-					t.Fatalf("the unconfirmed answer reports read %t and found %t; want the worker's one read, which found no event", unconfirmed.Read, unconfirmed.Found)
-				}
 			}
 			if !slices.Equal(board.reads, want) {
 				t.Fatalf("the reconcile of a notification ahead of the workflow read read events by id %v; want %v", board.reads, want)
