@@ -130,6 +130,9 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	registered(endedStays)
 	registered(endedBackStays)
 	registered(endedReaped)
+	if err := rig.deps.sessions.MarkServedElsewhere(testwait.Context(t), endedStays, endedStays, nil); err != nil {
+		t.Fatal(err)
+	}
 	for _, sessionID := range []string{ended, endedStays, endedReaped} {
 		stillConnected, err := rig.harness.client.Conn.Subscribe(bus.DeliverSubject(sessionID), func(message *natsgo.Msg) { _ = message.Respond(nil) })
 		if err != nil {

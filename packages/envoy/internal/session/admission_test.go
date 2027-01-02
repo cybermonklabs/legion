@@ -206,4 +206,8 @@ func TestASessionWhosePathHasEndedIsGoneUntilItsNextRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	is("after a late word on the registration before", Live)
+	if err := reg.MarkPathEnded(t.Context(), id, "second", nil); err != nil {
+		t.Fatal(err)
+	}
+	is("once its path has ended, with no word of another path before", Gone)
 }
