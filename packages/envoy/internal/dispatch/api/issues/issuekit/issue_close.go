@@ -173,6 +173,9 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 	var waitingForJoin []core.CloseDeliveryJoin
 	var mergeRepositories []string
 	protected := false
+	for _, attempt := range workflow.Attempts {
+		protected = protected || attempt.Delivered
+	}
 	for _, pull := range workflow.PullRequestsForClose() {
 		name := fmt.Sprintf("%s#%d", pull.Repository, pull.Number)
 		switch {

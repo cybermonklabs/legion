@@ -109,8 +109,9 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a.Current = selectedAttempt(slot, a) && slot.ClosedAt == nil
 		pull := w.mergeDeliveryCandidate(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && pull != nil && w.DeliveryMerge(pull) != "" &&
-			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report)
+		a.Delivered = !generated && (pull != nil && w.DeliveryMerge(pull) != "" &&
+			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report) ||
+			pull == nil && a.Report != nil && a.Report.Commit != "" && a.Report.PullRequest == nil && !w.TaskForAttempt(a).Checking())
 	}
 	w.holdJoinedDeliveries()
 	for i := range w.Attempts {
