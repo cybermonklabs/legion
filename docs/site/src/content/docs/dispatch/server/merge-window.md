@@ -270,7 +270,11 @@ Apart from the listing at start and initial coverage, every census starts at lea
 The first empty census for a gap schedules the second after five minutes.
 An empty listing also keeps an owed base-push census due if Dispatch still knows of open pull requests.
 When neither case applies, the next regular recovery is hourly, or five minutes after this process's last census without the repair.
-At start, Dispatch lists every readiness repository once, and tries again after a failed listing with waits that double from one second up to five minutes, until every repository holds coverage or has listed empty.
+At start, Dispatch lists every readiness repository once, and tries again after a failed listing with waits that double from one second up to five minutes, until every repository holds coverage or has listed empty; after a try that ran, it tries again sooner when a repository whose last listing was complete owes its next census.
+A census pass, and the listing at start, lists each repository on its own, at the same time as the others, so a slow listing holds no other repository's listing.
+While a listing that started at the pass's start has not ended, a repository whose listing has ended, or that owed nothing then, lists again once it owes a census; the pass ends when its last such listing ends, and cuts short each later listing, which leaves its repository owed as before.
+The completion stamp of a listing may outlast the listing's own time limit, but not the end of its pass.
+A listing wakes the repair in the same transaction that stores a read the repair owes, so a listing cut short loses no wake.
 A listing at start that names every open pull request serves the pushes recorded before it, so the census worker does not list again for them; a push that arrives while it lists stays owed.
 Each listing that names every open pull request renews the repository's coverage, also where GitHub's answer left a pull request out.
 For such a pull request, that listing removes the positive evidence and the draft flag from an observation older than the listing (its review, conflict result and check sets), and wakes the repair, so the pull request stays unread until a read answers it.
