@@ -111,6 +111,7 @@ type overrides struct {
 	taskQueue               func(*taskIssueQueue)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
+	intakeSpec              func(*intake.ConsumerSpec)
 	failOutboxFinish        func(record.OutboxRow) error
 	supervising             func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	workflowRecords         func(record.Store)

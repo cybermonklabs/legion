@@ -1061,6 +1061,16 @@ dispatch_release_build(
     ],
 )
 
+# The last release whose task dependency notice carries no sequence.
+dispatch_release_build(
+    name = "dispatch_dependency_wake_earlier_release",
+    commit = "29e8cbd9200cae3cd7b268c204d13721ed58a09c",
+    recipe = dispatch_release_recipe("dispatch_dependency_wake_earlier_source"),
+    source = "@dispatch_dependency_wake_earlier_source//:release",
+    tags = ["manual"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 genrule(
     name = "pinned_jq",
     srcs = ["//bazel/tools:jq"],

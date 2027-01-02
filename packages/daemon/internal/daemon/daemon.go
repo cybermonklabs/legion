@@ -517,6 +517,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	s.reportCapabilities()
 	if workflow != nil {
 		workflow.taskIssues.beforeSnapshot = o.beforeTaskSnapshot
+		workflow.intakeSpec = o.intakeSpec
 		if o.taskQueue != nil {
 			o.taskQueue(workflow.taskIssues)
 		}
