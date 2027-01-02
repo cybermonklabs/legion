@@ -58,7 +58,6 @@ import {
 import { laneLabel } from "../../project/board-model";
 import { IssueLabels } from "../../refs/IssueLabels";
 import { ItemChip } from "../../refs/ItemChip";
-import { issueKeyParts } from "../../refs/issue-key-parts";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { issueKeyPattern } from "../../refs/page-routes";
 import { PlainText } from "../../refs/plain-text";
@@ -120,7 +119,8 @@ import {
 } from "./result-words";
 import type { ChangePlan, ChangeRun, PlanRow, UndoAnswer } from "./run-api";
 import { forgetRun, markGone } from "./run-store";
-import { didWords, durationWords, type RunStep, stepWords } from "./step-words";
+import { StepLabel, StepList } from "./StepList";
+import { didWords, durationWords, type RunStep } from "./step-words";
 import {
   failureKept,
   GONE_ONE,
@@ -228,12 +228,6 @@ function SourceMark({ source }: { readonly source: NonNullable<PlanRow["source"]
         “{source.words}”
       </p>
     </div>
-  );
-}
-
-function StepLabel({ label }: { readonly label: string }): ReactNode {
-  return issueKeyParts(label).map((part) =>
-    part.issue ? <IssueKey issue={part.text} key={part.at} /> : part.text
   );
 }
 
@@ -1577,42 +1571,6 @@ export function PlanList({
       </ol>
       {replaced ? null : <PlanFoot model={model} now={now} plan={plan} rows={rows} />}
     </section>
-  );
-}
-
-function StepItem({ step }: { readonly step: RunStep }): ReactNode {
-  const failed = step.failed !== undefined;
-  return (
-    <li className="flex min-w-0 items-start gap-2" data-plan-step-failed={failed ? "" : undefined}>
-      {step.kind === "left" ? (
-        <span
-          aria-hidden="true"
-          className={`inline-flex h-5 w-4 shrink-0 items-center justify-center ${textMutedOnSurface}`}
-        >
-          –
-        </span>
-      ) : (
-        <span
-          className={`inline-flex h-5 w-4 shrink-0 items-center justify-center ${failed ? dangerText : successText}`}
-        >
-          <MarkIcon kind={failed ? "failed" : "done"} />
-        </span>
-      )}
-      <span className="min-w-0 break-words">
-        <StepLabel label={stepWords(step)} />
-      </span>
-    </li>
-  );
-}
-
-function StepList({ steps }: { readonly steps: readonly RunStep[] }): ReactNode {
-  const keys = occurrenceKeys(steps, (step) => step.label);
-  return (
-    <ul className="flex flex-col gap-1" data-plan-done-steps="">
-      {steps.map((step, at) => (
-        <StepItem key={keys[at]} step={step} />
-      ))}
-    </ul>
   );
 }
 
