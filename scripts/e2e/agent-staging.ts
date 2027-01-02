@@ -24,6 +24,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
+  agent-staging.ts do ISSUE retry CLAIM
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE daemon-pods|pods|claims
@@ -70,6 +71,7 @@ type Order = {
 type Fault = Order & {
   until: number;
   requests: number;
+  at: number | null;
   most: number;
   keys: Map<string, number>;
   waiting: Set<() => void>;
@@ -121,8 +123,13 @@ function meets(fault: Order, seen: Seen): boolean {
   return !fault.body || new RegExp(fault.body).test(seen.body);
 }
 
-function note(fault: Fault, seen: Seen, key: string | undefined) {
+function count(fault: Fault) {
   fault.requests++;
+  fault.at ??= Date.now() / 1000;
+}
+
+function note(fault: Fault, seen: Seen, key: string | undefined) {
+  count(fault);
   if (fault.body)
     fault.most = Math.max(fault.most, seen.body.match(new RegExp(fault.body, "g"))?.length ?? 0);
   if (key) fault.keys.set(key, (fault.keys.get(key) ?? 0) + 1);
@@ -205,6 +212,7 @@ class PassThrough {
       ...order,
       until: Date.now() + longestFault,
       requests: 0,
+      at: null,
       most: 0,
       keys: new Map(),
       waiting: new Set(),
@@ -224,7 +232,7 @@ class PassThrough {
         door === fault.door &&
         this.pods.get(address)?.issue === fault.issue
       ) {
-        fault.requests++;
+        count(fault);
         socket.destroy();
       }
   }
@@ -243,10 +251,11 @@ class PassThrough {
   met(owner: string) {
     return this.faults
       .filter((fault) => fault.owner === owner)
-      .map(({ door, action, requests, most, keys }) => ({
+      .map(({ door, action, requests, at, most, keys }) => ({
         door,
         action,
         requests,
+        at,
         most,
         same: Math.max(0, ...keys.values()),
       }));
@@ -1387,7 +1396,7 @@ type Entry = {
   timestamp?: string;
   isSidechain?: boolean;
   message?: { content?: string | Part[] };
-  attachment?: { prompt?: string | Part[] };
+  attachment?: { type?: string; prompt?: string | Part[]; content?: string[] };
 };
 function entryOf(line: string): Entry | undefined {
   try {
@@ -1412,7 +1421,9 @@ function conversationIn(files: [string, string][]): Line[] {
     if (!entry?.uuid || known.has(entry.uuid) || entry.isSidechain) continue;
     known.add(entry.uuid);
     const at = entry.timestamp ? Date.parse(entry.timestamp) / 1000 : null;
-    const content = entry.message?.content ?? entry.attachment?.prompt ?? [];
+    const { message, attachment } = entry;
+    const note = attachment?.type === "plugin_note" ? attachment.content?.join("\n") : undefined;
+    const content = message?.content ?? attachment?.prompt ?? (note || []);
     for (const part of typeof content === "string" ? [{ text: content }] : (content as Part[])) {
       if (part.type === "tool_use") {
         const id = part.id ?? "";
@@ -2086,6 +2097,12 @@ async function call(argv: string[]): Promise<unknown> {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
         return restart(issue, who, Number(role));
       }
+      if (what === "retry") {
+        if (!(await claimsOf("--issue", issue)).some(({ token }) => token === who))
+          throw new Error(`${issue} has no agent ${who}`);
+        await operator("claims", "retry", "--claim", who);
+        return;
+      }
       if (what === "pause-pod")
         return pausedOf(JSON.parse(await inPod(await needPod(issue), "bun", "-e", pausing(1))));
       if (what !== "end-pod" && what !== "lose-pod") throw new Error(`nothing is called ${what}`);
@@ -2213,17 +2230,33 @@ async function selfTest() {
   const fault = (words: string, options: Record<string, string> = {}) =>
     through.on(order(words, options));
   same("no fault", await send(dispatchPort, "/a", "b"), "200 POST /a b");
+  const since = Date.now() / 1000;
   await fault("dispatch refuse", { match: "/no$" });
   await fault("dispatch count", { body: "word" });
+  same(
+    "nothing was met yet",
+    through.met("T-1").map(({ at }) => at),
+    [null, null]
+  );
   same("refused", await send(dispatchPort, "/no"), "no answer");
   same("not refused", await send(dispatchPort, "/yes", "word word"), "200 POST /yes word word");
   await send(dispatchPort, "/yes", "word", "l");
   await send(dispatchPort, "/yes", "word", "l");
   same("refused, and counted by both", await send(dispatchPort, "/no", "word", "l"), "no answer");
-  same("what was met", through.met("T-1"), [
-    { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
-    { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
-  ]);
+  const met = through.met("T-1");
+  same(
+    "what was met",
+    met.map(({ at: _at, ...each }) => each),
+    [
+      { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
+      { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
+    ]
+  );
+  same(
+    "when it was met first",
+    met.map(({ at }) => at !== null && at >= since && at <= Date.now() / 1000),
+    [true, true]
+  );
   through.off("T-2");
   same("the end of another issue's faults", through.met("T-1").length, 2);
   await turn(through, { verb: "off", issue: "T-1", door: "envoy", before: "127.0.0.1" });
@@ -2922,6 +2955,21 @@ async function selfTest() {
           uuid: "5",
           attachment: { prompt: [{ text: "more" }] },
         }),
+        JSON.stringify({
+          type: "attachment",
+          uuid: "6",
+          attachment: { type: "plugin_note", content: [], heldContent: ["a note"] },
+        }),
+        JSON.stringify({
+          type: "attachment",
+          uuid: "7",
+          attachment: { type: "plugin_note", content: ["a note", "of two lines"] },
+        }),
+        JSON.stringify({
+          type: "attachment",
+          uuid: "8",
+          attachment: { type: "hook_additional_context", content: ["no message"] },
+        }),
         '{"type":"us',
       ].join("\n"),
     ],
@@ -3157,6 +3205,7 @@ async function selfTest() {
     { at: 9.5, id: "t", kind: "call", name: "Bash", text: '{"command":"ls"}' },
     { at: 9.5, id: "t", kind: "result", name: "Bash", text: "a" },
     { at: null, id: "5", kind: "message", name: "", text: "more" },
+    { at: null, id: "7", kind: "message", name: "", text: "a note\nof two lines" },
   ]);
   same(
     "the agents of a role",
