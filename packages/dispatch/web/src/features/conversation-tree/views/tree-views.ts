@@ -136,6 +136,7 @@ export interface VerificationEntry {
   readonly requirement: string;
   readonly checks: readonly string[];
   readonly state: StatementState;
+  readonly pending: boolean;
 }
 
 export interface CheckReading {
@@ -183,7 +184,11 @@ export function servingChecks(tree: AssembledTree): ReadonlyMap<string, readonly
   return checksOf;
 }
 
+export type ChildChecks = ReadonlyMap<string, readonly CheckBlock[] | "unread" | "pending">;
+
 const NO_RESULT: CheckReading = { count: 0, results: [], state: "no-result" };
+
+const UNREAD: CheckReading = { count: 0, results: [], state: "unreadable" };
 
 function readingOf(block: CheckBlock | undefined, commit: string | undefined): CheckReading {
   if (block === undefined) return NO_RESULT;
@@ -199,13 +204,37 @@ function readingOf(block: CheckBlock | undefined, commit: string | undefined): C
   };
 }
 
-function readVerification(tree: AssembledTree, blocks: readonly CheckBlock[]): VerificationReading {
-  const byRef = new Map(blocks.map((block) => [block.ref, block]));
-  const commit = namedCommit(blocks);
+interface Standing {
+  readonly byRef: ReadonlyMap<string, CheckBlock>;
+  readonly commit: string | undefined;
+}
+
+function standingOf(blocks: readonly CheckBlock[]): Standing {
+  return { byRef: new Map(blocks.map((block) => [block.ref, block])), commit: namedCommit(blocks) };
+}
+
+function readVerification(
+  tree: AssembledTree,
+  blocks: readonly CheckBlock[],
+  children: ChildChecks | undefined
+): VerificationReading {
+  const own = standingOf(blocks);
+  const standings = new Map<string, Standing | "unread" | "pending">();
+  for (const [issue, read] of children ?? []) {
+    standings.set(issue, typeof read === "string" ? read : standingOf(read));
+  }
   const checks = new Map<string, CheckReading>();
-  for (const row of rowsOf(tree, "check")) {
-    const block = row.address === undefined ? undefined : byRef.get(row.address);
-    checks.set(row.id, readingOf(block, commit));
+  const pending = new Set<string>();
+  const checkRows = rowsOf(tree, "check");
+  for (const row of checkRows) {
+    const issue = row.node.issue;
+    const standing = (issue === undefined ? undefined : standings.get(issue)) ?? own;
+    if (standing === "unread") checks.set(row.id, UNREAD);
+    else if (standing === "pending") pending.add(row.id);
+    else {
+      const block = row.address === undefined ? undefined : standing.byRef.get(row.address);
+      checks.set(row.id, readingOf(block, standing.commit));
+    }
   }
   const serving = servingChecks(tree);
   const served = new Set<string>();
@@ -213,11 +242,16 @@ function readVerification(tree: AssembledTree, blocks: readonly CheckBlock[]): V
     const ids = serving.get(row.id) ?? [];
     for (const id of ids) served.add(id);
     const states = ids.map((id) => ({ atCommit: (checks.get(id) ?? NO_RESULT).state }));
-    return { checks: ids, requirement: row.id, state: statementState(states) };
+    return {
+      checks: ids,
+      pending: ids.some((id) => pending.has(id)),
+      requirement: row.id,
+      state: statementState(states),
+    };
   });
   const elsewhere = new Map<string, string[]>();
   const loose: string[] = [];
-  for (const id of checks.keys()) {
+  for (const { id } of checkRows) {
     const outside = (tree.rows.get(id)?.node.serves ?? []).filter(
       (address) => !tree.byAddress.has(address)
     );
@@ -227,7 +261,7 @@ function readVerification(tree: AssembledTree, blocks: readonly CheckBlock[]): V
   }
   return {
     checks,
-    commit,
+    commit: own.commit,
     elsewhere: [...elsewhere].map(([address, ids]) => ({ address, checks: ids })),
     loose,
     statements,
@@ -236,31 +270,34 @@ function readVerification(tree: AssembledTree, blocks: readonly CheckBlock[]): V
 
 export function verificationEntries(
   tree: AssembledTree,
-  blocks: readonly CheckBlock[]
+  blocks: readonly CheckBlock[],
+  children?: ChildChecks
 ): VerificationReading {
-  return readVerification(tree, blocks);
+  return readVerification(tree, blocks, children);
 }
 
-const STATEMENTS = new WeakMap<
-  readonly CheckBlock[],
-  WeakMap<AssembledTree, ReadonlyMap<string, VerificationEntry>>
->();
+interface StatementReadings {
+  readonly children: ChildChecks | undefined;
+  readonly entries: ReadonlyMap<string, VerificationEntry>;
+}
+
+const STATEMENTS = new WeakMap<readonly CheckBlock[], WeakMap<AssembledTree, StatementReadings>>();
 
 export function statementReadingOf(
   tree: AssembledTree,
   blocks: readonly CheckBlock[],
-  id: string
+  id: string,
+  children?: ChildChecks
 ): VerificationEntry | undefined {
   const byTree = STATEMENTS.get(blocks) ?? new WeakMap();
   STATEMENTS.set(blocks, byTree);
   let known = byTree.get(tree);
-  if (known === undefined) {
-    known = new Map(
-      readVerification(tree, blocks).statements.map((entry) => [entry.requirement, entry])
-    );
+  if (known === undefined || known.children !== children) {
+    const { statements } = readVerification(tree, blocks, children);
+    known = { children, entries: new Map(statements.map((entry) => [entry.requirement, entry])) };
     byTree.set(tree, known);
   }
-  return known.get(id);
+  return known.entries.get(id);
 }
 
 export interface PlanStep {

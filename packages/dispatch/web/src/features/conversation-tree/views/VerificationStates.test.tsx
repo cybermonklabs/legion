@@ -1,8 +1,9 @@
-import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { CheckBlock, CheckResult } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { api } from "../../../api/client";
 import type { CheckState } from "../../../lib/check-state";
 import { shortCommit } from "../../../lib/commits";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -582,5 +583,123 @@ test("in Spec a statement carries the count of its checks with its state, and th
     );
   } finally {
     view.page.unmount();
+  }
+});
+
+const CHILD = "CORE-2";
+
+function childCheck(n: number, serves: readonly string[], words: string): ConversationNode {
+  return { ...checkNode(n, serves, words), issue: CHILD };
+}
+
+function childCheckNodes(): ConversationNode[] {
+  return [
+    statement(1, "Met by a check of this issue and one of the child issue."),
+    checkNode(11, [address("requirement", uuid(1))], "This issue's check."),
+    childCheck(12, [address("requirement", uuid(1))], "The child issue's check."),
+  ];
+}
+
+const OWN_PASSED = [
+  block(11, [result("own", "pass", COMMIT, "2026-12-22T10:00:00Z")], { answer: "yes" }),
+];
+
+test("a check of a child issue reads its state and results from that issue's read, at that issue's commit, and counts for its statement in Verification and in Spec", async () => {
+  const nodes = childCheckNodes();
+  const childChecks = new Map([
+    [
+      CHILD,
+      [
+        block(
+          12,
+          [
+            result("child", "pass", OTHER, "2026-12-23T10:00:00Z", {
+              commit_stands: { answer: "at_basis" },
+            } as Partial<CheckResult>),
+          ],
+          { answer: "yes" },
+          { issue_key: CHILD, result_count: 2 }
+        ),
+      ],
+    ],
+  ]);
+  const childPass = result("child", "pass", OTHER, "2026-12-23T10:00:00Z", {
+    commit_stands: { answer: "at_basis" },
+  } as Partial<CheckResult>);
+  const history = spyOn(api, "getIssueResults").mockResolvedValue({
+    checks: [
+      block(
+        12,
+        [childPass, result("child-earlier", "fail", OTHER, "2026-12-22T10:00:00Z")],
+        { answer: "yes" },
+        { issue_key: CHILD }
+      ),
+    ],
+    issue: CHILD,
+    verification_artifact_id: "",
+  });
+  const view = draw("verification", nodes, { checks: OWN_PASSED, childChecks });
+  const state = (n: number) =>
+    view.part(`${inRow("check", n)} [data-view-check-state]`).getAttribute("data-view-check-state");
+  try {
+    expect([state(11), state(12)]).toEqual(["passed", "passed"]);
+    expect(
+      view.part(`${inRow("requirement", 1)} [data-view-state]`).getAttribute("data-view-state")
+    ).toBe("met");
+    expect(view.part("[data-view-commit]").getAttribute("data-view-commit")).toBe(COMMIT);
+    expect(
+      wordsOf(view.part(`${inRow("check", 12)} [data-view-result="child"]`)),
+      "the child issue's result does not name its commit, which the head does not name"
+    ).toContain(shortCommit(OTHER));
+    await userEvent.setup().click(view.part(`${inRow("check", 12)} [data-view-earlier]`));
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(1));
+    expect(history.mock.calls[0]?.[0], "the issue read for the earlier results").toBe(CHILD);
+    await waitFor(() =>
+      expect(
+        view.page.container.querySelector(
+          `${inRow("check", 12)} [data-view-result="child-earlier"]`
+        )
+      ).not.toBeNull()
+    );
+  } finally {
+    view.page.unmount();
+    history.mockRestore();
+  }
+  const spec = draw("spec", nodes, { checks: OWN_PASSED, childChecks });
+  try {
+    expect(
+      spec.part(`${inRow("requirement", 1)} [data-view-state]`).getAttribute("data-view-state")
+    ).toBe("met");
+  } finally {
+    spec.page.unmount();
+  }
+});
+
+test("a check of a child issue whose read failed reads Could not read, never Passed, and does not meet its statement", () => {
+  const nodes = childCheckNodes();
+  const childChecks = new Map([[CHILD, "unread" as const]]);
+  const view = draw("verification", nodes, { checks: OWN_PASSED, childChecks });
+  try {
+    const mark = (n: number) =>
+      view
+        .part(`${inRow("check", n)} [data-view-check-state]`)
+        .getAttribute("data-view-check-state");
+    expect([mark(11), mark(12)]).toEqual(["passed", "unreadable"]);
+    expect(
+      view.page.container.querySelector(`${inRow("check", 12)} [data-view-results]`)
+    ).toBeNull();
+    expect(
+      view.part(`${inRow("requirement", 1)} [data-view-state]`).getAttribute("data-view-state")
+    ).toBe("unknown");
+  } finally {
+    view.page.unmount();
+  }
+  const spec = draw("spec", nodes, { checks: OWN_PASSED, childChecks });
+  try {
+    expect(
+      spec.part(`${inRow("requirement", 1)} [data-view-state]`).getAttribute("data-view-state")
+    ).toBe("unknown");
+  } finally {
+    spec.page.unmount();
   }
 });

@@ -135,8 +135,11 @@ function useLanding(only: Only, setOnly: (only: Only) => void): Landing {
 
 export function VerificationView(): ReactNode {
   const { tree } = useView();
-  const { checks: blocks, unread } = useVerificationHands();
-  const reading = useMemo(() => verificationEntries(tree, blocks ?? NO_BLOCKS), [tree, blocks]);
+  const { checks: blocks, childChecks, unread } = useVerificationHands();
+  const reading = useMemo(
+    () => verificationEntries(tree, blocks ?? NO_BLOCKS, childChecks),
+    [tree, blocks, childChecks]
+  );
   const [only, setOnly] = useState<Only>("all");
   const landing = useLanding(only, setOnly);
   const told = unread !== true;
@@ -149,10 +152,15 @@ export function VerificationView(): ReactNode {
   }
   const counts = new Map<Only, number>([["all", reading.statements.length]]);
   for (const state of STATES) {
-    counts.set(state, reading.statements.filter((entry) => entry.state === state).length);
+    counts.set(
+      state,
+      reading.statements.filter((entry) => !entry.pending && entry.state === state).length
+    );
   }
   const checked = reading.statements.filter((entry) => entry.checks.length > 0).length;
-  const shown = reading.statements.filter((entry) => only === "all" || entry.state === only);
+  const shown = reading.statements.filter(
+    (entry) => only === "all" || (!entry.pending && entry.state === only)
+  );
   return (
     <>
       {told ? (
@@ -193,17 +201,17 @@ export function VerificationView(): ReactNode {
           <div
             className={PAIR}
             data-view-requirement={row.id}
-            data-view-statement-state={told ? entry.state : ""}
+            data-view-statement-state={told && !entry.pending ? entry.state : ""}
             key={row.id}
             ref={row.id === landing.row ? landing.at : undefined}
           >
             <Item row={row}>
               <Words row={row} tone="text-page-muted" />
               <div className="mt-1 flex flex-wrap items-center gap-x-1 text-xs">
-                {told ? (
+                {told && !entry.pending ? (
                   <StatementMark checked={entry.checks.length > 0} state={entry.state} />
                 ) : null}
-                {told && row.state === "proposed" ? <span>·</span> : null}
+                {told && !entry.pending && row.state === "proposed" ? <span>·</span> : null}
                 <WaitMark row={row} />
               </div>
             </Item>

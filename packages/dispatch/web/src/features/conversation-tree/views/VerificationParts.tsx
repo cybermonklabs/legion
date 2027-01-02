@@ -167,7 +167,7 @@ export function CheckResults({
   const [open, setOpen] = useState(false);
   const block = reading.block;
   const history = useQuery({
-    ...checkHistoryQuery(issueKey, block?.block_id ?? ""),
+    ...checkHistoryQuery(block?.issue_key ?? issueKey, block?.block_id ?? ""),
     enabled: open && block !== undefined && reading.count > reading.results.length,
   });
   const latest = reading.shown;
@@ -228,9 +228,11 @@ export function FilterPress({
 
 export function CheckCount({ row }: { readonly row: TreeRow }): ReactNode {
   const { tree } = useView();
-  const { checks, loading, verifyHrefOf, onVerify } = useVerificationHands();
+  const { checks, childChecks, loading, verifyHrefOf, onVerify } = useVerificationHands();
   const count = (servingChecks(tree).get(row.id) ?? []).length;
-  const reading = checks === undefined ? undefined : statementReadingOf(tree, checks, row.id);
+  const reading =
+    checks === undefined ? undefined : statementReadingOf(tree, checks, row.id, childChecks);
+  const waits = loading === true || reading?.pending === true;
   const words = VIEW_WORDS.checkCount(count);
   return (
     <div className="mt-1 text-xs text-page-quiet" data-view-check-count={String(count)}>
@@ -246,13 +248,13 @@ export function CheckCount({ row }: { readonly row: TreeRow }): ReactNode {
           {words}
         </PressLink>
       )}
-      {reading === undefined ? null : (
+      {reading === undefined || waits ? null : (
         <>
           {" · "}
           <StatementMark checked={count > 0} state={reading.state} />
         </>
       )}
-      {row.state === "proposed" && loading !== true ? (
+      {row.state === "proposed" && !waits ? (
         <>
           {" · "}
           <WaitMark row={row} />
