@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -107,25 +108,36 @@ func startNewServer(t *testing.T) *newServer {
 
 func (s *newServer) makeStores(t *testing.T) {
 	t.Helper()
-	declared := map[string]natsgo.StreamConfig{}
+	declared := map[string]topology.Store{}
 	for _, store := range topology.Declared() {
-		declared[store.Name()] = store.Config()
+		declared[store.Name()] = store
 	}
 	for _, account := range reviewed.Native().Accounts {
 		if len(account.Stores) == 0 {
 			continue
 		}
 		conn := s.in(t, account.Name)
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, store := range account.Stores {
-			config, known := declared[store.Stream]
-			if !known {
-				config = natsgo.StreamConfig{AllowDirect: true}
-				if strings.HasPrefix(store.Stream, "KV_") {
-					config.AllowRollup, config.DenyDelete, config.MaxMsgsPerSubject = true, true, 1
-				}
+			config := natsgo.StreamConfig{AllowDirect: true}
+			known, found := declared[store.Stream]
+			if found {
+				config = known.Config()
+			} else if strings.HasPrefix(store.Stream, "KV_") {
+				config.AllowRollup, config.DenyDelete, config.MaxMsgsPerSubject = true, true, 1
 			}
 			config.Name, config.Subjects, config.Replicas, config.MaxBytes = store.Stream, store.Subjects, 1, -1
+			config.Metadata = map[string]string{bus.StreamIDMetadataKey: uuid.NewString()}
 			testnats.CreateStreamOn(t, conn, config)
+			for _, consumer := range known.Consumers {
+				consumer.Config.Replicas = 1
+				if _, err := js.AddConsumer(store.Stream, &consumer.Config); err != nil {
+					t.Fatalf("make the consumer %s of %s: %v", consumer.Config.Durable, store.Stream, err)
+				}
+			}
 			s.stores = append(s.stores, store.Stream)
 		}
 	}
@@ -235,6 +247,7 @@ func (s *newServer) claimRole(t *testing.T, stores *natsgo.Conn, session, projec
 	for _, conn := range []*natsgo.Conn{stores, s.in(t, natslayout.StoreAccount)} {
 		if _, err := presence.Write(ctx, conn, session, native.Presence{
 			SessionID: session, ClientInstanceID: process, Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent",
+			Capabilities: []string{"steer", "queue"},
 		}); err != nil {
 			t.Fatalf("write the presence of %s: %v", session, err)
 		}
@@ -262,9 +275,9 @@ func (s *newServer) claimRole(t *testing.T, stores *natsgo.Conn, session, projec
 	}
 	conn := s.in(t, natslayout.SessionAccount, natsgo.CustomInboxPrefix(replies))
 	testwait.Until(t, "the role service to give "+session+" the role "+role, func() (string, bool) {
-		answered, err := conn.RequestMsgWithContext(ctx, &natsgo.Msg{Subject: subject, Data: request, Header: natsgo.Header{rolecaller.AuthorityHeader: {string(authority)}}})
+		answered, err := conn.RequestMsg(&natsgo.Msg{Subject: subject, Data: request, Header: natsgo.Header{rolecaller.AuthorityHeader: {string(authority)}}}, 5*time.Second)
 		if err != nil {
-			return err.Error(), false
+			return subject + ": " + err.Error(), false
 		}
 		answer, err := native.DecodeRoleClaimAnswer(answered.Data)
 		return fmt.Sprintf("%+v, %v", answer, err), err == nil && answer.Result == native.RoleClaimResultHeld
@@ -310,7 +323,8 @@ func TestDispatchSendsToRolesWithoutTheOldStores(t *testing.T) {
 	}
 	stores := servers.startRoleService(t)
 	project := uniqueProjectKey(t, "NEW")
-	servers.claimRole(t, stores, "ses_holder", project, "reviewer")
+	roleOf := func(name string) string { return "legion-" + strings.ToLower(project) + "-" + name }
+	servers.claimRole(t, stores, "ses_holder", project, roleOf("reviewer"))
 
 	database := storetest.Open(t)
 	p := startTaggedRole(t, database, "new-servers", "", dispatchOptions{
@@ -331,14 +345,14 @@ func TestDispatchSendsToRolesWithoutTheOldStores(t *testing.T) {
 	for _, role := range []string{"reviewer", "nobody"} {
 		issue, _ := p.createIssueIn(t, project, "For the role "+role, "Text.")
 		byPerson, byAgent, toRole := "A person writes to "+role, "An agent writes to "+role, "A message for "+role
-		path, target := "/api/v1/issues/"+issue, "role:"+project+"."+role
+		path, target := "/api/v1/issues/"+issue, "role:"+roleOf(role)
 		p.call(t, http.MethodPatch, path, fmt.Sprintf(`{"route":%q}`, target), http.StatusOK)
 		p.call(t, http.MethodPost, path+"/comments", fmt.Sprintf(`{"body":%q}`, byPerson), http.StatusCreated)
-		if answer := p.send(t, http.MethodPost, path+"/comments", fmt.Sprintf(`{"body":%q,"actor":{"kind":"session","id":"ses_writer"}}`, byAgent), agentBearer()); answer.status != http.StatusCreated {
+		if answer := p.send(t, http.MethodPost, path+"/comments", fmt.Sprintf(`{"body":%q,"mentions":[{"target":%q}],"actor":{"kind":"session","id":"ses_writer"}}`, byAgent, target), agentBearer()); answer.status != http.StatusCreated {
 			t.Fatalf("the agent's comment: %s", answer)
 		}
 		p.call(t, http.MethodPost, path+"/messages", fmt.Sprintf(`{"body":%q,"target":%q,"delivery":"steer"}`, toRole, target), http.StatusCreated)
-		comments, messages = append(comments, byPerson, byAgent), append(messages, toRole)
+		comments, messages = append(comments, byPerson, byAgent), append(messages, byAgent, toRole)
 	}
 
 	waitForEveryEventPublished(t, database)
@@ -359,6 +373,7 @@ func TestDispatchSendsToRolesWithoutTheOldStores(t *testing.T) {
 		if got.state != "published" && got.state != "sent" && got.state != "kept" || got.failure != nil {
 			t.Errorf("%s is %s after %d tries with the error %q, want it stored at the first try", what, got.state, got.attempts, *cmp.Or(got.failure, new(string)))
 		}
+		t.Logf("XX %s: %+v", what, got)
 		if copies := roleMailHolding(t, stores, text); copies != 1 {
 			t.Errorf("the role service stored %s %d times, want once", what, copies)
 		}
@@ -371,13 +386,17 @@ func TestDispatchSendsToRolesWithoutTheOldStores(t *testing.T) {
 	}
 	for _, text := range messages {
 		first("the message "+text, `
-			select i.state, i.attempt_count, i.last_error from delivery_intents i join messages m on m.id = i.post_id where m.body = $1
+			select i.state, i.attempt_count, i.last_error from delivery_intents i join comments c on c.id = i.post_id where c.body = $1
 		`, text)
 	}
 	for _, line := range p.serverLines() {
-		if line.Level == "INFO" || line.Level == "DEBUG" {
-			continue
+		for _, old := range []string{bus.RoleClaimBucket, bus.SessionBucket, "controller claim watch"} {
+			if strings.Contains(line.Raw, old) {
+				t.Errorf("Dispatch wrote a line about %s: %s", old, line.Raw)
+			}
 		}
-		t.Logf("Dispatch wrote %s", line.Raw)
+		if line.Level != "INFO" && line.Level != "DEBUG" {
+			t.Logf("XX %s", line.Raw)
+		}
 	}
 }
