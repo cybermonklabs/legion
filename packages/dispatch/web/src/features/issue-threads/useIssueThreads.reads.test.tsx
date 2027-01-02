@@ -1508,6 +1508,42 @@ test("the open thread a complete refetch leaves out stays in the list, Closed as
   expect(list.current.rows.map(entryRecord), "in another section").not.toContain("c-3");
 });
 
+test("the open thread its read takes out of Waiting on me stays in the list without its Unread mark until the reader closes it", () => {
+  const client = seededClient({ replies: [unread("message", "healthy-message")] });
+  type Props = { readonly open: string | undefined };
+  const { rerender, result: list } = renderHook(
+    ({ open }: Props) => useIssueThreads(ISSUE, "waiting", "alice", open),
+    { ...within(client), initialProps: { open: "healthy-message" } as Props }
+  );
+  const drawn = () =>
+    list.current.rows.map((entry) => [
+      entryRecord(entry),
+      entry.row.kind === "thread" ? entry.row.thread.unread : undefined,
+      entry.thread?.unread,
+      entry.unread,
+    ]);
+  expect(drawn()).toEqual([["healthy-message", true, true, undefined]]);
+
+  act(() =>
+    client.setQueryData(dashboardRepliesQuery(ISSUE.key).queryKey, {
+      as_of: "2026-11-26T12:01:00Z",
+      limit: 50,
+      offset: 0,
+      rows: [],
+      total: 0,
+    })
+  );
+  expect(drawn(), "once its read takes it out").toEqual([
+    ["healthy-message", false, false, undefined],
+  ]);
+  const kept = list.current.rows[0];
+  rerender({ open: "healthy-message" });
+  expect(list.current.rows[0], "the kept row on the next draw").toBe(kept);
+
+  rerender({ open: undefined });
+  expect(drawn(), "once the reader closes it").toEqual([]);
+});
+
 type OpenKind = "ask" | "comment" | "message";
 
 const OPEN_AT = "2026-11-26T12:05:00.000Z";

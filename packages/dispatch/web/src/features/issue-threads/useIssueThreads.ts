@@ -660,6 +660,22 @@ function usePagedEntries(
   };
 }
 
+function readEntry(entry: IssueThreadsEntry): IssueThreadsEntry {
+  if (isHandoffEntry(entry)) return entry;
+  const { row, thread } = entry;
+  const listedUnread = row.kind === "thread" && row.thread.unread;
+  if (!thread.unread && !listedUnread && entry.unread === undefined) return entry;
+  const { unread: _mark, ...rest } = entry;
+  return {
+    ...rest,
+    row:
+      row.kind === "thread"
+        ? { ...row, thread: { ...row.thread, unread: false, unread_count: 0 } }
+        : row,
+    thread: { ...thread, unread: false, unread_count: 0 },
+  };
+}
+
 function useSteadyEntries(
   rows: readonly IssueThreadsEntry[] | undefined,
   holding: boolean,
@@ -689,8 +705,9 @@ function useSteadyEntries(
       const id = `${entry.row.kind} ${entryRecord(entry)}`;
       if (kept.has(id) || (!holding && entryRecord(entry) !== open)) continue;
       if (handoffsUnread && isHandoffEntry(entry)) continue;
-      kept.set(id, entry);
-      steady.push(entry);
+      const shown = entryRecord(entry) === open ? readEntry(entry) : entry;
+      kept.set(id, shown);
+      steady.push(shown);
     }
     held.current = kept;
     drawn.current = { entries: steady, view };
