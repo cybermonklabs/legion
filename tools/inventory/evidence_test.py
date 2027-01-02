@@ -1,6 +1,8 @@
 """Controls for the evidence readers."""
 
 import json
+import os
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +12,13 @@ from inventory.testrun import bazel_report
 
 ROOT = Path(__file__).resolve().parents[2]
 DATABASE_SKIPS = ROOT / "packages/envoy/scripts/database-skips.sh"
+
+
+def declared_by_bash(script):
+    trap = 'if [[ -v EXPECTED_SKIPS ]]; then printf %s "$EXPECTED_SKIPS"; exit 0; fi'
+    environment = {name: value for name, value in os.environ.items() if name != "EXPECTED_SKIPS"}
+    return subprocess.run(["bash", "--noprofile", "--norc", "-c", f"set -T; trap '{trap}' DEBUG; . \"$0\"", script],
+                          env=environment, capture_output=True, text=True, check=True).stdout
 
 GO_REPORT = """<?xml version="1.0"?>
 <testsuites>
@@ -206,16 +215,22 @@ class EnvTokenTests(unittest.TestCase):
 
 class DeclaredSkipTests(unittest.TestCase):
     def test_reads_the_real_database_skips(self):
-        rows = {(row["test"], row["import_path"]): row for row in evidence.read_declared_skips(DATABASE_SKIPS)}
-        dispatch = "github.com/sjawhar/envoy/cmd/dispatch"
-        floor_test = "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe/rollback-floor"
-        floor = rows[(floor_test, dispatch)]
-        self.assertEqual(floor["configuration"], ["DISPATCH_ROLLBACK_FLOOR_BUILD"])
-        self.assertEqual(floor["runs_in"], ["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"])
-        self.assertIn(f'"{floor_test}"', DATABASE_SKIPS.read_text().split("\n")[floor["line"] - 1])
-        client = rows[("TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer",
-                       "github.com/sjawhar/envoy/cmd/cipherd")]
-        self.assertEqual(client["configuration"], ["BROKER_TEST_RELEASED_CLIENT"])
+        rows = evidence.read_declared_skips(DATABASE_SKIPS)
+        declared = [json.loads(line) for line in declared_by_bash(DATABASE_SKIPS).split("\n") if line.strip()]
+        self.assertTrue(declared, f"bash gives {DATABASE_SKIPS} no EXPECTED_SKIPS row")
+        self.assertEqual([[row["import_path"], row["test"], row["runs_when"]] for row in rows], declared)
+        lines = DATABASE_SKIPS.read_text().split("\n")
+        for row in rows:
+            text = lines[row["line"] - 1]
+            self.assertEqual(json.loads(text[text.index("["):text.rindex("]") + 1]),
+                             [row["import_path"], row["test"], row["runs_when"]], row["line"])
+
+    def test_a_reason_names_each_configuration_and_target_once(self):
+        reason = "needs A_B and C2, which //a/b:c_test sets, and //d:e beside //a/b:c_test; CI reads neither"
+        row, = self.read_table(json.dumps(["p", "TestA", reason]))
+        self.assertEqual(row["configuration"], ["A_B", "C2"])
+        self.assertEqual(row["runs_in"], ["//a/b:c_test", "//d:e"])
+        self.assertEqual(row["runs_when"], reason)
 
     def test_missing_assignment_is_unknown(self):
         with TemporaryDirectory() as temp:
