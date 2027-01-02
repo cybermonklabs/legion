@@ -37,6 +37,7 @@ import {
   conversationPage,
   IDS,
   KEY,
+  READ_MARK_ANSWERS,
   READER,
   sampleAsks,
   samplePage,
@@ -149,6 +150,7 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () =>
       given.refuseAsks === true
         ? Response.json(
