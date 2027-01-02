@@ -64,12 +64,12 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		}](Policy{}, BodyForm{}, nil), "routing.Optional", ""},
 		{"a default for an Optional", startsWith[struct {
 			Issue Optional[string] `query:"issue" default:"x"`
-		}](Policy{}, BodyForm{}, nil), "never be absent", "takes a default"},
+		}](Policy{}, BodyForm{}, nil), "never be absent", "never be absent"},
 		{"a limit that its List does not bound", startsWith[struct {
 			Limit int `query:"limit" minimum:"1" maximum:"100" default:"50"`
 		}](Policy{}, BodyForm{}, nil), `maximum "100"`, `maximum "100"`},
 		{"a list that counts, and a limit of 1", startsWith[struct{ PageKeys }](Policy{List: ListBounds{Default: 50, Max: 200, Counts: true}, OwnPage: func(url.Values) bool { return true }}, BodyForm{}, nil), `minimum "1"`, `minimum "1"`},
-		{"a page token with no order", startsWith[struct{ PageKeys }](Policy{}, BodyForm{}, nil), "no order", ""},
+		{"a page token with no order", startsWith[struct{ PageKeys }](Policy{}, BodyForm{}, nil), "no order", "no order"},
 		{"a read at a past time with no as_of", startsWith[struct{}](Policy{Read: Read{AsOf: AsOfAnswers}}, BodyForm{}, nil), "takes as_of: false", "takes as_of: false"},
 		{"an as_of that no policy answers", startsWith[struct{ PastTime }](Policy{}, BodyForm{}, nil), "takes as_of: true", "takes as_of: true"},
 		{"an order with no page token", startsWith[struct{}](orders("name"), BodyForm{}, nil), "declares no limit", ""},
@@ -82,10 +82,37 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		}](Policy{}, BodyForm{}, nil), "", "has a Resolve"},
 		{"a list of booleans", startsWith[struct {
 			Ready []bool `query:"ready"`
-		}](Policy{}, BodyForm{}, nil), "no value", ""},
+		}](Policy{}, BodyForm{}, nil), "no value", "no value"},
 		{"the header Accept", startsWith[struct {
 			Accept string `header:"Accept"`
-		}](Policy{}, BodyForm{}, nil), "Accept", ""},
+		}](Policy{}, BodyForm{}, nil), "Accept", "Accept"},
+		{"a Resolve beside a default and a body", startsWith[struct {
+			ExclusiveFilters
+			Whole bool `query:"whole" default:"true"`
+			Body  *boundBody
+		}](Policy{}, BodyForm{}, nil), "sees the default", "has a Resolve"},
+		{"a sort with no default", startsWith[struct {
+			PageKeys
+			Sort string `query:"sort" enum:"name,-name"`
+		}](orders("name"), BodyForm{}, nil), "its sort has no default", "its sort has no default"},
+		{"a sort with a default that it does not take", startsWith[struct {
+			PageKeys
+			Sort string `query:"sort" enum:"name" default:"-name"`
+		}](orders("name"), BodyForm{}, nil), `the default "-name"`, `the default "-name"`},
+		{"a limit that is no int", startsWith[struct {
+			Limit uint `query:"limit" minimum:"1" maximum:"200" default:"50"`
+		}](Policy{}, BodyForm{}, nil), "its limit is a uint", "its limit is a uint"},
+		{"a limit that can be absent", startsWith[struct {
+			Limit Optional[int] `query:"limit" minimum:"1"`
+		}](Policy{List: ListBounds{Default: 50, Whole: true}}, BodyForm{}, nil), "its limit is a", "its limit is a"},
+		{"a default for the offset", startsWith[struct {
+			Offset int `query:"offset" minimum:"0" default:"5"`
+		}](Policy{}, BodyForm{}, nil), "its offset has a default", "its offset has a default"},
+		{"a number in the path of a request that its module reads", startsWith(Policy{Undecoded: true}, BodyForm{}, func(op *Operation[struct {
+			Row int `path:"row"`
+		}, struct{}]) {
+			op.Huma.Path = "/started/{row}"
+		}).WithInputReader(func(*http.Request) (any, error) { return nil, nil }), "Undecoded", "text alone"},
 		{"a header that is a number", startsWith[struct {
 			Depth int `header:"Depth"`
 		}](Policy{}, BodyForm{}, nil), "", "text alone"},
@@ -107,5 +134,14 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 				t.Errorf("%s, which %s reads: the composition answered %v, want a refusal that says %q", test.name, reader, err, want)
 			}
 		}
+	}
+	both := startsWith(Policy{}, BodyForm{}, func(op *Operation[struct {
+		Issue *string `query:"issue"`
+	}, struct{}]) {
+		op.Policy.Versions = 0
+	}).HumaReadsV2()
+	err := Compose(humago.New(http.NewServeMux(), readConfig()), testLayer(nil, func(*http.Request) *Request { return &Request{} }, nil), []Binding{both})
+	if err == nil || !strings.Contains(err.Error(), "at /api/v2/started") || !strings.Contains(err.Error(), "routing.Optional") {
+		t.Errorf("a pointer for a key that Huma reads at /api/v2 alone: the composition answered %v, want a refusal that names that address", err)
 	}
 }
