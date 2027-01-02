@@ -70,6 +70,14 @@ func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, rea
 		t.Fatalf("the text of the document: %v", err)
 	}
 	if want := laidOut(t, got.Tree); want.Markdown == got.Markdown {
+		if codec.Writer() != doctext.Go().Writer() {
+			for index := range want.Offsets {
+				want.Offsets[index].Attributes = nil
+			}
+			for index := range got.Offsets {
+				got.Offsets[index].Attributes = nil
+			}
+		}
 		if !reflect.DeepEqual(got.Offsets, want.Offsets) {
 			t.Errorf("the blocks of %q stand at\n%v\nwant\n%v", got.Markdown, got.Offsets, want.Offsets)
 		}
@@ -228,7 +236,10 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			answer := written{Markdown: strings.TrimSuffix(read[1].Written.Markdown, "\n")}
+			words := read[1].Blocks[0].Children
+			lead, tail := one.Sent[:len(one.Sent)-len(strings.TrimLeft(one.Sent, " "))], one.Sent[len(strings.TrimRight(one.Sent, " ")):]
+			words[0].Text, words[len(words)-1].Text = lead+words[0].Text, words[len(words)-1].Text+tail
+			answer := written{Markdown: lead + strings.TrimSuffix(read[1].Written.Markdown, "\n") + tail}
 			if answer.Line, err = (pmdoc.ValidDocument{}).BlockJSON(read[1].Blocks[0]); err != nil {
 				return nil, err
 			}

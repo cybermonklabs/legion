@@ -29,6 +29,7 @@ echo "== generated, go"; /tmp/docupload.test -test.v -test.run TestGeneratedUplo
 echo "== generated, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedUploads -engine -pairs "${ENGINE_PAIRS:-1500}" 2>&1 | cut -c1-1500 | head -c 30000
 (cd ../../.. && go vet -tags testhooks ./internal/dispatch/docs || echo "docs: vet failed")
 (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadIsReadAlikeByItsParts" 2>&1 | cut -c1-900 | head -c 20000)
+(cd ../../.. && sed -i 's/^\treading, err := docupload.Read(/\twas = scratchProved(was)\n&/' internal/dispatch/docs/uploaded_parts.go && grep -c scratchProved internal/dispatch/docs/uploaded_parts.go)
 echo "== docs as the editor"; sed -i 's/^\(\t\tcodec: *\)deps.Text,/\1scratchCodec(deps.Text),/' internal/dispatch/docs/service.go 2>/dev/null || sed -i 's/^\(\t\tcodec: *\)deps.Text,/\1scratchCodec(deps.Text),/' ../docs/service.go
 (cd ../../.. && DOCS_AS_EDITOR=1 go test -tags testhooks ./internal/dispatch/docs -run "Upload|Replace|WholeText" 2>&1 | grep -v " INFO " | grep -A6 -e '--- FAIL' -e '^ok' -e '^FAIL' -e panic | cut -c1-900 | head -c 40000)
 echo "== store"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadLeavesTheSameWithTheEditorsCode" 2>&1 | grep -v " INFO " | cut -c1-1500 | head -c 30000)
