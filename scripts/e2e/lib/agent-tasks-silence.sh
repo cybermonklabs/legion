@@ -207,7 +207,7 @@ run_quiet() {
   at_work
   goes_on 1200 "the agent was asked, and waits for its job" 'the message before the stop is not in the conversation'
   sleep 300
-  says "Run the command sleep 100 five times, one after the other. Each one is a shell command of its own, in the foreground, with a time limit of at least 120 seconds. Where the shell tool has the option pty, run it with pty true. If the program moves the command to the background, wait for its end in the same turn. stop-$mark"
+  says "Run the command sleep 100 five times, one after the other. Each one is a shell command of its own, in the foreground, with a time limit of at least 120 seconds. Where the shell tool has the option pty, set its pty to true and its timeout to 150. If the program moves the command to the background all the same, wait for its end in the same turn. stop-$mark"
   within 600 "the implementer runs a long command" sleeping || unknown "the implementer runs no command of 100 seconds"
   stop_turn || unknown "the turn of the agent was not stopped"
   sleep 300
