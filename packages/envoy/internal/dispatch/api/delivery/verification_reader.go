@@ -187,7 +187,7 @@ func (v *VerificationReader) Carries(ctx context.Context, repo, base string, pai
 	response, err := v.gate.worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
 	if err != nil {
 		v.gate.S.Log().Info("dispatch: verification: the conflict worker did not answer a carry", "repo", repo, "base", base, "error", docs.LoggedFault(err))
-		return unreadFor("the conflict worker did not answer", true)
+		return unreadFor("the conflict worker did not answer", false)
 	}
 	for i, pair := range pairs {
 		if i < len(response.Answers) {
