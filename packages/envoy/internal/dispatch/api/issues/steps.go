@@ -869,7 +869,7 @@ func IssueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 		document := stepPlanDocument(plan.Document)
 		for _, task := range plan.Tasks {
 			tasks[task.ID] = len(read.Tasks)
-			planned := model.StepTask{Task: task.ID, Document: document, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
+			planned := model.StepTask{Task: task.ID, Document: document, Planned: make([]model.PlannedStep, 0, len(task.Steps)), ChildIssue: task.ChildIssue, Steps: []model.StepRecord{}}
 			for _, word := range task.Steps {
 				for _, name := range workflowstore.JoinedSteps(word) {
 					place := len(planned.Planned) + 1

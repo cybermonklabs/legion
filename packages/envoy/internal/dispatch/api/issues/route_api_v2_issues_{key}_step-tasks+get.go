@@ -23,7 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and where it stands among the records of the plan's own run of the " +
 			"issue (its generation) - not started where none of them is a run of it, running while its newest run " +
 			"there has no end, and that run's result once it has one. A planned task's document is the newest plan's " +
-			"{artifact_id, version}, or null for a plan with no document. Then each other task with a run, in the order " +
+			"{artifact_id, version}, or null for a plan with no document, and its child_issue the issue that plan binds " +
+			"it to, whose own steps and close hold its work, absent for a task bound to no issue and for a child issue " +
+			"the caller cannot see. Then each other task with a run, in the order " +
 			"of its first run, with null document and needs and no planned. Each task's runs come in the order they ran, each " +
 			stepRecordText + "; plan_document is the plan's {artifact_id, version} in force when that run started, " +
 			"or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. " +
