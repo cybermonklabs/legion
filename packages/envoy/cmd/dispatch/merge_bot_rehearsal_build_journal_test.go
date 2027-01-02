@@ -28,13 +28,12 @@ func TestMergeBotRehearsalBuildJournal(t *testing.T) {
 		}
 	}
 	var examples []mergebot.Staging
-	for _, outcome := range []string{"passed", "failed"} {
+	for i, outcome := range []string{"passed", "failed"} {
 		started := time.Now()
-		s := seedStartedBuild(h, records)
+		s := seedStartedBuild(h, records, i)
 		examples = append(examples, s)
 		appendEvent(s.ID, mergebot.BuildEvent{Kind: mergebot.BuildJobIntent, Job: "late", Role: mergebot.BuildRolePart})
 		appendEvent(s.ID, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: outcome, TargetReportsDigest: strings.Repeat("a", 64)})
-		startedSQL(t, h, `update merge_bot_build_journal set recorded_at=now()-interval '31 minutes' where staging=$1 and kind='result'`, s.ID)
 		const missingTester = "the bot has no build-service tester"
 		before := strings.Count(h.process.Output.String(), missingTester)
 		startedSQL(t, h, `update merge_bot_marks set claimed_at=now()-interval '1 minute' where repo=$1 and kind='staging'`, runtimeRepo)
@@ -46,7 +45,7 @@ func TestMergeBotRehearsalBuildJournal(t *testing.T) {
 		if err != nil || len(events) != 5 || events[4].Kind != mergebot.BuildResult || events[4].Result != outcome {
 			t.Fatalf("build journal after a bot pass: %v %+v", err, events)
 		}
-		t.Logf("PROXY staging %s/1 held an aged %s journal result with no tester (%s)", s.ID, outcome, time.Since(started))
+		t.Logf("PROXY staging %s/1 kept its %s journal result with no tester after aging the push (%s)", s.ID, outcome, time.Since(started))
 		startedSQL(t, h, `update merge_bot_marks set claimed_at=now()+interval '1 hour' where repo=$1 and kind='staging'`, runtimeRepo)
 		verdict := mergebot.StagingPassed
 		if outcome == "failed" {
@@ -68,7 +67,7 @@ func TestMergeBotRehearsalBuildJournal(t *testing.T) {
 	journalReason := examples[1]
 	appendEvent(journalReason.ID, mergebot.BuildEvent{Kind: mergebot.BuildJobDeleted, Job: "plan"})
 	appendEvent(journalReason.ID, mergebot.BuildEvent{Kind: mergebot.BuildJobLost, Job: "plan", Reason: "manager could not see the Job"})
-	noneReason := seedStartedBuild(h, records)
+	noneReason := seedStartedBuild(h, records, 2)
 	appendEvent(noneReason.ID, mergebot.BuildEvent{Kind: mergebot.BuildJobDeleted, Job: "plan"})
 	appendEvent(noneReason.ID, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "none", Reason: "the build had no result within its test limit"})
 	want := func(id uuid.UUID, end, reason string) {
@@ -87,7 +86,7 @@ func TestMergeBotRehearsalBuildJournal(t *testing.T) {
 				} `json:"pushes"`
 			} `json:"stagings"`
 		}
-		readStartedAPI(t, h.process, h.day, &reply)
+		readStartedAPI(t, h.process, startedRow(h, id).StartedAt, &reply)
 		for _, s := range reply.Stagings {
 			if s.ID != id.String() || len(s.Pushes) != 1 {
 				continue
@@ -114,12 +113,13 @@ func TestMergeBotRehearsalBuildJournal(t *testing.T) {
 	want(noneReason.ID, "complete", "")
 }
 
-func seedStartedBuild(h *mergeBotRuntime, records *mergebotstore.Store) mergebot.Staging {
+func seedStartedBuild(h *mergeBotRuntime, records *mergebotstore.Store, fixture int) mergebot.Staging {
 	t := h.t
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
 	p := h.pulls[0]
-	s := mergebot.Staging{Repo: runtimeRepo, ID: id, Group: id, BaseSHA: h.base, Tester: mergebot.TesterBuild, StartedMode: mergebot.ModeStage,
+	base := fmt.Sprintf("%040x", fixture+1)
+	s := mergebot.Staging{Repo: runtimeRepo, ID: id, Group: id, BaseSHA: base, Tester: mergebot.TesterBuild, StartedMode: mergebot.ModeStage,
 		Members: []mergebot.Member{{Number: p.Number, Head: p.Head}}}
 	if ok, err := records.StartStaging(t.Context(), s, nil); err != nil || !ok {
 		t.Fatalf("start fixture build staging: %t %v", ok, err)

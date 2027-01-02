@@ -505,7 +505,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	} else {
 		commit = h.origin.Git(t, runtimeSource(t), "rev-parse", "HEAD")
 	}
-	if !declaredServer || *mergeBotRuntimeControl != "" {
+	if !declaredServer || *mergeBotRuntimeControl != "" || scenario.Name == "started-limit" {
 		command := cmdtest.StampedCommand("envoy-dispatch-merge-bot-runtime", commit, serverTag)
 		command.Flags = append(command.Flags, h.overlayFlags("server")...)
 		h.binary = cmdtest.BuildCommand(t, command)
@@ -1021,6 +1021,9 @@ func (h *mergeBotRuntime) overlayFlags(component string) []string {
 		}
 	}
 	mutations := runtimeOverlayMutations(component, h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-"), control)
+	if component == "server" && h.scenario.Name == "started-limit" {
+		mutations = append(mutations, runtimeMutation{runtimeBot + "testhooks.go", "StagingRunGrace: 10 * time.Second", "StagingRunGrace: 2 * time.Minute"})
+	}
 	if len(mutations) == 0 {
 		return nil
 	}

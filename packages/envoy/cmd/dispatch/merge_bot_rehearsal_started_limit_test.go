@@ -35,16 +35,16 @@ func init() {
 type startedReplicaKey struct{}
 
 type startedRunFaults struct {
-	mu               sync.Mutex
-	sha              string
-	run              int64
-	mode             string
-	holdCompletion   bool
-	runReads         [2]int
-	refusals         [2]int
-	jobsRefused      int
-	entered, release chan struct{}
-	enteredOnce      sync.Once
+	mu                        sync.Mutex
+	sha                       string
+	run                       int64
+	mode                      string
+	holdCompletion            bool
+	runReads                  [2]int
+	refusals                  [2]int
+	jobsRefused               int
+	entered, release, expired chan struct{}
+	enteredOnce, expiredOnce  sync.Once
 }
 
 func (f *startedRunFaults) serve(_ *mergeBotRuntime, r *http.Request, _ []byte, next func() (int, []byte)) (int, []byte) {
@@ -71,6 +71,7 @@ func (f *startedRunFaults) serve(_ *mergeBotRuntime, r *http.Request, _ []byte, 
 			select {
 			case <-f.release:
 			case <-r.Context().Done():
+				f.expiredOnce.Do(func() { close(f.expired) })
 			}
 		}
 		return githubMessage(http.StatusServiceUnavailable, "started-limit rehearsal bound run read unavailable")
@@ -90,6 +91,10 @@ func (f *startedRunFaults) serve(_ *mergeBotRuntime, r *http.Request, _ []byte, 
 		case <-r.Context().Done():
 			return githubMessage(http.StatusServiceUnavailable, "started-limit rehearsal race gate expired")
 		}
+	}
+	if list {
+		r.Header.Del("If-None-Match")
+		r.Header.Del("If-Modified-Since")
 	}
 	status, answer := next()
 	if !list || status != http.StatusOK {
@@ -199,7 +204,7 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 		t.Skip("set LEGION_MERGE_BOT_REHEARSAL_LIVE through run-live.sh")
 	}
 	runtimeLiveRequireDatabase(t)
-	faults := &startedRunFaults{holdCompletion: true, entered: make(chan struct{}), release: make(chan struct{})}
+	faults := &startedRunFaults{holdCompletion: true, entered: make(chan struct{}), release: make(chan struct{}), expired: make(chan struct{})}
 	var unblock sync.Once
 	unblockPrimary := func() { unblock.Do(func() { close(faults.release) }) }
 	defer unblockPrimary()
@@ -225,11 +230,12 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	for each row execute function refuse_started_limit_stamp()`)
 	const jobsError = "started-limit rehearsal jobs listing unavailable"
 	aged := faults.age(h, s.ID, 1, "6 hours 31 minutes", "31 minutes", "jobs")
-	waitStartedLog(h, primary, "started-limit rehearsal stamp write unavailable")
+	const stampError = "started-limit rehearsal stamp write unavailable"
 	waitStartedRow(h, s.ID, "the bot to finish the jobs-error pass", func(row mergebot.Staging) bool {
 		_, _, jobs := faults.counts()
-		return jobs > 0 && (len(row.Pushes[0].Cancelled) != 0 ||
-			strings.Contains(primary.Output.String(), jobsError))
+		logs := primary.Output.String()
+		_, afterStamp, stampFailed := strings.Cut(logs, stampError)
+		return jobs > 0 && stampFailed && (len(row.Pushes[0].Cancelled) != 0 || strings.Contains(afterStamp, jobsError))
 	})
 	row := stillOnlyStartedPush(h, s.ID, "jobs listing HTTP 503 after a successful run read")
 	reads, _, jobs := faults.counts()
@@ -305,6 +311,11 @@ func TestMergeBotRehearsalStartedLimit(t *testing.T) {
 	refreshed := waitStartedRow(h, s.ID, "second replica to stamp while the primary read is held", func(row mergebot.Staging) bool {
 		return row.Pushes[0].BuildReadAt.After(aged)
 	}).Pushes[0].BuildReadAt
+	select {
+	case <-faults.expired:
+		t.Fatal("primary HTTP read expired before the peer stamped the push")
+	default:
+	}
 	faults.phase("one")
 	unblockPrimary()
 	_, failures, _ = faults.counts()
