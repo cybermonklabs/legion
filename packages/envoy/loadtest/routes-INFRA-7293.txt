@@ -104,7 +104,7 @@
 # each next page names the last id it was answered. ses-list-<n> is session n of the padded roster,
 # which holds the step's own 1,000 sessions too, so its last one is ses-list-21889. The other 1, over
 # the same three pages of the default order, is the line that the table counted at /api/v2. Its
-# reader is theorem-session, which reads the whole list, in about six pages at production's size.
+# reader is theorem-session, which reads the whole list.
 0.17 browser person GET /api/v2/agents?limit=200&sort=session_id
 0.17 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-10944
 0.16 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-21689

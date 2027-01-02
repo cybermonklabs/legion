@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -261,7 +263,7 @@ func TestTheListsMixNamesAgentsOfTheRosterFront(t *testing.T) {
 		synthetic[i] = listseed.SessionID(i)
 	}
 	pages := 0
-	var named []int
+	named := map[int]float64{}
 	for _, rt := range mix.Routes {
 		target, err := url.Parse(rt.render(seedIssue{}, "", nil, ""))
 		if err != nil {
@@ -270,7 +272,7 @@ func TestTheListsMixNamesAgentsOfTheRosterFront(t *testing.T) {
 		query := target.Query()
 		if target.Path == "/api/v2/agents/states" {
 			ids := query["id"]
-			named = append(named, len(ids))
+			named[len(ids)] += rt.Weight
 			for _, id := range ids {
 				if !slices.Contains(synthetic, id) {
 					t.Errorf("%s asks for the state of %q, no session of the roster front", rt.Name, id)
@@ -294,7 +296,8 @@ func TestTheListsMixNamesAgentsOfTheRosterFront(t *testing.T) {
 	if pages != 2 {
 		t.Errorf("the mix reads %d pages of the agents after the first, want 2", pages)
 	}
-	if want := []int{1, 1, 1, 2, 2, contracts.KnownSessionsMax, contracts.KnownSessionsMax}; !slices.Equal(named, want) {
-		t.Errorf("the mix asks for the states of %v sessions a request, want %v", named, want)
+	want := map[int]float64{1: 6.3, 2: 5.04, contracts.KnownSessionsMax: 1.26}
+	if !maps.EqualFunc(named, want, func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }) {
+		t.Errorf("the mix sends %v requests a second for the states of so many sessions, want %v", named, want)
 	}
 }
