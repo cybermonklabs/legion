@@ -149,7 +149,7 @@ func TestTheStepsOfTwoTablesStayDoneAfterEveryMigration(t *testing.T) {
 		tables = append(tables, fill.table)
 	}
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at)
-		select distinct name, '2026-12-20 10:00:00Z'::timestamptz, '2026-12-21 10:00:00Z'::timestamptz from unnest($1::text[]) ended (name)
+		select distinct name, '2026-12-20 10:00:00Z'::timestamptz, '2026-12-21 10:00:00Z'::timestamptz from unnest($1::text[]) ended (name) where to_regclass('public.' || name) is not null
 		on conflict (table_name) do update set started_at = excluded.started_at, done_at = excluded.done_at`, tables)
 	migrateAbove(t, database, before, math.MaxInt)
 	var open []string
