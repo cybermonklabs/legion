@@ -1,10 +1,7 @@
 package nodes
 
 import (
-	"context"
 	"net/http"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -12,22 +9,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Description: "Write the issue's requirement and check nodes, the spec its conversation produces, and supersede branches of it: {actor?, ops}, " +
+		Description: "Write the issue's requirement and check nodes, the spec its conversation produces, supersede branches of it, and write the " +
+			"state and the pointers of its other nodes: {actor?, ops}, " +
 			"1 to 100 ops applied in order in one transaction, so a refused op writes nothing. An op is " +
 			"create {kind: requirement|check, text, under, after, serves, informed_by, fields}, text {node, text}, " +
 			"set {node, any of fields, serves and informed_by}, " +
-			"move {node, under, after}, settle, unsettle, delete or restore {node}. under is the node's source on this issue: an ask a " +
+			"move {node, under, after}, settle, unsettle, delete or restore {node}, state {node, state} or " +
+			"pointers {node, kind, action, to, from}. under is the node's source on this issue: an ask a " +
 			"person answered, a person's comment, on a document's text or not, an agent's comment a person " +
 			"replied to, a constraint every reader of the issue sees, or for a check a requirement it serves; a check with no " +
 			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. after names the node right " +
@@ -62,10 +60,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"replace the text, a field or the serves a person last wrote with approve: read the node and send its revision. " +
 			"A move under the node itself, or under any node that stands beneath it, ask and comment included, is 409 " +
 			"NODE_UNDER_ITSELF. A move also takes as node an ask or a root comment of the issue that every reader of the issue " +
-			"sees, dispatch://{key}/ask/<uuid> or dispatch://{key}/comment/<uuid>, and gives it a new place in the tree; no other " +
-			"op takes one (400 NODE_OPERATION_INPUT). Its under is the issue itself, dispatch://{key}, for the top of the tree, or " +
-			"a requirement or a check of the issue, or an ask or a comment of the issue, each one that every reader sees, and no " +
-			"deleted comment; any other under is 400 UNDER_INPUT. An address dispatch://{key}/message/<uuid> names the comment " +
+			"sees, dispatch://{key}/ask/<uuid> or dispatch://{key}/comment/<uuid>, and gives it a new place in the tree; text, " +
+			"set, settle, unsettle, delete and restore take none (400 NODE_OPERATION_INPUT). Its under is the issue itself, " +
+			"dispatch://{key}, for the top of the tree, or a requirement or a check of the issue, or an ask or a comment of the " +
+			"issue, each one that every reader sees, and no deleted comment; any other under is 400 UNDER_INPUT. An address dispatch://{key}/message/<uuid> names the comment " +
 			"with that id, in every op. A comment written under an ask or a comment is a reply to it; a comment moved under one is only " +
 			"a place there: the move writes no reply, leaves its thread as it was, wakes nobody, and it moves out again. A move " +
 			"of a reply, or of an ask or a comment on a document's text, is 400 " +
@@ -83,8 +81,36 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"requirement that is not gone it supersedes the branch without an agreement, and with one the requirements wait for it. " +
 			"settle, unsettle, delete and restore follow the rules above; text, set and move of one are 400 NODE_OPERATION_INPUT. A " +
 			"head takes one supersession that is not gone, and an answer that replaces a superseded one is a new head: a second create " +
-			"or restore is 409 SUPERSESSION_EXISTS. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
-			"in order, as the store holds the node after the last op; the state of an ask or a comment is live. A write that " +
+			"or restore is 409 SUPERSESSION_EXISTS. " +
+			"settle, unsettle, delete and restore write the state of a requirement, a check or a supersession alone; state writes that of " +
+			"every other node the issue holds: a block of a document, a lens, a finding, a risk, a constraint, an ask or a " +
+			"comment. node is there the node's store address under the issue (<ref_key>#<block id> for a block of a document, " +
+			"lens/<uuid>) or its whole dispatch:// address, and no op:N; a node that the caller may not see under the issue, gone or not, " +
+			"a requirement, a check and a supersession are 404 NOT_FOUND, as one that nobody wrote. state settled settles a proposed node " +
+			"(any other is 409 NODE_NOT_PROPOSED): a person settles any, another caller only one whose recorded author its credential " +
+			"proves, else 403 SETTLE_NOT_PERMITTED. proposed, overtaken and live go on any node the store holds that is not gone; a move " +
+			"out of proposed or settled, or into proposed, takes the same rule of the caller, else 403 STATE_NOT_PERMITTED, and the state " +
+			"the node holds writes nothing. gone goes on a lens, a finding, a risk or a constraint alone, is a person's alone (403 " +
+			"STATE_NOT_PERMITTED), is final, and takes with it every node that stands under it, those the caller may not see included, " +
+			"except a requirement, a check and what stands under those. A state that is none of the five is 400 INVALID_ATTRIBUTE_VALUE. " +
+			"gone on any other node, any state on a recorded result, and any " +
+			"state but settled on a block of an ask, a comment or a message are 409 NODE_STATE_NOT_WRITABLE, and any state on the block of " +
+			"an :::ask block is 409 ASK_HOLDS_STATE. pointers appends, retracts or retargets one pointer out of node: kind is has_kind (a " +
+			"lens to its lens_kind, to and from being lens_kind ids), triggered_by (a lens to a lens of the issue invoked before it), " +
+			"constrained_by (a requirement block to a constraint of the issue or of the catalogue) or prevented_by (a risk to a check " +
+			"block of any issue of the issue's project). append asserts a pointer at to, retract retracts the one at to, and retarget " +
+			"moves the one at from to to. Any other kind or action, no to, and a from with an action other than retarget are 400 " +
+			"POINTER_INPUT; a far end its kind does not allow, and a write that leaves a lens with no kind, are 400 INVALID_POINTER; a " +
+			"second has_kind, and a retarget of a pre-mortem lens's has_kind away from pre-mortem, are 409 POINTER_ALREADY_ASSERTED; a " +
+			"pointer the node does not hold, and a far end that is gone or that the caller may not see, are 404 NOT_FOUND. On both ops any " +
+			"write on a gone node is 409 NODE_GONE, and a node that stands on a deleted document is 410 ARTIFACT_DELETED. " +
+			core.BlockIndexOwedDescription("There a node, a to or a from that is a block", core.BlockIndexOwedResolved) +
+			". Both take the optional revision. A member that its op does not take is 400 NODE_OPERATION_INPUT. " +
+			"A write to a closed issue is 409 ISSUE_CLOSED, unless it holds state and pointers ops alone. Answers 200 one {address, state, revision} per op, " +
+			"in order, as the store holds the node after the last op; the state of an ask or a comment that a move places is its node's, live " +
+			"where no op wrote another. A repeat under one Idempotency-Key gets the kept answer where its caller may read each node that the " +
+			"answer names, else ANSWER_NOT_KEPT at 200, and the write is not made again; a refusal is not kept, so the repeat of a refused " +
+			"write runs again. state and pointers append no event. A write that " +
 			"changes a node appends one node.changed event of the issue naming each requirement, check and supersession it changed and each " +
 			"ask and comment it moved, its words, the node it stands under (the issue itself at the top of the tree), its state " +
 			"before and after and the act, which for an ask or a comment is moved, and edited where nothing else says more, as for " +
@@ -94,6 +120,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the author session of each requirement, check and supersession it changed; a write that only moves asks and comments, and an " +
 			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
 		Recovery: core.RecoverableWrite[core.NodeOperationsRecovery]{Write: (&Server{Server: s}).writeNodeOperations, Replay: (&Server{Server: s}).replayNodeOperations, KeepsAnswer: true}.On(s),
+		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
+			return withholdsStoredNodeOperations(s, r, stored)
+		},
 		Resource: "node-operations", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: requestkit.NodeOperationsInput{}},
 		Shape: core.RouteShape{
@@ -105,7 +134,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
 			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
 			{Condition: apicode.NodeSourceIneligible, Code: apicode.NodeNeedsSource},
 			conversationkit.AfterRefusal,
@@ -127,6 +156,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodePostNotMovable, Code: apicode.NodeOperationInput},
 			conversationkit.UnderRefusal,
 			{Condition: apicode.NodeInformedByUnreadable, Code: apicode.InformedByUnreadable},
+			nodeAttributeInvalidRefusal, nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
+			{Condition: apicode.NodeNotAtProposed, Code: apicode.NodeNotProposed},
+			{Condition: apicode.SettleByOther, Code: apicode.SettleNotPermitted},
+			{Condition: apicode.StateMoveByOther, Code: apicode.StateNotPermitted},
+			{Condition: apicode.NodeStateFixed, Code: apicode.NodeStateNotWritable},
+			{Condition: apicode.AskBlockState, Code: apicode.AskHoldsState},
+			{Condition: apicode.PointerInputInvalid, Code: apicode.PointerInput},
+			{Condition: apicode.PointerAlreadyStands, Code: apicode.PointerAlreadyAsserted},
 		},
 	}
 })
@@ -155,21 +192,24 @@ func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request, rec
 	if !ok {
 		return
 	}
-	writer.Credential = proving.Credential
 	if err := conversationnodes.CheckSize(input.Ops); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	caller, checks, ok := s.operationsCallerOf(w, r, proving, writer, input)
+	if !ok {
+		return
+	}
+	writer.Credential = proving.Credential
 	ctx := r.Context()
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, store.IssueOwner(key))
-	})
+	tx, unlocked, err := issuekit.Of(s.Server).BeginCheckedWrite(ctx, caller.reader, key, checks)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	written, changed, err := (&Server{Server: s.Server}).ApplyNodeOperations(ctx, tx, writer, key, input.Ops)
+	caller.unlocked = unlocked
+	written, changed, err := s.ApplyNodeOperations(ctx, tx, writer, key, input.Ops, s.findOperationNode(key, caller))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -207,6 +247,9 @@ func (s *Server) replayNodeOperations(w http.ResponseWriter, r *http.Request, po
 	if err != nil {
 		w.Header().Del(contracts.IdempotencyReplayedHeader)
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if s.WithholdsRecovered(w, r, http.StatusOK, point.Answer) {
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, point.Answer)

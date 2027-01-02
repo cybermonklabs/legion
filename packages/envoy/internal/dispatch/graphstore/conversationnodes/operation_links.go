@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -113,15 +112,15 @@ func (b *batch) informedBy(ctx context.Context, key nodeKey, addresses []string)
 	var sources []nodeKey
 	for _, address := range addresses {
 		ref, ok := text.ParseRef(address, text.Origins{})
-		id, err := uuid.Parse(ref.ID)
-		if !ok || err != nil || ref.Block != "" || ref.Document != "" || !slices.Contains(informedByKinds, ref.Kind) {
+		id, isID := access.CanonicalID(ref.ID)
+		if !ok || !isID || ref.Block != "" || ref.Document != "" || !slices.Contains(informedByKinds, ref.Kind) {
 			return nil, refuse(apicode.NodeOperationInput,
 				"informed_by names %q, which is no address of an ask, a comment or a constraint", address)
 		}
 		if ref.Kind != graphstore.KindConstraint && ref.IssueKey != b.issue {
 			return nil, b.unreadable(address)
 		}
-		if source := (nodeKey{kind: graphstore.PostKind(ref.Kind), id: id.String()}); !slices.Contains(sources, source) {
+		if source := (nodeKey{kind: graphstore.PostKind(ref.Kind), id: id}); !slices.Contains(sources, source) {
 			sources = append(sources, source)
 		}
 	}

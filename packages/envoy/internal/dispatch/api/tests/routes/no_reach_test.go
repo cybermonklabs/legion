@@ -575,6 +575,8 @@ func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
 			body: map[string]any{}},
 		"PUT /api/v2/issues/{key}/nodes/{id}/state": {target: nodeV2(owned.tradeoff, "state"), refused: "NOT_FOUND",
 			body: map[string]any{"state": graphstore.StateSettled}},
+		"POST /api/v2/issues/{key}/node-operations": {target: underV2 + "/node-operations", refused: "NOT_FOUND",
+			body: map[string]any{"ops": []map[string]any{{"op": "state", "node": owned.tradeoff.address, "state": graphstore.StateOvertaken}}}},
 		"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {
 			target: under + "/artifacts/" + owned.slug + "/premortem-convert", refused: "ARTIFACT_NOT_FOUND",
 			body: map[string]any{"prevented_by": []any{}, "dry_run": true},

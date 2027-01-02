@@ -221,6 +221,12 @@ func (w *sightWalk) documents(writer sightCaller) {
 			} else {
 				ask("that lens proposed", put, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateProposed})
 				ask("that lens settled", put, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateSettled})
+				operations, state := v+"/issues/{key}/node-operations", map[string]any{"op": "state", "node": address, "state": graphstore.StateOvertaken}
+				ask("that lens overtaken by an operation", post, operations, on+"/node-operations", map[string]any{"ops": []map[string]any{state}})
+				if hiddenLens != "" {
+					pair("that lens laid to a hidden lens by an operation", post, operations, on+"/node-operations", map[string]any{"ops": []map[string]any{
+						{"op": "pointers", "node": address, "kind": "triggered_by", "action": "append", "to": "dispatch://lens/" + hiddenLens}}})
+				}
 			}
 			if hiddenLens != "" {
 				pair("that lens laid to a hidden lens", post, nodes+"/pointers", on+apitest.NodePath(address, "pointers"), map[string]any{"kind": "triggered_by", "action": "append", "to": "dispatch://lens/" + hiddenLens})
