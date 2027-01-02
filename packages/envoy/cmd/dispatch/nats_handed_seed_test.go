@@ -145,7 +145,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		env := stepEnvironment(t, database)
 		releaseResult(t, env, 0, "", "migrate")
 		fifoPath, written := fifoWrittenOnce(t, seedA+"\n")
-		env["NATS_NKEY_SEED_FILE"], env[roleDeliverySetting], env[machineIDSetting] = fifoPath, roleDeliveryService, "example-dispatch"
+		env["NATS_NKEY_SEED_FILE"], env[roleDeliverySetting], env[sessionDeliverySetting], env[machineIDSetting] = fifoPath, roleDeliveryService, sessionDeliveryEnvoy, "example-dispatch"
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 			NATSURL:       natsURL,
 			SkipProvision: true,
@@ -154,7 +154,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 			Env:           env,
 		})
 		written()
-		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake", roleServiceConnection} {
+		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake", roleServiceConnection, sessionsConnection, sessionSendsConnection} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.awaitLoggedLine(t, gateOpenedLine)

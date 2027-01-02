@@ -45,14 +45,20 @@ func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
 }
 
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
-	return provisionDeclaredBucket(js, topology.PrivateProjectsBucket, replicas)
+	return provisionBucket(js, replicas, topology.PrivateProjectsBucket)
 }
 
 func ProvisionWebhookRedelivery(js natsgo.JetStreamContext, replicas int) error {
-	return provisionDeclaredBucket(js, topology.WebhookRedeliveryBucket, replicas)
+	return provisionBucket(js, replicas, topology.WebhookRedeliveryBucket)
 }
 
-func provisionDeclaredBucket(js natsgo.JetStreamContext, bucket string, replicas int) error {
+// ProvisionDispatchEndpoints makes the buckets that a listener with ENVOY_DISPATCH_ENDPOINTS=on and a Dispatch
+// with DISPATCH_SESSION_DELIVERY=envoy need: the private projects and the presence records.
+func ProvisionDispatchEndpoints(js natsgo.JetStreamContext, replicas int) error {
+	return errors.Join(ProvisionPrivateProjects(js, replicas), provisionBucket(js, replicas, topology.PresenceBucket))
+}
+
+func provisionBucket(js natsgo.JetStreamContext, replicas int, bucket string) error {
 	for _, row := range topology.Declared() {
 		if row.Name() == "KV_"+bucket {
 			config := row.Config()
