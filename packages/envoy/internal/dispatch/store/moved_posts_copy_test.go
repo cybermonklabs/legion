@@ -500,8 +500,20 @@ func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 		{"a moved post", "A survey", "The slow reading.", "comment 2, message 3", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			phaseStart := time.Now()
+			var phases []string
+			phase := func(name string) {
+				now := time.Now()
+				phases = append(phases, fmt.Sprintf("%s=%d", name, now.Sub(phaseStart).Nanoseconds()))
+				phaseStart = now
+			}
+			t.Cleanup(func() {
+				phase("cleanup")
+				t.Logf("STORE_CUT_PHASES name=%s %s", t.Name(), strings.Join(phases, " "))
+			})
 			ctx := testwait.Context(t)
 			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+			phase("open_base")
 			exec := func(sql string, args ...any) {
 				t.Helper()
 				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
@@ -519,9 +531,11 @@ func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 			if first := queryOne[string](t, ctx, database, "the queue's first row", `select kind from search_items_queue order by id limit 1`); first != "issue" {
 				t.Fatalf("the queue begins with a row of kind %s, want the issue's", first)
 			}
+			phase("seed")
 			if err := database.Migrate(ctx); err != nil {
 				t.Fatalf("apply this release's migrations: %v", err)
 			}
+			phase("migrate")
 			exec(`
 				create function limit_ends_a_batch() returns trigger language plpgsql as $$
 				begin
@@ -532,17 +546,21 @@ func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 				end $$`)
 			exec(`create trigger limit_ends_a_batch after insert on search_items
 				referencing new table as written for each statement execute function limit_ends_a_batch()`)
+			phase("install_cancel")
 			if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{}); err != nil {
 				t.Fatalf("copy the moved posts: %v", err)
 			}
+			phase("copy_posts")
 
 			if _, err := database.FileMovedPosts(ctx); (err != nil) != row.fails {
 				t.Errorf("the pass answers %v, want an error: %t", err, row.fails)
 			}
+			phase("file_posts")
 			if rows := queryOne[string](t, ctx, database, "the rows of search_items", `
 				select string_agg(kind || ' ' || n, ', ' order by kind) from (select kind, count(*) n from search_items group by kind) k`); rows != row.rows {
 				t.Errorf("after the pass the rows are %q, want %q", rows, row.rows)
 			}
+			phase("check_search")
 		})
 	}
 }

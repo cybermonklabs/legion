@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -584,8 +585,20 @@ func TestAReplyFarDownAChainStaysInItsConversation(t *testing.T) {
 // or a session, the migrations run to their end.
 func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 	t.Parallel()
+	phaseStart := time.Now()
+	var phases []string
+	phase := func(name string) {
+		now := time.Now()
+		phases = append(phases, fmt.Sprintf("%s=%d", name, now.Sub(phaseStart).Nanoseconds()))
+		phaseStart = now
+	}
+	t.Cleanup(func() {
+		phase("cleanup")
+		t.Logf("STORE_CUT_PHASES name=%s %s", t.Name(), strings.Join(phases, " "))
+	})
 	ctx := context.Background()
 	b := &messageBridge{T: t, database: store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)}
+	phase("open_before")
 	b.exec(`insert into projects (key, name, default_assignee) values ('BRIDGE', 'The bridge', 'alice')`)
 	b.exec(`insert into issues (key, project_key, number, title, created_by, rank)
 		values ('BRIDGE-1', 'BRIDGE', 1, 'The bridge', '{"kind":"user","id":"alice"}', 'U0001')`)
@@ -606,8 +619,10 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 	message(nil, new("session:s1"))
 	toRole := message(nil, new("role:reviewer"))
 	b.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', '', 'failed')`, toRole)
+	phase("seed")
 
 	refused("20261230200104 refuses: 1 message(s)")
+	phase("first_refusal")
 	b.want("the bridge's triggers and functions", "0", `
 		select (select count(*) from pg_trigger where tgname ~ '^(write|delete|name)_.*_of_(message|comment)$')
 			+ (select count(*) from pg_proc where proname ~ '^(message_(comments?|thread|bridge)|comment_message)_')`)
@@ -621,14 +636,18 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 			on conflict (kind, id) do update set text = excluded.text, search = excluded.search`, onIssue, text)
 		b.want("the words the release before finds the message by", text, `select text from search_items where kind = 'message'`)
 	}
+	phase("check_older_retry_and_search")
 
 	message(nil, new("session:"))
 	refused("20261230200104 refuses: 2 message(s)")
+	phase("second_refusal")
 
 	b.exec(`update messages set issue_key = 'BRIDGE-1' where issue_key is null and target not like 'session:_%'`)
+	phase("repair_targets")
 	if err := b.database.Migrate(ctx); err != nil {
 		t.Fatalf("the migrations once each message names an issue or a session: %v", err)
 	}
+	phase("migrate_repaired")
 }
 
 // TestTheBridgeLetsGoOfAMessageWhileAnotherOfItsTablesIsHeld covers three open saves, each on another

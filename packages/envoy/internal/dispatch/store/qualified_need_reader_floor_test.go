@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,11 +191,26 @@ func TestAnEarlierBuildRegistersWhileNoPlanNeedsAnotherIssue(t *testing.T) {
 // register.
 func TestAPlanNeedIntoItsOwnIssueLeavesTheReaderFloorOpen(t *testing.T) {
 	t.Parallel()
+	phaseStart := time.Now()
+	var phases []string
+	phase := func(name string) {
+		now := time.Now()
+		phases = append(phases, fmt.Sprintf("%s=%d", name, now.Sub(phaseStart).Nanoseconds()))
+		phaseStart = now
+	}
+	t.Cleanup(func() {
+		phase("cleanup")
+		t.Logf("STORE_CUT_PHASES name=%s %s", t.Name(), strings.Join(phases, " "))
+	})
 	pool := store.OpenLatestMigratedTestStore(t).Pool
+	phase("open_latest")
 	const reference = "dispatch://LEG-1/tasks/default/web"
 	putPlan(t, pool, taskPlanWith("LEG-1", reference, workflowstore.TaskNeed{Reference: reference, Issue: "LEG-1", TaskKey: "default/web"}))
+	phase("write_self_plan")
 	requireRegisters(t, pool, 22)
+	phase("register_22")
 	requireRegisters(t, pool, 24)
+	phase("register_24")
 }
 
 // TestTheReaderFloorRefusesAnEarlierBuildOnceAPlanNeedsAnotherIssue: once a plan of LEG-1 needs

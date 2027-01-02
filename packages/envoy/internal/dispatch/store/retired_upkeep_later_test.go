@@ -1,9 +1,11 @@
 package store
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -57,18 +59,35 @@ func splitMigrationsAtTheRetirement(t *testing.T) (stood, later []pgmigrate.Migr
 
 func TestEachMigrationMergedAfterTheRetirementApplies(t *testing.T) {
 	t.Parallel()
+	phaseStart := time.Now()
+	var phases []string
+	phase := func(name string) {
+		now := time.Now()
+		phases = append(phases, fmt.Sprintf("%s=%d", name, now.Sub(phaseStart).Nanoseconds()))
+		phaseStart = now
+	}
+	t.Cleanup(func() {
+		phase("cleanup")
+		t.Logf("STORE_CUT_PHASES name=%s %s", t.Name(), strings.Join(phases, " "))
+	})
 	stood, later := splitMigrationsAtTheRetirement(t)
+	phase("read_roster")
 	through := latestVersion
 	if len(later) != 0 {
 		through = later[0].Version - 1
 	}
 	store := openMigratedTestStore(t, through)
+	phase("open_before")
 	applyAbove(t, store, stood, through, latestVersion)
+	phase("replay_standing")
 	switchExec(t, store.Pool, activateUpkeep)
+	phase("activate")
 	retireAll(t, store)
+	phase("retire")
 	if err := store.Migrate(t.Context()); err != nil {
 		t.Fatalf("a migration merged after the removal of the older search upkeep does not apply to a database that has lost it, as production has: ask whether an object stands before you name it (README.md, \"Removing the older search upkeep\"): %v", err)
 	}
+	phase("migrate_after_retirement")
 }
 
 func TestNoFunctionNamesWhatTheRetirementDrops(t *testing.T) {
