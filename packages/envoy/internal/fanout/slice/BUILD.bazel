@@ -127,6 +127,7 @@ go_test(
     gotags = ["natslive"],  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/copywrite",
