@@ -321,22 +321,13 @@ func (k *keptServers) restore(path string) time.Time {
 	if _, err := exec.LookPath("pg_restore"); err != nil {
 		testdb.SkipOutsideCI(k.t, "pg_restore is not on PATH, and this test restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
-	if _, err := k.database.Pool.Exec(k.t.Context(), `
-		drop schema public, by_hand cascade;
-		create schema public authorization pg_database_owner;
-		grant usage on schema public to public
-	`); err != nil {
-		k.t.Fatalf("clear the schemas before restoring the dump: %v", err)
-	}
-	if _, err := dbcompare.Client(k.t.Context(), dbcompare.Command{
+	_, err := dbcompare.Client(k.t.Context(), dbcompare.Command{
 		Program:     "pg_restore",
-		Shown:       "--jobs=2 --exit-on-error",
+		Shown:       "--clean --if-exists",
 		DatabaseURL: k.database.Pool.Config().ConnString(),
-		Args:        []string{"--jobs=2", "--exit-on-error", path},
-	}); err != nil {
-		k.t.Fatal(err)
-	}
-	k.t.Log("pg_restore --jobs=2 --exit-on-error completed")
+		Args:        []string{"--clean", "--if-exists", path},
+	})
+	k.t.Logf("pg_restore --clean --if-exists: %v", err)
 	var restored time.Time
 	if err := k.database.Pool.QueryRow(k.t.Context(), `select now()`).Scan(&restored); err != nil {
 		k.t.Fatal(err)
@@ -503,91 +494,72 @@ func TestTheInboxAnswersEachAsksStoredCountWhereItIsExact(t *testing.T) {
 	}
 }
 
-type restoredAsk struct {
-	*keptServers
-	issue, ask  string
-	asks, lists []string
-	dumped      int
-	dump        string
-}
-
-// dumpedAsk is an ask with a kept count on two servers of t's own, and a dump of their database.
-func dumpedAsk(t *testing.T) *restoredAsk {
-	t.Helper()
+func TestTwoServersAnswerAnAsksKeptCountAfterARestore(t *testing.T) {
+	t.Parallel()
 	k := newKeptServers(t)
 	handler := k.handlers[0]
 	apitest.CreateReferenceAPIProject(t, handler, "KEEP")
 	issue := apitest.CreateSpecIssue(t, handler, "KEEP", ":::ask{#restored}\nWhich store?\n:::\n")
 	waitForOpenQuestions(t, handler, issue.Key, 1)
 	ask := apitest.BlockAskID(t, handler, issue.Key, "restored")
-	k.cite(issue.Key, ask)
-	testserver.CreateProjectDocument(t, handler, "KEEP", "Rollout notes", "# Rollout notes\n\nWaiting on dispatch://"+issue.Key+"/ask/"+ask+".\n")
+	cited := "dispatch://" + issue.Key + "/ask/" + ask
+	cite := func(what string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Waiting on " + cited + "."}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+		}
+	}
+	cite("a comment citing the ask")
+	testserver.CreateProjectDocument(t, handler, "KEEP", "Rollout notes", "# Rollout notes\n\nWaiting on "+cited+".\n")
 	testserver.AwaitSettledDocuments(t, k.database)
+	lists := []string{
+		"/api/v2/me/inbox?waiting_on=anyone", "/api/v1/issues/" + issue.Key,
+		"/api/v2/issues/" + issue.Key + "/decisions?include=open_questions", "/api/v2/issues/" + issue.Key + "/asks",
+	}
+	asks := []string{ask}
 	k.Settle()
-	return &restoredAsk{
-		keptServers: k, issue: issue.Key, ask: ask, asks: []string{ask},
-		lists: []string{
-			"/api/v2/me/inbox?waiting_on=anyone", "/api/v1/issues/" + issue.Key,
-			"/api/v2/issues/" + issue.Key + "/decisions?include=open_questions", "/api/v2/issues/" + issue.Key + "/asks",
-		},
-		dumped: k.liveCount(ask, "alice"), dump: k.dump(),
-	}
-}
+	k.requireAsLive(asks, lists, "before the dump")
+	k.requireStored(ask, "before the dump")
+	dumped := k.liveCount(ask, "alice")
+	dump := k.dump()
 
-// countOneMore cites the ask once more, and answers the row that the workers then store.
-func (r *restoredAsk) countOneMore(when string) keptCountRow {
-	r.t.Helper()
-	r.cite(r.issue, r.ask)
-	r.Settle()
-	if count := r.liveCount(r.ask, "alice"); count == r.dumped {
-		r.t.Fatalf("%s, the ask counts %d, as in the dump", when, count)
-	}
-	return r.Stored(r.ask)
-}
-
-func (r *restoredAsk) requireKept(when string) {
-	r.t.Helper()
-	r.requireAsLive(r.asks, r.lists, when)
-	r.requireStored(r.ask, when)
-}
-
-func TestTwoServersAnswerAnAsksKeptCountAfterARestore(t *testing.T) {
-	t.Parallel()
-	t.Run("the first", func(t *testing.T) {
-		t.Parallel()
-		r := dumpedAsk(t)
-		r.requireKept("as dumped")
-		before := r.countOneMore("before the restore")
-		r.requireKept("before the restore")
-		restored := r.restore(r.dump)
-		r.requireAsLive(r.asks, r.lists, "after the restore, before any write")
-		if count := r.liveCount(r.ask, "alice"); count != r.dumped {
-			t.Fatalf("after the restore the ask counts %d, want the dump's %d", count, r.dumped)
+	establish := func(when string) keptCountRow {
+		t.Helper()
+		cite("a comment citing the ask " + when)
+		k.Settle()
+		k.requireAsLive(asks, lists, when)
+		k.requireStored(ask, when)
+		if count := k.liveCount(ask, "alice"); count == dumped {
+			t.Fatalf("%s, the ask counts %d, as in the dump", when, count)
 		}
-		r.asWorker(`update backlink_counts set count = $2, keys = $3, deltas = $4, storage = $5 where target_kind = 'ask' and target_id = $1`,
-			r.ask, before.count, before.keys, before.deltas, before.storage)
-		if put := r.Stored(r.ask); put.count != before.count || put.storage != before.storage {
-			t.Fatalf("the ask's row after the restore is %+v, want the one it was before, %+v", put, before)
-		}
-		r.requireAsLive(r.asks, r.lists, "after the restore, with the ask's row as it stood before the restore")
-		r.countOneMore("after the restore and the first write after it")
-		r.requireKept("after the restore and the first write after it")
-		r.requireNewStorage(before.storage, restored, "after the restore")
-	})
-	t.Run("the second", func(t *testing.T) {
-		t.Parallel()
-		r := dumpedAsk(t)
-		first := r.countOneMore("before the first restore")
-		restored := r.restore(r.dump)
-		second := r.countOneMore("before the second restore")
-		r.requireNewStorage(first.storage, restored, "after the first restore")
-		restored = r.restore(r.dump)
-		r.countOneMore("after the second restore and the first write after it")
-		r.requireNewStorage(second.storage, restored, "after the second restore")
-		r.requireKept("after the second restore and the first write after it counted")
-		r.cite(r.issue, r.ask)
-		r.requireAsLive(r.asks, r.lists, "before the workers count one more write after the second restore")
-		r.Settle()
-		r.requireKept("after the workers count one more write after the second restore")
-	})
+		return k.Stored(ask)
+	}
+
+	before := establish("before the first restore")
+	restored := k.restore(dump)
+	k.requireAsLive(asks, lists, "after the first restore, before any write")
+	if count := k.liveCount(ask, "alice"); count != dumped {
+		t.Fatalf("after the first restore the ask counts %d, want the dump's %d", count, dumped)
+	}
+	k.asWorker(`update backlink_counts set count = $2, keys = $3, deltas = $4, storage = $5 where target_kind = 'ask' and target_id = $1`,
+		ask, before.count, before.keys, before.deltas, before.storage)
+	if put := k.Stored(ask); put.count != before.count || put.storage != before.storage {
+		t.Fatalf("the ask's row after the first restore is %+v, want the one it was before, %+v", put, before)
+	}
+	k.requireAsLive(asks, lists, "after the first restore, with the ask's row as it stood before the restore")
+
+	second := establish("before the second restore")
+	k.requireNewStorage(before.storage, restored, "after the first restore")
+	restored = k.restore(dump)
+	cite("a comment citing the ask after the second restore")
+	k.Settle()
+	k.requireNewStorage(second.storage, restored, "after the second restore")
+	k.requireAsLive(asks, lists, "after the second restore and the first write after it counted")
+	k.requireStored(ask, "after the second restore and the first write after it counted")
+	cite("one more comment citing the ask after the second restore")
+	k.requireAsLive(asks, lists, "before the workers count one more write after the second restore")
+	k.Settle()
+	k.requireAsLive(asks, lists, "after the workers count one more write after the second restore")
+	k.requireStored(ask, "after the workers count one more write after the second restore")
 }

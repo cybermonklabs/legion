@@ -45,7 +45,12 @@ func prepareDaemonTemplateAlongside[T any](t *testing.T, start func() T) T {
 
 func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	t.Helper()
-	server, binary, template := prepareScratchDispatchTemplate(t, root)
+	server := os.Getenv("LEGION_TEST_PG_DSN")
+	if server == "" {
+		testdb.PlainDatabase(t, "dispatch_scratch_test")
+	}
+	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+	template := scratchDispatchTemplateOf(t, server, binary, root)
 	name, err := testdb.RandomName("dispatch_scratch_test")
 	if err != nil {
 		t.Fatal(err)
@@ -81,10 +86,8 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	return binary, database
 }
 
-func prepareScratchDispatchTemplate(t *testing.T, root string) (server, binary, template string) {
+func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string {
 	t.Helper()
-	server = testdb.ServerDSN(t)
-	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	scratchTemplate.once.Do(func() {
 		if os.Getenv("DISPATCH_TEST_BAZEL_TEMPLATE") == "1" {
 			scratchTemplate.name, scratchTemplate.err = bazelDispatchTemplate(server)
@@ -96,7 +99,7 @@ func prepareScratchDispatchTemplate(t *testing.T, root string) (server, binary, 
 	if scratchTemplate.err != nil {
 		t.Fatal(scratchTemplate.err)
 	}
-	return server, binary, scratchTemplate.name
+	return scratchTemplate.name
 }
 
 func bazelDispatchTemplate(server string) (string, error) {

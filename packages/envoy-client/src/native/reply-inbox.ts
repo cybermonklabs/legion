@@ -1,6 +1,6 @@
 import type { Msg, NatsConnection, Subscription } from "@nats-io/nats-core";
 
-type Take = (body: Uint8Array, message: Msg) => unknown;
+type Take = (body: Uint8Array) => unknown;
 
 export class Listener {
   readonly #connection: Pick<NatsConnection, "subscribe">;
@@ -39,17 +39,18 @@ export class Listener {
 export class ReplyInbox {
   readonly #prefix: string;
   readonly #listener: Listener;
-  readonly #open = new Map<string, { readonly take: Take; readonly takesErrors: boolean }>();
+  readonly #open = new Map<string, Take>();
 
   constructor(connection: Pick<NatsConnection, "subscribe">, prefix: string) {
     this.#prefix = prefix;
     this.#listener = new Listener(connection, `${prefix}.*`, (message) => {
+      if (message.headers?.hasError) return;
       const word = message.subject.slice(prefix.length + 1);
-      const open = this.#open.get(word);
-      if (open === undefined || (message.headers?.hasError && !open.takesErrors)) return;
+      const take = this.#open.get(word);
+      if (take === undefined) return;
       queueMicrotask(() => {
-        if (this.#open.get(word) !== open) return;
-        if (open.take(message.data, message) !== false) this.#open.delete(word);
+        if (this.#open.get(word) !== take) return;
+        if (take(message.data) !== false) this.#open.delete(word);
       });
     });
   }
@@ -58,16 +59,11 @@ export class ReplyInbox {
     this.#listener.listen();
   }
 
-  request(
-    word: string,
-    take: Take,
-    publish: (address: string) => void,
-    takesErrors = false
-  ): () => void {
+  request(word: string, take: Take, publish: (address: string) => void): () => void {
     const drop = () => {
       this.#open.delete(word);
     };
-    this.#open.set(word, { take, takesErrors });
+    this.#open.set(word, take);
     try {
       publish(`${this.#prefix}.${word}`);
     } catch (error) {

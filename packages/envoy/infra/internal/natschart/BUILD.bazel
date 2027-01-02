@@ -6,12 +6,6 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# keep
-exports_files(
-    ["nats-2.15.1.tgz"],
-    visibility = ["//packages/envoy/loadtest:__pkg__"],
-)
-
 go_library(
     name = "natschart",
     srcs = ["chart.go"],

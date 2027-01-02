@@ -130,17 +130,17 @@ test("a count that goes keeps its room as an invisible pill that is not read, pr
   const view = render(<CountedTabs count={12} subject="CORE-1" />);
 
   try {
-    expect(
-      screen.getByRole("tab", { name: "Documents 12" }).querySelector("span")
-    ).toHaveTextContent("12");
+    const shown = screen.getByRole("tab", { name: "Documents 12" }).querySelector("span");
     view.rerender(<CountedTabs subject="CORE-1" />);
     const documents = screen.getByRole("tab", { name: "Documents" });
     expect(documents).not.toHaveAttribute("aria-label");
     expect(documents.textContent).toBe("Documents");
     const kept = documents.querySelector("span");
     expect(kept).toHaveAttribute("aria-hidden", "true");
-    expect(kept).toHaveClass("invisible");
-    expect(kept).toHaveAttribute("data-chip-size", "12");
+    expect([...(kept?.classList ?? [])]).toEqual(
+      expect.arrayContaining([...(shown?.classList ?? ["a pill"]), "invisible"])
+    );
+    expect(kept).toHaveAttribute("data-kept", "12");
     expect(kept?.querySelectorAll("*")).toHaveLength(0);
     await user.click(kept ?? documents);
     expect(documents).toHaveFocus();

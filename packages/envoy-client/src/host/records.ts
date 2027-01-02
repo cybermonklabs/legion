@@ -196,7 +196,6 @@ export interface FollowLists {
   readonly asked?: readonly string[] | undefined;
   readonly unfollowed?: readonly string[] | undefined;
   readonly unreleasedShortKeys?: readonly string[] | undefined;
-  readonly unnamed?: readonly string[] | undefined;
 }
 export type FollowPayload = { readonly native?: NativeSessionPayload | undefined } & (
   | (FollowLists & {
@@ -728,7 +727,6 @@ const FollowListsSchema = /* @__PURE__ */ lazySchema("FollowListsSchema", () =>
       asked: z.array(text).optional(),
       unfollowed: z.array(text).optional(),
       unreleasedShortKeys: z.array(text).optional(),
-      unnamed: z.array(text).optional(),
     })
     .passthrough()
 );

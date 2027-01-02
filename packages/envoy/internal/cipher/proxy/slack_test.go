@@ -944,9 +944,9 @@ func newSlackMachine(t *testing.T, source string, profiles []string, rows map[st
 	}}
 }
 
-// release enrolls a session of operator's naming projects, grants it the secret name and releases
-// that as a command would be given it.
-func (m *slackMachine) release(t *testing.T, operator, name string, projects ...string) *requests.AirlockRelease {
+// session enrolls a session of operator's naming projects, grants it the secret name, releases that as
+// a command would be given it, and answers the proxy password, which is its placeholder.
+func (m *slackMachine) session(t *testing.T, operator, name string, projects ...string) string {
 	t.Helper()
 	enrollmentID, key := enrolSession(t, m.Store, operator, projects)
 	compact, err := record.Sign(key, slackAudience, []record.AuthorizationDetail{{Type: "agent_secret", Identifier: name, Actions: []string{"inject"}}},
@@ -962,14 +962,7 @@ func (m *slackMachine) release(t *testing.T, operator, name string, projects ...
 	if err != nil || release.Airlock == nil {
 		t.Fatalf("Values = %+v, %v; want %s held back behind the airlock", release, err, name)
 	}
-	return release.Airlock
-}
-
-// session is release's placeholder of name's value: it opens a proxy connection of its grant, as
-// the grant's proxy password does, and stands for the token in a request.
-func (m *slackMachine) session(t *testing.T, operator, name string, projects ...string) string {
-	t.Helper()
-	return m.release(t, operator, name, projects...).Names[name].Slots[requests.SlotValue]
+	return release.Airlock.ProxyPassword
 }
 
 // lose has Dispatch tell the broker of loss, as POST /v1/access-losses does.
@@ -986,14 +979,14 @@ func (m *slackMachine) lose(t *testing.T, loss wire.AccessLoss) {
 type slackBroker struct {
 	*rig
 	*slackMachine
-	client      *http.Client
-	placeholder string
+	client   *http.Client
+	password string
 }
 
 // post sends p as the session's command does.
 func (b *slackBroker) post(t *testing.T, p slackPost) slackAnswer {
 	t.Helper()
-	return sendSlack(t, b.rig, b.client, b.placeholder, p)
+	return sendSlack(t, b.rig, b.client, b.password, p)
 }
 
 // newSlackBroker builds it, with Dispatch answering rows and the session naming projects.
@@ -1008,9 +1001,9 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 func newSlackBrokerOf(t *testing.T, source string, profiles []string, rows map[string]projectaccesstest.Row, projects ...string) *slackBroker {
 	t.Helper()
 	m := newSlackMachine(t, source, profiles, rows)
-	release := m.release(t, slackPerson, slackName, projects...)
+	password := m.session(t, slackPerson, slackName, projects...)
 	r := newServedRig(t, []string{slackAPIHost, slackFileHost}, proxyrules.Rules{}, Options{Grants: m, Clock: m.clock})
-	return &slackBroker{rig: r, slackMachine: m, client: r.client(release.ProxyPassword), placeholder: release.Names[slackName].Slots[requests.SlotValue]}
+	return &slackBroker{rig: r, slackMachine: m, client: r.client(password), password: password}
 }
 
 // enrolSession writes a live session of operator's naming projects, under a launcher credential

@@ -140,35 +140,16 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       <div className={CONTROL_WRAP} data-row="text">
         <ChipText label="Owner" size="page" value={{ value: "Ada" }} wrap />
         <ChipText label="Not requested" size="page" tone="draft" wrap />
-        <ChipText label="Rewriting…" size="page" tone="muted" />
       </div>
       <div className={CONTROL_WRAP} data-row="size">
         <Chip label="Rewritten" onClick={onPress} size="page" />
         <ChipSize label="Rewritten" />
-      </div>
-      <div className={CONTROL_WRAP} data-row="line size">
-        <ChipText label="1204" tone="label" />
-        <ChipSize label="1204" size="line" tone="label" />
-      </div>
-      <div className={CONTROL_WRAP} data-row="line size with an edge">
-        <ChipText label="1204" tone="waiting" />
-        <ChipSize label="1204" size="line" tone="waiting" />
-      </div>
-      <div className={CONTROL_WRAP} data-row="labels">
-        <ChipText label="api" tone="label" />
-        <ChipText label="2 unread replies" wrap />
-        <ChipText tone="status">In progress</ChipText>
-        <ChipText label="Read" tight tone="label" />
       </div>
       <div className="flex w-48 flex-col items-start gap-2" data-row="lines">
         <ChipText label="Approved v1" tone="success" />
         <ChipText label="Not requested" tone="draft" wrap />
         <ChipText label={LONG_NAME} tone="waiting" />
         <ChipText label={LONG_NAME} tone="waiting" wrap />
-      </div>
-      <div className="grid w-48 grid-flow-col justify-start gap-1" data-row="grid">
-        <ChipText label={LONG_NAME} tone="label" />
-        <ChipText label={LONG_NAME} tone="waiting" />
       </div>
       <table className="w-48 text-sm" data-row="cell">
         <tbody>

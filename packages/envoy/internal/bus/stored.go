@@ -263,7 +263,7 @@ type leaderStreamInfo struct {
 	Type    string                 `json:"type"`
 	Config  *leaderStreamConfig    `json:"config"`
 	Total   *int                   `json:"total"`
-	State   *leaderStreamState     `json:"state"`
+	State   *streamState           `json:"state"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Error   *nats.APIError         `json:"error"`
 }
@@ -274,7 +274,7 @@ type leaderStreamConfig struct {
 	Metadata map[string]string `json:"metadata"`
 }
 
-type leaderStreamState struct {
+type streamState struct {
 	Messages   uint64            `json:"messages"`
 	FirstSeq   uint64            `json:"first_seq"`
 	LastSeq    uint64            `json:"last_seq"`
@@ -303,8 +303,8 @@ const (
 // UnmarshalJSON decodes the state as encoding/json does, and notes which of the keys messages, first_seq, last_seq,
 // num_deleted, deleted and lost the answer carried, and which of them it gave as null. A messages or lost value of
 // another type is noted as invalid instead of failing the decode, since only the epoch proof reads those two.
-func (s *leaderStreamState) UnmarshalJSON(data []byte) error {
-	type fields leaderStreamState
+func (s *streamState) UnmarshalJSON(data []byte) error {
+	type fields streamState
 	answer := struct {
 		*fields
 		Messages   stateField `json:"messages"`
@@ -315,22 +315,22 @@ func (s *leaderStreamState) UnmarshalJSON(data []byte) error {
 		Lost       stateField `json:"lost"`
 	}{
 		(*fields)(s),
-		stateField{state: s, key: stateMessages, into: &s.Messages},
-		stateField{state: s, key: stateFirst, into: &s.FirstSeq},
-		stateField{state: s, key: stateLast, into: &s.LastSeq},
-		stateField{state: s, key: stateNumDeleted, into: &s.NumDeleted},
-		stateField{state: s, key: stateDeleted, into: &s.Deleted},
-		stateField{state: s, key: stateLost, into: &s.Lost},
+		stateField{s, stateMessages, &s.Messages},
+		stateField{s, stateFirst, &s.FirstSeq},
+		stateField{s, stateLast, &s.LastSeq},
+		stateField{s, stateNumDeleted, &s.NumDeleted},
+		stateField{s, stateDeleted, &s.Deleted},
+		stateField{s, stateLost, &s.Lost},
 	}
 	return json.Unmarshal(data, &answer)
 }
 
-func (s *leaderStreamState) carries(keys stateKeys) bool {
+func (s *streamState) carries(keys stateKeys) bool {
 	return s.given&keys == keys && (s.null|s.invalid)&keys == 0
 }
 
 type stateField struct {
-	state *leaderStreamState
+	state *streamState
 	key   stateKeys
 	into  any
 }
@@ -1328,10 +1328,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	inbox := conn.NewInbox()
-	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
-	if err := requestLineFits(request); err != nil {
-		return nil, err
-	}
 	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) {
 		return subscribeReplies(conn, inbox, make(chan *nats.Msg, nats.RequestChanLen))
 	})
@@ -1343,6 +1339,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
+	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
 	for wait := again; ; wait *= 2 {
 		var wentOut bool
 		wentOut, err = c.publishConfirmedNoting(ctx, requestCtx, watch, request)
@@ -1451,9 +1448,6 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *na
 	conn, life, subject := watch.conn, watch.life, request.Subject
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, subject)
-	}
-	if err := requestLineFits(request); err != nil {
-		return nil, err
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()

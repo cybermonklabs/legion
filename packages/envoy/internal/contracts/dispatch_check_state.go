@@ -16,31 +16,24 @@ type DispatchCheckResultSource struct {
 	Role    string `json:"role"`
 }
 
-// KeepDispatchCheckResults leaves in a check.state_changed payload the results that keep accepts, where each of them was recorded
-// if the payload says it, and the roles that one of them counts for. The state stays: it is one for every reader. It reports a change.
+// KeepDispatchCheckResults leaves in a check.state_changed payload the results that keep accepts and the roles that one of them
+// counts for, and takes out where they were recorded. The state stays: it is one for every reader. It reports a change.
 func KeepDispatchCheckResults(payload map[string]json.RawMessage, keep func(index int, result string) (role string, kept bool)) (bool, error) {
+	_, changed := payload[CheckResultSourcesField]
+	delete(payload, CheckResultSourcesField)
 	results, err := textsOf(payload["results"])
 	if err != nil {
 		return false, err
 	}
-	var sources []json.RawMessage
-	if raw, named := payload[CheckResultSourcesField]; named && json.Unmarshal(raw, &sources) != nil {
-		delete(payload, CheckResultSourcesField)
-	}
-	kept, recorded, counted := make([]string, 0, len(results)), make([]json.RawMessage, 0, len(sources)), map[string]bool{}
+	kept, counted := make([]string, 0, len(results)), map[string]bool{}
 	for index, result := range results {
-		role, shown := keep(index, result)
-		if !shown {
-			continue
-		}
-		kept = append(kept, result)
-		counted[role] = true
-		if index < len(sources) {
-			recorded = append(recorded, sources[index])
+		if role, shown := keep(index, result); shown {
+			kept = append(kept, result)
+			counted[role] = true
 		}
 	}
 	if len(kept) == len(results) {
-		return false, nil
+		return changed, nil
 	}
 	roles, err := textsOf(payload["roles"])
 	if err != nil {
@@ -57,11 +50,6 @@ func KeepDispatchCheckResults(payload map[string]json.RawMessage, keep func(inde
 	}
 	if payload["roles"], err = json.Marshal(shown); err != nil {
 		return false, err
-	}
-	if _, named := payload[CheckResultSourcesField]; named {
-		if payload[CheckResultSourcesField], err = json.Marshal(recorded); err != nil {
-			return false, err
-		}
 	}
 	return true, nil
 }
@@ -81,13 +69,30 @@ func HideDispatchCheckResults(payload map[string]json.RawMessage, sees func(proj
 			return false, err
 		}
 	}
-	return KeepDispatchCheckResults(payload, func(index int, _ string) (string, bool) {
+	kept, hidden := []DispatchCheckResultSource{}, false
+	if _, err := KeepDispatchCheckResults(payload, func(index int, _ string) (string, bool) {
 		var source DispatchCheckResultSource
 		if index < len(sources) {
 			source = sources[index]
 		}
-		return source.Role, sees(source.Project)
-	})
+		shown := sees(source.Project)
+		if shown {
+			kept = append(kept, source)
+		} else {
+			hidden = true
+		}
+		return source.Role, shown
+	}); err != nil || !named {
+		return hidden, err
+	}
+	payload[CheckResultSourcesField] = raw
+	if hidden {
+		var err error
+		if payload[CheckResultSourcesField], err = json.Marshal(kept); err != nil {
+			return false, err
+		}
+	}
+	return hidden, nil
 }
 
 func textsOf(raw json.RawMessage) ([]string, error) {

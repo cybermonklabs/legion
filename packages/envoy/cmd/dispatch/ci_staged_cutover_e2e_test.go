@@ -197,6 +197,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	s := newBootReadsServer(t, nil)
 	delete(s.env, "DISPATCH_APP_PEM_B64")
+	delete(s.env, "DISPATCH_CANCEL_APP_PEM_B64")
 	s.env["DISPATCH_APP_CLIENT_ID"] = "Iv1.keyless-login"
 	s.env["DISPATCH_APP_ID"] = "123"
 	s.env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"

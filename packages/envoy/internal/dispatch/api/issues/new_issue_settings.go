@@ -20,19 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// NewIssueSettingsFrom is the pair that label and session write, without the blanks around them. Where
-// one of them is refused, field names it.
-func NewIssueSettingsFrom(label, session string) (set core.NewIssueSettings, field string, err error) {
-	set = core.NewIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
+func NewIssueSettingsFrom(label, session string) (core.NewIssueSettings, string) {
+	set := core.NewIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
 	if text.Units16(set.Label) > contracts.IssueLabelMax {
-		return set, "label", core.Errorf(apicode.InvalidBody, "label must be a label an issue may carry, or empty for none")
+		return set, "label"
 	}
 	if set.Session != "" {
-		if _, err := core.WrittenRoute("session:"+set.Session, apicode.InvalidBody, "session must be a session id, or empty for no conversation"); err != nil {
-			return set, "session", err
+		if _, err := model.ParseRoute("session:" + set.Session); err != nil {
+			return set, "session"
 		}
 	}
-	return set, "", nil
+	return set, ""
 }
 
 func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, error) {
@@ -140,9 +138,13 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, "label and session are required; send an empty string to clear either")
 		return
 	}
-	set, _, err := NewIssueSettingsFrom(input.Label, input.Session)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	set, problem := NewIssueSettingsFrom(input.Label, input.Session)
+	switch problem {
+	case "label":
+		core.WriteError(w, r, apicode.InvalidBody, "label must be a label an issue may carry, or empty for none")
+		return
+	case "session":
+		core.WriteError(w, r, apicode.InvalidBody, "session must be a session id, or empty for no conversation")
 		return
 	}
 	by, err := json.Marshal(actor)

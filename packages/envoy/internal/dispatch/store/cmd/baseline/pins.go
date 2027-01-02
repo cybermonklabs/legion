@@ -83,12 +83,8 @@ func pinsText(ctx context.Context, repo string, set []pgmigrate.Migration) ([]by
 }
 
 func archiveDigest(ctx context.Context, repo, commit string) (string, error) {
-	trees, err := moduleTrees(ctx, repo, commit)
-	if err != nil {
-		return "", err
-	}
 	var stderr strings.Builder
-	archive := exec.CommandContext(ctx, "git", append([]string{"-C", repo, "-c", "tar.umask=0002", "archive", "--format=tar", commit, "--"}, trees...)...)
+	archive := exec.CommandContext(ctx, "git", "-C", repo, "-c", "tar.umask=0002", "archive", "--format=tar", commit, "--", "packages/envoy")
 	archive.Stderr = &stderr
 	out, err := archive.StdoutPipe()
 	if err != nil {

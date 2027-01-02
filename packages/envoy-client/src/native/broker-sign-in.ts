@@ -44,8 +44,6 @@ export interface BrokerSignInOptions {
   readonly clock?: NativeClock;
 }
 
-const OWN_SENDS = "own";
-
 export function brokerSignIn(
   options: BrokerSignInOptions
 ): (signal?: AbortSignal, need?: PathNeed) => Promise<SignedIn> {
@@ -149,7 +147,6 @@ export function brokerSignIn(
       return {
         connection: watched(connection),
         rights: own.rights(),
-        ownSends: own.ownSends,
         pathChange: own.pathChange,
         otherPath: own.otherPath,
         current,
@@ -173,7 +170,6 @@ function tokensOfOneRights(
 ): {
   readonly tokens: NatsTokenFunctions;
   readonly rights: () => CanonicalScope | undefined;
-  readonly ownSends: () => boolean;
   readonly pathChange: () => bigint | undefined;
   readonly otherPath: () => OtherPath | undefined;
   readonly areStill: (token: NatsToken | undefined) => boolean;
@@ -257,7 +253,6 @@ function tokensOfOneRights(
       drop,
     },
     rights: () => first?.rights?.scope,
-    ownSends: () => present()?.token.sends === OWN_SENDS,
     pathChange: () => {
       const place = present()?.token.pathPlace ?? undefined;
       return place === undefined ? undefined : BigInt(place);

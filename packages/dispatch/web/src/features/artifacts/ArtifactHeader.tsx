@@ -42,7 +42,7 @@ import {
 } from "./DocumentWayBack";
 import { FileView } from "./FileView";
 import { formatArtifactBytes } from "./file-words";
-import { MoreVersions, useVersionPages } from "./useVersionPages";
+import { useVersionPages } from "./useVersionPages";
 import type { Comparison } from "./VersionComparison";
 import { VersionMenu, versionLabel } from "./VersionMenu";
 import { artifactVersionUrl } from "./version-address";
@@ -135,13 +135,12 @@ export function ArtifactHeader({
     [toolbar?.versions, artifact.versions]
   );
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const listed = useVersionPages(
+  const { afterOptions, onScrollEnd, versions } = useVersionPages(
     artifact.id,
-    comparison === undefined ? toolbar?.versionCount : undefined,
+    toolbar?.versionCount,
     seed,
     versionsOpen
   );
-  const versions = comparison?.versions ?? listed.versions;
   const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
   const shown = version === undefined ? "" : String(version);
   const shownVersion = versionShown(versions, version);
@@ -230,13 +229,13 @@ export function ArtifactHeader({
       {comparison === undefined ? (
         <div className="flex min-w-0 max-w-56">
           <MultiSelect
-            afterOptions={<MoreVersions older={listed.older} />}
+            afterOptions={afterOptions}
             emptyMessage="No version matches that."
             label="Version"
             mode="single"
             onOpenChange={setVersionsOpen}
             onPick={(value) => openVersion(value === "" ? undefined : Number(value))}
-            onScrollEnd={listed.older?.onScrollEnd}
+            onScrollEnd={onScrollEnd}
             open={versionsOpen}
             optionDetail={(value) =>
               toolbar?.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
@@ -257,7 +256,6 @@ export function ArtifactHeader({
             approvedVersion={toolbar?.approvedVersion}
             hasCurrent
             label="Version"
-            older={comparison.older}
             onOpenChange={setVersionsOpen}
             onPick={openVersion}
             open={versionsOpen}

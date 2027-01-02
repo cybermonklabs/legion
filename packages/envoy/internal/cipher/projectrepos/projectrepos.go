@@ -22,7 +22,7 @@ const Timeout = 2 * time.Second
 const MaxAnswerBytes = 1 << 20
 
 const (
-	pathPrefix = "/api/internal/projects/"
+	pathPrefix = "/api/v2/access/projects/"
 	pathSuffix = "/repositories"
 )
 

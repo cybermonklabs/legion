@@ -280,9 +280,7 @@ func ServiceDeadLetter(n Notice, eventID, dedupeKey string) contracts.Envelope {
 	if n.Drop.Reason == RecipientRefused {
 		summary, explanation = n.Drop.summary(), n.Drop.explanation()
 	}
-	letter := n.letter(render(eventID, noticeIDCap), render(dedupeKey, noticeIDCap), summary, explanation, "", render(n.Key, keyCap))
-	letter.Topic = contracts.AgentSubject(contracts.NoProject, n.Copy.SourceSession)
-	return letter
+	return n.letter(render(eventID, noticeIDCap), render(dedupeKey, noticeIDCap), summary, explanation, "", render(n.Key, keyCap))
 }
 
 func (n Notice) letter(eventID, dedupeKey, summary, explanation, resend, key string) contracts.Envelope {

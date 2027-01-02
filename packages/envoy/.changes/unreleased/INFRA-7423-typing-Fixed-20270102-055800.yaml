@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A document that somebody edits without a pause gets a stored version about every minute. Before,
-  Dispatch waited for a pause of two seconds in the typing, so the version history, the search and
-  the comments on the text stood still for as long as the typing went on.
-time: 2027-01-02T05:58:00Z
-custom:
-  Issue: INFRA-7423

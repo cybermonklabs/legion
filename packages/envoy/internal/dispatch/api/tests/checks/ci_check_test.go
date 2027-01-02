@@ -220,7 +220,7 @@ func TestACICheckOnACheckHoldingAResultIsWritten(t *testing.T) {
 		"attributes": map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": apitest.CiCheckRun},
 	}))
 	broken.FailNextLoad(id)
-	written("a rebuild", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+	written("a rebuild", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/rebuilds",
 		map[string]any{"markdown": apitest.CiCheckBlock("c1", apitest.CiCheckKept)}, "alice"))
 
 	if response := apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{"op": "delete", "block": "c1"}); response.Code != http.StatusOK {

@@ -69,7 +69,7 @@ It ends the pod and not a statement that PostgreSQL already runs: a concurrent i
 The run's own work has what is left of that deadline after its pod has started and after any earlier attempt in the same Job, so plan everything that one run does, every pending migration and release pass included, against the deadline less the slowest start of the migrate pod seen on earlier applies.
 A run that outlasts the deadline fails the Job, so the apply fails without rolling the app, and the earlier build serves on.
 Data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: as a background job of the server, as the boot repairs do (`bootRepairJobs` in `packages/envoy/cmd/dispatch/boot_repairs.go`, each attempt under its lease through `duty.Exclusive`), or, where the release must not serve before it is done, as a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`), which runs in the same `envoy-dispatch migrate` run and under the same deadline.
-An index build on a table larger than 64 MiB runs outside the run too, except the few that the step makes whatever the size of their table: the run records the marked build as owed, and a background job of the processes whose roles include `worker` builds it ([Background index builds](background-index-builds.md)).
+An index build on a table larger than 64 MiB runs outside the run too: the run records the marked build as owed, and a background job of the processes whose roles include `worker` builds it ([Background index builds](background-index-builds.md)).
 
 ## Migration guardrails
 
@@ -296,6 +296,10 @@ Two pull requests that each add such a file do not conflict.
 `testdata/lock_form_migrations.txt` names the older ones, and a new migration adds no line there.
 It refuses such a migration that leaves a table as it was, unless it drops a table that points to that one: Postgres takes the lock of `add column if not exists` before it looks for the column.
 Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
+It waits for that one table and does not ask with `nowait`: a table such as `artifacts` is so seldom free that a release that never waits for it does not get through.
+Only `20261229071433_document_block_texts_kept_text` is exempt, by the mark `nowait` in `testdata/lock_form_migrations.txt`, because its table is free in about 71% of the samples.
+A file in `testdata/lock_form_migrations.d/` can hold the same mark: the word `nowait`, with the reason in lines that begin with `#`.
+`lock table` on a view also locks the tables under it, so a migration that replaces a view waits for it with no such statement.
 One that locks several waits for none of them, except in the form for a busy table below: behind `set local lock_timeout` it opens with one `lock table … nowait` for all of them, in one mode, and the runner tries again after a refusal.
 No such migration gives a lock back through a savepoint, since the test cannot see what it waits for after that.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
@@ -329,6 +333,15 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
   The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after a rollback to a build that writes only the old column; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
+
+- To rename a table or a column with no second column and no double write, first ship a plain view over the table that already has the new names (`20261229010500_document_block_text_store`).
+  Send every write through that view, and every read through a name that also stands after the rename: that view or another view of the table.
+  A later release renames the table's column while keeping the view (`20261229071433_document_block_texts_kept_text`), and a server of the release before still reads and saves.
+  Set `security_invoker = on`, or the view judges the table's rights and row policies for its owner and not for the caller.
+  PostgreSQL refuses `COPY … FROM`, and so Go's `CopyFrom`, on a plain view: such a writer keeps the table's name and changes with the rename.
+  Rename in a migration that locks the table alone: a view follows a renamed column by itself, and a rename that also waited for a view could deadlock with a reader that holds the view and waits for the table.
+  Replace a view in a later migration of its own.
+  In the release that ships the view, add a test that applies the rename by hand and then runs each write and read of that build, since a text search misses SQL that a program puts together from parts.
 
 - To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
   Fill the stored rows and apply the narrowing in a later release.
@@ -1220,7 +1233,7 @@ Start the release again once they have ended. End one that does not end by itsel
 
 - Each table of content has the policy that its class in `RowSecurityClasses` says (`rowSecurityPolicies`). The files `*_content_policy_*`, `*_search_records_policies` and `*_other_policies` are rendered from the list, and `TestContentRowSecurityMigrationMatchesRegistry` compares them with it, of `*_search_records_policies` only the newest file.
 - A table that no request may use has the policy `false`, and its file takes the rights of `dispatch_app` away too, so a request that names it fails instead of reading nothing.
-- A table whose entry says `ClosedLater` is still open to requests, for the use that the entry names. Close it before the first handler that uses it moves to the request pool, or in the change that moves the last one, and take its line out of [`row_security_closed_later.go`](row_security_closed_later.go) there. A handler that moves later uses it as the tables' owner, under a rule of its route. The switch refuses until then (`tablesLeftOpen`).
+- A table whose entry says `ClosedLater` still has a handler that reads or writes it in a request. Close it in the change that moves the last such handler, and take its line out of [`row_security_closed_later.go`](row_security_closed_later.go) there. The switch refuses until then (`tablesLeftOpen`).
 - PostgreSQL applies the policies of a partitioned table only to a statement that names that table, so each partition carries them too, from the transaction that makes it (`protectPartition`). A server closes a partition that a server of the release before made (`protectPartitions`).
 - Where no leakproof condition finds the rows that a request needs, it takes their keys from a function that runs as the owner. Such a function applies the policy's own rule before any limit, and answers nothing of a hidden row. `RowSecurityPredicate` renders the rule into it, and the test beside each compares its answers with what the policy lets through.
 - Seven functions tell a hidden name from one that nothing has: `dispatch_hidden_projects`, `dispatch_project_hidden_private` and `dispatch_projects_unseen` for a project's key and `dispatch_role_held_hidden` for a role, because an access rule asks for the difference, and three for an agent: `session_title_readable` and `dispatch_session_recorded`, because the list of agents has to tell an agent without a title from one whose title is hidden, and one that never used Dispatch from one whose entries are hidden, and `dispatch_session_hidden`, because an agent's answers leave out the posts on a hidden agent's files and keep those on the files of an agent that nothing places. Each answers only about the names that it is given.
@@ -2105,7 +2118,7 @@ Two more columns can hold the fill back, and once the migrations have run nothin
 
 The fill takes the kinds in the order of `meaning_vectors_fill_order()`.
 A kind counts as copied from the batch that leaves it (`meaning_vectors_kind_filled`), and every later save writes its own copy.
-A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` must take the vector of a text without a copy from `embeddings`.
+A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a search at a past time must take the vector of a text without a copy from `embeddings`.
 
 ### A copy written beside its source
 
@@ -2140,7 +2153,8 @@ The stored prefix adds 2,052 bytes a row to the 3,076 of the full vector, and a 
 `item_vector` is the vector of a part of an ask, an issue or a message once more, inside its row, for a read that compares every vector of these kinds.
 Such a read takes the vectors with the pages of the rows, two rows to a page, where `embedding` stands outside the row and costs three or more pages for each vector.
 It is null on the document and comment kinds, because their rows would then fill a page in pairs too, in place of about 25, and every read of their bits would go through those pages.
-It is null for a vector whose length is below 0.1 or above 1000 too, because half precision can round such a vector worse than the margin that a search allows for: a read takes that text's vector from `embeddings`.
+It is null for a vector whose length is below 0.1 or above 1000 too, because half precision can round such a vector worse than the margin that a search allows for: a search at a past time takes that text's vector from `embeddings`.
+With the meaning arms on and the fill done, a search of the present ranks by `coalesce(item_vector, embedding)` where it compares whole vectors: both columns hold the same numbers, and it reads `embedding` for documents, comments and each vector without an `item_vector`.
 Keep `storage main` on `id`, `owner_id` and `model`: PostgreSQL may not move `item_vector` out of the row, so it would move these texts out in its place, and each read of them would go outside the row.
 Set no `toast_tuple_target` for it: a target above 2 kB would keep `embedding` in the rows of documents and comments.
 A new partition takes the storage from its parent (`like … including all`), and a later column of more than 24 bytes needs `storage main` too if such a read uses it.

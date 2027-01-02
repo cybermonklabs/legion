@@ -106,7 +106,6 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 		return Start{}, err
 	}
 	start := Start{Owner: owner, Taken: time.Now()}
-	start.steps.began = start.Taken
 	if start.entries, err = newEntries(d.Mailboxes, cfg.Slice); err != nil {
 		return Start{}, err
 	}
@@ -126,11 +125,9 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	if err := start.awaitLosses(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
-	start.steps.done("stores")
 	if err := start.readKept(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
-	start.steps.done("rows")
 	if err := start.awaitLook(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
@@ -142,9 +139,7 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	if err := start.readAges(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
-	start.steps.done("ages")
-	slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast,
-		"rows", len(start.Rows), "lists", len(start.Lists), "copies", len(start.copies), "compared", len(start.compared), slog.GroupAttrs("took_ms", start.steps.took...))
+	slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast)
 	return start, nil
 }
 

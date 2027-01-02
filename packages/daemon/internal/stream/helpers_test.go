@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
@@ -27,10 +26,9 @@ const (
 )
 
 type logRecorder struct {
-	mu      sync.Mutex
-	lines   []string
-	levels  []slog.Level
-	records []slog.Record
+	mu     sync.Mutex
+	lines  []string
+	levels []slog.Level
 }
 
 func (r *logRecorder) Enabled(context.Context, slog.Level) bool { return true }
@@ -44,7 +42,6 @@ func (r *logRecorder) Handle(_ context.Context, record slog.Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lines = append(r.lines, line)
-	r.records = append(r.records, record.Clone())
 	r.levels = append(r.levels, record.Level)
 	return nil
 }
@@ -62,12 +59,6 @@ func (r *logRecorder) Levels() []slog.Level {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.levels)
-}
-
-func (r *logRecorder) Records() []slog.Record {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.records)
 }
 
 type resolver struct {
@@ -105,9 +96,6 @@ type harnessOptions struct {
 	resolver                      *resolver
 	rpcTimeout                    time.Duration
 	launcherWait                  time.Duration
-	listen                        func(network, address string) (net.Listener, error)
-	clock                         Clock
-	alerts                        *fleetalert.Writer
 	pipe                          bool
 	negotiateModelTotalsOnConnect bool
 }
@@ -125,7 +113,7 @@ func startListener(t *testing.T, options harnessOptions) *harness {
 	}
 	logs := &logRecorder{}
 	var pipe *pipeListener
-	listen := options.listen
+	var listen func(network, address string) (net.Listener, error)
 	if options.pipe {
 		pipe = newPipeListener()
 		listen = func(string, string) (net.Listener, error) { return pipe, nil }
@@ -134,10 +122,8 @@ func startListener(t *testing.T, options harnessOptions) *harness {
 	listener, err := Listen(ctx, options.addr, options.resolver.resolve, Options{
 		RPCTimeout:                    options.rpcTimeout,
 		LauncherWait:                  options.launcherWait,
-		Listen:                        listen,
 		Log:                           slog.New(logs),
-		Clock:                         options.clock,
-		Alerts:                        options.alerts,
+		Listen:                        listen,
 		NegotiateModelTotalsOnConnect: options.negotiateModelTotalsOnConnect,
 	})
 	if err != nil {
@@ -309,22 +295,18 @@ func (p *peer) hello(bootToken string) {
 
 func (p *peer) expect(frameType string) shimwire.Frame {
 	p.t.Helper()
-	var frame shimwire.Frame
 	select {
-	case frame = <-p.frames:
-	case <-p.closed:
-		select {
-		case frame = <-p.frames:
-		default:
-			p.t.Fatalf("the daemon closed the connection while %s was expected", frameType)
+	case frame := <-p.frames:
+		if frame.FrameType() != frameType {
+			p.t.Fatalf("the daemon sent %s (%#v), want %s", frame.FrameType(), frame, frameType)
 		}
+		return frame
+	case <-p.closed:
+		p.t.Fatalf("the daemon closed the connection while %s was expected", frameType)
 	case <-time.After(wait):
 		p.t.Fatalf("the daemon sent no %s within the wait", frameType)
 	}
-	if frame.FrameType() != frameType {
-		p.t.Fatalf("the daemon sent %s (%#v), want %s", frame.FrameType(), frame, frameType)
-	}
-	return frame
+	return nil
 }
 
 func (p *peer) awaitClosed() {
@@ -338,15 +320,6 @@ func (p *peer) awaitClosed() {
 	case frame := <-p.frames:
 		p.t.Fatalf("the daemon sent %s before closing", frame.FrameType())
 	default:
-	}
-}
-
-func (p *peer) awaitHangUp() {
-	p.t.Helper()
-	select {
-	case <-p.closed:
-	case <-time.After(wait):
-		p.t.Fatal("the daemon did not close the connection")
 	}
 }
 

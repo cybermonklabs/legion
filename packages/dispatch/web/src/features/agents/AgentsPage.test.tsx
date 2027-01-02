@@ -6112,10 +6112,11 @@ function manySessions(count: number): Agent[] {
 }
 
 function scrollingList(): { restore: () => void; scrollTo: (offset: number) => void } {
+  let listTop = 0;
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function box(
     this: Element
   ) {
-    const top = this.matches("[data-agents-list], [data-agents-list] > ul") ? -window.scrollY : 0;
+    const top = this.matches("[data-agents-list]") ? listTop : 0;
     return {
       bottom: top,
       height: 0,
@@ -6129,14 +6130,11 @@ function scrollingList(): { restore: () => void; scrollTo: (offset: number) => v
     } as DOMRect;
   });
   return {
-    restore: () => {
-      boxes.mockRestore();
-      window.scrollTo(0, 0);
-    },
+    restore: () => boxes.mockRestore(),
     scrollTo: (offset: number) => {
+      listTop = -offset;
       // A scroll of the window, which user-event has no form for.
       act(() => {
-        window.scrollTo(0, offset);
         fireEvent.scroll(window);
       });
     },
@@ -6160,12 +6158,15 @@ test("the windowed list tells a screen reader how many items it holds and where 
   ];
   const places = () => {
     const region = screen.getByRole("region", { name: "Agents" });
-    const list = within(region).getByRole("list", { name: "Agents" });
-    return within(list)
+    const list = within(region)
+      .getAllByRole("list")
+      .find((each) => each.matches("[data-agents-list]"));
+    expect(list).toBeDefined();
+    return within(list as HTMLElement)
       .getAllByRole("listitem")
       .filter((item) => item.parentElement === list)
       .map((item) => [
-        item.getAttribute("data-window-row"),
+        item.getAttribute("data-row-key"),
         item.getAttribute("aria-posinset"),
         item.getAttribute("aria-setsize"),
       ]);

@@ -113,6 +113,8 @@ var writtenAgain = map[string]string{
 	"trigger workflow_step_node_update on workflow_nodes":            "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
 	"view event_delivery":                                            "a view holds no row, and the later one only adds a column after those of the first one",
 	"view workflow_review_checks_owed":                               "a view holds no row, so nothing keeps what the first one answered",
+	"function document_block_versions_owe":                           "the later one only also writes when a document's texts were written, into a column that its own file adds, and the pass over the whole table reads each document without it",
+	"view document_block_history":                                    "a view holds no row, and the later one gives the same answer for each row that holds its text",
 	"view workflow_task_issue_lifecycle":                             "a view holds no row, so nothing keeps what the first one answered",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":      "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts": "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
@@ -134,7 +136,6 @@ var writtenAgainBy = map[string]string{
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
 	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
-	"20270102065900_user_threads_muted.up.sql":              "the first forms know no mute, and a row that the release before writes by them keeps muted false, the column's default, which is what that release means",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

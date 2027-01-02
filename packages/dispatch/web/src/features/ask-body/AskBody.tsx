@@ -1,7 +1,7 @@
 import type { Ask } from "@legion/contracts";
 import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Icon, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -18,7 +18,7 @@ import {
 import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import { dsGhostControl } from "../../components/design-controls";
+import { DeclineIcon, dsGhostControl, ReplyIcon } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -713,9 +713,7 @@ export function AskBody({
             type="button"
             {...marks?.pageChrome}
           >
-            <span className="hidden max-md:contents">
-              <Icon name="decline" />
-            </span>
+            <DeclineIcon className="hidden max-md:block" />
             <span className="max-md:hidden">{ASK_MENU_WORDS.decline}</span>
           </button>
         )}
@@ -791,9 +789,7 @@ export function AskBody({
               >
                 {inFoot ? (
                   <>
-                    <span className="hidden max-md:contents">
-                      <Icon name="reply" />
-                    </span>
+                    <ReplyIcon className="hidden max-md:block" />
                     <span className="max-md:sr-only">
                       {questionBackOut ? ASK_APPROVAL_WORDS.replying : ASK_APPROVAL_WORDS.reply}
                     </span>

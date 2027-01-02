@@ -28,12 +28,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// listedCopy is a list that never grows old: nothing reads it again, and a row that waits for a parallel
-// slot can start later than privateProjectsStale after its table was built.
 func listedCopy(projects ...string) *privateProjects {
-	at := time.Now()
 	copied := newPrivateProjects(nil, logging.New("test"))
-	copied.now = func() time.Time { return at }
 	copied.recordRead(projects, "", copied.now())
 	return copied
 }
@@ -896,7 +892,7 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 		{"the registry is not open", listenerwire.CodeLegionRegistryUnavailable, func(*testing.T, *privateRig) *legionAgentRegistry { return newLegionAgentRegistry(nil) }},
 		{"the registry's read fails", listenerwire.CodeBusUnanswered, func(t *testing.T, rig *privateRig) *legionAgentRegistry {
 			conn := testnats.Connect(t, rig.url)
-			store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1))
+			store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open the legion agent registry: %v", err)
 			}
@@ -918,7 +914,7 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 				t.Cleanup(client.Close)
 				return client.Connection()
 			}
-			if _, err := legionagents.Open(t.Context(), connect(adminSeed), legionagents.WithReplicas(1)); err != nil {
+			if _, err := legionagents.Open(t.Context(), connect(adminSeed), legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))); err != nil {
 				t.Fatalf("create the legion agent registry: %v", err)
 			}
 			store, err := legionagents.Open(t.Context(), connect(readerSeed), legionagents.WithReplicas(1))
@@ -1126,7 +1122,7 @@ func TestARecordIsJudgedByTheListOfPrivateProjectsAtEachLook(t *testing.T) {
 	record := session.KnownSession{SessionID: "ses_judged_at_each_look", Principal: principal, PrincipalRecorded: true,
 		Scope: session.NewKnownScope(principal, session.TokenProjects{Named: []string{"INFRA"}}).WithCredential(true)}
 	private := listedCopy()
-	restored := (&listenerDeps{privateProjects: private}).restoredTopics([]string{infra, priv}, session.KnownSession{})
+	restored := (&listenerDeps{privateProjects: private}).restoredTopics(record.SessionID, []string{infra, priv}, session.KnownSession{}, nil, nil)
 	for _, look := range []struct {
 		private, want []string
 	}{

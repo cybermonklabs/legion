@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { closePage, keptBeforeReload, keptWriteOf, reload } from "../../__tests__/reloaded-write";
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
-import "../../writes.generated";
+import "../writes/kinds";
 
 type RewriteRoute = (
   id: string,

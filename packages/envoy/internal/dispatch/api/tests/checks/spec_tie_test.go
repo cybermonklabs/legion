@@ -139,7 +139,7 @@ func textAtTheTie(t *testing.T, database *store.Store, document apitest.Decision
 	}
 	var text *string
 	err = database.Pool.QueryRow(ctx, `
-		select text from document_block_texts
+		select text from document_block_history
 		where artifact_id = $1::uuid and block_id = $2 and version <= $3
 		order by version desc limit 1
 	`, document.Id, block, held).Scan(&text)

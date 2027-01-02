@@ -5,6 +5,7 @@ import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   SETTLED_DELIVERY_STATES,
+  WRITE_RECEIPTS,
 } from "./dispatch-api-constants";
 import {
   ActorSchema,
@@ -59,6 +60,8 @@ export const commentDeliveryFields = /* @__PURE__ */ lazySchema("commentDelivery
   urgency: z.enum(ASK_URGENCIES).nullable().optional(),
   connected_only: z.boolean().optional(),
   command_outcome: z.enum(["ran", "refused", "not_sent"]).nullable().optional(),
+  write_receipt: z.enum(WRITE_RECEIPTS).nullable().optional(),
+  write_receipt_at: z.string().nullable().optional(),
   first_tried_at: z.string().optional(),
   stopped_at: z.string().optional(),
 }));
@@ -82,35 +85,6 @@ export const SuggestionSchema = /* @__PURE__ */ lazySchema("SuggestionSchema", (
 );
 
 export type Suggestion = z.output<typeof SuggestionSchema>;
-
-const checkInReportFieldsFields = /* @__PURE__ */ lazySchema("checkInReportFieldsFields", () => ({
-  overall: z.string(),
-  finished: z.array(z.string()),
-  doing: z.array(z.string()),
-  blocked: z.array(z.strictObject({ what: z.string(), cause: z.string() }).readonly()),
-  from_you: z.array(z.string()),
-  tasks: z.array(z.strictObject({ task: z.string(), line: z.string() }).readonly()),
-}));
-
-const checkInReportMarkFields = /* @__PURE__ */ lazySchema("checkInReportMarkFields", () => ({
-  check_in_id: z.string(),
-  due_at: z.string(),
-}));
-
-const CheckInReportMarkSchema = /* @__PURE__ */ lazySchema("CheckInReportMarkSchema", () =>
-  z.strictObject(checkInReportMarkFields).readonly()
-);
-
-export const CommentCheckInReportSchema = /* @__PURE__ */ lazySchema(
-  "CommentCheckInReportSchema",
-  () =>
-    z
-      .strictObject({
-        ...checkInReportMarkFields,
-        fields: z.strictObject(checkInReportFieldsFields).readonly().optional(),
-      })
-      .readonly()
-);
 
 export const commentFields = /* @__PURE__ */ lazySchema("commentFields", () => ({
   ...anchorPositionFields,
@@ -137,7 +111,6 @@ export const commentFields = /* @__PURE__ */ lazySchema("commentFields", () => (
   mentions: z.array(WrittenCommentMentionSchema),
   deliveries: z.array(WrittenCommentDeliverySchema),
   reply_block: WrittenReplyBlockSchema.nullable().optional(),
-  check_in_report: CommentCheckInReportSchema.optional(),
 }));
 
 export const CommentSchema = /* @__PURE__ */ lazySchema("CommentSchema", () =>
@@ -188,7 +161,6 @@ export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
     ...carriedBodyFields,
     left_out: z.string().optional(),
     under: z.string().optional(),
-    check_in_report: CheckInReportMarkSchema.optional(),
   })
 );
 
@@ -285,6 +257,24 @@ export const CommentAcceptedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 );
 
 export type CommentAcceptedEventPayload = z.output<typeof CommentAcceptedEventPayloadSchema>;
+
+export const CommentWrittenEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CommentWrittenEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        comment_id: z.string(),
+        attempt: z.number().int().positive(),
+        session_id: z.string(),
+        target: z.string(),
+        direct_session_id: z.string().optional(),
+        write_receipt: z.enum(WRITE_RECEIPTS),
+        write_receipt_at: z.string(),
+      })
+      .readonly()
+);
+
+export type CommentWrittenEventPayload = z.output<typeof CommentWrittenEventPayloadSchema>;
 
 export const CommentWithdrawnEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "CommentWithdrawnEventPayloadSchema",

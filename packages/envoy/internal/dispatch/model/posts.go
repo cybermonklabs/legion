@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -123,6 +122,13 @@ func PersonWordsSQL(alias string) string {
 }
 
 // CommentDelivery records one attempt to deliver a mention to its resolved session.
+//
+// WriteReceipt is the taking session's own word on whether the post is saved in its conversation,
+// and WriteReceiptAt when the database stored its present value. Nil where no receipt was
+// promised, which says nothing either way: WriteReceiptPending once the take promised one,
+// WriteReceiptWritten once the session reported the post saved, WriteReceiptNotWritten once it
+// reported the post not in its conversation, and WriteReceiptUnconfirmed once Dispatch found the
+// session gone with the promise still open, which says nothing either way.
 type CommentDelivery struct {
 	CommentID    string    `json:"comment_id"`
 	Target       string    `json:"target"`
@@ -154,6 +160,8 @@ type CommentDelivery struct {
 	// CommandOutcome is what the attempt's session reported of the command line the post held:
 	// ran, refused or not_sent (SessionAnswerCommandOutcome).
 	CommandOutcome       *SessionAnswerCommandOutcome `json:"command_outcome,omitempty"`
+	WriteReceipt         *string                      `json:"write_receipt,omitempty" enum:"pending,unconfirmed,written,not_written"`
+	WriteReceiptAt       *time.Time                   `json:"write_receipt_at,omitempty"`
 	QueuesUnknownSession bool                         `json:"-"`
 
 	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
@@ -170,6 +178,19 @@ type CommentAcceptedEventPayload struct {
 	AcceptedAs      string `json:"accepted_as"`
 	Target          string `json:"target"`
 	DirectSessionID string `json:"direct_session_id,omitempty"`
+}
+
+// CommentWrittenEventPayload is `comment.written`: the write receipt of an attempt of a direct post
+// moved forward (CommentDelivery.WriteReceipt). WriteReceipt is its new value and WriteReceiptAt
+// when the database stored it. DirectSessionID is the conversation's session, which owns the event.
+type CommentWrittenEventPayload struct {
+	CommentID       string    `json:"comment_id"`
+	Attempt         int       `json:"attempt"`
+	SessionID       string    `json:"session_id"`
+	Target          string    `json:"target"`
+	DirectSessionID string    `json:"direct_session_id,omitempty"`
+	WriteReceipt    string    `json:"write_receipt"`
+	WriteReceiptAt  time.Time `json:"write_receipt_at"`
 }
 
 // CommentWithdrawnEventPayload is `comment.withdrawn`: a Stop removed the post from SessionID's
@@ -201,23 +222,22 @@ type Comment struct {
 	Body            string  `json:"body"`
 	Anchor          *Anchor `json:"anchor"`
 	AnchorPosition
-	ReplyTo        *string            `json:"reply_to"`
-	Answers        *string            `json:"answers"`
-	AskID          *string            `json:"ask_id"`
-	Turn           *string            `json:"turn"`
-	Resolved       bool               `json:"resolved"`
-	ResolvedBy     *Actor             `json:"resolved_by"`
-	ResolvedAt     *string            `json:"resolved_at"`
-	EditedAt       *string            `json:"edited_at"`
-	DeletedAt      *time.Time         `json:"deleted_at"`
-	DeletedBy      *Actor             `json:"deleted_by"`
-	Suggestion     *Suggestion        `json:"suggestion"`
-	CreatedAt      time.Time          `json:"created_at"`
-	Mentions       []Mention          `json:"mentions"`
-	Deliveries     []CommentDelivery  `json:"deliveries"`
-	ReplyBlock     *ReplyBlock        `json:"reply_block"`
-	CheckInReport  *CheckInReportMark `json:"check_in_report,omitempty"`
-	RepliesToBlock *string            `json:"-"`
+	ReplyTo        *string           `json:"reply_to"`
+	Answers        *string           `json:"answers"`
+	AskID          *string           `json:"ask_id"`
+	Turn           *string           `json:"turn"`
+	Resolved       bool              `json:"resolved"`
+	ResolvedBy     *Actor            `json:"resolved_by"`
+	ResolvedAt     *string           `json:"resolved_at"`
+	EditedAt       *string           `json:"edited_at"`
+	DeletedAt      *time.Time        `json:"deleted_at"`
+	DeletedBy      *Actor            `json:"deleted_by"`
+	Suggestion     *Suggestion       `json:"suggestion"`
+	CreatedAt      time.Time         `json:"created_at"`
+	Mentions       []Mention         `json:"mentions"`
+	Deliveries     []CommentDelivery `json:"deliveries"`
+	ReplyBlock     *ReplyBlock       `json:"reply_block"`
+	RepliesToBlock *string           `json:"-"`
 	// BroadcastPosition is a broadcast copy's place in the order its sender listed the sessions
 	// (comments.broadcast_position), which a broadcast's read orders its copies by; nil on every
 	// other comment. No answer carries it.
@@ -227,36 +247,6 @@ type Comment struct {
 	// message route reads it.
 	AnswerTarget *string   `json:"-"`
 	Scope        TextScope `json:"-"`
-}
-
-// CheckInReportMark marks the comment that an agent session wrote as its report at a check-in: the
-// check-in and the due time the report counts for. A comment and its events carry the mark alone;
-// the fields are read from the text (Comment.CheckInReportRead), so no event carries words past
-// its body's bound or words a delete removed.
-type CheckInReportMark struct {
-	CheckInID string    `json:"check_in_id"`
-	DueAt     time.Time `json:"due_at" description:"The due time of the check-in that the report counts for. A check-in has one report for each due time."`
-}
-
-// CommentCheckInReport is the mark of a check-in report with the fields that its comment's text
-// reads back as (checkinreport.Parse).
-type CommentCheckInReport struct {
-	CheckInReportMark
-	Fields *checkinreport.Report `json:"fields,omitempty" description:"The report's fields as its text reads back. Absent where an edit of the text or a delete left no report in it; the comment then stays, with its text."`
-}
-
-// CheckInReportRead is the comment's check-in report as an answer gives it: the mark, and the
-// fields that its body reads back as, none where the comment is deleted or its body reads as no
-// report.
-func (c Comment) CheckInReportRead() *CommentCheckInReport {
-	if c.CheckInReport == nil {
-		return nil
-	}
-	read := &CommentCheckInReport{CheckInReportMark: *c.CheckInReport}
-	if fields, err := checkinreport.Parse(c.Body); err == nil && c.DeletedAt == nil {
-		read.Fields = &fields
-	}
-	return read
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and

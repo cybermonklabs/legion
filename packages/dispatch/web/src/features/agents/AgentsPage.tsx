@@ -18,7 +18,6 @@ import { KeptSelection } from "../../components/KeptSelection";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PageHeader } from "../../components/PageHeader";
 import { AgentListRefilling } from "../../components/QueryError";
-import { RowWindow } from "../../components/RowWindow";
 import { MD_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { placeInView } from "../../lib/readers-place";
 import { closestMatching, focusOnDocument } from "../../lib/roving";
@@ -54,25 +53,17 @@ import { type ListSection, machineSections, stateSections } from "./logic/agent-
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { toggleMatching } from "./selection";
 import { AgentFilterBar } from "./ui/AgentFilterBar";
-import { AgentsListItem } from "./ui/AgentsListItem";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
 import { GroupHeading } from "./ui/GroupHeading";
 import { MachineHeading } from "./ui/MachineHeading";
-import { RecipientPressAnchor } from "./ui/RecipientPressAnchor";
 import { SelectionHeader } from "./ui/SelectionHeader";
+import { WindowedList } from "./ui/WindowedList";
 import { useAgentPods } from "./useAgentPods";
 
 /** One item of the page's list: a section's heading, or a session's row under it. */
 type ListItem =
   | { kind: "heading"; key: string; section: ListSection }
   | { kind: "row"; key: string; section: ListSection; agent: Agent };
-
-const ROW_ESTIMATE_PX = 58;
-const ROW_OVERSCAN = 16;
-
-function listRow(agent: Agent, section: ListSection) {
-  return { agent, key: agent.session_id, kind: "row" as const, section };
-}
 
 type SectionFolds = Readonly<Record<string, boolean>>;
 
@@ -369,7 +360,12 @@ export function AgentsPage(): ReactNode {
     byMachine && narrowed ? sections.filter(({ matching }) => matching.length > 0) : sections;
   const items: ListItem[] = drawnSections.flatMap((section) => [
     { key: `group:${section.id}`, kind: "heading" as const, section },
-    ...(isOpen(section) ? section.matching : []).map((agent) => listRow(agent, section)),
+    ...(isOpen(section) ? section.matching : []).map((agent) => ({
+      agent,
+      key: agent.session_id,
+      kind: "row" as const,
+      section,
+    })),
   ]);
   const kept = new Set(openedRows);
   for (const key of [focusedItem, focusedRow]) if (key !== null) kept.add(key);
@@ -435,6 +431,7 @@ export function AgentsPage(): ReactNode {
       agent={agent}
       expanded={expandedRows.has(agent.session_id)}
       hidden={hidden}
+      key={agent.session_id}
       liveAgents={current ? agents : undefined}
       mdViewport={mdViewport}
       needsYou={needsYouBySession.get(agent.session_id) ?? 0}
@@ -461,11 +458,17 @@ export function AgentsPage(): ReactNode {
   const keptAside = sections.flatMap((section) =>
     section.agents
       .filter((agent) => kept.has(agent.session_id) && !listed.has(agent.session_id))
-      .map((agent) => listRow(agent, section))
+      .map((agent) => (
+        <li className="absolute inset-x-0" hidden key={agent.session_id}>
+          {agentRow(agent, section, true)}
+        </li>
+      ))
   );
-  const sectionHeading = (section: ListSection) => {
-    const { heading, id, matching } = section;
-    const fold = { expanded: isOpen(section), onToggle: () => toggleSection(section) };
+  // A heading or a row, which the windowed box draws at the place it measured for it.
+  const renderItem = (item: ListItem) => {
+    if (item.kind === "row") return agentRow(item.agent, item.section, false);
+    const { heading, id, matching } = item.section;
+    const fold = { expanded: isOpen(item.section), onToggle: () => toggleSection(item.section) };
     return heading.kind === "machine" ? (
       <MachineHeading
         {...fold}
@@ -484,14 +487,6 @@ export function AgentsPage(): ReactNode {
       />
     );
   };
-
-  const listItem = (item: ListItem) => (
-    <AgentsListItem>
-      {item.kind === "row"
-        ? agentRow(item.agent, item.section, !listed.has(item.key))
-        : sectionHeading(item.section)}
-    </AgentsListItem>
-  );
 
   // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
   // reads that group its rows hold it (`groupingHeld`, from `useGroupingHold`): a poll that is out
@@ -573,20 +568,9 @@ export function AgentsPage(): ReactNode {
             />
           ) : null}
           <KeptSelection within={AGENT_LIST_SELECTOR}>
-            <RecipientPressAnchor>
-              <RowWindow
-                aside={keptAside}
-                estimate={() => ROW_ESTIMATE_PX}
-                kept={[...kept]}
-                label="Agents"
-                overscan={ROW_OVERSCAN}
-                rowKey={({ key }) => key}
-                rows={items}
-                total={items.length}
-              >
-                {listItem}
-              </RowWindow>
-            </RecipientPressAnchor>
+            <WindowedList items={items} kept={kept} keptAside={keptAside}>
+              {renderItem}
+            </WindowedList>
           </KeptSelection>
         </>
       )}

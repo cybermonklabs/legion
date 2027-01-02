@@ -96,7 +96,6 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
             test = "//bazel/sh:checkout.sh",
             args = ["scripts/" + script_path] + ([part] if part else []) + args,
             size = size,
-            command_case = True,
             deadline = deadline,
             data = [
                 script_path,

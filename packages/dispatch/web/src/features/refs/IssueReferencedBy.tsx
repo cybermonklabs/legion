@@ -134,7 +134,7 @@ export function IssueFootReferences({
         controls={panel}
         count={listed}
         expanded={open}
-        look={pages === undefined ? "app" : "page"}
+        look={pages === undefined ? "link" : "page"}
         onToggle={() => setOpen((was) => !was)}
         ref={control}
       />

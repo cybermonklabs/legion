@@ -140,7 +140,6 @@ const SCOPED_BODY = [
         "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
         "references to other records",
       ],
-      ["milestones.map_key.status", "state or routing tags"],
       ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
     ),
   },
@@ -400,6 +399,10 @@ const SCOPED_BODY = [
         "machine delivery timing (finite elapsed number in ms), not person-written prose",
       ]
     ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"]]),
+    fields: exclusions(["write_receipt", "state or routing tags (required)"]),
   },
   {
     match: routes([
@@ -681,16 +684,6 @@ const SCOPED_BODY = [
   {
     match: routes([["POST", "/api/v2/issues/{key}/check-in/reminders"]]),
     fields: exclusions(["check_in_id", "references to other records (the check-in that is due)"]),
-  },
-  {
-    match: routes([["POST", "/api/v2/issues/{key}/check-in/reports"]]),
-    fields: exclusions(
-      [
-        "check_in_id fields.tasks.[].task",
-        "references to other records (the check-in the report answers and a task of the issue's plan)",
-      ],
-      ["due_at", "timestamps and cursors"]
-    ),
   },
   {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),

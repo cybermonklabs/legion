@@ -457,7 +457,7 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 	}
 	var counted []apiinbox.SessionAskCountForTest
 	if len(want) > 0 {
-		counted = []apiinbox.SessionAskCountForTest{{SessionID: session, WaitingOnYou: waiting, IssueKeys: issueKeys}}
+		counted = []apiinbox.SessionAskCountForTest{{SessionID: session, AskCounts: apiinbox.AskCounts{WaitingOnYou: waiting, IssueKeys: issueKeys}}}
 	}
 	bySession := read("/api/v2/me/asks/by-session")
 	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/me/asks/by-session"), bySession)

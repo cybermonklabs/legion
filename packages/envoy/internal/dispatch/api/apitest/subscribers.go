@@ -40,13 +40,18 @@ type FakeListener struct {
 	pendingSuccessors map[string]bool
 }
 
-func (f *FakeListener) SetSuccessorsPending(session string, pending bool) {
+func (f *FakeListener) HoldSuccessors(session string) func() {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
 	if f.pendingSuccessors == nil {
 		f.pendingSuccessors = map[string]bool{}
 	}
-	f.pendingSuccessors[session] = pending
+	f.pendingSuccessors[session] = true
+	return func() {
+		f.Mu.Lock()
+		defer f.Mu.Unlock()
+		delete(f.pendingSuccessors, session)
+	}
 }
 
 func (f *FakeListener) SuccessorsPending(session string) bool {

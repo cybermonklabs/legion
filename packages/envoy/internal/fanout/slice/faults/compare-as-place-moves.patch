@@ -1,12 +1,11 @@
 diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
 --- a/packages/envoy/internal/fanout/slice/sign.go
 +++ b/packages/envoy/internal/fanout/slice/sign.go
-@@ -583,12 +583,8 @@
+@@ -537,11 +537,8 @@
+ 		return nil, err
  	}
- 	s.steps.done("copies")
  	named := s.named()
 -	found, sign, err := compareAtStart(ctx, judge, named)
--	s.steps.done("compare")
 -	if err == nil && sign == nil {
 -		s.compared, s.logLast, s.right = named, found.Store.Last, len(s.copies)
 -	}

@@ -430,17 +430,20 @@ async function runCLI(
   }
 }
 async function whoami(label: string, credential: Credential, expected: string[]) {
-  const answer = await authenticated(credential, "GET", "/api/v2/me");
+  const answer = await authenticated(credential, "GET", "/api/v1/whoami");
   const identity = z
     .object({
       kind: z.string(),
-      person: z.string().nullable(),
+      login: z.string().optional(),
+      owner: z.string().nullable().optional(),
       scopes: z.array(z.string()),
-      session: z.string().nullable(),
+      session: z.string().nullable().optional(),
     })
     .parse(answer.data);
   const ok =
-    answer.status === 200 && identity.person === input.person && exact(identity.scopes, expected);
+    answer.status === 200 &&
+    (identity.kind === "user" ? identity.login : identity.owner) === input.person &&
+    exact(identity.scopes, expected);
   record(label, ok, { status: answer.status, ...identity });
   return ok;
 }

@@ -245,8 +245,8 @@ It refuses:
   `projects/<p>/secrets/<s>` is refused) or is the hub's own `<h>-tailnet-auth-key`, or whose
   `nkey` is empty. The hub also refuses a `listener.senderMessagesPerMinute` outside 1 to 60000,
   a `listener.senderMessageBurst` below 1, and a `listener.senderMessageBurst` with no rate, as
-  `listener.senderMessageBurst is given without listener.senderMessagesPerMinute, and the service
-  refuses a burst with no rate when it starts`
+  `listener.senderMessageBurst is given without listener.senderMessagesPerMinute, and the listener
+  refuses a burst with no rate when it boots`
   ([The listener's sender limit](#the-listeners-sender-limit));
 - a `listener` on a hub with no `tailnetDnsName`, since the hub renders the address its listener
   answers on from it, as `tailnetDnsName is required for a hub with a listener: …`. Pulumi
@@ -313,8 +313,6 @@ It refuses:
   starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
   entries, that delete for its project, and a copy of the publish denies that the hub renders for
   `daemon: true`, since the hub adds no protected-consumer deny to a `permissions` user (below).
-
-  The set also publishes the state lane and the worker lane of each project, `notifications.legion.*.state` and `notifications.legion.*.worker`.
 
   The set holds nothing of the task bucket `legion_tasks`.
 - `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted
@@ -690,8 +688,7 @@ With `--set native` or `--set one` the Job also makes `ENVOY_MAILBOXES`, the str
 Before that run, each auth service that answers the hub's sign-ins runs a release that declares the stream, since the Job's rights come from the auth service that answers it.
 An older one that answers refuses the Job, and the run fails with the refused call in its error.
 At [login level](#the-login-level) 8 or higher, no auth service that offers only lower levels can answer.
-With [`accountLayout: native`](#the-layout-of-new-servers) the Job also needs an auth service that answers such servers, [as a second set or as the only one](#two-sets-of-servers).
-An older release refuses each sign-in there with `layout_unknown`.
+With [`accountLayout: native`](#the-layout-of-new-servers) the Job also waits for an auth service whose release carries that layout, since this release's refuses each sign-in there with `layout_unknown`.
 
 Without `--set native` the Job also makes `KV_envoy_transfers`, the records of the sessions' moves ([Moving a session to the native path](../../deploy/session-move.md)).
 Here too, each auth service that answers the hub's sign-ins first runs a release that declares the store.
@@ -889,7 +886,7 @@ On a hub with a `loginLevel` or an account layout, the entry `envoy-file` change
 
 ### The cut of a connection
 
-The hub closes a connection when its login ends: 10 to 15 minutes after it began, or sooner where its token ends sooner.
+The hub closes a connection when its login ends, 10 to 15 minutes after it began.
 A login of the operator or of the broker's own `connection-cut` entry lasts one minute at most where the broker could not read whether its pod or account has ended.
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A connection on servers [where the broker does not look](#two-sets-of-servers) stays until its login ends.
@@ -923,13 +920,10 @@ The auth service decides a login at the hub by tables of its own: the row of the
 its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
 list of projects of each session on `native`, the key of the connections' labels, and the ended pods,
 accounts, paths, tokens, credentials and bindings whose connections are cut.
-Six more tables stand beside them, and nothing uses them yet.
+Three more tables stand beside them, and nothing uses them yet.
 `login_database` has one row with the id of the database, and each new database gets an id of its own.
 `login_contacts` is for the addresses at which a copy of the login has asked the broker.
 `old_path` has one row, for the time at which the old mail path ends for every session.
-`signin_list_positions` is for how far the login has applied the list of ends that a sign-in service signs.
-`signin_list_ends` is for each record that such a list has ended, for good.
-`signin_list_seen` is for each position that such a list has named and that the login has not applied yet.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that all these tables stand in.
 Unset, they stand in the broker's own database, and rows that are there stay.
 
@@ -1030,18 +1024,13 @@ each, with the same seed files and entries. A request belongs to the set over wh
 
 - **On the new servers** each program gets the account that the layout names for it. One that has no
   account there is refused `no_account`.
-
-- **Each set answers only servers of its own layout.**
-  While both are set, a server in `BROKER_NATIVE_NATS_URLS` that does not name the step `native`, and one in `BROKER_NATS_URLS` that does, has each client refused `layout_unknown`.
-  With `BROKER_NATS_URLS` alone, the broker answers each server by the layout that it names ([When today's servers go](#when-todays-servers-go)).
-
-- **Each set lets in the sessions of its own paths.**
-  The new servers let in sessions on `native` alone.
-  Today's let in both paths until `BROKER_NATS_PATHS_LET_IN` is `legacy`.
-  The path that the session's token was told counts.
-  So while both are set, a program that is too old for `native`, in a session that is on it, still gets its two subscribes without mail at today's servers, and nothing at the new ones.
-  Every other sign-in at the wrong set is refused `path_not_here`, and the refusal leaves nothing stored.
-
+- **Each set answers only servers of its own layout.** A server in `BROKER_NATIVE_NATS_URLS` that does not
+  name the step `native`, and one in `BROKER_NATS_URLS` that does, has each client refused `layout_unknown`.
+- **Each set lets in the sessions of its own paths.** The new servers let in sessions on `native` alone.
+  Today's let in both paths until `BROKER_NATS_PATHS_LET_IN` is `legacy`. The path that the session's
+  token was told counts. So a program that is too old for `native`, in a session that is on it, still gets
+  its two subscribes without mail at today's servers, and nothing at the new ones. Every other sign-in at
+  the wrong set is refused `path_not_here`, and the refusal leaves nothing stored.
 - **A fault of one set stops no sign-in on the other.** The start, the health of a copy and its rollout
   go by today's servers alone, because the same copy gives out every secret. A new set that is away, or
   refuses the service, is tried again until it answers.
@@ -1107,97 +1096,17 @@ No token and no setting of the broker tells an agent where a set of servers is. 
 address, so an agent changes servers only with a new start. While the new servers are away, an agent on
 `native` cannot sign in, and it does not return to today's servers by itself.
 
-**To take the sessions back**, go the other way round.
-Move them to `legacy` and start their hosts with today's address.
-Then empty `BROKER_NATS_PATHS_LET_IN`.
-Go back further, as above, 16 minutes later.
-While today's servers still run and a session is on the new ones, run no older release and leave `BROKER_NATIVE_NATS_URLS` set.
-Without either, the session's sign-ins end within 15 minutes.
-A move can then also be finished while the session still has a connection from before it, and two programs of one session could take its mail.
+**To take the sessions back**, go the other way round. Move them to `legacy` and start their hosts with
+today's address. Then empty `BROKER_NATS_PATHS_LET_IN`. Go back further, as above, 16 minutes later. While a
+session is on the new servers, run no older release and leave `BROKER_NATIVE_NATS_URLS` set. Without
+either, the session's sign-ins end within 15 minutes. A move can then also be finished while the session
+still has a connection from before it, and two programs of one session could take its mail.
 
-The broker does not start with a list that leaves out `legacy`.
-Nor does it start with `native` offered, `BROKER_NATS_PATHS_LET_IN` at `legacy` and `BROKER_NATIVE_NATS_URLS` unset.
+The broker does not start with a list that leaves out `legacy`, or with `native` offered where no server
+lets it in.
 
 **Memory.** At worst a copy holds 2,048 more waiting requests of 32 KiB each for the second set, so give
 the pod 64 MiB more.
-
-#### When today's servers go
-
-Then `BROKER_NATS_URLS` names the new servers, and there is no second list.
-The broker answers them as it did under `BROKER_NATIVE_NATS_URLS`, since each of them names the step `native`.
-
-1. The release whose guide has this section runs on every auth pod.
-   With the settings of step 4, an older one refuses every sign-in at the new servers `layout_unknown`, and its pods still report healthy.
-
-2. New sessions start on `native`.
-   Each copy of the broker that gives out tokens has `BROKER_NATS_SESSION_PROFILES=legacy,native`, `BROKER_NATS_NEW_SESSION_PATH=native`, a line in `BROKER_NATS_NATIVE_INSTALL`, and no `BROKER_NATS_NATIVE_SESSIONS`.
-   By default, a new session gets a token for `legacy`, and the new servers refuse it `path_not_here` each time.
-   To test this, start one new session with the address of the new servers, and see it sign in there.
-
-3. Every session, and every program that you still need, has left today's servers.
-   Programs that are too old for `native` cannot leave first: step 6 is for them.
-   A session whose id [`native` cannot name](#a-sessions-mail-path) stays on `legacy`, and has no server left.
-   Many programs have no account on the new servers, among them the listeners, the daemon and ClickHouse, and are refused there `no_account`.
-   [The layout of new servers](#the-layout-of-new-servers) lists who has one.
-   Do not go on while you need one of the others: it would have no server left.
-   Then wait 16 minutes more.
-
-4. In one change, write the address of the new servers into `BROKER_NATS_URLS`.
-   Where the broker cuts connections, write their names into `BROKER_NATS_SERVER_NAMES` too.
-   Without a `connection-cut` entry in `BROKER_NATS_SERVICES`, leave the names out, or the broker does not start.
-   In the same change, take `BROKER_NATIVE_NATS_URLS`, `BROKER_NATIVE_NATS_SERVER_NAMES` and `BROKER_NATS_PATHS_LET_IN` away.
-   The broker does not start while one of these three stands in the way, and its error names the setting.
-   `BROKER_NATS_STREAMS_OPERATOR_MADE` may stay as it is: at a server that names the step `native`, no program but the topology Job gets a right to make streams.
-
-5. Restart every copy of the broker with these settings.
-   From then on no copy answers today's servers, so nobody can sign in there.
-
-6. At once after that, let the address of today's servers lead to the new ones, and switch today's servers off.
-   Until then, a program that is too old for `native` gets no answer to its sign-in.
-   Do not do this before step 5 is done.
-   While a copy still names both lists, such an address gives it two connections to the same servers, and the one for today's list refuses every sign-in that it gets with `layout_unknown`.
-   So about half of the sign-ins would fail.
-
-**To go back**, in this order:
-
-1. Start today's servers, and let their address lead to them again.
-   If both lists came back first, about half of the sign-ins would fail, as in step 6.
-
-2. At once after that, give all the settings of step 4 their values from before it, in one change, and restart every copy.
-   Until then nobody answers today's servers.
-
-3. Only then run an older release that knows these settings, or start programs at today's servers again.
-   With one list, the older release refuses every sign-in at the new servers `layout_unknown`.
-
-What else changes with step 4:
-
-- **Why the 16 minutes.**
-  A copy with the new names alone finishes an end once the new servers have answered.
-  A connection that still stood at today's servers would stay until its login ends, 15 minutes at most.
-
-- **If today's servers go before the settings,** connections at the new ones are still cut within 10 seconds.
-  But no end is finished, and each counts in `broker_nats_cut_overdue_total` as `server_silent`, until every copy has the new names.
-  A copy that restarts meanwhile is ready after 10 seconds.
-
-- **The series of the new servers lose the label `hub="native"`,** and the log line of each sign-in there loses the field `hub`.
-  An alert or a search that asks for it finds nothing any more, so change it with the settings.
-
-- **The writer hold is asked for nowhere then,** also with `BROKER_NATS_HOLD_READ=true`, since it says nothing of a server that names the step `native`.
-
-- **A new server without its tag counts as one of today's.**
-  With both lists, such a server has each client refused `layout_unknown`.
-  With one, its programs are placed in the account of `BROKER_NATS_ACCOUNT`, and sessions on `legacy` get in too.
-
-- **A program that is too old for `native`** knows today's address alone, and so does one that names no path when it asks for its token.
-  From step 5 on it cannot sign in, until that address leads to the new servers.
-  A connection that it still has at today's servers is no longer cut when its right ends, and stays until its login ends, 15 minutes at most.
-  At the new servers it gets in if its session is stored on `native`, with the same two subscribes as before, and no right to send.
-  As at today's servers, such a sign-in can store which paths the program can run and when the session was last used, and it changes no path.
-  In a session that is stored on `legacy`, or has no stored path, the program is refused `path_not_here`, and the refusal stores no path.
-  While the stored path cannot be read, the refusal is `path_try_again`.
-
-- **The broker's own wakes** (`broker-wake`) have no account on the new servers.
-  Without `BROKER_ENVOY_WAKE_NATS_URLS` they go to `BROKER_NATS_URLS`, and are refused there `no_account`.
 
 ### A session's mail path
 
@@ -2061,9 +1970,6 @@ hub with none keeps its VM. A clustered hub without accounts reloads its users i
 come in any order: an earlier daemon under the new user logs one refusal at each sign-in and works
 on. A user with a `permissions` list of its own keeps the right until that list changes: take the
 subject out of it before the first project turns private.
-The release that adds the state and worker lanes to `DaemonPermissions()` changes the rendered user of every hub with a `daemon: true` user: upgrading such a hub to it replaces its VM once, with the outage below, and a hub with none keeps its VM.
-A clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-A `permissions` user that holds a copy of the earlier grant lacks the two lanes until its copy is taken again.
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
@@ -2944,115 +2850,13 @@ Unset or `false`, the hub renders no `sync_interval`, and nats-server syncs its 
 - With it, a server syncs each write of a replicated store's Raft log to disk: the leader before it sends the write, a follower before it answers.
   So an acknowledged write to a store of three copies is on disk on two of the three servers, and survives the failure of one server's machine.
 - It makes every write slower.
-- **On a hub with more than one server, turn it on only with our builds of 2.15.4 that report `ef3146f`, `4eafb22` or `c9a39b0`, or with a later build made from one of them.**
-  Neither NATS's own 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`) may have it on.
-  With this setting, such a server cuts each replicated stream back at its next start after a kill, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
+- On a hub with more than one server, no nats-server build released so far may have it on: neither the official 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`).
+  With this setting, a server that was killed cuts each replicated stream back at its next start, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
+  Turn it on only with a later release of `sjawhar/nats-server` whose notes say that it repairs this.
   All these builds report version `2.15.4`.
-  `git_commit` in the server's `/varz` tells them apart, and so does `Git:` in its log at the start.
+  The commit tells them apart: `git_commit` in the server's `/varz`, or `Git:` in its log at the start.
 
 A change of the input restarts the hub's pods one at a time ([A reload, not a replacement](#a-reload-not-a-replacement)).
-
-### A start that reads the whole store
-
-A server keeps an index of each stream in the file `index.db`.
-With it, a server opens even a large stream in less than a second.
-It can't use the file after a kill if the stream has newer messages than the file, or if another build wrote the file in a form that this build doesn't know.
-It then reads the whole stream from disk first and writes a new index, without any help.
-Don't delete or move an `index.db`: that only causes such a start.
-
-Measured with one stream of 40 million messages, 132 GB on each of three servers.
-Each server had its own disk and `sync_interval: always`, and all three started at once.
-Two runs with disks of the same kind took very different times:
-
-| Start | First run | Second run |
-|---|---|---|
-| With a usable index | Up to 0.4 seconds | Not read off |
-| Without one, after a normal stop | 10 minutes 19 seconds | 19 minutes 41 seconds |
-| After all three servers were killed: the first read | 10 minutes 21 seconds | 19 minutes 23 seconds |
-| After all three servers were killed: until the stream answered | 19 minutes 44 seconds | 36 minutes 27 seconds |
-
-The time grows with the number of messages.
-By these numbers, the first read takes about 15 to 30 seconds for each million messages.
-
-- **The log names the first read.**
-  It begins with `Starting restore for stream '<account> > <stream>'`.
-  After a kill, `Stream state outdated, last block has additional entries, will rebuild` follows.
-  It ends with `Restored <n> messages for stream`, and then comes `Server is ready`.
-- **After a kill, a second read can follow, and the log says nothing about it.**
-  A server that has to cut the end of its stream reads all of it again.
-  Meanwhile the stream gives no answer, not even to `nats stream info`.
-  Then the stream gets a leader.
-  Just before that, the log has `WriteFullState took <time>` if the new index took more than a minute to write.
-- **Wait for it.**
-  A restart in the middle begins the read again.
-  Kubernetes gives a server of this hub 90 minutes for its start (`NATSStoreStartup` in `core/nats_startup.go`).
-
-### A change of the server's build
-
-**Change one server at a time, and stop the next only when the one before is whole again.**
-This holds on the way to a later build, and above all on the way back to an earlier one.
-Never do it with all three stopped.
-If all three are down, start them with the build that they ran last.
-
-A server is whole again when all of these are true:
-
-- `/healthz` on port 8222, without a parameter, gives 200 and `"status":"ok"`.
-- `git_commit` in `/varz` is that of the new build.
-  Builds of one release all report the same version.
-- `nats stream info <stream> --json` names a `leader` under `cluster` for each replicated stream, and each of its `replicas` has `"current": true`.
-
-**Why not all at once:** a build that doesn't know the form of an `index.db` deletes it, and that can be an earlier or a later build.
-The newest sequence of a stream can stand in that file alone, when its newest messages are deleted.
-One server at a time gets it back from the other two.
-If all three lose it, the stream can stay without a leader, or give a sequence twice.
-
-**Never take a stream with one copy back to a build that doesn't know its `index.db`.**
-It has no other copy to get its newest sequence from.
-In 2,296 of 3,000 histories its state was wrong at once, although the server had been stopped cleanly.
-Mostly the newest sequence was too low, and some replaced messages were back.
-So look for such streams before you go back: `nats stream info <stream> --json` has `"num_replicas": 1` under `config`.
-
-Tested with random histories of writes, deletes and stops, on three servers that went back to a build that doesn't know the newer form:
-
-| The way back | Streams without a leader |
-|---|---|
-| One server at a time, each healthy before the next one stopped | None in four series of 60, 40, 59 and 200 histories |
-| All three killed, then started with the earlier build | 39 of 80 in each of two series, 25 of 25 in a third |
-| All three killed, then started with the build that they ran last | None of 80 |
-
-On the way back one at a time, a server could start with a last sequence that was too low.
-It had the right one from the others within 10 seconds, and `/healthz` didn't say `ok` before that.
-
-#### From NATS's own 2.15.4 to a build with synced writes
-
-**On a hub with a layout step (`accountLayout`), one change is enough:** the new `natsImage` and `syncAlways: true` together.
-Each server gets both by its own restart, since `nats.conf` is part of its pod ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
-A server that the roll hasn't reached yet keeps its build and its file, also after a crash.
-The way back is one change too.
-
-**On a hub without a layout step, make two changes, and never one:**
-
-1. Change `natsImage` alone, and leave `syncAlways` unset.
-   Wait until all three servers run the new build and are whole.
-2. Then set `syncAlways: true`.
-   That restarts the servers one at a time once more.
-
-There, `nats.conf` lies in one ConfigMap for all three servers, and the deploy writes it before it restarts the first one.
-With both changes in one, a server that still runs NATS's own build and crashes before its turn would start with `sync_interval: always`.
-That build may not have it on ([Synced writes](#synced-writes)).
-The way back has the other order: first `syncAlways`, then the build.
-
-Look at these besides the list above:
-
-- **The start is short.**
-  A later build reads the `index.db` of NATS's own 2.15.4, so after a normal stop a server doesn't read its whole store.
-  If `Stream state outdated` is in its log, it does, and that takes its time ([A start that reads the whole store](#a-start-that-reads-the-whole-store)).
-- **The setting is on.**
-  After its restart with `syncAlways`, `jetstream.config` in `/varz` has `"sync_always": true` on each server.
-- **Writes get slower with `syncAlways`.**
-  Compare the time of a write, and the use of the disks, with those before it.
-- **A quiet subject is slow once more.**
-  With a build that keeps each subject's newest sequence in its index, the first write with `Nats-Expected-Last-Subject-Sequence` still reads from disk if its subject had no write since the change.
 
 ### The account layout
 
@@ -3244,7 +3048,6 @@ A login that moves to another account of this layout needs a new name of the lay
 - A `daemon` user holds `natsgrant.HeldDaemon()`: it publishes only `_ENVOY_HELD.none`, a subject nothing uses, and keeps its subscribe.
 
 - A `permissions` user whose publish allow overlaps `$JS.API.>` or `$JS.ACK.>`, as an allow of `>` does, holds `natsgrant.HeldAPI` of its rules: each allow entry under either prefix removed, the denies `$JS.API.>` and `$JS.ACK.>` added after its own, and every other entry kept.
-  The lanes that a Legion daemon publishes are removed too, so a daemon configured through `permissions` is held as a `daemon` user is.
   An edge listener rendered as such a user is held too, though its supervisor could stop it: its kind does not tell it apart.
 
 - A `listener`, `machineId`, `listenerMachineId` or `dispatchMachineId` user keeps its grant, since the hold stops those clients another way, and so does a `permissions` user whose allow overlaps neither prefix.
@@ -4353,12 +4156,6 @@ The hub is open when each of the three says that it starts with the normal file.
 Where one says that it starts with the recovery file, or that it waits, delete its pod again.
 A server tells its client port at `/varz`, which the metrics give as `nats_varz_port`.
 4322 there is a server that still runs the recovery file.
-
-Right after the opening, run the Job of `envoy-infra topology apply` once more, with the `--set` that it has on this hub.
-A store that was copied back can lack its consumers, and the Job makes each declared one that is missing.
-Without `catchup-old-mail`, the reader of `ENVOY_MAILBOXES`, a session can wait for its old mail without an end, though no mail is lost, and the read service logs an ERROR with the case `reader_silent`.
-The Job makes that reader only with `--set native` or `--set one`.
-It cannot run before the opening, since the closed servers refuse its login, and it must not run at the same time as a recovery.
 
 #### To give up after step 1 or 2
 

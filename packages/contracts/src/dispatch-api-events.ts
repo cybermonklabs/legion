@@ -12,6 +12,7 @@ import type {
   CommentDeliveryEventPayload,
   CommentEventPayload,
   CommentWithdrawnEventPayload,
+  CommentWrittenEventPayload,
   ThreadFollowerEventPayload,
 } from "./dispatch-api-comments";
 import type {
@@ -77,7 +78,6 @@ import type {
   UserStateUpdatedEventPayload,
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
-import type { MilestoneRead } from "./dispatch-api-v2.generated";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
 import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";
@@ -491,11 +491,6 @@ export type DispatchEvent =
           readonly before: string | null;
           readonly after: string | null;
         };
-        readonly status_change?: {
-          readonly before: MilestoneRead["status"];
-          readonly after: MilestoneRead["status"];
-          readonly note_changed: boolean;
-        };
       };
     })
   | (DispatchEventBase & {
@@ -650,6 +645,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "comment.withdrawn";
       readonly payload: CommentWithdrawnEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "comment.written";
+      readonly payload: CommentWrittenEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.answered";

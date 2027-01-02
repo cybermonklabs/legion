@@ -66,7 +66,7 @@ function pinsOut(writes: Writes, issueKey: string): boolean {
   });
 }
 
-export const pinWrite = defineWriteKind<PinWrite>({
+const pinWrite = defineWriteKind<PinWrite>({
   kept: keptPin,
   landed: (client, write, answer) => {
     const { issueKey } = write.detail;

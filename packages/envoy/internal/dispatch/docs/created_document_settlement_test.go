@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -136,13 +137,14 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 		t.Errorf("the create of the document holding an ask block left no pending-settlement row")
 	}
 
-	if err := service.settleOwedNow(ctx, plain.ID, &settlementWait{left: roomWait(t)}); err != nil {
+	deadline := time.Now().Add(roomWait(t))
+	if err := service.settleOwedNow(ctx, plain.ID, deadline); err != nil {
 		t.Errorf("settle the plain document now: %v", err)
 	}
 	if f.takes(plain.ID) != 0 || service.roomHeld(plain.ID) {
 		t.Errorf("settleOwedNow took the plain document's room %d times (held %t), want none", f.takes(plain.ID), service.roomHeld(plain.ID))
 	}
-	if err := service.settleOwedNow(ctx, asking.ID, &settlementWait{left: roomWait(t)}); err != nil {
+	if err := service.settleOwedNow(ctx, asking.ID, deadline); err != nil {
 		t.Errorf("settle the document holding an ask block now: %v", err)
 	}
 	var opened int
@@ -303,7 +305,7 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 				test.meanwhile(t, document.ID)
 			}
 
-			if err := service.settleOwedNow(ctx, document.ID, &settlementWait{left: roomWait(t)}); err != nil {
+			if err := service.settleOwedNow(ctx, document.ID, time.Now().Add(roomWait(t))); err != nil {
 				t.Errorf("settle the document now: %v", err)
 			}
 			if f.takes(document.ID) != 1 || f.owed(t, document.ID) {

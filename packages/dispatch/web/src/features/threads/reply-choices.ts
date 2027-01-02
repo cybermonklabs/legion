@@ -41,14 +41,11 @@ function repliedIn({ detail, subject }: Write): string | undefined {
   return inboxThreadSentBy(send.mutationKey);
 }
 
-export const landedReplyWatch = watchWriteStores({
-  name: "landed-reply",
-  opened: (writes) => {
-    writes.onOutcome((outcome) => {
-      const threadId = outcome.kind === "landed" ? repliedIn(outcome.write) : undefined;
-      if (threadId !== undefined) choose(writes, threadId, true);
-    });
-  },
+watchWriteStores((writes) => {
+  writes.onOutcome((outcome) => {
+    const threadId = outcome.kind === "landed" ? repliedIn(outcome.write) : undefined;
+    if (threadId !== undefined) choose(writes, threadId, true);
+  });
 });
 
 onRemoveReaderReads((client) => readersChoices.delete(writesOf(client)));

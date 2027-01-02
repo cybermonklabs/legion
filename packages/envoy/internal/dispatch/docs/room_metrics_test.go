@@ -101,14 +101,9 @@ func TestRoomResidentBytesAndLargestQueue(t *testing.T) {
 	if figures.PendingUpdates != 10 {
 		t.Fatalf("the rooms hold %d updates their persistence has not taken, want 3 and 7, 10 in all", figures.PendingUpdates)
 	}
-	committing := service.room(rooms[0])
-	committing.mu.Lock()
-	testwait.Returns(t, "the gauges while a commit holds the lock of the first room", func() {
-		if largest := gauge(t, registry, roomAppendQueueMaxGauge); largest != 7 {
-			t.Errorf("the largest append queue reads %d, want 7", largest)
-		}
-	})
-	committing.mu.Unlock()
+	if largest := gauge(t, registry, roomAppendQueueMaxGauge); largest != 7 {
+		t.Errorf("the largest append queue reads %d, want 7", largest)
+	}
 	if resident := gauge(t, registry, roomResidentBytesGauge); resident <= 0 || resident != service.RoomFigures().ResidentBytes {
 		t.Errorf("the resident bytes gauge reads %d, want the %d bytes RoomFigures reads, above 0", resident, service.RoomFigures().ResidentBytes)
 	}

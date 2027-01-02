@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/dispatchsettings/roles"
-	"github.com/sjawhar/envoy/dispatchsettings/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -22,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 )
 
 func refusedAsApproveOnly(response *httptest.ResponseRecorder) bool {

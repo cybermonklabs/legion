@@ -11,10 +11,7 @@ go_library(
         "pgmigratetest.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",

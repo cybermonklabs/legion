@@ -148,7 +148,6 @@ const (
 	sightCheckInList = "GET /api/v2/agents/{session_id}/check-ins"
 	sightIssueV2     = "/api/v2/issues/{key}"
 	sightReminder    = sightIssueV2 + "/check-in/reminders"
-	sightReport      = sightIssueV2 + "/check-in/reports"
 	sightCheckInWord = "plantedCheckInPrompt"
 )
 

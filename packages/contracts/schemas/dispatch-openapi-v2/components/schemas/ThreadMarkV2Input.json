@@ -6,12 +6,6 @@
         "boolean"
       ]
     },
-    "muted": {
-      "type": [
-        "null",
-        "boolean"
-      ]
-    },
     "read_through": {
       "type": [
         "null",

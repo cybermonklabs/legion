@@ -144,14 +144,17 @@ func (c Config) roleStateHomes() string {
 	return RoleStateHomeRoot
 }
 
-const reconnectDelay = time.Second
+const (
+	reconnectDelay = time.Second
+	reconnectCap   = 30 * time.Second
+)
 
 func reconnectPause(n int) time.Duration {
 	pause := reconnectDelay
-	for i := 1; i < n && pause < shimwire.LauncherReconnectCap; i++ {
+	for i := 1; i < n && pause < reconnectCap; i++ {
 		pause *= 2
 	}
-	return min(pause, shimwire.LauncherReconnectCap)
+	return min(pause, reconnectCap)
 }
 
 const WorkspaceFlag = "workspace"
@@ -472,7 +475,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
-		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(),
+		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(), EnvoyCommand: m.hasEnvoyCommand(),
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {

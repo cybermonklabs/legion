@@ -72,7 +72,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(after.markdown).toContain(
         `:::requirement{#r1}\nThe read succeeds.\n\n${INSERTED}\n:::\n\nAfter.\n`
       );
-      const coverage = await asPerson<Coverage>("GET", `/api/v2/issues/${issue.key}/coverage`);
+      const coverage = await asPerson<Coverage>("GET", `/api/v1/issues/${issue.key}/coverage`);
       const requirement = coverage.requirements.find((row) => row.block_id === "r1");
       expect(requirement?.text).toContain(INSERTED);
       expect(requirement?.checks).toBe(1);

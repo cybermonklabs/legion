@@ -252,8 +252,7 @@ func seenPriorityProjects(ctx context.Context, asked []string) []string {
 // named ones alone where projects names any.
 func (s *Server) ReadPriorities(ctx context.Context, w http.ResponseWriter, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	projects = seenPriorityProjects(ctx, projects)
-	pool := s.StoreOf(ctx).Pool
-	nodes, err := prioritystore.List(ctx, pool)
+	nodes, err := prioritystore.List(ctx, s.Deps.Store.Pool)
 	if err != nil {
 		return displaymodel.Priorities{}, 0, err
 	}
@@ -271,7 +270,7 @@ func (s *Server) ReadPriorities(ctx context.Context, w http.ResponseWriter, proj
 	}
 
 	if summary {
-		if err := pool.QueryRow(ctx, prioritySummaryQuery, ids, projects).
+		if err := s.Deps.Store.Pool.QueryRow(ctx, prioritySummaryQuery, ids, projects).
 			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
 			return displaymodel.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
 		}
@@ -279,7 +278,7 @@ func (s *Server) ReadPriorities(ctx context.Context, w http.ResponseWriter, proj
 	}
 	httpanswer.DeclareReadBound(w, priorityReadBound)
 	var answer priorityReadAnswer
-	if err := pool.SendBatch(ctx, priorityReadBatch(priorityReadQuery, ids, projects, &answer)).Close(); err != nil {
+	if err := s.Deps.Store.Pool.SendBatch(ctx, priorityReadBatch(priorityReadQuery, ids, projects, &answer)).Close(); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	at := make(map[string]int, len(nodes))

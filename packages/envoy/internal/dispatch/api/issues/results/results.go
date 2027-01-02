@@ -639,7 +639,7 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if checkkit.RefuseCommitAtCut(w, r) {
+	if refuseResultsCommitAtCut(w, r) {
 		return
 	}
 	query := r.URL.Query()

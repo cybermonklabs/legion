@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -50,11 +49,6 @@ func (p *dispatchProcess) profiled(t *testing.T, path string) []byte {
 		t.Fatalf("GET %s on Dispatch's profiler: %d, %v: %.200q", path, response.StatusCode, err, body)
 	}
 	return body
-}
-
-func (p *dispatchProcess) settlementsUnderWay(t *testing.T) int {
-	t.Helper()
-	return bytes.Count(p.profiled(t, "/debug/pprof/goroutine?debug=2"), []byte("docs.(*settlement).try("))
 }
 
 func (p *dispatchProcess) roomFigures(t *testing.T) docs.RoomFigures {

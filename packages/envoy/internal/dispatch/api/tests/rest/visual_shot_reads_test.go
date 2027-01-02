@@ -204,6 +204,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/me/state":                            "/api/v1/me/state",
 		"/api/v1/projects":                            "/api/v1/projects",
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
+		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
 		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/whoami":                              "/api/v1/whoami",
@@ -486,7 +487,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
 			continue
 		}
-		if pattern == "/api/v2/reference-reads" {
+		if pattern == "/api/v1/reference-reads" {
 			requireEveryMemberAnswered(t, target, response)
 		}
 		violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)

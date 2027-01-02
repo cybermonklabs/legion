@@ -5,6 +5,7 @@ package delivery
 import (
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -301,7 +302,7 @@ func namedKeysSQL(words string) string {
 	return `(select coalesce(array_agg(t.key order by t.n), '{}'::text[])
         from (select r.m[1] as key, min(r.n) as n
             from regexp_matches(` + words + `,
-                '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n)
+                '(?<![A-Za-z0-9_])(` + keyshape.IssueKeyShape + `)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n)
             where octet_length(r.m[1]) <= 1024 group by r.m[1]) t)`
 }
 

@@ -422,7 +422,7 @@ func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
 			case refused != nil:
 				t.Errorf("the settlement left at shutdown names SQLSTATE %s (%s), want the held lock: the end of the wait's savepoint was refused in the transaction the wait aborted",
 					refused.Code, refused.Message)
-			case !errors.Is(cause, errDocumentRoomHeld):
+			case cause == nil || cause.Error() != "document cursor lock remained held during shutdown":
 				t.Errorf("the settlement left at shutdown names %v, want the held lock", cause)
 			}
 			owed, err := settlementPending(ctx, database.Pool, artifactID)
@@ -460,7 +460,7 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 						if err != nil {
 							t.Fatalf("begin the warming transaction: %v", err)
 						}
-						if err := lockDocumentRoomWithin(ctx, warm, artifactID, shutdownCursorWait); err != nil {
+						if err := service.lockSettlementCursor(ctx, warm, artifactID); err != nil {
 							t.Fatalf("the warming wait for a free lock answered %v, want nil", err)
 						}
 						if err := warm.Rollback(ctx); err != nil {
@@ -469,7 +469,7 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 					}
 					var prepared bool
 					if err := single.Pool.QueryRow(ctx, `select exists(select 1 from pg_prepared_statements where statement = $1)`,
-						`select set_config('lock_timeout', $1, true)`).Scan(&prepared); err != nil {
+						`select set_config('lock_timeout', '100ms', true)`).Scan(&prepared); err != nil {
 						t.Fatalf("read whether the connection holds the wait's statements prepared: %v", err)
 					}
 					if prepared != row.warmed {
@@ -487,7 +487,7 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 						t.Fatalf("set the transaction's own lock_timeout: %v", err)
 					}
 
-					err = lockDocumentRoomWithin(ctx, tx, artifactID, shutdownCursorWait)
+					err = service.lockSettlementCursor(ctx, tx, artifactID)
 					refused := store.ReadSQLState(err).PgError()
 					switch {
 					case !row.held && err != nil:

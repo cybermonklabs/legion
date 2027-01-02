@@ -5,7 +5,6 @@ import (
 	"context"
 
 	"encoding/json"
-	"errors"
 
 	"fmt"
 
@@ -33,10 +32,8 @@ import (
 type KeyedReplay func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte)
 
 type KeyedRoute struct {
-	Replay     KeyedReplay `json:"-" dispatch:"private"`
-	Resumes    bool        `json:"-" dispatch:"private"`
-	NeedsPoint bool        `json:"-" dispatch:"private"`
-
+	Replay  KeyedReplay `json:"-" dispatch:"private"`
+	Resumes bool        `json:"-" dispatch:"private"`
 	// A mode with its own replay must reach its handler to check current authority.
 	Unkeyed                bool                                                             `json:"-" dispatch:"private"`
 	NeverKeyed             bool                                                             `json:"-" dispatch:"private"`
@@ -96,10 +93,6 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 	var current map[string]json.RawMessage
 	if err := json.Unmarshal(encoded, &current); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read a replayed resource: %w", err))
-		return
-	}
-	if current == nil {
-		s.WriteHandlerError(w, r, errors.New("a replayed resource is null"))
 		return
 	}
 	var answer map[string]json.RawMessage
@@ -194,8 +187,6 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyReused
 	case held.Problem != nil && held.atSuccessStatus():
 		return KeyAnswered
-	case route.NeedsPoint && held.Succeeded() && held.Recovery == nil:
-		return KeyCommitted
 	case route.Resumes:
 		return held.resumedState()
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):

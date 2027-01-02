@@ -260,7 +260,6 @@ go_library(
         "oldest_unsent.go",
         "owed.go",
         "owed_plans.go",
-        "own_subject.go",
         "plan_chains.go",
         "prior_sends.go",
         "private_copies.go",
@@ -284,10 +283,7 @@ go_library(
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire/report",
@@ -424,7 +420,6 @@ go_test(
         "owed_projection_test.go",
         "owed_state_test.go",
         "owed_test.go",
-        "own_subject_test.go",
         "owner_group_record_test.go",
         "owner_lane_test.go",
         "payload_decode_hooks_test.go",
@@ -842,7 +837,6 @@ filegroup(
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             model,
         ],
-        command_case = True,
         data = [
             "//tests/models:publish_order_model_reads",
             "//tools/models/cmd/models",
@@ -884,7 +878,6 @@ filegroup(
             "typecheck",
             "packages/envoy/internal/dispatch/outbox/publishorder/" + source,
         ],
-        command_case = True,
         data = [
             ":publish_order_model",
             "//:bazel_pins",

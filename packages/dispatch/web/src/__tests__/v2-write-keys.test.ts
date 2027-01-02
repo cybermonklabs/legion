@@ -211,7 +211,6 @@ const REPEATED_FROM_A_KEPT_WRITE_ONLY = [
 const PASSED_ON = [
   "? ? in api/client.ts",
   "? ? in api/client.ts",
-  "? ? in features/writes/useKeyedWrite.ts",
   "? ? in features/writes/write-storage.ts",
   "? ? in features/writes/write-storage.ts",
   "? ? in features/writes/write-store.ts",

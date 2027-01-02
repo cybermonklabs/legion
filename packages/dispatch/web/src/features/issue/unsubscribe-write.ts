@@ -31,15 +31,13 @@ function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
   };
 }
 
-export const unsubscribeKind = defineWriteKind<null>({
-  adopts: adoptEarlierWrite,
-  kept: (value): value is null => value === null,
-  name: "unsubscribe",
-  refusalNote: UNSUBSCRIBE_NOT_TAKEN,
-  retryWords: UNSUBSCRIBE_RETRY_WORDS,
-});
-
 export const unsubscribeWrite = {
   detail: () => null,
-  kind: unsubscribeKind,
+  kind: defineWriteKind<null>({
+    adopts: adoptEarlierWrite,
+    kept: (value): value is null => value === null,
+    name: "unsubscribe",
+    refusalNote: UNSUBSCRIBE_NOT_TAKEN,
+    retryWords: UNSUBSCRIBE_RETRY_WORDS,
+  }),
 } as const;

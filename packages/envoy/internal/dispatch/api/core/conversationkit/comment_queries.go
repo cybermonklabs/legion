@@ -260,12 +260,11 @@ func (s *Server) loadOwnedComment(
 func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	var comment model.Comment
 	var author, anchor, resolvedBy, suggestion, deletedBy []byte
-	var resolvedAt, editedAt, deletedAt, checkInDueAt *time.Time
-	var checkInID *string
+	var resolvedAt, editedAt, deletedAt *time.Time
 	destinations := []any{
 		&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor, &comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.Resolved,
 		&resolvedBy, &resolvedAt, &editedAt, &suggestion, &comment.CreatedAt, &comment.RepliesToBlock, &comment.Answers, &deletedAt, &deletedBy,
-		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved, &comment.Note, &checkInID, &checkInDueAt,
+		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved, &comment.Note,
 	}
 	destinations = append(destinations, extra...)
 	if err := row.Scan(destinations...); err != nil {
@@ -300,9 +299,6 @@ func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 			return model.Comment{}, fmt.Errorf("decode comment suggestion: %w", err)
 		}
 		comment.Suggestion = &value
-	}
-	if checkInID != nil && checkInDueAt != nil {
-		comment.CheckInReport = &model.CheckInReportMark{CheckInID: *checkInID, DueAt: checkInDueAt.UTC()}
 	}
 	comment.Mentions = []model.Mention{}
 	comment.Deliveries = []model.CommentDelivery{}
@@ -477,7 +473,7 @@ type commentScopes struct {
 
 const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, ` +
 	`null::text, null::text, null::text, null::text, null::timestamptz, null::jsonb, null::timestamptz, null::text, ` +
-	`null::timestamptz, null::text, null::boolean, null::text, null::boolean`
+	`null::timestamptz, null::text, null::boolean, null::text, null::boolean, null::text, null::timestamptz`
 
 var scopedCommentSideTablesQuery = `
 	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound

@@ -5,8 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -45,9 +43,7 @@ func (s *Server) PrepareOpeningImport(ctx context.Context, project, parent strin
 			return nil, err
 		}
 	}
-	if err := s.readOpeningImport(ctx, repository, opening, explicitPull); err != nil {
-		return nil, err
-	}
+	s.readOpeningImport(ctx, repository, opening, explicitPull)
 	if explicitPull && (opening.RepositoryID == 0 || opening.PullID == 0) {
 		return nil, nil
 	}
@@ -71,41 +67,33 @@ func (s *Server) RetryOpeningImport(ctx context.Context, issue, externalRepo, ex
 		!strings.EqualFold(opening.Repository, externalRepo) || strconv.Itoa(opening.Number) != externalNumber {
 		return nil, nil
 	}
-	if err := s.readOpeningImport(ctx, repository, opening, explicitPull || opening.Kind == "pull_request"); err != nil {
-		return nil, err
-	}
+	s.readOpeningImport(ctx, repository, opening, explicitPull || opening.Kind == "pull_request")
 	if opening.Kind == "" || opening.Kind == "pull_request" && (opening.RepositoryID == 0 || opening.PullID == 0) {
 		return nil, nil
 	}
 	return opening, nil
 }
 
-func (s *Server) readOpeningImport(ctx context.Context, repository *string, opening *model.OpeningGitHubReference, explicitPull bool) error {
+func (s *Server) readOpeningImport(ctx context.Context, repository *string, opening *model.OpeningGitHubReference, explicitPull bool) {
 	if repository == nil || !strings.EqualFold(opening.Repository, *repository) {
-		return nil
-	}
-	if viewer, limited := core.RestrictedPersonViewer(ctx); limited {
-		if isDefault, err := issues.ProjectsDefaultToRepository(ctx, s.Deps.Store.Pool, viewer.Sees, *repository); err != nil || !isDefault {
-			return err
-		}
+		return
 	}
 	kind := "pull_request"
 	if !explicitPull {
 		var err error
 		kind, err = s.Deps.Attributor.ReadOpeningGitHubKind(ctx, s.Deps.GitHub, opening.Repository, opening.Number)
 		if err != nil {
-			return nil
+			return
 		}
 	}
 	if kind == "pull_request" {
 		pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.Deps.Store.Pool, s.Deps.GitHub, opening.Repository, opening.Number, s.Clock().Now())
 		if err != nil || !strings.EqualFold(opening.Repository, pull.VerifiedHeadRepository) {
-			return nil
+			return
 		}
 		if pull.PullRepositoryID > 0 && pull.PullRequestID > 0 {
 			opening.RepositoryID, opening.PullID = pull.PullRepositoryID, pull.PullRequestID
 		}
 	}
 	opening.Kind = kind
-	return nil
 }

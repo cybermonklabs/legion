@@ -7,15 +7,13 @@ import type {
   MyReplyRow,
 } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import { DismissControl, MuteControl, RowDismissContext } from "../inbox/DismissControl";
-import { AskMoreMenu } from "../inbox/head-more";
+import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
@@ -953,29 +951,19 @@ test("a reference inside a link's own words is not named", async () => {
 
 test("a #id in an Inbox thread subject projects as its question where the row names its record", async () => {
   answerTheAsk();
-  const thread = { ...threadRow, muted: false, subject: "Decide #q2 now" } as MyReplyRow;
+  const thread = { ...threadRow, subject: "Decide #q2 now" } as MyReplyRow;
   const view = draw(
-    <RowDismissContext.Provider value={{ dismiss: () => {}, pending: new Map(), show: "inbox" }}>
-      <MuteControl thread={thread} />
+    <RowDismissContext.Provider value={{ dismiss: () => {}, pending: new Set(), show: "inbox" }}>
       <DismissControl shown thread={thread} />
-      <AskMoreMenu
-        label="Decide"
-        mute={thread}
-        namesQuestion={false}
-        openPage={undefined}
-        reference={undefined}
-        sessionAuthor={undefined}
-      />
       <Line markdown={thread.subject} />
     </RowDismissContext.Provider>
   );
   try {
-    await view.findByRole("button", { name: "Dismiss: Decide Ship it? now" });
-    expect(view.getByRole("button", { name: "Mute: Decide Ship it? now" })).toBeInTheDocument();
-    await userEvent.setup().click(view.getByRole("button", { name: "More" }));
-    expect(
-      await screen.findByRole("menuitem", { name: "Mute: Decide Ship it? now" })
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(view.getByRole("button").getAttribute("aria-label")).toBe(
+        "Dismiss: Decide Ship it? now"
+      )
+    );
     expect(view.getByTestId("line").textContent).toBe("Decide #q2 now");
   } finally {
     view.unmount();

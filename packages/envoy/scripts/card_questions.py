@@ -313,7 +313,11 @@ def load_plan(args):
     re-index deletes their blocks. A delete from refs_forms_owed relays its row into
     refs_one_source_owed, so that queue is cleared after it. The seed's artifact cursor is ended,
     or the next server would seed the loaded documents. --one-source-tables names those tables the
-    database has, since an older build migrates none."""
+    database has, since an older build migrates none. A block's text goes to
+    document_block_text_store, or to the table under it, document_block_texts, in a database from
+    before that view."""
+    block_texts = ("document_block_text_store (artifact_id, block_id, version, kept_text)" if args.text_store == "true"
+                   else "document_block_texts (artifact_id, block_id, version, text)")
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
     by_kind = {}
     for item in items:
@@ -380,8 +384,8 @@ def load_plan(args):
                        "values (%s, %s, %s, %s, %s, %s, %d, %s::timestamptz) on conflict do nothing;"
                        % (lit(ident), lit(block["id"]), lit(node), lit(block.get("type") or "paragraph"),
                           lit(hashlib.sha256(piece).hexdigest()), lit(body[:200]), version, lit(item["read_at"])))
-            out.append("insert into document_block_texts (artifact_id, block_id, version, text) values (%s, %s, %d, %s) on conflict do nothing;"
-                       % (lit(ident), lit(block["id"]), version, lit(body)))
+            out.append("insert into %s values (%s, %s, %d, %s) on conflict do nothing;"
+                       % (block_texts, lit(ident), lit(block["id"]), version, lit(body)))
         stated.append("insert into document_block_versions (artifact_id, version, store_version) values (%s, %d, %d) "
                       "on conflict (artifact_id) do update set version = excluded.version, store_version = excluded.store_version, "
                       "windows_owed_at = null, store_owed_at = null;" % (lit(ident), version, version))
@@ -877,6 +881,7 @@ def main():
     reading.add_argument("--out", default=None)
     loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
+    loading.add_argument("--text-store", required=True, choices=("true", "false"))
     loading.add_argument("--one-source-tables", nargs="*", default=[])
     planning = commands.add_parser("plan-sql")
     planning.add_argument("--plan", required=True)

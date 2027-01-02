@@ -66,7 +66,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		case a.messages[m.ID] != nil:
 			a.mu.Unlock()
 			continue
-		case (a.free() && known || t != nil && !t.asked) && a.stopHolds(m.ID), a.free() && known && held:
+		case (a.free() && known || t != nil && !t.asked && a.commands[commandIn(t.blocks)]) && a.stopHolds(m.ID), a.free() && known && held:
 			// A turn that has not asked the model is no work yet, such as a command that the program answers itself.
 			a.mu.Unlock()
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonStopped}, nil
@@ -77,7 +77,8 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			answer = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
 			a.mu.Unlock()
 			return answer, nil
-		case t == nil || a.rewinding || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
+		case t == nil || a.rewinding || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram,
+			!t.asked && a.journal.Message(m.ID).Dropped:
 			a.mu.Unlock()
 			if refusal := await(ctx, changed); refusal != nil {
 				return answer, refusal

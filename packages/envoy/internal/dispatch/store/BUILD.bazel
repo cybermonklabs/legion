@@ -8,7 +8,7 @@ load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # k
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 20
+_DOWN_FILE_PARTS = 10
 
 # keep
 _BY_SERVICE = {
@@ -122,14 +122,10 @@ go_library(
     ),  # keep
     embedsrcs = glob(["migrations/**"]) + ["busy_tables.txt"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
-        "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -138,6 +134,7 @@ go_library(
         "//packages/envoy/internal/dispatch/filetext",
         "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/sqlstate",
@@ -203,8 +200,6 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/dispatchsettings/roles",
-        "//packages/envoy/dispatchsettings/roles/rolestest",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
@@ -223,6 +218,8 @@ go_test(
         "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/roles/rolestest",
         "//packages/envoy/internal/dispatch/statements",
         "//packages/envoy/internal/dispatch/statements/kindstest",
         "//packages/envoy/internal/dispatch/store/advisorystore",
@@ -432,7 +429,6 @@ filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/**"]),
     visibility = [
-        "//dispatch/internal/api:__subpackages__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
@@ -452,6 +448,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
         "//scripts/dispatch:__pkg__",
     ],
 )

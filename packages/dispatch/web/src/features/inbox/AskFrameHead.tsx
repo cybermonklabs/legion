@@ -208,7 +208,6 @@ export function AskFrameHead({
               openPage: actions?.openPage,
               reference,
             },
-            muteInMore: true,
             snooze,
           },
           flow: "wrap",

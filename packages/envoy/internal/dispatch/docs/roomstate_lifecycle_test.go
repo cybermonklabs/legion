@@ -36,7 +36,7 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 			hold: func(service *Service, state *roomState) {
 				service.settles.Begin(1)
 				timerID := service.nextSettleTimer.Add(1)
-				service.registerSettleTimer(timerID, "document")
+				service.registerSettleTimer(timerID)
 				timer := service.clock.NewTimer(time.Hour)
 				service.attachSettleTimer(timerID, timer)
 				state.settle = timer
@@ -52,7 +52,7 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 		},
 		{
 			name: "persistence update",
-			hold: func(_ *Service, state *roomState) { state.pendingUpdates.Store(1) },
+			hold: func(_ *Service, state *roomState) { state.pendingUpdates = 1 },
 		},
 		{
 			name:    "durable append",

@@ -12,13 +12,9 @@ go_library(
         "projectaccess.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/projectaccess",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/oauthwire",

@@ -150,6 +150,18 @@ func (o *OhMyPi) Shows(id string, sent []string) (agentrun.Shown, error) {
 	return shown, nil
 }
 
+// SentAt finds the messages by the tags of their rows, as Shows does. A cursor of Oh My Pi names the row of its message.
+func (o *OhMyPi) SentAt(id string) (map[string]string, error) {
+	sent := map[string]string{}
+	err := o.present(id, func(line row) bool {
+		if tag := cmp.Or(line.Message.Tag, line.Tag); tag != "" {
+			sent["before:"+line.ID] = tag
+		}
+		return true
+	})
+	return sent, err
+}
+
 func (o *OhMyPi) keep(id, message string) error {
 	path, err := o.file(id)
 	if err != nil {

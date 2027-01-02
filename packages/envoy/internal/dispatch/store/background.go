@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// BackgroundStepNames are the steps that run with Pool.InBackground, as the counts name them.
+// BackgroundStepNames are the steps that run with Pool.InBackground or tell of a long hold with
+// Pool.NoteHold, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
 	"architecture-sync", "check-states", "ci-head-records", "delivery-sweep", "deploy-fan-out", "deployed-event",
@@ -44,7 +45,6 @@ var BackgroundStepNames = []string{
 // step's wait at a lock in Postgres out of TurnLimits.Places: it is for a step that locks many owners in
 // one call and for a pass that runs once, not for a loop that runs one step at a time.
 //
-// Begin, where it is set, runs first in each transaction that the step opens, before its first lock.
 // Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is as
 // many as it wants. It shrinks each time the step does not get all its locks, so a step that can
 // leave owners to its next run does so, and one that cannot ignores it. Work does the rest. It may
@@ -58,7 +58,6 @@ type BackgroundStep struct {
 	Wait          time.Duration
 	OutsidePlaces bool
 	Options       pgx.TxOptions
-	Begin         func(ctx context.Context, tx pgx.Tx) error
 	Opening       func(ctx context.Context, tx pgx.Tx, most int) error
 	Work          func(ctx context.Context, tx pgx.Tx) error
 }
@@ -126,9 +125,6 @@ func backgroundPassOf(ctx context.Context) *backgroundPass {
 //
 // A step that keeps its locks for Hold ends with a HoldEndedError, unless it has begun to commit. A
 // step that keeps them for longer than TurnLimits.Hold is logged and counted, whatever its own Hold is.
-//
-// Once it has ended, nothing keeps what Begin, Opening and Work hold: pgx keeps the context of a connection's
-// last statement for as long as the connection is idle, and that context can lead to the step.
 func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	if !slices.Contains(BackgroundStepNames, step.Name) {
 		return fmt.Errorf("store: BackgroundStepNames has no step %q", step.Name)
@@ -139,12 +135,7 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	watchInTurn(p)
 	turnRepeatOf(ctx).leavePlace()
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: step.Options, step: &stepWait{step: step, pass: backgroundPassOf(ctx)}}
-	w.start = func(ctx context.Context, tx pgx.Tx) (context.Context, func(), error) {
-		if begin := w.step.step.Begin; begin != nil {
-			if err := begin(ctx, tx); err != nil {
-				return nil, nil, err
-			}
-		}
+	w.start = func(ctx context.Context, _ pgx.Tx) (context.Context, func(), error) {
 		bounded, end := context.WithCancelCause(ctx)
 		w.step.limit = &holdLimit{end: end}
 		return bounded, func() { end(nil) }, nil
@@ -156,7 +147,6 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 		waiting, stop = context.WithTimeoutCause(ctx, step.Wait, ErrStepWaited)
 		defer stop()
 	}
-	defer w.forgetStep()
 	tx, err := w.begin(waiting)
 	w.endGivingWay()
 	if err != nil {
@@ -171,12 +161,6 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	return w.runStep(ctx, tx.(*turnTx))
 }
 
-func (w *turnWriter) forgetStep() {
-	w.queue.mu.Lock()
-	defer w.queue.mu.Unlock()
-	w.opening, w.step.step.Begin, w.step.step.Opening, w.step.step.Work = nil, nil, nil, nil
-}
-
 func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
 	work, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -189,15 +173,6 @@ func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
 		w.queue.noteStepDone(w.step.step)
 	}
 	return err
-}
-
-// StepHeldFor is how long the step of tx has held the first of its locks. It is zero where tx is the
-// transaction of no step.
-func StepHeldFor(tx pgx.Tx) time.Duration {
-	if turn := turnOf(tx); turn != nil && turn.writer.step != nil && !turn.writer.firstHeld.IsZero() {
-		return time.Since(turn.writer.firstHeld)
-	}
-	return 0
 }
 
 func (w *turnWriter) noteHold(held time.Duration, ended bool, err error) error {
@@ -483,15 +458,20 @@ func (q *turnQueue) noteHoldEnded(step BackgroundStep, held time.Duration) {
 		"step", step.Name, "subject", step.Subject, "held", held, "limit", step.Hold, "in_a_row", ends.inARow)
 }
 
+// NoteHold logs and counts step, work of the server that does not run with InBackground, if it kept
+// its locks for longer than TurnLimits.Hold.
+func (p *Pool) NoteHold(step BackgroundStep, held time.Duration) {
+	if usual := p.TurnLimits().Hold; held > usual {
+		p.turns.noteHoldPassed(step, held, usual)
+	}
+}
+
 func (q *turnQueue) noteHoldPassed(step BackgroundStep, held, usual time.Duration) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.metrics.holdPassed(step.Name)
-	told := []any{"step", step.Name, "subject", step.Subject, "held", held, "usual", usual}
-	if step.Hold > 0 {
-		told = append(told, "limit", step.Hold)
-	}
-	slog.Warn("dispatch: a step kept its locks for longer than a step usually may", told...)
+	slog.Warn("dispatch: a step kept its locks for longer than a step usually may",
+		"step", step.Name, "subject", step.Subject, "held", held, "usual", usual, "limit", step.Hold)
 }
 
 func (q *turnQueue) noteStepDone(step BackgroundStep) {

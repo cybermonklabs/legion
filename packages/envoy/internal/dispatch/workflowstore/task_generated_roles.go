@@ -259,15 +259,13 @@ func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (pull *TaskPull, me
 	return pull, merge, production
 }
 
-// MergerLaunchPullIdentity ties a fresh merger to the producer's original open pull. A merger
-// taken before the pull request of its work's branch bound (bindBranchPulls) keeps the assignment
-// it was taken with, which names no pull request.
+// MergerLaunchPullIdentity ties a fresh merger to the producer's original open pull.
 func (w *TaskWorkflow) MergerLaunchPullIdentity(attempt *TaskAttempt, placement *report.Placement) (ReportPullIdentity, bool) {
 	source := w.MergerSource(attempt)
 	if source == nil {
 		return ReportPullIdentity{}, false
 	}
-	if ResultPullRequest(source) == nil || resultFromBranch(source) && attempt.Definition.PullRequest == 0 {
+	if ResultPullRequest(source) == nil {
 		return ReportPullIdentity{}, placement.PullRequest == 0
 	}
 	original := w.DeliveryPull(source)
@@ -422,38 +420,18 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 		}
 		contributors[attempt.TaskKey] = attempt
 		for _, edge := range attempt.Inputs {
-			if input := w.Attempt(edge.Attempt); input != nil && w.mergesWithTaker(input, w.TaskForAttempt(input)) {
+			input := w.Attempt(edge.Attempt)
+			if input == nil || input.Delivered {
+				continue
+			}
+			task := w.TaskForAttempt(input)
+			if task.ProducesWork() && !w.SeparatelyMerges(task) {
 				collect(input)
 			}
 		}
 	}
 	collect(source)
 	return contributors
-}
-
-func (w *TaskWorkflow) plannedContributors(task PlanTask, contributors map[string]*TaskAttempt) map[string]*TaskAttempt {
-	contributors[task.TaskKey()] = &TaskAttempt{TaskKey: task.TaskKey()}
-	w.visitLocalTaskInputs(task, func(input *PlanTask, _ bool) bool {
-		switch a := w.TaskResultAttempt(w.Slot(input.TaskKey())); {
-		case contributors[input.TaskKey()] != nil || input.ChildIssue != "":
-		case w.givesResult(a):
-			if w.mergesWithTaker(a, w.TaskForAttempt(a)) {
-				for key, contributor := range w.MergeContributors(a) {
-					if contributors[key] == nil {
-						contributors[key] = contributor
-					}
-				}
-			}
-		case w.mergesWithTaker(a, *input):
-			w.plannedContributors(*input, contributors)
-		}
-		return true
-	})
-	return contributors
-}
-
-func (w *TaskWorkflow) mergesWithTaker(input *TaskAttempt, task PlanTask) bool {
-	return (input == nil || !input.Delivered) && task.ProducesWork() && !w.SeparatelyMerges(task)
 }
 
 func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) bool {
@@ -565,18 +543,18 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 	included := make(map[string]bool)
 	var add func(PlanTask)
 	add = func(task PlanTask) {
-		if included[task.ID] || task.ID != source.ID && task.ChildIssue != "" {
+		if included[task.ID] {
 			return
 		}
 		included[task.ID] = true
 		for _, input := range plan.sameIssueNeeds(task) {
-			if !workflow.SeparatelyMerges(input) {
+			if input.ChildIssue == "" && !workflow.SeparatelyMerges(input) {
 				add(input)
 			}
 		}
 		if task.HasProducerRole() {
 			for _, id := range task.Attests {
-				if input, ok := byID[id]; ok && input.HasProducerRole() && !workflow.SeparatelyMerges(input) {
+				if input, ok := byID[id]; ok && input.ChildIssue == "" && input.HasProducerRole() && !workflow.SeparatelyMerges(input) {
 					add(input)
 				}
 			}

@@ -42,9 +42,9 @@ func seedCensusHeads(t *testing.T, r *WindowReconcile, repo string, bases []stri
 }
 
 // TestTheOrdinaryCensusFitsItsBudget paces a census of eleven pages, confirms that it asks GitHub
-// once for the queue and once for each page, with no request for a branch's rules or for a single
-// pull request, and that it records no readiness coverage. A fault that needs more than 110 open
-// pull requests is not caught here.
+// once for the queue, once for each page and once for the default branch's rules, with no request
+// for a single pull request, and that it records no readiness coverage. A fault that needs more than
+// 110 open pull requests is not caught here.
 func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
 	t.Parallel()
 	const pages, perPage = 11, 10
@@ -80,7 +80,10 @@ func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
 		}
 		clock.Advance(200 * time.Millisecond)
 	}
-	fake.readinessRuleTime = func(string) { ruleReads.Add(1) }
+	fake.readinessRuleTime = func(string) {
+		ruleReads.Add(1)
+		clock.Advance(500 * time.Millisecond)
+	}
 	start := clock.Now()
 	err := r.Pass(ctx)
 	elapsed := clock.Now().Sub(start)
@@ -91,8 +94,8 @@ func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
 		t.Errorf("the census of %d pull requests on %d pages sent %d queries, %d of them lists; want one of the queue and one of each page",
 			pages*perPage, pages, queries.Load(), lists.Load())
 	}
-	if ruleReads.Load() != 0 {
-		t.Errorf("the census of %d pull requests read branch rules %d times, want none", pages*perPage, ruleReads.Load())
+	if ruleReads.Load() != 1 {
+		t.Errorf("the census of %d pull requests read branch rules %d times, want once", pages*perPage, ruleReads.Load())
 	}
 	fake.mu.Lock()
 	restReads := fake.restReadCount()

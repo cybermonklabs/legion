@@ -13,15 +13,9 @@ type MountedRoute struct {
 	Pattern string
 }
 
-// DeclaredRoutes is the address of each of routes, the composed routes of a server, and of each route
-// that Dispatch mounts beside them, once, in the patterns' order.
-func DeclaredRoutes(routes []core.Route) []MountedRoute {
-	return mountedRoutes(composedRoutes(routes, nil))
-}
-
-func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
+func DeclaredRoutes() []MountedRoute {
 	var out []MountedRoute
-	for _, route := range routes {
+	for _, route := range (&server{Server: &core.Server{Deps: EveryRouteDeps()}}).routes() {
 		out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 	}
 	for _, row := range routing.All() {
@@ -33,12 +27,12 @@ func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
 	return slices.Compact(out)
 }
 
-// DryRunRoutes is each of routes, the composed routes of a server, whose query takes dry_run, so that a
-// request can only try what the route does.
-func DryRunRoutes(routes []core.Route) []MountedRoute {
+// DryRunRoutes is each declared route whose query takes dry_run, so that a request can only try what
+// the route does.
+func DryRunRoutes() []MountedRoute {
 	var out []MountedRoute
-	for _, route := range composedRoutes(routes, nil) {
-		if query, err := route.QuerySchema(); err == nil {
+	for _, route := range (&server{Server: &core.Server{Deps: EveryRouteDeps()}}).routes() {
+		if query, err := core.CompileV2Query(route.Query); err == nil {
 			if _, takes := query.Field("dry_run"); takes {
 				out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 			}

@@ -39,7 +39,6 @@ else
   tar -xf "$tree" -C "$work/root"
 fi
 chmod -R u+w "$work/root"
-sed -i '\#github.com/sjawhar/envoy/internal/dispatch #d' "$work/root/packages/envoy/go.mod"
 pmdoc=$work/root/packages/envoy/internal/dispatch/pmdoc
 
 if [ "$side" = head ]; then

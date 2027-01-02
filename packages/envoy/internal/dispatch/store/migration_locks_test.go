@@ -28,7 +28,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	t.Parallel()
 	ctx := context.Background()
 
-	lockForms := readLockFormMigrations(t)
+	lockForms, asksAtOnce := readLockFormMigrations(t)
 	allMigrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
@@ -52,6 +52,21 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261230231800_merge_window_repairs_read_owed": {
 			"merge_window_repairs": {"AccessExclusiveLock"},
+		},
+		"20261229071434_document_block_text_ranges": {
+			"document_block_history":    {"AccessExclusiveLock"},
+			"document_block_text_store": {"ShareUpdateExclusiveLock"},
+		},
+		"20261229071433_document_block_texts_kept_text": {
+			"document_block_texts": {"AccessExclusiveLock", "ShareRowExclusiveLock", "ShareUpdateExclusiveLock"},
+		},
+		"20261229071435_document_block_text_version_key": {
+			"artifact_versions":    {"ShareRowExclusiveLock"},
+			"document_block_texts": {"ShareRowExclusiveLock"},
+		},
+		"20261229071436_document_block_text_validate_key": {
+			"artifact_versions":    {"RowShareLock"},
+			"document_block_texts": {"ShareUpdateExclusiveLock"},
 		},
 		"20261231234500_event_actor_reader": {},
 		"20261231202300_graph_edges_block_membership": {
@@ -116,15 +131,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101230813_drop_event_delivery_rollout": {},
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
-		},
-		"20270102085125_comments_check_in_report": {
-			"comments": {"AccessExclusiveLock"},
-		},
-		"20270102085126_comments_check_in_report_check_in": {
-			"comments": {"ShareRowExclusiveLock"},
-		},
-		"20270102085127_comments_check_in_report_due": {
-			"comments": {"ShareUpdateExclusiveLock"},
 		},
 	}
 
@@ -360,6 +366,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 		if !m.NonTransactional {
 			if slices.Contains(lockForms, m.Name) {
+				probe.atOnce = slices.Contains(asksAtOnce, m.Name)
 				failures := probe.failures(t, m.SQL, standing)
 				for _, failure := range failures[:min(len(failures), 3)] {
 					t.Errorf("%s %s", m.Name, failure)
@@ -484,14 +491,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 // droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.
 var droppedConcurrentIndex = regexp.MustCompile(`(?is)\bdrop\s+index\s+concurrently\s+if\s+exists\s+([\w."]+)`)
 
-func readLockFormMigrations(t *testing.T) []string {
+func readLockFormMigrations(t *testing.T) (names, atOnce []string) {
 	t.Helper()
-	names, faults, err := lockFormMigrations(os.DirFS("testdata"), shippedMigrations(t))
+	names, atOnce, faults, err := lockFormMigrations(os.DirFS("testdata"), shippedMigrations(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, fault := range faults {
 		t.Error(fault)
 	}
-	return names
+	return names, atOnce
 }

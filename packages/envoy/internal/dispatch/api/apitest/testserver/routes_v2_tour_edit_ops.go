@@ -16,21 +16,20 @@ func editOpTourSteps() []TourStep {
 		name    string
 		op      func(table string) map[string]any
 		removes bool
-		tokened bool
 		summary string
 	}
 	operations := []operation{
 		{name: "a cell reworded", op: func(string) map[string]any { return map[string]any{"op": "replace", "find": "lazy", "with": "sleepy"} }},
-		{name: "a row taken out", removes: true, tokened: true, op: func(table string) map[string]any {
+		{name: "a row taken out", removes: true, op: func(table string) map[string]any {
 			return map[string]any{"op": "delete_row", "block": table, "index": 1}
 		}},
-		{name: "a column taken out", removes: true, tokened: true, op: func(table string) map[string]any {
+		{name: "a column taken out", removes: true, op: func(table string) map[string]any {
 			return map[string]any{"op": "delete_column", "block": table, "index": 1}
 		}},
 		{name: "a block moved", op: func(string) map[string]any {
 			return map[string]any{"op": "move", "block": "way", "after": "The last words."}
 		}},
-		{name: "a block given another type", tokened: true, op: func(string) map[string]any {
+		{name: "a block given another type", op: func(string) map[string]any {
 			return map[string]any{"op": "retype", "block": "way", "type": "requirement"}
 		}},
 	}
@@ -44,7 +43,7 @@ func editOpTourSteps() []TourStep {
 		{name: "the second of three like words replaced", op: func(string) map[string]any {
 			return map[string]any{"op": "replace", "find": "The", "with": "That", "occurrence": 1}
 		}},
-		{name: "a block given other attributes", tokened: true, op: func(string) map[string]any {
+		{name: "a block given other attributes", op: func(string) map[string]any {
 			return map[string]any{"op": "retype", "block": "way", "type": "callout", "attributes": map[string]any{"kind": "note", "title": "The way back"}}
 		}},
 		{name: "a cell reworded in a version with a summary", summary: "The dog sleeps.", op: func(string) map[string]any {
@@ -52,7 +51,7 @@ func editOpTourSteps() []TourStep {
 		}},
 	}
 	step := func(operation operation, anchors string, conditional bool) TourStep {
-		name, olderStatus := operation.name, http.StatusOK
+		name, status := operation.name, http.StatusOK
 		if anchors != "" {
 			name += " " + anchors
 		}
@@ -60,11 +59,7 @@ func editOpTourSteps() []TourStep {
 			name += " at a token of the document"
 		}
 		if operation.removes && anchors == "with open anchors" {
-			olderStatus = http.StatusBadRequest
-		}
-		status := olderStatus
-		if operation.tokened && !conditional && status == http.StatusOK {
-			status = http.StatusPreconditionRequired
+			status = http.StatusBadRequest
 		}
 		body := func(t *testing.T, tour *RouteTour) (document string, body map[string]any) {
 			t.Helper()
@@ -83,27 +78,21 @@ func editOpTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				t.Helper()
 				older, sent := body(t, tour)
-				apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPost, "/api/v1/artifacts/"+older+"/edits", sent, olderStatus)
+				apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPost, "/api/v1/artifacts/"+older+"/edits", sent, status)
 				document, sent := body(t, tour)
 				return TourRequest{Path: map[string]string{"id": document}, Body: sent, As: TourPerson("alice")}
 			},
 		}
 	}
 	var steps []TourStep
-	add := func(operation operation) {
-		steps = append(steps, step(operation, "", false))
-		if operation.tokened {
-			steps = append(steps, step(operation, "", true))
-		}
-	}
 	for _, operation := range operations {
-		add(operation)
+		steps = append(steps, step(operation, "", false))
 		for _, anchors := range []string{"with open anchors", "with settled anchors"} {
 			steps = append(steps, step(operation, anchors, false), step(operation, anchors, true))
 		}
 	}
 	for _, operation := range members {
-		add(operation)
+		steps = append(steps, step(operation, "", false))
 	}
 	return steps
 }

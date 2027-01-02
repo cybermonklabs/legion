@@ -32,8 +32,7 @@ export interface GeneratedPart {
  * - `suffix`: each file whose name ends in it exports `contribution` (one object literal) or
  *   `contributions` (an array of object literals).
  * - `call`: each `export const <name> = <call>({ … })` at the top level of a `.ts` or `.tsx`
- *   file. Any other use of that name fails the run, except the function's own declaration and an
- *   import under that name, so a contribution that the script cannot follow is never left out.
+ *   file; a call of that name anywhere else fails the run.
  */
 export type ContributionFinder =
   | { readonly suffix: string; readonly roots: readonly string[] }

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -60,7 +59,7 @@ func newV1ConditionalRig(t *testing.T, withBroker bool) *v1ConditionalRig {
 	t.Helper()
 	listenerURL, listener := testserver.NewFakeListener(t, nil, []map[string]any{apitest.StatesSession("session-condvone-first", apitest.StatesSeen)})
 	rig := &v1ConditionalRig{listener: listener}
-	options := testserver.TestServerOptions{EnvoyURL: listenerURL, ListenerRosterUncached: true, Clock: clocktest.Held()}
+	options := testserver.TestServerOptions{EnvoyURL: listenerURL, ListenerRosterUncached: true}
 	if withBroker {
 		rig.broker = apitest.NewTourSecretsBroker(t)
 		rig.broker.Answer(http.MethodGet, "/v1/pending", http.StatusOK, map[string]any{"pending": []any{}})

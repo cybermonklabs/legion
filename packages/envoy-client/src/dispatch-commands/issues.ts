@@ -6,11 +6,12 @@ import type {
   IssueComponents,
   IssueComponentsInput,
   IssueRouteStatus,
+  IssueSummary,
   SearchResultKind,
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "@legion/contracts";
 import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
-import type { IssueListItemV2, VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
+import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { ownRepoLabel, repoLabelKey } from "@legion/contracts/own-repo-label";
 import { commandLine, fieldFlag } from "../dispatch-command";
@@ -776,7 +777,7 @@ function listedMember<K extends string>(
   return { [name]: value ?? null } as Record<K, string | null>;
 }
 
-function issueListingRow(row: IssueListItemV2, atCut: boolean) {
+function issueListingRow(row: IssueSummary, atCut: boolean) {
   return {
     key: row.key,
     title: row.title,
@@ -797,7 +798,7 @@ function issueListingRow(row: IssueListItemV2, atCut: boolean) {
   };
 }
 
-function listingRouteText(row: IssueListItemV2): string {
+function listingRouteText(row: IssueSummary): string {
   const route = row.route ?? null;
   const status: string | null | undefined = row.route_status;
   if (route === null || status === "live" || status === null) return "";
@@ -808,7 +809,7 @@ function listingRouteText(row: IssueListItemV2): string {
 }
 
 function issueListingLine(
-  row: IssueListItemV2,
+  row: IssueSummary,
   agents: LiveAgents | undefined,
   namesProject: boolean
 ): string {
@@ -833,20 +834,6 @@ function issueListingLine(
   );
 }
 
-function refusedListing(error: unknown): unknown {
-  const ofUpdatedSince =
-    error instanceof DispatchServiceError &&
-    error.code === "INVALID_QUERY" &&
-    error.message.startsWith("updated_from ");
-  return ofUpdatedSince
-    ? new DispatchServiceError(
-        "INVALID_UPDATED_SINCE",
-        error.status,
-        "updated_since must be an RFC3339 timestamp"
-      )
-    : error;
-}
-
 export async function issuesCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const project = optionalString(args, "project")?.trim() || undefined;
@@ -857,24 +844,24 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   const updatedSince = optionalString(args, "updated_since");
   const routeStatus = optionalString(args, "route_status") as IssueRouteStatus | undefined;
   const filters = {
-    ...(project === undefined ? { sort: "rank" as const } : { project }),
+    ...(project === undefined ? { order: "rank" as const } : { project }),
     ...(status === undefined ? {} : { status }),
     ...(parent === undefined ? {} : { parent }),
     ...(label === undefined ? {} : { label }),
     ...(priority === undefined ? {} : { priority }),
-    ...(updatedSince === undefined ? {} : { updated_from: goTrimSpace(updatedSince) }),
+    ...(updatedSince === undefined ? {} : { updated_since: updatedSince }),
     ...(routeStatus === undefined ? {} : { route_status: routeStatus }),
   };
   const cut = new AnswerCut();
-  const reading =
+  const page =
     optionalBoolean(args, "all") === true
-      ? client.listAllIssues(filters, cut).then((items) => ({
-          items,
-          total: items.length,
-          limit: items.length,
+      ? await client.listAllIssues(filters, cut).then((issues) => ({
+          issues,
+          total: issues.length,
+          limit: issues.length,
           offset: 0,
         }))
-      : client.listIssuePage(
+      : await client.listIssuePage(
           filters,
           {
             limit: optionalNumber(args, "limit") ?? DEFAULT_ISSUE_PAGE_LIMIT,
@@ -882,11 +869,8 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
           },
           cut
         );
-  const page = await reading.catch((error: unknown) => {
-    throw refusedListing(error);
-  });
   const { total, limit, offset } = page;
-  const issues = page.items ?? [];
+  const issues = page.issues ?? [];
   const atCut = cut.cut !== undefined;
   const listing = {
     issues: issues.map((row) => issueListingRow(row, atCut)),

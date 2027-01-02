@@ -291,10 +291,7 @@ bun_test(
     size = "small",
     srcs = ["agent-run.test.ts"],
     bun_args = ["scripts/e2e/lib/agent-run.test.ts"],
-    data = [
-        "agent-run.sh",
-        "agent-target.sh",
-    ],
+    data = ["agent-run.sh"],
     directory = "",
     script = None,
     tools = ["jq"],
@@ -797,7 +794,6 @@ with_tools_test(
     name = "gofmt",
     size = "small",
     args = ["scripts/e2e/lib"],
-    command_case = True,
     test = ":gofmt_command",
     tools = [
         "gofmt",
@@ -1112,4 +1108,9 @@ filegroup(
         "omp-home.sh",
     ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+exports_files(
+    ["dispatch_log_line.py"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

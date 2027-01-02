@@ -41,5 +41,3 @@ tool (
 	github.com/bazelbuild/buildtools/buildozer
 	golang.org/x/tools/cmd/deadcode
 )
-
-replace github.com/sjawhar/envoy/internal/dispatch => ../dispatch/internal

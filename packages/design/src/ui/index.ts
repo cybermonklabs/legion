@@ -38,6 +38,12 @@ export {
   XL_CLEARANCE_FOR_32,
 } from "./control-size";
 export {
+  AlertDialog,
+  AlertDialogPopup,
+  type AlertDialogPopupProps,
+  type AlertDialogProps,
+  AlertDialogTrigger,
+  type AlertDialogTriggerProps,
   Dialog,
   DialogClose,
   type DialogCloseProps,
@@ -120,6 +126,10 @@ export {
   type MenuRadioItemProps,
   MenuSeparator,
   type MenuSeparatorProps,
+  MenuSub,
+  type MenuSubProps,
+  MenuSubTrigger,
+  type MenuSubTriggerProps,
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
@@ -151,13 +161,7 @@ export {
 export { useAnchorWatch, useFocusShown } from "./popup-rules";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
-export {
-  SEARCH_HINT_ROOM,
-  SEARCH_ROW_SIDES,
-  SearchField,
-  type SearchFieldPlace,
-  type SearchFieldProps,
-} from "./SearchField";
+export { SearchField, type SearchFieldProps } from "./SearchField";
 export { type Segment, SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 export {
   Select,

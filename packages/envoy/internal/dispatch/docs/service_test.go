@@ -4909,7 +4909,7 @@ func roomAppendCounts(service *Service, room string) (pending int, durable int64
 	state := value.(*roomState)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	return int(state.pendingUpdates.Load()), state.durableAppends.Load()
+	return state.pendingUpdates, state.durableAppends.Load()
 }
 
 func settleNow(service *Service, artifactID string) {
@@ -6290,4 +6290,9 @@ func TestAWriteBesideATypedAddressAndABlankIsTaken(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+	rendered, hasState, err := s.indexedDocument(ctx, artifactID)
+	return rendered.markdown, rendered.offsets, hasState, err
 }

@@ -50,6 +50,7 @@ var (
 		"TestTheFilteredPassVisitsNoItemOfAnotherProject",
 	}
 	keptBaseUsers = []string{
+		"TestAComparisonOneByOneTakesTheVectorInsideTheRow",
 		"TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven",
 		"TestAFilterPastTheBoundReadsNoVectorOfItsItems",
 		"TestAFilterThatKeepsFewItemsReadsThoseItemsAlone",

@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"math"
 	"net"
 	"net/url"
 	"path"
@@ -178,9 +177,6 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 	if burst != nil {
 		if *burst < 1 {
 			return 0, 0, InputErrorf(burstInput, "%s %d is below 1; leave it unset for a burst of the rate", burstInput, *burst)
-		}
-		if *burst > math.MaxInt32 {
-			return 0, 0, InputErrorf(burstInput, "%s %d is above %d", burstInput, *burst, math.MaxInt32)
 		}
 		if perMinute == nil {
 			return 0, 0, InputErrorf(burstInput, "%s is given without %s, and the service refuses a burst with no rate when it starts",

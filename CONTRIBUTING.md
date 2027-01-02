@@ -20,8 +20,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
   If no test holds them, or no BUILD or `.bzl` file names one of the two targets, the selection fails.
   A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make, and `//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test`, which reads the SQL of each migration.
-  A change in or below `agentsession` or `taskgraph` of `packages/daemon/internal/core` also selects each `step_*_test` of its `lean` package, which compares the Go code with its Lean model, and the `modules_test` there, which checks that its `modules.bzl` is current.
-  A change in or below `lean` of `packages/daemon/internal/core`, whose tools both use, selects both.
+  A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
   A change in `tests/models`, or in `packages/daemon` or a package below it, also selects `//packages/daemon/internal/platform/pg/lockorder:lockorder_test`, which wants a place for each class of advisory lock in the order that the model `lock-order` states.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
@@ -172,8 +171,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   If that `main` does not build and no push is due, close the draft and reopen it, read the first parent of `refs/pull/<n>/merge`, and mark it ready once that parent is the `main` you need.
 
 - The separate `Full CI` workflow runs the changed packages' larger tests, and for a changed package of Dispatch's API those of its subject in `packages/envoy/internal/dispatch/api/tests`, without the omissions of the required `ci` job.
-  It also runs the larger tests of each package that depends on the change by one step of Bazel's rule inputs, except its tests tagged `exclusive-if-local`: for a change to `packages/daemon/internal/procgroup`, those of each package with a rule that reads procgroup's library, such as `packages/daemon/internal/launcher` and `packages/daemon/internal/leakguard`.
-  [Which tests a CI job ran](docs/testing/which-tests-a-ci-job-ran.md) gives the rule and what it leaves out.
   It does not block merging.
   Where it signs in to the build service, it runs the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`) there; elsewhere one GitHub runner cannot finish them, so the job leaves them out and warns that they are not judged.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
@@ -281,23 +278,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
   Replay refuses other non-B-tree access methods on those tables.
 
-- Create each relation and type of a migration in `public`: name `public` or no schema, write `create table if not exists public.<name>` for a name that the previous release can have, and do not create, rename, grant on or give away any other schema.
-  The daemon's sessions use PostgreSQL's default search path, `"$user", public`, so a schema named for the role the daemon connects as comes before `public`, also when it already exists, and a relation or type in it takes the name of one that the previous build uses without a schema.
-  So the Release Packages check refuses each `CREATE TABLE`, `CREATE VIEW`, `CREATE TYPE` or `CREATE INDEX` that names a schema other than `public` or `pg_temp`.
-  It also refuses each statement that creates an index or a sequence in such a schema: PostgreSQL puts the index of a `PRIMARY KEY`, `UNIQUE` or `EXCLUDE` constraint, and the sequence of a serial or identity column, in the table's schema, and an identity column's `SEQUENCE NAME` can name another schema, in a `CREATE TABLE` or an `ALTER TABLE`.
-  A table, view, composite type, index or sequence in a temporary schema named by its own name, `pg_temp_N`, passes, since PostgreSQL creates a relation there only for the session whose schema it is.
-  An enum there refuses, since a superuser can put one in another session's temporary schema, which that session searches first for a type named without a schema.
-  It also refuses a statement that names no schema and creates a name that the previous release's migrations leave in `public`, also with `IF NOT EXISTS`: a table, view or type, an index on a table named without a schema, the index of a named `PRIMARY KEY`, `UNIQUE` or `EXCLUDE` constraint, or a sequence that `SEQUENCE NAME` names without a schema, unless its table is temporary.
-  PostgreSQL creates such a relation or type in the first schema of the search path that exists and that the role may use, and in `public` the statement fails, or with `IF NOT EXISTS` does nothing, so it takes effect only in a schema before `public`, such as one made outside the migrations, where it hides the previous build's.
-  It reads those names from the statements of the previous release's migrations, fails on a statement it cannot parse, and cannot read a name inside a `DO` block or a function body.
-  An index goes with its table, but the check does not follow a `DROP ... CASCADE`, so the name of a view that a cascade drops still refuses.
-  So does an enum that takes the name of an index or a sequence, although PostgreSQL creates it in `public`, since neither has a row type.
-  A temporary table of a previous migration is in `pg_temp` until that migration ends, and a statement that names no schema finds it first, so a `DROP`, a rename or an index of its name leaves `public` as it is.
-  An index whose name `public` already has, also the name of a type, adds nothing, since the check cannot tell a type's name from a relation's.
-  A record's audit of one of these statements checks that no schema where the statement can create comes before `public` on a daemon's search path, or that the previous build uses no name of what the statement creates without a schema.
-  The check also refuses each `CREATE SCHEMA` and `ALTER SCHEMA ... RENAME TO`, and each `ALTER SCHEMA ... OWNER TO` or `GRANT` on a schema other than `public`, with no finding a record can list.
-  After one, the schema can come before `public`, and each later statement that names no schema, also in a later migration, creates its relation or type there, which no audit of one migration can check.
-
 - A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
   printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.
   Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
@@ -305,9 +285,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
   Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.
   A record must not accept a statement that changes the search path or any role, database or system setting, also through dynamic SQL or a function body, where an ordinary `SET` lasts after the function returns.
-  Nor may it accept a statement that adds an inheritance child or a partition, that creates or renames a schema, that makes a role the owner of a schema other than `public` or grants it a privilege on one, or that changes `pg_catalog`'s operators, casts or types or the functions that implement them.
+  Nor may it accept a statement that adds an inheritance child or a partition, or that changes `pg_catalog`'s operators, casts or types or the functions that implement them.
   Nor may it accept a statement after which a row whose insert leaves a column out fails a constraint of that column, its type, a domain's constraints, `NOT NULL` or a CHECK, as a change of the column's default, type, identity or generated expression, or of a domain, can do, or a column of a domain type with a default the domain refuses.
-  The check refuses some of these with no finding a record can list, as the next items say, but it cannot read a `DO` block that does not name `search_path`, a function body, `CREATE EXTENSION`, a `GRANT` of a role, whose members take the role's privileges on schemas, `ALTER DEFAULT PRIVILEGES ... ON SCHEMAS`, a write through a view, rule or trigger, what an event trigger does, the constraints of a domain, or such a change of a column that an earlier release has.
+  The check refuses some of these with no finding a record can list, as the next items say, but it cannot read a `DO` block that does not name `search_path`, a function body, `CREATE EXTENSION`, a write through a view, rule or trigger, what an event trigger does, the constraints of a domain, or such a change of a column that an earlier release has.
   So a record that accepts such a statement states in its reason what the reviewer checked: that the statement does none of the things above, or that each value PostgreSQL then fills in passes the column's constraints, also for a CHECK on an identity or generated column and for a column whose type can be a domain.
   The check of each later release assumes it, and reads a migration that its previous release has only for the functions that it creates, changes or drops.
 
@@ -371,8 +351,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A function whose body runs `EXECUTE` or a `DO` block, in any form of body, does not parse, or is in another language refuses each new column, with the finding `FUNCTION <function> UNREAD FOR <column>`, which a record can accept after an audit of the body.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
-  It builds those tests outside Bazel.
-  It writes the previous release's store migrations to a runfiles archive and points the tests to its state file with `RUNFILES_DIR` and `DAEMON_MIGRATION_BASE_STATE`.
   It leaves out two tests that new migrations can fail by design, and its output names each one: `TestMigrateAppliesNothingASecondTime` asserts that no newer migration exists, and `TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase` asserts the exact catalog.
   It refuses new or changed test failures and missing test results.
   On the candidate-migrated schema it does not run a subtest, one level below a test, whose name is `<table>.<column>` for a column that a new migration adds with `CREATE TABLE` or `ALTER TABLE … ADD COLUMN`, unless a subtest of that name ran on the untouched schema.

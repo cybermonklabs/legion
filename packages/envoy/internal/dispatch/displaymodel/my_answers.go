@@ -16,10 +16,7 @@ type MyAnswerReply struct {
 	model.NamedDocument
 }
 
-// MyAnswerAsk is what an item of the caller's answer history says whatever its kind: the kind,
-// when the answer or reply was made, and the ask's id, link, question, kind, state, last edit and
-// owner.
-type MyAnswerAsk struct {
+type MyAnswerItem struct {
 	Kind         string             `json:"kind"`
 	At           time.Time          `json:"at"`
 	AskID        string             `json:"ask_id"`
@@ -30,17 +27,36 @@ type MyAnswerAsk struct {
 	AskState     string             `json:"ask_state" closedset:"ask_state"`
 	EditedAt     *string            `json:"edited_at"`
 	Owner        model.OpenAskOwner `json:"owner"`
+	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
+	Current      bool               `json:"current"`
+	Reply        *MyAnswerReply     `json:"reply,omitempty"`
+	model.NamedDocument
 }
 
 type MyAnswerRow struct {
-	MyAnswerAsk
-	Answer  *AskAnswerWithTree `json:"answer,omitempty"`
-	Current bool               `json:"current"`
-	Reply   *MyAnswerReply     `json:"reply,omitempty"`
-	model.NamedDocument
+	MyAnswerItem
 	Project         string               `json:"project,omitempty"`
 	Root            string               `json:"root,omitempty"`
 	EventID         *int64               `json:"event_id,omitempty"`
+	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
+	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
+}
+
+// MyAnswerV2 is what a person said to an ask, as /api/v2 lists it, and the labels that its issue
+// carries now: the ask's issue, or the issue of the ask's document, and an empty list where there is
+// none.
+type MyAnswerV2 struct {
+	MyAnswerRowV2
+	Labels []string `json:"labels" nullable:"false"`
+}
+
+// MyAnswerRowV2 is the members of MyAnswerV2 that a v1 row (MyAnswerRow) holds too. Each member of
+// its own is left out where the item has none.
+type MyAnswerRowV2 struct {
+	MyAnswerItem
+	Project         string               `json:"project,omitempty"`
+	Root            string               `json:"root,omitempty"`
+	EventID         *int64               `json:"answer_event_id,omitempty"`
 	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
 	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
 }

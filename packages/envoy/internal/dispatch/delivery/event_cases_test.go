@@ -93,22 +93,17 @@ func eventCases() []eventCase {
 				return mergeGroupEnvelope(t, guid, mergeGroupFields(deliveryRepo, "checks_requested", eventHead(number)))
 			},
 		},
+		{
+			name: "workflow run of a merge group", group: true, seed: seedNothing,
+			envelope: func(t *testing.T, guid string, number int) *contracts.Envelope {
+				t.Helper()
+				fields := cancelRunFields(deliveryRepo, ".github/workflows/ci.yaml",
+					"gh-readonly-queue/main/pr-7-"+eventHead(number), "merge_group", "requested", number, at(10))
+				fields["head_sha"] = eventHead(number)
+				return workflowEnvelope(t, guid, fields)
+			},
+		},
 	}
-}
-
-func workflowRunCase(path string) eventCase {
-	return eventCase{name: "workflow run", seed: seedNothing, envelope: func(t *testing.T, guid string, number int) *contracts.Envelope {
-		t.Helper()
-		fields := map[string]string{
-			"kind": "workflow", "action": "requested", "repo": deliveryRepo, "workflow": "CI", "path": path, "branch": "main", "head_branch": "main",
-			"status": "requested", "event": "push", "run_id": strconv.Itoa(number), "run_attempt": "1", "head_sha": eventHead(number),
-			"updated_at": formerHeadsAt(10).UTC().Format(time.RFC3339),
-		}
-		envelope := mergeGroupEnvelope(t, guid, fields)
-		envelope.Topic = contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(path), "requested")
-		envelope.PayloadSummary = "workflow requested"
-		return envelope
-	}}
 }
 
 func eventHead(number int) string { return fmt.Sprintf("%040d", number) }
@@ -178,6 +173,8 @@ var eventTables = []struct{ name, key string }{
 	{"issue_last_event", "key"},
 	{"issue_list_times", "key"},
 	{"issues", "key"},
+	{"merge_group_cancel_events", "head_sha"},
+	{"merge_group_cancel_runs", "run_id"},
 	{"merge_window_base_force_pushes", "base_ref"},
 	{"merge_window_dispatch_changes", "number"},
 	{"merge_window_events", "number"},
@@ -196,6 +193,7 @@ var (
 		"check_states_owed.id":                    true,
 		"events.id":                               true,
 		"issue_last_event.last_event_id":          true,
+		"merge_group_cancel_events.id":            true,
 		"merge_window_dispatch_changes.id":        true,
 		"merge_window_dispatch_changes.source_id": true,
 		"merge_window_events.id":                  true,

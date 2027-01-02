@@ -6,7 +6,6 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
-import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -27,10 +26,6 @@ export const AS_OF = "2026-10-12T02:00:00Z";
 
 export function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
-}
-
-export function threadMark(id: string, muted: boolean): MarkV2 {
-  return { id, kind: "thread", muted };
 }
 
 export function seedInbox(

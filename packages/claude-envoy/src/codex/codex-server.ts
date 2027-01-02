@@ -138,7 +138,7 @@ import {
   isKeptHandoffOf,
   type ManagedHandoffs,
 } from "./codex-delivery"
-import { followRollout, stopFollowing } from "./codex-history"
+import { followRollout } from "./codex-history"
 import {
   type CodexHostRecords,
   codexHostRecordsFile,
@@ -446,7 +446,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "artifact-restore": SESSION_COMMAND,
   ask: SESSION_COMMAND,
   check: SESSION_COMMAND,
-  "check-in": SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
   config: SESSION_COMMAND,
@@ -2559,7 +2558,8 @@ function startCodexThreadRuntime(
       stop()
       await commandScope.stopAll()
       stopWatchingRecord()
-      await stopFollowing(follower, stream)
+      follower?.stop()
+      stream?.stop()
       stopNatsKeeper()
       const settled = await Promise.allSettled([
         delivery?.stop(),

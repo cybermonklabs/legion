@@ -67,11 +67,7 @@ import {
 } from "@legion/pi-shared/session-activity";
 import { integerSetting, stallLimits } from "@legion/pi-shared/stall-limits";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
-import {
-  liveSessionBackgroundCompacting,
-  liveSessionCompacting,
-  subagentSessionCheck,
-} from "@legion/pi-shared/subagent-session";
+import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
@@ -909,13 +905,6 @@ export default function legionExtension(pi: PiApi): void {
       return false;
     }
   };
-  const hostCompactionPending = (sessionID: string): boolean => {
-    try {
-      return liveSessionBackgroundCompacting(sessionID);
-    } catch {
-      return false;
-    }
-  };
 
   const rereadArchitectGoal = async (
     messages: readonly unknown[],
@@ -931,7 +920,6 @@ export default function legionExtension(pi: PiApi): void {
       messages,
       branch,
       compacting: await hostCompacting(sessionID),
-      compactionPending: hostCompactionPending(sessionID),
       read: () =>
         withBound(async (signal) => {
           const { claimToken, secret, tree: root } = claim;
@@ -943,13 +931,7 @@ export default function legionExtension(pi: PiApi): void {
             signal,
           });
           if (dispatch === undefined) throw new Error("this session has no Dispatch configuration");
-          return await readGoalContext({
-            root,
-            ...goal,
-            dispatch,
-            now: Date.now,
-            byCommand: launcherRuns,
-          });
+          return await readGoalContext({ root, ...goal, dispatch, now: Date.now });
         }, GOAL_CONTEXT_DEADLINE_MS),
     });
     return context.sessionManager.getSessionId() === sessionID ? result : undefined;

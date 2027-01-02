@@ -11,7 +11,6 @@ import (
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 
-	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -47,30 +47,16 @@ type router struct {
 	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
 	sourceMap     http.HandlerFunc
 	cspReportRate *rate.Limiter
-	declared      []api.MountedRoute
-	addressWords  func() *logform.Words
 }
 
 func newRouter(ctx *AppContext) *router {
-	r := &router{
+	return &router{
 		ctx:           ctx,
 		retainedHeld:  semaphore.NewWeighted(maxRetainedBytesHeld),
 		assets:        newAssetCache(maxCachedAssetBytes),
 		pageScripts:   pageScripts{byTag: make(map[string]string)},
 		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
 	}
-	r.addressWords = sync.OnceValue(func() *logform.Words {
-		patterns := text.PagePatterns()
-		for _, route := range r.declared {
-			patterns = append(patterns, route.Pattern)
-		}
-		for route := range EndedV2Routes {
-			_, pattern, _ := strings.Cut(route, " ")
-			patterns = append(patterns, pattern)
-		}
-		return logform.WordsOf(patterns...)
-	})
-	return r
 }
 
 func (r *router) now() time.Time {
@@ -127,13 +113,10 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	deps := ctx.apiDeps
 	deps.ProcessRoles = set
 	if !set.Has(roles.API) {
-		background := mount(mux, ctx.lifetime, deps)
-		r.declared = background.DeclaredRoutes
-		return r, background
+		return r, mount(mux, ctx.lifetime, deps)
 	}
 	shares := deps.Shares
 	background := mount(mux, ctx.lifetime, deps)
-	r.declared = background.DeclaredRoutes
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
@@ -151,14 +134,11 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), githubLinkRefusalPages().answering(r.authGitHubCallback), shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
 	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete))))
-	// arch: receives id=web-session at="Dispatch server"
 	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	// arch: receives id=web-rum at="Dispatch server"
 	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
 	internalRUMForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(internalRUMForwardRoute.Pattern(), r.forwardRUM, shares))))
 	githubRESTPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
-	// arch: receives id=web-shell at="Dispatch server"
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
@@ -184,6 +164,18 @@ func failMount(w http.ResponseWriter, req *http.Request, err error, message stri
 var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
 
 const unmatchedRoute = "unmatched"
+
+var addressWords = sync.OnceValue(func() *logform.Words {
+	patterns := text.PagePatterns()
+	for _, route := range api.DeclaredRoutes() {
+		patterns = append(patterns, route.Pattern)
+	}
+	for route := range EndedV2Routes {
+		_, pattern, _ := strings.Cut(route, " ")
+		patterns = append(patterns, pattern)
+	}
+	return logform.WordsOf(patterns...)
+})
 
 //carry:part dashboard_files.go
 

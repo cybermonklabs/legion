@@ -1,5 +1,6 @@
 import type {
   Actor,
+  Artifact,
   CommentWithTrees,
   DisplayTree,
   MyReplyAgentRow,
@@ -9,7 +10,6 @@ import type {
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type QueryClient,
   type UseQueryResult,
@@ -41,7 +41,6 @@ import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
-import { UnreadDot } from "../../components/list/UnreadDot";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -148,6 +147,7 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
+import { UnreadDot } from "./UnreadDot";
 
 const CheckInDivider = lazy(() =>
   import("./check-ins/CheckInDivider").then((module) => ({ default: module.CheckInDivider }))
@@ -452,6 +452,7 @@ function ThreadEarlierReplies({
   return (
     <EarlierReplies
       count={total}
+      framed={framed}
       onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
       open={drawn !== null}
     >
@@ -879,7 +880,7 @@ function CommentThreadBody({
   thread,
   turnActions,
 }: {
-  document: UseQueryResult<ArtifactV2>;
+  document: UseQueryResult<Artifact>;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
   thread: MyReplyThreadRow;
@@ -914,9 +915,7 @@ function CommentThreadBody({
   const known = root ?? (gone ? undefined : rootOfRow(thread));
   const checkIn = useQuery({
     ...issueCheckInQuery(issueKey ?? ""),
-    enabled: ({ state }) =>
-      issueKey !== undefined &&
-      (thread.check_in !== undefined || state.data?.check_in?.thread_id === thread.thread_id),
+    enabled: issueKey !== undefined && thread.check_in !== undefined,
   }).data?.check_in;
   const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
   const reminders = useQuery({

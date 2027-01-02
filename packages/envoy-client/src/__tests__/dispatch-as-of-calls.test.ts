@@ -304,6 +304,7 @@ const TABLE: readonly TableRow[] = [
     ],
     calledAtACutBy: ["read: a block of an issue document"],
   },
+  { routes: ["GET /api/v1/issues"], kind: "answers" },
   {
     routes: ["GET /api/v2/issues"],
     kind: "answers",
@@ -524,7 +525,7 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["open-asks: this session's asks", "open-asks: --project"],
   },
   { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
-  { routes: ["GET /api/v2/me"], kind: "caller now" },
+  { routes: ["GET /api/v1/whoami"], kind: "caller now" },
   { routes: ["GET /api/v2/references"], kind: "no history" },
   {
     routes: ["GET /api/v2/artifacts/{id}/reviews"],
@@ -532,7 +533,7 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["doc-read: --version"],
   },
   { routes: ["GET /api/v2/issues/{key}/reference-summary"], kind: "no history" },
-  { routes: ["GET /api/v2/issues/{key}/coverage"], kind: "no history" },
+  { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v2/agents/states"], kind: "no history" },
   {
     routes: ["GET /api/v2/credential-requests"],
@@ -758,7 +759,7 @@ function answerFor(
 ): Response {
   const id = params["id"] ?? "";
   switch (route) {
-    case "GET /api/v2/me":
+    case "GET /api/v1/whoami":
       return Response.json(WHOAMI_NO_CUT);
     case "GET /api/v2/issues":
       return answer(
@@ -892,7 +893,7 @@ function answerFor(
         items: [],
         total: 0,
       });
-    case "GET /api/v2/issues/{key}/coverage":
+    case "GET /api/v1/issues/{key}/coverage":
       return Response.json(coverageBody());
     case "GET /api/v2/agents/states":
       return Response.json({ items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 });
@@ -1055,12 +1056,12 @@ function asOfProblems(row: Row, ran: Run): string[] {
   }
   const [first] = ran.calls;
   return [
-    ...(first?.route === "GET /api/v2/me"
+    ...(first?.route === "GET /api/v1/whoami"
       ? []
       : [
           first === undefined
-            ? "no call was made, so GET /api/v2/me was not read first"
-            : `the first call was ${first.text}, not GET /api/v2/me`,
+            ? "no call was made, so GET /api/v1/whoami was not read first"
+            : `the first call was ${first.text}, not GET /api/v1/whoami`,
         ]),
     ...ran.calls.flatMap((call) => callProblem(call) ?? []),
     ...missedRoutes(row, ran, true),

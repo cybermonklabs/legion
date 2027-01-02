@@ -1,5 +1,0 @@
-Overall: x
-Blocked mailer: ops
-Task export: test-send next
-Task mailer: w
-Task docs: d

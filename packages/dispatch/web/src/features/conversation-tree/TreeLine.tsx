@@ -9,7 +9,6 @@ import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { BULLET, depthStyle, ROW_GRID, ROW_SPACE, rowDomId, SELECTED_FILL } from "./TreeRow";
 import { TreeLineLabel } from "./TreeRowLabel";
-import { useLineNow } from "./tree-line-now";
 import {
   holdsNoWords,
   kindsTyped,
@@ -71,7 +70,7 @@ export interface TreeLineProps {
 }
 
 function TreeLineView({
-  line: drawn,
+  line,
   depth,
   parent,
   position,
@@ -86,8 +85,7 @@ function TreeLineView({
   hands,
   pickRows,
 }: TreeLineProps): ReactNode {
-  const line = useLineNow(drawn.key) ?? drawn;
-  const waits = drawn.failed === TREE_WORDS.notes.waitsForReopening;
+  const waits = line.failed === TREE_WORDS.notes.waitsForReopening;
   const live = chosen && !waits;
   const field = useRef<MentionFieldHandle | null>(null);
   const negative = useRef<HTMLTextAreaElement | null>(null);
@@ -239,13 +237,13 @@ function TreeLineView({
             {TREE_WORDS.needsFailsWhen}
           </span>
         )}
-        {drawn.failed === undefined ? null : (
+        {line.failed === undefined ? null : (
           <span
             className={`basis-full pt-1 text-xs ${waits ? "text-page-quiet" : "text-page-failed"}`}
             data-tree-unsaved=""
             role="status"
           >
-            {drawn.failed}
+            {line.failed}
           </span>
         )}
       </div>

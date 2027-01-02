@@ -188,6 +188,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
+	if err := r.cutTurn(); err != nil {
+		return err
+	}
 	if err := r.newWorkspace(); err != nil {
 		return err
 	}
@@ -253,6 +256,8 @@ type runner struct {
 	texts        map[string]written
 	saved        map[string]bool
 	played       part
+	unnamed      []acpclient.Update // one message of the saved conversation, until the next update says which one it is
+	sentAt       map[string]string  // what Renamer.SentAt gave, which only the program's updates read
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
@@ -479,6 +484,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.playUnnamed("")
 	r.session, r.conversation, r.reopened = session, opened.ID, true
 	r.addCancelled()
 	r.daemon.Opened(r)
@@ -595,6 +601,7 @@ func (r *runner) announce() {
 	if r.turn != nil {
 		open, _ := r.journal.OpenTurn()
 		state.Turn, state.Compacting, state.Unasked = r.turn.id, r.turn.kind == journal.KindCompact, open.Unasked
+		state.Stopped = r.turn.stopped
 	}
 	r.daemon.Changed(state)
 }

@@ -34,7 +34,7 @@ const refreshFailed = 730
 
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	holdRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciPartsRefresh, ciDue, segmentsRefresh)
+	holdRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh)
 }
 
 func holdRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
@@ -154,12 +154,12 @@ func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 
 func refreshCI(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	refreshView(t, store, ciRefresh)
+	runRefreshable(t, store, ciRefresh)
 }
 
 func refreshSegments(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	refreshView(t, store, segmentsRefresh)
+	runRefreshable(t, store, segmentsRefresh)
 }
 
 func settleCI(t *testing.T, store *telemetrytest.Store) {

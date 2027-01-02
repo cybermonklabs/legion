@@ -1,5 +1,6 @@
 package core
 
-import "github.com/sjawhar/envoy/dispatchwire/issues"
-
-type RankInput = issues.RankInput
+type RankInput struct {
+	Before *string `json:"before"`
+	After  *string `json:"after"`
+}

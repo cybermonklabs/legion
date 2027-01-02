@@ -82,19 +82,13 @@ func TestReviewUnknownNeverAbandonsInterestedRead(t *testing.T) {
 			if first {
 				r.Apply(Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Conflicting, Seq: r.OwedSeq}, now)
 			}
-			at := now
 			for i := range 25 {
-				wait := LadderWait
-				if i >= UnknownRereads {
-					wait = UnknownWait
-				}
-				at = at.Add(wait)
+				at := now.Add(time.Duration(i+1) * LadderWait)
 				r.Apply(Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Unknown, Seq: r.OwedSeq}, at)
 				if !r.Owed && r.First == nil {
 					t.Fatalf("abandoned after %d UNKNOWN answers", i+1)
 				}
-				early := i >= UnknownRereads && r.Due(at.Add(wait-LadderWait))
-				if r.Due(at) || !r.Due(at.Add(wait)) || early {
+				if r.Due(at) || !r.Due(at.Add(LadderWait)) {
 					t.Fatalf("retry is not bounded at UNKNOWN %d: %+v", i+1, r)
 				}
 			}

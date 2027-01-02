@@ -160,7 +160,8 @@ doc_room_state duty | for each document that was edited: its newest change, how 
 doc_settlements_pending duty | the documents that were edited and whose text still has to become a version
 doc_snapshots text | the state of a document at one of its changes, kept under a name | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 doc_updates text | the stored changes to a document, in the form in which editors send them, the oldest of which can join all the earlier ones | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
-document_block_texts text | the full text of each block of a document at each version that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
+document_block_text_compaction duty | how far the passes are that shorten the stored texts of older blocks, and whether they are paused | until nodes hold the blocks of every text, then INFRA-10504 deletes it | nearest artifact_version_pass_sweep: it holds one place in the versions
+document_block_texts text | the text of each block of a document at each version that changed it, a long past one as the place where it stands in its version | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 document_block_versions duty | which version of a document its blocks were last made from, and what is owed on them | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_blocks text | the blocks into which a document's newest text divides, each with a name that a link can use | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_edit_notices delivery | the notice, still to be sent, that a person changed a document
@@ -236,7 +237,6 @@ issue_last_event view | the newest event of an issue | from events
 issue_links link | the links that somebody set from one issue to another, such as what blocks it | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
 issue_list_times view | the times by which the lists sort issues: last changed and closed | from issues
 issue_resolved view | the repository and the priority that count for an issue, its own or from an issue above it, and the issue whose choice of components counts for it | from issues, issue_components
-issue_role_failure_occurrences link | which issue failure events belong to a workflow launch | nearest event_write_ids: it identifies a request write and its stored answer, while this table privately links a launch to its failure events
 issue_role_holder_revisions duty | a number for each issue that rises when its role holders change
 issue_role_holders link | one session for each role on an issue, chosen from issue_role_session_holders, for builds that know only one | until no build writes it, then INFRA-9582 deletes it | into issue_role_session_holders
 issue_role_session_holders link | which sessions hold a role on an issue, with the claim of each and whether it works the role's step
@@ -288,9 +288,9 @@ merge_bot_target_report_chunks observation | the parts of the report that the bu
 merge_bot_tells event | that the merge bot told an issue why its pull request left a test commit, or why the test gave no decision
 merge_bot_tree_checks judgement | whether the files of a commit were tested already, so that its checks may pass without a new run | until no running release reads it, then INFRA-10507 deletes it
 merge_bot_tree_claims duty | when the merge bot last looked for tested files, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
-merge_group_cancel_calls event | the last call to GitHub that cancels a run of a merge group, one for each run, and its answer | until no running release names the table, then INFRA-10510 deletes it
-merge_group_cancel_events observation | the reports of GitHub that decide whether a run of a merge group is cancelled | until no running release names the table, then INFRA-10510 deletes it
-merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until no running release names the table, then INFRA-10510 deletes it
+merge_group_cancel_calls event | the last call to GitHub that cancels a run of a merge group, one for each run, and its answer
+merge_group_cancel_events observation | the reports of GitHub that decide whether a run of a merge group is cancelled
+merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until ci_workflow_runs holds its rows, then INFRA-10510 deletes it | into ci_workflow_runs
 merge_window_base_force_pushes observation | when each base branch was last replaced, made or deleted, or may have been, so that older file lists no longer count
 merge_window_base_moves_owed duty | the branches whose move could not be stored when GitHub reported it, so that older file lists still have to be marked as out of date
 merge_window_decision_inputs judgement | for each repository, a digest of the facts on which the merge window's last decisions rest, with their number and time
@@ -358,7 +358,7 @@ pull_request_link_reads duty | the pull requests that have to be read at GitHub 
 pull_request_moves_owed duty | the pull requests that may be stored under the wrong repository
 pull_request_reviews observation | the newest review of each reviewer on a pull request at GitHub
 pull_request_texts observation | the title, body and commit messages of a pull request, and the issue keys found in them and in its branch name | until its values are compared with pull_request_heads, then INFRA-10022 deletes it | into pull_request_heads
-pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started; nothing reads or writes it | until no running release names the table, then INFRA-10510 deletes it
+pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started | until pull_request_event_window_checks holds its rows, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_checks observation | how the checks of a pull request's commit stand, as Envoy's listener reported it | until every reader uses pull_request_event_window_checks, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_facts observation | what GitHub says of a pull request that decides whether it may merge
 pull_request_window_files observation | the files that a pull request changes
@@ -490,7 +490,7 @@ workflow_task_failure_rounds judgement | each round in which a step failed work,
 workflow_task_github_readiness_owed duty | the last facts about the readiness of each pull request of an issue, and whether the issue's checks have still to be worked out from them
 workflow_task_import_continuations event | each older start of an agent that went on after the taking over of its issue
 workflow_task_imports event | each taking over of an issue's work from the workflow before tasks, with its contents
-workflow_task_pending_ci_failures observation | the CI failure that sent a task's pull request back and has no fix yet | until no build that cannot read a failure without a fix can run or come back, then INFRA-3570 deletes it | into workflow_task_ci_failures | nearest workflow_task_ci_failures: the release before reads fix into a plain string, so one row without a fix breaks its reading of the whole issue
+workflow_task_pending_ci_failures observation | the failed CI result on a task attempt while its holder has yet to request a fix | nearest workflow_task_ci_failures: it records which attempt fixes the failure, which is not known before the holder requests it
 workflow_task_pull_requests link | the pull requests that belong to a task
 workflow_task_readiness_base_tips observation | the newest commit that Dispatch knows of each branch in the repositories that it watches for readiness, and of the default branch of each repository outside the merge window where it settles a joined delivery
 workflow_task_readiness_repositories setting | the repositories for which Dispatch works out the readiness of tasks itself

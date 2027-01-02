@@ -645,7 +645,7 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 		ctx, stop := context.WithCancel(t.Context())
 		logs := &lockedBuffer{}
 		began := time.Now()
-		startListenerReadyReports(ctx, newWakeReporter(newTestReportKeeper(t, clock.Real()), client, wakeStore{}), logging.NewWithWriter("test", logs), time.Hour)
+		startListenerReadyReports(ctx, newWakeReporter(newTestReportKeeper(t, clock.Real()), client), logging.NewWithWriter("test", logs), time.Hour)
 		testwait.Until(t, fmt.Sprintf("start %d's listener_ready report to complete", start), func() (string, bool) {
 			shown := logs.String()
 			return shown, len(linesIn(shown, "legion wake report published", nil)) == 1 || readyReportFoundStored(shown, began)
@@ -798,7 +798,7 @@ func TestAListenerStartedWithTheHostRoleStoresARouteWakeOnTheSharedSubjectAlone(
 	sendToAgent := func(t *testing.T, listener *listenerProcess, reader *bus.Client) (kind, field, name string) {
 		t.Helper()
 		const target = "ses_private_wake_target"
-		agents, err := legionagents.Open(testwait.Context(t), reader.Conn, legionagents.WithReplicas(1))
+		agents, err := legionagents.Open(testwait.Context(t), reader.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 		if err != nil {
 			t.Fatalf("open the legion agent registry: %v", err)
 		}
@@ -871,7 +871,7 @@ func TestAListenerStartedWithTheHostRoleAcknowledgesAnAgentWakeUnderAProjectPubl
 			seed, public := testnats.User(t)
 			uri := testnats.StartNkeyDenied(t, public, "notifications.legion.*.wake", bus.PrivateLegionWakeSubjects())
 			reader := setupPublishTestClientOn(t, uri)
-			agents, err := legionagents.Open(ctx, reader.Conn, legionagents.WithReplicas(1))
+			agents, err := legionagents.Open(ctx, reader.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open the legion agent registry: %v", err)
 			}

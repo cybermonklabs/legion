@@ -661,7 +661,7 @@ test("an address that names a step scrolls to its runs once the written plan is 
   const into = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
-    if (this.matches('[data-testid="plan-runs"]')) {
+    if (this.querySelector(":scope > div > button[aria-expanded]") !== null) {
       landed.push(this.closest("[hidden]") === null);
     }
   });

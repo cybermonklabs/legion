@@ -13,8 +13,6 @@ import {
   type SearchResult,
   type SearchResultsPage,
   type SearchResultsPageAbsentAs,
-  searchedFileHitNotice,
-  searchedFilesNotice,
   searchWordsLeftOutNotice,
   snippetText,
 } from "@legion/contracts";
@@ -110,12 +108,8 @@ function searchResultLine(
   linkBase: string | undefined,
   asOf: string | undefined
 ): string {
-  const fileBytes = result.file_bytes_searched;
-  return [
-    searchHitLine(result, linkBase, asOf),
-    ...(fileBytes === undefined ? [] : [`  ${searchedFileHitNotice(fileBytes)}`]),
-    ...(result.kind === "ask" ? askStateLines(result.ask) : []),
-  ].join("\n");
+  const line = searchHitLine(result, linkBase, asOf);
+  return result.kind === "ask" ? [line, ...askStateLines(result.ask)].join("\n") : line;
 }
 
 export type SearchAnswerRead =
@@ -191,13 +185,11 @@ export function searchAnswer(
         : undefined;
   const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
   const wordsLeftOut = search.query?.words_left_out ?? 0;
-  const fileBytes = search.file_bytes_searched;
   const notes = [
     ...(degraded === undefined ? [] : [degraded]),
     ...(rerankNotice === undefined ? [] : [rerankNotice]),
     ...(broadened === undefined ? [] : [broadened]),
     ...(wordsLeftOut === 0 ? [] : [searchWordsLeftOutNotice(wordsLeftOut)]),
-    ...(fileBytes === undefined ? [] : [searchedFilesNotice(fileBytes)]),
   ];
   const details = {
     query,
@@ -211,7 +203,6 @@ export function searchAnswer(
     ...(rerankNotice === undefined ? {} : { rerank_fallback: rerankFallback }),
     ...(broadened === undefined ? {} : { broadened: true }),
     ...(wordsLeftOut === 0 ? {} : { words_left_out: wordsLeftOut }),
-    ...(fileBytes === undefined ? {} : { file_bytes_searched: fileBytes }),
   };
   if (count === 0) {
     return {

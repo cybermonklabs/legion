@@ -65,10 +65,11 @@ func startWindowIntake(r *ciRig, window CIWindow) {
 	r.t.Helper()
 	client := r.connectIntake()
 	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, r.metrics)
-	intake.window = window
+	intake.projections = window.Projections
+	r.runViews(intake, window, r.metrics)
 	r.run(intake, client)
 	repairs, repairsClient := r.openLane(cievidence.NotificationsDurable)
-	repairs.window = window
+	repairs.projections, repairs.views = window.Projections, intake.views
 	r.run(repairs, repairsClient)
 	r.awaitRepairDurable()
 }
@@ -222,7 +223,7 @@ func TestThePullRequestWaitsForItsOwnCIWhileItsSuiteRuns(t *testing.T) {
 			t.Fatalf("%s: the window holds no checks of #7: %+v", when, snapshot.PullRequests)
 		}
 		seven := snapshot.PullRequests[i]
-		if got := mergewindow.WaitingOwnCI(seven); got != waits || !slices.Equal(seven.PassedChecks, passed) || len(seven.FailedChecks) != 0 {
+		if got := mergewindow.WaitingOwnCI(seven).Name == contracts.CIJob; got != waits || !slices.Equal(seven.PassedChecks, passed) || len(seven.FailedChecks) != 0 {
 			t.Errorf("%s: #7 waits for its own ci: %t, passed %v, failed %v, unread %v; want %t, %v and none failed",
 				when, got, seven.PassedChecks, seven.FailedChecks, seven.NotPassedChecks, waits, passed)
 		}

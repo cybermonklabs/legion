@@ -26,7 +26,7 @@ depends_on:
   dispatch-usecases: build
   dispatch-versions: build
   envoy: build
-  envoy-infra: build
+  envoy-ci-evidence: build
   envoy-listener: build
   release-engineering: build
 paths: [packages/envoy/loadtest]

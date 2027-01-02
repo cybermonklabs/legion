@@ -4,7 +4,6 @@ import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import { issueBlockerAddCommand, issueBlockerRemoveCommand } from "./blockers";
-import { checkInCommand } from "./check-in";
 import { configCommand } from "./config";
 import type {
   CommandContext,
@@ -149,7 +148,6 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_followers: acting(followersCommand),
   dispatch_open_asks: readingOnSession(openAsksCommand),
   dispatch_comment: acting(commentCommand),
-  dispatch_check_in: acting(checkInCommand),
   dispatch_suggest: acting(suggestCommand),
   dispatch_accept_suggestion: acting(acceptSuggestionCommand),
   dispatch_reject_suggestion: acting(rejectSuggestionCommand),

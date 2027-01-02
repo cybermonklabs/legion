@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type {
+  Artifact,
   Ask,
   CommentRead,
   HandoffSummary,
@@ -10,7 +11,6 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "@legion/contracts";
-import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -897,7 +897,7 @@ test("a comment on a project document shows its subject over the error when the 
     await read.answer(SUBJECT);
     const failure = await within(pane).findByRole("alert");
     expect(timesShown(pane, SUBJECT)).toBe(1);
-    getProjectArtifact.mockResolvedValue({ id: "artifact-9" } as unknown as ArtifactV2);
+    getProjectArtifact.mockResolvedValue({ id: "artifact-9" } as unknown as Artifact);
     await userEvent.setup().click(within(failure).getByRole("button", { name: "Retry" }));
     expect(await within(pane).findByText(REPLY)).toBeVisible();
     expect(within(pane).queryByRole("alert")).toBeNull();

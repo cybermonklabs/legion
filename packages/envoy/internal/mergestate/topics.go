@@ -31,82 +31,43 @@ func (r *Reader) resolveTopics(ctx context.Context, report bool) time.Time {
 		r.logEnumeration("topics", topics, now)
 	}
 	var resolve RepositoryResolver
-	lostThisPass := false
-	tried := map[string]bool{}
-	for len(topics) > 0 {
-		woken := false
-		for _, topic := range topics {
-			if !validNumber(topic.Number) || r.NewResolver == nil || tried[Key(topic.PullRequest)] {
-				continue
-			}
-			if !topic.Due(r.now()) {
-				if at, ok := topic.dueAt(now); ok {
-					next = earlierDeadline(next, at)
-				}
-				continue
-			}
-			tried[Key(topic.PullRequest)] = true
-			if resolve == nil {
-				resolve = r.NewResolver()
-			}
-			began := r.now()
-			cause := resolveTopic(ctx, b, topic, resolve, r.now)
-			if ctx.Err() != nil {
-				return next
-			}
-			absent := errors.Is(cause, ErrNoInstalledRepository)
-			if cause == nil || absent {
-				if r.resolveLost >= probeAfter {
-					woken = r.wakeTopics(b, topics) > 0 || woken
-				}
-				r.resolveLost = 0
-			}
-			if cause == nil {
-				continue
-			}
-			r.log().Warn("merge state repository resolution failed", slog.String("repo", topic.Owner+"/"+topic.Repo), slog.String("error", cause.Error()))
-			wait := LadderWait
-			if absent {
-				wait = UnresolvedWait
-			} else if !lostThisPass {
-				r.resolveLost++
-				lostThisPass = true
-			}
-			t := r.now()
-			at := t.Add(wait)
-			kept, written, err := update(b, topic.PullRequest, false, func(current *Record) error {
-				if current.Incarnation != topic.Incarnation || current.Resolved || absent && current.OwedSeq != topic.OwedSeq {
-					return ErrUnchanged
-				}
-				if absent {
-					current.NextReadAt = ms(at)
-					current.Failed, current.ParkedAt = 0, 0
-					return nil
-				}
-				if current.OwedSeq == topic.OwedSeq {
-					current.NextReadAt = ms(at)
-				}
-				current.miss(t, topic.OwedSeq)
-				current.keepWake(began, t)
-				return nil
-			})
-			if err != nil {
-				r.log().Warn("merge state topic not written", slog.String("error", err.Error()))
-				return soon
-			}
-			if written {
-				at = time.UnixMilli(kept.NextReadAt)
-				r.logTopicPark(kept, cause)
-			}
-			next = earlierDeadline(next, at)
+	for _, topic := range topics {
+		if !validNumber(topic.Number) || r.NewResolver == nil {
+			continue
 		}
-		if !woken {
-			break
+		if !topic.Due(r.now()) {
+			if at, ok := topic.dueAt(now); ok {
+				next = earlierDeadline(next, at)
+			}
+			continue
 		}
-		if topics, err = records(ctx, b, topicKeys, r.log()); err != nil {
-			r.log().Warn("merge state topics not listed after a wake", slog.String("error", err.Error()))
+		if resolve == nil {
+			resolve = r.NewResolver()
+		}
+		cause := resolveTopic(ctx, b, topic, resolve)
+		if ctx.Err() != nil {
+			return next
+		}
+		if cause == nil {
+			continue
+		}
+		r.log().Warn("merge state repository resolution failed", slog.String("repo", topic.Owner+"/"+topic.Repo), slog.String("error", cause.Error()))
+		wait := LadderWait
+		if errors.Is(cause, ErrNoInstalledRepository) {
+			wait = UnresolvedWait
+		}
+		_, _, err := update(b, topic.PullRequest, false, func(current *Record) error {
+			if current.OwedSeq != topic.OwedSeq || current.Incarnation != topic.Incarnation || current.Resolved {
+				return ErrUnchanged
+			}
+			current.NextReadAt = ms(r.now().Add(wait))
+			return nil
+		})
+		if err != nil {
+			r.log().Warn("merge state topic not written", slog.String("error", err.Error()))
 			return soon
 		}
+		next = earlierDeadline(next, r.now().Add(wait))
 	}
 	return next
 }
@@ -123,7 +84,7 @@ func (r *Reader) resolveWhile(ctx context.Context) {
 	}
 }
 
-func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve RepositoryResolver, now func() time.Time) error {
+func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve RepositoryResolver) error {
 	canonicals, err := resolve(ctx, topic.PullRequest)
 	if err != nil {
 		return err
@@ -138,7 +99,7 @@ func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve Repositor
 				return nil
 			}
 			if current.Standing == nil {
-				current.oweAt("", now())
+				current.Owe("")
 			}
 			current.InterestUntil = max(current.InterestUntil, topic.InterestUntil)
 			for _, session := range topic.Observed {
@@ -156,7 +117,7 @@ func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve Repositor
 	// incarnation tells it from the record whose catalog this discovery read.
 	_, _, err = update(b, topic.PullRequest, false, func(current *Record) error {
 		if current.OwedSeq == topic.OwedSeq && current.Incarnation == topic.Incarnation {
-			current.Resolved, current.Failed, current.ParkedAt = true, 0, 0
+			current.Resolved = true
 		}
 		return nil
 	})
