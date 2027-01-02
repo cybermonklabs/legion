@@ -265,7 +265,7 @@ while (($#)); do
   esac
   shift
 done
-indices=(0 1 2)
+indices=("${!tests[@]}")
 if ((${TEST_TOTAL_SHARDS:-0} > 1)); then
   if [[ -n ${TEST_SHARD_STATUS_FILE:-} ]]; then touch "$TEST_SHARD_STATUS_FILE"; fi
   indices=()

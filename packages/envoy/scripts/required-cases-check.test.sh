@@ -150,8 +150,12 @@ wrapped_check() {
   local checker=$1
   shift
   rm -rf "$work/wrapped"
+  local runfiles="$work/runfiles"
+  if [[ $checker == api-no-database-skips.sh ]]; then
+    runfiles="$work/xml-runfiles"
+  fi
   mkdir -p "$work/wrapped/casecap"
-  env TEST_SRCDIR="$work/runfiles" TEST_TARGET=//packages/envoy/internal/dispatch/api/tests/workflow:without_database_test \
+  env TEST_SRCDIR="$runfiles" TEST_TARGET=//packages/envoy/internal/dispatch/api/tests/workflow:without_database_test \
     TEST_UNDECLARED_OUTPUTS_DIR="$work/wrapped" XML_OUTPUT_FILE="$work/wrapped/test.xml" \
     LEGION_CASE_CAP_TARGET=//fixture:go_test LEGION_CASE_CAPS=default LEGION_CASE_CAP_CHECK=cap \
     LEGION_GO_CASE_RUNFILES="$work" LEGION_GO_TARGET_ARG_COUNT=2 TESTBRIDGE_TEST_ONLY=TestFirst \

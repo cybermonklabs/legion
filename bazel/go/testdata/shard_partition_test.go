@@ -67,9 +67,8 @@ cmp "$GO_TEST_DECLARED_TESTS" "$TEST_TMPDIR/declared-tests.txt"
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantList := raceOptions + " atexit_sleep_ms=0\n"
-	if want := strings.Repeat(wantList, 4) + raceOptions + "\n"; string(options) != want {
-		t.Errorf("race options by invocation = %q, want %q", options, want)
+	if want := raceOptions + "\n"; string(options) != want {
+		t.Errorf("unfiltered shard invoked the binary with race options %q, want one execution with %q", options, want)
 	}
 
 	nonlister := filepath.Join(outputs, "no-list")
@@ -82,18 +81,24 @@ touch "$SHARD_EXECUTED"
 
 	for _, tc := range []struct {
 		name, index, count, bazelShards, binary string
-		wantExit                                int
+		args                                   []string
+		wantExit                               int
 	}{
 		{name: "index out of range", index: "2", count: "2", bazelShards: "0", binary: binary, wantExit: 2},
 		{name: "one shard", index: "0", count: "1", bazelShards: "0", binary: binary, wantExit: 2},
 		{name: "already sharded", index: "1", count: "3", bazelShards: "2", binary: binary, wantExit: 2},
-		{name: "listing fails", index: "1", count: "3", bazelShards: "0", binary: nonlister, wantExit: 1},
+		{name: "listing fails", index: "1", count: "3", bazelShards: "0", binary: nonlister, args: []string{"-test.run", "^TestB$"}, wantExit: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "ran")
+			outputs := t.TempDir()
+			path := filepath.Join(outputs, "ran")
+			t.Setenv("TEST_UNDECLARED_OUTPUTS_DIR", outputs)
+			t.Setenv("TEST_TMPDIR", outputs)
+			t.Setenv("XML_OUTPUT_FILE", filepath.Join(outputs, "inner.xml"))
 			t.Setenv("SHARD_EXECUTED", path)
 			t.Setenv("TEST_TOTAL_SHARDS", tc.bazelShards)
-			cmd := exec.Command("./wrapper.sh", "--shard", tc.index, tc.count, tc.binary)
+			args := append([]string{"--shard", tc.index, tc.count, tc.binary}, tc.args...)
+			cmd := exec.Command("./wrapper.sh", args...)
 			out, err := cmd.CombinedOutput()
 			if got := cmd.ProcessState.ExitCode(); got != tc.wantExit {
 				t.Errorf("invalid shard exit = %d, want %d: %v\n%s", got, tc.wantExit, err, out)
