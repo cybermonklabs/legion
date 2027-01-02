@@ -74,6 +74,7 @@ go_test(
         "thread_and_cut_test.go",
         "threads_test.go",
         "webfirst_test.go",
+        "webnamed_test.go",
     ],
     data = [
         ":step_label_sources",

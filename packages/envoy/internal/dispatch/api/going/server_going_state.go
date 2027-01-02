@@ -23,7 +23,7 @@ func RegisterGoingState(s *core.Server, routes []core.ApiRoute) {
 		// family, is refused rather than mounted (going_catalogue.go).
 		panic("api.Register: the route table holds a row the going catalogue cannot hold: " + err.Error())
 	}
-	s.GoingV2 = going
+	s.GoingV2, s.GoingPlans = going, Of(s)
 }
 
 func RegisterGoingAgentReads(s *apicore.Server, sources map[string]core.GoingReadRows) *http.ServeMux {

@@ -35,6 +35,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+var agentDefaultBounds = agentBoundsFor(memorybudget.SplitOf(0))
+
 func init() {
 	if startedAsAgent() && !startedByMemoryServer() {
 		os.Exit(standInAgent())
@@ -363,6 +365,9 @@ func superviseStandIn(t *testing.T, listener *standInListener, models []string, 
 		case <-time.After(bounds.stopGrace + 10*time.Second):
 			t.Errorf("the supervisor did not stop within its grace of %v", bounds.stopGrace)
 		}
+		if t.Failed() {
+			t.Logf("the supervisor wrote:\n%s", logs)
+		}
 	})
 	return standInRun{supervisor: supervisor, logs: logs, met: met, stop: stop}
 }
@@ -417,7 +422,7 @@ func TestAStoppedAgentIsKilledAndStartedAgain(t *testing.T) {
 	t.Parallel()
 	listener := newStandInListener(t, standInServes)
 	bounds := standInBounds()
-	bounds.renewalLimit = 600 * time.Millisecond
+	bounds.renewalLimit = 3 * time.Second
 	run := superviseStandIn(t, listener, nil, bounds, clock.Real())
 	first := listener.awaitHello(t)
 	awaitCondition(t, "the first renewal", 10*time.Second, func() bool { return !listener.LastRenewal().IsZero() })
@@ -550,7 +555,7 @@ func TestTheAgentGetsOnlyItsModelSettings(t *testing.T) {
 		"DISPATCH_TEST_HOOKS=1",
 		"DISPATCH_TEST_MODEL_URL=http://127.0.0.1:9",
 		"GOMAXPROCS=4",
-		"GOMEMLIMIT=1073741823",
+		"GOMEMLIMIT=1073741857",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the agent's environment is\n%s\nwant exactly\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

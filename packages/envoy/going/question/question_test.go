@@ -243,6 +243,9 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 			if _, offered := options[r.picks[id]]; offered {
 				answer.Choice = r.picks[id]
 			}
+			if strings.HasPrefix(id, meantPrefix) && answer.Choice == "" {
+				answer.Choice = meantUnsaid
+			}
 			for _, usual := range []string{"none", "all", "any"} {
 				if _, offered := options[usual]; offered && answer.Choice == "" {
 					answer.Choice = usual
