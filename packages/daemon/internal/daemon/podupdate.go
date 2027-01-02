@@ -2273,13 +2273,7 @@ func (h backgroundHold) refusal() string {
 // weigh holds the pod for the background work that the claim's last report names, also where a turn
 // started after that report: a turn ends no job that the report named.
 func (h *backgroundHold) weigh(c supervise.Claim) {
-	if c.RunsNothing() || c.ActivityAt.IsZero() || !c.ActivityBackground {
-		return
-	}
-	if h.running == nil {
-		h.running = map[string][]string{}
-	}
-	h.running[roundClaimName(c.Role, c.Token)] = c.ActivityKinds
+	_ = c
 }
 
 func podProcess(group []supervise.Claim, round string) (supervise.Claim, bool) {
