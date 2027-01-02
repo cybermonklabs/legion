@@ -228,7 +228,7 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v2/agents/states") {
       const silent = { state: "unresponsive", last_seen: Date.parse("2026-10-05T00:10:00Z") };
-      const items = ["ses-holder", "ses-mover"].map((id) => ({
+      const items = searchParams.getAll("id").map((id) => ({
         session_id: id,
         title: `Running ${id}`,
         ...(absenceUnknown ? silent : { state: "live", last_seen: null }),
@@ -545,6 +545,22 @@ describe("dispatch priorities", () => {
       ` · claimed by Running ses-holder since ${at} · liveness unknown (Envoy can't tell right now whether it is running, so no other agent can take the claim; try again in a few minutes) · `
     );
     expect(line).not.toContain("takeable at");
+  });
+
+  test("a fault that no session holds names the session that moved it by the start of its id, and asks for no session", async () => {
+    const issues = (recorded.priority_work_parked.issues ?? []).map((issue) => ({
+      ...issue,
+      moved_by: { kind: "session", id: "ses-mover" },
+    }));
+    priorities = {
+      ...recorded,
+      priority_work_parked: { ...recorded.priority_work_parked, issues },
+    };
+
+    const { stdout } = await run(["priorities"]);
+
+    expect(requests.map(({ path }) => path)).toEqual(["/api/v2/priorities"]);
+    expect(stdout).toContain(" · moved to backlog 2026-10-01T00:00:00Z by session:ses-move… · ");
   });
 
   test("--project is repeated on the query, once per key", async () => {
