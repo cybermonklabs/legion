@@ -22,11 +22,20 @@ type Stdio struct {
 
 // Main builds and runs one Dispatch invocation from arguments after the executable name.
 func Main(args []string, getenv func(string) string, stdio Stdio, decls []tools.Declaration, groups ...AddGroup) int {
-	return NewProgram(getenv, stdio, decls, groups...).Run(context.Background(), args)
+	program, frame := newProgram(getenv, stdio, decls, groups...)
+	if code := program.Run(context.Background(), args); code != clikit.Done {
+		return code
+	}
+	return int(frame.exit)
 }
 
 // NewProgram assembles a fresh Dispatch program from the given declarations and command groups.
 func NewProgram(getenv func(string) string, stdio Stdio, decls []tools.Declaration, groups ...AddGroup) *clikit.Program {
+	program, _ := newProgram(getenv, stdio, decls, groups...)
+	return program
+}
+
+func newProgram(getenv func(string) string, stdio Stdio, decls []tools.Declaration, groups ...AddGroup) (*clikit.Program, *runtimeFrame) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
@@ -42,13 +51,15 @@ func NewProgram(getenv func(string) string, stdio Stdio, decls []tools.Declarati
 		Root: root, Version: buildversion.String(), Build: buildversion.Current(), Settings: settings,
 		Environment: environmentHelp, OutputHelp: outputHelp,
 	}
-	program.HeldRights = func() ([]clikit.Right, bool) {
-		return readHeldRights(func(name string) string {
+	frame := &runtimeFrame{
+		getenv: func(name string) string {
 			value, _ := settings.Lookup(name)
 			return value
-		})
+		},
+		stdio: stdio, version: program.Version, clock: realClock{},
 	}
-	r := registrar{program: program, decls: make(map[string]tools.Declaration, len(decls))}
+	program.HeldRights = func() ([]clikit.Right, bool) { return readHeldRights(frame.getenv) }
+	r := registrar{program: program, frame: frame, catalogue: decls, decls: make(map[string]tools.Declaration, len(decls))}
 	for _, declaration := range decls {
 		r.decls[declaration.Tool] = declaration
 	}
@@ -60,34 +71,32 @@ func NewProgram(getenv func(string) string, stdio Stdio, decls []tools.Declarati
 	for _, cmd := range r.hiddenRaw {
 		cmd.Args = cobra.ArbitraryArgs
 	}
-	return program
+	return program, frame
 }
 
 type registrar struct {
 	program   *clikit.Program
 	decls     map[string]tools.Declaration
-	frame     Frame
+	frame     *runtimeFrame
+	catalogue []tools.Declaration
 	hiddenRaw []*cobra.Command
 }
 
 func (r *registrar) Add(parent, cmd *cobra.Command, command Command) {
-	if command.Tool != "" {
-		decl, ok := r.decls[command.Tool]
-		if !ok {
-			panic("dispatch: no declaration for " + command.Tool)
-		}
-		command.Declaration.Right = clikit.Right(decl.Right)
-		command.Declaration.Steps = nil
-		command.Declaration.Checks = nil
-		for _, step := range decl.Steps {
-			command.Declaration.Steps = append(command.Declaration.Steps, clikit.WriteStep{
-				Name: step.Name, Role: string(step.Role), Condition: step.Condition, BuiltFromRead: step.BuiltFrom != "",
-			})
-		}
-		for _, guard := range decl.Guards {
-			command.Declaration.Checks = append(command.Declaration.Checks, clikit.ClientCheck{Description: guard.Description, Step: guard.Step})
+	decl, alternatives := r.commandTools(parent, cmd, command)
+	if command.Tool != "" && cmd.Flags().Lookup("dry-run") == nil {
+		cmd.Flags().Bool("dry-run", false, "Print the parsed input before sending any writes")
+	}
+	if command.Run != nil {
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			selected, err := selectTool(cmd, decl, alternatives)
+			if err != nil {
+				return err
+			}
+			return r.frame.run(cmd, args, command, selected)
 		}
 	}
+	command.Declaration = cliDeclaration(command, decl, alternatives)
 	parent.AddCommand(cmd)
 	r.program.Declare(cmd, command.Declaration)
 	if cmd.Hidden && cmd.DisableFlagParsing {
@@ -117,7 +126,11 @@ func (r *registrar) Frame() Frame             { return r.frame }
 const heldRightsFile = "held-rights.json"
 
 func readHeldRights(getenv func(string) string) ([]clikit.Right, bool) {
-	data, err := os.ReadFile(filepath.Join(stateRoot(getenv), heldRightsFile))
+	dir := stateRoot(getenv)
+	if dir == "" {
+		return nil, false
+	}
+	data, err := os.ReadFile(filepath.Join(dir, heldRightsFile))
 	if err != nil {
 		return nil, false
 	}
@@ -134,7 +147,11 @@ func stateRoot(getenv func(string) string) string {
 	}
 	dir := getenv("XDG_STATE_HOME")
 	if dir == "" {
-		dir = filepath.Join(getenv("HOME"), ".local", "state")
+		home := getenv("HOME")
+		if home == "" {
+			return ""
+		}
+		dir = filepath.Join(home, ".local", "state")
 	}
 	return filepath.Join(dir, "dispatch")
 }

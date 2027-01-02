@@ -5,8 +5,13 @@ go_library(
     srcs = [
         "actor.go",
         "dispatchcli.go",
+        "exec.go",
+        "exec_local.go",
+        "http.go",
         "main.go",
         "migration.go",
+        "registrar.go",
+        "runtime.go",
         "topics.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatchcli",
@@ -14,10 +19,15 @@ go_library(
     deps = [
         "//packages/envoy/clikit",
         "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/tools",
+        "//packages/envoy/envoysettings",
         "//packages/envoy/internal/buildversion",
+        "//packages/envoy/listenerclient",
+        "@com_github_google_uuid//:uuid",
         "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_pflag//:pflag",
     ],
 )
 

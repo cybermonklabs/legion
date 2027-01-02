@@ -27,6 +27,7 @@ func TestProgramHelpAndVersion(t *testing.T) {
 			}}
 			if name == "close" {
 				c.Tool = "dispatch_issue_close"
+				c.Guards = map[string]Guard{"close": func(context.Context, Exec, StepInput) error { return nil }}
 			}
 			r.Add(parent, cmd, c)
 		}
