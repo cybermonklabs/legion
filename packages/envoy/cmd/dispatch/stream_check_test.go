@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -307,6 +308,9 @@ func provisionStreamsBesideNotifications(t *testing.T, js natsgo.JetStreamContex
 	}
 	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision CI evidence streams: %v", err)
+	}
+	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: native.PresenceBucket}); err != nil {
+		t.Fatalf("provision the sessions' presence bucket: %v", err)
 	}
 }
 
