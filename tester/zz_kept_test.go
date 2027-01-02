@@ -121,7 +121,7 @@ func TestZZWritesKept(t *testing.T) {
 	old := builds.startPrevious(t, fence.settings(t))
 	t.Logf("the older build is %s", builds.build.commit)
 
-	earlier := uniqueProjectKey(t, "KEPTE")
+	earlier := uniqueProjectKey(t, "KEPA")
 	old.createProject(t, earlier, "Written before the migration")
 	earlierIssue, _ := old.createIssueIn(t, earlier, "An issue from before the migration", "")
 	earlierMessage := zzID(t, old.call(t, http.MethodPost, "/api/v1/issues/"+earlierIssue+"/messages", jsonBody(t, map[string]string{"body": "First words quokkaearlier.\n\nSecond paragraph, with more words in it."}), http.StatusCreated))
