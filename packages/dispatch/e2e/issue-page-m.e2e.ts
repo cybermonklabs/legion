@@ -3866,7 +3866,10 @@ test("t o after the history is read down by Show more leaves the focused Collabo
 async function seedTallHistory(): Promise<{ key: string }> {
   await createProject({ key: "CORE", name: "Core" });
   const { key } = await createIssue({ project: "CORE", title: "History after a pending read" });
-  await createComment(key, { body: "The issue has a row in Conversation." });
+  await createComment(key, {
+    body: "The issue has a row in Conversation.",
+    under: `dispatch://${key}`,
+  });
   await createComment(
     key,
     {
