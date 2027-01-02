@@ -9,12 +9,14 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import struct
 import subprocess
 import sys
 import textwrap
 import time
 from typing import Any
 
+import incremental_python
 import pytest
 
 
@@ -597,3 +599,25 @@ def test_a_file_that_only_an_import_read_is_named_beside_the_others_of_its_direc
 def test_a_file_that_is_also_looked_at_is_in_the_record(work: str, project: Any, library: str) -> None:
     (record,), (plain,), _ = records_of(project("one"), library, [work], has_table=True)
     assert record["files"] == ["first.txt", "table.txt"] and plain == []
+
+
+def test_the_looks_of_a_folder_are_those_of_the_files_at_their_names(tmp_path: pathlib.Path) -> None:
+    for name in ("one.txt", "\u00e4 two.txt", "not for us.txt"):
+        (tmp_path / name).write_text(name)
+    (tmp_path / "not for us.txt").chmod(0)
+    (tmp_path / "link.txt").symlink_to("one.txt")
+    (tmp_path / "folder").mkdir()
+
+    def look(name: str) -> bytes:
+        at = (tmp_path / name).lstat()
+        return struct.pack("<5Q", at.st_ino, at.st_size, at.st_mtime_ns, at.st_ctime_ns, at.st_dev)
+
+    def looks(*names: str) -> bytes:
+        return incremental_python.looks_of(str(tmp_path), "/".join(names))
+
+    before = look("one.txt")
+    assert looks("\u00e4 two.txt", "one.txt") == look("\u00e4 two.txt") + before
+    for name in ("gone.txt", "link.txt", "folder", "not for us.txt"):
+        assert looks(name, "one.txt") == bytes(40) + before, name
+    (tmp_path / "one.txt").chmod(0o600)
+    assert looks("one.txt") == look("one.txt") != before

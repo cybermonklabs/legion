@@ -13,10 +13,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, c_char, c_int, c_ulong};
+use std::ffi::{CStr, OsStr, c_char, c_int, c_ulong};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -50,7 +51,7 @@ type LookAt = unsafe extern "C" fn(*const c_char, *mut i64) -> c_int;
 
 /// A short and even hash of numbers and names, which takes a tenth of the time of the usual one.
 #[derive(Default)]
-struct Quick(u64);
+pub struct Quick(u64);
 
 impl Quick {
     fn add(&mut self, part: u64) {
@@ -75,10 +76,11 @@ impl Hasher for Quick {
 }
 
 type Map<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
-type Set<K> = HashSet<K, BuildHasherDefault<Quick>>;
+pub type Set<K> = HashSet<K, BuildHasherDefault<Quick>>;
 
 /// The calls on the way to a place in the code, as numbers: for each the address of its code, that of the names of its
-/// module, and the instruction. Before them the thread, or 0 for one of a thread that was somewhere else meanwhile.
+/// module, and the instruction. Before them the thread, or 0 for one of a thread that was somewhere else meanwhile. The last
+/// one can be a call of `Table::outer`, with its own address and a 0: what is around that is no code of the stage.
 type Way = Box<[usize]>;
 
 /// A place in the code that is not known yet.
@@ -118,6 +120,8 @@ struct Table {
     holds: Vec<Py<PyAny>>,
     groups: Vec<Box<[u32]>>,
     numbers: Map<Box<[u32]>, u32>,
+    /// The calls in which the host began the stage. While they are here nothing else gets their addresses.
+    outer: Vec<Py<PyAny>>,
     next: u32,
     count: u32,
     way: Vec<usize>,
@@ -193,6 +197,44 @@ impl Table {
     }
 }
 
+/// How the regular file looks that is at this path itself. None where it cannot be read, as then an open fails.
+fn plain_look(path: &Path) -> Option<Look> {
+    let at = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|at| at.is_file())?;
+    // SAFETY: it takes nothing and cannot fail.
+    let right = if at.uid() == unsafe { geteuid() } {
+        0o400
+    } else {
+        0o004
+    };
+    if at.mode() & right == 0 {
+        return None;
+    }
+    let of = |seconds: i64, rest: i64| (seconds * 1_000_000_000 + rest) as u64;
+    Some([
+        at.ino(),
+        at.size(),
+        of(at.mtime(), at.mtime_nsec()),
+        of(at.ctime(), at.ctime_nsec()),
+        at.dev(),
+    ])
+}
+
+/// How the files `names` of `folder`, with a slash between two, look now, in the form of [`Reads::finish`]. Zeros for one that
+/// is no regular file itself or that this process may not read.
+#[pyfunction]
+pub fn looks_of<'py>(py: Python<'py>, folder: PathBuf, names: &str) -> Bound<'py, PyBytes> {
+    let looks: Vec<u8> = py.detach(|| {
+        names
+            .split('/')
+            .flat_map(|name| plain_look(&folder.join(name)).unwrap_or_default())
+            .flat_map(u64::to_le_bytes)
+            .collect()
+    });
+    PyBytes::new(py, &looks)
+}
+
 /// The directory and the name of a whole path; the directory is empty for what is at the top.
 fn folder_of(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
@@ -261,23 +303,27 @@ fn locked<T>(one: &Mutex<T>) -> MutexGuard<'_, T> {
     one.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Goes from `frame`, which it lets go of, outwards, and puts down where each call is.
+/// Goes from `frame`, which it lets go of, outwards, and puts down where each call is, as long as `puts` says so.
 ///
 /// # Safety
 ///
 /// The thread is attached, and `frame` is null or a frame that the caller owns.
 unsafe fn go_outwards(
     mut frame: *mut ffi::PyObject,
-    mut puts: impl FnMut(*mut ffi::PyObject, *mut ffi::PyObject, *mut ffi::PyObject),
+    mut puts: impl FnMut(*mut ffi::PyObject, *mut ffi::PyObject, *mut ffi::PyObject) -> bool,
 ) {
     while !frame.is_null() {
         // SAFETY: `frame` is one that this owns, and it has its code and its names as long as it is there.
         unsafe {
             let (code, names) = (PyFrame_GetCode(frame), PyFrame_GetGlobals(frame));
-            puts(frame, code, names);
+            let goes_on = puts(frame, code, names);
             ffi::Py_DECREF(code);
             ffi::Py_DECREF(names);
-            let back = PyFrame_GetBack(frame);
+            let back = if goes_on {
+                PyFrame_GetBack(frame)
+            } else {
+                std::ptr::null_mut()
+            };
             ffi::Py_DECREF(frame);
             frame = back;
         }
@@ -373,27 +419,8 @@ impl Reads {
                 .then(|| found.map(|one| one as u64));
         }
         // SAFETY: the name is Python's own text, with a zero at its end.
-        let name = std::ffi::OsStr::from_bytes(unsafe { CStr::from_ptr(name) }.to_bytes());
-        let at = std::fs::symlink_metadata(name)
-            .ok()
-            .filter(|at| at.is_file())?;
-        // SAFETY: it takes nothing and cannot fail.
-        let right = if at.uid() == unsafe { geteuid() } {
-            0o400
-        } else {
-            0o004
-        };
-        if at.mode() & right == 0 {
-            return None; // the open can fail
-        }
-        let of = |seconds: i64, rest: i64| (seconds * 1_000_000_000 + rest) as u64;
-        Some([
-            at.ino(),
-            at.size(),
-            of(at.mtime(), at.mtime_nsec()),
-            of(at.ctime(), at.ctime_nsec()),
-            at.dev(),
-        ])
+        let name = OsStr::from_bytes(unsafe { CStr::from_ptr(name) }.to_bytes());
+        plain_look(Path::new(name))
     }
 
     unsafe fn puts_down(
@@ -483,11 +510,14 @@ impl Reads {
         unsafe {
             ffi::Py_INCREF(frame);
             go_outwards(frame, |frame, code, names| {
-                way.extend([
-                    code as usize,
-                    names as usize,
-                    PyFrame_GetLasti(frame) as usize,
-                ])
+                let at = PyFrame_GetLasti(frame) as usize;
+                let is_outer = table.outer.iter().any(|one| one.as_ptr() == frame);
+                way.extend(if is_outer {
+                    [frame as usize, 0, at]
+                } else {
+                    [code as usize, names as usize, at]
+                });
+                !is_outer
             });
         }
         if let Some(known) = table.places.get(&*way) {
@@ -510,12 +540,28 @@ impl Reads {
                         [code, names].map(|of| Borrowed::from_ptr(py, of).to_owned().unbind()),
                     );
                     one.lines.push(PyFrame_GetLineNumber(frame));
+                    true
                 });
             }
             new.push(one);
         }
         table.way = way;
     }
+}
+
+/// The calls that this thread is in.
+fn outer(py: Python) -> Vec<Py<PyAny>> {
+    let mut found = Vec::new();
+    // SAFETY: the thread is attached, and a frame is there as long as `go_outwards` gives it.
+    unsafe {
+        let frame = PyEval_GetFrame();
+        ffi::Py_XINCREF(frame);
+        go_outwards(frame, |frame, _, _| {
+            found.push(Borrowed::from_ptr(py, frame).to_owned().unbind());
+            true
+        });
+    }
+    found
 }
 
 /// Lets Python ask for the new places while `f` runs, and for none afterwards.
@@ -546,9 +592,14 @@ impl Reads {
         })
     }
 
-    /// From now on, with nothing known. `look` is the address of the library's `watch_look`, 0 where there is none.
-    fn begins(&self, look: usize) {
-        let before = std::mem::take(&mut *locked(&self.table));
+    /// From now on, with nothing known, for a stage that the callers of this start. `look` is the address of the library's
+    /// `watch_look`, 0 where there is none.
+    fn begins(&self, py: Python, look: usize) {
+        let table = Table {
+            outer: outer(py),
+            ..Table::default()
+        };
+        let before = std::mem::replace(&mut *locked(&self.table), table);
         // SAFETY: the host gives the address of that function, and the library stays loaded.
         *locked(&self.look) =
             (look != 0).then(|| unsafe { std::mem::transmute::<usize, LookAt>(look) });
@@ -559,6 +610,8 @@ impl Reads {
     /// Nothing is put down from here on. What is here stays.
     fn stops(&self) {
         self.is_on.store(false, Ordering::Relaxed);
+        let outer = std::mem::take(&mut locked(&self.table).outer);
+        drop(outer); // with what the calls of the host have
     }
 
     /// What is here, in a table of its own. Nothing is here afterwards.

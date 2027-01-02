@@ -4091,7 +4091,8 @@ OUT int watch_look(const char *path, long *look) {
     struct stat s;
     looked_at = 0;
     if (K4(SYS_newfstatat, AT_FDCWD, path, &s, AT_SYMLINK_NOFOLLOW) || !S_ISREG(s.st_mode)) return 0;
-    if (!(s.st_mode & (s.st_uid == (uid_t)K0(SYS_geteuid) ? S_IRUSR : S_IROTH))) return 0;
+    const unsigned all = S_IRUSR | S_IROTH;
+    if ((s.st_mode & all) != all && !(s.st_mode & (s.st_uid == (uid_t)K0(SYS_geteuid) ? S_IRUSR : S_IROTH))) return 0;
     look[0] = (long)s.st_ino, look[1] = s.st_size, look[2] = nanoseconds(s.st_mtim), look[3] = nanoseconds(s.st_ctim), look[4] = (long)s.st_dev;
     looked_at = name_of(AT_FDCWD, path, strnlen(path, PATH_MAX));
     return 1;

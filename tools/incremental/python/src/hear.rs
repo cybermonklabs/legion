@@ -5,7 +5,7 @@
 //! of the event first, and only for one that was asked for does it call into Python. With a table of [`Reads`] it does not
 //! call for a file that is put down there.
 
-use crate::reads::{self, Reads};
+use crate::reads::{self, Reads, Set};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use std::collections::HashSet;
@@ -13,7 +13,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 
 /// Whom to call, for which events. Python takes no hook away, so none of these is ever dropped.
 struct Hook {
-    events: HashSet<Vec<u8>>,
+    events: Set<Box<[u8]>>,
     hears: Py<PyAny>,
     reads: Option<Py<Reads>>,
     /// Python calls a hook in C for each interpreter of the process, and what one of them has is not for another one.
@@ -43,7 +43,7 @@ pub fn hear_events(
     reads: Option<Py<Reads>>,
 ) -> PyResult<()> {
     let hook = Box::new(Hook {
-        events: events.into_iter().map(String::into_bytes).collect(),
+        events: events.into_iter().map(|one| one.into_bytes().into()).collect(),
         hears,
         reads,
         // SAFETY: this thread is attached to its interpreter, as `py` shows.
