@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	cryptorand "crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cipherclient"
