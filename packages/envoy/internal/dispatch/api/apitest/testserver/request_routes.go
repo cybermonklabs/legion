@@ -105,8 +105,8 @@ func RoutesOnRequests(t *testing.T, database *store.Store, served *api.ServerFor
 func WatchedRoutesOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, roles *atomic.Pointer[storetest.RequestRoles], names ...string) http.Handler {
 	t.Helper()
 	deps := served.Deps
-	requests := storetest.Request(t, database)
-	deps.Store, deps.Requests = requests, requests
+	deps.Store = storetest.Request(t, database)
+	deps.Requests = deps.Store
 	return routesUnderViewer(t, served, DirectServer(deps), nil, roles, func(route core.ApiRoute) bool {
 		return slices.Contains(names, route.Method+" "+route.Pattern)
 	})

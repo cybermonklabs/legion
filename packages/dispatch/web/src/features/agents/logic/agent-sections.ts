@@ -1,4 +1,4 @@
-import type { Agent } from "../../../api/types";
+import type { Agent } from "@legion/contracts";
 import { type MachineSummary, machineList } from "../../machines/machine-model";
 import { sessionMachine } from "../../refs/session-machine";
 import { AGENT_GROUPS, type AgentGroup } from "../agent-groups";
