@@ -1,0 +1,16 @@
+Fault: a GitHub approval at the new head stands in place of the return, so the planned passes of H keep standing for the review step at the new head
+Expect: after an implementer push and two GitHub approvals the head is .* and the original receipts .* still stand; want each stale
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+index d5ff0ff56a73..5278310243f2 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+@@ -85,4 +85,9 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
+ 	}
+ 	for _, c := range candidates {
++		var approved bool
++		if err := g.S.Deps.Store.Pool.QueryRow(ctx, `select exists (select from pull_request_reviews
++			where repo = $1 and number = $2 and commit_sha = $3 and state = 'APPROVED')`, c.repo, c.number, c.head).Scan(&approved); err != nil || approved {
++			continue
++		}
+ 		producer := uncarriedTaskProducer(w, c.repo, c.number, c.head)
+ 		if producer == nil {
