@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -325,8 +326,23 @@ func TestAnEndedServiceGetsNothingWhileItsRowIsHeld(t *testing.T) {
 			if _, err := conn.Exec(ctx, `select from enrollments where id = $1 for share`, ending.id); err != nil {
 				t.Fatal(err)
 			}
+			renewed := make(chan error, 1)
+			go func() {
+				_, err := ts.deps.Enroll.Renew(ctx, ending.id, "")
+				renewed <- err
+			}()
+			testwait.UntilBeforeAnswer(t, "it waits for the row with the lock of the end", "the renewal", renewed, func() ([]int32, bool) {
+				waiting := storetest.LockWaitersBehind(t, ts.Store.Pool, conn.PgConn().PID())
+				return waiting, len(waiting) == 1
+			})
 			end.Reason, end.By = "its token leaked", holdOperatorAccount
-			if _, err := ts.deps.Enroll.EndService(ctx, end); !errors.Is(err, context.DeadlineExceeded) {
+			ends := func() error {
+				limited, cancel := context.WithTimeout(ctx, 4*time.Second)
+				defer cancel()
+				_, err := ts.deps.Enroll.EndService(limited, end)
+				return err
+			}
+			if err := ends(); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("the end whose row somebody holds answered %v; want it to run out of time", err)
 			}
 			if got, want := gets(ending), [2]string{"401 PROOF_INVALID", "401 PROOF_INVALID"}; got != want {
@@ -340,6 +356,18 @@ func TestAnEndedServiceGetsNothingWhileItsRowIsHeld(t *testing.T) {
 			}
 			if left := passwords(staying); left != 1 {
 				t.Errorf("a pod that goes on has %d airlock passwords, want 1", left)
+			}
+			if _, err := conn.Exec(ctx, `rollback`); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the renewal that was let in", renewed); err != nil {
+				t.Logf("the renewal that was let in = %v", err)
+			}
+			if err := ends(); err != nil {
+				t.Errorf("the same end once the row is free = %v", err)
+			}
+			if got, want := gets(ending), [2]string{"401 PROOF_INVALID", "401 PROOF_INVALID"}; got != want {
+				t.Errorf("after a renewal that was let in the values and a new request = %q, want %q", got, want)
 			}
 		})
 	}

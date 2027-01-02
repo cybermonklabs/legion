@@ -144,6 +144,7 @@ func TestAnEndAndARightWaitForEachOther(t *testing.T) {
 			t.Parallel()
 			s := fixture(t)
 			ending := begin(t, s)
+			require.NoError(t, serviceends.LockEnd(t.Context(), ending, row.kind, row.record))
 			_, err := serviceends.StoreEnd(t.Context(), ending, end(row.kind, row.record, "its token leaked"))
 			require.NoError(t, err)
 
@@ -157,8 +158,7 @@ func TestAnEndAndARightWaitForEachOther(t *testing.T) {
 				serviceends.Origin{Pod: otherPod, Account: podsAccount}, serviceends.Origin{Account: otherAccount}), "an end holds up another pod or account")
 			beside := beginWithoutWaiting(t, s)
 			if row.kind == serviceends.KindPod {
-				_, err = serviceends.StoreEnd(t.Context(), beside, end(serviceends.KindPod, "zz-the-last-lock", "its token leaked"))
-				require.NoError(t, err, "a right that waits for its first lock holds a later one")
+				require.NoError(t, serviceends.LockEnd(t.Context(), beside, serviceends.KindPod, "zz-the-last-lock"), "a right that waits for its first lock holds a later one")
 			}
 			require.NoError(t, beside.Rollback(t.Context()))
 
@@ -174,20 +174,14 @@ func TestAnEndAndARightWaitForEachOther(t *testing.T) {
 			require.NoError(t, serviceends.Admit(t.Context(), beside, row.origin), "one right waits for another of the same pod or account")
 			require.NoError(t, beside.Commit(t.Context()))
 
+			_, err := serviceends.StoreEnd(t.Context(), beginWithoutWaiting(t, s), end(row.kind, row.record, "its token leaked"))
+			require.NoError(t, err, "a right that is being written keeps the end from being stored")
 			ending := begin(t, s)
-			var at time.Time
-			stored := make(chan error, 1)
-			go func() {
-				var err error
-				at, err = serviceends.StoreEnd(testwait.Context(t), ending, end(row.kind, row.record, "its token leaked"))
-				stored <- err
-			}()
-			awaitBehind(t, s, writing, "the end", stored)
-			var written time.Time
-			require.NoError(t, writing.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&written))
+			locked := make(chan error, 1)
+			go func() { locked <- serviceends.LockEnd(testwait.Context(t), ending, row.kind, row.record) }()
+			awaitBehind(t, s, writing, "the end", locked)
 			require.NoError(t, writing.Commit(t.Context()))
-			require.NoError(t, testwait.Receive(t, "the end that waited for the right", stored))
-			require.False(t, at.Before(written), "the end counts from %s, before the right that it waited for was written at %s", at, written)
+			require.NoError(t, testwait.Receive(t, "the end that waited for the right", locked))
 		})
 	}
 }

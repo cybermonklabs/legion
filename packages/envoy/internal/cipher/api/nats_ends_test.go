@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -15,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -162,6 +167,68 @@ func TestAnEndWhereNothingIsCutStandsAtTheRoutesAlone(t *testing.T) {
 	if stored := rig.count(`select count(*) from nats_ended where record = $1`, endedPodUID); stored != 1 {
 		t.Errorf("%d ends are stored for the hub once the cut is on, want 1", stored)
 	}
+}
+
+func TestAnEndIsStoredWhileItsPodKeepsEachConnectionWaiting(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	rig := newEndsRig(t)
+	pod := uuid.New()
+	if _, err := rig.pool.Exec(ctx, `with login as (insert into launcher_credentials (id, service, host, key_thumbprint, public_jwk, expires_at)
+			values ($1, 'example-fleet', 'example-host', 'example-login-key', '{}', now() + interval '1 hour') returning id)
+		insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at)
+			select $1, 'pod', $2, 'example-pod-key', id, now() + interval '1 hour' from login`, pod, endedPodUID); err != nil {
+		t.Fatal(err)
+	}
+	connect := func() *pgx.Conn {
+		conn, err := pgx.ConnectConfig(ctx, rig.pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	reader, holder := connect(), connect()
+	if _, err := holder.Exec(ctx, `begin`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `select from enrollments where id = $1 for share`, pod); err != nil {
+		t.Fatal(err)
+	}
+	connections := int(rig.pool.Config().MaxConns)
+	renewed := make(chan error, connections)
+	for range connections {
+		go func() {
+			_, err := rig.deps.Enroll.Renew(ctx, pod.String(), "")
+			renewed <- err
+		}()
+	}
+	testwait.UntilBeforeAnswer(t, "each connection of the pool waits for the pod's row", "a renewal", renewed, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, reader, holder.PgConn().PID())
+		return waiting, len(waiting) == connections
+	})
+	end := func() holdAnswer {
+		return rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{"pod_uid": endedPodUID, "reason": "its token leaked"})
+	}
+	if got := end(); got.status != http.StatusServiceUnavailable || got.str("code") != "DATABASE_UNAVAILABLE" {
+		t.Errorf("the end while its pod keeps each connection waiting = %d %s, want 503 DATABASE_UNAVAILABLE", got.status, got.body)
+	}
+	var atTheRoutes, atTheHub int
+	if err := reader.QueryRow(ctx, `select (select count(*) from service_ends), (select count(*) from nats_ended)`).Scan(&atTheRoutes, &atTheHub); err != nil {
+		t.Fatal(err)
+	}
+	if atTheRoutes != 1 || atTheHub != 1 {
+		t.Errorf("%d ends are stored for the routes and %d for the hub, want 1 for each", atTheRoutes, atTheHub)
+	}
+	if _, err := holder.Exec(ctx, `rollback`); err != nil {
+		t.Fatal(err)
+	}
+	for range connections {
+		if err := testwait.Receive(t, "a renewal that was let in", renewed); err != nil {
+			t.Logf("a renewal that was let in = %v", err)
+		}
+	}
+	end().require(t, "the same end once the row is free", http.StatusOK, "")
 }
 
 func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {

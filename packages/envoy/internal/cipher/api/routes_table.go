@@ -1130,7 +1130,7 @@ func routes() []apiRoute {
 		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request. A
 		// broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
 		// operator sends the request again once it cuts them, for an account only within two hours.
-		{http.MethodPost, "/v1/nats/ends", operatorAuth((*server).endNATSService)},
+		{http.MethodPost, natsEndsRoute, operatorAuth((*server).endNATSService)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id
 		// (link), what the session's program last said that it can run, both paths for an actor, and

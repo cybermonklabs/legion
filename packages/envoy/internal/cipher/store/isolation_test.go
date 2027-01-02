@@ -75,6 +75,11 @@ func TestABrokerConnectionRunsAtReadCommittedOnARepeatableReadDatabase(t *testin
 	}
 	t.Cleanup(func() { listener.Close(context.Background()) })
 	read("the listener connection", "read committed", listener.QueryRow)
+	aside, err := st.Aside()
+	if err != nil {
+		t.Fatalf("open the pool beside the broker's: %v", err)
+	}
+	read("the pool beside the broker's", "read committed", aside.QueryRow)
 
 	reused, err := st.Pool.Acquire(ctx)
 	if err != nil {
