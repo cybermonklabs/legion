@@ -126,10 +126,11 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 		p.agentRegistry, p.agentRuns = registry, runs
 		p.agentRuns.limits = callLimits(cfg)
 		p.agentProgramRole = func(role claim.Role) bool {
-			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
+			return cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
 		}
 		if len(cfg.ACPRoles) > 0 {
-			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
+			log.Info("taskway: the launcher runs the program of these roles; an issue role's agent reads its task from Dispatch, and the controller's reads none",
+				"roles", cfg.ACPRoles)
 		}
 	}
 	if p.setAgentRuns != nil {
