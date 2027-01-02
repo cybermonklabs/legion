@@ -157,9 +157,19 @@ func TestTheActorsRuntimeRefusesProviderKeys(t *testing.T) {
 // the same file with the key, under the same worker_backends, which loads.
 func TestTheActorsModelRoutesFileIsRequiredOfEveryProject(t *testing.T) {
 	t.Parallel()
+	// Claude Code runs only the phase workers (runtime.Backends): the architect and the controller,
+	// which claim.RolesByCommand also holds, are not among its roles.
 	var entries []string
-	for _, role := range claim.RolesByCommand {
+	for _, role := range runtime.Backends[runtime.BackendClaude].Roles {
 		entries = append(entries, string(role)+": claude")
+	}
+	if len(entries) == 0 {
+		t.Fatal("runtime.Backends names no role that Claude Code runs, so the control would put no worker on it")
+	}
+	for _, role := range claim.Roles {
+		if role != claim.RoleArchitect && !runtime.Backends[runtime.BackendClaude].Runs(role) {
+			t.Fatalf("Claude Code does not run the %s, so the control would not put every phase worker on it", role)
+		}
 	}
 	claudeWorkers := "worker_backends: {" + strings.Join(entries, ", ") + "}\n"
 	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+claudeWorkers), noEnv)
