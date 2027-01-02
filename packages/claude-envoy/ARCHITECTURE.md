@@ -640,7 +640,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A prompt that leaves no line a second time stays open until the process ends: another plugin can change a prompt's words, and each repeat would show them once more (`goesBackUnseen`).
   A row that goes back although a quote or an earlier line of it can stand comes with the line too (`mayStand`).
   A message that a Stop has ended does not come back in this way, and a command is not sent again.
-  A Codex session saves a `hand-over` for a side question only, because the records of its takes decide about each card.
+  A Codex session saves a `hand-over` only for a side question and for a message that a Stop could not take back, because the records of its takes decide about each other message.
   A comparison of a row with a message's words leaves the line out (`spokenWords` in `src/taken-lines.ts`), because Claude Code can still hold the copy without it.
 
 - Claude Code answers no side question while a hook still checks a prompt.

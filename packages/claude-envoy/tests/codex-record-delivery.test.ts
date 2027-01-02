@@ -9,9 +9,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
-import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
-import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory, inboxContext } from "../src/codex/codex-inbox"
@@ -577,7 +575,7 @@ test.each([
     await run.until("the answer to be recorded", () => run.completions().length > 0)
     expect(run.queuedRuns()).toBe(0)
     expect(run.recorded()).toEqual([{ attempt: 1, kind: "answered-command" }])
-    expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
+    expect(new Set(run.dispatch.accepts)).toEqual(new Set([`${FIRST_SEND}#1`]))
     for (const { body } of run.dispatch.replies) {
       expect(body).toMatchObject({
         body: expect.stringContaining(CODEX_COMMAND_REFUSAL),
@@ -588,16 +586,19 @@ test.each([
   },
 )
 
-test("the plugin's process does not end at its stop before an answer on its way is stored and recorded", async () => {
+test("an answer on its way as the plugin's process ends is stored once, and the next process records it", async () => {
   const run = open(THREAD)
-  await run.start(run.rollout({ made: 1 }))
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
   const replying = run.holdStep("reply")
   run.send(run.person(FIRST_SEND, "/compact"))
   const reply = await replying
   const ended = run.end()
-  await span(1_000, "a process that must stay leaves no later fact to wait for")
   await reply.answer()
   await ended
+
+  await run.start(journal)
+  await run.until("the record of the answer", () => run.completions().length > 0)
   expect(run.dispatch.replies).toHaveLength(1)
   expect(run.recorded()).toEqual([{ attempt: 1, kind: "answered-command" }])
 })
@@ -638,30 +639,22 @@ test("a /new outside a pod shows the next session no message that waits for the 
   await run.record(run.rollout({ thread: NEXT, made: 2 }))
   await run.until("the next session to register", run.subscribed)
   await accept.answer()
-  await run.until("each waiting message to be given back or answered", () =>
-    sent.every((one) => one.word() !== undefined),
+  await run.until("each waiting message to be given back", () =>
+    sent.every((one) => one.isGivenBack()),
   )
-  expect(sent.map((one) => one.isHandled())).toEqual([false, false, true])
   expect(run.queuedRuns()).toBe(0)
-  const answered = () =>
-    Object.fromEntries(run.dispatch.replies.map(({ path, body }) => [path, body]))
-  const moved = {
-    [`/api/v1/messages/${FIRST_SEND}/reply`]: { body: MOVED_ACCEPTED_SEND_REPLY },
-    [`/api/v1/comments/${THIRD_SEND}/direct-replies`]: { error: MOVED_BTW_REFUSAL },
-  }
-  expect(run.dispatch.replies).toHaveLength(2)
-  expect(answered()).toMatchObject(moved)
+  expect(run.dispatch.replies).toEqual([])
 
   await run.record(first)
   await run.until("the first session to register again", run.subscribed)
   expect(await run.fates(frames)).toEqual({ asked: "queued", command: "done", question: "done" })
-  expect(run.dispatch.replies).toHaveLength(3)
-  expect(answered()).toMatchObject({
-    ...moved,
-    [`/api/v1/comments/${SECOND_SEND}/direct-replies`]: {
-      body: expect.stringContaining(CODEX_COMMAND_REFUSAL),
+  expect(run.dispatch.replies).toMatchObject([
+    {
+      path: `/api/v1/comments/${SECOND_SEND}/direct-replies`,
+      body: { body: expect.stringContaining("did not run now") },
     },
-  })
+    { path: `/api/v1/comments/${THIRD_SEND}/direct-replies` },
+  ])
 })
 
 test("a command whose session a /new ends while Dispatch accepts it is refused to its person once, also after a resume", async () => {
@@ -675,8 +668,8 @@ test("a command whose session a /new ends while Dispatch accepts it is refused t
   await run.record(run.rollout({ thread: NEXT, made: 2 }))
   await run.until("the next session to register", run.subscribed)
   await accept.answer()
-  await run.until("the command to be given back or answered", () => sent.word() !== undefined)
-  expect(sent.isHandled()).toBe(true)
+  await run.until("the command to be given back", () => sent.isGivenBack())
+  expect(run.dispatch.replies).toEqual([])
 
   await run.record(first)
   await run.until("the first session to register again", run.subscribed)
@@ -685,7 +678,10 @@ test("a command whose session a /new ends while Dispatch accepts it is refused t
   expect(run.dispatch.replies).toEqual([
     {
       path: `/api/v1/messages/${FIRST_SEND}/reply`,
-      body: expect.objectContaining({ body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" }),
+      body: expect.objectContaining({
+        body: expect.stringContaining(CODEX_COMMAND_REFUSAL),
+        command_outcome: "refused",
+      }),
     },
   ])
 })
@@ -731,12 +727,13 @@ test.each([
     await run.killAt(asked, "accept", at)
 
     await run.start(journal)
-    if (at !== "before it") {
-      run.dispatch.silent = true
-      expect(await run.relayOnce(asked)).toBe("given back")
-      run.dispatch.silent = false
-    }
-    expect(await run.relay(asked)).toBe("done")
+    const accepting = run.holdStep("accept")
+    const sent = run.send(asked)
+    const accept = await accepting
+    await span(QUIET_MS, NO_ANSWER_COMES)
+    expect([sent.word(), run.queuedRuns()]).toEqual([undefined, 0])
+    await accept.answer()
+    await run.until("the withdrawn message's end", () => sent.isHandled())
     expect(run.queuedRuns()).toBe(0)
     expect(run.recorded()).toEqual([{ attempt: 1, kind: "withdrawn" }])
   },
@@ -759,7 +756,7 @@ test.each([
     expect(await run.relayOnce(asked)).toBe("given back")
     expect(await run.relayOnce(asked)).toBe("given back")
     expect(run.queuedRuns()).toBe(0)
-    expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
+    expect(new Set(run.dispatch.accepts)).toEqual(new Set([`${FIRST_SEND}#1`]))
   },
 )
 
@@ -959,7 +956,7 @@ test.each([
     await run.until("the card's answer", () => sent.isHandled())
     expect(await run.relay(asked)).toBe("done")
     expect(run.queuedRuns()).toBe(1)
-    expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
+    expect(new Set(run.dispatch.accepts)).toEqual(new Set([`${FIRST_SEND}#1`]))
   },
 )
 

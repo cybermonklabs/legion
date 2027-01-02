@@ -43,14 +43,14 @@ function createCodexMailHarness(
   const { runtime } = host
   const waits = new Map<HandledIdentity, AbortController>()
 
-  const takeOut = async (identity: HandledIdentity): Promise<TakenBack> => {
+  const takeOut = async (identity: HandledIdentity, forStop: boolean): Promise<TakenBack> => {
     const cameLate = (): void =>
       waits.get(identity)?.abort(new StartupDeferral("Codex gave this message back late"))
     if (await delivery.takeBack(identity)) return "taken"
     if (await takeFromQueue(identity, cameLate).catch(() => false)) return "taken"
     const row = await runtime.find(identity).catch(() => undefined)
     if (row !== undefined) return "seen"
-    await runtime.append([runtime.record("hand-over", { identity })])
+    if (forStop) await runtime.append([runtime.record("hand-over", { identity })])
     return "not-known"
   }
 
@@ -73,8 +73,8 @@ function createCodexMailHarness(
           wait.abort()
         }
       },
-      () => {
-        word = takeOut(identity)
+      (forStop) => {
+        word = takeOut(identity, forStop)
         return word
       },
     )
