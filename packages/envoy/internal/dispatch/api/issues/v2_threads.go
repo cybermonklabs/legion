@@ -1,9 +1,9 @@
 package issues
 
 import (
-	wirelegion "github.com/sjawhar/envoy/dispatchwire/legion"
 	"context"
 	"fmt"
+	wirelegion "github.com/sjawhar/envoy/dispatchwire/legion"
 	"net/http"
 	"slices"
 

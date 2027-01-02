@@ -1,8 +1,8 @@
 package displaymodel
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type ArtifactApprovalWithTree = wiredoc.ArtifactApprovalWithTree[model.Actor, model.AskApprovalDocument, DisplayTree]

@@ -7,8 +7,8 @@
 package wirekit
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type RouteShape struct {

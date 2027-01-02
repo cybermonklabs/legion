@@ -1,11 +1,11 @@
 package documents
 
 import (
-	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 
 	"net/http"
 	"slices"

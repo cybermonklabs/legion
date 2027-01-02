@@ -1,10 +1,10 @@
 package documents
 
 import (
-	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 	"cmp"
 	"context"
 	"errors"
+	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 	"net/http"
 	"slices"
 
