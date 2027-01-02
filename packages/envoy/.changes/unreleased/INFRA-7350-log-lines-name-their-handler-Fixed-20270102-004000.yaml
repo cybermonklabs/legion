@@ -1,13 +1,11 @@
 kind: Fixed
 body: |-
-  Three log lines of Dispatch's server are put right:
+  Two log lines of Dispatch's server are put right:
 
   - The line of a request body whose read failed names the file and line of the handler that read it,
     where it named `body_drain.go` for every handler.
   - The line of a Stop whose withdrawn messages were not kept for a retry names the fault by its types
     and its PostgreSQL code, and no longer holds PostgreSQL's own message.
-  - A `check_in` of the wrong JSON type in `PATCH /api/v2/issues/{key}` no longer makes the server log
-    that its route does not declare `INVALID_JSON`. The answer, a 400, stays.
 time: 2027-01-02T00:40:00Z
 custom:
     Issue: INFRA-7350

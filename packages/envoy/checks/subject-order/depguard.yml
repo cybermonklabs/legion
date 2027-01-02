@@ -131,8 +131,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "platform stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals$", desc: "platform stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals/", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "platform stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "platform stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "platform stands below search"}
@@ -309,8 +307,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "access stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals$", desc: "access stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals/", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "access stands below search"}
@@ -460,7 +456,6 @@ linters:
             - "**/internal/dispatch/githubapp/**"
             - "**/internal/dispatch/githuboauth/**"
             - "**/internal/dispatch/githubreads/**"
-            - "**/internal/dispatch/joblogrefusals/**"
             - "**/internal/dispatch/githubauthority/**_test.go"
           # architecture/notes is platform's, though it stands in the folder of a subject above.
           allow:
@@ -2481,7 +2476,6 @@ linters:
             - "!**/internal/dispatch/githubapp/**"
             - "!**/internal/dispatch/githuboauth/**"
             - "!**/internal/dispatch/githubreads/**"
-            - "!**/internal/dispatch/joblogrefusals/**"
             - "!**/internal/dispatch/upkeep/**"
             - "!**/internal/dispatch/agreements/**"
             - "!**/internal/dispatch/inbox/threads/**"
@@ -2520,6 +2514,8 @@ linters:
             - "!**/internal/dispatch/api/apitest/*.go"
             - "!**/internal/dispatch/api/apitest/issuestatetest/*.go"
             - "!**/internal/dispatch/api/apitest/issuestest/*.go"
+            - "!**/internal/dispatch/api/apitest/locksteps/*.go"
+            - "!**/internal/dispatch/api/apitest/routedrives/*.go"
             - "!**/internal/dispatch/api/apitest/testserver/*.go"
             - "!**/internal/dispatch/api/asks/*.go"
             - "!**/internal/dispatch/api/checkins/*.go"
@@ -2649,8 +2645,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "a package of no subject stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals$", desc: "a package of no subject stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "a package of no subject stands below search"}
