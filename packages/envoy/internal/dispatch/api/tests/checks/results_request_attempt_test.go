@@ -5,6 +5,7 @@ package checks_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -118,7 +119,7 @@ func TestAnAttemptsNumberCountsTheAttemptsRecordedOnTheSameIssue(t *testing.T) {
 	responses := make([]*httptest.ResponseRecorder, writers)
 	var sent sync.WaitGroup
 	for writer := range writers {
-		sent.Go(func() { responses[writer] = testserver.RecordResult(t, handler, parent, body) })
+		sent.Go(func() { responses[writer] = testserver.RecordResult(t, handler, parent, maps.Clone(body)) })
 	}
 	sent.Wait()
 	var got, want []string
