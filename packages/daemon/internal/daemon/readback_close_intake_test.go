@@ -17,6 +17,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -69,8 +70,12 @@ func (f *composedOutside) observeReadbackClose(eventID string, afterCheck int, r
 	if err != nil {
 		t.Fatalf("open the verified Close notification stream: %v", err)
 	}
-	subject := dispatchSubject(issue, "issue.closed")
+	forms := []string{
+		"notifications.dispatch.issue." + claim.ProjectOfKey(issue) + "." + issue + ".issue.closed",
+		dispatchSubject(issue, "issue.closed"),
+	}
 	factID := "dispatch-" + eventID
+	var subject string
 	var raw *jetstream.RawStreamMsg
 	var envelope struct {
 		EventID       string `json:"event_id"`
@@ -79,13 +84,16 @@ func (f *composedOutside) observeReadbackClose(eventID string, afterCheck int, r
 		Topic         string `json:"topic"`
 		Payload       string `json:"payload"`
 	}
-	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the verified Close's original notification in JetStream", func() bool {
-		message, err := stream.GetLastMsgForSubject(ctx, subject)
-		if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != factID {
-			return false
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, fmt.Sprintf("the verified Close's original notification in JetStream on %v", forms), func() bool {
+		for _, form := range forms {
+			message, err := stream.GetLastMsgForSubject(ctx, form)
+			if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != factID {
+				continue
+			}
+			subject, raw = form, message
+			return true
 		}
-		raw = message
-		return true
+		return false
 	})
 	var stored scratchEvent
 	for _, event := range scratchEventsOf(t, f.board.base, issue) {
@@ -191,6 +199,9 @@ func (f *composedOutside) observeReadbackClose(eventID string, afterCheck int, r
 	})
 	if !originalExactRead {
 		t.Errorf("verified Close %s was acknowledged without a successful GET %s", factID, exactRoute)
+	}
+	if !processedBefore {
+		t.Errorf("verified Close %s was acknowledged with no processed_events receipt, want the close applied once and recorded", factID)
 	}
 	if len(duplicateReads) != 0 || len(duplicateLegacyReads) != 0 || len(duplicateCloses) != 0 || processedBefore != processedAfter || !unchanged {
 		t.Errorf("duplicate verified Close %s caused %d current and %d v1 event-ID reads, %d Close requests, processed receipt %t to %t, close state unchanged=%t",
