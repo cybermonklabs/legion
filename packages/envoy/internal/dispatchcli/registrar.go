@@ -26,6 +26,11 @@ func (r *registrar) commandTools(parent, cmd *cobra.Command, command Command) (t
 		panic("dispatch: no declaration for " + command.Tool)
 	}
 	path := append(strings.Fields(parent.CommandPath())[1:], cmd.Name())
+	for _, form := range decl.Commands {
+		if slices.Equal(form.Path, path) {
+			decl.Right = decl.RightOf(form)
+		}
+	}
 	var targets []toolTarget
 	for _, candidate := range r.catalogue {
 		if candidate.Tool == decl.Tool {

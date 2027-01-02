@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clitest"
+	"github.com/sjawhar/envoy/dispatchwire/tools"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/cmdtest"
 )
 
@@ -117,6 +120,40 @@ func TestReadFileContentComesLast(t *testing.T) {
 			got, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(got, []byte(body)) {
 				t.Fatalf("download = %q (%v), want exact file content", got, err)
+			}
+		})
+	}
+}
+
+func TestReadOutputDashWritesOnlyContent(t *testing.T) {
+	const path = "/api/v2/artifacts/" + readTestArtifact
+	for _, tc := range []struct {
+		name, row, body string
+	}{
+		{"document", `{"id":"` + readTestArtifact + `","kind":"doc","markdown":"# A title\r\nLast line","version_count":4,"retired":true}`, "# A title\r\nLast line"},
+		{"uploaded file", `{"id":"` + readTestArtifact + `","kind":"file","latest_version":2,"name":"raw.bin","version_count":2}`, "\x00\xffraw\r\n\x80"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			t.Chdir(work)
+			server, err := clitest.NewFakeServer("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = server.Close() })
+			server.Route(http.MethodGet, "/api/v2/openapi", clitest.FakeAnswer{Status: http.StatusNotFound})
+			server.Route(http.MethodGet, path, clitest.FakeAnswer{Body: []byte(tc.row)})
+			server.Route(http.MethodGet, path+"/references", clitest.FakeAnswer{Body: []byte(`{"items":[],"total":0}`)})
+			server.Route(http.MethodGet, path+"/versions/2", clitest.FakeAnswer{Body: []byte(tc.body), Headers: http.Header{"Content-Type": {"application/octet-stream"}}})
+			env := map[string]string{"DISPATCH_URL": server.Endpoint, "DISPATCH_STATE_DIR": filepath.Join(work, "state"), "DISPATCH_TOKEN": "read-test"}
+			var stdout, stderr bytes.Buffer
+			stdio := dispatchcli.Stdio{Stdout: &stdout, Stderr: &stderr}
+			code := dispatchcli.Main([]string{"read", readTestArtifact, "--output", "-"}, func(name string) string { return env[name] }, stdio, tools.All(), Add)
+			if code != 0 || stderr.Len() != 0 || stdout.String() != tc.body {
+				t.Errorf("read exited %d, stdout = %q, stderr = %q, want only %q", code, stdout.String(), stderr.String(), tc.body)
+			}
+			if _, err := os.Stat(filepath.Join(work, "-")); !os.IsNotExist(err) {
+				t.Errorf("read --output - created a file named - or its absence could not be checked: %v", err)
 			}
 		})
 	}
