@@ -542,7 +542,7 @@ describe("dispatch priorities", () => {
 
     const line = stdout.split("\n").find((each) => each.startsWith("- DSP-9 "));
     expect(line).toContain(
-      ` · claimed by Running ses-holder since ${at} · liveness unknown (Envoy can't tell right now whether it is running, so no other agent can take the claim; try again in a few minutes) · `
+      ` · claimed by Running ses-holder since ${at} · liveness unknown (Envoy can't tell right now whether it is running, so the claim may not be free; try again in a few minutes) · `
     );
     expect(line).not.toContain("takeable at");
   });

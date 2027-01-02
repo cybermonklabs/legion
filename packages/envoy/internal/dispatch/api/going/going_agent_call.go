@@ -235,6 +235,10 @@ func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCall
 			if answer.Status != http.StatusOK || answer.Cut {
 				return answer, nil
 			}
+			// A page leaves absence_unknown out where it is false, so one page's true holds for the rest of the list.
+			if page.Get("offset") == "0" {
+				said.AbsenceUnknown = false
+			}
 			return answer, json.Unmarshal(answer.Body, &said)
 		})
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
