@@ -146,7 +146,7 @@ func (d *decider) noCarry(what, commit string) string {
 		return fmt.Sprintf("%s is at %s, not at %s", what, short(commit), d.head10())
 	case answer.Unread != "":
 		detail := fmt.Sprintf("the carry of %s from %s to %s is unread: %s", what, short(commit), d.head10(), answer.Unread)
-		if answer.Retry && d.decision.Retry == "" {
+		if d.decision.Retry == "" {
 			d.decision.Retry = detail
 		}
 		return detail
