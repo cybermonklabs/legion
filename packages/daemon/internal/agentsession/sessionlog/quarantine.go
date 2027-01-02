@@ -153,7 +153,7 @@ func (l *PG) recordUncleanLease(ctx context.Context, tx pg.Tx, sid uuid.UUID, ep
 	}
 	// Expiry fences the build but cannot prove the holder died. A live holder can still
 	// retract this charge. Only confirmed session faults stop tools and notify parents.
-	if _, err := tx.Exec(ctx, pg.Write(`update sessions set quarantined = true, quarantined_at = clock_timestamp(),
+	if _, err := tx.Exec(ctx, pg.Write(`update sessions set
  lease_owner = null, lease_build = null, lease_expires_at = clock_timestamp() where id = $1 and lease_epoch = $2`, sid, epoch)); err != nil {
 		return false, err
 	}
@@ -174,7 +174,9 @@ func (l *PG) ForgetLostLease(ctx context.Context, sid uuid.UUID, epoch int64) er
 			fault_count = case when lease_epoch <> $2 and fault_epoch is distinct from lease_epoch and fault_count = fault_charged_count then fault_count - 1 else fault_count end,
 			fault_charged_epoch = case when lease_epoch = $2 then fault_charged_epoch end
 			where id = $1 and (lease_epoch = $2 or (fault_charged_epoch = $2
-				and (fault_builds -> $3::text ->> 'charged_epoch')::bigint = $2
+				and ((fault_builds -> $3::text ->> 'charged_epoch')::bigint = $2
+                    or not exists (select 1 from jsonb_each(fault_builds) as b
+                        where (b.value ->> 'charged_epoch')::bigint = $2))
 				and (fault_builds -> $3::text ->> 'crashes')::int = fault_charged_count))`, sid, epoch, l.revision, sessionCrashLimit))
 		if err == nil && tag.RowsAffected() > 0 {
 			return notifySessionState(ctx, tx, sid)
