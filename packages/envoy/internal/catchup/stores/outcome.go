@@ -89,6 +89,10 @@ func LogFull(err error) bool {
 		(refused.Description == "maximum bytes exceeded" || refused.Description == "maximum messages exceeded")
 }
 
+// NumberRefused reports whether err is the server's own refusal of a write for its expected number. It stored nothing
+// then. Where the reading after it still shows that number, the same write may be made again.
+func NumberRefused(err error) bool { return errors.Is(err, jetstream.ErrKeyRevisionMismatch) }
+
 // LogTakesNothing reports whether err, the error of a read or a write of the log, is the log's own refusal or silence,
 // so that the next entry has little hope either. What concerns one entry or this replica alone is neither: a conflict
 // at the entry's number, an entry that is too large, a subject that cannot be read, a request that found no place here,

@@ -232,38 +232,44 @@ func theLogRefuses(t *testing.T) {
 	for name, grant := range foreign {
 		users = append(users, userEntry(name, "foreign", grant))
 	}
-	sessions := []string{"ses_a", "ses_b", "ses_c", "ses_d", "ses_e"}
+	sessions := []string{"ses_a", "ses_b", "ses_e", "ses_c", "ses_d"}
 	h := startMailHubWith(t, store, users, sessions...)
 	wrong := func(description string) string {
 		return fmt.Sprintf(`{"error":{"code":400,"err_code":10071,"description":%q}}`, description)
 	}
-	answer := make(chan string, 1)
+	answer := make(chan string, 4)
 	_, err := h.admin.Subscribe(answers, func(msg *natsgo.Msg) { _ = msg.Respond([]byte(<-answer)) })
 	require.NoError(t, err)
 	h.store.AwaitInterest(t, answers)
 
-	for i, refusal := range []func(before logged) string{
-		func(logged) string { return wrong("wrong last sequence") },
-		func(before logged) string { return wrong(fmt.Sprintf("wrong last sequence: %d", before.seq)) },
+	for i, at := range []struct {
+		subject string
+		refusal func(before logged) string
+	}{
+		{native.SessionListPrefix, func(logged) string { return wrong("wrong last sequence") }},
+		{native.SessionListPrefix, func(before logged) string { return wrong(fmt.Sprintf("wrong last sequence: %d", before.seq)) }},
+		{recordsKey + "list.", func(logged) string { return wrong("wrong last sequence") }},
 	} {
 		session := sessions[i]
-		relay := testnats.StartUnansweredRelayOn(t, h.store.URLs()[0], native.SessionListPrefix+session)
+		relay := testnats.StartUnansweredRelayOn(t, h.store.URLs()[0], at.subject+session)
 		r := h.run(runsAs{url: relay.URL()})
 		program := h.session(session)
 		first := program.signIn(ownTopic)
 		older := h.lastEntry(session)
 		second := program.ask(native.SessionListStatusStored, follows(&first.SessionListBase, otherTopic)).List
-		answer <- refusal(older)
+		answer <- at.refusal(older)
 		relay.Misdirect(0, 1, answers)
-		got := program.call(follows(&second.SessionListBase, thirdTopic))
+		third := program.ask(native.SessionListStatusStored, follows(&second.SessionListBase, thirdTopic)).List
 		require.NotZero(t, relay.Sent())
-		if got.Refusal != nil {
-			r.clock.Advance(writerHas + time.Second)
-			program.insists(native.SessionListStatusChanged, startOn(nil), r)
-		}
 		require.Equal(t, []string{ownTopic, otherTopic, thirdTopic}, h.lastEntry(session).List.Topics)
 		require.Len(t, h.entries(session), 3)
 		h.requireNamesTheLast(session)
+		for range 4 {
+			answer <- at.refusal(older)
+		}
+		relay.Misdirect(0, 5, answers)
+		program.waits(leaves(&third.SessionListBase, thirdTopic))
+		require.Equal(t, 4, relay.Sent(), "one write and three more")
 		require.NoError(t, r.stop(t))
 	}
 

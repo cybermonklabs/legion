@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A session's call to the read service no longer has to come again 5 to 30 seconds later because the
+  NATS server refused a write with "wrong last sequence" although the number was right. The service
+  reads what stands there, and where that is the same entry as before, it makes the same write again,
+  at most three times. This holds for the list in the event log and for what the service keeps of a
+  session. A write that got no answer is not made again this way. No session gets its mail from the
+  service yet.
+time: 2027-01-02T11:20:00Z
+custom:
+  Issue: INFRA-8632

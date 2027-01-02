@@ -25,6 +25,8 @@ type call struct {
 	took   bool
 	wrote  bool
 	hand   hand
+
+	refusals int
 }
 
 type hand struct {

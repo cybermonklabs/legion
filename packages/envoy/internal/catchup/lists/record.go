@@ -225,6 +225,9 @@ func (k *Keeper) put(ctx context.Context, c *call, session string, at stores.Rec
 		return at, nil
 	case got.Current.Value.Seq != at.Value.Seq:
 		return at, ErrChanged
+	case stores.NumberRefused(got.WriteError) && c.refusals < refusalsAtMost:
+		c.refusals++
+		return k.put(ctx, c, session, at, body)
 	}
 	return at, k.failed(session, "the session's "+at.Key+" was not written", got.WriteError)
 }

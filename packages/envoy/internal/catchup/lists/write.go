@@ -10,7 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
-const sendRounds = 4
+const (
+	sendRounds     = 4
+	refusalsAtMost = sendRounds - 1
+)
 
 // Write brings next into the copy as an entry that is being written, then into the log, and then into the copy as the
 // newest one. Where the session's record changes meanwhile, it does what is left once more, at most as often as Settle
@@ -282,6 +285,9 @@ func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (boo
 	got, err := c.store.WriteList(ctx, stores.WriteTimeout(ctx), r.Session, r.Log.Info.ID, attempt.After, forms.Entry(attempt, r.bodies[attempt.Entry.WriteID]), again)
 	if err != nil {
 		return false, k.failed(r.Session, "the log did not take the list", fromLog(err))
+	}
+	if stores.NumberRefused(got.WriteError) && got.Current.Value.Seq == attempt.After {
+		return false, nil
 	}
 	return k.landed(ctx, c, r, attempt, got, again)
 }
