@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `envoy-dispatch compare-editor-code` reads documents, comments and questions of a database with the server's Go code and with the document editor's own code, and prints how often and in what kind the two differ.
+  It runs in a read-only transaction and prints counts, kinds, times and sizes, and never a text.
+  A build that does not hold the document editor's code refuses the command.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-8402
