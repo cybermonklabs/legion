@@ -350,48 +350,46 @@ const oneChange = {
   },
 };
 const oneChangeReads = [
-  ["closes", "the first load"],
-  ["closes", "a later read that a person waits for"],
-  ["closes", "a later read in the background"],
-  ["opens", "the first load"],
-  ["opens", "a later read that a person waits for"],
-  ["opens", "a later read in the background"],
+  "the first load",
+  "a later read that a person waits for",
+  "a later read in the background",
 ] as const;
+const oneChangeCases = (["closes", "opens"] as const).flatMap((change) =>
+  oneChangeReads.flatMap((during) =>
+    [200, 600, 1_000, 1_150].map((after) => [change, during, after] as const)
+  )
+);
 
-test.each(oneChangeReads)(
-  "one issue that %s during %s is right in the list 1.5 seconds after its event, whenever it comes",
-  async (change, during) => {
+test.each(oneChangeCases)(
+  "one issue that %s during %s is right in the list 1.5 seconds after its event, %i ms in",
+  async (change, during, after) => {
     spyOn(api, "listIssues").mockRestore();
     const query = projectIssuesQuery("CORE", [], true);
-    for (const after of [200, 600, 1_000, 1_150]) {
-      server = rowsTo(600).map((row, index) => ({
-        ...row,
-        status: index < 300 ? "todo" : "in_progress",
-      }));
-      const client = pageClient();
-      const hear = waitingFeed(client);
-      wholeMs = 400;
-      namedMs = 400;
-      const stop = show(client, query);
-      if (during !== "the first load") {
-        await advance(5_000, 50);
-        expect(shown(client, query.queryKey)).toHaveLength(600);
-        const again = () => void client.refetchQueries({ exact: true, queryKey: query.queryKey });
-        if (during === "a later read in the background") readingAs(backgroundRead(), again);
-        else again();
-      }
-      await advance(after);
-      expect(client.isFetching({ exact: true, queryKey: query.queryKey })).toBe(1);
-      hear(oneChange[change]());
-      for (const wait of [1_500, 3_500]) {
-        await advance(wait);
-        expect(shown(client, query.queryKey)).toEqual(freshList({ open: true, project: ["CORE"] }));
-      }
-      expect(client.isFetching()).toBe(0);
-      stop();
+    server = rowsTo(600).map((row, index) => ({
+      ...row,
+      status: index < 300 ? "todo" : "in_progress",
+    }));
+    const client = pageClient();
+    const hear = waitingFeed(client);
+    wholeMs = 400;
+    namedMs = 400;
+    show(client, query);
+    if (during !== "the first load") {
+      await advance(5_000, 50);
+      expect(shown(client, query.queryKey)).toHaveLength(600);
+      const again = () => void client.refetchQueries({ exact: true, queryKey: query.queryKey });
+      if (during === "a later read in the background") readingAs(backgroundRead(), again);
+      else again();
     }
-  },
-  30_000
+    await advance(after);
+    expect(client.isFetching({ exact: true, queryKey: query.queryKey })).toBe(1);
+    hear(oneChange[change]());
+    for (const wait of [1_500, 3_500]) {
+      await advance(wait);
+      expect(shown(client, query.queryKey)).toEqual(freshList({ open: true, project: ["CORE"] }));
+    }
+    expect(client.isFetching()).toBe(0);
+  }
 );
 
 test("an ordinary invalidation during a named read still gets a whole read", async () => {
