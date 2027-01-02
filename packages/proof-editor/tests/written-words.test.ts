@@ -99,6 +99,7 @@ const TEXTS: Record<string, readonly string[]> = {
     "- [^a]:\n      - b\n\n      > c",
     "> - [^a]:\n>       - b\n>\n>       c",
     "- a\n  - [^a]:\n        - ***\n\n        b",
+    "[^b]: - [^a]:\n          c",
     "- [^a]:\n      b",
     "1. [^a]:\n       b",
     "- [^a]:\n      - b",

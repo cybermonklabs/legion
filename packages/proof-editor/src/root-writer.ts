@@ -7,9 +7,7 @@ function rootHandler(...args: Parameters<RootHandler>): string {
   const [node, parent, state, info] = args;
   const { bulletLastUsed } = state;
   noteFootnoteReferences(node, state);
-  noteFootnotesThatSpaceItems(node, (block) =>
-    hardBreakHandlers.root({ ...node, children: [block] } as typeof node, parent, state, info)
-  );
+  noteFootnotesThatSpaceItems(node, (part) => hardBreakHandlers.root(part, parent, state, info));
   state.bulletLastUsed = bulletLastUsed;
   return hardBreakHandlers.root(...args);
 }

@@ -5,7 +5,8 @@ import { engineReader, indexIn } from "./hard-break-before-html.js";
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Definition = Extract<Parent["children"][number], { type: "footnoteDefinition" }>;
 type Reference = Extract<Parent["children"][number], { type: "footnoteReference" }>;
-type Written = Parent | Parent["children"][number];
+type Child = Parent["children"][number];
+type Written = Parent | Child;
 
 const OPENING = "[^";
 const INDENT = "    ";
@@ -25,7 +26,7 @@ function referringKey(name: string): string {
   return name.toLowerCase().toUpperCase();
 }
 
-function standsRightUnder(above: Written, node: Written, parent: Parent, state: State): boolean {
+function standsRightUnder(above: Child, node: Child, parent: Parent, state: State): boolean {
   return (
     parent.type === "listItem" &&
     !parent.spread &&
@@ -48,7 +49,7 @@ export function noteFootnoteReferences(root: Parent, state: State): void {
         const opening = first?.type === "paragraph" ? first.children?.[0] : undefined;
         if (opening !== undefined) afterCheckbox.add(opening);
       }
-      let above: Written | undefined;
+      let above: Child | undefined;
       for (const child of node.children) {
         visit(
           child,
@@ -77,14 +78,15 @@ function isAloneInSpacedItem(parent: Written): boolean {
   return parent.type === "listItem" && parent.spread === true && parent.children.length === 1;
 }
 
-export function noteFootnotesThatSpaceItems(
-  root: Parent,
-  written: (block: Parent["children"][number]) => string
+export function noteFootnotesThatSpaceItems<Root extends Parent>(
+  root: Root,
+  written: (part: Root) => string
 ): void {
   for (const block of root.children) {
-    const definitions = definitionsIn(block);
+    const part: Root = { ...root, children: [block] };
+    const definitions = definitionsIn(part);
     if (!definitions.some(([, parent]) => isAloneInSpacedItem(parent))) continue;
-    const read = definitionsIn(engineReader.parse(written(block)) as Parent);
+    const read = definitionsIn(engineReader.parse(written(part)) as Parent);
     if (read.length !== definitions.length) continue;
     for (const [index, [definition, parent]] of definitions.entries()) {
       const [, item] = read[index];
