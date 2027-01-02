@@ -2357,13 +2357,14 @@ prepare_money_sets() {
 # --money-stop, the hours and dollars so far, the forecast of the whole and of what is left, both again with each part
 # left slow, and when the copy is ready and the first runs end, each also slow. A part that is left takes its expected
 # hours times the pace so far, and no more than its slow ones. The indexes take no pace: no part before them is a build,
-# so it says nothing of them. The clone runs beside the copy, so it adds dollars and no hours.
+# so it says nothing of them. The clone runs beside the copy, so it adds dollars and no hours. With --sets-at-once N the
+# next replicas are under way when the first ends, and each that is left takes an Nth of the first one's time.
 prepare_money_forecast() {
   local began cloned gone=""
   began=$(jq -er 'map(select(.step == "create"))[0].started_at' <<<"$SCRATCH_STEPS") && began=$(date -u -d "$began" +%s) &&
     cloned=$(jq -er 'map(select(.step == "clone-m1"))[0].started_at' <<<"$SCRATCH_STEPS") && cloned=$(date -u -d "$cloned" +%s) || return 1
   [ ! -e "$RUN_DIR/prepare-m1.deleted" ] || gone=$(date -u -r "$RUN_DIR/prepare-m1.deleted" +%s)
-  awk -v place="$1" -v hours="$PREPARE_MONEY_HOURS" -v rate="${OPT[money-rate]}" -v stop="${OPT[money-stop]}" -v left="${2:-0}" -v sets_end="${3:-0}" \
+  awk -v place="$1" -v hours="$PREPARE_MONEY_HOURS" -v rate="${OPT[money-rate]}" -v stop="${OPT[money-stop]}" -v left="${2:-0}" -v sets_end="${3:-0}" -v at_once="${OPT[sets-at-once]:-1}" \
     -v now="$(now)" -v began="$began" -v cloned="$cloned" -v gone="$gone" '
     function least(a, b) { return a < b ? a : b }
     function most(a, b) { return a > b ? a : b }
@@ -2372,12 +2373,14 @@ prepare_money_forecast() {
       for (i = 1; i <= n; i++) { split(parts[i], one, /[=\/]/); name[i] = one[1]; fast[one[1]] = one[2]; slow[one[1]] = one[3] }
       part = place == "first" ? "sets" : place
       for (i = 1; name[i] != part; i++) done += fast[name[i]]
-      done += fast[part] / (left + 1)
+      at_once = least(at_once, left + 1)
+      ahead = left / (left + at_once)
+      done += fast[part] * (1 - ahead)
       ran = (now - began) / 3600
       pace = most(1, done > 0 ? ran / done : 1)
       if (place == "first") {
         todo = most(0, (sets_end - now) / 3600)
-        slowest = most(todo, slow["sets"] * left / (left + 1))
+        slowest = most(todo, slow["sets"] * ahead)
       }
       while (name[++i] != "clone") {
         todo += name[i] == "indexes" ? fast[name[i]] : least(pace * fast[name[i]], slow[name[i]])

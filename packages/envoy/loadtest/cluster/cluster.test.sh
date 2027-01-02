@@ -12799,6 +12799,18 @@ money_forecast() (
   prepare_money after-sets 2>&1
 )
 
+# money_first STOP N: what prepare says after the first of five replicas, N of them written at once, 11.7 hours after its create and 6.3 before the last one's end.
+money_first() (
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  money_prepare "$1"
+  # shellcheck disable=SC2034 # prepare_money_forecast reads them
+  OPT[sets-at-once]=$2 RUN_DIR=$tmp
+  # shellcheck disable=SC2317 # prepare_money calls it
+  now() { date -u -d 2027-01-10T18:42:00Z +%s; }
+  prepare_money_sets 'replica 1 took 5h42m0s; 4 replicas left, so the multiply ends at about 2027-01-11T01:00:00Z; the index builds are not in that forecast' 2>&1
+)
+
 # limit_looks WAITS HOURS...: what the watch of the limits says where it looks HOURS after the first index build began. The database waits for WAITS; a
 # build's blocks and the database's bytes move only where that is CPU. WAITS fail: the database can't be read.
 limit_looks() (
@@ -12851,6 +12863,10 @@ grep -qF 'DAYS before the fill of search_items: the copy is ready at about 2027-
   fail "prepare does not say when the first runs end, or not how far that is from --first-runs-by: $said"
 said=$(money_forecast 300 2027-01-12T06:54:32Z) && grep -qF '12.0 hours AFTER --first-runs-by 2027-01-12T06:54:32Z' <<<"$said" ||
   fail "prepare stops for days that don't fit, or does not say that they don't: $said"
+said=$(money_first 470 3) && grep -qE 'MONEY after the first replica: 11\.7 hours and \$174 so far; forecast \$44[89] for the whole preparation' <<<"$said" ||
+  fail "prepare stops for money after the first of three replicas under way at once, or takes the others as not begun: $said"
+! said=$(money_first 470 1) && grep -qF 'STOPS FOR MONEY after the first replica: 11.7 hours and $174 so far, forecast $507 for the whole preparation' <<<"$said" ||
+  fail "prepare goes on where the first replica alone took that long: $said"
 
 said=$(limit_looks CPU 1 17.9 18.1 18.5 18.7 27.6 27.8) || fail "the watch of the limits ended: $said"
 [ "$(grep -o "$step, [0-9.]* h of 18 h" <<<"$said" | grep -o '[0-9.]* h of')" = "18.1 h of
@@ -12863,7 +12879,7 @@ said=$(limit_looks Lock:relation 18.1) && grep -qF 'waits for Lock:relation, don
   fail "a step that waits for a lock is said to work: $said"
 said=$(limit_looks fail 18.1 18.7) && [ "$(grep -cF 'done unknown, CPU or writes seen: unknown, since the reading of the database failed (exit 2, error: connection to server failed: timeout expired)' <<<"$said")" = 2 ] ||
   fail "a reading that fails ends the watch, or is not said: $said"
-pass "before the fill of search_items prepare says its forecast and the days and stops for neither; a part over its limit is said with its index, what it waits for, what moves and whether the database works, at the limit, half an hour later and half of the limit after that"
+pass "after the first replica prepare counts those under way beside it; before the fill of search_items it says its forecast and the days and stops for neither; a part over its limit is said with its index, what it waits for, what moves and whether the database works, at the limit, half an hour later and half of the limit after that"
 }
 
 part_prepare_ready_tier() {
