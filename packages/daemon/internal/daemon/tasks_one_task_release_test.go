@@ -257,7 +257,6 @@ func importedTesterEndsItsAttempt(t *testing.T, importHeld bool) {
 	r.resumedInItsSession(claim.RoleArchitect)
 	tester := r.meet(claim.RoleTester)
 	r.resumedInItsSession(claim.RoleTester)
-	r.converted()
 	client := typedPlanDispatchClient(t, r.cfg)
 	plan := readTypedPlan(t, client, r.key).Plan
 	if plan == nil || len(plan.Tasks) != 3 || plan.Tasks[1].Role != "tester" || plan.Tasks[2].Role != "reviewer" {
