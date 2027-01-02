@@ -255,7 +255,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 		project, order := param(0), k.walkOrder(param(1))
 		own = 3
 		columns, reads := row("("+order+")::float8"), k.reads+source+`, q`
-		if k.cutFirst {
+		if meaningVectorInRow(k.kind) {
 			columns += ", " + distance + " as meaning_exact"
 		}
 		if kind == meaningUntestedWalkItem {
@@ -316,7 +316,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 `
 		answer = "select true, " + meaningItemRows(k.name+"_exact")
 	case meaningRowsItem:
-		own = 4
+		own = 5
 		body, answer = k.rowsSQL(param, source+`, q
    where true`+tests)
 	case meaningCandidatesItem:

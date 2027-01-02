@@ -14,8 +14,10 @@ const (
 	meaningRowsPart          = 350
 )
 
+func meaningVectorInRow(kind string) bool { return kind == "issue" || kind == "ask_part" }
+
 func meaningVectorRead(kind, row string) string {
-	if kind == "issue" || kind == "ask_part" {
+	if meaningVectorInRow(kind) {
 		return "coalesce(" + row + ".item_vector, " + row + ".embedding)"
 	}
 	return row + ".embedding"
@@ -27,20 +29,21 @@ func (q *meaningQueue) cutsFirst(arm *meaningVectorArmKind) bool {
 
 func (k *meaningVectorArmKind) rowsSQL(param func(int) string, tests string) (body, answer string) {
 	return k.name + `_candidates as (
-  select ` + k.selection + `, v.distance, v.n
+  select ` + k.selection + `, coalesce(v.distance, (select ` + meaningVectorRead(k.kind, "c") + ` <=> $9::vector::halfvec(1536) from meaning_vectors c
+           where c.project_key = v.project_key and c.project_key = any(` + param(4) + `::text[]) and c.kind = '` + k.kind + `' and c.id = v.id)) as distance, v.n
     from unnest(` + param(0) + `::text[], ` + param(1) + `::text[], ` + param(2) + `::text[], ` + param(3) + `::float8[]) with ordinality as v(project_key, id, owner_id, distance, n)` + k.reads + tests + `
 ),
-` + k.projection, `select true, jsonb_build_object('passed', (select jsonb_agg(n) from ` + k.name + `_candidates),
+` + k.projection, `select true, jsonb_build_object('passed', (select jsonb_agg(jsonb_build_array(n, distance)) from ` + k.name + `_candidates),
   'shown', (select jsonb_agg(to_jsonb(a)) from ` + k.name + ` a(` + meaningArmColumnNames + `)))::text`
 }
 
 func (item *meaningItem) rowColumns() []any {
 	projects, ids, owners := make([]string, len(item.rows)), make([]string, len(item.rows)), make([]string, len(item.rows))
-	distances := make([]float64, len(item.rows))
+	distances := make([]*float64, len(item.rows))
 	for index, row := range item.rows {
 		projects[index], ids[index], owners[index], distances[index] = row.project, row.ID, row.Owner, row.Exact
 	}
-	return []any{projects, ids, owners, distances}
+	return []any{projects, ids, owners, distances, slices.Compact(slices.Sorted(slices.Values(projects)))}
 }
 
 type meaningShownRow struct {
@@ -59,17 +62,17 @@ func (r meaningShownRow) window() string {
 
 func (rows *meaningArmRows) recordRows(item *meaningItem, answer meaningItemAnswer) error {
 	var read struct {
-		Passed []int             `json:"passed"`
+		Passed [][2]float64      `json:"passed"`
 		Shown  []json.RawMessage `json:"shown"`
 	}
 	if err := json.Unmarshal([]byte(answer.rows), &read); err != nil {
 		return fmt.Errorf("read the rows of a meaning %s item: %w", meaningItemMarker[item.kind], err)
 	}
 	for _, row := range item.rows {
-		rows.read[row.stored()] = false
+		rows.read[row.stored()] = nil
 	}
-	for _, place := range read.Passed {
-		rows.read[item.rows[place-1].stored()] = true
+	for _, passed := range read.Passed {
+		rows.read[item.rows[int(passed[0])-1].stored()] = &passed[1]
 	}
 	for _, text := range read.Shown {
 		shown := meaningShownRow{text: text}
@@ -84,8 +87,8 @@ func (rows *meaningArmRows) recordRows(item *meaningItem, answer meaningItemAnsw
 func (r meaningRow) stored() [2]string { return [2]string{r.project, r.ID} }
 
 func (rows *meaningArmRows) failed(row meaningRow) bool {
-	passed, read := rows.read[row.stored()]
-	return read && !passed
+	distance, read := rows.read[row.stored()]
+	return read && distance == nil
 }
 
 func (rows *meaningArmRows) unread(chosen, besides []meaningRow) []meaningRow {
@@ -103,15 +106,24 @@ func (q *meaningQueue) mergeCutFirst(arm *meaningVectorArmKind, rows *meaningArm
 	if q.walkAgain(arm, rows) || q.readExactAgain(arm, rows) {
 		return false
 	}
-	nearest := slices.Concat(q.nearestWalked(arm, rows), nearestExact(rows.exact))
-	slices.SortFunc(nearest, func(a, b meaningRow) int { return cmp.Or(cmp.Compare(a.Exact, b.Exact), meaningRowOrder(a, b)) })
-	nearest = nearest[:min(len(nearest), searchWindowCandidates)]
+	walk := q.nearestWalked(arm, rows)
+	for index, row := range walk {
+		walk[index].Exact = cmp.Or(row.Exact, rows.read[row.stored()])
+	}
+	nearest := walk
+	if !slices.ContainsFunc(walk, func(row meaningRow) bool { return row.Exact == nil }) {
+		nearest = slices.Concat(walk, nearestExact(rows.exact))
+		slices.SortFunc(nearest, func(a, b meaningRow) int { return cmp.Or(cmp.Compare(*a.Exact, *b.Exact), meaningRowOrder(a, b)) })
+		nearest = nearest[:min(len(nearest), searchWindowCandidates)]
+	}
 	chosen := rows.unread(nearest, nil)
 	// A graph hands its rows up in relaxed order, so the row that takes the place of a failed one
 	// behind the cut can be nearer than the cut.
 	var behind []meaningRow
 	for _, project := range slices.Sorted(maps.Keys(rows.untested)) {
-		behind = append(behind, rows.unread(rows.walks[project], nearest)...)
+		if arm.exactWhenShort {
+			behind = append(behind, rows.unread(rows.walks[project], nearest)...)
+		}
 	}
 	if queued := q.queueRows(arm, chosen); q.queueRows(arm, behind) || queued {
 		return false
@@ -131,17 +143,23 @@ func (q *meaningQueue) walkAgain(arm *meaningVectorArmKind, rows *meaningArmRows
 	queued := false
 	for _, project := range slices.Sorted(maps.Keys(rows.untested)) {
 		item, walked := rows.untested[project], rows.walks[project]
-		if len(rows.unread(walked, nil)) > 0 {
+		passed := slices.DeleteFunc(slices.Clone(walked), rows.failed)
+		if !arm.exactWhenShort {
+			rows.walks[project], item.failed = passed, item.failed || len(passed) < len(walked)
+			if !item.failed || item.walked < q.walkDepth(arm) {
+				continue
+			}
+		}
+		if len(rows.unread(passed, nil)) > 0 {
 			continue
 		}
 		delete(rows.untested, project)
-		passed := slices.DeleteFunc(slices.Clone(walked), rows.failed)
 		again := &meaningItem{kind: meaningWalkItem, tested: true, arm: arm, project: project, copies: item.copies}
 		switch {
 		case item.walked < q.walkDepth(arm):
 			rows.walks[project] = passed
 			again.kind, again.walked = meaningShortItem, len(passed)
-		case len(passed) == len(walked):
+		case !item.failed && len(passed) == len(walked):
 			continue
 		default:
 			delete(rows.walks, project)

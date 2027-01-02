@@ -12,7 +12,7 @@ import (
 var (
 	meaningVectorDocumentArm = meaningVectorArmKind{
 		name: "meaning_document", kind: refs.DocumentWindowKind, search: searchDocumentKind,
-		graph: meaningGraphKind("document"), relations: []string{"artifacts", "issues", "projects", "document_search", "artifact_deletions"},
+		cutFirst: true, graph: meaningGraphKind("document"), relations: []string{"artifacts", "issues", "projects", "document_search", "artifact_deletions"},
 		selection: `a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, ds.created_at) as updated_at`,
 		reads:    meaningVectorDocumentReads,
@@ -34,7 +34,7 @@ var (
 	}
 	meaningVectorCommentArm = meaningVectorArmKind{
 		name: "meaning_comment", kind: refs.ItemComment.WindowKind(), search: SearchCommentKind,
-		graph: meaningGraphKind("comment"), relations: []string{"comments", "issues", "artifacts", "projects", "session_projects_filled"},
+		cutFirst: true, graph: meaningGraphKind("comment"), relations: []string{"comments", "issues", "artifacts", "projects", "session_projects_filled"},
 		selection: `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at`,
 		reads:    meaningVectorCommentReads,

@@ -23,7 +23,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 	}
 	rows := q.rows[item.arm]
 	if rows == nil {
-		rows = &meaningArmRows{walks: map[string][]meaningRow{}, untested: map[string]*meaningItem{}, read: map[[2]string]bool{}, shown: map[string]meaningShownRow{}}
+		rows = &meaningArmRows{walks: map[string][]meaningRow{}, untested: map[string]*meaningItem{}, read: map[[2]string]*float64{}, shown: map[string]meaningShownRow{}}
 		q.rows[item.arm] = rows
 	}
 	if item.kind == meaningCandidatesItem {
@@ -40,7 +40,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			read[index].project = *read[index].Project
 		}
 		if item.kind != meaningWalkItem {
-			read[index].Exact = read[index].Distance
+			read[index].Exact = &read[index].Distance
 		}
 	}
 	switch item.kind {

@@ -61,6 +61,7 @@ type meaningItem struct {
 	cold     bool
 	untested bool
 	tested   bool
+	failed   bool
 	rows     []meaningRow
 	cost     float64
 	walked   int
@@ -71,11 +72,11 @@ type meaningItem struct {
 }
 
 type meaningRow struct {
-	ID       string  `json:"meaning_id"`
-	Owner    string  `json:"meaning_owner"`
-	Project  *string `json:"meaning_project"`
-	Distance float64 `json:"meaning_distance"`
-	Exact    float64 `json:"meaning_exact"`
+	ID       string   `json:"meaning_id"`
+	Owner    string   `json:"meaning_owner"`
+	Project  *string  `json:"meaning_project"`
+	Distance float64  `json:"meaning_distance"`
+	Exact    *float64 `json:"meaning_exact"`
 	project  string
 }
 
@@ -83,7 +84,7 @@ type meaningArmRows struct {
 	walks         map[string][]meaningRow
 	untested      map[string]*meaningItem
 	filled        []*meaningItem
-	read          map[[2]string]bool
+	read          map[[2]string]*float64
 	shown         map[string]meaningShownRow
 	merged        bool
 	marked        []string
