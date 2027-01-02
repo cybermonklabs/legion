@@ -1,42 +1,7 @@
-/** @stack real a project created in Settings, and the scopes of a token changed there */
-import { createIssue, createProject } from "./api";
+/** @stack real the scopes of a token changed in Settings */
+import { createProject } from "./api";
 import { expect, test } from "./test";
 import { asUser } from "./users";
-
-test("a human creates a project from Settings and immediately creates an issue under it", async ({
-  browser,
-}, testInfo) => {
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-
-  try {
-    await page.goto("/settings");
-    await expect(
-      page.locator("main").getByRole("heading", { exact: true, name: "Projects" })
-    ).toBeVisible();
-    await page.getByLabel("Key", { exact: true }).fill("qa");
-    await page.getByLabel("Name", { exact: true }).fill("Quality");
-    const defaultAssignee = page.getByRole("button", { name: /^Default assignee/ });
-    await expect(defaultAssignee).toHaveText("alice");
-    await page.getByRole("button", { name: "New project" }).click();
-    await expect(page.getByRole("cell", { exact: true, name: "QA" })).toBeVisible();
-    await expect(
-      page.getByRole("row").filter({ hasText: "Quality" }).getByRole("cell", { name: "alice" })
-    ).toBeVisible();
-    await page.screenshot({
-      path: testInfo.outputPath("project-create-settings.png"),
-      fullPage: true,
-    });
-
-    const issue = await createIssue({ project: "QA", title: "Track quality issues" });
-    expect(issue.key).toBe("QA-1");
-
-    await page.goto(`/issues/${issue.key}`);
-    await expect(page).toHaveTitle(`${issue.key} · ${issue.title} · Dispatch`);
-  } finally {
-    await context.close();
-  }
-});
 
 test("Settings stays inside the viewport @phone", async ({ browser }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });

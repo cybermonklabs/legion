@@ -30,6 +30,7 @@ import {
 import { openCardRecipients, pressMenuItem } from "./ask-card";
 import { connectedDot, documentEditor } from "./editor";
 import {
+  barAction,
   control,
   controlRow,
   displayTrigger,
@@ -1860,7 +1861,10 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const dialogProject = listTrigger(createIssueDialog, "Project");
   const opsSettings = page.getByRole("tabpanel", { exact: true, name: "Settings" });
   const opsDefault = listTrigger(opsSettings, "Default assignee");
-  const newProjectDefault = listTrigger(page, "Default assignee");
+  const newProjectDefault = listTrigger(
+    page.getByRole("dialog", { exact: true, name: "New project" }),
+    "Default assignee"
+  );
   const [personWord, person] = step === 0 ? ["bo", "bob"] : ["car", "carol"];
   const [repositoryWord, repositoryLeft, repositoryPicked] =
     step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
@@ -2160,11 +2164,12 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Issue properties and Settings",
-      name: "the Settings page's New project Default assignee",
+      name: "the New project dialog's Default assignee",
       reach: async () => {
         await page.keyboard.press("Escape");
-        await navigateInApp(page, "/settings");
+        await navigateInApp(page, "/projects");
         await expect(opsSettings).toHaveCount(0);
+        await (await barAction(page, "New project")).click();
         await expect(newProjectDefault).toBeEnabled();
       },
       trigger: newProjectDefault,

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Settings has no table of projects and no form for a new project any more. Both are on the page Projects.
+  What is set for one project, such as its default assignee and its default repository, is on that
+  project's tab Settings.
+time: 2027-01-02T11:35:01Z
+custom:
+  Issue: INFRA-10549

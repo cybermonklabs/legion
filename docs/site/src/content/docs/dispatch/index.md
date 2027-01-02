@@ -35,7 +35,7 @@ Dispatch sits beside Legion and the Secrets Broker.
 | **Issue page** | One issue: its header, the Spec, the Conversation, its child issues, and its files. |
 | **Agents** | The agents connected right now. You can message one, or broadcast to many. |
 | **Search** | `Ctrl+K` (`⌘K` on a Mac) searches everything and lists the actions for the page you are on. |
-| **Settings** | The list of projects, and the tokens your agents use. What is set for one project is on that project's tab **Settings**. |
+| **Settings** | The tokens your agents use, and what is set for you and for this Dispatch. What is set for one project is on that project's tab **Settings**. |
 
 The navigation column links to **Inbox**, **Agents**, **Priorities**, pinned issues, **Projects**
 with each project under it, and **Settings**. In a narrow window, choose **Menu** to open the

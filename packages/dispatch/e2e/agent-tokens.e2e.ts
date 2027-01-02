@@ -2040,12 +2040,9 @@ test("expiry choices that cannot load say so in their place with a Retry, and th
   const choices = await holdExpiryChoices(page);
   await page.goto("/settings");
   await expect.poll(choices.asks, { message: "the page asked for the choices" }).toBe(1);
-  const project = page
-    .locator("form")
-    .filter({ has: page.getByRole("button", { includeHidden: true, name: "New project" }) })
-    .getByLabel("Name", { exact: true });
-  await project.fill("Kept name");
   const dialog = await openNewToken(page);
+  const typed = dialog.getByLabel("Label", { exact: true });
+  await typed.fill("Kept name");
   const create = dialog.getByRole("button", { name: "Create token" });
   const before = await create.boundingBox();
 
@@ -2061,7 +2058,7 @@ test("expiry choices that cannot load say so in their place with a Retry, and th
   await expect(chosen).toBeChecked();
   await expect(chosen, "the focus Retry held").toBeFocused();
   await expect(create).not.toHaveAttribute("aria-disabled");
-  await expect(project, "the page did not load itself again").toHaveValue("Kept name");
+  await expect(typed, "the page did not load itself again").toHaveValue("Kept name");
 });
 
 for (const name of ["Cancel", "Create token"] as const) {
