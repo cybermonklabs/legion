@@ -143,7 +143,7 @@ const OUTLINE = [
 
 type Page = (cursor: string | null, request: number) => Response;
 
-function pages(stale: (request: number) => boolean): Page {
+function pages(stale: (request: number) => boolean, code = "INVALID_QUERY"): Page {
   return (cursor, request) => {
     if (cursor === null) {
       return Response.json({
@@ -160,7 +160,7 @@ function pages(stale: (request: number) => boolean): Page {
     if (stale(request)) {
       return Response.json(
         {
-          code: "INVALID_QUERY",
+          code,
           error:
             "a requirement or check of this issue was made or moved since the cursor's page: read the first page again",
         },
@@ -235,12 +235,15 @@ test("dispatch read --view conversation prints every page as one outline of the 
   expect(run.output).not.toContain("Tree tab");
 });
 
-test("dispatch read --view conversation reads the first page again when the tree changed under its cursor", async () => {
-  const run = await read(pages((request) => request === 2));
-  expect(run.code, run.output).toBe(0);
-  expect(run.sent).toEqual(["first", "page-2", "first", "page-2"]);
-  expect(run.output).toContain(OUTLINE.join("\n"));
-});
+test.each(["INVALID_QUERY", "INVALID_INPUT"])(
+  "dispatch read --view conversation reads the first page again when the tree changed under its cursor: %s",
+  async (code) => {
+    const run = await read(pages((request) => request === 2, code));
+    expect(run.code, run.output).toBe(0);
+    expect(run.sent).toEqual(["first", "page-2", "first", "page-2"]);
+    expect(run.output).toContain(OUTLINE.join("\n"));
+  }
+);
 
 test("dispatch read --view conversation names the command to run again when the tree keeps changing", async () => {
   const run = await read(pages(() => true));

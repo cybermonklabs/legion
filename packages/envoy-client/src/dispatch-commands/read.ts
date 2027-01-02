@@ -36,6 +36,7 @@ import {
   liveBlocks,
   readRefOwner,
   retiredLine,
+  versionLines,
 } from "./document-targets";
 import {
   DocumentNotFoundError,
@@ -407,6 +408,12 @@ export async function readCommand(
       typeof resolved.issue?.closed_at === "string",
       resolved.retired === true
     );
+    const count =
+      "version_count" in artifact ? artifact.version_count : (artifact.versions ?? []).length;
+    const [versions, graph] = await Promise.all([
+      cut === undefined ? versionLines(client, artifact, documentRef) : [`Versions: ${count}`],
+      graphSections(client, documentRef, cut),
+    ]);
     return {
       text: [
         `Document: ${ownerKey} / ${artifact.name}`,
@@ -414,10 +421,10 @@ export async function readCommand(
           ? []
           : [`Issue: ${resolved.issue.key} [${resolved.issue.status}] ${resolved.issue.title}`]),
         `Reference: ${documentRef}`,
-        `Versions: ${"version_count" in artifact ? artifact.version_count : (artifact.versions ?? []).length}`,
+        ...versions,
         ...(resolved.retired === true ? [retiredLine(resolved)] : []),
         ...(approval === undefined ? [] : [approval]),
-        ...(await graphSections(client, documentRef, cut)),
+        ...graph,
       ].join("\n"),
       details: {
         ...(resolved.issue === undefined

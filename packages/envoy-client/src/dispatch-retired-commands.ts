@@ -16,7 +16,16 @@ interface RetiredWrite {
   readonly rule?: string;
 }
 
-export type RetiredCommand = RetiredRead | RetiredWrite;
+export type RetiredCall = RetiredRead | RetiredWrite;
+
+interface RetiredWithNoCall {
+  readonly name: string;
+  readonly path?: undefined;
+  readonly method?: undefined;
+  readonly why: string;
+}
+
+export type RetiredCommand = RetiredCall | RetiredWithNoCall;
 
 const ISSUE = "/api/v2/issues/DSP-1";
 const SPEC = "dispatch://DSP-1/spec";
@@ -36,6 +45,10 @@ const GONE_RULE =
   "Only a person can move a lens, finding, risk or constraint to gone; its author can mark it overtaken instead.";
 
 const RETIRED_COMMANDS: readonly RetiredCommand[] = [
+  {
+    name: "artifact-restore",
+    why: "Dispatch does not restore documents, so no call does this job.",
+  },
   {
     name: "lens",
     method: "POST",
@@ -114,7 +127,7 @@ export function retiredCommand(name: string): RetiredCommand | undefined {
 }
 
 export function retiredCommandCall(
-  command: RetiredCommand,
+  command: RetiredCall,
   session: string | undefined
 ): Record<string, unknown> {
   const { path, method } = command;
