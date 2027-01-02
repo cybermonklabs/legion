@@ -27,6 +27,10 @@ export const ARCHITECT_COMMANDS = [
   },
   {
     name: GOAL_COMMAND,
+    nearest: {
+      name: "read",
+      why: "It reads one issue or document, and not the plans and the open tasks of a whole tree, which the Legion daemon holds.",
+    },
     sentence: "Print the goal context of the root issue that you own",
     help: () =>
       `dispatch goal [--part <tasks|headlines|unlinked> [--after <key>]] [--dry-run]\n\nPrint the goal context of the root issue that you own: the goal, the approved spec and its summary, the plans, the goal check, each requirement, the requirements that no task serves, and the open tasks. It has at most 8000 characters. Where it leaves lines out, it names the command that prints them, with --part and --after.\nIt prints nothing if your issue has no open goal. That is so for a child issue.\n\nOnly an architect can do this.\n${NEEDS}\nIt reads your issue from LEGION_ISSUE.`,
