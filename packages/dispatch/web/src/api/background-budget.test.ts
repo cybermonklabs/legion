@@ -504,10 +504,10 @@ test("Show more in a Referenced-by list starts at once while the list's own back
     return Response.json(counts ? { count: rows.length } : referencedByPageAt(ISSUE, rows, offset));
   }) as typeof fetch);
   const client = page();
-  const query = referencedByPagesQuery(REFERENCE, "details");
+  const query = referencedByPagesQuery(REFERENCE);
   stops.push(new InfiniteQueryObserver(client, query).subscribe(() => undefined));
   await advance(100);
-  const list = referencedByRead(client, REFERENCE, "details").list(referencedByWindow());
+  const list = referencedByRead(client, REFERENCE).list(referencedByWindow());
   stops.push(list.open());
   for (let more = 0; more < 2; more += 1) {
     void list.press();

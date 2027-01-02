@@ -6,15 +6,7 @@ import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { settleFocus } from "../issue-page/issue-fixtures";
 import { footControl, footList, PAGES, renderFoot } from "./foot-references-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import {
-  comments,
-  DETAILS,
-  type Form,
-  HEADER,
-  ISSUE,
-  pagesKey,
-  stubReads,
-} from "./referenced-by-list-fixture";
+import { comments, ISSUE, PAGES_KEY, stubReads } from "./referenced-by-list-fixture";
 import type { ReferencedByPage } from "./referenced-by-pages";
 
 const ONE_ROW = comments(1, 1);
@@ -36,10 +28,10 @@ function openedList(): HTMLElement {
   return list;
 }
 
-function drawFoot(form: Form) {
+function drawFoot() {
   const user = userEvent.setup();
   const reads = stubReads(ONE_ROW);
-  const { client, unmount } = renderFoot(form);
+  const { client, unmount } = renderFoot();
   const stopBlurring = emulateChromiumFocusFixup();
   cleanup = () => {
     stopBlurring();
@@ -49,14 +41,14 @@ function drawFoot(form: Form) {
   return {
     client,
     open: () => user.click(footControl()),
-    readAgain: () => act(() => client.refetchQueries({ exact: true, queryKey: pagesKey(form) })),
+    readAgain: () => act(() => client.refetchQueries({ exact: true, queryKey: PAGES_KEY })),
     reads,
     user,
   };
 }
 
-async function openOnAFailure(form: Form) {
-  const foot = drawFoot(form);
+async function openOnAFailure() {
+  const foot = drawFoot();
   foot.reads.page.mockRejectedValueOnce(FAILURE);
   await foot.open();
   const list = openedList();
@@ -74,8 +66,8 @@ async function openOnAFailure(form: Form) {
 
 test.each(PAGES)(
   "at the foot of %s, Retry keeps the focus and the line that says the failure while the read it sent is out, and a second press sends none",
-  async (_name, form) => {
-    const { list, pressRetry, reads, retry, user } = await openOnAFailure(form);
+  async () => {
+    const { list, pressRetry, reads, retry, user } = await openOnAFailure();
     await pressRetry();
     expect(reads.page).toHaveBeenCalledTimes(2);
     expect(retry, "Retry turned disabled while the read it sent is out").toBeEnabled();
@@ -89,14 +81,14 @@ test.each(PAGES)(
 );
 
 test.each(
-  PAGES.flatMap(([name, form]) => [
-    [name, "the list's first link", "with a row", form, ONE_ROW] as const,
-    [name, "the control", "with nothing", form, []] as const,
+  PAGES.flatMap(([name]) => [
+    [name, "the list's first link", "with a row", ONE_ROW] as const,
+    [name, "the control", "with nothing", []] as const,
   ])
 )(
   "at the foot of %s, Retry hands its focus to %s once the read it sent answers %s",
-  async (_name, _to, _answer, form, answered) => {
-    const { list, pressRetry, retry } = await openOnAFailure(form);
+  async (_name, _to, _answer, answered) => {
+    const { list, pressRetry, retry } = await openOnAFailure();
     const control = footControl();
     const answer = await pressRetry();
     await act(async () => answer.resolve(referencedByPageAt(ISSUE, answered, 0)));
@@ -109,7 +101,7 @@ test.each(
 );
 
 test("the line at the foot, gone as an event's read of the list answers, leaves the focus its Retry held on the page's body", async () => {
-  const { readAgain, retry } = await openOnAFailure(DETAILS);
+  const { readAgain, retry } = await openOnAFailure();
   act(() => retry.focus());
   await readAgain();
   await waitFor(() => expect(retry).not.toBeInTheDocument());
@@ -118,7 +110,7 @@ test("the line at the foot, gone as an event's read of the list answers, leaves 
 });
 
 test("a Retry at the foot whose read failed again hands nothing on once an event's read of the list answers", async () => {
-  const { pressRetry, readAgain, retry } = await openOnAFailure(DETAILS);
+  const { pressRetry, readAgain, retry } = await openOnAFailure();
   const answer = await pressRetry();
   await act(async () => answer.reject(FAILURE));
   await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
@@ -130,30 +122,15 @@ test("a Retry at the foot whose read failed again hands nothing on once an event
 });
 
 test("at the new page's foot, a refresh that fails over the list it holds keeps the list and draws no line", async () => {
-  const { client, open, readAgain, reads } = drawFoot(DETAILS);
+  const { client, open, readAgain, reads } = drawFoot();
   await open();
   const list = openedList();
   await within(list).findByText("Comment 1 cites the issue.");
   reads.page.mockRejectedValueOnce(FAILURE);
   await readAgain();
-  const read = client.getQueryState(pagesKey(DETAILS));
+  const read = client.getQueryState(PAGES_KEY);
   expect([read?.status, read?.data !== undefined]).toEqual(["error", true]);
   expect(within(list).queryByText("Referenced by unavailable.")).toBeNull();
   expect(within(list).queryByRole("button", { name: "Retry" })).toBeNull();
   expect(list).toHaveTextContent("Comment 1 cites the issue.");
-});
-
-test("at today's foot, a refresh that fails draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
-  const { open, readAgain, reads, user } = drawFoot(HEADER);
-  await open();
-  const list = openedList();
-  await within(list).findByText("Comment 1 cites the issue.");
-  reads.page.mockRejectedValueOnce(FAILURE);
-  await readAgain();
-  const retry = await within(list).findByRole("button", { name: "Retry" });
-  expect(list).toHaveTextContent("Comment 1 cites the issue.");
-  reads.hold(0);
-  await user.click(retry);
-  await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
-  expect(retry).toBeEnabled();
 });

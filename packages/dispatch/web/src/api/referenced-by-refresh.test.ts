@@ -31,9 +31,8 @@ const MESSAGE = "44444444-4444-4444-8444-444444444444";
 const referenceOf = (key: string) => `dispatch://${key}`;
 
 const READS = {
-  count: (key: string): QueryKey => ["referenced-by-count", referenceOf(key), "details"],
-  details: (key: string): QueryKey => ["referenced-by", referenceOf(key), "details"],
-  header: (key: string): QueryKey => ["referenced-by", referenceOf(key), "header"],
+  count: (key: string): QueryKey => ["referenced-by-count", referenceOf(key)],
+  details: (key: string): QueryKey => ["referenced-by", referenceOf(key)],
   panel: (key: string): QueryKey => ["references", "to", referenceOf(key)],
 } as const;
 type Read = keyof typeof READS;
@@ -113,12 +112,10 @@ function held(
       const pages = { pageParams: [0], pages: [pageOf(key, rows, cut?.issue === key && cut.more)] };
       return [
         { data: { edges, node: nodeOf(key) }, key: READS.panel(key) },
-        { data: pages, key: READS.header(key) },
         { data: pages, key: READS.details(key) },
         { data: { count: edges.length }, key: READS.count(key) },
       ];
     }),
-    { data: { pageParams: [], pages: [] }, key: READS.header(ODD) },
     { data: { pageParams: [0], pages: [pageOf(ODD, null)] }, key: READS.details(ODD) },
     { data: { count: 0 }, key: READS.count(ODD) },
     { data: { count: 3 }, key: READS.count(UNHELD) },
@@ -139,7 +136,6 @@ function reachedBy(targets: readonly RefreshTarget[], cut?: Cut, names?: IssueEd
     return {
       count: reached("count"),
       details: reached("details"),
-      header: reached("header"),
       panel: reached("panel"),
       unheldCount: invalidated(READS.count(UNHELD)),
     };
@@ -344,8 +340,7 @@ for (const { name, targets } of ROWS) {
     expect({
       count: reached.count,
       details: reached.details,
-      header: reached.header,
-    }).toEqual({ count: [], details: reached.panel, header: reached.panel });
+    }).toEqual({ count: [], details: reached.panel });
   });
 }
 
@@ -434,11 +429,11 @@ function openDetailsList() {
   });
   client.setQueryData(READS.count("CORE-0"), { count: 1 });
   const pages = new InfiniteQueryObserver(client, {
-    ...referencedByPagesQuery(reference, "details"),
+    ...referencedByPagesQuery(reference),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const counted = new QueryObserver(client, {
-    ...referencedByCountQuery(reference, "details"),
+    ...referencedByCountQuery(reference),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const unsubscribe = [pages.subscribe(() => undefined), counted.subscribe(() => undefined)];

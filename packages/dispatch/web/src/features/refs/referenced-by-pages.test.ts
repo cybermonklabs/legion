@@ -12,6 +12,7 @@ import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { removeReaderReads } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+
 import {
   CITATION,
   comments,
@@ -22,8 +23,8 @@ import {
   type Reads,
   stubReads,
 } from "./referenced-by-list-fixture";
+
 import {
-  type ReferencedBySurface,
   referencedByCountQuery,
   referencedByPagesQuery,
   referencedByRead,
@@ -37,13 +38,12 @@ afterEach(() => {
   for (const stop of stops.splice(0).reverse()) stop();
 });
 
-function observed(surface: ReferencedBySurface, reads: Reads): QueryClient {
+function observed(reads: Reads): QueryClient {
   const client = newClient();
-  const stopPages = new InfiniteQueryObserver(
-    client,
-    referencedByPagesQuery(REFERENCE, surface)
-  ).subscribe(() => undefined);
-  const stopCount = new QueryObserver(client, referencedByCountQuery(REFERENCE, surface)).subscribe(
+  const stopPages = new InfiniteQueryObserver(client, referencedByPagesQuery(REFERENCE)).subscribe(
+    () => undefined
+  );
+  const stopCount = new QueryObserver(client, referencedByCountQuery(REFERENCE)).subscribe(
     () => undefined
   );
   stops.push(() => {
@@ -57,8 +57,8 @@ function observed(surface: ReferencedBySurface, reads: Reads): QueryClient {
 
 test("the owner widens a list's window by a page when its press's read answers, not when that read fails, and to the failed press's window when its Retry answers", async () => {
   const reads = stubReads();
-  const client = observed("header", reads);
-  const list = referencedByRead(client, REFERENCE, "header").list(referencedByWindow());
+  const client = observed(reads);
+  const list = referencedByRead(client, REFERENCE).list(referencedByWindow());
   stops.push(list.open());
   await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(list.state()).toMatchObject({ pressing: false, window: 20 });
@@ -81,8 +81,8 @@ test("the owner widens a list's window by a page when its press's read answers, 
 
 test("the owner widens a list at once when its press needs no read, and the next list over the same window starts from it, while a list over a new one starts at one page", async () => {
   const reads = stubReads();
-  const client = observed("details", reads);
-  const read = referencedByRead(client, REFERENCE, "details");
+  const client = observed(reads);
+  const read = referencedByRead(client, REFERENCE);
   const kept = referencedByWindow();
   const first = read.list(kept);
   const close = first.open();
@@ -107,8 +107,8 @@ test("the owner widens a list at once when its press needs no read, and the next
 test("the owner takes a page read that fails while the Retry of a refresh's failure over held pages waits on it as that Retry's failure, with a later refresh waiting on the same read", async () => {
   const reads = stubReads(comments(1, 45));
   reads.page.mockRejectedValueOnce(new Error("the pages are down"));
-  const client = observed("header", reads);
-  const list = referencedByRead(client, REFERENCE, "header").list(referencedByWindow());
+  const client = observed(reads);
+  const list = referencedByRead(client, REFERENCE).list(referencedByWindow());
   stops.push(list.open());
   await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(await list.retry()).toBe(true);
@@ -135,8 +135,8 @@ test("the owner takes a page read that fails while the Retry of a refresh's fail
 test("a list that closes beside another one whose page read failed sends no read, and the Retry of the list that stays open reads that page", async () => {
   const reads = stubReads();
   const page = reads.hold(20);
-  const client = observed("details", reads);
-  const read = referencedByRead(client, REFERENCE, "details");
+  const client = observed(reads);
+  const read = referencedByRead(client, REFERENCE);
   const list = read.list({ rows: 40 });
   stops.push(list.open());
   const close = read.list(referencedByWindow()).open();
@@ -157,12 +157,11 @@ test("a list that closes beside another one whose page read failed sends no read
 
 test("a list that Details opens again over the same window while its press is out draws the window that press widens", async () => {
   const reads = stubReads();
-  const client = observed("details", reads);
+  const client = observed(reads);
   const kept = referencedByWindow();
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
-  const mount = () =>
-    renderHook(() => useReferencedByList(REFERENCE, "details", kept), { wrapper });
+  const mount = () => renderHook(() => useReferencedByList(REFERENCE, kept), { wrapper });
   const first = mount();
   await waitFor(() => expect(client.isFetching()).toBe(0));
 
@@ -185,12 +184,12 @@ test("a list that Details opens again over the same window while its press is ou
 
 test("a count read that a page's read joined, removed with the reader's reads at sign-out, starts no count read after it", async () => {
   const reads = stubReads();
-  const client = observed("header", reads);
+  const client = observed(reads);
   await waitFor(() => expect(client.isFetching()).toBe(0));
 
   reads.holdCount();
-  void client.refetchQueries(referencedByCountQuery(REFERENCE, "header")).catch(() => undefined);
-  await client.refetchQueries({ queryKey: referencedByPagesQuery(REFERENCE, "header").queryKey });
+  void client.refetchQueries(referencedByCountQuery(REFERENCE)).catch(() => undefined);
+  await client.refetchQueries({ queryKey: referencedByPagesQuery(REFERENCE).queryKey });
   expect(reads.offsets()).toEqual([0, 0]);
   const countsOf = (reference: string) =>
     reads.count.mock.calls.filter(([query]) => query.to === reference).length;
@@ -200,8 +199,8 @@ test("a count read that a page's read joined, removed with the reader's reads at
 
   const next = "dispatch://NEXT-1";
   const count = reads.holdCount();
-  void client.fetchQuery(referencedByCountQuery(next, "header"));
-  await client.fetchInfiniteQuery(referencedByPagesQuery(next, "header"));
+  void client.fetchQuery(referencedByCountQuery(next));
+  await client.fetchInfiniteQuery(referencedByPagesQuery(next));
   count.resolve({ count: 0 });
   await waitFor(() => expect(countsOf(next)).toBe(2));
   expect(countsOf(REFERENCE)).toBe(counts);

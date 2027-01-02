@@ -71,7 +71,7 @@ const legion: ShotSet<LegionJourney> = {
   shots: [
     {
       id: "handover",
-      alt: "An issue handed to Legion: the label picker open on its header with legion selected, and the status Todo.",
+      alt: "An issue handed to Legion: the label picker open in its Details with legion selected, and the status Todo.",
       route: (journey) => `/issues/${journey.key}`,
       viewport: "desktop",
       theme: "light",
@@ -79,7 +79,9 @@ const legion: ShotSet<LegionJourney> = {
         await titled(page, SAVED_CART.title);
       },
       steps: async (page) => {
-        await page.getByRole("button", { name: "Edit labels" }).click();
+        const { openDetailsDrawer } = await import("@legion/dispatch-e2e/issue-page-option");
+        const details = await openDetailsDrawer(page);
+        await details.getByRole("button", { name: "Edit labels" }).click();
         await expect(page.getByRole("option", { exact: true, name: "legion" })).toHaveAttribute(
           "aria-selected",
           "true"

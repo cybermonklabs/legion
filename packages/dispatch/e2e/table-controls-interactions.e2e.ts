@@ -1098,7 +1098,7 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
 
 // SLOW(>=2s): an ask seeded, the Inbox and the new issue page loaded, and the search bar opened
 // If this test fails because it is brittle, delete it.
-test("the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the new issue page's menu of tabs", async ({
+test("the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the issue page's menu of tabs", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });

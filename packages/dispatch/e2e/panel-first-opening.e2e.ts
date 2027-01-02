@@ -853,7 +853,7 @@ test("the Title filter takes words before the panels' script has come, and keeps
 const PEOPLE = Array.from({ length: 16 }, (_, at) => `person-${String(at + 1).padStart(2, "0")}`);
 
 // SLOW(>=2s): sixteen people sign in, and a list of them is opened on the new issue page before and after its script comes.
-test("on the new issue page a list longer than its box shows the row that an arrow goes to, and opens on its picked row, before and after the panels' script comes @webkit @firefox", async ({
+test("on the issue page a list longer than its box shows the row that an arrow goes to, and opens on its picked row, before and after the panels' script comes @webkit @firefox", async ({
   browser,
 }) => {
   for (const login of PEOPLE) await userHeaders(login);

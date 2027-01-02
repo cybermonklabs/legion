@@ -104,12 +104,12 @@ for (const form of FORMS) {
   test(`${form.name}: opened, it reads the first page, draws the loading line while that page is out, and then the page's rows`, async () => {
     const reads = stubReads();
     const first = reads.hold(0);
-    const { client } = openList(form, reads);
+    const { client } = openList(reads);
 
     await waitFor(() => expect(reads.page).toHaveBeenCalledTimes(1));
     expect(within(panel()).getByText("Loading references…")).toBeInTheDocument();
     expect(rows()).toHaveLength(0);
-    expect(control(form)).toBeNull();
+    expect(control()).toBeNull();
     expect(reads.page.mock.calls).toEqual([
       [
         {
@@ -117,14 +117,14 @@ for (const form of FORMS) {
           limit: 20,
           node_kind: NODE_KINDS,
           offset: 0,
-          surface: form.surface,
+          surface: "details",
           to: REFERENCE,
         },
         { signal: expect.any(AbortSignal) },
       ],
     ]);
     expect(reads.count.mock.calls).toEqual([
-      [{ kind: EDGE_KINDS, node_kind: NODE_KINDS, surface: form.surface, to: REFERENCE }],
+      [{ kind: EDGE_KINDS, node_kind: NODE_KINDS, surface: "details", to: REFERENCE }],
     ]);
 
     await act(async () => first.resolve(referencedByPageAt(ISSUE, LIST, 0)));
@@ -142,12 +142,12 @@ for (const form of FORMS) {
     const user = userEvent.setup();
     const reads = stubReads();
     reads.page.mockRejectedValueOnce(new Error("the references are down"));
-    openList(form, reads);
+    openList(reads);
 
     const retry = await within(panel()).findByRole("button", { name: "Retry" });
     expect(within(panel()).getByText("Referenced by unavailable.")).toBeInTheDocument();
     expect(rows()).toHaveLength(0);
-    expect(control(form)).toBeNull();
+    expect(control()).toBeNull();
     const again = reads.hold(0);
     await user.click(retry);
     await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
@@ -182,7 +182,7 @@ for (const form of FORMS) {
       { ...comment(37), kind: "anchored_to" },
       ...comments(38, 42),
     ]);
-    openList(form, reads);
+    openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
 
     const notes = rows()[19]?.closest<HTMLElement>("[data-reference-card]");
@@ -195,8 +195,7 @@ for (const form of FORMS) {
     expect(within(cut).getByRole("link").getAttribute("href")).toBe(
       "/issues/CORE-3/artifacts/notes-md#b-b1"
     );
-    if (form.page) expect(cut.textContent).not.toContain("Artifact");
-    else expect(cut.textContent).toStartWith("Artifact·");
+    expect(cut.textContent).not.toContain("Artifact");
 
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(40));
@@ -208,8 +207,7 @@ for (const form of FORMS) {
 
     const linkedTwice = rows()[39] as HTMLElement;
     expect(rowWords()[39]).toBe("Comment 37");
-    if (form.page) expect(linkedTwice.textContent).not.toStartWith("Comment·");
-    else expect(linkedTwice.textContent).toStartWith("Comment·");
+    expect(linkedTwice.textContent).not.toStartWith("Comment·");
   });
 }
 
@@ -220,26 +218,24 @@ for (const form of FORMS) {
       { ...comment(1), kind: "widget_of" },
       ...comments(2, 19),
     ]);
-    const { client } = openList(form, reads);
+    const { client } = openList(reads);
 
     await waitFor(() => expect(rows()).toHaveLength(20));
     expect(rowWords().slice(0, 2)).toEqual(["Comment own", "Comment 1"]);
-    if (form.page) {
-      await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(20));
-    }
-    expect(control(form)).toBeNull();
+    await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(20));
+
+    expect(control()).toBeNull();
   });
 }
 
 for (const form of FORMS) {
   test(`${form.name}: the last page draws no control under its rows`, async () => {
     const reads = stubReads(comments(1, 15));
-    const { client } = openList(form, reads);
+    const { client } = openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(15));
-    if (form.page) {
-      await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(15));
-    }
-    expect(control(form)).toBeNull();
+    await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(15));
+
+    expect(control()).toBeNull();
     expect(reads.offsets()).toEqual([0]);
   });
 }

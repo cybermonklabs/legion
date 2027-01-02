@@ -15,17 +15,17 @@ import {
 } from "../issue-page/window-focus-fixture";
 import { footControl, footList, footPart, PAGES, renderFoot } from "./foot-references-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
+
 import {
   COUNT_KEY,
   comments,
   controlOf,
-  countKey,
   DETAILS,
   ISSUE,
   LIST,
   newClient,
   notesBlock,
-  pagesKey,
+  PAGES_KEY,
   rows,
   rowWords,
   stubReads,
@@ -42,7 +42,7 @@ test.each(PAGES.flatMap(([name, form]) => [21, 0].map((count) => [name, count, f
     const reads = stubReads(comments(1, count));
     const first = reads.hold(0);
     const counted = reads.holdCount();
-    const { unmount } = renderFoot(form);
+    const { unmount } = renderFoot();
 
     try {
       const control = footControl();
@@ -61,8 +61,8 @@ test.each(PAGES.flatMap(([name, form]) => [21, 0].map((count) => [name, count, f
 
       await act(async () => first.resolve(referencedByPageAt(ISSUE, reads.rows, 0)));
       await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(1));
-      expect(reads.page.mock.calls[0]?.[0].surface).toBe(form.surface);
-      expect(reads.count.mock.calls[0]?.[0].surface).toBe(form.surface);
+      expect(reads.page.mock.calls[0]?.[0].surface).toBe("details");
+      expect(reads.count.mock.calls[0]?.[0].surface).toBe("details");
       if (count > 20) await user.click(controlOf(form));
       await waitFor(() => expect(rows()).toHaveLength(count));
       expect(control.textContent, "the count read is out").toBe("Referenced by");
@@ -78,7 +78,7 @@ test.each(PAGES.flatMap(([name, form]) => [21, 0].map((count) => [name, count, f
 
 test("the new page's foot draws its control in the page's palette", () => {
   const reads = stubReads();
-  const { unmount } = renderFoot(DETAILS);
+  const { unmount } = renderFoot();
   try {
     expect(footControl()).toHaveAttribute("data-palette", "page");
     expect(footControl()).toHaveAttribute("data-page-chrome");
@@ -94,7 +94,7 @@ test("the foot names a held count beside a first page read after it only once th
   const client = newClient();
   client.setQueryData(COUNT_KEY, { count: 30 });
   const mountRead = reads.holdCount();
-  const { unmount } = renderFoot(DETAILS, client);
+  const { unmount } = renderFoot(client);
 
   try {
     await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(1));
@@ -123,14 +123,14 @@ test("the foot names a held count beside a first page read after it only once th
 
 test.each(PAGES)(
   "the foot of %s takes its open list, and its read, off the page in Threads, and draws both again with what they held in another view",
-  async (_name, form) => {
+  async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const { client, onThreads, unmount } = renderFoot(form);
+    const { client, onThreads, unmount } = renderFoot();
     const readers = () =>
-      (
-        client.getQueryCache().find({ exact: true, queryKey: pagesKey(form) })?.observers ?? []
-      ).filter((observer) => observer.options.enabled !== false).length;
+      (client.getQueryCache().find({ exact: true, queryKey: PAGES_KEY })?.observers ?? []).filter(
+        (observer) => observer.options.enabled !== false
+      ).length;
 
     try {
       await user.click(footControl());
@@ -163,10 +163,10 @@ test.each(PAGES)(
 
 test.each(PAGES)(
   "the closed foot of %s drops its number when the reader's access changes and names the new one without a press, though the first read of it fails",
-  async (_name, form) => {
+  async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const { client, unmount } = renderFoot(form);
+    const { client, unmount } = renderFoot();
     const change = () => act(() => refreshQueries(client, accessChangeReads));
 
     try {
@@ -188,9 +188,9 @@ test.each(PAGES)(
       await waitFor(() => expect(footControl().textContent).toBe("Referenced by (30)"), {
         timeout: 5_000,
       });
-      act(() => refreshQueries(client, [{ exact: true, queryKey: countKey(form) }]));
+      act(() => refreshQueries(client, [{ exact: true, queryKey: COUNT_KEY }]));
       expect(
-        owesRefresh(client, { queryHash: hashKey(countKey(form)) }),
+        owesRefresh(client, { queryHash: hashKey(COUNT_KEY) }),
         "an event reads the count of a closed list"
       ).toBe(false);
       expect(reads.count).toHaveBeenCalledTimes(3);
@@ -204,11 +204,11 @@ test.each(PAGES)(
 
 test.each(PAGES)(
   "the foot of %s closed before its count answered names the number when the reader's access changes",
-  async (_name, form) => {
+  async () => {
     const user = userEvent.setup();
     const reads = stubReads();
     const unanswered = reads.holdCount();
-    const { client, unmount } = renderFoot(form);
+    const { client, unmount } = renderFoot();
 
     try {
       await user.click(footControl());
@@ -232,10 +232,10 @@ test.each(PAGES)(
 
 test.each(PAGES)(
   "the open foot of %s drops its rows when the reader's access changes and draws those it then reads, with the focus on the same row",
-  async (_name, form) => {
+  async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const { client, unmount } = renderFoot(form);
+    const { client, unmount } = renderFoot();
     const linkAt = (index: number) =>
       rows()[index]?.closest("[data-reference-card]")?.querySelector<HTMLElement>("a[href]");
 
@@ -266,15 +266,13 @@ test.each(PAGES)(
 );
 
 test.each(
-  PAGES.flatMap(([name, form]) =>
-    (["control", "first link"] as const).map((at) => [name, at, form] as const)
-  )
+  PAGES.flatMap(([name]) => (["control", "first link"] as const).map((at) => [name, at] as const))
 )(
   "the foot of %s hands the focus on its %s to the Threads control when Threads takes it off the page",
-  async (_name, at, form) => {
+  async (_name, at) => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const { client, onThreads, unmount } = renderFoot(form);
+    const { client, onThreads, unmount } = renderFoot();
 
     try {
       await user.click(footControl());
@@ -302,7 +300,7 @@ test("the new page's foot and its Show more name no number beside a refreshed fi
   const user = userEvent.setup();
   const reads = stubReads();
   const client = appClient();
-  const { unmount } = renderFoot(DETAILS, client);
+  const { unmount } = renderFoot(client);
 
   try {
     await user.click(footControl());
@@ -311,7 +309,7 @@ test("the new page's foot and its Show more name no number beside a refreshed fi
 
     reads.rows = [notesBlock("b0"), ...LIST];
     const failing = reads.holdCount();
-    await act(async () => void client.refetchQueries({ exact: true, queryKey: pagesKey(DETAILS) }));
+    await act(async () => void client.refetchQueries({ exact: true, queryKey: PAGES_KEY }));
     await waitFor(() => expect(rowWords()[0]).toBe("Block b0"));
     expect(controlOf(DETAILS).textContent).toBe("Show more");
     expect(footControl().textContent).toBe("Referenced by");
@@ -342,7 +340,7 @@ test("a window focus past 30 s does not read the open list of the new page's foo
   const reads = stubReads([]);
   const witness = jest.fn(async () => 1);
   const client = appClient();
-  const { unmount } = renderFoot(DETAILS, client, <FocusWitness read={witness} />);
+  const { unmount } = renderFoot(client, <FocusWitness read={witness} />);
 
   try {
     await user.click(footControl());

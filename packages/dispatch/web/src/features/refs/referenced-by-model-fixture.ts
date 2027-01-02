@@ -8,14 +8,13 @@ import { refreshQueries } from "../../api/query-refresh";
 import {
   ACCESS_CHANGE,
   CITATION,
+  COUNT_KEY,
   CREATED_AT,
   comment,
-  countKey,
-  DETAILS,
   fixtureReadOf,
   type HeldRead,
   ISSUE,
-  pagesKey,
+  PAGES_KEY,
   REFERENCE,
   type Reads,
   type SentRead,
@@ -108,7 +107,7 @@ export interface Driver {
 
 export interface DriverMaker {
   readonly name: string;
-  start(form: Setup["form"]): Promise<Driver>;
+  start(): Promise<Driver>;
 }
 
 export type ModelEvent =
@@ -214,10 +213,9 @@ interface Snapshot {
   readonly pending: readonly HeldRead[];
 }
 
-function heldPages(client: QueryClient, form: Setup["form"]): HeldPages | undefined {
-  const pages = client.getQueryData<InfiniteData<{ items?: GraphEdge[]; more: boolean }>>(
-    pagesKey(form)
-  );
+function heldPages(client: QueryClient): HeldPages | undefined {
+  const pages =
+    client.getQueryData<InfiniteData<{ items?: GraphEdge[]; more: boolean }>>(PAGES_KEY);
   if (pages === undefined) return undefined;
   const seen = new Set<number>();
   for (const page of pages.pages) {
@@ -337,7 +335,7 @@ export class Model {
   snapshot(): Snapshot {
     return {
       observed: this.driver.observe(),
-      pages: heldPages(this.driver.client, this.setup.form),
+      pages: heldPages(this.driver.client),
       pending: this.driver.reads.held(),
       sent: this.driver.reads.sent(),
     };
@@ -428,9 +426,7 @@ export class Model {
         await this.driver.run(refresh);
         break;
       case "count-refresh":
-        await this.driver.run(() =>
-          refreshQueries(client, [{ exact: true, queryKey: countKey(this.setup.form) }])
-        );
+        await this.driver.run(() => refreshQueries(client, [{ exact: true, queryKey: COUNT_KEY }]));
         break;
       case "edit": {
         const row = before.pages?.rows[0];
@@ -449,9 +445,7 @@ export class Model {
         await this.driver.run(() => this.driver.signOut());
         break;
       case "evict":
-        await this.driver.run(() =>
-          client.removeQueries({ exact: true, queryKey: pagesKey(this.setup.form) })
-        );
+        await this.driver.run(() => client.removeQueries({ exact: true, queryKey: PAGES_KEY }));
         break;
       case "answer":
       case "fail": {
@@ -480,7 +474,6 @@ export class Model {
 
   #update(event: ModelEvent, before: Snapshot, after: Snapshot): void {
     const check = this.checking;
-    const details = this.setup.form === DETAILS;
     const fresh = after.sent.slice(before.sent.length);
     const settledRead =
       event.kind === "answer" || event.kind === "fail" ? this.#sentAt(after, event.seq) : undefined;
@@ -512,8 +505,7 @@ export class Model {
       this.#reader.press.gone = true;
     }
     if (event.kind === "mount") this.#margins += 1;
-    if (event.kind === "mount" && details) this.#reader.window = ROWS;
-    if (event.kind === "open" && !details) this.#reader.window = ROWS;
+    if (event.kind === "mount") this.#reader.window = ROWS;
     if (event.kind === "open" && this.#reader.failure?.target !== undefined) {
       this.#reader.upTo = Math.max(this.#reader.window, this.#reader.failure.target);
     }
@@ -798,12 +790,7 @@ export class Model {
   #done(press: Press, after: Snapshot, answered: boolean, check: boolean): void {
     this.#reader.press = undefined;
     if (press.gone) {
-      if (
-        answered &&
-        this.setup.form === DETAILS &&
-        after.observed.open &&
-        press.margin === this.#margins
-      ) {
+      if (answered && after.observed.open && press.margin === this.#margins) {
         this.#reader.window = Math.max(this.#reader.window, press.target);
       }
       return;
@@ -824,8 +811,7 @@ export class Model {
     const again =
       kind === "retry"
         ? this.#reader.failure?.again !== undefined
-        : this.setup.form === DETAILS &&
-          before.pages !== undefined &&
+        : before.pages !== undefined &&
           !before.pages.follows &&
           before.pages.rows.length === rows &&
           ((answered !== undefined && answered > rows) || this.#mayMissARow(before.pages));
@@ -1056,7 +1042,7 @@ export class Model {
   }
 
   #silent(): boolean {
-    return this.#reader.failure?.refresh === true && this.setup.form === DETAILS;
+    return this.#reader.failure?.refresh === true;
   }
 
   #mayMissARow(pages: HeldPages): boolean {
@@ -1075,7 +1061,7 @@ export class Model {
       pages !== undefined &&
       !pages.follows &&
       pages.rows.length <= press.rowsBefore;
-    const ended = this.setup.form === DETAILS && observed.more === undefined;
+    const ended = observed.more === undefined;
     if (!drew && !failed && !cleared && !exhausted && !ended) {
       fail(
         "I6",
@@ -1100,15 +1086,13 @@ export class Model {
     const formed = this.#reader.end !== undefined;
     const end = formed && this.#reader.failure?.restart !== 0;
     const ended = end && pages !== undefined && rows >= pages.rows.length;
-    const details = this.setup.form === DETAILS;
-    const control = details ? "the margin" : "the header's control";
     const pressing = this.#reader.press !== undefined && !this.#reader.press.gone;
 
     if (this.driver.wholeReadTouched()) {
       fail("R8", "the whole read's query cache entry was written");
     }
 
-    if (observed.open || (details && observed.mounted)) {
+    if (observed.open || observed.mounted) {
       if (observed.window !== this.#reader.window) {
         fail(
           "press",
@@ -1201,11 +1185,7 @@ export class Model {
       );
     }
 
-    if (!details && observed.more?.left !== undefined) {
-      fail("header", `the header's Show more names ${observed.more.left}`);
-    }
-
-    if (details && observed.open && pages !== undefined && !ended && !loud) {
+    if (observed.open && pages !== undefined && !ended && !loud) {
       if (answered !== undefined && answered > rows) {
         if (observed.more?.left !== answered - rows) {
           fail(
@@ -1223,15 +1203,11 @@ export class Model {
 
     if (observed.mounted && observed.listed !== answered) {
       fail(
-        details ? "I5" : "header",
-        `${control} names ${observed.listed ?? "no number"}, not the answered count ${answered ?? "(none)"}`
+        "I5",
+        `the margin names ${observed.listed ?? "no number"}, not the answered count ${answered ?? "(none)"}`
       );
     }
-    if (
-      details &&
-      observed.more?.left !== undefined &&
-      observed.more.left !== (answered ?? 0) - rows
-    ) {
+    if (observed.more?.left !== undefined && observed.more.left !== (answered ?? 0) - rows) {
       fail(
         "I5",
         `Show more names ${observed.more.left}, not the answered count ${answered ?? "(none)"} less ${rows} rows`
@@ -1257,7 +1233,7 @@ export class Model {
         fail("I8", `the answered first-page read #${firstPage} is followed by no count read`);
     }
 
-    if (details && observed.open && ended && observed.more !== undefined) {
+    if (observed.open && ended && observed.more !== undefined) {
       fail(
         "I10",
         `after the read again ended the control, Show more stands again (${observed.more.left ?? "no number"}) with ${rows} rows drawn and no later answer that differs`
@@ -1279,7 +1255,7 @@ export class Model {
       }
     }
 
-    if (details && observed.open && pages !== undefined && !ended && !loud) {
+    if (observed.open && pages !== undefined && !ended && !loud) {
       const follows = pages.rows.length > rows || pages.follows;
       const again = this.#mayMissARow(pages);
       const above = answered !== undefined && answered > rows;

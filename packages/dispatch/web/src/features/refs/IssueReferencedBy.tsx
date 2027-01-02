@@ -22,15 +22,12 @@ import { buildDispatchReference } from "./routes";
 interface IssueReferencedByProps
   extends ListPlace,
     Pick<ComponentProps<typeof ListDrawing>, "retried" | "retryRef"> {
-  pages?: {
+  pages: {
     readonly window: ReferencedByWindow;
     readonly words: ListMoreValue["words"];
   };
   reference: string;
 }
-
-const surfaceOf = (pages: IssueReferencedByProps["pages"]) =>
-  pages === undefined ? "header" : "details";
 
 export function IssueReferencedBy({
   pages,
@@ -38,12 +35,11 @@ export function IssueReferencedBy({
   ...drawing
 }: IssueReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
-  const surface = surfaceOf(pages);
-  const query = useInfiniteQuery({ ...referencedByPagesQuery(reference, surface), ...freshness });
+  const query = useInfiniteQuery({ ...referencedByPagesQuery(reference), ...freshness });
   const edges = heldReferencedByRows(query.data);
   const sources = heldReferencedBySources(query.data);
-  const { list, state } = useReferencedByList(reference, surface, pages?.window);
-  const count = useQuery({ ...referencedByCountQuery(reference, surface), ...freshness });
+  const { list, state } = useReferencedByList(reference, pages.window);
+  const count = useQuery({ ...referencedByCountQuery(reference), ...freshness });
   const { press } = usePressAndFocus();
   const drawn = referencedByDrawing({ count: count.data, pages: query.data, read: query, state });
   const nextRetry = useRef<HTMLButtonElement>(null);
@@ -64,7 +60,7 @@ export function IssueReferencedBy({
       empty={drawn.empty}
       filling={drawn.filling}
       loading={drawn.loading}
-      page={pages !== undefined}
+      page
       part={{
         rows: drawn.rows,
         sizeOf: (key) => sources.get(key),
@@ -79,21 +75,17 @@ export function IssueReferencedBy({
               retryRef: nextRetry,
             };
           }
-          const onMore = () => pressNext(rowAt, list.press);
-          if (pages !== undefined) {
-            return {
-              kind: "details",
-              more:
-                footer === undefined
-                  ? null
-                  : { held: footer.disabled, left: footer.left, onMore, words: pages.words },
-            };
-          }
           return {
-            fetching: footer?.disabled === true,
-            hasMore: footer !== undefined,
-            kind: "app",
-            onFetch: onMore,
+            kind: "details",
+            more:
+              footer === undefined
+                ? null
+                : {
+                    held: footer.disabled,
+                    left: footer.left,
+                    onMore: () => pressNext(rowAt, list.press),
+                    words: pages.words,
+                  },
           };
         },
       }}
@@ -114,7 +106,7 @@ export function IssueFootReferences({
   readonly shown: boolean;
 }): ReactNode {
   const reference = buildDispatchReference({ key: issueKey, kind: "issue" });
-  const listed = useReferencedByMargin(reference, surfaceOf(pages));
+  const listed = useReferencedByMargin(reference);
   const [open, setOpen] = useState(false);
   const panel = useId();
   const control = useRef<HTMLButtonElement>(null);
@@ -134,7 +126,7 @@ export function IssueFootReferences({
         controls={panel}
         count={listed}
         expanded={open}
-        look={pages === undefined ? "link" : "page"}
+        look="page"
         onToggle={() => setOpen((was) => !was)}
         ref={control}
       />

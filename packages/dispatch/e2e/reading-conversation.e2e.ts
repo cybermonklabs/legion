@@ -155,7 +155,7 @@ test("issue-decision: a decision's paragraph draws every form of a stored refere
 });
 
 // SLOW(>=2s): seeds the reading world and the reader's comment, then one cold load of the new
-test("node-row-words: a comment's row on the new issue page draws every form but a question id through the renderer", async ({
+test("node-row-words: a comment's row on the issue page draws every form but a question id through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();

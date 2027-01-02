@@ -9,7 +9,9 @@ import { api } from "../../api/client";
 import { specArtifact } from "../margin/margin-fixture";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "../margin/useMarginItems";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
+import { referencedByWindow } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
+import { LIST_MORE_WORDS } from "./details-leaves";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
 
@@ -139,7 +141,10 @@ test("with no drawer, a focus past 30 s reads Referenced by's list again, and it
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <MarginSlotProvider drawer={undefined}>
-          <IssueReferencedBy reference={reference} />
+          <IssueReferencedBy
+            pages={{ window: referencedByWindow(), words: LIST_MORE_WORDS }}
+            reference={reference}
+          />
         </MarginSlotProvider>
       </QueryClientProvider>
     </MemoryRouter>

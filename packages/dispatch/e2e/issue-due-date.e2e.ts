@@ -59,7 +59,7 @@ async function refuseDueDates(page: Page, key: string): Promise<void> {
 }
 
 // SLOW(>=2s): three writes, each answered by the server and read back, and a second load between
-test("the new issue page sets, changes and clears the due date in its Details row", async ({
+test("the issue page sets, changes and clears the due date in its Details row", async ({
   browser,
 }) => {
   await phase(browser, seedIssue(null), async (page, key) => {
@@ -111,7 +111,7 @@ test("the new issue page sets, changes and clears the due date in its Details ro
   });
 });
 
-test("the new issue page says DUE_DATE_INPUT in its own words and keeps its day", async ({
+test("the issue page says DUE_DATE_INPUT in its own words and keeps its day", async ({
   browser,
 }) => {
   await phase(browser, seedIssue(DAY), async (page, key) => {

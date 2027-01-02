@@ -136,7 +136,7 @@ async function openAndReturn(page: Page, pane: Locator, item: Opened): Promise<v
 
 for (const from of ["the Inbox", "the Threads tab"] as const) {
   // SLOW(>=2s): a long document, two items opened in it, and Back from each.
-  test(`with new issue page, o in ${from} opens the second decision and the second quoted comment in their document with their words in view, and Back keeps the draft, the place and the marked row`, async ({
+  test(`o in ${from} opens the second decision and the second quoted comment in their document with their words in view, and Back keeps the draft, the place and the marked row`, async ({
     browser,
   }) => {
     const { issueKey, items } = await seedDocument();

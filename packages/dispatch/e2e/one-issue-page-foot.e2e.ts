@@ -69,7 +69,7 @@ async function steadyEnd(page: Page): Promise<EndReading> {
 const named = ({ height, width }: { height: number; width: number }) => `${width}x${height}`;
 
 // SLOW(>=2s): the margin issue read at three sizes with both floats, and again once they are gone.
-test("the new issue page's end room for the floats stands inside the row of the docked Details: the floats leave end room, and the docked Details keeps its top at the end of the scroll @foot", async ({
+test("the issue page's end room for the floats stands inside the row of the docked Details: the floats leave end room, and the docked Details keeps its top at the end of the scroll @foot", async ({
   blockState,
   browser,
 }) => {

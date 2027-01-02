@@ -25,7 +25,6 @@ import {
   LIST_PANEL,
   LIST_ROWS,
   LIST_SHOW_MORE,
-  type ListSurface,
   openList,
   PAGE_ROUTE,
   PAGE_ROWS,
@@ -267,11 +266,10 @@ function referenceFrom(
 async function referenceOf(
   page: Page,
   seeded: ReferencedBySeed,
-  surface: ListSurface,
   login: Reader
 ): Promise<Reference> {
-  const what = `the merge base's ${surface} list as ${login}`;
-  const panel = await openList(page, seeded, surface);
+  const what = `the merge base's list as ${login}`;
+  const panel = await openList(page, seeded);
   await openEveryPage(panel, what);
   return referenceFrom(await settledState(panel, LIST_SHOW_MORE, what), seeded, login, what);
 }
@@ -353,8 +351,8 @@ test("the foot of the issue page draws main's rows once every page is open, and 
     const both = await bothBundles(browser, mainBundle, login, testInfo);
     try {
       const what = `the foot of the issue page as ${login} with every page open`;
-      const reference = await referenceOf(both.main, seeded, "details", login);
-      const panel = await openList(both.head, seeded, "details");
+      const reference = await referenceOf(both.main, seeded, login);
+      const panel = await openList(both.head, seeded);
       await openEveryPage(panel, what);
       const atMain = { cards: reference.cards, control: reference.control, more: null, unnamed: 0 };
       await expect
@@ -396,10 +394,10 @@ test("the foot of the new page draws main's rows page by page with main's count,
   for (const login of READERS) {
     const both = await bothBundles(browser, mainBundle, login, testInfo);
     try {
-      const reference = await referenceOf(both.main, seeded, "details", login);
+      const reference = await referenceOf(both.main, seeded, login);
       expectCountAsAtMain(reference, `the foot of the new page as ${login}`);
       const total = rowsOf(reference.cards);
-      const panel = await openList(both.head, seeded, "details");
+      const panel = await openList(both.head, seeded);
       for (let drawn = PAGE_ROWS; ; drawn += PAGE_ROWS) {
         const shown = Math.min(drawn, total);
         const what = `the foot of the new page as ${login} with ${shown} rows drawn`;
@@ -426,9 +424,9 @@ test("the foot of the new page leaves out a private project's issue and comment 
     const both = await bothBundles(browser, mainBundle, login, testInfo);
     try {
       const what = `the foot of the new page as ${login}`;
-      const reference = await referenceOf(both.main, seeded, "details", login);
+      const reference = await referenceOf(both.main, seeded, login);
       expectCountAsAtMain(reference, what);
-      const panel = await openList(both.head, seeded, "details");
+      const panel = await openList(both.head, seeded);
       const total = rowsOf(reference.cards);
       for (let drawn = PAGE_ROWS; ; drawn += PAGE_ROWS) {
         const shown = Math.min(drawn, total);
@@ -467,7 +465,7 @@ test("the new page's Show more takes a press while its count is out, and its num
     });
     try {
       const what = `the foot of the new page as ${login}`;
-      const reference = await referenceOf(both.main, seeded, "details", login);
+      const reference = await referenceOf(both.main, seeded, login);
       expectCountAsAtMain(reference, what);
       const total = rowsOf(reference.cards);
       expect(total, `${login}'s list holds no third page`).toBeGreaterThan(2 * PAGE_ROWS);
@@ -507,12 +505,12 @@ test("the new page's Show more takes a press while its count is out, and its num
         await expectOwed(panel, reference, drawn, step);
       };
 
-      await openList(both.head, seeded, "details");
+      await openList(both.head, seeded);
       await withoutScrollAnchoring(both.head);
       await countArrives(PAGE_ROWS, `${what}, at the list's top with no press`);
 
       counted = Promise.withResolvers<void>();
-      await openList(both.head, seeded, "details");
+      await openList(both.head, seeded);
       await withoutScrollAnchoring(both.head);
       await expect(drawnRows(panel)).toHaveCount(PAGE_ROWS);
       await expect(more, "Show more names a number while its count is out").toHaveText(
@@ -547,9 +545,9 @@ test("the new page's open list shows a link added and removed while it is open, 
     const both = await bothBundles(browser, mainBundle, login, testInfo);
     try {
       const what = `the open list at the new page's foot as ${login}`;
-      const atStart = await referenceOf(both.main, seeded, "details", login);
+      const atStart = await referenceOf(both.main, seeded, login);
       const atMainPanel = both.main.locator(LIST_PANEL);
-      const panel = await openList(both.head, seeded, "details");
+      const panel = await openList(both.head, seeded);
       await expect(drawnRows(panel)).toHaveCount(PAGE_ROWS);
       await panel.locator(LIST_SHOW_MORE).click();
       await expect(drawnRows(panel)).toHaveCount(2 * PAGE_ROWS);

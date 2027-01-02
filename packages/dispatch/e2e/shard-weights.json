@@ -2032,7 +2032,7 @@
         "both floats leave the foot of an agent's live view clear on a phone and wide desktop @foot": 8.6,
         "both floats leave the foot of the Agents page clear on a phone and wide desktop @foot": 3.16,
         "both floats leave the foot of the issue page clear on a phone and wide desktop @foot": 7.78,
-        "both floats leave the foot of the new issue page's frame clear on a phone and wide desktop @foot": 9.47,
+        "both floats leave the foot of the issue page's frame clear on a phone and wide desktop @foot": 9.47,
         "the floats leave the foot of the issues table clear with the selection bar hidden @foot": 8.76
       },
       "gated-step-approvals.e2e.ts": {
@@ -2425,8 +2425,8 @@
       },
       "issue-due-date.e2e.ts": {
         "Add on the new issue page lists Due date and opens its box": 2.45,
-        "the new issue page says DUE_DATE_INPUT in its own words and keeps its day": 2.41,
-        "the new issue page sets, changes and clears the due date in its Details row": 3.71
+        "the issue page says DUE_DATE_INPUT in its own words and keeps its day": 2.41,
+        "the issue page sets, changes and clears the due date in its Details row": 3.71
       },
       "issue-page-d.e2e.ts": {
         "a project document page draws its margin, and none of the issue page's panel": 1.69,
@@ -2702,7 +2702,7 @@
         "Details closed after a write removed the labels' count while the palette was open leaves the focus in the header": 2.77,
         "Details closed after a write removed the parent link leaves the focus in the header": 2.86,
         "Details closed after an answer elsewhere removed Approve leaves the focus on the document's chip": 3.55,
-        "Pending changes stands left of Details open beside the new issue page, at every width": 5.23,
+        "Pending changes stands left of Details open beside the issue page, at every width": 5.23,
         "Request changes in its dialog pressed again by Enter before the change request is drawn sends no second review": 3,
         "Shift+P pins and unpins and leaves the focus where it was": 2.58,
         "a change request sent after the header's actions went leaves the focus on its chip": 3.44,
@@ -2734,7 +2734,7 @@
         "the key card and the palette offer the approval chip's two keys while the focus is on it": 3.34,
         "the labels' count names every label the line does not draw whole after the typeface loads": 4.54,
         "the labels' count names every label the line leaves out, at every width of the line": 37.6,
-        "the navigation drawer and its backdrop lie over Details open beside the new issue page": 2.68,
+        "the navigation drawer and its backdrop lie over Details open beside the issue page": 2.68,
         "the palette's Close issue, run from a header control, leaves the focus in the header": 4.83,
         "the press that ends a title edit reaches the control under it @phone": 9.97,
         "the title is clamped again after a key ends an edit whose words the reader dragged": 3.54
@@ -3563,7 +3563,7 @@
         "issue-decision: a decision's paragraph draws every form of a stored reference through the renderer": 3.02,
         "issue-page-history-handoff-body: a handoff's field of words in the new page's history draws every form but a question id through the renderer": 2.95,
         "issue-page-history-turn: an agents' thread turn in the new page's history draws a stored key, an address and a party through the renderer": 3.07,
-        "node-row-words: a comment's row on the new issue page draws every form but a question id through the renderer": 2.59,
+        "node-row-words: a comment's row on the issue page draws every form but a question id through the renderer": 2.59,
         "pinned-event-body: an event pinned in Details' Pinned tab draws every form of a stored reference through the renderer": 2.45
       },
       "reading-documents.e2e.ts": {
@@ -3673,7 +3673,7 @@
       "reference-status.e2e.ts": {
         "a bare key draws its mark and its key in a comment, the editor, a row and an Inbox line, a thread's full title writes the key alone, and a rename moves only the peek and the name": 7.92,
         "a cited issue moved to in progress and then closed moves its mark in a comment, the editor and a row with no reload, and no other mark": 6.16,
-        "a reference's peek shows the title and the status on hover and keyboard focus in a comment, on hover in the editor and on keyboard focus alone in the new issue page's column, and a row names the title": 7.52,
+        "a reference's peek shows the title and the status on hover and keyboard focus in a comment, on hover in the editor and on keyboard focus alone in the issue page's column, and a row names the title": 7.52,
         "an issue reference draws the words written until its summary answers, then its status mark and its key, its title in its name, and a worded link its mark and its words": 2.93
       },
       "reference-titles.e2e.ts": {

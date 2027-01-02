@@ -4149,7 +4149,7 @@ test("an approval entry's a approves its own document when an earlier entry also
 
 // SLOW(>=2s): a change refused on the issues table, and the new page read at six widths with
 // If this test fails because it is brittle, delete it.
-test("Pending changes stands left of Details open beside the new issue page, at every width", async ({
+test("Pending changes stands left of Details open beside the issue page, at every width", async ({
   browser,
 }) => {
   const refused = await seedRefusedMove();
@@ -4189,7 +4189,7 @@ test("Pending changes stands left of Details open beside the new issue page, at 
 
 // SLOW(>=2s): the new page read at five widths with Details and the navigation open.
 // If this test fails because it is brittle, delete it.
-test("the navigation drawer and its backdrop lie over Details open beside the new issue page", async ({
+test("the navigation drawer and its backdrop lie over Details open beside the issue page", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

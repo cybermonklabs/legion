@@ -230,13 +230,10 @@ export function stubReads(
 
 export interface Form {
   readonly name: string;
-  readonly page: boolean;
-  readonly surface: "details" | "header";
 }
 
-export const DETAILS: Form = { name: "the new page's Details", page: true, surface: "details" };
-export const HEADER: Form = { name: "today's header", page: false, surface: "header" };
-export const FORMS = [DETAILS, HEADER] as const;
+export const DETAILS: Form = { name: "Details" };
+export const FORMS = [DETAILS] as const;
 
 const marginWindows = new WeakMap<Element, ReferencedByWindow>();
 
@@ -245,19 +242,17 @@ export function marginWindow(): number | undefined {
   return margin === null ? undefined : marginWindows.get(margin)?.rows;
 }
 
-function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
+function Panel({ open }: { open: boolean }): ReactNode {
   const [pages] = useState(() => ({ window: referencedByWindow(), words: LIST_MORE_WORDS }));
   const retried = useRef(false);
-  const list = !open ? null : form.page ? (
+  const list = open ? (
     <IssueReferencedBy
       pages={pages}
       reference={REFERENCE}
       retried={retried}
       toggle={{ id: "referenced-by" }}
     />
-  ) : (
-    <IssueReferencedBy reference={REFERENCE} toggle={{ id: "referenced-by" }} />
-  );
+  ) : null;
   return (
     <>
       <span
@@ -270,8 +265,8 @@ function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
   );
 }
 
-function ListedCount({ surface }: { surface: Form["surface"] }): ReactNode {
-  return <p data-listed-count="">{useReferencedByMargin(REFERENCE, surface)}</p>;
+function ListedCount(): ReactNode {
+  return <p data-listed-count="">{useReferencedByMargin(REFERENCE)}</p>;
 }
 
 export const listedCount = () => document.querySelector("[data-listed-count]")?.textContent;
@@ -301,7 +296,6 @@ export interface OpenedList {
 }
 
 export function openList(
-  form: Form,
   reads: Reads,
   client = newClient(),
   options?: { readonly dialog?: boolean; readonly margin?: boolean }
@@ -311,13 +305,11 @@ export function openList(
   let margins = 0;
   let mounted = true;
   const tree = (open: boolean) => {
-    const panel = <Panel form={form} key={mounts} open={open} />;
+    const panel = <Panel key={mounts} open={open} />;
     return (
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          {mounted && options?.margin === true ? (
-            <ListedCount key={`margin-${margins}`} surface={form.surface} />
-          ) : null}
+          {mounted && options?.margin === true ? <ListedCount key={`margin-${margins}`} /> : null}
           {!mounted ? null : dialog ? (
             <Dialog open={open} restoreFocusTo={() => false}>
               <DialogPopup aria-label="Details" initialFocus={false} keepMounted>
@@ -362,21 +354,16 @@ export const panel = () => screen.getByRole("region", { name: "Referenced by" })
 export const rows = () => [...panel().querySelectorAll<HTMLElement>(":scope > ul > li > ul > li")];
 export const rowWords = () =>
   rows().map((row) => row.textContent?.match(/(Comment|Block) \S+/u)?.[0]);
-export const control = (form: Form) =>
-  within(panel()).queryByRole("button", {
-    name: form.page ? SHOW_MORE : /^(Show more|Loading…)$/u,
-  });
+export const control = () => within(panel()).queryByRole("button", { name: SHOW_MORE });
 export function controlOf(form: Form): HTMLElement {
-  const found = control(form);
+  const found = control();
   if (found === null) throw new Error(`${form.name} draws no Show more`);
   return found;
 }
 
-export const countKey = (form: Form) => ["referenced-by-count", REFERENCE, form.surface];
+export const COUNT_KEY = ["referenced-by-count", REFERENCE];
 
-export const COUNT_KEY = countKey(DETAILS);
-
-export const pagesKey = (form: Form) => ["referenced-by", REFERENCE, form.surface];
+export const PAGES_KEY = ["referenced-by", REFERENCE];
 
 export const ACCESS_CHANGE = {
   actor: { id: "alice", kind: "user" },

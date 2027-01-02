@@ -1,11 +1,8 @@
-import { DETAILS, type Form, HEADER } from "./referenced-by-list-fixture";
-
 const ROWS = 20;
 
 export interface Setup {
   readonly name: string;
   readonly group: string;
-  readonly form: Form;
   readonly rows: number;
   readonly counted: number | undefined;
   readonly skew: number;
@@ -45,25 +42,22 @@ const LISTS = [
 
 export type ListGroup = (typeof LISTS)[number]["group"];
 
-export const SETUPS: readonly Setup[] = [DETAILS, HEADER].flatMap((form) =>
-  LISTS.flatMap((list) =>
-    [20, 40, 60].flatMap((window) =>
-      [false, true].map((evicted) => ({
-        counted: list.counted,
-        evicted,
-        form,
-        group: list.group,
-        name: `${form === DETAILS ? "Details" : "the header"}, ${list.label}, window ${window}, pages ${evicted ? "evicted" : "held"}`,
-        rows: list.rows,
-        skew: list.skew,
-        window,
-      }))
-    )
+export const SETUPS: readonly Setup[] = LISTS.flatMap((list) =>
+  [20, 40, 60].flatMap((window) =>
+    [false, true].map((evicted) => ({
+      counted: list.counted,
+      evicted,
+      group: list.group,
+      name: `Details, ${list.label}, window ${window}, pages ${evicted ? "evicted" : "held"}`,
+      rows: list.rows,
+      skew: list.skew,
+      window,
+    }))
   )
 );
 
-export function setupsOf(surface: Form["surface"], group: ListGroup): readonly Setup[] {
-  return SETUPS.filter((setup) => setup.form.surface === surface && setup.group === group);
+export function setupsOf(group: ListGroup): readonly Setup[] {
+  return SETUPS.filter((setup) => setup.group === group);
 }
 
 export function setupNamed(name: string): Setup {
@@ -113,7 +107,6 @@ export interface NamedCase {
     | "refresh"
     | "refresh, a second refresh"
     | "refresh, pages evicted"
-    | "refresh, Retry"
     | "refresh failed, press over held rows"
     | "refresh failed, press over held rows after a remount"
     | "refresh failed, a row missed"
@@ -151,14 +144,12 @@ export const NAMED_CASES: readonly NamedCase[] = [
     prefix: ["press", "fail page@40", "access", "fail page@0"],
     setup: setupNamed("Details, 65 rows, window 40, pages held"),
   },
-  ...[DETAILS, HEADER].map((form) => ({
+  {
     group: "access change" as const,
     name: "the reader's access changes after a refresh failed",
     prefix: ["add-first", "fail page@0", "access"],
-    setup: setupNamed(
-      `${form === DETAILS ? "Details" : "the header"}, 21 rows, window 20, pages held`
-    ),
-  })),
+    setup: setupNamed("Details, 21 rows, window 20, pages held"),
+  },
   {
     group: "read again",
     name: "the read again of 45 rows counted 46 ends Show more",
@@ -328,14 +319,12 @@ export const NAMED_CASES: readonly NamedCase[] = [
     prefix: ["press", "fail page@20", "close", "evict", "open", "fail page@0"],
     setup: setupNamed("Details, 21 rows, window 20, pages held"),
   },
-  ...[DETAILS, HEADER].map((form) => ({
+  {
     group: "refresh" as const,
     name: "a press that joins a refresh's read, which fails",
     prefix: ["add-first", "press", "fail page@0"],
-    setup: setupNamed(
-      `${form === DETAILS ? "Details" : "the header"}, 21 rows, window 20, pages held`
-    ),
-  })),
+    setup: setupNamed("Details, 21 rows, window 20, pages held"),
+  },
   {
     group: "refresh",
     name: "after a remount, a press over held rows while a refresh's read is out, and that read fails",
@@ -357,25 +346,6 @@ export const NAMED_CASES: readonly NamedCase[] = [
       "fail page@0",
     ],
     setup: setupNamed(COUNTED_46),
-  },
-  {
-    group: "refresh, Retry",
-    name: "a Retry on a refresh's line whose own read fails while the next refresh waits on it",
-    prefix: [
-      "open",
-      "fail page@0",
-      "retry",
-      "answer page@0",
-      "remove-first",
-      "answer count",
-      "fail page@0",
-      "retry",
-      "add-last",
-      "fail page@0",
-    ],
-    setup: setupNamed(
-      "the header, 45 rows counted 46, the server counting 45, window 60, pages evicted"
-    ),
   },
   {
     group: "failed refill, no list open",
@@ -437,19 +407,17 @@ export const NAMED_CASES: readonly NamedCase[] = [
     prefix: ["press", "fail page@20", "retry", "close", "sign-out", "mount", "open"],
     setup: setupNamed("Details, 21 rows, window 20, pages held"),
   },
-  ...[DETAILS, HEADER].map((form) => ({
+  {
     group: "refresh, pages evicted" as const,
     name: "a refresh's read fails over held pages while the list is closed, the pages leave the cache, and the list opens",
     prefix: ["add-first", "close", "fail page@0", "evict", "open"],
-    setup: setupNamed(
-      `${form === DETAILS ? "Details" : "the header"}, 21 rows, window 20, pages held`
-    ),
-  })),
+    setup: setupNamed("Details, 21 rows, window 20, pages held"),
+  },
   {
     group: "refresh failed, press over held rows",
-    name: "a refresh's read fails while the header is closed, the header opens, and a press over held rows comes while the open's read is out",
+    name: "a refresh's read fails while Details is closed, Details opens, and a press over held rows comes while the open's read is out",
     prefix: ["add-first", "close", "fail page@0", "open", "press"],
-    setup: setupNamed("the header, 53 rows, window 40, pages held"),
+    setup: setupNamed("Details, 53 rows, window 40, pages held"),
   },
   {
     group: "refresh failed, press over held rows after a remount",
@@ -459,9 +427,9 @@ export const NAMED_CASES: readonly NamedCase[] = [
   },
   {
     group: "covered press, refresh fails after a close",
-    name: "the header opens again while a refresh's read is out, a press over held rows, a close and an open, and that read fails",
+    name: "Details opens again while a refresh's read is out, a press over held rows, a close and an open, and that read fails",
     prefix: ["add-first", "close", "open", "press", "close", "open", "fail page@0"],
-    setup: setupNamed("the header, 53 rows, window 40, pages held"),
+    setup: setupNamed("Details, 53 rows, window 40, pages held"),
   },
   {
     group: "covered press, refresh fails after a close",
@@ -525,9 +493,9 @@ export const NAMED_CASES: readonly NamedCase[] = [
   },
   {
     group: "refresh while closed, remount",
-    name: "a refresh comes while the header is closed, the margin is mounted again, its count read fails, and the header opens",
+    name: "a refresh comes while Details is closed, the margin is mounted again, its count read fails, and Details opens",
     prefix: ["close", "add-first", "unmount", "mount", "fail count", "open"],
-    setup: setupNamed("the header, 21 rows, window 20, pages held"),
+    setup: setupNamed("Details, 21 rows, window 20, pages held"),
   },
   {
     group: "refresh while closed, the open's read fails",
@@ -675,7 +643,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     group: "page of held rows",
     name: "twenty rows arrive while a press's read is out, and its page repeats the rows held",
     prefix: ["press", ...Array.from({ length: ROWS }, () => "add-first"), "answer page@20"],
-    setup: setupNamed("the header, 53 rows, window 20, pages held"),
+    setup: setupNamed("Details, 53 rows, window 20, pages held"),
   },
   {
     group: "failed read, target",
@@ -726,7 +694,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
   },
   {
     group: "failed read, target of a Retry",
-    name: "a refresh fails once the header is closed, and the Retry of the header that opens next reads up to the rows that the closed one asked for",
+    name: "a refresh fails once Details is closed, and the Retry of Details that opens next reads up to the rows that the closed one asked for",
     prefix: [
       "add-first",
       "answer page@0",
@@ -739,7 +707,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
       "answer page@0",
       "answer page@20",
     ],
-    setup: setupNamed("the header, 20 rows, window 60, pages held"),
+    setup: setupNamed("Details, 20 rows, window 60, pages held"),
   },
   {
     group: "failed read, closed again",
@@ -756,11 +724,11 @@ export const NAMED_CASES: readonly NamedCase[] = [
       "open",
       "answer page@20",
     ],
-    setup: setupNamed("the header, 53 rows, window 20, pages held"),
+    setup: setupNamed("Details, 53 rows, window 20, pages held"),
   },
   {
     group: "covered press, page out",
-    name: "the header opens again while an earlier press's read is out, and a press over held rows draws at once",
+    name: "Details opens again while an earlier press's read is out, and a press over held rows draws at once",
     prefix: [
       "press",
       "answer page@20",
@@ -773,9 +741,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
       "answer page@20",
       "press",
     ],
-    setup: setupNamed(
-      "the header, 45 rows counted 46, the server counting 45, window 20, pages held"
-    ),
+    setup: setupNamed("Details, 45 rows counted 46, the server counting 45, window 20, pages held"),
   },
   {
     group: "read again, press gone",
@@ -917,7 +883,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     group: "failed read, reach of a next page",
     name: "a link comes first while a press's page is out, so the page after it is read too and fails, and the Retry draws the rows that the press asked for",
     prefix: ["press", "add-first", "answer page@20", "fail page@40", "retry", "answer all"],
-    setup: setupNamed("the header, 65 rows, window 20, pages held"),
+    setup: setupNamed("Details, 65 rows, window 20, pages held"),
   },
   {
     group: "failed read, reach of an open's next page",

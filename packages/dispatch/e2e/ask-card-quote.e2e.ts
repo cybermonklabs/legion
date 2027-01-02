@@ -1403,7 +1403,7 @@ test("on the Dashboard tab a thread item's comment quotes into its reply box, it
 });
 
 // SLOW(>=2s): three threads of the Threads tab opened and quoted from.
-test("on the new issue page a comment and a message of an open thread quote into its reply box, and an open question into its answer box", async ({
+test("on the issue page a comment and a message of an open thread quote into its reply box, and an open question into its answer box", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);

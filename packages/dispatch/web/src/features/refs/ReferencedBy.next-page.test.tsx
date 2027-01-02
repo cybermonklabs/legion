@@ -20,7 +20,7 @@ import {
   newClient,
   notesBlock,
   openList,
-  pagesKey,
+  PAGES_KEY,
   panel,
   rows,
   rowWords,
@@ -41,15 +41,15 @@ for (const form of FORMS) {
     const user = userEvent.setup();
     const reads = stubReads();
     const client = newClient();
-    client.setQueryData(pagesKey(form), {
+    client.setQueryData(PAGES_KEY, {
       pageParams: [0, 20],
       pages: [referencedByPageAt(ISSUE, LIST, 0), referencedByPageAt(ISSUE, LIST, 20)],
     });
-    if (form.page) client.setQueryData(COUNT_KEY, { count: LIST.length });
-    openList(form, reads, client);
+    client.setQueryData(COUNT_KEY, { count: LIST.length });
+    openList(reads, client);
 
     await waitFor(() => expect(rows()).toHaveLength(20));
-    if (form.page) await waitFor(() => expect(controlOf(form).textContent).toBe(showMoreName(25)));
+    await waitFor(() => expect(controlOf(form).textContent).toBe(showMoreName(25)));
     await user.click(controlOf(form));
     expect(rows()).toHaveLength(40);
     expect(rowWords()[20]).toBe("Comment 21");
@@ -62,18 +62,17 @@ for (const form of FORMS) {
   test(`${form.name}: a press that finds no new row and ends the list moves the focus to its last row`, async () => {
     const user = userEvent.setup();
     const reads = stubReads(comments(1, 21));
-    openList(form, reads);
+    openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
 
     reads.rows = comments(1, 20);
     await user.click(controlOf(form));
-    if (form.page) {
-      await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
-      await waitFor(() => expect(controlOf(form)).not.toHaveAttribute("aria-disabled"));
-      expect(document.activeElement).toBe(controlOf(form));
-      await user.click(controlOf(form));
-    }
-    await waitFor(() => expect(control(form)).toBeNull());
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+    await waitFor(() => expect(controlOf(form)).not.toHaveAttribute("aria-disabled"));
+    expect(document.activeElement).toBe(controlOf(form));
+    await user.click(controlOf(form));
+
+    await waitFor(() => expect(control()).toBeNull());
     expect(rows()).toHaveLength(20);
     expect(document.activeElement).toBe(linkOfRow(19) ?? null);
   });
@@ -85,7 +84,7 @@ for (const dialog of [false, true]) {
     test(`${surface}: a press whose next rows are not held holds the control at once, reads the next page, draws its rows and moves the focus to the first of them`, async () => {
       const user = userEvent.setup();
       const reads = stubReads();
-      openList(form, reads, newClient(), { dialog });
+      openList(reads, newClient(), { dialog });
       await waitFor(() => expect(rows()).toHaveLength(20));
       const second = reads.hold(20);
 
@@ -110,7 +109,7 @@ for (const dialog of [false, true]) {
       test(`${surface}: a next page failing after Shift+Tab${returns ? " and returning" : ""} draws Retry without taking focus`, async () => {
         const user = userEvent.setup();
         const reads = stubReads();
-        openList(form, reads, newClient(), { dialog });
+        openList(reads, newClient(), { dialog });
         await waitFor(() => expect(rows()).toHaveLength(20));
         const second = reads.hold(20);
         const more = controlOf(form);
@@ -129,7 +128,7 @@ for (const dialog of [false, true]) {
         await act(async () => second.reject(new Error("the next page is down")));
         const retry = await within(panel()).findByRole("button", { name: "Retry" });
         expect(rows()).toHaveLength(20);
-        expect(control(form)).toBeNull();
+        expect(control()).toBeNull();
         if (returns) {
           expect(more.isConnected).toBe(false);
           expect(retry).not.toHaveFocus();
@@ -145,7 +144,7 @@ for (const form of FORMS) {
   test(`${form.name}: a press while the next page's read is out joins it and reads nothing more`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    openList(form, reads);
+    openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
     const second = reads.hold(20);
 
@@ -159,10 +158,10 @@ for (const form of FORMS) {
 }
 
 for (const settles of ["success", "failure"] as const) {
-  test(`the new page's Details: a second press on the label of Show more while the next page's read is out keeps the press for its ${settles}`, async () => {
+  test(`Details: a second press on the label of Show more while the next page's read is out keeps the press for its ${settles}`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    openList(DETAILS, reads);
+    openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
     const second = reads.hold(20);
     const more = controlOf(DETAILS);
@@ -196,7 +195,7 @@ for (const dialog of [false, true]) {
     test(`${surface}: a next page whose read failed says so under the rows held, with Retry in Show more's place and the focus on it`, async () => {
       const user = userEvent.setup();
       const reads = stubReads();
-      openList(form, reads, newClient(), { dialog });
+      openList(reads, newClient(), { dialog });
       await waitFor(() => expect(rows()).toHaveLength(20));
       const second = reads.hold(20);
       const restoreFocus = emulateChromiumFocusFixup();
@@ -207,7 +206,7 @@ for (const dialog of [false, true]) {
         await act(async () => second.reject(new Error("the next page is down")));
         const retry = await within(panel()).findByRole("button", { name: "Retry" });
         expect(rows()).toHaveLength(20);
-        expect(control(form)).toBeNull();
+        expect(control()).toBeNull();
         expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
         const list = panel().querySelector(":scope > ul");
         expect(
@@ -225,7 +224,7 @@ for (const dialog of [false, true]) {
 for (const form of FORMS) {
   test(`${form.name}: a press that moves no focus hands it to Retry when its next page fails`, async () => {
     const reads = stubReads();
-    openList(form, reads);
+    openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
     const second = reads.hold(20);
 
@@ -244,7 +243,7 @@ for (const dialog of [false, true]) {
     test(`${surface}: the next page's Retry is held while it reads that page again, then draws its rows and moves the focus to the first of them`, async () => {
       const user = userEvent.setup();
       const reads = stubReads();
-      openList(form, reads, newClient(), { dialog });
+      openList(reads, newClient(), { dialog });
       await waitFor(() => expect(rows()).toHaveLength(20));
       reads.page.mockRejectedValueOnce(new Error("the next page is down"));
       await user.click(controlOf(form));
@@ -260,7 +259,7 @@ for (const dialog of [false, true]) {
       await waitFor(() => expect(rows()).toHaveLength(40));
       expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
       expect(document.activeElement).toBe(linkOfRow(20) ?? null);
-      expect(controlOf(form).textContent).toBe(form.page ? showMoreName(5) : "Show more");
+      expect(controlOf(form).textContent).toBe(showMoreName(5));
     });
   }
 }
@@ -273,7 +272,7 @@ for (const form of FORMS) {
       const final = ending === "final page success";
       const list = final ? comments(1, 25) : LIST;
       const reads = stubReads(list);
-      openList(form, reads, newClient(), { dialog: true });
+      openList(reads, newClient(), { dialog: true });
       await waitFor(() => expect(rows()).toHaveLength(20));
       if (retrying) {
         reads.page.mockRejectedValueOnce(new Error("the next page is down"));
@@ -310,14 +309,14 @@ for (const form of FORMS) {
       expect(origin.isConnected).toBe(false);
       expect(document.activeElement).toBe(document.body);
       if (final) {
-        expect(control(form)).toBeNull();
+        expect(control()).toBeNull();
         expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
       } else if (retrying) {
         expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
-        expect(controlOf(form).textContent).toBe(form.page ? showMoreName(5) : "Show more");
+        expect(controlOf(form).textContent).toBe(showMoreName(5));
       } else {
         expect(within(panel()).getByRole("button", { name: "Retry" })).toBeInTheDocument();
-        expect(control(form)).toBeNull();
+        expect(control()).toBeNull();
       }
     });
   }
@@ -329,19 +328,19 @@ for (const form of FORMS) {
     const before = [notesBlock("b1"), ...comments(1, 44)];
     const reads = stubReads(before);
     reads.count.mockResolvedValue({ count: 45 });
-    openList(form, reads);
+    openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
-    if (form.page) await waitFor(() => expect(controlOf(form).textContent).toBe(showMoreName(25)));
+    await waitFor(() => expect(controlOf(form).textContent).toBe(showMoreName(25)));
 
     reads.rows = [notesBlock("b0"), ...before];
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(40));
     expect(reads.offsets()).toEqual([0, 20, 40]);
-    if (form.page) expect(controlOf(form).textContent).toBe(showMoreName(5));
+    expect(controlOf(form).textContent).toBe(showMoreName(5));
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(45));
     expect(document.activeElement).toBe(linkOfRow(40) ?? null);
     expect(reads.offsets()).toEqual([0, 20, 40]);
-    expect(control(form)).toBeNull();
+    expect(control()).toBeNull();
   });
 }

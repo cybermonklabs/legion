@@ -276,9 +276,8 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
     const client = new QueryClient();
     const item = "dispatch://CORE-1/comment/11111111-2222-4333-8444-666666666666";
     const dropped: readonly QueryKey[] = [
-      referencedByPagesQuery("dispatch://CORE-1", "details").queryKey,
-      referencedByPagesQuery("dispatch://CORE-1", "header").queryKey,
-      referencedByCountQuery("dispatch://CORE-1", "details").queryKey,
+      referencedByPagesQuery("dispatch://CORE-1").queryKey,
+      referencedByCountQuery("dispatch://CORE-1").queryKey,
       referencesQuery(item).queryKey,
       referencesOfKindQuery("dispatch://CORE-1", "blocked_by").queryKey,
       referencesOfKindQuery("dispatch://CORE-1/spec", "part_of").queryKey,

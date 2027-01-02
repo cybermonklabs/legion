@@ -289,7 +289,7 @@ function peek(page: Page): Locator {
 }
 
 // SLOW(>=2s): the Conversation, the spec's live editor and the new issue page, each loaded once,
-test("a reference's peek shows the title and the status on hover and keyboard focus in a comment, on hover in the editor and on keyboard focus alone in the new issue page's column, and a row names the title", async ({
+test("a reference's peek shows the title and the status on hover and keyboard focus in a comment, on hover in the editor and on keyboard focus alone in the issue page's column, and a row names the title", async ({
   browser,
   page,
 }) => {

@@ -3,11 +3,10 @@ import { type InfiniteData, InfiniteQueryObserver, QueryObserver } from "@tansta
 import { removeReaderReads } from "../../api/query-client";
 import { type ReferencedByDrawing, referencedByDrawing } from "./referenced-by-drawing";
 import {
-  countKey,
-  type Form,
+  COUNT_KEY,
   LIST,
   newClient,
-  pagesKey,
+  PAGES_KEY,
   REFERENCE,
   stubReads,
 } from "./referenced-by-list-fixture";
@@ -30,7 +29,6 @@ import {
   type ReferencedByList,
   type ReferencedByPage,
   type ReferencedByRead,
-  type ReferencedBySurface,
   type ReferencedByWindow,
   referencedByCountQuery,
   referencedByPagesQuery,
@@ -75,7 +73,7 @@ interface OpenList {
     ReferencedByPage,
     Error,
     InfiniteData<ReferencedByPage>,
-    readonly ["referenced-by", string, ReferencedBySurface],
+    readonly ["referenced-by", string],
     number
   >;
   readonly stop: () => void;
@@ -84,30 +82,27 @@ interface OpenList {
 class OwnerDriver implements Driver {
   readonly client = newClient();
   readonly reads = stubReads(LIST, { every: true });
-  readonly #form: Form;
   readonly #watch = wholeReadWatch(this.client);
   #read: ReferencedByRead;
   #margin: Margin | undefined;
   #open: OpenList | undefined;
 
-  constructor(form: Form) {
-    this.#form = form;
-    this.#read = referencedByRead(this.client, REFERENCE, form.surface);
+  constructor() {
+    this.#read = referencedByRead(this.client, REFERENCE);
     this.mount();
   }
 
   #pages(): InfiniteData<ReferencedByPage> | undefined {
-    return this.client.getQueryData(pagesKey(this.#form));
+    return this.client.getQueryData(PAGES_KEY);
   }
 
   #count(): ReferencedByCount | undefined {
-    return this.client.getQueryData(countKey(this.#form));
+    return this.client.getQueryData(COUNT_KEY);
   }
 
   #window(): number {
     if (this.#open !== undefined) return this.#open.list.state().window;
-    if (this.#form.page) return this.#margin?.window.rows ?? REFERENCED_BY_PAGE_ROWS;
-    return REFERENCED_BY_PAGE_ROWS;
+    return this.#margin?.window.rows ?? REFERENCED_BY_PAGE_ROWS;
   }
 
   #drawing(open: OpenList): ReferencedByDrawing {
@@ -170,17 +165,13 @@ class OwnerDriver implements Driver {
   open(): void {
     const margin = this.#margin;
     if (margin === undefined || this.#open !== undefined) return;
-    const pages = new InfiniteQueryObserver(
-      this.client,
-      referencedByPagesQuery(REFERENCE, this.#form.surface)
-    );
+    const pages = new InfiniteQueryObserver(this.client, referencedByPagesQuery(REFERENCE));
     const stopPages = pages.subscribe(() => undefined);
-    const list = this.#read.list(this.#form.page ? margin.window : referencedByWindow());
+    const list = this.#read.list(margin.window);
     const close = list.open();
-    const stopCount = new QueryObserver(
-      this.client,
-      referencedByCountQuery(REFERENCE, this.#form.surface)
-    ).subscribe(() => undefined);
+    const stopCount = new QueryObserver(this.client, referencedByCountQuery(REFERENCE)).subscribe(
+      () => undefined
+    );
     this.#open = {
       list,
       pages,
@@ -205,9 +196,9 @@ class OwnerDriver implements Driver {
 
   mount(): void {
     if (this.#margin !== undefined) return;
-    this.#read = referencedByRead(this.client, REFERENCE, this.#form.surface);
+    this.#read = referencedByRead(this.client, REFERENCE);
     this.#margin = {
-      unmount: mountReferencedByMargin(this.client, REFERENCE, this.#form.surface),
+      unmount: mountReferencedByMargin(this.client, REFERENCE),
       window: referencedByWindow(),
     };
   }
@@ -253,8 +244,8 @@ class OwnerDriver implements Driver {
 
 export const OWNER: DriverMaker = {
   name: "the owner over a QueryClient",
-  start: async (form) => {
-    const driver = new OwnerDriver(form);
+  start: async () => {
+    const driver = new OwnerDriver();
     await driver.run(() => driver.open());
     return driver;
   },

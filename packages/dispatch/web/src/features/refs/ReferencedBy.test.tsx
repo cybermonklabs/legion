@@ -11,7 +11,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode, graphNodeFields, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../api/client";
 import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import type { BlockItemKind } from "./block-reference";
 import { IssueReferencedBy } from "./IssueReferencedBy";
@@ -77,7 +77,10 @@ function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
     <MemoryRouter>
       <QueryClientProvider client={client}>
         {read.node.kind === "issue" ? (
-          <IssueReferencedBy reference={reference} />
+          <IssueReferencedBy
+            pages={{ window: referencedByWindow(), words: LIST_MORE_WORDS }}
+            reference={reference}
+          />
         ) : (
           <ReferencedBy reference={reference as ItemReference} />
         )}
@@ -116,7 +119,10 @@ test("Retry keeps the focus while the references are read again", async () => {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <IssueReferencedBy reference="dispatch://CORE-1" />
+        <IssueReferencedBy
+          pages={{ window: referencedByWindow(), words: LIST_MORE_WORDS }}
+          reference="dispatch://CORE-1"
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -137,9 +143,8 @@ test("Retry keeps the focus while the references are read again", async () => {
 
 const RETRIED_LISTS = [
   ["a document's list", <ReferencedBy key="list" reference="dispatch://CORE/plan" />],
-  ["today's header", <IssueReferencedBy key="list" reference="dispatch://CORE-1" />],
   [
-    "the new page's Details",
+    "Details",
     <IssueReferencedBy
       key="list"
       pages={{ window: referencedByWindow(), words: LIST_MORE_WORDS }}
@@ -219,7 +224,10 @@ test("Retry says it is busy while the references are read again", async () => {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <IssueReferencedBy reference="dispatch://CORE-1" />
+        <IssueReferencedBy
+          pages={{ window: referencedByWindow(), words: LIST_MORE_WORDS }}
+          reference="dispatch://CORE-1"
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -863,45 +871,6 @@ test("a link reads the same under either of its names, told apart by what it com
   for (const label of Object.keys(names)) {
     expect(await within(panel).findAllByText(`${label} · CORE`), label).toHaveLength(2);
   }
-});
-
-test("Retry keeps the focus while the read it sent is out, and a press then sends nothing", async () => {
-  const read: GraphReferences = {
-    edges: [],
-    node: {
-      ...graphNodeFields(),
-      id: "CORE-1",
-      issue_key: "CORE-1",
-      kind: "issue",
-      ref: "dispatch://CORE-1",
-    },
-  };
-  const { client, getReferencedByPage, getReferences, view } = renderPanel(read);
-  restore = () => {
-    getReferences.mockRestore();
-    view.unmount();
-    client.clear();
-  };
-
-  const panel = await screen.findByRole("region", { name: "Referenced by" });
-  await within(panel).findByText("Nothing references this yet.");
-  getReferencedByPage.mockRejectedValueOnce(
-    new ApiError(500, { code: "INTERNAL", error: "The read failed." })
-  );
-  await act(() => client.refetchQueries());
-  const retry = await within(panel).findByRole("button", { name: "Retry" });
-  const held = Promise.withResolvers<ReferencedByPage>();
-  getReferencedByPage.mockImplementationOnce(() => held.promise);
-  const before = getReferencedByPage.mock.calls.length;
-  await pressHeld(userEvent.setup(), retry, {
-    name: "Retry",
-    sent: () => getReferencedByPage.mock.calls.length - before,
-  });
-
-  await act(async () => held.resolve(referencedByPageAt(read.node, [])));
-  await waitFor(() =>
-    expect(within(panel).queryByText("Referenced by unavailable.")).not.toBeInTheDocument()
-  );
 });
 
 test("a graph excerpt whose tree holds a task-shaped comment draws it as the server sent it", async () => {

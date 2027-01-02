@@ -8,15 +8,12 @@ import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import { FILTER_ROW_ATTRIBUTE } from "../issue-page/identity-block";
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
 import { IssueFootReferences } from "./IssueReferencedBy";
-import { DETAILS, type Form, HEADER, ISSUE, newClient } from "./referenced-by-list-fixture";
+import { DETAILS, ISSUE, newClient } from "./referenced-by-list-fixture";
 import { referencedByWindow } from "./referenced-by-pages";
 
 const KEY = ISSUE.id;
 
-export const PAGES = [
-  ["the new page", DETAILS],
-  ["today's page", HEADER],
-] as const;
+export const PAGES = [["the issue page", DETAILS]] as const;
 
 const CLOSED_DRAWER: MarginDrawer = {
   closedByReader: () => false,
@@ -25,7 +22,7 @@ const CLOSED_DRAWER: MarginDrawer = {
   setPage: () => {},
 };
 
-function Foot({ form, threads }: { form: Form; threads: boolean }): ReactNode {
+function Foot({ threads }: { threads: boolean }): ReactNode {
   const views = useRef<HTMLButtonElement>(null);
   const [pages] = useState(() => ({ window: referencedByWindow(), words: LIST_MORE_WORDS }));
   return (
@@ -43,20 +40,20 @@ function Foot({ form, threads }: { form: Form; threads: boolean }): ReactNode {
       <IssueFootReferences
         handTo={() => views.current}
         issueKey={KEY}
-        pages={form.page ? pages : undefined}
+        pages={pages}
         shown={!threads}
       />
     </>
   );
 }
 
-export function renderFoot(form: Form, client: QueryClient = newClient(), beside?: ReactNode) {
+export function renderFoot(client: QueryClient = newClient(), beside?: ReactNode) {
   const tree = (threads: boolean) => (
     <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
       <QueryClientProvider client={client}>
         {beside}
-        <MarginSlotProvider drawer={form.page ? CLOSED_DRAWER : undefined}>
-          <Foot form={form} threads={threads} />
+        <MarginSlotProvider drawer={CLOSED_DRAWER}>
+          <Foot threads={threads} />
         </MarginSlotProvider>
       </QueryClientProvider>
     </MemoryRouter>

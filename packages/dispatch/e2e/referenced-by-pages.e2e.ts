@@ -25,7 +25,6 @@ import {
   COUNT_ROUTE,
   LIST_PANEL,
   LIST_SHOW_MORE,
-  type ListSurface,
   linkOfRow,
   listControl,
   PAGE_ROUTE,
@@ -124,7 +123,7 @@ async function firstPageAndNext(
   login: Reader
 ): Promise<void> {
   const surface = "details";
-  const rows = await readerRows(seeded, login, surface);
+  const rows = await readerRows(seeded, login);
   const what = `${surface}'s list as ${login} at ${widthOf(testInfo)} px`;
   const context = await asUser(browser, login);
   try {
@@ -132,7 +131,7 @@ async function firstPageAndNext(
     await page.setViewportSize(viewportAt(widthOf(testInfo)));
     const traffic = await watchLoad(page);
     const held = await holdTheCount(page);
-    const control = await listControl(page, seeded, surface);
+    const control = await listControl(page, seeded);
     const pageReads = watchPageReads(page);
     const firstRead = page.waitForRequest(readsTheList(seeded.reference));
     await control.click();
@@ -172,15 +171,13 @@ async function firstPageAndNext(
       showMoreName(rows.length - PAGE_ROWS)
     );
     await expectNothingLater(page, traffic, () => expect(more).toBeVisible());
-    expect(pageReads, `${what} read a page the reader did not ask for`).toEqual(
-      pageReadsAt(surface, [0])
-    );
+    expect(pageReads, `${what} read a page the reader did not ask for`).toEqual(pageReadsAt([0]));
 
     const nextRead = page.waitForRequest(readsPageAt(PAGE_ROWS));
     await more.click();
     const next = await nextRead;
     expect(readName(next), `${what}: the press read another page than the next`).toBe(
-      pageReadsAt(surface, [PAGE_ROWS])[0]
+      pageReadsAt([PAGE_ROWS])[0]
     );
     expect(
       await pageKeys(next, `${what}'s next page`),
@@ -224,7 +221,7 @@ async function asAliceAtTheFoot(
   run: (foot: AlicesFoot) => Promise<void>
 ): Promise<void> {
   const seeded = await seedReferencedBy();
-  const rows = await readerRows(seeded, "alice", "details");
+  const rows = await readerRows(seeded, "alice");
   expect(rows.length, "the seed gives alice no third page").toBeGreaterThan(2 * PAGE_ROWS);
   const context = await asUser(browser, "alice");
   try {
@@ -273,8 +270,8 @@ function watchPageReads(page: Page): string[] {
   return reads;
 }
 
-function pageReadsAt(surface: ListSurface, offsets: readonly number[]): string[] {
-  return offsets.map((offset) => `GET ${PAGE_ROUTE} surface=${surface} offset=${offset}`);
+function pageReadsAt(offsets: readonly number[]): string[] {
+  return offsets.map((offset) => `GET ${PAGE_ROUTE} surface=details offset=${offset}`);
 }
 
 async function closeAndEvict(page: Page, control: Locator, panel: Locator): Promise<void> {
@@ -335,7 +332,7 @@ test("the new page's Show more names no number after a remount with every page h
   test.setTimeout(60_000);
   await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
     const held = await holdTheCount(page);
-    const control = await listControl(page, seeded, "details");
+    const control = await listControl(page, seeded);
     await control.click();
     await expect.poll(held.sent, { message: "the new page sent no count read" }).toBe(true);
     await readEveryPage({ drawn, more, rows }, (shown) =>
@@ -367,7 +364,7 @@ test("the new page's Show more names a count that answered at once after a remou
 }, testInfo) => {
   test.setTimeout(60_000);
   await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
-    const control = await listControl(page, seeded, "details");
+    const control = await listControl(page, seeded);
     await control.click();
     await expect(drawn).toHaveCount(PAGE_ROWS);
     await expect(more, "Show more does not name the count's answer").toHaveText(
@@ -415,7 +412,7 @@ test("the list at the new page's foot opened again after its pages left the quer
   test.setTimeout(60_000);
   await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, panel, seeded }) => {
     const traffic = await watchLoad(page);
-    const control = await listControl(page, seeded, "details");
+    const control = await listControl(page, seeded);
     await control.click();
     await expect(drawn).toHaveCount(PAGE_ROWS);
     await more.click();
@@ -442,7 +439,7 @@ test("the list at the new page's foot opened again after its pages left the quer
     expect(
       reads,
       "opened again, the list read other pages than those up to the rows it was asked for"
-    ).toEqual(pageReadsAt("details", [0, PAGE_ROWS]));
+    ).toEqual(pageReadsAt([0, PAGE_ROWS]));
   });
 });
 
@@ -454,7 +451,7 @@ test("the list at the new page's foot closed and opened again while its refill's
   await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
     const asked = Math.min(rows.length, 3 * PAGE_ROWS);
     const traffic = await watchLoad(page);
-    const control = await listControl(page, seeded, "details");
+    const control = await listControl(page, seeded);
     await control.click();
     await expect(drawn).toHaveCount(PAGE_ROWS);
     await more.click();
@@ -482,7 +479,7 @@ test("the list at the new page's foot closed and opened again while its refill's
     expect(
       reads,
       "opened again during its refill, the list read other pages than those up to the rows it was asked for"
-    ).toEqual(pageReadsAt("details", [0, PAGE_ROWS, 2 * PAGE_ROWS]));
+    ).toEqual(pageReadsAt([0, PAGE_ROWS, 2 * PAGE_ROWS]));
   });
 });
 
@@ -493,7 +490,7 @@ test("the list at the new page's foot opened again after its pages left the quer
   test.setTimeout(60_000);
   await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
     const traffic = await watchLoad(page);
-    const control = await listControl(page, seeded, "details");
+    const control = await listControl(page, seeded);
     await control.click();
     await expect(drawn).toHaveCount(PAGE_ROWS);
     await more.click();
@@ -539,7 +536,7 @@ test("the list at the new page's foot opened again after its pages left the quer
     expect(
       reads,
       "Retry read other pages than those up to the rows the list was asked for"
-    ).toEqual(pageReadsAt("details", [PAGE_ROWS]));
+    ).toEqual(pageReadsAt([PAGE_ROWS]));
   });
 });
 
@@ -549,7 +546,7 @@ test("the new page's Show more names a newer count one row above the pages held,
 }, testInfo) => {
   test.setTimeout(60_000);
   await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
-    const control = await listControl(page, seeded, "details");
+    const control = await listControl(page, seeded);
     await control.click();
     await readEveryPage({ drawn, more, rows });
     await expect(more, "with every row drawn, Show more stays").toHaveCount(0);
@@ -588,7 +585,7 @@ test("the new page's Show more under a count one row above every page held reads
   await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
     const counts = await countsOneAbove(page);
     const reads = watchPageReads(page);
-    const control = await listControl(page, seeded, "details");
+    const control = await listControl(page, seeded);
     await control.click();
     await expect(drawn).toHaveCount(PAGE_ROWS);
     await expect(more).toHaveText(showMoreName(rows.length + 1 - PAGE_ROWS));
@@ -602,7 +599,6 @@ test("the new page's Show more under a count one row above every page held reads
     counts.stop();
 
     const pagesHeld = pageReadsAt(
-      "details",
       Array.from({ length: Math.ceil(rows.length / PAGE_ROWS) }, (_, index) => index * PAGE_ROWS)
     );
     await more.click();
@@ -631,7 +627,7 @@ test("the row of the new page's Referenced by that holds the keyboard focus has 
 }, testInfo) => {
   test.setTimeout(60_000);
   await asAliceAtTheFoot(browser, testInfo, async ({ drawn, page, seeded }) => {
-    await (await listControl(page, seeded, "details")).click();
+    await (await listControl(page, seeded)).click();
     await expect(drawn).toHaveCount(PAGE_ROWS);
     const link = linkOfRow(drawn.nth(PAGE_ROWS - 5));
     await link.focus();
@@ -653,7 +649,7 @@ test("the new page stays where its reader wheeled to, away from the row of Refer
 }, testInfo) => {
   test.setTimeout(60_000);
   await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
-    await (await listControl(page, seeded, "details")).click();
+    await (await listControl(page, seeded)).click();
     await readEveryPage({ drawn, more, rows });
     const link = linkOfRow(drawn.nth(4));
     await link.focus();

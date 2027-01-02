@@ -411,8 +411,8 @@ function heldPagesChosen(data: unknown, node: NodeTest, edge: EdgeTest | undefin
 }
 
 const countOfNoHeldPage: RefreshCheck = (_data, query, client) => {
-  const [, reference, surface] = query.queryKey;
-  const pages = client?.getQueryData(["referenced-by", reference, surface]);
+  const [, reference] = query.queryKey;
+  const pages = client?.getQueryData(["referenced-by", reference]);
   return rowsOf(field(pages, "pages")).length === 0;
 };
 

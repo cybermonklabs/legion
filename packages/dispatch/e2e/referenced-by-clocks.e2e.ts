@@ -84,7 +84,7 @@ async function holdTheLimits(
     await page.setViewportSize(viewportAt(widthOf(testInfo)));
     await page.clock.install();
     await keepTagsOfAnswersRead(page);
-    const control = await listControl(page, seeded, surface);
+    const control = await listControl(page, seeded);
     const panel = page.locator(LIST_PANEL);
     const answer = await holdRequests(page, "GET", new RegExp(`${PAGE_ROUTE}\\?`, "u"));
     await pauseClock(page, CLOCK_LEAD_MS);

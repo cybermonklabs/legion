@@ -352,9 +352,6 @@ function ReferenceLists(): ReactNode {
   const retried = useRef(false);
   return (
     <>
-      <div data-testid="header-references">
-        <IssueReferencedBy reference={REFERENCE} />
-      </div>
       <div data-testid="details-references">
         <IssueReferencedBy pages={pages} reference={REFERENCE} retried={retried} />
       </div>
@@ -420,16 +417,10 @@ test("another person signed in from another tab with no 401 draws none of the re
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     view.rerender(lists(true));
-    for (const surface of ["header", "details"]) {
-      await waitFor(() => expect(rows(surface)).toHaveLength(20));
-      await user.click(
-        within(panel(surface)).getByRole("button", {
-          name: surface === "details" ? SHOW_MORE : "Show more",
-        })
-      );
-      await waitFor(() => expect(rows(surface)).toHaveLength(40));
-      expect(panel(surface)).toHaveTextContent("Comment 21 cites the issue.");
-    }
+    await waitFor(() => expect(rows("details")).toHaveLength(20));
+    await user.click(within(panel("details")).getByRole("button", { name: SHOW_MORE }));
+    await waitFor(() => expect(rows("details")).toHaveLength(40));
+    expect(panel("details")).toHaveTextContent("Comment 21 cites the issue.");
     await waitFor(() => expect(panel("document")).toHaveTextContent("Comment 1 cites the issue."));
     await waitFor(() =>
       expect(
@@ -445,7 +436,7 @@ test("another person signed in from another tab with no 401 draws none of the re
     await screen.findByText(wholeText("Signed in as bob"));
     expect(queryClient.getQueryData(["whoami"])).toMatchObject({ login: "bob" });
     view.rerender(lists(true));
-    for (const surface of ["header", "details", "document"]) {
+    for (const surface of ["details", "document"]) {
       expect(within(panel(surface)).getByText("Loading references…")).toBeInTheDocument();
       expect(panel(surface)).not.toHaveTextContent("cites the issue.");
     }
@@ -456,23 +447,14 @@ test("another person signed in from another tab with no 401 draws none of the re
       bobCount.resolve({ count: 3 });
       bobWhole.resolve({ edges: bobRows.slice(0, 1), node: document });
     });
-    for (const surface of ["header", "details"]) {
-      await waitFor(() => expect(rows(surface)).toHaveLength(3));
-      expect(panel(surface)).toHaveTextContent("Comment 101 cites the issue.");
-      expect(panel(surface)).not.toHaveTextContent("Comment 21 cites the issue.");
-    }
+    await waitFor(() => expect(rows("details")).toHaveLength(3));
+    expect(panel("details")).toHaveTextContent("Comment 101 cites the issue.");
+    expect(panel("details")).not.toHaveTextContent("Comment 21 cites the issue.");
     await waitFor(() =>
       expect(panel("document")).toHaveTextContent("Comment 101 cites the issue.")
     );
     expect(panel("document")).not.toHaveTextContent("Comment 1 cites the issue.");
-    expect([...pageReads].sort()).toEqual([
-      "alice details 0",
-      "alice details 20",
-      "alice header 0",
-      "alice header 20",
-      "bob details 0",
-      "bob header 0",
-    ]);
+    expect([...pageReads].sort()).toEqual(["alice details 0", "alice details 20", "bob details 0"]);
   } finally {
     view.unmount();
     tab.close();

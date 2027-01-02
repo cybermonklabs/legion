@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
-import type { Form } from "./referenced-by-list-fixture";
 import {
   type ListGroup,
   NAMED_CASES,
@@ -92,7 +91,7 @@ async function answerEvery(model: Model, counts: boolean): Promise<void> {
 
 export async function built(maker: DriverMaker, setup: Setup): Promise<Model> {
   const rows = Math.max(setup.rows, setup.window - ROWS + 1);
-  const model = new Model(await maker.start(setup.form), setup, rows);
+  const model = new Model(await maker.start(), setup, rows);
   const counts = setup.counted !== undefined;
   try {
     model.server.skew = (rows === setup.rows ? (setup.counted ?? rows) : rows) - rows;
@@ -382,13 +381,9 @@ function verdict(maker: DriverMaker, report: Report): string {
   return `${report.failed} failing sequences; the shortest of each check:\n${described(report.firsts)}`;
 }
 
-export function testEverySequence(
-  maker: DriverMaker,
-  surface: Form["surface"],
-  group: ListGroup
-): void {
+export function testEverySequence(maker: DriverMaker, group: ListGroup): void {
   withFakeTime();
-  for (const setup of selected(setupsOf(surface, group))) {
+  for (const setup of selected(setupsOf(group))) {
     test(`every sequence of up to ${RUN.depth} events from ${setup.name} holds the model's invariants (${maker.name})`, async () => {
       expect(verdict(maker, await explore(maker, setup, RUN.depth))).toBe("");
     });

@@ -6,7 +6,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
-import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
+import { ListMoreControl, type ListMoreValue } from "../../components/ShowMore";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -317,12 +317,6 @@ export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): Reac
 type ListFooter =
   | { readonly kind: "details"; readonly more: ListMoreValue | null }
   | {
-      readonly kind: "app";
-      readonly fetching: boolean;
-      readonly hasMore: boolean;
-      readonly onFetch: () => Promise<unknown>;
-    }
-  | {
       readonly kind: "retry";
       readonly error: unknown;
       readonly held: boolean;
@@ -348,11 +342,6 @@ function Unavailable({
 
 function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean }): ReactNode {
   if (footer.kind === "details") return <ListMoreControl more={footer.more} />;
-  if (footer.kind === "app") {
-    return (
-      <ShowMore fetching={footer.fetching} hasMore={footer.hasMore} onFetch={footer.onFetch} />
-    );
-  }
   return (
     <Unavailable
       error={footer.error}

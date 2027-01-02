@@ -27,8 +27,6 @@ import { expect, type Locator, type Page, type Request, type TestInfo } from "./
 
 export type WholeEdge = NonNullable<GraphReferences["edges"]>[number];
 
-export type ListSurface = "details" | "header";
-
 export const READERS = ["alice", "bob"] as const;
 
 export type Reader = (typeof READERS)[number];
@@ -52,29 +50,20 @@ export function widthOf(testInfo: TestInfo): number {
   return testInfo.project.name === "iphone" ? 390 : 1440;
 }
 
-export async function listControl(
-  page: Page,
-  seeded: ReferencedBySeed,
-  surface: ListSurface
-): Promise<Locator> {
-  if (surface === "header") await page.goto(`/issues/${seeded.issue}`);
-  else await gotoIssue(page, `/issues/${seeded.issue}`);
+export async function listControl(page: Page, seeded: ReferencedBySeed): Promise<Locator> {
+  await gotoIssue(page, `/issues/${seeded.issue}`);
   const control = issueFootReferences(page).getByRole("button", {
     name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
   });
-  await expect(control, `${surface} draws no control of Referenced by`).toBeVisible();
+  await expect(control, "the issue page draws no control of Referenced by").toBeVisible();
   return control;
 }
 
-export async function openList(
-  page: Page,
-  seeded: ReferencedBySeed,
-  surface: ListSurface
-): Promise<Locator> {
-  const control = await listControl(page, seeded, surface);
+export async function openList(page: Page, seeded: ReferencedBySeed): Promise<Locator> {
+  const control = await listControl(page, seeded);
   await control.click();
   const panel = page.locator(LIST_PANEL);
-  await expect(panel, `${surface} opened no Referenced by`).toBeVisible();
+  await expect(panel, "the issue page opened no Referenced by").toBeVisible();
   return panel;
 }
 
@@ -135,16 +124,12 @@ export function withheldFrom(
   };
 }
 
-export function surfaceRows(
-  edges: readonly WholeEdge[],
-  issue: string,
-  surface: ListSurface
-): WholeEdge[] {
+export function surfaceRows(edges: readonly WholeEdge[], issue: string): WholeEdge[] {
   const listed = edges.filter(
     (edge) =>
       SEEDED_EDGE_KINDS.includes(edge.kind) &&
       SEEDED_NODE_KINDS.includes(edge.node.kind) &&
-      !(surface === "details" && citesFromIssueConversation(edge, issue))
+      !citesFromIssueConversation(edge, issue)
   );
   return [...edgesBySource(listed).values()].flatMap((group) => group.edges);
 }
@@ -161,13 +146,9 @@ export async function wholeList(reference: string, login: string): Promise<Whole
   return ((await response.json()) as GraphReferences).edges ?? [];
 }
 
-export async function readerRows(
-  seeded: ReferencedBySeed,
-  login: Reader,
-  surface: ListSurface
-): Promise<WholeEdge[]> {
+export async function readerRows(seeded: ReferencedBySeed, login: Reader): Promise<WholeEdge[]> {
   const withheld = withheldFrom(seeded, login);
-  return surfaceRows(await wholeList(seeded.reference, login), seeded.issue, surface).filter(
+  return surfaceRows(await wholeList(seeded.reference, login), seeded.issue).filter(
     (edge) => !withheld(edge)
   );
 }
@@ -317,29 +298,26 @@ async function expectSeedRead(seeded: ReferencedBySeed, hiddenDocument: string):
         `${login} reads edges of kinds it wrote none of: ${undrawn.map(referencedByRowKey).join(", ")}`
       );
     }
-    for (const surface of ["header", "details"] as const) {
-      const rows = surfaceRows(edges, seeded.issue, surface);
-      const where = `${login}'s ${surface} list`;
-      if (rows.length < FEWEST_ROWS) refuse(`${where} holds ${rows.length} rows, not three pages`);
-      const [beforeLast, last, next] = rows.slice(PAGE_ROWS - 2, PAGE_ROWS + 1);
-      if (
-        beforeLast === undefined ||
-        last === undefined ||
-        next === undefined ||
-        new Set([sourceKey(beforeLast), sourceKey(last), sourceKey(next)]).size !== 1
-      ) {
-        refuse(`${where} holds no source with two rows on its first page and one after it`);
-      }
+    const rows = surfaceRows(edges, seeded.issue);
+    const where = `${login}'s list`;
+    if (rows.length < FEWEST_ROWS) refuse(`${where} holds ${rows.length} rows, not three pages`);
+    const [beforeLast, last, next] = rows.slice(PAGE_ROWS - 2, PAGE_ROWS + 1);
+    if (
+      beforeLast === undefined ||
+      last === undefined ||
+      next === undefined ||
+      new Set([sourceKey(beforeLast), sourceKey(last), sourceKey(next)]).size !== 1
+    ) {
+      refuse(`${where} holds no source with two rows on its first page and one after it`);
     }
-    const header = surfaceRows(edges, seeded.issue, "header");
-    const tied = header.some((edge, index) =>
-      header.some(
+    const tied = rows.some((edge, index) =>
+      rows.some(
         (other, at) =>
           at > index && other.created_at === edge.created_at && sourceKey(other) !== sourceKey(edge)
       )
     );
     if (!tied) refuse(`${login}'s list holds no two sources with one created_at`);
-    const parts = header.filter(
+    const parts = rows.filter(
       (edge) => blockItem(edge.node)?.kind === "ask" && edge.node.issue_key === seeded.citing
     );
     if (parts.length !== 2 || parts[0]?.created_at !== parts[1]?.created_at) {
@@ -347,11 +325,11 @@ async function expectSeedRead(seeded: ReferencedBySeed, hiddenDocument: string):
         `${login}'s list holds ${parts.length} parts of the citing ask, not two at one instant`
       );
     }
-    const interleaved = header.some((edge) => {
-      const own = header.filter((other) => sourceKey(other) === sourceKey(edge));
+    const interleaved = rows.some((edge) => {
+      const own = rows.filter((other) => sourceKey(other) === sourceKey(edge));
       const first = Math.min(...own.map(timeOf));
       const latest = Math.max(...own.map(timeOf));
-      return header.some(
+      return rows.some(
         (other) =>
           sourceKey(other) !== sourceKey(edge) && timeOf(other) > first && timeOf(other) < latest
       );

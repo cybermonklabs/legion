@@ -18,8 +18,6 @@ import { backgroundRead, promote, readingAs, sameRead } from "../../api/read-pur
 import { referencedByRowKey } from "./referenced-by-keys";
 import { drawnKinds } from "./referenced-by-kinds";
 
-export type ReferencedBySurface = "details" | "header";
-
 export type ReferencedByPage = ReferencedByRowsV2 & { readonly sent?: number };
 
 export type ReferencedByCount = ReferencedByCountV2 & { readonly sent?: number };
@@ -28,28 +26,27 @@ type Pages = InfiniteData<ReferencedByPage>;
 
 export const REFERENCED_BY_PAGE_ROWS = 20;
 
-function listedBy(reference: string, surface: ReferencedBySurface) {
+function listedBy(reference: string) {
   const { edgeKinds, nodeKinds } = drawnKinds();
-  return { kind: edgeKinds, node_kind: nodeKinds, surface, to: reference };
+  return { kind: edgeKinds, node_kind: nodeKinds, surface: "details", to: reference } as const;
 }
 
-export const referencedByCountQuery = (reference: string, surface: ReferencedBySurface) =>
+export const referencedByCountQuery = (reference: string) =>
   queryOptions({
     queryFn: async ({ client }): Promise<ReferencedByCount> => {
-      const sent = ownerOf(client, reference, surface).send();
-      return { ...(await api.getReferencedByCount(listedBy(reference, surface))), sent };
+      const sent = ownerOf(client, reference).send();
+      return { ...(await api.getReferencedByCount(listedBy(reference))), sent };
     },
-    queryKey: ["referenced-by-count", reference, surface] as const,
+    queryKey: ["referenced-by-count", reference] as const,
   });
 
 async function readCountAfter(
   client: QueryClient,
   reference: string,
-  surface: ReferencedBySurface,
   sent: number
 ): Promise<ReferencedByCount | undefined> {
   const same = sameRead();
-  const count = referencedByCountQuery(reference, surface);
+  const count = referencedByCountQuery(reference);
   const joined = client.getQueryState(count.queryKey)?.fetchStatus !== "idle";
   const read = client.fetchQuery({ ...count, staleTime: 0 });
   const cached = () => client.getQueryCache().find({ exact: true, queryKey: count.queryKey });
@@ -59,26 +56,26 @@ async function readCountAfter(
   return same(() => client.fetchQuery({ ...count, staleTime: 0 })).catch(() => undefined);
 }
 
-export const referencedByPagesQuery = (reference: string, surface: ReferencedBySurface) =>
+export const referencedByPagesQuery = (reference: string) =>
   infiniteQueryOptions({
     getNextPageParam: (last: ReferencedByPage) =>
       last.more ? last.offset + last.limit : undefined,
     initialPageParam: 0,
     queryFn: async ({ client, pageParam, signal }): Promise<ReferencedByPage> => {
       const request = {
-        ...listedBy(reference, surface),
+        ...listedBy(reference),
         limit: REFERENCED_BY_PAGE_ROWS,
         offset: pageParam,
       };
       if (pageParam !== 0) return api.getReferencedByPage(request, { signal });
-      const owner = ownerOf(client, reference, surface);
+      const owner = ownerOf(client, reference);
       const sent = owner.send();
       const page = api.getReferencedByPage(request, { signal });
-      owner.countAfter(sent, readCountAfter(client, reference, surface, sent));
+      owner.countAfter(sent, readCountAfter(client, reference, sent));
       return { ...(await page), sent };
     },
     meta: { readsBeside: 1 },
-    queryKey: ["referenced-by", reference, surface] as const,
+    queryKey: ["referenced-by", reference] as const,
   });
 
 function listedCountOf(
@@ -90,43 +87,35 @@ function listedCountOf(
   return (count?.sent ?? 0) > first.sent ? count?.count : undefined;
 }
 
-function listedCount(
-  client: QueryClient,
-  reference: string,
-  surface: ReferencedBySurface
-): number | undefined {
+function listedCount(client: QueryClient, reference: string): number | undefined {
   return listedCountOf(
-    client.getQueryData(referencedByPagesQuery(reference, surface).queryKey),
-    client.getQueryData(referencedByCountQuery(reference, surface).queryKey)
+    client.getQueryData(referencedByPagesQuery(reference).queryKey),
+    client.getQueryData(referencedByCountQuery(reference).queryKey)
   );
 }
 
-function useListedCount(reference: string, surface: ReferencedBySurface): number | undefined {
+function useListedCount(reference: string): number | undefined {
   const client = useQueryClient();
   const subscribe = useCallback(
     (changed: () => void) => {
       const reads = new Set([
-        hashKey(referencedByCountQuery(reference, surface).queryKey),
-        hashKey(referencedByPagesQuery(reference, surface).queryKey),
+        hashKey(referencedByCountQuery(reference).queryKey),
+        hashKey(referencedByPagesQuery(reference).queryKey),
       ]);
       return client.getQueryCache().subscribe((event) => {
         if (reads.has(event.query.queryHash)) changed();
       });
     },
-    [client, reference, surface]
+    [client, reference]
   );
-  return useSyncExternalStore(subscribe, () => listedCount(client, reference, surface));
+  return useSyncExternalStore(subscribe, () => listedCount(client, reference));
 }
 
-export function mountReferencedByMargin(
-  client: QueryClient,
-  reference: string,
-  surface: ReferencedBySurface
-): () => void {
-  const count = referencedByCountQuery(reference, surface);
+export function mountReferencedByMargin(client: QueryClient, reference: string): () => void {
+  const count = referencedByCountQuery(reference);
   const unobserve = new QueryObserver(client, {
     ...count,
-    enabled: ({ state }) => state.data === undefined && ownerOf(client, reference, surface).asked(),
+    enabled: ({ state }) => state.data === undefined && ownerOf(client, reference).asked(),
   }).subscribe(() => undefined);
   if (client.getQueryData(count.queryKey) !== undefined) {
     void client.fetchQuery({ ...count, staleTime: 0 }).catch(() => undefined);
@@ -134,16 +123,10 @@ export function mountReferencedByMargin(
   return unobserve;
 }
 
-export function useReferencedByMargin(
-  reference: string,
-  surface: ReferencedBySurface
-): number | undefined {
+export function useReferencedByMargin(reference: string): number | undefined {
   const client = useQueryClient();
-  useEffect(
-    () => mountReferencedByMargin(client, reference, surface),
-    [client, reference, surface]
-  );
-  return useListedCount(reference, surface);
+  useEffect(() => mountReferencedByMargin(client, reference), [client, reference]);
+  return useListedCount(reference);
 }
 
 type HeldEdge = NonNullable<ReferencedByPage["items"]>[number];
@@ -193,7 +176,6 @@ export interface ReferencedByFailure {
 }
 
 export interface ReferencedByReadState {
-  readonly surface: ReferencedBySurface;
   readonly failed: ReferencedByFailure | undefined;
   readonly end: ReferencedByEnd | undefined;
   readonly refreshFailed: boolean;
@@ -232,7 +214,6 @@ export interface ReferencedByView {
   readonly left: number | undefined;
   readonly more: boolean;
   readonly failed: boolean;
-  readonly refreshFailed: boolean;
 }
 
 function rowKeys(pages: Pages | undefined): string[] {
@@ -288,8 +269,7 @@ function leftOf(
   rows: number
 ): number | undefined {
   const listed = listedCountOf(pages, count);
-  return state.surface === "details" &&
-    pages !== undefined &&
+  return pages !== undefined &&
     listed !== undefined &&
     listed > rows &&
     (rows < heldRows(pages) || !endHolds(state, pages, count))
@@ -297,11 +277,8 @@ function leftOf(
     : undefined;
 }
 
-function mayMissARow(
-  { refreshFailed, surface }: ReferencedByReadState,
-  pages: Pages | undefined
-): boolean {
-  return surface === "details" && refreshFailed && pages !== undefined && pages.pages.length > 1;
+function mayMissARow({ refreshFailed }: ReferencedByReadState, pages: Pages | undefined): boolean {
+  return refreshFailed && pages !== undefined && pages.pages.length > 1;
 }
 
 function readsAgain(
@@ -335,7 +312,6 @@ export function referencedByView(
     left: leftOf(state, pages, count, rows),
     listed: listedCountOf(pages, count),
     more,
-    refreshFailed: !failed && state.surface === "header" && state.refreshFailed,
     rows,
   };
 }
@@ -358,7 +334,6 @@ interface Ask {
 export class ReferencedByReads implements ReferencedByRead {
   readonly #client: QueryClient;
   readonly #reference: string;
-  readonly #surface: ReferencedBySurface;
   readonly hashes: readonly [pages: string, count: string];
   readonly #lists = new Set<{ readonly drawn: ReferencedByWindow }>();
   readonly #asks = new Set<Ask>();
@@ -376,19 +351,17 @@ export class ReferencedByReads implements ReferencedByRead {
   #running = false;
   #unhold: (() => void) | undefined;
 
-  constructor(client: QueryClient, reference: string, surface: ReferencedBySurface) {
+  constructor(client: QueryClient, reference: string) {
     this.#client = client;
     this.#reference = reference;
-    this.#surface = surface;
     this.hashes = [
-      hashKey(referencedByPagesQuery(reference, surface).queryKey),
-      hashKey(referencedByCountQuery(reference, surface).queryKey),
+      hashKey(referencedByPagesQuery(reference).queryKey),
+      hashKey(referencedByCountQuery(reference).queryKey),
     ];
     this.#state = {
       end: undefined,
       failed: undefined,
       refreshFailed: false,
-      surface,
     };
   }
 
@@ -568,7 +541,7 @@ export class ReferencedByReads implements ReferencedByRead {
   }
 
   #pagesQuery() {
-    return referencedByPagesQuery(this.#reference, this.#surface);
+    return referencedByPagesQuery(this.#reference);
   }
 
   #held(): Pages | undefined {
@@ -576,9 +549,7 @@ export class ReferencedByReads implements ReferencedByRead {
   }
 
   #answered(): ReferencedByCount | undefined {
-    return this.#client.getQueryData(
-      referencedByCountQuery(this.#reference, this.#surface).queryKey
-    );
+    return this.#client.getQueryData(referencedByCountQuery(this.#reference).queryKey);
   }
 
   #drawn(): number {
@@ -716,11 +687,7 @@ const ownersByQuery = new WeakMap<QueryClient, Map<string, ReferencedByReads>>()
 
 onRemoveReaderReads((client) => ownersByQuery.get(client)?.clear());
 
-function ownerOf(
-  client: QueryClient,
-  reference: string,
-  surface: ReferencedBySurface
-): ReferencedByReads {
+function ownerOf(client: QueryClient, reference: string): ReferencedByReads {
   let byQuery = ownersByQuery.get(client);
   if (byQuery === undefined) {
     const made = new Map<string, ReferencedByReads>();
@@ -734,29 +701,24 @@ function ownerOf(
     ownersByQuery.set(client, made);
     byQuery = made;
   }
-  const hash = hashKey(referencedByPagesQuery(reference, surface).queryKey);
+  const hash = hashKey(referencedByPagesQuery(reference).queryKey);
   let owner = byQuery.get(hash);
   if (owner === undefined) {
-    owner = new ReferencedByReads(client, reference, surface);
+    owner = new ReferencedByReads(client, reference);
     for (const each of owner.hashes) byQuery.set(each, owner);
   }
   return owner;
 }
 
-export function referencedByRead(
-  client: QueryClient,
-  reference: string,
-  surface: ReferencedBySurface
-): ReferencedByRead {
-  return ownerOf(client, reference, surface);
+export function referencedByRead(client: QueryClient, reference: string): ReferencedByRead {
+  return ownerOf(client, reference);
 }
 
 export function useReferencedByList(
   reference: string,
-  surface: ReferencedBySurface,
   window?: ReferencedByWindow
 ): { readonly list: ReferencedByList; readonly state: ReferencedByListState } {
-  const read = referencedByRead(useQueryClient(), reference, surface);
+  const read = referencedByRead(useQueryClient(), reference);
   const list = useMemo(() => read.list(window ?? referencedByWindow()), [read, window]);
   useEffect(() => list.open(), [list]);
   return { list, state: useSyncExternalStore(list.subscribe, list.state) };

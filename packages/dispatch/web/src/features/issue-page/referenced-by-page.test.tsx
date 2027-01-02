@@ -19,7 +19,6 @@ import { footControl, renderFoot } from "../refs/foot-references-fixture";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { citesFromIssueConversation } from "../refs/referenced-by-keys";
-import { DETAILS } from "../refs/referenced-by-list-fixture";
 import { type ReferencedByPage, referencedByWindow } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { LIST_MORE_WORDS } from "./details-leaves";
@@ -158,37 +157,26 @@ function expectExcerpt(
   }
 }
 
-test("with no pages given the list reads the header surface and draws an issue's own comment that references it, and with pages it reads the details surface and draws the one source that answers, another issue's comment", async () => {
+test("the list reads the details surface and draws the one source that answers, another issue's comment", async () => {
   const reads = answerPages(READ.edges ?? [], 1);
   const client = clientWithSummaries();
-  const details = detailsPages();
-  const panel = (page: boolean) => (
+  const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <IssueReferencedBy pages={page ? details : undefined} reference={REFERENCE} />
+        <IssueReferencedBy pages={detailsPages()} reference={REFERENCE} />
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(panel(false));
 
   try {
-    const list = await screen.findByRole("region", { name: "Referenced by" });
-    await waitFor(() => expectExcerpt(list, WORDS.ownComment, [["CORE-1", "The target issue"]]));
-    expect(within(list).getByRole("link", { name: "Comment · CORE-1" })).toHaveAttribute(
-      "href",
-      `/issues/CORE-1/comments/${OWN_COMMENT}`
-    );
-    expect(within(list).getByRole("heading").textContent).toBe("Referenced by");
-
-    view.rerender(panel(true));
-    const pageList = screen.getByRole("region", { name: "Referenced by" });
+    const pageList = await screen.findByRole("region", { name: "Referenced by" });
     await waitFor(() =>
       expect(
         pageList.querySelectorAll(":scope > ul > li"),
         "the page draws no source"
       ).toHaveLength(1)
     );
-    expect(reads.page.mock.calls.map(([read]) => read.surface)).toEqual(["header", "details"]);
+    expect(reads.page.mock.calls.map(([read]) => read.surface)).toEqual(["details"]);
     const sources = pageList.querySelectorAll<HTMLElement>(":scope > ul > li");
     expect(sources).toHaveLength(1);
     const kept = within(sources[0] as HTMLElement);
@@ -266,33 +254,24 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
   }
 });
 
-test("with pages each excerpt is drawn whole, with no clamp and no Show more, and without pages it is clamped as before", async () => {
+test("each excerpt is drawn whole, with no clamp and no Show more", async () => {
   const lines = Array.from({ length: 6 }, (_, index) => `Line ${index + 1} of the citing comment.`);
   const excerpt = lines.join("\n");
   const reads = answerPages([itemEdge("CORE-2", "comment", OTHER_COMMENT, excerpt)], 1);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const details = detailsPages();
-  const panel = (page: boolean) => (
+  const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <IssueReferencedBy pages={page ? details : undefined} reference={REFERENCE} />
+        <IssueReferencedBy pages={detailsPages()} reference={REFERENCE} />
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(panel(false));
   const list = () => screen.getByRole("region", { name: "Referenced by" });
   const preview = () => list().querySelector<HTMLElement>("[data-markdown-preview]");
   const body = () =>
     list().querySelector<HTMLElement>(".dispatch-markdown:not([data-markdown-preview])");
 
   try {
-    await waitFor(() =>
-      expect(preview()?.textContent, "the list draws no excerpt").toContain(lines[0])
-    );
-    expect(preview()).toHaveClass("line-clamp-3");
-    expect(within(list()).getByRole("button", { name: "Show more" })).toBeInTheDocument();
-
-    view.rerender(panel(true));
     await waitFor(() =>
       expect(body()?.textContent, "Details does not draw the excerpt whole").toContain(lines[5])
     );
@@ -352,7 +331,7 @@ test("the new page's foot draws Referenced by 20 rows at a time as one list acro
     ...comments.slice(19),
   ];
   const reads = answerPages(edges, 45);
-  const { unmount } = renderFoot(DETAILS, clientWithSummaries());
+  const { unmount } = renderFoot(clientWithSummaries());
 
   try {
     await user.click(footControl());
@@ -404,7 +383,7 @@ test.each(["Retry", "close and reopen"] as const)(
     const user = userEvent.setup();
     const edges = Array.from({ length: 45 }, (_, index) => otherIssueComment(index + 1));
     const reads = answerPages(edges, 45);
-    const { client, unmount } = renderFoot(DETAILS, clientWithSummaries());
+    const { client, unmount } = renderFoot(clientWithSummaries());
     const restoreFocus = emulateChromiumFocusFixup();
 
     try {

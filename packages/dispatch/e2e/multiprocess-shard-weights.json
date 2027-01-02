@@ -13,7 +13,9 @@
       "update-refused.multiprocess.e2e.ts": 9.11
     }
   },
-  "projects": { "chromium": 2.3 },
+  "projects": {
+    "chromium": 2.3
+  },
   "rows": {
     "chromium": {
       "coedit.multiprocess.e2e.ts": {

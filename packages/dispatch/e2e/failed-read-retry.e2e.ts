@@ -91,7 +91,7 @@ test("Retry is the same text button on a page of the app and on an issue's page,
 });
 
 // SLOW(>=2s): each failed read is sent three times, half a second apart, before the page says so.
-test("an issue that Dispatch refuses after Retry puts the focus on Back to inbox, and comes back by itself after a live event and on the return to the tab, on the new issue page", async ({
+test("an issue that Dispatch refuses after Retry puts the focus on Back to inbox, and comes back by itself after a live event and on the return to the tab, on the issue page", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

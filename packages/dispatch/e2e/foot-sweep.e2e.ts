@@ -363,7 +363,7 @@ test("both floats leave the foot of the issue page clear on a phone and wide des
   }
 });
 
-test("both floats leave the foot of the new issue page's frame clear on a phone and wide desktop @foot", async ({
+test("both floats leave the foot of the issue page's frame clear on a phone and wide desktop @foot", async ({
   blockState,
   browser,
 }) => {

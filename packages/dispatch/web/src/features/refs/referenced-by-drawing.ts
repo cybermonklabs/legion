@@ -44,8 +44,7 @@ export function referencedByDrawing({
   const { pressing, window } = state;
   const view = referencedByView(state, pages, count, window);
   const unavailable =
-    !view.failed &&
-    (standsFailed({ data: pages, errorUpdateCount: read.errorUpdateCount }) || view.refreshFailed)
+    !view.failed && standsFailed({ data: pages, errorUpdateCount: read.errorUpdateCount })
       ? { retrying: read.fetchStatus === "fetching" }
       : undefined;
   const footer: ReferencedByFooter | undefined = view.failed

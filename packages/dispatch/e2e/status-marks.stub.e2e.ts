@@ -652,7 +652,7 @@ test('with a mouse every status mark and colour holds its look at 1440 and 1024 
   await ghostWithMouse(page, scene);
 });
 
-test("with a mouse every surface that draws a mark passes the design audits at 1440 and 1024 px, and the new issue page's Add a priority stands in its Advances row", async ({
+test("with a mouse every surface that draws a mark passes the design audits at 1440 and 1024 px, and the issue page's Add a priority stands in its Advances row", async ({
   page,
   scene,
 }) => {

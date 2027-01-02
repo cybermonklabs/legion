@@ -555,7 +555,7 @@ for (const { name, open } of waysOut) {
 }
 
 // SLOW(>=2s): refuse the upload, reach its Retry by keyboard, then land the second try.
-test("pending picture: the keyboard reaches Retry on the new issue page's Spec, and the focus goes back to the text @webkit", async ({
+test("pending picture: the keyboard reaches Retry on the issue page's Spec, and the focus goes back to the text @webkit", async ({
   page,
 }) => {
   const document = await openOnNewIssuePage(page, original);
@@ -578,7 +578,7 @@ test("pending picture: the keyboard reaches Retry on the new issue page's Spec, 
 });
 
 // SLOW(>=2s): a second reader copies the pending picture out of the text the first one has open.
-test("pending picture: on the new issue page's Spec the upload lands in its place and in another reader's copy @webkit", async ({
+test("pending picture: on the issue page's Spec the upload lands in its place and in another reader's copy @webkit", async ({
   page,
   browser,
 }) => {

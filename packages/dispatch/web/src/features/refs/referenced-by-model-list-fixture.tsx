@@ -7,15 +7,14 @@ import { removeReaderReads } from "../../api/query-client";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { type ReferencedByDrawing, referencedByDrawing } from "./referenced-by-drawing";
 import {
+  COUNT_KEY,
   closeList,
-  countKey,
-  type Form,
   LIST,
   marginWindow,
   newClient,
   type OpenedList,
   openList,
-  pagesKey,
+  PAGES_KEY,
   REFERENCE,
   stubReads,
 } from "./referenced-by-list-fixture";
@@ -92,19 +91,17 @@ class ListDriver implements Driver {
   readonly reads = stubReads(LIST, { every: true });
   readonly #watch = wholeReadWatch(this.client);
   readonly #user = userOnFakeClock();
-  readonly #form: Form;
   readonly #view: OpenedList;
   #read: ReferencedByRead;
   #list: ReferencedByList | undefined;
 
-  constructor(form: Form) {
-    this.#form = form;
+  constructor() {
     this.#read = this.#adopted();
-    this.#view = openList(form, this.reads, this.client, { margin: true });
+    this.#view = openList(this.reads, this.client, { margin: true });
   }
 
   #adopted(): ReferencedByRead {
-    const read = referencedByRead(this.client, REFERENCE, this.#form.surface);
+    const read = referencedByRead(this.client, REFERENCE);
     const made = read.list.bind(read);
     read.list = (window) => {
       this.#list = made(window);
@@ -114,20 +111,19 @@ class ListDriver implements Driver {
   }
 
   #window(): number {
-    if (!this.#form.page) return this.#list?.state().window ?? REFERENCED_BY_PAGE_ROWS;
     return marginWindow() ?? REFERENCED_BY_PAGE_ROWS;
   }
 
   #pages(): InfiniteData<ReferencedByPage> | undefined {
-    return this.client.getQueryData(pagesKey(this.#form));
+    return this.client.getQueryData(PAGES_KEY);
   }
 
   #count(): ReferencedByCount | undefined {
-    return this.client.getQueryData(countKey(this.#form));
+    return this.client.getQueryData(COUNT_KEY);
   }
 
   #drawing(list: ReferencedByList): ReferencedByDrawing {
-    const state = this.client.getQueryState(pagesKey(this.#form));
+    const state = this.client.getQueryState(PAGES_KEY);
     return referencedByDrawing({
       count: this.#count(),
       pages: this.#pages(),
@@ -283,7 +279,7 @@ class ListDriver implements Driver {
   }
 
   mount(): void {
-    if (referencedByRead(this.client, REFERENCE, this.#form.surface) !== this.#read) {
+    if (referencedByRead(this.client, REFERENCE) !== this.#read) {
       this.#read = this.#adopted();
     }
     this.#view.mount();
@@ -326,9 +322,9 @@ class ListDriver implements Driver {
 
 export const MOUNTED: DriverMaker = {
   name: "the mounted list",
-  start: async (form) => {
+  start: async () => {
     await warmMarkdownRenderer();
-    const driver = new ListDriver(form);
+    const driver = new ListDriver();
     await driver.run(() => undefined);
     return driver;
   },

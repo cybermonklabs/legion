@@ -1,12 +1,10 @@
-import { afterEach, beforeAll, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeAll, expect, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { appQueryClient } from "../../__tests__/app-query-client";
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { APP_QUERY_DEFAULTS } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -19,12 +17,11 @@ import {
   DETAILS,
   FORMS,
   type Form,
-  HEADER,
   ISSUE,
   LIST,
   notesBlock,
   openList,
-  pagesKey,
+  PAGES_KEY,
   panel,
   type Reads,
   rows,
@@ -45,7 +42,7 @@ async function readShortLastPage(
 ) {
   const user = userEvent.setup();
   const reads = stubReads(comments(1, total));
-  const { client } = openList(form, reads);
+  const { client } = openList(reads);
   await waitFor(() => expect(rows()).toHaveLength(20));
   if (recovery === "Retry") reads.page.mockRejectedValueOnce(new Error("the next page is down"));
   await user.click(controlOf(form));
@@ -54,7 +51,7 @@ async function readShortLastPage(
   }
   await waitFor(() => expect(rows()).toHaveLength(total));
   await waitFor(() => expect(client.isFetching()).toBe(0));
-  expect(control(form)).toBeNull();
+  expect(control()).toBeNull();
   return { client, reads };
 }
 
@@ -73,7 +70,7 @@ for (const form of FORMS) {
   test(`${form.name}: a refresh during the next page's read waits for it, then reads every page held again in order`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const { client } = openList(form, reads);
+    const { client } = openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
     const second = reads.hold(20);
 
@@ -99,7 +96,7 @@ for (const form of FORMS) {
       await eventLeavesRows(list, 22);
       await waitFor(() => expect(rowWords().at(-1)).toBe("Comment 22"));
       expect(rows()).toHaveLength(22);
-      expect(control(form)).toBeNull();
+      expect(control()).toBeNull();
     });
   }
 }
@@ -110,14 +107,14 @@ for (const form of FORMS) {
 
     await eventLeavesRows(list, 20);
     await waitFor(() => expect(rows()).toHaveLength(20));
-    expect(control(form)).toBeNull();
+    expect(control()).toBeNull();
     const drawn = rows();
     const focused = document.activeElement;
 
     await eventLeavesRows(list, 21);
     await waitFor(() => expect(rowWords().at(-1)).toBe("Comment 21"));
     expect(rows()).toHaveLength(21);
-    expect(control(form)).toBeNull();
+    expect(control()).toBeNull();
     for (const [index, row] of drawn.entries()) expect(rows()[index]).toBe(row);
     expect(document.activeElement).toBe(focused);
   });
@@ -129,12 +126,12 @@ for (const form of FORMS) {
 
     await eventLeavesRows(list, 21);
     await waitFor(() => expect(rows()).toHaveLength(21));
-    expect(control(form)).toBeNull();
+    expect(control()).toBeNull();
 
     await eventLeavesRows(list, 22);
     await waitFor(() => expect(rowWords().at(-1)).toBe("Comment 22"));
     expect(rows()).toHaveLength(22);
-    expect(control(form)).toBeNull();
+    expect(control()).toBeNull();
   });
 }
 
@@ -146,9 +143,7 @@ for (const form of FORMS) {
 
     await eventLeavesRows(list, 45);
     await waitFor(() => expect(rows()).toHaveLength(40));
-    await waitFor(() =>
-      expect(controlOf(form).textContent).toBe(form.page ? showMoreName(5) : "Show more")
-    );
+    await waitFor(() => expect(controlOf(form).textContent).toBe(showMoreName(5)));
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     expect(rows()).toHaveLength(40);
     expect(list.reads.offsets()).toEqual([0, 20, 0, 0, 20]);
@@ -160,7 +155,7 @@ for (const form of FORMS) {
     const user = userEvent.setup();
     const before = [notesBlock("b1"), ...comments(1, 44)];
     const reads = stubReads(before);
-    const { client } = openList(form, reads);
+    const { client } = openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
     expect(rowWords().slice(0, 2)).toEqual(["Block b1", "Comment 1"]);
 
@@ -190,7 +185,7 @@ for (const form of FORMS) {
   test(`${form.name}: closed and opened again, it draws from the pages held and reads nothing`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const list = openList(form, reads);
+    const list = openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(40));
@@ -200,61 +195,28 @@ for (const form of FORMS) {
     expect(screen.queryByRole("region", { name: "Referenced by" })).toBeNull();
     list.open();
     expect(within(panel()).queryByText("Loading references…")).toBeNull();
-    expect(rows()).toHaveLength(form.page ? 40 : 20);
-    expect(control(form)).not.toBeNull();
+    expect(rows()).toHaveLength(40);
+    expect(control()).not.toBeNull();
     expect(reads.offsets()).toEqual([0, 20]);
     expect(reads.count).toHaveBeenCalledTimes(counts);
   });
 }
 
-test("today's header with the application's stale time: opened again within it, it reads nothing, and opened again after it, it reads its pages and one count", async () => {
-  const user = userEvent.setup();
-  const reads = stubReads();
-  const start = Date.now();
-  setSystemTime(start);
-  try {
-    const list = openList(HEADER, reads, appQueryClient());
-    await waitFor(() => expect(rows()).toHaveLength(20));
-    await user.click(controlOf(HEADER));
-    await waitFor(() => expect(rows()).toHaveLength(40));
-    await waitFor(() => expect(list.client.isFetching()).toBe(0));
-    expect(reads.offsets()).toEqual([0, 20]);
-    expect(reads.count).toHaveBeenCalledTimes(1);
-
-    list.close();
-    setSystemTime(start + APP_QUERY_DEFAULTS.staleTime - 1000);
-    list.open();
-    await waitFor(() => expect(list.client.isFetching()).toBe(0));
-    expect(rows()).toHaveLength(20);
-    expect(reads.offsets()).toEqual([0, 20]);
-    expect(reads.count).toHaveBeenCalledTimes(1);
-
-    list.close();
-    setSystemTime(start + APP_QUERY_DEFAULTS.staleTime + 1000);
-    list.open();
-    await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
-    await waitFor(() => expect(list.client.isFetching()).toBe(0));
-    expect(reads.count).toHaveBeenCalledTimes(2);
-  } finally {
-    setSystemTime();
-  }
-});
-
 for (const { drawn, left, total } of [
   { drawn: 21, left: null, total: 21 },
   { drawn: 40, left: 5, total: 45 },
 ]) {
-  test(`the new page's Details: closed with 40 of ${total} rows asked for, its pages evicted, and opened again, it reads the pages up to them and no page after`, async () => {
+  test(`Details: closed with 40 of ${total} rows asked for, its pages evicted, and opened again, it reads the pages up to them and no page after`, async () => {
     const user = userEvent.setup();
     const reads = stubReads(comments(1, total));
-    const list = openList(DETAILS, reads);
+    const list = openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
     await user.click(controlOf(DETAILS));
     await waitFor(() => expect(rows()).toHaveLength(drawn));
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
     list.close();
-    list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) });
+    list.client.removeQueries({ exact: true, queryKey: PAGES_KEY });
     list.open();
     expect(within(panel()).getByText("Loading references…")).toBeInTheDocument();
 
@@ -264,22 +226,22 @@ for (const { drawn, left, total } of [
     expect(rowWords().at(-1)).toBe(`Comment ${drawn}`);
     expect(reads.offsets()).toEqual([0, 20, 0, 20]);
     expect(reads.count).toHaveBeenCalledTimes(2);
-    if (left === null) expect(control(DETAILS)).toBeNull();
+    if (left === null) expect(control()).toBeNull();
     else expect(controlOf(DETAILS).textContent).toBe(showMoreName(left));
   });
 }
 
-test("the new page's Details: closed with 40 rows asked for, its pages evicted, and closed again while the first page's read is out, opened once that page answered it reads the next page and draws 40 rows", async () => {
+test("Details: closed with 40 rows asked for, its pages evicted, and closed again while the first page's read is out, opened once that page answered it reads the next page and draws 40 rows", async () => {
   const user = userEvent.setup();
   const reads = stubReads();
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(rows()).toHaveLength(20));
   await user.click(controlOf(DETAILS));
   await waitFor(() => expect(rows()).toHaveLength(40));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
   list.close();
-  list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) });
+  list.client.removeQueries({ exact: true, queryKey: PAGES_KEY });
   const first = reads.hold(0);
   list.open();
   await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0]));
@@ -296,11 +258,11 @@ test("the new page's Details: closed with 40 rows asked for, its pages evicted, 
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(5));
 });
 
-test("the new page's Details: closed with 60 of 53 rows asked for and its pages evicted, then closed and opened again while the refill's read of the second page is out, it reads up to them from that read's answer", async () => {
+test("Details: closed with 60 of 53 rows asked for and its pages evicted, then closed and opened again while the refill's read of the second page is out, it reads up to them from that read's answer", async () => {
   const user = userEvent.setup();
   const list53 = comments(1, 53);
   const reads = stubReads(list53);
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(rows()).toHaveLength(20));
   await user.click(controlOf(DETAILS));
   await waitFor(() => expect(rows()).toHaveLength(40));
@@ -310,7 +272,7 @@ test("the new page's Details: closed with 60 of 53 rows asked for and its pages 
   expect(reads.offsets()).toEqual([0, 20, 40]);
 
   list.close();
-  list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) });
+  list.client.removeQueries({ exact: true, queryKey: PAGES_KEY });
   const second = reads.hold(20);
   list.open();
   await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 20]));
@@ -321,21 +283,21 @@ test("the new page's Details: closed with 60 of 53 rows asked for and its pages 
   expect(rows()).toHaveLength(53);
   expect(rowWords().at(-1)).toBe("Comment 53");
   expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]);
-  expect(control(DETAILS)).toBeNull();
+  expect(control()).toBeNull();
 });
 
-test("the new page's Details: closed with 40 of 65 rows asked for and its pages evicted, then opened again, a press while the refill's read of the second page is out reads up to the 60 rows it asks for once that read answers", async () => {
+test("Details: closed with 40 of 65 rows asked for and its pages evicted, then opened again, a press while the refill's read of the second page is out reads up to the 60 rows it asks for once that read answers", async () => {
   const user = userEvent.setup();
   const list65 = comments(1, 65);
   const reads = stubReads(list65);
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(rows()).toHaveLength(20));
   await user.click(controlOf(DETAILS));
   await waitFor(() => expect(rows()).toHaveLength(40));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
   list.close();
-  list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) });
+  list.client.removeQueries({ exact: true, queryKey: PAGES_KEY });
   const second = reads.hold(20);
   list.open();
   await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
@@ -348,17 +310,17 @@ test("the new page's Details: closed with 40 of 65 rows asked for and its pages 
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(5));
 });
 
-test("the new page's Details: closed with 40 rows asked for, its pages evicted, and opened again with its second page's read failing, says so with Retry in Show more's place, and Retry reads up to them and no page after", async () => {
+test("Details: closed with 40 rows asked for, its pages evicted, and opened again with its second page's read failing, says so with Retry in Show more's place, and Retry reads up to them and no page after", async () => {
   const user = userEvent.setup();
   const reads = stubReads();
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(rows()).toHaveLength(20));
   await user.click(controlOf(DETAILS));
   await waitFor(() => expect(rows()).toHaveLength(40));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
   list.close();
-  list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) });
+  list.client.removeQueries({ exact: true, queryKey: PAGES_KEY });
   const second = reads.hold(20);
   list.open();
   await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
@@ -366,7 +328,7 @@ test("the new page's Details: closed with 40 rows asked for, its pages evicted, 
   const retry = await within(panel()).findByRole("button", { name: "Retry" });
   expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
   expect(rows()).toHaveLength(20);
-  expect(control(DETAILS)).toBeNull();
+  expect(control()).toBeNull();
 
   await user.click(retry);
   await waitFor(() => expect(rows()).toHaveLength(40));

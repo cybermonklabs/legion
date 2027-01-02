@@ -393,7 +393,7 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
 });
 
 // SLOW(>=2s): an issue with two labels, its new page loaded once in each theme, and its label picker opened.
-test("on the new issue page the label picker's head, rows and Clear have that page's colours in both themes", async ({
+test("on the issue page the label picker's head, rows and Clear have that page's colours in both themes", async ({
   page,
 }) => {
   const { long } = await seedCompactPopover();

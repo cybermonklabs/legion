@@ -1,4 +1,4 @@
 import { testEverySequence } from "../referenced-by-model-explore-fixture";
 import { OWNER } from "../referenced-by-model-owner-fixture";
 
-testEverySequence(OWNER, "details", "20");
+testEverySequence(OWNER, "20");

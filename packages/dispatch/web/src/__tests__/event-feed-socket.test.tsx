@@ -1510,8 +1510,8 @@ test("a resume whose replay Dispatch says is complete refreshes nothing and keep
   const listed = (read: string) => ({ edges: [], node: { id: "CORE-1", kind: "issue" }, read });
   const read = jest.fn(async () => listed("again"));
   const lists = [
-    referencedByPagesQuery("dispatch://CORE-1", "details").queryKey,
-    referencedByCountQuery("dispatch://CORE-1", "details").queryKey,
+    referencedByPagesQuery("dispatch://CORE-1").queryKey,
+    referencedByCountQuery("dispatch://CORE-1").queryKey,
     referencesQuery("dispatch://CORE-1/spec#b-1").queryKey,
     referencesOfKindQuery("dispatch://CORE-1", "blocked_by").queryKey,
     issueReferenceCountsQuery("CORE-9").queryKey,

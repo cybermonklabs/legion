@@ -20,14 +20,12 @@ import {
   controlOf,
   DETAILS,
   FORMS,
-  HEADER,
   ISSUE,
   LIST,
-  newClient,
   notesBlock,
   openList,
+  PAGES_KEY,
   PROJECT_ACCESS_CHANGE,
-  pagesKey,
   panel,
   rows,
   rowWords,
@@ -69,10 +67,10 @@ beforeAll(async () => {
 
 afterEach(closeList);
 
-test("the new page's Details: closed after a press's next page failed and opened again, it reads the failed page and no other", async () => {
+test("Details: closed after a press's next page failed and opened again, it reads the failed page and no other", async () => {
   const user = userEvent.setup();
   const reads = stubReads();
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
@@ -90,10 +88,10 @@ test("the new page's Details: closed after a press's next page failed and opened
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
 });
 
-test("the new page's Details: with a press's failure standing and its pages gone from the cache, a first page failing on the next open draws one failure line with one Retry, which reads up to the rows the press asked for", async () => {
+test("Details: with a press's failure standing and its pages gone from the cache, a first page failing on the next open draws one failure line with one Retry, which reads up to the rows the press asked for", async () => {
   const user = userEvent.setup();
   const reads = stubReads();
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
   reads.page.mockRejectedValueOnce(new Error("the pages are down"));
@@ -102,7 +100,7 @@ test("the new page's Details: with a press's failure standing and its pages gone
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
   list.close();
-  act(() => list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) }));
+  act(() => list.client.removeQueries({ exact: true, queryKey: PAGES_KEY }));
   reads.page.mockRejectedValueOnce(new Error("the pages are still down"));
   list.open();
   await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0]));
@@ -123,8 +121,8 @@ for (const form of FORMS) {
   test(`${form.name}: with a press's failure standing and its pages gone from the cache, the Retry of the next open's failed first page draws no "Loading references…" beside it while its read is out`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const list = openList(form, reads);
-    await waitFor(() => expect(control(form)).not.toBeNull());
+    const list = openList(reads);
+    await waitFor(() => expect(control()).not.toBeNull());
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     reads.page.mockRejectedValueOnce(new Error("the pages are down"));
     await user.click(controlOf(form));
@@ -132,7 +130,7 @@ for (const form of FORMS) {
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
     list.close();
-    act(() => list.client.removeQueries({ exact: true, queryKey: pagesKey(form) }));
+    act(() => list.client.removeQueries({ exact: true, queryKey: PAGES_KEY }));
     reads.page.mockRejectedValueOnce(new Error("the pages are still down"));
     list.open();
     await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0]));
@@ -144,7 +142,7 @@ for (const form of FORMS) {
     await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 0]));
     expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
     expect(within(panel()).getAllByRole("button", { name: /^Retry/u })).toHaveLength(1);
-    expect(control(form)).toBeNull();
+    expect(control()).toBeNull();
     expect(within(panel()).queryByText(/Loading references/u)).toBeNull();
 
     await act(async () => again.resolve(referencedByPageAt(ISSUE, LIST, 0)));
@@ -155,10 +153,10 @@ for (const form of FORMS) {
   });
 }
 
-test("the new page's Details: with a press's failure standing when the reader's reads are removed, the next reader's first page failing draws its own failure, and its Retry reads that page alone", async () => {
+test("Details: with a press's failure standing when the reader's reads are removed, the next reader's first page failing draws its own failure, and its Retry reads that page alone", async () => {
   const user = userEvent.setup();
   const reads = stubReads();
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
   reads.page.mockRejectedValueOnce(new Error("the pages are down"));
@@ -182,18 +180,18 @@ test("the new page's Details: with a press's failure standing when the reader's 
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
 });
 
-test("the new page's Details: a press while the refill's read of the second page is out, unmounted before that read answers, sends no read after it", async () => {
+test("Details: a press while the refill's read of the second page is out, unmounted before that read answers, sends no read after it", async () => {
   const user = userEvent.setup();
   const list65 = comments(1, 65);
   const reads = stubReads(list65);
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(rows()).toHaveLength(20));
   await user.click(controlOf(DETAILS));
   await waitFor(() => expect(rows()).toHaveLength(40));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
   list.close();
-  list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) });
+  list.client.removeQueries({ exact: true, queryKey: PAGES_KEY });
   const second = reads.hold(20);
   list.open();
   await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
@@ -204,10 +202,10 @@ test("the new page's Details: a press while the refill's read of the second page
   expect(reads.offsets()).toEqual([0, 20, 0, 20]);
 });
 
-test("the new page's Details: a press over held rows while a refresh reads the held pages again draws them and holds no ask on that read, whose failure keeps the rows and Show more with no line, and the next open reads the pages again", async () => {
+test("Details: a press over held rows while a refresh reads the held pages again draws them and holds no ask on that read, whose failure keeps the rows and Show more with no line, and the next open reads the pages again", async () => {
   const user = userEvent.setup();
   const reads = stubReads();
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(rows()).toHaveLength(20));
   await user.click(controlOf(DETAILS));
   await waitFor(() => expect(rows()).toHaveLength(40));
@@ -246,42 +244,12 @@ test("the new page's Details: a press over held rows while a refresh reads the h
   expect(within(panel()).queryByText("Referenced by unavailable.")).toBeNull();
 });
 
-test("today's header: a Retry of a refresh's failure over held pages whose own read fails while the next refresh waits on it says so with Retry in Show more's place, not above the rows", async () => {
-  const user = userEvent.setup();
-  const reads = stubReads(comments(1, 45));
-  reads.page.mockRejectedValueOnce(new Error("the pages are down"));
-  const list = openList(HEADER, reads, newClient(), { margin: true });
-  await user.click(await within(panel()).findByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(rows()).toHaveLength(20));
-  await waitFor(() => expect(list.client.isFetching()).toBe(0));
-
-  reads.rows = reads.rows.slice(1);
-  reads.page.mockRejectedValueOnce(new Error("the pages are down"));
-  act(() => refreshQueries(list.client, eventRefreshTargets(CITATION, "alice")));
-  const retry = await within(panel()).findByRole("button", { name: "Retry" });
-  await waitFor(() => expect(list.client.isFetching()).toBe(0));
-  expect(controlOf(HEADER)).not.toBeNull();
-
-  const own = reads.hold(0);
-  await user.click(retry);
-  await waitFor(() => expect(reads.offsets()).toEqual([0, 0, 0, 0]));
-  reads.rows = [...reads.rows, ...comments(46, 46)];
-  act(() => refreshQueries(list.client, eventRefreshTargets(CITATION, "alice")));
-  reads.hold(0);
-  await act(async () => own.reject(new Error("the pages are down")));
-  await waitFor(() => expect(reads.offsets()).toEqual([0, 0, 0, 0, 0]));
-  expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
-  expect(within(panel()).getAllByRole("button", { name: "Retry" })).toHaveLength(1);
-  expect(control(HEADER)).toBeNull();
-  expect(rows()).toHaveLength(20);
-});
-
 for (const form of FORMS) {
   test(`${form.name}: a link comes first while 20 rows are drawn, a press for 40 reads a page that repeats a held row and then a page that fails, and its Retry draws 40 rows`, async () => {
     const user = userEvent.setup();
     const before = [notesBlock("b1"), ...comments(1, 64)];
     const reads = stubReads(before);
-    const list = openList(form, reads);
+    const list = openList(reads);
     await waitFor(() => expect(rows()).toHaveLength(20));
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
@@ -293,22 +261,22 @@ for (const form of FORMS) {
     await user.click(await within(panel()).findByRole("button", { name: "Retry" }));
     await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 40]));
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
-    await waitFor(() => expect(control(form)).not.toBeNull());
+    await waitFor(() => expect(control()).not.toBeNull());
     expect(rows()).toHaveLength(40);
   });
 }
 
-test("the new page's Details: opened with its pages evicted and 40 rows asked for, a link comes first before its second page answers, so its third page is read too and fails, and its Retry draws 40 rows", async () => {
+test("Details: opened with its pages evicted and 40 rows asked for, a link comes first before its second page answers, so its third page is read too and fails, and its Retry draws 40 rows", async () => {
   const user = userEvent.setup();
   const before = [notesBlock("b1"), ...comments(1, 64)];
   const reads = stubReads(before);
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(rows()).toHaveLength(20));
   await user.click(controlOf(DETAILS));
   await waitFor(() => expect(rows()).toHaveLength(40));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
   list.close();
-  act(() => list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) }));
+  act(() => list.client.removeQueries({ exact: true, queryKey: PAGES_KEY }));
 
   const second = reads.hold(20);
   const third = reads.hold(40);
@@ -321,13 +289,13 @@ test("the new page's Details: opened with its pages evicted and 40 rows asked fo
   await user.click(await within(panel()).findByRole("button", { name: "Retry" }));
   await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20, 40, 40]));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
-  await waitFor(() => expect(control(DETAILS)).not.toBeNull());
+  await waitFor(() => expect(control()).not.toBeNull());
   expect(rows()).toHaveLength(40);
 });
 
 async function openAfterAFailedPress(user: ReturnType<typeof userEvent.setup>) {
   const reads = stubReads([notesBlock("b1"), ...comments(1, 64)]);
-  const list = openList(DETAILS, reads);
+  const list = openList(reads);
   await waitFor(() => expect(rows()).toHaveLength(20));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
   reads.page.mockRejectedValueOnce(new Error("the pages are down"));
@@ -335,7 +303,7 @@ async function openAfterAFailedPress(user: ReturnType<typeof userEvent.setup>) {
   await within(panel()).findByRole("button", { name: "Retry" });
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
   list.close();
-  act(() => list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) }));
+  act(() => list.client.removeQueries({ exact: true, queryKey: PAGES_KEY }));
   const second = reads.hold(20);
   list.open();
   await waitFor(() => expect(rows()).toHaveLength(20));
@@ -343,7 +311,7 @@ async function openAfterAFailedPress(user: ReturnType<typeof userEvent.setup>) {
   return { list, reads, second };
 }
 
-test("the new page's Details: the open that reads a failed press's 40 rows waits on the read that an edit puts in its second page's place, and that read failing says so with Retry in Show more's place", async () => {
+test("Details: the open that reads a failed press's 40 rows waits on the read that an edit puts in its second page's place, and that read failing says so with Retry in Show more's place", async () => {
   const user = userEvent.setup();
   const { list, reads } = await openAfterAFailedPress(user);
   const replacement = reads.hold(0);
@@ -353,13 +321,13 @@ test("the new page's Details: the open that reads a failed press's 40 rows waits
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
   expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
-  expect(control(DETAILS)).toBeNull();
+  expect(control()).toBeNull();
   await user.click(within(panel()).getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(rows()).toHaveLength(40));
 });
 
 for (const edited of [false, true]) {
-  test(`the new page's Details: closed while the open that reads a failed press's 40 rows waits on ${edited ? "the read that an edit put in its second page's place" : "its second page"}, and opened again once that read failed, its Retry draws 40 rows`, async () => {
+  test(`Details: closed while the open that reads a failed press's 40 rows waits on ${edited ? "the read that an edit put in its second page's place" : "its second page"}, and opened again once that read failed, its Retry draws 40 rows`, async () => {
     const user = userEvent.setup();
     const { list, reads, second } = await openAfterAFailedPress(user);
     let out = second;
@@ -375,7 +343,7 @@ for (const edited of [false, true]) {
     reads.page.mockRejectedValueOnce(new Error("the pages are still down"));
     list.open();
     await user.click(await within(panel()).findByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(control(DETAILS)).not.toBeNull());
+    await waitFor(() => expect(control()).not.toBeNull());
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     expect(rows()).toHaveLength(40);
   });
@@ -387,8 +355,8 @@ for (const form of FORMS) {
   test(`${form.name}: a change of the reader's access drops the rows at once, and the list draws the rows it then reads, with the focus on the same row`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const list = openList(form, reads);
-    await waitFor(() => expect(control(form)).not.toBeNull());
+    const list = openList(reads);
+    await waitFor(() => expect(control()).not.toBeNull());
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(40));
@@ -402,7 +370,7 @@ for (const form of FORMS) {
     act(() => refreshQueries(list.client, eventRefreshTargets(ACCESS_CHANGE, "alice")));
     expect(rows()).toHaveLength(0);
     expect(within(panel()).getByText("Loading references…")).toBeDefined();
-    expect(control(form)).toBeNull();
+    expect(control()).toBeNull();
     expect(document.activeElement).toBe(panel());
 
     await act(async () => first.resolve(referencedByPageAt(ISSUE, reads.rows, 0)));
@@ -410,7 +378,7 @@ for (const form of FORMS) {
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     expect(reads.offsets()).toEqual([0, 20, 0, 20]);
     expect(rowWords()[0]).toContain("Comment 6");
-    expect(control(form)).toBeNull();
+    expect(control()).toBeNull();
     expect(cardAt(27)?.contains(document.activeElement)).toBe(true);
     expect(document.activeElement?.getAttribute("href")).toBe(focused?.getAttribute("href") ?? "");
   });
@@ -418,8 +386,8 @@ for (const form of FORMS) {
   test(`${form.name}: a change of the reader's access after a press's failure gives the focus back to its row`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const list = openList(form, reads);
-    await waitFor(() => expect(control(form)).not.toBeNull());
+    const list = openList(reads);
+    await waitFor(() => expect(control()).not.toBeNull());
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     const next = reads.hold(20);
     await user.click(controlOf(form));
@@ -439,8 +407,8 @@ for (const form of FORMS) {
   test(`${form.name}: a press that waits while the reader's access changes moves the focus to the first row it draws, and to no row before it`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const list = openList(form, reads);
-    await waitFor(() => expect(control(form)).not.toBeNull());
+    const list = openList(reads);
+    await waitFor(() => expect(control()).not.toBeNull());
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     reads.hold(20);
     await user.click(controlOf(form));
@@ -459,8 +427,8 @@ for (const form of FORMS) {
 
   test(`${form.name}: a change of the reader's access after a failed refresh drops the rows and the failure, and the list reads again`, async () => {
     const reads = stubReads();
-    const list = openList(form, reads);
-    await waitFor(() => expect(control(form)).not.toBeNull());
+    const list = openList(reads);
+    await waitFor(() => expect(control()).not.toBeNull());
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     reads.page.mockRejectedValueOnce(new Error("the pages are down"));
     act(() => refreshQueries(list.client, eventRefreshTargets(CITATION, "alice")));
@@ -485,8 +453,8 @@ for (const form of FORMS) {
   test(`${form.name}: a press that waits while the reader's access changes keeps its rows through a failed first page, and Retry reads up to them`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const list = openList(form, reads);
-    await waitFor(() => expect(control(form)).not.toBeNull());
+    const list = openList(reads);
+    await waitFor(() => expect(control()).not.toBeNull());
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
 
     reads.hold(20);
@@ -510,8 +478,8 @@ for (const form of FORMS) {
     async (event) => {
       const user = userEvent.setup();
       const reads = stubReads(comments(6, 45));
-      const list = openList(form, reads);
-      await waitFor(() => expect(control(form)).not.toBeNull());
+      const list = openList(reads);
+      await waitFor(() => expect(control()).not.toBeNull());
       await waitFor(() => expect(list.client.isFetching()).toBe(0));
       expect(rowWords()[0]).toBe("Comment 6");
 
@@ -525,15 +493,15 @@ for (const form of FORMS) {
         await waitFor(() => expect(list.client.isFetching()).toBe(0));
       }
       expect(rowWords()).toEqual(LIST.map((_row, at) => `Comment ${at + 1}`));
-      expect(control(form)).toBeNull();
+      expect(control()).toBeNull();
     }
   );
 
   test(`${form.name}: an issue becomes a child while a press's page is out and the list is closed, that page fails, and the list reads from its first page when it opens`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
-    const list = openList(form, reads);
-    await waitFor(() => expect(control(form)).not.toBeNull());
+    const list = openList(reads);
+    await waitFor(() => expect(control()).not.toBeNull());
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     const second = reads.hold(20);
     await user.click(controlOf(form));
