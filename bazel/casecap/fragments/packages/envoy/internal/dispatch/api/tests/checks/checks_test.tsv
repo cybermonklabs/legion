@@ -362,7 +362,6 @@
 ["TestThePlanRouteTakesEachTasksAttesters"]	300
 ["TestThePullRequestLineCarriesNoRunAndNoNegativeControl"]	300
 ["TestThePullRequestLineCarriesTheReading"]	300
-["TestTheReadAnswersEachRecordedReadOfTheCommit"]	300
 ["TestTheReadIsInRecordOrderNewestFirst"]	300
 ["TestTheReadIsRefusedToAResultsToken"]	300
 ["TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion"]	300

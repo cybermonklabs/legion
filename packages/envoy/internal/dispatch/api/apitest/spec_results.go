@@ -285,16 +285,3 @@ func Stored201(t *testing.T, response *httptest.ResponseRecorder) model.SpecChec
 	}
 	return DecodeBody[model.SpecCheckResult](t, response)
 }
-
-type WireRunRead struct {
-	Repository   string `json:"repository"`
-	RunID        string `json:"run_id"`
-	Attempt      int    `json:"attempt"`
-	WorkflowPath string `json:"workflow_path"`
-	Event        string `json:"event"`
-	Outcome      string `json:"outcome"`
-	ReasonCode   string `json:"reason_code"`
-	Reason       string `json:"reason"`
-	Results      int    `json:"results"`
-	ReadAt       string `json:"read_at"`
-}

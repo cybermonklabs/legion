@@ -9,8 +9,6 @@ owner-lock/project|shared|transaction|project=ACME|advisory|1331121746|188522347
 owner-lock/project|tried|transaction|project=ACME|advisory|1331121746|1885223476|2|ExclusiveLock
 session-owner|exclusive|transaction|login=alice|advisory|4293638464|791529341|2|ExclusiveLock
 session-owner|shared|transaction|login=alice;session=fixture-session|advisory|4293638464|791529341|2|ShareLock
-machine-login-approvals|exclusive|transaction|email= Alice@Example.com |advisory|2678460301|3560590954|1|ExclusiveLock
-machine-login-approvals|tried|transaction|email= Alice@Example.com |advisory|2678460301|3560590954|1|ExclusiveLock
 access-group-name|exclusive|transaction|name=release-reviewers|advisory|1274905134|1569854456|1|ExclusiveLock
 slack-channels|exclusive|transaction||advisory|4206866049|0|2|ExclusiveLock
 group-owner|exclusive|transaction|owner=alice|advisory|2568556172|791529341|2|ExclusiveLock

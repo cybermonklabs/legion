@@ -155,9 +155,6 @@ function refusalText(change: RefusedChange): string {
   if (error instanceof ApiError && error.code === "PRIVATE_SWITCH_UNAVAILABLE") {
     return "This project cannot be made private yet. It is still public.";
   }
-  if (error instanceof ApiError && error.code === "MACHINE_LOGIN_APPROVAL_IN_FLIGHT") {
-    return "Dispatch is still sending an approval for this person. Try again in a moment.";
-  }
   return (
     doubtedNote(
       error,
