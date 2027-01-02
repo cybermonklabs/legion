@@ -391,10 +391,12 @@ func currentFacts(t *testing.T, database *store.Store) []string {
 	return held
 }
 
-func rowOfTheQuestion(t *testing.T, database *store.Store) string {
+func theQuestion(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var row string
-	if err := database.Pool.QueryRow(t.Context(), `select jsonb_build_array(author, created_at, state, answer, resolution, artifact_id)::text from asks where id = $1`, handID).Scan(&row); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `
+		select jsonb_build_array(a.author, a.created_at, a.state, v.answer, v.resolution, a.artifact_id)::text
+		from asks a join ask_answers v on v.ask_id = a.id where a.id = $1`, handID).Scan(&row); err != nil {
 		t.Fatalf("read the question: %v", err)
 	}
 	return row
@@ -418,8 +420,8 @@ func TestAHandWrittenRowChangedByHandIsAsIfInsertedSo(t *testing.T) {
 		})
 	}
 	requireSameGraph(t, of(graphOf(t, changed)), of(graphOf(t, inserted)))
-	if got, want := rowOfTheQuestion(t, changed), rowOfTheQuestion(t, inserted); got != want {
-		t.Errorf("the changed row is %s, want %s", got, want)
+	if got, want := theQuestion(t, changed), theQuestion(t, inserted); got != want {
+		t.Errorf("the changed question is %s, want %s", got, want)
 	}
 }
 

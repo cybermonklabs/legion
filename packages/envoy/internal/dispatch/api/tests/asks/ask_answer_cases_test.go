@@ -54,7 +54,8 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 		}
 
 		if stored := facts.ExecItems(t, database.Pool, `
-			update asks set answer = answer || jsonb_build_object('selected', $2::text::jsonb, 'text', $3::text::jsonb) where id = $1::uuid
+			update asks set answer = given.answer || jsonb_build_object('selected', $2::text::jsonb, 'text', $3::text::jsonb)
+			from ask_answers given where given.ask_id = asks.id and asks.id = $1::uuid
 		`, ask.ID, string(c.Selected), string(c.Text)); stored.RowsAffected() != 1 {
 			t.Fatalf("%s: store the answer as the case writes it: %d rows, want one", c.Name, stored.RowsAffected())
 		}

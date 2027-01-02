@@ -696,7 +696,7 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 				update(row.question, row.label, row.description)
 				var unchanged, sameText bool
 				if err := database.Pool.QueryRow(t.Context(), `
-					select s.text = $2, public.search_text(a.question || ' ' || ask_search_suffix(a.options, a.answer)) = s.text
+					select s.text = $2, public.search_text(a.question || ' ' || ask_search_suffix(a.options, (select held.answer from ask_answers held where held.ask_id = a.id))) = s.text
 					  from search_items s join asks a on a.id::text = s.id
 					 where s.kind = 'ask' and s.id = $1
 				`, referenceAsk, indexed).Scan(&unchanged, &sameText); err != nil || !unchanged || sameText != row.sameText {

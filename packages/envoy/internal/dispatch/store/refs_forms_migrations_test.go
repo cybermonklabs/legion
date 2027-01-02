@@ -13,9 +13,10 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
-	facts.LetRowsDiffer(t, store.Pool)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
+	facts.LetRowsDiffer(t, store.Pool)
 	write := func(what, query string, args ...any) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, query, args...); err != nil {
@@ -53,9 +54,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	write("edit the ask's options alone", `update asks set options = '[{"label":"dispatch://CORE-1/plan"}]' where id = $1`, fixture.ask)
 	assertOwedIn(t, store, queue, ask)
 	drain()
-	write("answer the ask", `
-		update asks set state = 'answered', answer = '{"user":"bob","selected":["dispatch://CORE-1/plan"],"at":"2026-01-01T00:00:00Z"}'
-		where id = $1`, fixture.ask)
+	facts.Settle(t, store.Pool, fixture.ask, "answered", `{"user":"bob","selected":["dispatch://CORE-1/plan"],"at":"2026-01-01T00:00:00Z"}`, nil)
 	assertOwedIn(t, store, queue, ask)
 	drain()
 	write("write the options and the answer back as they stand", `update asks set options = options, answer = answer where id = $1`, fixture.ask)

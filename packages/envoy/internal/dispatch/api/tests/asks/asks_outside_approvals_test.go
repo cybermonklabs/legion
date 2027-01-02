@@ -532,7 +532,7 @@ func TestACarryOverACopiedQuestionIsJudgedForWhoAnsweredItInTheGraph(t *testing.
 			apitest.ReparentFormIssue(t, rig.handler, issue.Key, tree.Root)
 			apitest.OutsidePerson(answer.node).Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
 				map[string]any{"state": "answered", "selected": []string{"Keep it"}, "expected_edited_at": nil}, http.StatusOK)
-			apitest.SeedExec(t, rig.database, "another person's answer in the row", `update asks set answer = jsonb_set(answer, '{user}', to_jsonb($2::text)) where id = $1`, ask, answer.row)
+			apitest.SeedExec(t, rig.database, "another person's answer in the row", `update asks set answer = jsonb_set(given.answer, '{user}', to_jsonb($2::text)) from ask_answers given where given.ask_id = asks.id and asks.id = $1`, ask, answer.row)
 
 			rig.Settle(t, copied)
 

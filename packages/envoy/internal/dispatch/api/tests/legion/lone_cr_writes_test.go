@@ -463,7 +463,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	goingWords := func(t *testing.T, path string) {
 		asked := post(t, path, map[string]any{"words": sent}, "ask the question")
 		requireLineFeeds(t, "the question's words", stored(t, "the question's words",
-			`select words from going_requests where id = $1::uuid`, idOf(t, asked)), sent)
+			`select words from going_request_facts where id = $1`, idOf(t, asked)), sent)
 	}
 
 	for _, entry := range []struct {

@@ -237,3 +237,31 @@ func TestTheEventNamesWhoAnswered(t *testing.T) {
 		}
 	}
 }
+
+func TestTwoEndingsOfOneTransactionLeaveTheMarksOfTheLast(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	replacement := model.AskAnswer{User: alice.ID, Selected: []string{"Yes"}, At: followLockAt.Add(time.Hour)}
+	reanswered := settleTo(NowReanswered(replacement, alice, nil, Given{User: alice.ID, At: followLockAt}))
+	for _, pair := range []struct {
+		name          string
+		first, second write
+		leaves        string
+	}{
+		{"an answer, then another", settleTo(answered("FLOCK-2 does.")), reanswered, StateAnswered},
+		{"a withdrawal, then a reopening", settleTo(withdrawn()), settleTo(NowReopened(alice, followLockAt)), StateOpen},
+	} {
+		id := seedAsk(t, database, question("Who follows?"))
+		x := begin(t, database)
+		x.wrote(pair.first(ctx, x.unsent, x.lock, id))
+		x.wrote(pair.second(ctx, x.unsent, x.lock, id))
+		x.commit()
+		if left := storedAsk(t, database, id); left.State != pair.leaves {
+			t.Errorf("%s: the question is %s, want %s", pair.name, left.State, pair.leaves)
+		}
+		if waiting := waitingMarks(t, database, id); len(waiting) > 0 {
+			t.Errorf("%s: the marks %v wait, want none", pair.name, waiting)
+		}
+	}
+}

@@ -148,9 +148,6 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 		if kills >= 3 {
 			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: "AGENT_KILLED: the work on this run stopped three times without an end"})
 		}
-		if err := ensureGoingRunInteraction(ctx, tx, c.id); err != nil {
-			return nil, err
-		}
 		history, tooLarge, err := savedHistory(ctx, tx, c.id)
 		if err != nil {
 			return nil, err

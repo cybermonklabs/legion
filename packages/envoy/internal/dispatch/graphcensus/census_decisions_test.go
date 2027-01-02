@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-var unmarkedAskKinds = []string{graphstore.TupleFollowedBy, "ask_parent", "ask_anchor", "ask_answer"}
+var unmarkedAskKinds = []string{"ask_parent", "ask_anchor"}
 
 func TestTheCensusRefusesAskRowsNoBackfillMarked(t *testing.T) {
 	database := storetest.Open(t)
@@ -487,6 +487,31 @@ func openBlockAsk(t *testing.T, database *store.Store, artifactID, blockID, ques
 		t.Fatalf("commit the ask of block %.20s: %v", blockID, err)
 	}
 	return ask.ID
+}
+
+func TestTheCensusHoldsEachSessionThatEverFollowedAQuestionToItsNode(t *testing.T) {
+	database := storetest.Open(t)
+	seeded := seedAgreeingStore(t, database)
+	ask := openBlockAsk(t, database, seeded.document.artifactID, "a1", "Which transport?")
+	if _, err := Backfill(context.Background(), database, io.Discard); err != nil {
+		t.Fatalf("backfill the question: %v", err)
+	}
+	now := time.Now().UTC()
+	followed := func(session string, asserted bool) graphstore.Tuple {
+		return asks.FollowedBy(ask, session, asserted, censusWriter, now, graphstore.NoEvent)
+	}
+	writeTestTuples(t, database, []graphstore.Node{
+		graphstore.SessionNode("follows-now", censusWriter, now, graphstore.NoEvent),
+		graphstore.SessionNode("followed-once", censusWriter, now, graphstore.NoEvent),
+	}, []graphstore.Tuple{followed("follows-now", true), followed("followed-once", true)})
+	writeTestTuples(t, database, nil, []graphstore.Tuple{followed("followed-once", false)})
+	requireTheCensusAgrees(t, "the census of sessions that follow in the graph alone", storeCensusOf(t, database))
+
+	writeTestTuples(t, database, nil, []graphstore.Tuple{followed("follows-without-a-node", true)})
+	sessions := censusKind(t, storeCensusOf(t, database), graphstore.KindSession)
+	if sessions.RowDifferences != 1 || len(sessions.ReportedRows) != 1 || sessions.ReportedRows[0].At != "session follows-without-a-node" {
+		t.Errorf("the census reports %+v of the sessions, want the one follower that has no node", sessions.ReportedRows)
+	}
 }
 
 func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk(t *testing.T) {

@@ -516,8 +516,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"asks_pkey",
 		"asks_issue_key_fkey",
 		"asks_state_check",
-		"asks_resolution_state_check",
-		"asks_answer_state_check",
 		"asks_artifact_id_fkey",
 		"asks_one_owner",
 		"comments_pkey",

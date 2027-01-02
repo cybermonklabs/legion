@@ -157,12 +157,12 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 		return err
 	})
 
-	var row string
-	if err := service.store.Pool.QueryRow(ctx, `select coalesce(resolution->>'at', '') from asks where id = $1`, ask.ID).Scan(&row); err != nil {
-		t.Fatalf("read the time of the resolution the ask's row holds: %v", err)
+	var held string
+	if err := service.store.Pool.QueryRow(ctx, `select coalesce(resolution->>'at', '') from ask_answers where ask_id = $1`, ask.ID).Scan(&held); err != nil {
+		t.Fatalf("read the time of the resolution that the graph holds: %v", err)
 	}
-	if stored, err := time.Parse(time.RFC3339Nano, row); err != nil || !stored.Equal(at) || stored.Location() != time.UTC {
-		t.Errorf("the ask's row holds its resolution made at %q, want %v in UTC", row, at)
+	if stored, err := time.Parse(time.RFC3339Nano, held); err != nil || !stored.Equal(at) || stored.Location() != time.UTC {
+		t.Errorf("the graph holds the ask's resolution made at %q, want %v in UTC", held, at)
 	}
 
 	tx, err := service.store.Pool.Begin(ctx)
