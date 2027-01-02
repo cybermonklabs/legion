@@ -71,6 +71,9 @@ const besideReason = "the edits would also change the blocks beside them"
 
 const rewriteWork = 16 << 20
 
+const askReason = "the edits would write, change or take out an ask block: a block edit leaves the ask blocks of a document as they are, " +
+	"because an ask block there opens an ask to people; ask with POST /api/v2/issues/{key}/asks instead"
+
 // RewriteBlocks reads the live document and returns the text that makes edits of its top-level
 // blocks in the document itself. It takes the edits in document order, whatever order they are
 // named in. Adjacent edited blocks make one run, and each run changes its own blocks alone. It
@@ -154,7 +157,11 @@ func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []
 			maps.Copy(rewrite.IDs, kept)
 		}
 	}
-	after, err := topLevelBlocks(current)
+	after, asks, err := askBlocks(current)
+	if err != nil {
+		return BlockRewrite{}, err
+	}
+	_, held, err := askBlocks(read.markdown)
 	if err != nil {
 		return BlockRewrite{}, err
 	}
@@ -163,6 +170,8 @@ func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []
 		return BlockRewrite{}, &ErrInvalidOp{Field: "edits", Reason: besideReason}
 	case current == read.markdown:
 		return BlockRewrite{}, &ErrInvalidOp{Field: "edits", Reason: "the edits change no block: each block already holds the markdown its edit gives"}
+	case !slices.Equal(asks, held):
+		return BlockRewrite{}, &ErrInvalidOp{Field: "edits", Reason: askReason}
 	}
 	rewrite.Markdown = current
 	return rewrite, nil
@@ -190,6 +199,39 @@ func canonicalBlocks(markdown string) (string, error) {
 	}
 	canonical, err := canonicalMarkdown(markdown)
 	return strings.TrimRight(canonical, "\n"), err
+}
+
+func askBlocks(markdown string) (int, []string, error) {
+	if strings.TrimSpace(markdown) == "" {
+		return 0, nil, nil
+	}
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+	}
+	var asks []string
+	var walk func(*pmdoc.Node) error
+	walk = func(node *pmdoc.Node) error {
+		for _, child := range node.Children {
+			if !pmdoc.TypeWaitsOnPerson(child.Type) {
+				if err := walk(child); err != nil {
+					return err
+				}
+				continue
+			}
+			ask, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{child}})
+			if err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+			}
+			asks = append(asks, ask)
+		}
+		return nil
+	}
+	if err := walk(tree); err != nil {
+		return 0, nil, err
+	}
+	slices.Sort(asks)
+	return len(tree.Children), asks, nil
 }
 
 func topLevelBlocks(markdown string) (int, error) {
