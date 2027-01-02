@@ -514,11 +514,6 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		}
 		values = append(shimwire.WithoutEnv(values, settingsOverlays), settingsOverlays+"="+overlays)
 	}
-	if l.promptArms != "" {
-		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
-		files[name] = l.promptArms
-		values = append(values, runtime.SystemPromptArmsVariable+"="+dir+"/"+name)
-	}
 	if l.ompRules && l.runsOMP() {
 		maps.Copy(files, omprules.Files())
 	}
