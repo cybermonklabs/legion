@@ -1,0 +1,171 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "address": {
+      "description": "The node's dispatch:// address.",
+      "type": "string"
+    },
+    "ambiguous": {
+      "description": "With ref alone: two nodes carry the short id that the address names.",
+      "type": "boolean"
+    },
+    "ask": {
+      "$ref": "#/components/schemas/NodeAsk"
+    },
+    "author": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/NodeAuthor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Who wrote the node, or null where its record names nobody."
+    },
+    "block": {
+      "$ref": "#/components/schemas/NodeBlock"
+    },
+    "constraint": {
+      "$ref": "#/components/schemas/NodeConstraint"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "decision": {
+      "$ref": "#/components/schemas/NodeDecision"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "document": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/NodeDocument"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The document that holds the node."
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "finding": {
+      "$ref": "#/components/schemas/NodeFinding"
+    },
+    "href": {
+      "description": "The page that the node opens at.",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue": {
+      "$ref": "#/components/schemas/NodeIssue"
+    },
+    "issue_key": {
+      "description": "The key of the issue that the node stands under.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "lens": {
+      "$ref": "#/components/schemas/NodeLens"
+    },
+    "made_by": {
+      "$ref": "#/components/schemas/Actor",
+      "description": "With include=made_by alone: who wrote the node, whole. Left out where its record names nobody, and on a node that is gone."
+    },
+    "question_document": {
+      "description": "With person alone, on a comment: the id of the document that an address such as #q1 in its text is of, or null where it is of none.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ref": {
+      "description": "With ref alone: the address as the request sent it.",
+      "type": "string"
+    },
+    "relations": {
+      "description": "With person alone: how the person is tied to the node.",
+      "items": {
+        "enum": [
+          "authored_by",
+          "delivered_to"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "risk": {
+      "$ref": "#/components/schemas/NodeRisk"
+    },
+    "state": {
+      "description": "gone, too, for an address that names nothing.",
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "title": {
+      "description": "The first line of the node's text, or its name. It ends with … where it is cut.",
+      "type": "string"
+    },
+    "title_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "address",
+    "title",
+    "state",
+    "author",
+    "created_at",
+    "issue_key",
+    "document",
+    "href"
+  ],
+  "type": "object"
+}
