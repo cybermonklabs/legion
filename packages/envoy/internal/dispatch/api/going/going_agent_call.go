@@ -404,6 +404,9 @@ func (s *Server) ServeAgentRead(ctx context.Context, caller core.ResolvedCaller,
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
 	}
+	if out.code == apicode.OAuthScopeRequired || out.status == http.StatusForbidden && out.header.Get("WWW-Authenticate") != "" {
+		answer.Challenge = new(out.header.Get("WWW-Authenticate"))
+	}
 	return answer
 }
 

@@ -215,12 +215,27 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if plan.State == "approved" && row.State == "unknown" && goingplan.IsCall(row.Tool) {
 		return a.finishUnknownCall(ctx, request, goingplan.Landing{Plan: plan.Number, Row: row.Number, Step: request.Step, Call: request.Call}, goingRowUnknownWords)
 	}
-	if err := goingplan.CheckVisibility(ctx, backend.Lookups, row); err != nil {
-		return unless(err, "the row's target is no longer available")
-	}
 	landings, err := goingplan.Landings(ctx, pool, request.Run)
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	var committed bool
+	if goingplan.IsCall(row.Tool) && !row.Kept() {
+		if committed, _, err = a.goingCallKeyHeld(ctx, pool, model.CanonicalLogin(caller.Actor.ID), request.Run, plan.Number, row, landings); err != nil {
+			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+	}
+	if err := goingplan.CheckVisibility(ctx, backend.Lookups, row); err != nil {
+		refused := Of(a.S).goingRowCheckRefusal(request.Run, "the row's target is no longer available", err)
+		if !committed || plan.State != "approved" || row.State != "approved" || !refused.HasCode(apicode.AgentWriteNotApproved) {
+			return none, refused
+		}
+		kept, err := a.finishGoingCall(ctx, request, goingplan.Landing{Plan: plan.Number, Row: row.Number, Step: request.Step, Call: request.Call,
+			Answer: agentwire.CallAnswer{Status: http.StatusForbidden, ContentType: "application/json", Body: apirefusal.AgentBody(apicode.AgentWriteNotApproved, refused.Message)}}, "failed", true)
+		if err != nil {
+			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		return kept, nil
 	}
 	for _, l := range landings {
 		sameRow := l.Plan == plan.Number && l.Row == row.Number
@@ -308,7 +323,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	if !goingplan.SameSinceShown(backend.Lookups.Catalogue, row, before, *plan, landings) {
+	if !committed && !goingplan.SameSinceShown(backend.Lookups.Catalogue, row, before, *plan, landings) {
 		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
 	}
 	a.S.Hooks.RunAfterGoingObserve(ctx, row.Item)
@@ -334,6 +349,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
 	}
 	if goingplan.IsCall(row.Tool) && !row.Kept() {
+		shown := resolved.Observation
 		resolved.Observation = before
 		if !goingplan.SameValue(resolved.Arguments, row.Arguments) {
 			if resolved.Observation, err = backend.Observe(ctx, resolved.Change()); err != nil {
@@ -342,6 +358,9 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 		call := calls[0]
 		call.IfMatch = resolved.Observation.Tag
+		if committed {
+			resolved.Observation = shown
+		}
 		var guard *goingWordsGuard
 		if worded {
 			guard = a.goingWordsGuard(caller.Actor, request.Run)
@@ -477,6 +496,8 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	switch {
 	case code == apicode.SigninUnavailable:
 		return refusedAs(apicode.AgentSignInUnavailable)
+	case answer.Challenge != nil:
+		return none, goingScopeEnded(answer)
 	case !try.final && named && (answer.Status >= 500 || goingPassingCodes[code]):
 		return refusedAs(apicode.AgentCallFailed)
 	case !try.final && answer.Status >= 500:

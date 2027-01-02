@@ -26,15 +26,8 @@ const (
 	killedUnended    = "AGENT_KILLED: the work on this run stopped three times without an end"
 	killedAlone      = "AGENT_KILLED: the command-bar worker died three times while working on this run alone"
 
-	// TakeUpWindow is how long a run whose lease ran out stays open to Claim before Recover
-	// stops it with Continue. A run has no time limit: its holder renews the lease while it
-	// works, so a run at work is never taken up or stopped, however long it has worked.
-	TakeUpWindow = 3 * time.Minute
-
 	notHeld = `(r.lease_ends_at is null or r.lease_ends_at <= statement_timestamp())`
 )
-
-var abandonedUntil = `r.lease_ends_at + make_interval(secs => ` + strconv.FormatInt(int64(TakeUpWindow/time.Second), 10) + `)`
 
 func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
 	_, err := advisorystore.LockGoingAgent(instance).Exec(ctx, tx)
@@ -102,7 +95,7 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 	rows, err := tx.Query(ctx, `
 		select r.id::text, r.author_login from going_runs r
 		where r.state in ('queued', 'working') and r.shape <= $1
-		  and ((r.state = 'queued' and `+notHeld+`) or (r.lease_ends_at <= statement_timestamp() and `+abandonedUntil+` > statement_timestamp()))
+		  and ((r.state = 'queued' and `+notHeld+`) or r.lease_ends_at <= statement_timestamp())
 		order by r.state = 'queued' and r.lease_ends_at is not null, r.created_at, r.id
 		limit $2 for no key update skip locked
 	`, Shape, claimBatch)
@@ -150,7 +143,7 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 			  budget_used = case when budget_used ? 'queued_ms' then budget_used
 			    else budget_used || jsonb_build_object('queued_ms',
 			      greatest(floor(extract(epoch from statement_timestamp() - created_at) * 1000), 0)::bigint) end
-			where id = $1::uuid and (state = 'queued' or `+abandonedUntil+` > statement_timestamp())
+			where id = $1::uuid and (state = 'queued' or lease_ends_at <= statement_timestamp())
 			returning `+runColumns+`, coalesce(r.kind, ''), r.shape, r.lease_token::text, r.lease_ends_at, `+modelCallLimit+`, r.kills
 		`, c.id, instance, leaseTerm.Seconds()), &claimed.Kind, &claimed.Shape, &claimed.LeaseToken, &claimed.LeaseEndsAt, &claimed.CallLimit, &kills)
 		if errors.Is(err, pgx.ErrNoRows) {

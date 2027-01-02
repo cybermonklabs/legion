@@ -322,17 +322,8 @@ func (f *filler) days() []day {
 			found = append(found, day{text: text, said: said})
 		}
 	}
-	for _, named := range text.NamedDays(f.said) {
-		year := named.Year
-		if year == 0 {
-			year = today.Year()
-			if at, _ := named.In(year); at.After(today) {
-				year--
-			}
-		}
-		if at, real := named.In(year); real {
-			add(at, "which `request` names")
-		}
+	for _, at := range text.Days(f.said, today, true) {
+		add(at, "which `request` names")
 	}
 	add(today, "today")
 	add(today.AddDate(0, 0, -1), "yesterday")

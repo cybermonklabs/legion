@@ -444,7 +444,11 @@ func (s *Server) serveGoingWrite(ctx context.Context, caller core.ResolvedCaller
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.GoingWrites.ServeHTTP(out, r)
-	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}, out.code, out.header
+	answer := agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
+	if out.code == apicode.OAuthScopeRequired || out.status == http.StatusForbidden && out.header.Get("WWW-Authenticate") != "" {
+		answer.Challenge = new(out.header.Get("WWW-Authenticate"))
+	}
+	return answer, out.code, out.header
 }
 
 func (a *AgentListener) carryOutCall(
@@ -537,6 +541,13 @@ func (a *AgentListener) carryOutCall(
 		return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
 	case code == apicode.SigninUnavailable:
 		return retry(apicode.AgentSignInUnavailable, goingRouteWords(answer))
+	case answer.Challenge != nil:
+		if !call.Keyed {
+			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
+				return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+			}
+		}
+		return none, goingScopeEnded(answer)
 	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || goingPassingCodes[code])):
 		return retry(apicode.AgentCallFailed, goingRouteWords(answer))
 	case !named && answer.Status >= 500 && !call.Keyed:
@@ -636,14 +647,7 @@ func (a *AgentListener) unmadeCallOutcome(ctx context.Context, q core.Queryer, r
 	if err != nil {
 		return unknown, "unknown"
 	}
-	sent, err := goingplan.ResolveCreates(row, goingCreatedRecords(plan.Number, landings))
-	if err != nil {
-		return failed, "failed"
-	}
-	if _, operation, err := Of(a.S).goingRowCall(sent); err != nil || !operation.Keyed {
-		return failed, "failed"
-	}
-	committed, running, err := requestkit.Of(a.S).RequestKeysHeld(ctx, q, login, goingplan.CallKey(request.Run, plan.Number, sent))
+	committed, running, err := a.goingCallKeyHeld(ctx, q, login, request.Run, plan.Number, row, landings)
 	switch {
 	case err == nil && committed:
 		body, _ := json.Marshal(map[string]string{"message": goingAnswerLostWords})
@@ -652,6 +656,17 @@ func (a *AgentListener) unmadeCallOutcome(ctx context.Context, q core.Queryer, r
 		return unknown, "unknown"
 	}
 	return failed, "failed"
+}
+
+func (a *AgentListener) goingCallKeyHeld(ctx context.Context, q core.Queryer, login, run string, plan int, row goingplan.Row, landings []goingplan.Landing) (committed, running bool, err error) {
+	sent, err := goingplan.ResolveCreates(row, goingCreatedRecords(plan, landings))
+	if err != nil {
+		return false, false, nil
+	}
+	if _, operation, err := Of(a.S).goingRowCall(sent); err != nil || !operation.Keyed {
+		return false, false, nil
+	}
+	return requestkit.Of(a.S).RequestKeysHeld(ctx, q, login, goingplan.CallKey(run, plan, sent))
 }
 
 func (a *AgentListener) keepCallLanding(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
