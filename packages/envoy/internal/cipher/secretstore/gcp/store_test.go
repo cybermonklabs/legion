@@ -493,6 +493,46 @@ func TestGCPReadDoesNotCacheAFailedCheck(t *testing.T) {
 	}
 }
 
+// TestGCPReadWhoseCallerLeavesHoldsTheCancellation: a read that its caller's cancellation ends while
+// Secret Manager holds the call fails in the code's word alone and holds context.Canceled, so the
+// broker can tell its caller's leaving from a failure of the store's; a refusal of the store's holds
+// no cancellation. Control: reduce a cancelled call as any other in gcpErr, and the cancelled read
+// holds no context.Canceled.
+// If this test fails because it is brittle, delete it.
+func TestGCPReadWhoseCallerLeavesHoldsTheCancellation(t *testing.T) {
+	t.Parallel()
+	source := fakePrefix + "held"
+	f := gcptest.NewFake(map[string]gcptest.Stored{source: servedSecret("v")})
+	held, release := make(chan struct{}), make(chan struct{})
+	f.BeforeCall = func(method string) {
+		if method == "AccessSecretVersion" {
+			close(held)
+			<-release
+		}
+	}
+	store := gcp.New(gcptest.Start(t, f), fakeKey)
+	t.Cleanup(sync.OnceFunc(func() { close(release) }))
+	ctx, leave := context.WithCancel(testwait.Context(t))
+	defer leave()
+	read := make(chan error, 1)
+	go func() {
+		_, err := store.Read(ctx, source, secretstore.ReadOptions{})
+		read <- err
+	}()
+	testwait.Receive(t, "Secret Manager to hold the read", held)
+	leave()
+	if err, want := testwait.Receive(t, "the read to end", read), "secret manager "+source+"/versions/latest: Canceled"; err == nil || err.Error() != want || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a read whose caller left = %v (holds context.Canceled: %t), want %q holding context.Canceled", err, errors.Is(err, context.Canceled), want)
+	}
+
+	refusing := gcptest.NewFake(map[string]gcptest.Stored{source: servedSecret("v")})
+	refusing.RefuseMethods = map[string]codes.Code{"AccessSecretVersion": codes.PermissionDenied}
+	_, err := gcp.New(gcptest.Start(t, refusing), fakeKey).Read(testwait.Context(t), source, secretstore.ReadOptions{})
+	if want := "secret manager " + source + "/versions/latest: PermissionDenied"; err == nil || err.Error() != want || errors.Is(err, context.Canceled) {
+		t.Fatalf("a read the store refused = %v (holds context.Canceled: %t), want %q holding no context.Canceled", err, errors.Is(err, context.Canceled), want)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestGCPReadCachesADisabledVersionsVerdict(t *testing.T) {
 	off := servedSecret("v")

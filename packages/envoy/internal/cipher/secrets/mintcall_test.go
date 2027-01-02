@@ -64,6 +64,33 @@ func TestTransportFailureNamesEachClassAndNoneOfTheErrorsText(t *testing.T) {
 	}
 }
 
+// TestTransportFailureNamesAFailureOfItsOwnAfterItsCallerLeftByItsClass: a connection that fails on
+// its own after its caller's context was cancelled keeps its failure's class, and only an error with
+// no class of its own is named cancelled for that context. Control: ask the context before the error's
+// class, and the host that does not resolve and the answer cut short are named cancelled.
+func TestTransportFailureNamesAFailureOfItsOwnAfterItsCallerLeftByItsClass(t *testing.T) {
+	t.Parallel()
+	left, leave := context.WithCancel(t.Context())
+	leave()
+	post := func(err error) error { return &url.Error{Op: "Post", URL: "https://api.github.com/x", Err: err} }
+	for _, row := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"a host that does not resolve", post(&net.DNSError{Err: "no such host", Name: "api.github.com", IsNotFound: true}), "could not be resolved"},
+		{"an answer cut short", post(io.ErrUnexpectedEOF), "ended its answer early"},
+		{"a failure with no class of its own", post(errors.New("net/http: request canceled")), "was cancelled before it answered"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := TransportFailure(left, row.err); got != row.want {
+				t.Fatalf("TransportFailure(%v) after its caller left = %q, want %q", row.err, got, row.want)
+			}
+		})
+	}
+}
+
 func TestABoundWithNoWaitArmLiesItsLengthAfterTheCall(t *testing.T) {
 	t.Parallel()
 	const bound = 5 * time.Second
