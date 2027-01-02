@@ -96,6 +96,7 @@ var lineRows = []lineRow{
 	{"n10", "parkedicebox", "merged, with an open production check, and the controller moved the issue to icebox, which left it in verifying; later a person moves it to todo", ""},
 	{"n11", "parkedbacklog", "as n10, and the controller moved it to backlog", ""},
 	{"n10r", "releasedicebox", "as n10, and the agents were released before the controller's move", ""},
+	{"s2", "stoppedmerged", "the owner stopped the only task at its acceptance, and then its pull request merged", ""},
 	{"n9", "todountaken", "as n8, and a person moved the issue to todo, which the old daemon never read", ""},
 }
 
@@ -171,7 +172,7 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		if len(k.facts.Heads) > 1 {
 			deliver("synchronize", made.Add(time.Second))
 		}
-		if k.stands == "verify" || k.stands == "parked" {
+		if slices.Contains([]string{"verify", "parked", "stoppedmerged"}, k.stands) {
 			k.r.github.merged(k.r.number)
 			deliver("closed", time.Now().UTC())
 		}
@@ -261,6 +262,8 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		k.lingers()
 	case k.stands == "parked":
 		k.parkedInVerifying()
+	case k.stands == "stoppedmerged":
+		k.stoppedAndMerged()
 	case slices.Contains(lineEarlyStands, k.stands):
 		k.early(strings.HasSuffix(store, "paused"))
 	default:
@@ -274,7 +277,7 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 			k.note("HELD, for a reader: %d prompts, launches %s", len(k.prompts), k.launchesFrom(0))
 		}
 	}
-	if k.stands == "stopped" || k.stands == "stoppedbeside" {
+	if slices.Contains([]string{"stopped", "stoppedbeside", "stoppedmerged"}, k.stands) {
 		k.check("the-stopped-task-starts-nothing", len(k.stopped) == 0, "%q", k.stopped)
 	}
 	k.check("no-finished-step-starts-again", len(k.again) == 0, "%q", k.again)
@@ -515,7 +518,7 @@ func (k *lineTake) judge(p lineTakePrompt) {
 		if k.keys[run.ID] != key {
 			continue
 		}
-		if k.stands == "stopped" || k.stands == "stoppedbeside" && run.Task == "a" {
+		if k.stands == "stopped" || k.stands == "stoppedmerged" || k.stands == "stoppedbeside" && run.Task == "a" {
 			k.stopped = append(k.stopped, said)
 			return
 		}
@@ -746,4 +749,40 @@ func (k *lineTake) parkedInVerifying() {
 	check("150 seconds after the move to todo")
 	k.note("SECOND RESULT, after the person's todo: launches %s; finished steps that start again %q", k.launchesFrom(0), k.again[first:])
 	k.again = k.again[:first]
+}
+
+// stoppedAndMerged reads what the move keeps of a task that its owner stopped at the acceptance and whose pull request
+// merged after the stop: the steps before it, the stop, and whether the issue closes by itself or when it is asked.
+func (k *lineTake) stoppedAndMerged() {
+	tasks := func(when string) {
+		for _, line := range textRows(k.t, k.r.st.Pool(), `select (jsonb_strip_nulls(to_jsonb(p)))::text from plan_tasks p where issue = $1`, k.r.key) {
+			k.note("TASK ROW %s: %.900s", when, line)
+		}
+		for _, attempt := range k.view().Attempts {
+			sessions := []string{}
+			for _, launch := range attempt.Launches {
+				sessions = append(sessions, launch.Session)
+			}
+			commit, summary := "", ""
+			if attempt.Report != nil {
+				commit, summary = attempt.Report.Facts.Commit, attempt.Report.Facts.Summary
+			}
+			k.note("ATTEMPT %s: %s of %s, reported %t at %q, decision %q, pass stands %t, current %t, sessions %q, says %.120q", when, attempt.Definition.Role, attempt.ID,
+				attempt.Report != nil, commit, attempt.Decision, attempt.PassStands, attempt.Current, sessions, summary)
+		}
+	}
+	k.watch(150*time.Second, never)
+	k.show("150 seconds after the import")
+	k.carried("150 seconds after the import")
+	tasks("150 seconds after the import")
+	k.note("STARTS after the import: %s", k.launchesFrom(0))
+	var others []string
+	for _, l := range k.launches {
+		if string(l.spec.Role) != string(claim.RoleArchitect) {
+			others = append(others, l.String())
+		}
+	}
+	k.check("nobody-but-the-owner-starts", len(others) == 0 && len(k.merging) == 0, "other starts %q, mergers %q", others, k.merging)
+	k.closes(k.since(), "the watch after the import")
+	tasks("at the end")
 }
