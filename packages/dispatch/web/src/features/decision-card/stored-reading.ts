@@ -113,8 +113,12 @@ function paragraphOf(lines: readonly string[]): DisplayTree {
   return { content: [{ text: lines.join(" "), type: "text" }], type: "paragraph" };
 }
 
+export function storedRoot(markdown: string): ParsedRoot {
+  return fromMarkdown(markdown, STORED_TEXT_PARSE);
+}
+
 export function parsedReading(markdown: string): DisplayTree {
-  const root = fromMarkdown(markdown, STORED_TEXT_PARSE);
+  const root = storedRoot(markdown);
   let defined: ReadonlyMap<string, DisplayTree> | undefined;
   const links: DefinedLinks = (identifier) => {
     defined ??= definedLinks(root.children, new Map());

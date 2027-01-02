@@ -73,7 +73,7 @@ test("tree-own-question: a question the reader asked draws no answer field and n
     page.locator("[data-tree-map] [role=img]"),
     "the map marks nothing as waiting"
   ).toHaveCount(0);
-  await own.getByText("Does the order hold after a restart?").click();
+  await own.focus();
   await page.keyboard.press("Enter");
   await expect(own.locator("[data-ask-answer]"), "Enter opens no answer field").toHaveCount(0);
 

@@ -644,12 +644,14 @@ function useSteadyEntries(
       kept.set(id, same);
       return same;
     });
+    const listed = new Set(rows.map(entryRecord));
     const was = drawn.current.view === view ? drawn.current.entries : NO_ENTRIES;
     for (const [index, entry] of was.entries()) {
       const id = steadyId(entry);
-      if (kept.has(id) || (!holding && entryRecord(entry) !== open)) continue;
+      const record = entryRecord(entry);
+      if (listed.has(record) || (!holding && record !== open)) continue;
       if (handoffsUnread && isHandoffEntry(entry)) continue;
-      const shown = listsEveryUnread && entryRecord(entry) === open ? readEntry(entry) : entry;
+      const shown = listsEveryUnread && record === open ? readEntry(entry) : entry;
       kept.set(id, shown);
       const ids = steady.map(steadyId);
       let at = -1;

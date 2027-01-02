@@ -1,0 +1,3 @@
+# One SHA-256 over the sorted paths and content hashes of the pinned commit's TypeScript readers. In a clone that holds the commit, this command derives it from git with bash and GNU tar:
+# git archive 42f3fd732fbc027913c1fac3ba204dd153ce5044 package.json packages/{cipher-client,contracts,envoy-client,pi-shared}/{package.json,src} | tar -x --to-command='echo "$(sha256sum | cut -d" " -f1)  $TAR_FILENAME"' | LC_ALL=C sort -k2 | sha256sum | cut -d" " -f1
+33354f9b37ba4e4541265496cf71891ef4cac699dcc9cb91966abe05e6ecf6fe

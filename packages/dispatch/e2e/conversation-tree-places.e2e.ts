@@ -97,7 +97,7 @@ test("a row written between two others is still between them after a reload and 
 
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(treeOf(page)).toBeVisible();
-  await rowOf(page, `comment/${first}`).getByText("The first reply.").click();
+  await rowOf(page, `comment/${first}`).focus();
   await page.keyboard.press("Enter");
   const field = treeOf(page).getByRole("textbox", { name: "Row words" });
   await expect(field).toBeFocused();
@@ -266,7 +266,7 @@ test("tree-line-two-tabs: a row finished in the tab it was begun in is saved onc
     await page.keyboard.type(WHOLE.slice(HALF.length));
     await page.keyboard.press("Escape");
     await expect.poll(written).toEqual([WHOLE]);
-    await rowOf(other, top).click();
+    await rowOf(other, top).focus();
     await expect(treeOf(other)).toContainText(WHOLE);
     await other.waitForTimeout(1_000);
     expect(await written(), "the second tab sent the half it showed").toEqual([WHOLE]);

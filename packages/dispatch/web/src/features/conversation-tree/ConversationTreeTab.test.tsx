@@ -9,7 +9,8 @@ import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
@@ -134,6 +135,7 @@ async function withTree(
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
     readonly retarget: (target: string | null) => void;
+    readonly show: (visible: boolean) => void;
     readonly leave: () => void;
     readonly leavePage: () => void;
   }) => Promise<void>,
@@ -185,16 +187,25 @@ async function withTree(
     return applyOps(given, ops);
   }) as never);
   const user = userEvent.setup();
-  const drawn = (target: string | null) => (
+  let at = openedAt;
+  let shown = true;
+  const drawn = () => (
     <QueryClientProvider client={client}>
       <KeymapProvider>
-        <ConversationTreeTab isClosed={isClosed} issueKey={KEY} target={target} />
+        <ConversationTreeTab isClosed={isClosed} issueKey={KEY} target={at} visible={shown} />
         <SelectedWordsBar />
       </KeymapProvider>
     </QueryClientProvider>
   );
-  const view = render(drawn(openedAt));
-  const retarget = (target: string | null) => view.rerender(drawn(target));
+  const view = render(drawn());
+  const retarget = (target: string | null) => {
+    at = target;
+    view.rerender(drawn());
+  };
+  const show = (visible: boolean) => {
+    shown = visible;
+    view.rerender(drawn());
+  };
   const row = (id: string): HTMLElement => {
     const found = view.container.querySelector<HTMLElement>(`[data-tree-row="${id}"]`);
     if (found === null) throw new Error(`the tree draws no row ${id}`);
@@ -204,7 +215,15 @@ async function withTree(
     if (waitForTree) {
       await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
     }
-    await body({ client, leave: view.unmount, leavePage: view.unmount, retarget, row, user });
+    await body({
+      client,
+      leave: view.unmount,
+      leavePage: view.unmount,
+      retarget,
+      row,
+      show,
+      user,
+    });
   } finally {
     view.unmount();
     await act(() => Bun.sleep(0));
@@ -1125,26 +1144,47 @@ test("an editor the reader opens right after a line closes keeps the focus, howe
     await pick(user, row(R3));
     await user.keyboard("{Enter}");
     await waitFor(() => expect(document.activeElement?.closest("[data-tree-line]")).not.toBeNull());
-    const held: FrameRequestCallback[] = [];
-    const frames = spyOn(globalThis, "requestAnimationFrame").mockImplementation((run) =>
-      held.push(run)
-    );
+    const releaseFrames = holdFrames();
+    let editor: HTMLElement;
     try {
       await user.keyboard("{Escape}");
       expect(document.querySelector("[data-tree-line]")).toBeNull();
       act(() => row(R3).focus());
       await user.keyboard("e");
-      const editor = within(row(R3)).getByRole("textbox");
-      expect(document.activeElement).toBe(editor);
-      expect(held.length, "the closed line asked for a frame").toBeGreaterThan(0);
-      act(() => {
-        for (const run of held.splice(0)) run(performance.now());
-      });
-      expect(within(row(R3)).queryByRole("textbox"), "the editor stays open").toBe(editor);
+      editor = within(row(R3)).getByRole("textbox");
       expect(document.activeElement).toBe(editor);
     } finally {
-      frames.mockRestore();
+      await releaseFrames();
     }
+    expect(within(row(R3)).queryByRole("textbox"), "the editor stays open").toBe(editor);
+    expect(document.activeElement).toBe(editor);
+  });
+});
+
+test("after Escape discards an empty draft, a second Escape leaves focus outside the tree through the next frame", async () => {
+  const given = server(
+    conversationPage([
+      treeNode({ id: IDS.post, kind: "comment", text: "The first post." }),
+      treeNode({ id: "c-post-2", kind: "comment", rank: "a1", text: "The last post." }),
+    ])
+  );
+  await withTree(given, async ({ row, user }) => {
+    const after = screen.getByRole("button", { name: TREE_WORDS.blankLine });
+    const previous = row(POST);
+    await pick(user, previous);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.activeElement?.closest("[data-tree-line]")).not.toBeNull());
+
+    const releaseFrames = holdFrames();
+    try {
+      await user.keyboard("{Escape}");
+      expect(document.activeElement).toBe(previous);
+      await user.keyboard("{Escape}");
+      expect(document.activeElement).toBe(after);
+    } finally {
+      await releaseFrames();
+    }
+    expect(document.activeElement).toBe(after);
   });
 });
 
@@ -1175,7 +1215,7 @@ test("a read again keeps the selection, the folds, the open field with its words
 test("j and k move the selection, a accepts and r rejects the selected proposal", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
-    await user.click(row(R1).querySelector<HTMLElement>(":scope > div") ?? row(R1));
+    await user.click(row(R1));
     expect(row(R1).getAttribute("aria-selected")).toBe("true");
     await user.keyboard("j");
     expect(row(C1).getAttribute("aria-selected")).toBe("true");
@@ -1322,7 +1362,7 @@ test("a reader who may not settle sees the proposals and their state, and no act
     const menu = await screen.findByRole("menu");
     expect(
       [...menu.querySelectorAll("[data-tree-menu-act]")].map((each) => each.textContent)
-    ).toEqual([`${TREE_WORDS.menu.fold}←`, `${TREE_WORDS.menu.zoom}.`]);
+    ).toEqual([`${TREE_WORDS.menu.fold}←`, `${TREE_WORDS.menu.zoom}.`, TREE_WORDS.menu.copy]);
   });
 });
 
@@ -1650,10 +1690,10 @@ test("while a row is open, Contents marks that row, or the nearest entry above a
   const given = server();
   await withTree(given, async ({ row, user }) => {
     const here = markedEntry();
-    expect(here, "the whole tree marks where the reader is").toBe(POST);
-    await user.click(entry(Q2));
-    await waitFor(() => expect(drawnRows()).toEqual([Q2]));
-    expect(markedEntry()).toBe(Q2);
+    expect(here, "the whole tree marks the first question that waits on the reader").toBe(Q2);
+    await user.click(entry(POST));
+    await waitFor(() => expect(drawnRows()).toEqual([POST, REPLY2, R3, C2]));
+    expect(markedEntry()).toBe(POST);
 
     await user.click(document.querySelector<HTMLElement>(`[data-tree-crumb=""]`) ?? document.body);
     await waitFor(() => expect(markedEntry()).toBe(here));
@@ -1767,7 +1807,7 @@ test("the row's menu stands in the page itself, where the pane that holds the ou
 });
 
 test("a press on a row's bullet opens its menu: write under it, edit a proposal, move, fold, zoom; each does what its key does, and Escape closes it", async () => {
-  const acts = ["write", "edit", "up", "down", "indent", "fold", "zoom"];
+  const acts = ["write", "edit", "up", "down", "indent", "fold", "zoom", "copy"];
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
@@ -1802,6 +1842,45 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
     await user.click(await screen.findByRole("menuitem", { name: /^Write under it/ }));
     await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
     expect(document.querySelector("[data-tree-line]")?.getAttribute("data-tree-parent")).toBe(R1);
+  });
+});
+
+test("Copy reference in a row's menu copies the row's reference, gives the row the focus and says Copied; a copy the browser refuses says Copy failed on the row", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    for (const [id, reference] of [
+      [R1, R1_ADDRESS],
+      [POST, `dispatch://${KEY}/comment/${IDS.post}`],
+    ] as const) {
+      await user.click(button(row(id), TREE_WORDS.menu.label));
+      await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
+      await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(reference));
+      await waitFor(() => expect(document.activeElement).toBe(row(id)));
+      await waitFor(() =>
+        expect(document.querySelector("[data-tree-copied]")?.textContent).toBe(
+          TREE_WORDS.notes.copied
+        )
+      );
+    }
+
+    const writeText = spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("no"));
+    const execCommand = spyOn(document, "execCommand").mockReturnValue(false);
+    try {
+      await user.click(button(row(R1), TREE_WORDS.menu.label));
+      await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
+      await waitFor(() =>
+        expect(row(R1).querySelector("[data-tree-copy-note]")?.textContent).toBe(
+          TREE_WORDS.notes.copyFailed
+        )
+      );
+      expect(row(R1).querySelector("[data-tree-refusal]")).toBeNull();
+      expect(document.querySelector("[data-tree-copied]")?.textContent).toBe(
+        TREE_WORDS.notes.copyFailed
+      );
+    } finally {
+      writeText.mockRestore();
+      execCommand.mockRestore();
+    }
   });
 });
 
@@ -2601,18 +2680,42 @@ const wordsOf = (row: HTMLElement): HTMLElement => {
   return words;
 };
 
-test("with a mouse, a second press on the words of the reader's own selected row puts the caret at their end; the first press only selects, and a second press on another author's proposal, or one that ends a selection of words, only selects", async () => {
+test("one press of the mouse on the words of a row the reader may edit opens them with the caret where the press landed, as on a phone: a post of theirs, a question of theirs, a proposal of an agent", async () => {
   const back = atWidth(1440);
+  const viewport = installIntersectionObserver(() => ({ height: 20, visible: 20 }));
+  const own = conversationPage(
+    sampleNodes().map((node) => (node.id === IDS.q2 ? { ...node, author: [READER] } : node))
+  );
+  try {
+    await withTree(server(own), async ({ row, user }) => {
+      for (const id of [POST, Q2, R1]) {
+        const text = own.nodes.find((node) => node.id === id.split("/")[1])?.text ?? "";
+        const target = await within(wordsOf(row(id))).findByText(text, { selector: "p" });
+        await user.pointer({ keys: "[MouseLeft]", offset: 7, target });
+        const box = within(row(id)).getByRole<HTMLTextAreaElement>("textbox", {
+          name: TREE_WORDS.editLabel,
+        });
+        expect(document.activeElement, id).toBe(box);
+        expect(box.value).toBe(text);
+        expect([box.selectionStart, box.selectionEnd], id).toEqual([7, 7]);
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(within(row(id)).queryByRole("textbox")).toBeNull());
+      }
+    });
+  } finally {
+    viewport.restore();
+    back();
+  }
+});
+
+test("a press that selects words, one with Shift held, one beside the words and one on another person's post only select the row", async () => {
+  const back = atWidth(1440);
+  const viewport = installIntersectionObserver(() => ({ height: 20, visible: 20 }));
   try {
     await withTree(server(), async ({ row, user }) => {
-      const field = (id: string) =>
-        within(row(id)).queryByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+      const field = () => screen.queryByRole("textbox", { name: TREE_WORDS.editLabel });
       const postText = samplePage().nodes.find((node) => node.id === IDS.post)?.text ?? "";
-      await user.click(wordsOf(row(POST)));
-      expect(row(POST).getAttribute("aria-selected")).toBe("true");
-      expect(field(POST), "the first press only selects").toBeNull();
-
-      const words = within(wordsOf(row(POST))).getByText(postText);
+      const words = await within(wordsOf(row(POST))).findByText(postText, { selector: "p" });
       await user.pointer([
         { keys: "[MouseLeft>]", offset: 0, target: words },
         { offset: postText.length },
@@ -2620,29 +2723,25 @@ test("with a mouse, a second press on the words of the reader's own selected row
       ]);
       expect(window.getSelection()?.toString()).toBe(postText);
       window.getSelection()?.removeAllRanges();
-      expect(field(POST), "a press that ends a selection of words").toBeNull();
+      expect(field(), "a press that ends a selection of words").toBeNull();
 
-      await user.click(wordsOf(row(POST)));
-      const box = await waitFor(() => {
-        const found = field(POST);
-        if (found === null) throw new Error("the second press opened no field");
-        return found;
-      });
-      expect(document.activeElement).toBe(box);
-      expect(box.value).toBe(postText);
-      expect(box.selectionStart).toBe(postText.length);
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(field(POST)).toBeNull());
+      await user.keyboard("{Shift>}");
+      await user.click(words);
+      await user.keyboard("{/Shift}");
+      window.getSelection()?.removeAllRanges();
+      expect(field(), "a press with Shift held").toBeNull();
+
       await user.click(row(POST));
-      expect(field(POST), "a second press beside the words only selects").toBeNull();
+      expect(row(POST).getAttribute("aria-selected")).toBe("true");
+      expect(field(), "a press beside the words").toBeNull();
 
-      await user.click(wordsOf(row(R1)));
-      await user.click(wordsOf(row(R1)));
-      expect(row(R1).getAttribute("aria-selected")).toBe("true");
-      expect(field(R1), "another author's proposal opens with Edit only").toBeNull();
+      await user.click(wordsOf(row(REPLY2)));
+      expect(row(REPLY2).getAttribute("aria-selected")).toBe("true");
+      expect(field(), "another person's post").toBeNull();
       expect(document.querySelector("[data-tree-line]")).toBeNull();
     });
   } finally {
+    viewport.restore();
     back();
   }
 });
@@ -2975,6 +3074,144 @@ test("a row above that grows outside the tree's commits moves no row in the wind
   expect(after).toBe(before);
 });
 
+test("Conversation opens on the first open question that waits on the reader in the tree's order, ringed; with none waiting, on the tree's first row, with the ring on the newest act", async () => {
+  await withTree(server(), async ({ row }) => {
+    await waitFor(() => expect(document.activeElement).toBe(row(Q2)));
+    expect(row(Q2).getAttribute("aria-selected")).toBe("true");
+    expect(document.querySelector("[data-tree-here]")).toBe(row(Q2));
+  });
+  const page = samplePage();
+  const none = server({
+    ...page,
+    nodes: page.nodes.map((node) => (node.id === IDS.q2 ? answered(node) : node)),
+  });
+  await withTree(none, async ({ row }) => {
+    const first = drawnRows()[0] ?? "";
+    await waitFor(() => expect(document.activeElement).toBe(row(first)));
+    expect(
+      document.querySelector("[data-tree-here]")?.getAttribute("data-tree-row"),
+      "the ring is not on the newest act, the reader's constraint"
+    ).toEndWith(IDS.constraint);
+  });
+});
+
+function controlBesideTheTree(): HTMLElement {
+  const link = document.body.appendChild(document.createElement("a"));
+  link.href = "#the-parent";
+  link.textContent = "The parent";
+  return link;
+}
+
+test("the first focus leaves the focus on the body when a control the reader moved to while the tree waited is taken away", async () => {
+  const given = server();
+  const read = Promise.withResolvers<void>();
+  given.readAfter = read.promise;
+  await withTree(
+    given,
+    async () => {
+      const link = controlBesideTheTree();
+      act(() => link.focus());
+      expect(document.activeElement).toBe(link);
+      act(() => link.remove());
+      await act(async () => read.resolve());
+      await waitFor(() => expect(document.querySelector("[role=tree]")).not.toBeNull());
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(document.activeElement, "the first focus took the focus from the body").toBe(
+        document.body
+      );
+    },
+    { waitForTree: false }
+  );
+});
+
+test("a first focus held past its frame leaves the focus on the body when the reader moved to a control that is then taken away", async () => {
+  const given = server();
+  const read = Promise.withResolvers<void>();
+  given.readAfter = read.promise;
+  await withTree(
+    given,
+    async () => {
+      const release = holdFrames();
+      try {
+        await act(async () => read.resolve());
+        await waitFor(() => expect(document.querySelector("[role=tree]")).not.toBeNull());
+        await act(() => Bun.sleep(20));
+        const link = controlBesideTheTree();
+        act(() => link.focus());
+        act(() => link.remove());
+      } finally {
+        await release();
+      }
+      await afterFrameAndTasks();
+      expect(document.activeElement, "the held first focus took the focus from the body").toBe(
+        document.body
+      );
+    },
+    { waitForTree: false }
+  );
+});
+
+test("Conversation shown again with every row below the window leaves the focus on the control the reader has", async () => {
+  await withTree(server(), async ({ show }) => {
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
+    act(() => show(false));
+    const link = controlBesideTheTree();
+    act(() => link.focus());
+    const rows = [...document.querySelectorAll("[role=tree] [data-tree-row]")];
+    expect(rows.length).toBeGreaterThan(0);
+    const places = rows.map((each) =>
+      spyOn(each, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 20, 800, 40)
+      )
+    );
+    try {
+      act(() => show(true));
+      await afterFrameAndTasks();
+      expect(document.activeElement, "a row out of the window took the focus").toBe(link);
+    } finally {
+      for (const place of places) place.mockRestore();
+      link.remove();
+    }
+  });
+});
+
+test("Conversation shown again puts the focus on the row the reader had, where it stands, or on the first row in the window when that row is out of it", async () => {
+  await withTree(server(), async ({ row, show, user }) => {
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
+    await pick(user, row(R3));
+    act(() => show(false));
+    act(() => row(R3).blur());
+    expect(document.activeElement).toBe(document.body);
+    const scrolls = spyOn(Element.prototype, "scrollIntoView");
+    try {
+      act(() => show(true));
+      await waitFor(() => expect(document.activeElement).toBe(row(R3)));
+      act(() => show(false));
+      act(() => row(R3).blur());
+      const above = spyOn(row(R3), "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, -400, 800, 40)
+      );
+      act(() => show(true));
+      above.mockRestore();
+      const first = drawnRows()[0] ?? "";
+      await waitFor(() => expect(document.activeElement).toBe(row(first)));
+      expect(row(first).getAttribute("aria-selected")).toBe("true");
+      act(() => row(R3).focus());
+      act(() => show(false));
+      const kept = spyOn(row(R3), "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, -400, 800, 40)
+      );
+      act(() => show(true));
+      kept.mockRestore();
+      await waitFor(() => expect(document.activeElement).toBe(row(first)));
+      expect(scrolls, "the tree scrolled when it was shown again").not.toHaveBeenCalled();
+    } finally {
+      scrolls.mockRestore();
+    }
+  });
+});
+
 test("a selected row moved down by the key takes the place of the row below before the answer, and the window does not scroll to hold it: the rows outside the pair stand still", async () => {
   const layout = laidOutTree();
   const held = isMac() ? "Meta" : "Alt";
@@ -3150,6 +3387,63 @@ test("f reaches a link in the description of an option of an answered question, 
     await pick(user, question);
     await user.keyboard("f");
     expect(document.activeElement).toBe(link);
+  });
+});
+
+test("f comes back from a link in an option of a question the reader can answer, and the tree's keys still act from that link", async () => {
+  const given = server(
+    conversationPage(
+      sampleNodes().map((node) =>
+        node.id === IDS.q2
+          ? {
+              ...node,
+              text: "See [the body guide](https://example.com/body).",
+              text_tree: undefined,
+            }
+          : node
+      )
+    )
+  );
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2
+      ? {
+          ...ask,
+          options: [
+            {
+              description:
+                "See [the option guide](https://example.com/option) and [its source](https://example.com/source).",
+              label: "Narrow",
+            },
+          ],
+        }
+      : ask
+  );
+  await withTree(given, async ({ row, user }) => {
+    const question = row(`ask/${IDS.q2}`);
+    await pick(user, question);
+    const body = await linkIn(question, `a[href="https://example.com/body"]`);
+    const option = await linkIn(
+      question,
+      `[data-tree-answering] a[href="https://example.com/option"]`
+    );
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(body);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(option);
+    const source = await linkIn(
+      question,
+      `[data-tree-answering] a[href="https://example.com/source"]`
+    );
+    await user.keyboard("{Tab}");
+    expect(document.activeElement, "Tab goes on in the answer's form").toBe(source);
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(document.activeElement, "Shift+Tab goes back in the answer's form").toBe(option);
+    expect(given.sent, "Tab in the answer's form moved the question").toEqual([]);
+    await user.keyboard("ff");
+    expect(document.activeElement, "after the option's last link f comes back").toBe(body);
+    await user.keyboard("f");
+    await user.keyboard("j");
+    await waitFor(() => expect(question.getAttribute("aria-selected")).toBe("false"));
   });
 });
 

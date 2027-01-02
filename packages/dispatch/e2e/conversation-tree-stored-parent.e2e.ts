@@ -137,7 +137,7 @@ test("tree-stored-second-tab: a reply written in a tab opened after a second tab
   await early.goto(TREE(key));
   await expect(rowOf(early, `comment/${first}`)).toBeVisible();
   await page.goto(TREE(key));
-  await rowOf(page, `comment/${first}`).getByText("The first reply.").click();
+  await rowOf(page, `comment/${first}`).focus();
   await page.keyboard.press("Enter");
   await expect(treeOf(page).getByRole("textbox", { name: "Row words" })).toBeFocused();
   await page.keyboard.type(words);
@@ -194,7 +194,7 @@ test("tree-stored-second-check: a second new check written after a first new che
   const sent = keysSent(page, key, "node-operations");
 
   await page.goto(TREE(key));
-  await rowOf(page, ruleRow).click();
+  await rowOf(page, ruleRow).focus();
   await rowOf(page, ruleRow).press("Enter");
   for (const [index, { fails, words }] of checks.entries()) {
     const line = page.locator("[data-tree-line]").last();
@@ -254,7 +254,7 @@ test("tree-stored-below-many: a reply written after the first of a post's replie
   const sent = keysSent(page, key, "comments");
 
   await page.goto(TREE(key));
-  await rowOf(page, `comment/${first}`).getByText("The first reply.").click();
+  await rowOf(page, `comment/${first}`).focus();
   await page.keyboard.press("Enter");
   await expect(treeOf(page).getByRole("textbox", { name: "Row words" })).toBeFocused();
   await page.keyboard.type(words);

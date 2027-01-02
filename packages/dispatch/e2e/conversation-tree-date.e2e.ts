@@ -26,7 +26,7 @@ test("the Conversation Tree holds a draft while Date is open and saves dates fro
   await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
 
   const row = page.locator(`[data-tree-row="comment/${post.id}"]`);
-  await row.click();
+  await row.focus();
   await row.press("Enter");
   const draft = page.locator("[data-tree-line]").getByRole("textbox", { name: "Row words" });
   await openDateMention(draft);
@@ -51,7 +51,7 @@ test("the Conversation Tree holds a draft while Date is open and saves dates fro
   const savedDraft = page.locator("span[data-dispatch-time]").filter({ hasText: /^2026-10-06$/u });
   await expect(savedDraft).toBeVisible();
 
-  await row.click();
+  await row.focus();
   await row.press("e");
   const editor = row.getByRole("textbox", { name: "Row words" });
   await expect(editor).toBeFocused();

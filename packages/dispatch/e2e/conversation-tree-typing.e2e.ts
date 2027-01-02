@@ -1,8 +1,7 @@
 /** @stack real typing in the Conversation outline: a key typed on the blank line of a tree of 400
- *  posts costs at most three times what it costs in a tree of 20, its first letter restyles at most
- *  1.5 times as many elements while the notice of a new version is open, and each field of the
- *  outline keeps what a person writes in it - the
- *  blank line, the editor of the person's own post opened from its menu, and a check's Fails
+ *  posts costs at most three times what it costs in a tree of 20, its first letter restyles less than
+ *  one more element for each post more while the notice of a new version is open, and each field of
+ *  the outline keeps what a person writes in it - the blank line, the editor of the person's own post opened from its menu, and a check's Fails
  *  when: an input method's composition and the keys pressed while it composes, undo and redo, the
  *  caret after a letter typed between two words, a picked mention, a draft kept over a reload,
  *  words the server refused, three lines and a paste */
@@ -10,6 +9,7 @@
 import { baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 import { comment, requirement } from "./tree-arrivals";
+import { beforeLetter } from "./tree-words-place";
 
 const PROJECT = "TYPING";
 
@@ -239,7 +239,7 @@ async function openFailsWhen(page: Page, title: string): Promise<{ field: Locato
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const ruleRow = page.locator(`[data-tree-row="${rule}"]`);
   await expect(ruleRow).toBeVisible();
-  await ruleRow.click();
+  await ruleRow.focus();
   await ruleRow.press("Enter");
   const words = rowWords(page);
   await expect(words).toBeFocused();
@@ -516,10 +516,12 @@ for (const place of PLACES) {
     const held = place === "blank line" ? page.locator("[data-tree-line]") : row;
     await expect(held, "the row says the server refused the words").toContainText(REFUSED);
     await expect(field, "the field closed with the refusal").toHaveCount(0);
-    await held.getByText(typed).first().click();
-    await page.keyboard.press("e");
+    const draft = held.locator("[data-tree-words]");
+    const at = await beforeLetter(draft, "server refuses", 0);
+    await page.mouse.click(at.x, at.y);
     await expect(field).toBeFocused();
     await expect(field, "the refused words are back in the field").toHaveValue(words);
+    await page.keyboard.press("End");
     await page.keyboard.type(" Taken now.");
     await expect(field).toHaveValue(`${words} Taken now.`);
     await page.unroute(refused);

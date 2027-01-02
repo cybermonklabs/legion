@@ -255,6 +255,7 @@ These work while the focus is in an issue's conversation tree: the Conversation 
 `Enter`, the digits, `a`, `e` and `r` act on the selected row.
 `Tab`, `Shift+Tab`, the move keys and `Delete` act on the selected row, or on every row taken in with `Shift+↓` and `Shift+↑`; when one of those rows may not take the act, none does.
 The keys written "in a row's words" or "in an option" work while you write there.
+A press on the words of a row you may edit opens them, with the caret where you pressed; a press beside the words, or one with `Shift` held, only selects the row.
 The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#global) keys work from a row too; any other letter that the tree does not use does nothing there.
 
 | Keys | Action |
@@ -265,10 +266,12 @@ The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#g
 | `←` | Fold the row, or go to the row above it |
 | `→` | Unfold the row, or go to the first row under it |
 | `o` | Fold the row, or unfold it |
+| `Shift+←` | Fold each row under the row that has rows under it |
+| `Shift+→` | Unfold the row and every row under it |
 | `z` | Unfold every row you folded |
 | `.` / `,` | Zoom into the row / zoom back out one level |
 | `n` / `q` | Next proposal that waits for you / next open question |
-| `f` | Go to the next link in the row: in its words, then a check's **Serves** link and the decisions under a statement; after the last, the first again. `Enter` opens the focused link |
+| `f` | Go to the next link in the row: in its words, then in a question's options, a check's **Serves** link and the decisions under a statement; after the last, the first again. `Enter` opens the focused link |
 | `Shift+↓` / `Shift+↑` | Take in the row below / the row above as well. After `Shift+↓`, `Shift+↑` gives back the last row taken in. Each row taken in has the ground of the selected row, and the focus stays on the first |
 | `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
 | `Tab` / `Shift+Tab` | Put the row, the rows taken in, or the row being written, one level in / one level out |
@@ -279,6 +282,7 @@ The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#g
 | `e` | Edit the proposal's words in place |
 | `r` | Reject the proposal; a requirement's own checks go with it. On any other row, write a new row under it, as **Write under it** in the row's menu does; where no row may stand under it, nothing |
 | `Ctrl+Z` or `u` | Undo your last accept, reject, edit, new row, move, cut, join or delete. An act on several rows is one undo |
+| `Shift+F10` or the Menu key | Open the row's menu, with the focus on its first item; `Escape` closes it and gives the focus back to the row |
 | `Escape` | With several rows taken in, keep only the first. Else, from a link or control in a row, go back to the row; from the row, leave the tree for the next control after it |
 | `Enter` in a row's words | Cut the row in two at the caret: the row keeps the words before it, and a new row below, at the same level, takes the words after it, with the caret at its start. At the end of the words, start the next row. At the start of the words, open an empty row above. Selected words go first |
 | `Backspace` at the start of a row's words | Give the words to the end of the row above, with one space between, and remove the row, with the caret at the joint. Only your own post or plain requirement joins, with no row under it and no answer beside it; else nothing happens |
