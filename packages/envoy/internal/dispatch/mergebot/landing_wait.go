@@ -19,8 +19,11 @@ import (
 // a member waits before it can leave. A member that waits for a fact that the landing reads from
 // GitHub itself, such as the pull request or its changed files, leaves at the limit where GitHub
 // answers that fact for another member, and later groups leave its head out until GitHub answers it
-// (SilentHead). A member that waits for anything else leaves only where the next group goes on
-// without it; for a GitHub fact that Dispatch stores, GitHub must also answer for another member.
+// (SilentHead). A member whose conflict with another pull request the merge window still reads also
+// leaves at the limit where another member is answered (spec R6): the window waits for a conflict
+// answer with no bound of its own, and no later group takes that member before the window judges
+// it again. A member that waits for anything else leaves only where the next group goes on without
+// it; for a GitHub fact that Dispatch stores, GitHub must also answer for another member.
 // The bot keeps each member's time across the departure of another member.
 const LandingWaitLimit = 10 * time.Minute
 
@@ -58,6 +61,11 @@ const (
 	factLayerBase    gitHubFact = "base of a layer"
 	factChangedFiles gitHubFact = "changed files"
 	factStored       gitHubFact = "stored facts"
+	// factConflictRead is the conflict worker's answer of whether a member conflicts with another
+	// pull request, which the merge window waits for with no bound of its own (ConflictReadPending).
+	// Like a stored fact it is asked of the other members through their readiness, and it keeps its
+	// own time, so a member that waited for another fact first still waits the whole limit for it.
+	factConflictRead gitHubFact = "conflict read"
 )
 
 type gitHubGives int
@@ -299,7 +307,7 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 			return errors.Join(err, askErr)
 		}
 	} else if wait.member != nil {
-		clock.answers = gitHubAnswers{}
+		clock.answers = gitHubAnswers{asked: clock.answers.asked}
 	}
 	longWait := now.Sub(clock.at) >= LandingWaitLimit
 	fields := func(reason string, since time.Time) []any {
@@ -325,13 +333,26 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 		live := wait.fact.code() != ""
 		var without bool
 		if eligible && now.Sub(memberSince) >= LandingWaitLimit {
-			without = live
-			if !live {
+			without = live || wait.fact == factConflictRead
+			if !without {
 				var readErr error
 				if without, readErr = l.nextGroupGoesWithout(ctx, *m); readErr != nil {
 					return errors.Join(err, readErr)
 				}
 			}
+		}
+		if without && wait.fact == factConflictRead {
+			// A later pass of either replica may have the member's answer already, or may no longer
+			// read an open member that answered as ready: the member stays until the bot holds that
+			// pass's decisions.
+			open, _, readErr := l.askedMembers(ctx, *m)
+			if readErr == nil {
+				readErr = l.windowDecidesAsSeen(ctx, l.b.latest[l.s.Repo], append(open, *m))
+			}
+			if _, waits := errors.AsType[*landWait](readErr); !waits && readErr != nil {
+				return errors.Join(err, readErr)
+			}
+			without = readErr == nil
 		}
 		if without {
 			merges, journalErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
@@ -340,6 +361,18 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 			}
 			_, held := recordedMerge(merges, *m)
 			without = !held
+		}
+		if without && wait.fact != "" && wait.fact.code() == "" && clock.answers.asked.Before(now) {
+			// The answer of another member that lets this one leave must be of the evaluation
+			// the bot holds now, not of a probe up to a minute old.
+			fresh := clock.answers
+			fresh.asked = time.Time{}
+			var askErr error
+			if clock.answers, askErr = l.askGitHub(ctx, fresh, *m, wait.fact, now); askErr != nil {
+				return errors.Join(err, askErr)
+			}
+			_, silent := clock.answers.silent[m.Number]
+			without = silent && clock.answers.any
 		}
 		if without {
 			reason := fmt.Sprintf("no merge for %d minutes: %s", int(LandingWaitLimit.Minutes()), wait.reason)
@@ -363,20 +396,29 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 
 func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Member, fact gitHubFact, now time.Time) (gitHubAnswers, error) {
 	if known.fact != fact {
-		known = gitHubAnswers{}
+		known = gitHubAnswers{asked: known.asked}
 	}
 	kept := gitHubAnswers{fact: fact, asked: known.asked, any: known.any, silent: map[int]time.Time{awaited.Number: now}}
 	maps.Copy(kept.silent, known.silent)
-	if fact != factStored {
+	if fact.code() != "" {
 		for _, m := range l.s.Members {
 			if m.Number == awaited.Number {
 				break
 			}
 			delete(kept.silent, m.Number)
 		}
-		if now.Sub(kept.asked) < MergeCallWait {
-			return kept, nil
+	} else {
+		// The landing reads each member's stored facts at each step. A member that it found ready
+		// since the last ask gave them, so its silence begins again, also where the minute between
+		// asks has not passed.
+		for number := range kept.silent {
+			if number != awaited.Number && !l.clock.memberWaits[number].readiness {
+				delete(kept.silent, number)
+			}
 		}
+	}
+	if now.Sub(kept.asked) < MergeCallWait {
+		return kept, nil
 	}
 	members, merged, err := l.askedMembers(ctx, awaited)
 	if err != nil {
@@ -384,7 +426,7 @@ func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Me
 	}
 	probe := fact
 	switch {
-	case fact != factStored:
+	case fact.code() != "":
 		members = append(members, merged...)
 	case len(members) == 0:
 		members, probe = merged, factPullRequest
@@ -412,7 +454,7 @@ func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Me
 func (l *landing) askEach(ctx context.Context, fact gitHubFact, members []Member) []gitHubGives {
 	gives := make([]gitHubGives, len(members))
 	var asks errgroup.Group
-	if fact == factStored {
+	if fact.code() == "" {
 		asks.SetLimit(storedFactsAtOnce)
 	}
 	for i, m := range members {
@@ -471,7 +513,7 @@ func (l *landing) askFact(ctx context.Context, fact gitHubFact, m Member) gitHub
 	if err == nil {
 		return givesFact
 	}
-	if wait, waits := errors.AsType[*landWait](err); waits && wait.fact != "" {
+	if wait, waits := errors.AsType[*landWait](err); waits && wait.fact != "" && (wait.fact == fact || fact != factConflictRead && wait.fact != factConflictRead) {
 		return givesNoFact
 	}
 	return givesOther

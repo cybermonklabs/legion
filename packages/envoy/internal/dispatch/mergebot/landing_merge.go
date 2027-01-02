@@ -88,7 +88,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", guardErr
 		}
 	}
-	head, err := l.verifyLandingBase(ctx, seen)
+	head, err := l.verifyLandingBase(ctx, seen, rest)
 	if err != nil {
 		return false, "", err
 	}
@@ -228,7 +228,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	return true, commit, nil
 }
 
-func (l *landing) verifyLandingBase(ctx context.Context, seen evaluated) (string, error) {
+func (l *landing) verifyLandingBase(ctx context.Context, seen evaluated, members []Member) (string, error) {
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
 		return "", err
@@ -236,12 +236,8 @@ func (l *landing) verifyLandingBase(ctx context.Context, seen evaluated) (string
 	if head != seen.snapshot.BaseSHA {
 		return "", baseNotJudged(head)
 	}
-	input, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
-	if err != nil {
+	if err := l.windowJudgedCurrent(ctx, seen, members); err != nil {
 		return "", err
-	}
-	if input != seen.evaluation.InputFingerprint {
-		return "", windowInputChanged()
 	}
 	return head, nil
 }

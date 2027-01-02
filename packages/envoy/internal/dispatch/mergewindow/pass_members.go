@@ -61,6 +61,7 @@ type member struct {
 	undecided        []int64
 	fill             bool
 	judgement        int64
+	inputReadAt      time.Time
 	labelsSet        bool
 	unreadStacks     map[int]time.Time
 	runningStacks    map[int]time.Time
@@ -184,6 +185,12 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		log.Error("dispatch: merge window: read the decision journal's undecided rows", "error", err)
 	}
 	m.undecided = undecided
+	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
+		if err := lease.QueryRow(ctx, `select clock_timestamp()`).Scan(&m.inputReadAt); err != nil {
+			m.inputReadAt = time.Time{}
+			log.Warn("dispatch: merge window: read the time before the window's read; the bot's evaluation has none", "error", err)
+		}
+	}
 	s, err := e.snapshot(ctx, m.repo, m.now)
 	if err != nil {
 		log.Error("dispatch: merge window: read the window", "error", err)
