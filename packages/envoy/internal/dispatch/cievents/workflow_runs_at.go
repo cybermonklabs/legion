@@ -13,21 +13,10 @@ import (
 // StoredRuns is what WorkflowRunsAt answers: every attempt the record holds of one workflow's runs
 // that one event started at a head, in (run, attempt) order, and whether they are whole. Why names
 // the first reason they are not, and is empty where they are.
-//
-// HeldByFirstReceipts is true where the runs would be whole but for uncovered workflow_run receipts
-// at the head that are each a first receipt with no accepted copy (copy_seq 0): a receipt the listener
-// stored before it published the copy. Such a receipt holds the runs as main's receipt holds them at
-// the same position of the receipt stream, and it can stay where the listener ended between its two
-// receipts (20270101091002_ci_receipt_copy_proof names the ends of its hold). Generation is then the
-// head's evidence generation (ci_head_evidence) in the same snapshot, which each applied receipt or
-// copy that changes the head raises (MarkOwed): a reader that reads GitHub for such runs can keep that
-// answer while the generation stands, so such a receipt costs it one read.
 type StoredRuns struct {
-	Attempts            []StoredAttempt
-	Whole               bool
-	Why                 string
-	HeldByFirstReceipts bool
-	Generation          int64
+	Attempts []StoredAttempt
+	Whole    bool
+	Why      string
 }
 
 // StoredAttempt is one workflow-run attempt as the record holds it (ci_workflow_runs). Status and
@@ -73,10 +62,6 @@ func (r *storedRow) scanTargets() []any {
 type owedAtHead struct {
 	uncovered, jobWithoutRun, serving bool
 	repair                            int
-	// uncoveredPastFirst is uncovered without first receipts that name no accepted copy, and
-	// generation the head's evidence generation (StoredRuns.HeldByFirstReceipts).
-	uncoveredPastFirst bool
-	generation         int64
 }
 
 const workflowRunsAtRows = `select w.run_id, w.run_attempt, w.head_branch, coalesce(w.status, ''), w.conclusion, w.run_started_at,
@@ -90,14 +75,12 @@ const workflowRunsAtRows = `select w.run_id, w.run_attempt, w.head_branch, coale
 	order by w.run_id, w.run_attempt`
 
 const workflowRunsAtOwed = `select
-	exists (select 1 from ci_receipt_uncovered where repo = lower($1) and head_sha = $2 and kind = 'workflow_run'),
+	exists (select 1 from ci_receipt_uncovered u join ci_receipt_debts d using (` + receiptDebtKey + `)
+		where u.repo = lower($1) and u.head_sha = $2 and u.kind = 'workflow_run' and ` + readersHold + `),
 	exists (select 1 from ci_workflow_jobs j where lower(j.repo) = lower($1) and j.head_sha = $2
 		and not exists (select 1 from ci_workflow_runs w where w.run_id = j.run_id and w.run_attempt = j.run_attempt)),
 	(select coalesce(max(case when gave_up_at <= now() then 2 when need <> 9 then 1 else 0 end), 0)
 		from ci_repair_needs where lower(repo) = lower($1) and head_sha = $2 and kind = 'workflow_run'),
-	exists (select 1 from ci_receipt_uncovered where repo = lower($1) and head_sha = $2 and kind = 'workflow_run'
-		and coalesce(copy_seq, 1) <> 0),
-	(select coalesce(max(generation), 0) from ci_head_evidence where repo = lower($1) and head_sha = $2),
 	` + ServingSelect
 
 // WorkflowRunsAt reads from ci_workflow_runs the attempts of the runs of the workflow file path
@@ -120,8 +103,12 @@ const workflowRunsAtOwed = `select
 //   - a completed attempt with no conclusion (no_conclusion);
 //   - an attempt that is not its run's newest and is not completed (attempt_unfinished): GitHub
 //     starts a re-run only once the attempt before it completed;
-//   - an uncovered workflow_run receipt at the head (GapCICopyNotApplied), a first receipt with no
-//     accepted copy too (StoredRuns.HeldByFirstReceipts);
+//   - an uncovered workflow_run receipt at the head (GapCICopyNotApplied), other than a first receipt
+//     with no accepted copy (copy_seq 0) that the intake stored more than a minute ago (readersHold):
+//     such a receipt holds the runs as main's receipt holds them at the same position of the receipt
+//     stream, and after that minute its listener is known to have ended before it stored a receipt of
+//     an accepted copy or a withdrawal, where main stores no receipt, so the runs answer past it as
+//     main's do;
 //   - a job at the head of an attempt the record holds no row of under any path or event
 //     (job_without_run);
 //   - a workflow-run repair at the head that gave up (GapRepairGaveUp), or one owed other than need
@@ -159,8 +146,7 @@ func workflowRunsAt(ctx context.Context, q store.Queryer, repo, sha, path, event
 		return StoredRuns{}, fmt.Errorf("cievents: read the workflow runs at %s@%s: %w", repo, sha, err)
 	}
 	var owed owedAtHead
-	if err := q.QueryRow(ctx, workflowRunsAtOwed, repo, sha).Scan(&owed.uncovered, &owed.jobWithoutRun, &owed.repair,
-		&owed.uncoveredPastFirst, &owed.generation, &owed.serving); err != nil {
+	if err := q.QueryRow(ctx, workflowRunsAtOwed, repo, sha).Scan(&owed.uncovered, &owed.jobWithoutRun, &owed.repair, &owed.serving); err != nil {
 		return StoredRuns{}, fmt.Errorf("cievents: read the owed workflow runs at %s@%s: %w", repo, sha, err)
 	}
 	var stored StoredRuns
@@ -174,13 +160,6 @@ func workflowRunsAt(ctx context.Context, q store.Queryer, repo, sha, path, event
 	}
 	stored.Why = notWholeBecause(lanes[0], rows, owed)
 	stored.Whole = stored.Why == ""
-	if stored.Why == GapCICopyNotApplied && !owed.uncoveredPastFirst {
-		past := owed
-		past.uncovered = false
-		if notWholeBecause(lanes[0], rows, past) == "" {
-			stored.HeldByFirstReceipts, stored.Generation = true, owed.generation
-		}
-	}
 	return stored, nil
 }
 

@@ -48,9 +48,6 @@ type cachedResponse struct {
 	answer    proxyResponse
 	validated time.Time
 	stale     bool
-	// revision is the revision of the stored facts under which the read that validated answer was
-	// asked (readKept), "" for none.
-	revision string
 }
 
 type pendingResponse struct {
@@ -87,20 +84,11 @@ func newResponseCache() *responseCache {
 }
 
 func (c *responseCache) read(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
-	return c.readKept(ctx, key, "", stales, fetch)
-}
-
-// readKept is read, and where revision is not empty, it also answers an entry that a read under the
-// same revision validated, however old, with no request: the stored facts name a revision where only
-// receipts that the listener stored before their copies hold a head (HeldHeadFacts), and each receipt
-// or copy that changes the head replaces it, so GitHub's answer is kept until then. A stale entry (a
-// changed answer of the same commit, stales) is read again, as read reads it.
-func (c *responseCache) readKept(ctx context.Context, key responseKey, revision string, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
 	c.mu.Lock()
 	if element := c.entries[key]; element != nil {
 		entry := element.Value.(*cachedResponse)
 		c.lru.MoveToFront(element)
-		if !entry.stale && (c.clock().Sub(entry.validated) < proxyFreshWindow || revision != "" && entry.revision == revision) {
+		if !entry.stale && c.clock().Sub(entry.validated) < proxyFreshWindow {
 			answer := entry.answer
 			c.mu.Unlock()
 			return proxyRead{proxyResponse: answer}, nil
@@ -114,7 +102,7 @@ func (c *responseCache) readKept(ctx context.Context, key responseKey, revision 
 	if pending == nil {
 		pending = &pendingResponse{done: make(chan struct{})}
 		c.pending[key] = pending
-		go c.fetchResponse(context.WithoutCancel(ctx), key, revision, pending, stales, fetch)
+		go c.fetchResponse(context.WithoutCancel(ctx), key, pending, stales, fetch)
 	}
 	c.mu.Unlock()
 	select {
@@ -125,7 +113,7 @@ func (c *responseCache) readKept(ctx context.Context, key responseKey, revision 
 	}
 }
 
-func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, revision string, pending *pendingResponse, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) {
+func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pending *pendingResponse, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) {
 	ctx, cancel := context.WithTimeout(ctx, c.readTimeout)
 	defer cancel()
 	c.mu.Lock()
@@ -169,10 +157,10 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, revi
 		if element != nil {
 			entry := element.Value.(*cachedResponse)
 			c.bytes += len(answer.body) - len(entry.answer.body)
-			entry.answer, entry.validated, entry.stale, entry.revision = answer, now, pending.stale, revision
+			entry.answer, entry.validated, entry.stale = answer, now, pending.stale
 			c.lru.MoveToFront(element)
 		} else {
-			c.entries[key] = c.lru.PushFront(&cachedResponse{key: key, answer: answer, validated: now, stale: pending.stale, revision: revision})
+			c.entries[key] = c.lru.PushFront(&cachedResponse{key: key, answer: answer, validated: now, stale: pending.stale})
 			c.bytes += len(answer.body)
 		}
 		for c.lru.Len() > proxyCacheEntries || c.bytes > proxyCacheBytes {

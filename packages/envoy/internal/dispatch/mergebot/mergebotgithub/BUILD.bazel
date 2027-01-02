@@ -7,7 +7,6 @@ go_library(
         "completed_attempts.go",
         "flaky_record.go",
         "flaky_record_decode.go",
-        "held_listings.go",
         "land_writes.go",
         "main_failure_owner.go",
         "open_pull_requests.go",

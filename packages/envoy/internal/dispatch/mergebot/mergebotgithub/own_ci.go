@@ -122,23 +122,21 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 // A read that fails, and a timeout these records do not tie to this pull request, is
 // mergebot.OwnCIUnread. The runs come from the stored runs where their answer is whole
 // (WithStoredRuns); every other read is the bot's call to GitHub (botRepo), and a complete read of
-// a finished run's attempt is kept (ownCIKept), as is the listing of a head whose stored runs only
-// first receipts hold, until a receipt or a copy changes the head (heldHead). Where the jobs read of
-// a stored run answers not found (delivery.ErrRunNotFound), the same read lists the runs from GitHub
-// and decides on that listing, so such a run costs one failed jobs read; a jobs read that fails in
-// any other way is mergebot.OwnCIUnread with no listing.
+// a finished run's attempt is kept (ownCIKept). Where the jobs read of a stored run answers not
+// found (delivery.ErrRunNotFound), the same read lists the runs from GitHub and decides on that
+// listing, so such a run costs one failed jobs read; a jobs read that fails in any other way is
+// mergebot.OwnCIUnread with no listing.
 func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef string) mergebot.OwnCI {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "repository"), err)
 	}
-	runs, ok, held := r.storedRunsAt(ctx, repo, ownCIEvent, head)
-	if ok {
+	if runs, ok := r.storedRunsAt(ctx, repo, ownCIEvent, head); ok {
 		if fact, gone := r.ownCIOfRuns(ctx, repo, owner, name, runs, number, head, baseRef); !gone {
 			return fact
 		}
 	}
-	runs, err = r.listRunsAt(ctx, owner, name, ownCIEvent, head, held)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, ownCIEvent, head)
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "runs"), err)
 	}

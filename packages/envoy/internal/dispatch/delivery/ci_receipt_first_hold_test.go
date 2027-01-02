@@ -189,7 +189,7 @@ func TestThePruneEndsAFirstReceiptsHoldAt72HoursAndMarksItsHead(t *testing.T) {
 	}
 	age := func(by time.Duration) {
 		t.Helper()
-		exec(`update ci_receipt_debts set received_at = $1, first_receipt_at = case when copy_seq = 0 then $1 end`, time.Now().Add(-by))
+		exec(`update ci_receipt_debts set received_at = $1::timestamptz, first_receipt_at = case when copy_seq = 0 then $1::timestamptz end`, time.Now().Add(-by))
 	}
 	held := func() []string {
 		t.Helper()
@@ -303,4 +303,66 @@ func TestTheCommitThatEndsFirstReceiptsHoldsReadsARangeOfItsIndex(t *testing.T) 
 	if !ranged {
 		t.Errorf("the commit reads the rows with no accepted copy with no range of ci_receipt_debts_first_receipts on first_receipt_at:\n%s", plan)
 	}
+}
+
+// A redelivery's first receipt moves its row's newest first receipt (first_receipt_at) and leaves the
+// row's received_at at the first delivery's publish. The commit that raises the intake's
+// applied_receipt_published_at marks the row's head when that raise ends the row's hold: at the first
+// raise past the redelivery's minute, and not at the first delivery's minute, when the redelivery's
+// first receipt still holds the context.
+// Control: the row is held before the last raise (ci_receipt_uncovered).
+// Mutant: the commit reads the rows by received_at (it marks at the first delivery's minute and not at
+// the redelivery's; fails).
+func TestTheCommitThatEndsARedeliverysHoldMarksAtTheRedeliverysMinute(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	sha := repairSHA(151)
+	issue := seedHeadIssue(t, ctx, pool, 151)
+	at := time.Now()
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: repairRepo, Number: 151, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/" + repairRepo + "/pull/151", EventAt: &at, CheckedAt: &at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+			raw_seq, received_at, raw_stream, copy_seq, answered_through, receipt_seq, first_receipt_at, first_receipt_epoch, first_receipt_seq,
+			first_receipt_stored_at)
+		values ($1, 1, $2, 'check_run', 7, '', 0, 'redelivered', 2, 5, $3, $4, 0, 0, 1, $5, 900, 3, $5)`,
+		repairRepo, sha, now.Add(-10*time.Minute), cievidence.CopiesStream, now.Add(-30*time.Second))
+	exec(`insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at,
+			applied_receipt_published_at)
+		values ($1, 0, 900, 0, $2, now(), $2)`, cievidence.ReceiptsDurable, now.Add(-11*time.Minute))
+	exec(`delete from check_states_owed`)
+	raise := func(step string, newest time.Time, wantMarks int) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := recordAppliedReceipts(ctx, tx, cievidence.ReceiptsDurable, newest); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, ctx, pool, `select count(*) from check_states_owed where issue_key = $1`, issue); n != wantMarks {
+			t.Errorf("%s: the head is marked %d times, want %d", step, n, wantMarks)
+		}
+		exec(`delete from check_states_owed`)
+	}
+	raise("a raise past the first delivery's minute, inside the redelivery's", now, 0)
+	if n := count(t, ctx, pool, `select count(*) from ci_receipt_uncovered where delivery_guid = 'redelivered'`); n != 1 {
+		t.Fatalf("control: before the raise past the redelivery's minute the view holds %d rows, want 1", n)
+	}
+	raise("a raise past the redelivery's minute", now.Add(31*time.Second), 1)
 }

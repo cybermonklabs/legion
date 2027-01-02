@@ -27,27 +27,6 @@ type Facts interface {
 	Head(ctx context.Context, repository, sha string) (Head, bool, error)
 }
 
-// HeldHeadFacts is Facts that can also name, for a head it holds no answer of, the revision of a
-// head that only receipts the listener stored before it published their copies hold (first
-// receipts, githubfacts.Store.HeadOrRevision). Such a receipt holds the head as main's receipt does at
-// the same position of the receipt stream, so the proxy reads GitHub there; it can stay where the
-// listener ended between its two receipts, so the proxy keeps GitHub's answer of the head while the
-// revision stands (responseCache.readKept), and such a receipt costs one read of each kind.
-type HeldHeadFacts interface {
-	// HeadOrRevision is Head, and where Head answers false only because such receipts hold the head,
-	// a nonempty revision that each receipt or copy that changes the head replaces.
-	HeadOrRevision(ctx context.Context, repository, sha string) (Head, bool, string, error)
-}
-
-// headOf is facts' Head of repository at sha, with its revision where facts names one (HeldHeadFacts).
-func headOf(ctx context.Context, facts Facts, repository, sha string) (Head, bool, string, error) {
-	if held, ok := facts.(HeldHeadFacts); ok {
-		return held.HeadOrRevision(ctx, repository, sha)
-	}
-	head, ok, err := facts.Head(ctx, repository, sha)
-	return head, ok, "", err
-}
-
 // PullRequest is a pull request as the proxy answers it from Facts: the fields the dashboard reads
 // of GitHub's pull request, as GitHub writes them (state open or closed, and merged).
 type PullRequest struct {
@@ -70,9 +49,8 @@ type Head struct {
 }
 
 // storedAnswer is how a kind of read asks Facts: the answer's body, or false where Facts holds no
-// answer of it, with the revision under which the proxy keeps GitHub's answer of it ("" for none,
-// HeldHeadFacts).
-type storedAnswer func(ctx context.Context, facts Facts, target storedTarget) ([]byte, bool, string, error)
+// answer of it.
+type storedAnswer func(ctx context.Context, facts Facts, target storedTarget) ([]byte, bool, error)
 
 // storedTarget is one read the proxy took: the repository, the group its kind fills (the reference
 // kind's "pulls" or "issues", the commit of a check-runs read) and the request's path and query.
@@ -80,37 +58,37 @@ type storedTarget struct {
 	repository, group, path, rawQuery string
 }
 
-func storedPullRequest(ctx context.Context, facts Facts, target storedTarget) ([]byte, bool, string, error) {
+func storedPullRequest(ctx context.Context, facts Facts, target storedTarget) ([]byte, bool, error) {
 	if target.group != "pulls" {
-		return nil, false, "", nil
+		return nil, false, nil
 	}
 	number, err := strconv.Atoi(target.path[strings.LastIndexByte(target.path, '/')+1:])
 	if err != nil {
-		return nil, false, "", nil
+		return nil, false, nil
 	}
 	pull, ok, err := facts.PullRequest(ctx, target.repository, number)
 	if err != nil || !ok {
-		return nil, false, "", err
+		return nil, false, err
 	}
 	return answerOf(pull)
 }
 
-func storedCheckRuns(ctx context.Context, facts Facts, target storedTarget) ([]byte, bool, string, error) {
-	head, ok, revision, err := headOf(ctx, facts, target.repository, target.group)
+func storedCheckRuns(ctx context.Context, facts Facts, target storedTarget) ([]byte, bool, error) {
+	head, ok, err := facts.Head(ctx, target.repository, target.group)
 	if err != nil || !ok {
-		return nil, false, revision, err
+		return nil, false, err
 	}
 	return answerOf(checkRuns{CheckRuns: pageOf(head.CheckRuns, target.rawQuery)})
 }
 
-func storedWorkflowRuns(ctx context.Context, facts Facts, target storedTarget) ([]byte, bool, string, error) {
+func storedWorkflowRuns(ctx context.Context, facts Facts, target storedTarget) ([]byte, bool, error) {
 	query, err := url.ParseQuery(target.rawQuery)
 	if err != nil {
-		return nil, false, "", nil
+		return nil, false, nil
 	}
-	head, ok, revision, err := headOf(ctx, facts, target.repository, query.Get(workflowRunsCommit))
+	head, ok, err := facts.Head(ctx, target.repository, query.Get(workflowRunsCommit))
 	if err != nil || !ok {
-		return nil, false, revision, err
+		return nil, false, err
 	}
 	return answerOf(workflowRuns{TotalCount: len(head.WorkflowRuns), WorkflowRuns: pageOf(head.WorkflowRuns, target.rawQuery)})
 }
@@ -147,10 +125,10 @@ func pageOf[T any](items []T, rawQuery string) []T {
 	return items[start:min(start+size, len(items))]
 }
 
-func answerOf(answer any) ([]byte, bool, string, error) {
+func answerOf(answer any) ([]byte, bool, error) {
 	body, err := json.Marshal(answer)
 	if err != nil {
-		return nil, false, "", err
+		return nil, false, err
 	}
-	return append(body, '\n'), true, "", nil
+	return append(body, '\n'), true, nil
 }

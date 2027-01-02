@@ -81,11 +81,11 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
 			received_at, claimed_through, answered_through, receipt_seq, raw_stream, claimed_at, lease_through, answer_after,
 			status_created_at, status_id, claim_versioned, copy_seq, answered_status_created_at, answered_status_id,
-			first_receipt_at, first_receipt_epoch, first_receipt_seq)
+			first_receipt_at, first_receipt_epoch, first_receipt_seq, first_receipt_stored_at)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, coalesce(answer.through, 0), $12, $13, held.claimed_at,
 			held.lease_through, held.answer_after, $14, $15, held.versioned, $16, answer.status_created_at, answer.status_id,
 			case when $16::bigint = 0 then $11::timestamptz end, case when $16::bigint = 0 then $17::bigint end,
-			case when $16::bigint = 0 then $12::bigint end
+			case when $16::bigint = 0 then $12::bigint end, case when $16::bigint = 0 then now() end
 		from (
 			select coalesce(max(c.claimed_through), 0) as claimed, max(c.claimed_at) as claimed_at,
 				max(c.lease_through) as lease_through, max(c.answer_after) as answer_after,
@@ -234,7 +234,8 @@ const receiptRawSeq = `(case when ci_receipt_exact_copy_seq(d.copy_seq, d.raw_se
 // of a row that names no accepted copy. The row takes its place and its publish time ($16,
 // first_receipt_at), so a withdrawal published before it no longer ends the row's hold and the
 // one-minute rule counts from it (ci_receipt_uncovered): the receipt is a later attempt's, which holds
-// its context as main's receipt of that attempt would.
+// its context as main's receipt of that attempt would. The row also takes the time the intake stores
+// it (first_receipt_stored_at), so the readers hold at it for its own first minute (readersHold).
 const receiptFirstLater = `(coalesce($14::bigint, -1) = 0 and coalesce(d.copy_seq, -1) = 0
 		and ($15::bigint, $10::bigint) > (coalesce(d.first_receipt_epoch, 0), coalesce(d.first_receipt_seq, 0)))`
 
@@ -266,6 +267,7 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 			first_receipt_at = case when `+receiptFirstLater+` then $16::timestamptz else d.first_receipt_at end,
 			first_receipt_epoch = case when `+receiptFirstLater+` then $15::bigint else d.first_receipt_epoch end,
 			first_receipt_seq = case when `+receiptFirstLater+` then $10::bigint else d.first_receipt_seq end,
+			first_receipt_stored_at = case when `+receiptFirstLater+` then now() else d.first_receipt_stored_at end,
 			answered_through = case when `+receiptReopens+` then 0 else d.answered_through end,
 			claimed_through = case when `+receiptReleasesClaim+` then 0 else d.claimed_through end,
 			claimed_at = case when `+receiptReleasesClaim+` then null else d.claimed_at end,

@@ -197,18 +197,17 @@ func applyReceipts(t *testing.T, pool *store.Pool, raws []cievents.Raw) {
 // copy is refused, and it withdraws the first receipt; main stores nothing. The merge bot's OwnCI of each
 // of N heads on each of P passes answers as main does, and sends at most main's requests by each
 // credential (REST and GraphQL, every answer counted), but for the race of condition 2: while a head's
-// first receipt stands (the intake committed it and not yet its withdrawal), it holds the head's runs as
-// main's receipt would at that position, and OwnCI lists the head's runs from GitHub once, at most one
-// listing per head per race (the installation's token), and keeps that answer while the head stands
-// (a second ask sends no more than main). After the withdrawals no head holds its context, as main's
-// record holds none, and OwnCI sends at most main's requests.
+// first receipt stands (the intake committed it and not yet its withdrawal, in the first receipt's
+// first minute in the record), it holds the head's runs as main's receipt would at that position, and
+// each OwnCI ask lists the head's runs from GitHub once (the installation's token), as main's does at
+// its receipt. After the withdrawals no head holds its context, as main's record holds none, and OwnCI
+// sends at most main's requests.
 // Controls: each first receipt holds its context once committed (the hold check can see a hold); on the
 // first pass main reads each head's jobs (the counter sees the requests).
-// Mutants: the intake ignores withdrawals (a head stays held; fails); the reads keep no answer of a head
-// that first receipts hold (the second ask in the race lists again; fails); first receipts hold nothing
-// in the stored runs while the check selection holds them (no listing where main's receipt lists; the
-// race's allowance then covers it, and TestAStuckFirstReceiptCostsOwnCIOneListingUntilTheHeadChanges
-// fails).
+// Mutants: the intake ignores withdrawals (a head stays held, and lists after them; fails). First
+// receipts that hold nothing in the stored runs pass here, within the race's allowance;
+// TestAFirstReceiptHoldsOwnCIOnlyInItsFirstMinuteInTheRecord and
+// TestBetweenItsTwoReceiptsADeliveryHoldsOwnCIWhereMainsReceiptDoes fail on them.
 func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T) {
 	t.Parallel()
 	const passes = 3
@@ -219,8 +218,8 @@ func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T
 	var receiptSeq uint64
 	next := func() uint64 { receiptSeq++; return receiptSeq }
 	// ask asks OwnCI of each head in both arms and compares their requests: the head arm may send up
-	// to extra installation REST requests more than main (one listing per head of the race), and no
-	// other request more.
+	// to extra installation REST requests more than main (one listing per head and ask in the race),
+	// and no other request more.
 	ask := func(pass int, step string, extra int) {
 		t.Helper()
 		for _, sha := range heads.shas {
@@ -260,7 +259,7 @@ func TestACopyOutageSendsNoMoreOwnCIRequestsThanMainAtAnyHeadOrPass(t *testing.T
 			}
 		}
 		ask(pass, "while the first receipts stand", len(heads.shas))
-		ask(pass, "asked again while the first receipts stand", 0)
+		ask(pass, "asked again while the first receipts stand", len(heads.shas))
 		applyReceipts(t, headPool, withdrawals)
 		for _, sha := range heads.shas {
 			if heldByAReceipt(t, headPool, sha) {

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -27,7 +26,6 @@ type Store struct {
 }
 
 var _ githubapi.Facts = Store{}
-var _ githubapi.HeldHeadFacts = Store{}
 
 // pullRequestHead reads a pull request's head row where the write that last carried its facts
 // also made its last read time (facts_at = checked_at). A row whose read time is null holds facts no
@@ -77,39 +75,30 @@ func (s Store) PullRequest(ctx context.Context, repository string, number int) (
 // newest attempt placed (its suite reads short otherwise), so the runs left out are earlier
 // attempts', which GitHub's default listing leaves out too. A head short of whole (a suite still
 // running, a delivery the lane may have lost) is no answer, and nor is a commit named by an
-// abbreviated SHA, since the record keys a head by its full SHA.
+// abbreviated SHA, since the record keys a head by its full SHA. A head whose only gaps are first
+// receipts with no accepted copy that the intake stored more than a minute ago reads whole here
+// (cievents.ReadPastStuckFirstReceipts): their listener ended before it stored a receipt of an
+// accepted copy, where main stores no receipt, so the proxy answers from the record as main does,
+// with no request to GitHub. In its first minute in the record such a receipt holds the head as
+// main's receipt holds it at the same position of the receipt stream, and the proxy reads GitHub.
 func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head, bool, error) {
-	head, ok, _, err := s.HeadOrRevision(ctx, repository, sha)
-	return head, ok, err
-}
-
-// HeadOrRevision is Head, and where Head holds no answer only because first receipts hold the head
-// (cievents.ReadChecksOrFirstReceipts), the head's revision: its evidence generation, which each
-// applied receipt or copy that changes the head raises. Such a receipt, which the listener stored
-// before it published the copy, holds the head as main's receipt holds it at the same position of
-// the receipt stream, so the proxy reads GitHub as main's does; it can stay where the listener ended
-// between its two receipts, and the proxy keeps GitHub's answer while the revision stands
-// (githubapi.HeldHeadFacts), so such a receipt costs it one read of each kind.
-func (s Store) HeadOrRevision(ctx context.Context, repository, sha string) (githubapi.Head, bool, string, error) {
 	sha = strings.ToLower(sha)
 	if !commitid.Valid(sha) {
-		return githubapi.Head{}, false, "", nil
+		return githubapi.Head{}, false, nil
 	}
 	serving, err := cievents.Serving(ctx, s.DB)
 	if err != nil {
-		return githubapi.Head{}, false, "", fmt.Errorf("githubfacts: read whether the CI record serves: %w", err)
+		return githubapi.Head{}, false, fmt.Errorf("githubfacts: read whether the CI record serves: %w", err)
 	}
 	if !serving {
-		return githubapi.Head{}, false, "", nil
+		return githubapi.Head{}, false, nil
 	}
-	view, held, generation, err := cievents.ReadChecksOrFirstReceipts(ctx, s.DB, repository, sha)
-	switch {
-	case err != nil:
-		return githubapi.Head{}, false, "", err
-	case held:
-		return githubapi.Head{}, false, "ci_head_evidence " + strconv.FormatInt(generation, 10), nil
-	case !view.Known || !view.Whole():
-		return githubapi.Head{}, false, "", nil
+	view, whole, err := cievents.ReadPastStuckFirstReceipts(ctx, s.DB, repository, sha)
+	if err != nil {
+		return githubapi.Head{}, false, err
+	}
+	if !view.Known || !whole {
+		return githubapi.Head{}, false, nil
 	}
 	head := githubapi.Head{
 		CheckRuns:    make([]githubapi.CheckRun, 0, len(view.Runs)),
@@ -142,5 +131,5 @@ func (s Store) HeadOrRevision(ctx context.Context, repository, sha string) (gith
 			head.WorkflowRuns = append(head.WorkflowRuns, githubapi.WorkflowRun{CheckSuiteID: suite.ID, Event: suite.Workflow.Event, Path: suite.Workflow.Path})
 		}
 	}
-	return head, true, "", nil
+	return head, true, nil
 }

@@ -360,6 +360,7 @@ alter table ci_receipt_debts
     drop column copy_wait_through,
     drop column first_receipt_at,
     drop column first_receipt_epoch,
-    drop column first_receipt_seq;
+    drop column first_receipt_seq,
+    drop column first_receipt_stored_at;
 
 alter table ci_event_positions drop column applied_receipt_published_at;
