@@ -184,6 +184,8 @@ type staticAccount string
 
 func (a staticAccount) Read() (string, error) { return string(a), nil }
 
+func (a staticAccount) ReadContext(context.Context) (string, error) { return a.Read() }
+
 type spentProofs struct {
 	mu   sync.Mutex
 	seen map[string]bool
