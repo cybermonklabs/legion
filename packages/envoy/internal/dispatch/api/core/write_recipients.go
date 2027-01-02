@@ -370,7 +370,7 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 				subscribers = append(subscribers, item.ID)
 			}
 		}
-		told, _, unread := s.ListenerVisibleSessions(ctx, s.Database(), subscribers, viewer)
+		told, unread := s.ListenerVisibleSessions(ctx, s.Database(), subscribers, viewer)
 		untoldSubscriber = func(item gatheredRecipient) bool { return item.State == "subscribed" && !told[item.ID] }
 		err = errors.Join(err, unread)
 	}

@@ -81,6 +81,16 @@ func ReceiptClause(typeExpr, targetExpr, sessionExpr, stateExpr, viewerParam str
 		else true end)`)
 }
 
+// WriterReachesRole says whether what viewer writes may go to whoever holds role: always for an open viewer, and for a limited
+// member where the role's name gives a project and the member reads each one that it gives.
+func WriterReachesRole(viewer model.Viewer, role string) bool {
+	if viewer.Open {
+		return true
+	}
+	projects := legionclaim.RoleProjects(role)
+	return len(projects) > 0 && !slices.ContainsFunc(projects, func(project string) bool { return !viewer.Reads(project) })
+}
+
 // DeliveryClause is ReadsDelivery in SQL.
 func DeliveryClause(targetExpr, sessionExpr, viewerParam string) string {
 	keys := store.RoleProjectKeysSQL(`substr(` + targetExpr + `, 6)`)

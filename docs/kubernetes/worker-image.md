@@ -19,6 +19,10 @@ It carries:
   `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.
   The daemon snapshots its own into its state directory before a pane can read them and inlines that snapshot into each pod it runs, and `legion probe-image`, given no `--role-references`, resolves the task agents and skills named by the prompts the image's own `legion` embeds (`packages/daemon/cmd/legion/probe_image.go`);
 
+- `envoy` and `envoy-agent` (`packages/envoy`), built statically from the same commit at `/opt/legion/bin`.
+  The launcher runs `envoy-agent` beside an agent, where the daemon orders it: it brings the agent's Envoy messages and its live view.
+  The agent runs `envoy` from its shell to write to other agents, follow topics, take a role and read its messages;
+
 - `legion-carry` (`tools/moves`), built statically from the same commit's tools module at `/opt/legion/bin/legion-carry`, on every worker's `PATH`.
   It carries a branch's edits across structural moves, as `tools/moves/README.md` describes.
   A runtime-stage build check carries edits across a file split and a rename with that binary, and fails the build on a wrong exit status, merge parent or carried tree.
@@ -26,8 +30,12 @@ It carries:
 - `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed from that commit's `packages/pi-envoy` and `packages/pi-legion` (the exact `bun pm pack` steps `release.yaml`'s `pi_envoy_build` and `pi_legion_build` jobs run), unpacked at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, the two roots a pod names as Oh My Pi's explicit extensions
   — a role relaunched onto a newer plugin contract in a kept pod loads the generation directory's copies instead, installed from npm at `$XDG_STATE_HOME/legion-plugins/g<generation>/node_modules/@sjawhar/{pi-envoy,pi-legion}`
   — the Envoy plugin first, with extension discovery on.
+  In a start over the Agent Client Protocol, the launcher leaves out each extension, plugin directory and tool server whose file under `/opt/legion` the image does not hold, and its log names them (`withoutMissingPlugins`, `packages/daemon/internal/launcher/agentrun.go`).
   Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
   A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
+
+- `not-dumpable.ts` at `/opt/legion/preload`, the module that the launcher of a microVM pod preloads into the agent (`AgentPreloadModule`, `packages/daemon/internal/launcher/sessionpeer.go`).
+  Its source is in `packages/pi-legion/preload`, and it needs no plugin;
 
 - no Oh My Pi rule as a file.
   Legion's GitHub API budget rule, `packages/daemon/internal/runtime/omprules/rules/github-api-budget.md`, is compiled into the daemon (`legiond`) by design, and the daemon writes it at each launch of an Oh My Pi role, as the start file `omp-rules/rules/github-api-budget.md` under the generation's private directory (`launcherCommand`, `packages/daemon/internal/runtime/sandbox/launcher.go`).

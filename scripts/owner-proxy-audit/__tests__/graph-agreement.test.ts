@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -7,13 +7,17 @@ import type { GhGet } from "../../owner-proxy/graph/coverage.ts";
 import type { RunCtx } from "../../owner-proxy/graph/ctx.ts";
 import type { GraphEntry, GraphVerdict } from "../../owner-proxy/graph/entry.ts";
 import { sha256Hex } from "../../owner-proxy/graph/frontmatter.ts";
+import type { OutcomeEvent } from "../../owner-proxy/graph/outcome.ts";
 import type { JudgeAnswer } from "../backtest-judge.ts";
+import { buildPacket } from "../backtest-packet.ts";
 import { type AgreementDeps, main } from "../graph-agreement.ts";
 import {
   CLOSED_V2,
   ctxStub,
   dispatchGetStub,
+  dispatchGetWithAsks,
   ghTimeline,
+  ITEM,
   judgedAs,
   OPEN_V1,
   packetDeps,
@@ -143,6 +147,47 @@ test("the backtest is UNKNOWN when Dispatch's projects are no list", async () =>
 const NOW = "2026-12-01T00:00:00Z";
 const ENTRY_AT = "2026-11-10T12:00:00.000Z";
 const TEXT_A = recordText({ status: "open", sources: ["slack:C1/0"] });
+
+test("a historical backtest packet excludes current asks returned with HTTP 200", async () => {
+  const ask = {
+    id: "019a0000-0000-7000-8000-00000000a5c3",
+    question: "Can Ada review the pending change?",
+    created_at: T0,
+    waiting_on_person: "ada@example.org",
+    issue: { key: "ACME-3" },
+    ref: "dispatch://ACME-3/ask/019a0000-0000-7000-8000-00000000a5c3",
+  };
+  const event: OutcomeEvent = {
+    path: ITEM,
+    outcome: "close",
+    from: "open",
+    at: T2,
+    cut: ENTRY_AT,
+    commit: CLOSED_V2.commit,
+    evidence: ["slack:C1/2"],
+  };
+  const options = { root: directories("packet"), cut: true };
+
+  const historical = await buildPacket(
+    event,
+    [OPEN_V1],
+    packetDeps({ dispatchGet: dispatchGetWithAsks([ask]) }),
+    options
+  );
+  expect(historical.excluded).toBeNull();
+  const open = JSON.parse(readFileSync(join(historical.dir, "asks-open.json"), "utf8"));
+  expect(Date.parse(open.as_of)).toBe(Date.parse(ENTRY_AT));
+  expect(open.asks).toEqual([{ ref: ask.ref, question: ask.question, created_at: ask.created_at }]);
+
+  const current = await buildPacket(
+    event,
+    [OPEN_V1],
+    packetDeps({ dispatchGet: dispatchGetWithAsks([ask], NOW) }),
+    options
+  );
+  expect(existsSync(join(current.dir, "asks-open.json"))).toBe(false);
+  expect(current.excluded).toContain("as_of");
+}, 5_000);
 
 const HISTORY: Record<string, { sha: string; at: string; text: string }[]> = {
   "questions/b.md": [{ sha: "d1", at: T0, text: TEXT_A }],
