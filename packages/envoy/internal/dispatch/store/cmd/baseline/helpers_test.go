@@ -98,6 +98,7 @@ func testServer(t *testing.T) string {
 	if server == "" {
 		testdb.SkipOutsideCI(t, "set %s to the server the cut's and the proof's databases are made on, as the target's postgres service does", databaseURLEnv)
 	}
+	execOn(t, server, `do $$ begin create role dispatch_reader nologin; exception when duplicate_object or unique_violation then null; end $$`)
 	return server
 }
 

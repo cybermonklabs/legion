@@ -301,6 +301,12 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		{"a comment on a function of PostgreSQL", "comment on function pg_catalog.now() is 'ours';\n", []string{afterReplay, "function now(): 'ours'"}},
 		{"a comment on an extension in a block", "create extension if not exists btree_gin;\ndo $do$ begin comment on extension btree_gin is 'ours'; end $do$;\n", []string{afterReplay, "extension btree_gin: 'ours'"}},
 		{"a comment on the database in a block", "do $do$ begin execute format('comment on database %I is %L', current_database(), 'ours'); end $do$;\n", []string{afterReplay, "the database: 'ours'"}},
+		{"the comments on what PostgreSQL makes beside an object", "create table many (id integer primary key, c text, constraint many_t foreign key (id) references t, constraint many_id check (id > 0)) partition by range (id);\n" +
+			"create trigger many_trg after insert on many for each row execute function trg_f();\ncreate table few partition of many for values from (1) to (9);\ncreate table more (constraint few_id check (id > 0)) inherits (t);\ncreate table fewer () inherits (more);\n" +
+			"create view seen as select id from t;\n" +
+			"comment on constraint many_t on few is 'a';\ncomment on constraint many_id on few is 'b';\ncomment on trigger many_trg on few is 'c';\ncomment on constraint few_id on fewer is 'd';\n" +
+			"do $do$ begin create type span as range (subtype = integer); comment on rule \"_RETURN\" on seen is 'e'; comment on type few is 'f'; comment on type _span is 'g'; comment on function span(integer, integer) is 'h'; end $do$;\n",
+			[]string{afterReplay, "constraint many_t on table few: 'a'", "constraint many_id on table few: 'b'", "trigger many_trg on table few: 'c'", "constraint few_id on table fewer: 'd'", "rule _RETURN on view seen: 'e'", "type few: 'f'", "type span[]: 'g'", "function span(integer,integer): 'h'"}},
 		{"a grant on a table to another role", "do $do$ begin execute 'gr' || 'ant select on t to pg_monitor'; end $do$;\n", []string{afterReplay, "table t", "pg_monitor"}},
 		{"a grant on a column to another role", "do $do$ begin execute 'gr' || 'ant select (c) on t to pg_monitor'; end $do$;\n", []string{afterReplay, "column c of table t", "pg_monitor"}},
 		{"a grant on a function to another role", "do $do$ begin execute 'gr' || 'ant execute on function f() to pg_monitor'; end $do$;\n", []string{afterReplay, "function f()", "pg_monitor"}},
@@ -460,6 +466,15 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 				t.Fatalf("cut as the quoted role with another %s owner answered %v; want %q", row.name, err, row.want)
 			}
 		})
+	}
+}
+
+func TestTheWaitBetweenTheReplaysIsLongerThanTheStatementTimeoutOfTheServer(t *testing.T) {
+	t.Parallel()
+	database := testDatabase(t, testServer(t))
+	execOn(t, database.URL(), "do $$ begin execute format('alter database %I set statement_timeout = 50', current_database()); end $$")
+	if err := waitUntil(context.Background(), database.URL(), "clock_timestamp() + interval '200 milliseconds'"); err != nil {
+		t.Error(err)
 	}
 }
 

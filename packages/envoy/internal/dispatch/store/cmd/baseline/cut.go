@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
@@ -223,7 +224,8 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err := copyFiles(files, nil, noFiles); err != nil {
 		return "", err
 	}
-	lost, err := lostOutsideTheDump(ctx, log, in.server, first.URL(), noFiles)
+	comments := commentsIn(firstSchema)
+	lost, err := lostOutsideTheDump(ctx, log, in.server, first.URL(), noFiles, comments)
 	if err != nil {
 		return "", err
 	}
@@ -267,7 +269,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	text.WriteString(objects)
 	text.WriteString(data)
 	text.WriteString(laterObjects)
-	for _, statement := range slices.Concat(commentsIn(firstSchema), guarded, revokes) {
+	for _, statement := range slices.Concat(comments, guarded, revokes) {
 		text.WriteString(statement + ";\n")
 	}
 	text.WriteString(joinedRights(rights + laterRights))
@@ -384,7 +386,7 @@ func waitUntil(ctx context.Context, databaseURL, moment string) error {
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	if _, err := conn.Exec(ctx, "select pg_sleep_until("+moment+")"); err != nil {
+	if _, err := conn.Exec(ctx, "set statement_timeout = 0; select pg_sleep_until("+moment+")"); err != nil {
 		return fmt.Errorf("wait between the two replays: %w", err)
 	}
 	return nil
@@ -643,7 +645,7 @@ func nameLeftObjects(ctx context.Context, log io.Writer, databaseURL string, dum
 	return nil
 }
 
-func lostOutsideTheDump(ctx context.Context, log io.Writer, server, databaseURL, noFiles string) ([]string, error) {
+func lostOutsideTheDump(ctx context.Context, log io.Writer, server, databaseURL, noFiles string, dumped []string) ([]string, error) {
 	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
 	if err != nil {
 		return nil, err
@@ -687,22 +689,19 @@ func lostOutsideTheDump(ctx context.Context, log io.Writer, server, databaseURL,
 			}
 		}
 	}
-	comments, err := commentsNoDumpHolds(ctx, databaseURL, scratch.URL())
+	comments, err := commentsNoDumpHolds(ctx, databaseURL, scratch.URL(), dumped)
 	if err != nil {
 		return nil, fmt.Errorf("read the comments that no dump holds: %w", err)
 	}
 	return append(lost, comments...), nil
 }
 
-var unseenComments = `select pg_describe_object(d.classoid, d.objoid, d.objsubid) || ': ' || quote_literal(d.description) from pg_description d
-		where d.classoid = 'pg_extension'::regclass
-			or d.objoid < 16384 and (d.classoid, d.objoid) <> ('pg_namespace'::regclass, 'public'::regnamespace)
-			or not ` + noExtensionMember("d.classoid", "d.objoid") + `
+const everyComment = `select pg_describe_object(classoid, objoid, objsubid) || ': ' || quote_literal(description) from pg_description
 	union all
 	select 'the database: ' || quote_literal(s.description) from pg_shdescription s join pg_database d on d.oid = s.objoid
 		where s.classoid = 'pg_database'::regclass and d.datname = current_database()`
 
-func commentsNoDumpHolds(ctx context.Context, databaseURL, bare string) ([]string, error) {
+func commentsNoDumpHolds(ctx context.Context, databaseURL, bare string, dumped []string) ([]string, error) {
 	replayed, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return nil, err
@@ -730,16 +729,35 @@ func commentsNoDumpHolds(ctx context.Context, databaseURL, bare string) ([]strin
 			return nil, fmt.Errorf("%s: %w", statement, err)
 		}
 	}
-	made, err := read(replayed, unseenComments)
+	given, err := read(clean, everyComment)
 	if err != nil {
 		return nil, err
 	}
-	given, err := read(clean, unseenComments)
+	withoutDumped, err := replayed.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = withoutDumped.Rollback(ctx) }()
+	for _, statement := range dumped {
+		parsed, err := pgquery.Parse(statement)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", statement, err)
+		}
+		parsed.Stmts[0].Stmt.GetCommentStmt().Comment = ""
+		removes, err := pgquery.Deparse(parsed)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", statement, err)
+		}
+		if _, err := withoutDumped.Exec(ctx, removes); err != nil {
+			return nil, fmt.Errorf("%s: %w", removes, err)
+		}
+	}
+	left, err := read(withoutDumped.Conn(), everyComment)
 	if err != nil {
 		return nil, err
 	}
 	var lost []string
-	for _, comment := range made {
+	for _, comment := range left {
 		if !slices.Contains(given, comment) {
 			lost = append(lost, "a comment that no dump holds, on "+comment)
 		}

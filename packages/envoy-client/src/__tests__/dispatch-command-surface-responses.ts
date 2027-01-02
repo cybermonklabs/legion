@@ -155,7 +155,7 @@ export function commentBody() {
     author: actor,
     body: "Looks good.",
     anchor: null,
-    state: "open",
+    resolved: false,
     reply_to: null,
     created_at: AT,
     updated_at: AT,

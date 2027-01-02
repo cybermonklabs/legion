@@ -280,6 +280,26 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	}
 }
 
+func TestTheLineOfALeftFunctionGivesItsArgumentTypes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := testDatabase(t, testServer(t))
+	execOn(t, database.URL(), "create type mood as enum ('a'); create table late (id integer primary key)")
+	execOn(t, database.URL(), "create function g(a integer, b text[], c mood, out d integer) language sql as 'select 1'; create function g(a text) returns integer language sql as 'select 1'")
+	for named, want := range map[string][]string{
+		"g(text), g(integer, text[], mood)":                       {"public.g(text)", "public.g(int4, text[], mood)"},
+		"g(a pg_catalog.int4, _text, public.mood, out d integer)": {"public.g(int4, _text, mood)"},
+		"g(late.id%type, text[][], mood)":                         {"public.g(late.id%type, text[], mood)"},
+		"g":                                                       {"public.g"},
+		"g(), g(integer), g(text[]), g(integer, text, mood)":      nil,
+	} {
+		left, err := leftOf(ctx, database.URL(), "revoke execute on function "+named+" from pg_monitor", nil, nil)
+		if err != nil || !slices.Equal(left, want) {
+			t.Errorf("of %s the line names %q, %v; want %q", named, left, err, want)
+		}
+	}
+}
+
 func TestADeclaredRevokeIsLostForEachObjectThatIsLeftUntilAMigrationRepeatsIt(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
@@ -320,7 +340,7 @@ func TestADeclaredRevokeIsLostForEachObjectThatIsLeftUntilAMigrationRepeatsIt(t 
 	}
 	lists := listsWith(onTables, onFunctions)
 	head, named := cut(lists)
-	if len(named) != 2 || !inOrder(named[0], take, "are left: public.three.", onTables) || !inOrder(named[1], take, "are left: public.g.", onFunctions) {
+	if len(named) != 2 || !inOrder(named[0], take, "are left: public.three.", onTables) || !inOrder(named[1], take, "are left: public.g().", onFunctions) {
 		t.Errorf("the cut names %q; want one line for each declared REVOKE, with the object that is left", named)
 	}
 	a1, a2, b := migrated(t, server, set), migrated(t, server, set), migrated(t, server, head)
@@ -368,7 +388,7 @@ func TestTheCutNamesWhatIsLeftOfADeclaredRevokeOnEachKindOfObject(t *testing.T) 
 	const role, objects, take, later = "0001_role.up.sql", "0002_objects.up.sql", "0003_revoke.up.sql", "0004_later.up.sql"
 	revokes := []struct{ statement, line string }{
 		{"revoke usage on sequence counts, numbers from " + app, "are left: public.numbers."},
-		{"revoke execute on function h(text), k() from public, " + app, "are left: public.k."},
+		{"revoke execute on function h(text), k() from public, " + app, "are left: public.k()."},
 		{"revoke usage on type colour, shade from public, " + app, "are left: public.tone."},
 		{"revoke usage on domain amount, price from public, " + app, "are left: public.price."},
 		{"revoke usage on schema old_s, new_s from " + app, "are left: new_s."},
@@ -427,7 +447,6 @@ func TestTheCutNamesWhatIsLeftOfADeclaredRevokeOnEachKindOfObject(t *testing.T) 
 func TestTheCutLeavesTheRunnersGrantsToTheRunner(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
-	execOn(t, server, `do $$ begin create role dispatch_reader nologin; exception when duplicate_object or unique_violation then null; end $$`)
 	set := refusalSet(t)
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)

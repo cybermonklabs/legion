@@ -1,18 +1,14 @@
 {
-  "main": "fb8e9f62af759676a00d17588cd99eb08c722c78",
-  "depth": 3832,
+  "main": "d4feba47f372d573501fa226c42513b515c4f834",
+  "depth": 1,
   "release": {
-    "commit": "a8446718f29aca8c88675b47cda82103f4bad78b",
-    "sha256": "3476f3caae6cec3433304a32124a0a1b495484fc28c37f0caeef1a79a5840a64"
+    "commit": "d4feba47f372d573501fa226c42513b515c4f834",
+    "sha256": "cbcfe548790643484065961c897009d6402bc03c82961399b99c7258cd0b9236"
   },
   "sources": [
     {
       "commit": "d4feba47f372d573501fa226c42513b515c4f834",
       "sha256": "cbcfe548790643484065961c897009d6402bc03c82961399b99c7258cd0b9236"
-    },
-    {
-      "commit": "fb8e9f62af759676a00d17588cd99eb08c722c78",
-      "sha256": "f3ee619ac4201295ae16b338f47ff70334fb505df62fe128f77ce954f430d37e"
     }
   ]
 }

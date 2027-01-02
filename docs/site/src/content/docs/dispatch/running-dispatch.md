@@ -2156,6 +2156,7 @@ This version does none of the work that they finish, and reads what that work wr
 4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
 
    If a later release last served the database, run the query below first: where it answers `0`, this work is done, so go on with step 5.
+   Where the query fails because `task_run_starts_fill_unreadable` does not exist, a release that needs this work done has already served the database, so go on with step 5 too.
 
    Before `legion-envoy-v79.6.0` migrates the database, stop every server of a release before `legion-envoy-v64.4.0`.
    Those servers learn from a trigger that an issue closed or reopened, and `legion-envoy-v79.6.0` drops that trigger.
@@ -2228,7 +2229,7 @@ This version does none of the work that they finish, and reads what that work wr
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and one before `legion-envoy-v102.3.0` misses each follow and leave of a comment's thread that this version takes.
    Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
 
-This version goes back to `legion-envoy-v102.3.0` with no step, and to nothing older: that needs the backup from before the upgrade.
+This version goes back to `legion-envoy-v107.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2342,7 +2343,6 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
    ```sql
    begin;
    insert into projects (key, name, default_assignee, visibility) values ('<KEY>', '<KEY>', '<email>', 'private');
-   insert into project_rank_orders (project_key) values ('<KEY>') on conflict do nothing;
    commit;
    ```
 
@@ -2708,7 +2708,9 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v102.3.0` (`42f3fd732fbc`), the rollback floor, for two reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+Do not roll Dispatch back past `legion-envoy-v107.0.0` (`856ecea9a76b`), the rollback floor, for three reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+
+- A build before it holds no file of some migrations that this version's newest baseline covers.
 
 - A build without cybermonklabs/legion#20182 reads the follows of a comment's thread from `comment_thread_follows`, and this version stores them in `graph_tuples` alone.
 
@@ -2765,9 +2767,8 @@ earlier release neither reads nor writes the table, so the two roll side by side
 
 Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
 `project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
-`board_rank_alone`. This release reads and writes `project_rank_orders` only in a project create,
-whose row names only the key and so holds the column's default, so the table's drop ships no
-earlier than the release after the one that stops reading and writing it. The migration drops the check without `cascade` and adds the
+`board_rank_alone`. This release neither reads nor writes `project_rank_orders`, so a later release
+drops the table once no server of a release that still uses it runs. The migration drops the check without `cascade` and adds the
 wider one back `not valid`, so neither operation scans or rewrites a stored row, each of which the
 narrower check took. It names no table but `project_rank_orders`, so it takes no lock on
 `projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under

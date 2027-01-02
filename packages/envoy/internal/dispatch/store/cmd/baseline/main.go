@@ -224,10 +224,13 @@
 // of a foreign key or of another constraint that is not enabled, because pg_dump writes the state of
 // no such trigger.
 //
-// lostOutsideTheDump answers each comment that no dump holds: one on the database, on an extension,
-// or on an object that belongs to an extension or to PostgreSQL. It also answers what
-// schema_migrations and index_build_declarations hold in the replay beyond, or short of, what the
-// runner makes in a database of no files. The cut reads no right on them, and the dump leaves out
+// lostOutsideTheDump answers each comment that the baseline would lose. It takes each comment that
+// the baseline repeats away from the replay, in a transaction that it rolls back, and answers those
+// that are left and that a database of no files does not hold. Such a comment is on the database, on
+// an extension, on an object that belongs to an extension or to PostgreSQL, or on what PostgreSQL
+// makes beside an object, such as the trigger of a partition or the row type of a table. It also
+// answers what schema_migrations and index_build_declarations hold in the replay beyond, or short
+// of, what the runner makes in a database of no files. The cut reads no right on them, and the dump leaves out
 // everything else on those two tables too, so the cut refuses a replay where either is not as the
 // runner makes it: one with a constraint, a row policy, a trigger, an index or a setting of its
 // own; it can miss a change in the order of a table's columns, in its tablespace or in its access

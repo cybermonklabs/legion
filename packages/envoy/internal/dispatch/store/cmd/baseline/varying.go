@@ -367,10 +367,10 @@ const (
 	leftObject    = `An object is also left if a migration only gave it another name or another schema, or did that to the type of an argument.`
 	losesRevoke   = `The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. ` + leftObject + ` Each object that is left loses the REVOKE. The next run prints a line that names each table, sequence, function, type, domain and schema that is left, until a new baseline holds the REVOKE for it. For a REVOKE on another kind of object, or on all objects of a schema, the line says that the command did not look. These lines do not stop the run. They do not name an object to which a DO block gave another name, or a function with an argument whose type has another name. Look for these yourself.`
 	repeatsRevoke = `A new migration on main must repeat the REVOKE, outside of a DO block, for each object that is left, with the name and the argument types that it has now. For a table or a sequence of schema public, make the cut after a deploy of it, because the proof compares their rights. For each other object, it must be on main before you run this command again, because no proof shows the loss.`
-	afterADeploy  = `So each deployed database must have run that file more than one hour before. Make the cut after a deploy of the new migration. Put the name of the older file in place of <file>:`
+	afterADeploy  = `So each deployed database must have run that file more than one hour before. Make the cut after a deploy of the new migration. Put the version number of the older file, which is the number at the start of its name, in place of <version>:`
 	inNewDatabase = `The migration also runs on each deployed database, where the row has a value of its own. This statement changes the row only in a new database, where the older file ran some minutes ago. ` + afterADeploy + `
      update <table> set <column> = <value> where <key> and ` + onlyWhereNew + `;`
-	onlyWhereNew = `exists (select from public.schema_migrations where name = '<file>' and applied_at > now() - interval '1 hour')`
+	onlyWhereNew = `exists (select from public.schema_migrations where version = <version> and applied_at > now() - interval '1 hour')`
 )
 
 const (
@@ -392,11 +392,12 @@ Ask one question for each statement: does pg_dump of a clean server show what th
       - for a timestamp with time zone, a time with its zone, such as '2027-01-31 09:00:00+00'
       - for a timestamp without time zone, a time without a zone, such as '2027-01-31 09:00:00'
       - for a date, a day, such as '2027-01-31'
-      - for text or JSON, the text itself.
-    Each new database then holds this one value, also when it lies in the past.`
+      - for text or JSON, the text itself
+      - for another type, such as uuid, one value that you choose.
+    Each new database then holds this one value, also when it is a time in the past.`
 	ofAVaryingColumn = `A migration writes a value into the column that changes with each run, such as a random number, or with the time zone of the session, such as current_date.
-  - If a clock gives the value and the migration changes it, such as the day current_date, if a clock stands in a primary key or in a table without one, or if the migration gives a fixed time that PostgreSQL converts in the time zone of the session: No list can carry such a value, so a new migration on main must write ` + fixedValue + ` ` + inNewDatabase + `
-  - If a function of its own gives the value, such as gen_random_uuid(), and the list kinds does not hold that function, add a kind: the function, the assertion that a check can prove, and the expression that computes the value again.
+  - No list and no kind can carry a value of these three forms: each value that changes, also a random one, in a primary key or in a table without one; a clock that the migration changes, such as the day current_date; and a fixed time that PostgreSQL converts in the time zone of the session. So a new migration on main must write ` + fixedValue + ` If the value stands in the key itself, find the row by its other columns in place of <key>. ` + inNewDatabase + `
+  - If a function of its own gives the value, such as gen_random_uuid(), in a column outside of the primary key, and the list kinds does not hold that function, add a kind: the function, the assertion that a check can prove, and the expression that computes the value again.
 `
 	ofAChangedClock = `A migration changed the clock before it stored it, and a baseline would write the clock alone. No list and no kind carries such a value, so a new migration on main must write another one:
   - If the line gives the type of the column, no clock can stand there, because only a timestamp with time zone can hold one. Write ` + fixedValue + `
