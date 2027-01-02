@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
@@ -261,7 +262,7 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 				}
 				return first
 			}
-			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message, rig.carriedMessage} {
 				rig.told.tell(row.rest, row.first)
 				post := write(t)
 				ends("the "+post.kind, func() int { return len(rig.askedFor(post)) })
@@ -392,11 +393,11 @@ func (rig *triedRig) stopsBeforeItsRecord(t *testing.T, pass func()) {
 func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
 	t.Parallel()
 	rig := newTriedRig(t, true)
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	deps := rig.outbox.deps
 	deps.Store = tracedStore(t, rig.database, tracer)
 	rig.outbox = holding(t, deps)
-	openings := func() int { return len(tracer.matching("open_try_at = excluded.open_try_at")) }
+	openings := func() int { return len(tracer.Matching("open_try_at = excluded.open_try_at")) }
 
 	plain := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -437,8 +438,8 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 				t.Run(fmt.Sprintf("record at commit %t, another destination failed %t, %s", atCommit, failedElsewhere, end), func(t *testing.T) {
 					t.Parallel()
 					rig := newTriedRig(t, true)
-					if atCommit {
-						rig.broker.RecordRecipients()
+					if !atCommit {
+						rig.broker.LeaveRecipients()
 					}
 					event := rig.event(t)
 					first := rig.now()
@@ -473,8 +474,8 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		t.Run(fmt.Sprintf("record at commit %t, an earlier attempt without a row", atCommit), func(t *testing.T) {
 			t.Parallel()
 			rig := newTriedRig(t, true)
-			if atCommit {
-				rig.broker.RecordRecipients()
+			if !atCommit {
+				rig.broker.LeaveRecipients()
 			}
 			event := rig.event(t)
 			rig.exec(t, `delete from event_recipients where event_id = $1`, event.ID)
@@ -770,7 +771,6 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTriedRig(t, true)
-			rig.broker.RecordRecipients()
 			event := rig.event(t)
 			for _, statement := range change {
 				rig.exec(t, statement, event.ID)
@@ -792,7 +792,6 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 	t.Run("another destination failed before", func(t *testing.T) {
 		t.Parallel()
 		rig := newTriedRig(t, false)
-		rig.broker.RecordRecipients()
 		event := rig.event(t)
 		rig.claimRegisteredAt(t, rig.route, "s-holder", 2*sessiontiming.LiveWindow)
 		rig.held, rig.bus.topic = true, errors.New("the topic takes nothing")
@@ -1151,7 +1150,6 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
 	t.Parallel()
 	rig := newTriedRig(t, true)
-	rig.broker.RecordRecipients()
 	tried, unknown, waited := rig.event(t), rig.event(t), rig.event(t)
 	rig.exec(t, `update event_recipients set first_try_unknown = true where event_id = $1`, unknown.ID)
 	rig.fail(t)

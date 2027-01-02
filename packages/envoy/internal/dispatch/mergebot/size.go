@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -56,7 +56,7 @@ func parseGroupSizes(raw string, repos []string, modes Modes, listed bool) (Grou
 				return nil, fmt.Errorf("entry %q: N must be a whole number of at least 1", entry)
 			case n > math.MaxInt32:
 				return nil, fmt.Errorf("entry %q: N must be at most %d", entry, math.MaxInt32)
-			case !listed && conflicts.CheckRepo(repo) != nil:
+			case !listed && dispatchsettings.CheckRepo(repo) != nil:
 				return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
 			case listed && !slices.Contains(repos, repo):
 				return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)

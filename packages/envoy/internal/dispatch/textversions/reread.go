@@ -19,20 +19,20 @@ import (
 type ruleSet struct {
 	version         int
 	rules           map[string]rule
-	posts           map[string]postBodyRead
+	post            postBodyRead
 	history         bool
 	types, askTypes []string
 }
 
-func newRuleSet(version int, rules map[string]rule, posts map[string]postBodyRead, history bool) ruleSet {
+func newRuleSet(version int, rules map[string]rule, post postBodyRead, history bool) ruleSet {
 	types := slices.Sorted(maps.Keys(rules))
 	asks := slices.DeleteFunc(slices.Clone(types), func(eventType string) bool {
 		return !strings.HasPrefix(eventType, "ask.")
 	})
-	return ruleSet{version: version, rules: rules, posts: posts, history: history, types: types, askTypes: asks}
+	return ruleSet{version: version, rules: rules, post: post, history: history, types: types, askTypes: asks}
 }
 
-var currentRules = newRuleSet(RulesVersion, versionRules, postBodyReads, true)
+var currentRules = newRuleSet(RulesVersion, versionRules, postBody, true)
 
 var rulesAdded = map[int][]string{
 	2: {"comment.deleted", "message.deleted", "message.edited"},
@@ -48,10 +48,7 @@ func rereadTypes(stored, current int) []string {
 }
 
 func (r *ruleSet) changeTypes(again []string) []string {
-	types := slices.Clone(again)
-	for _, read := range r.posts {
-		types = append(types, read.laterTypes...)
-	}
+	types := append(slices.Clone(again), r.post.laterTypes...)
 	slices.Sort(types)
 	return slices.Compact(types)
 }
@@ -156,11 +153,8 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 				post = rereadPost{key: item{v.Kind, v.ID}, named: true, again: true}
 				priors = append(priors, priorKey{event: e.ID, post: post.key, seq: e.Seq})
 			}
-		} else {
-			kind, _, _ := strings.Cut(e.Type, ".")
-			if p, _, ok, err := decodePost(e, kind); err == nil && ok {
-				post = rereadPost{key: item{kind, p.ID}, named: true}
-			}
+		} else if p, _, ok, err := decodePost(e); err == nil && ok {
+			post = rereadPost{key: item{kindComment, p.ID}, named: true}
 		}
 		if !post.named {
 			continue
@@ -231,11 +225,11 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 	return out, read, unreadable
 }
 
-const redoRowsQuery = `
+var redoRowsQuery = `
 	select r.kind, r.id, r.event_seq,
 	       e.id, e.type, e.issue_key, e.artifact_id::text, e.seq, e.created_at, coalesce(e.payload->>'body', '')
 	  from unnest($1::text[], $2::text[], $3::integer[]) as p (kind, id, seq)
-	  join public.search_text_versions r on r.kind = p.kind and r.id = p.id and r.event_seq < p.seq
+	  join public.search_text_versions r on r.kind = any(` + store.TextVersionKinds("p.kind") + `) and r.id = p.id and r.event_seq < p.seq
 	  join public.events e on e.id = r.event_id
 	 where r.body_from in ('row', 'blocks', 'cut')
 	 order by r.kind, r.id, r.event_seq`
@@ -337,11 +331,19 @@ var priorVersionsQuery = `
 	select k.event_id, l.kind, l.id, l.event_seq, coalesce(` + store.TextVersionWords("l") + `, ''), l.body_from
 	  from unnest($1::bigint[], $2::text[], $3::text[], $4::integer[]) as k (event_id, kind, id, seq)
 	  cross join lateral (
-	        select v.kind, v.id, v.event_id, v.event_seq, v.body_from, v.search
-	          from public.search_text_versions v
-	         where v.kind = k.kind and v.id = k.id and v.event_seq < k.seq
-	         order by v.event_seq desc
-	         limit 1) l`
+	        (select v.kind, v.id, v.event_id, v.event_seq, v.body_from, v.search
+	           from public.search_text_versions v
+	          where v.kind = k.kind and v.id = k.id and v.event_seq < k.seq
+	          order by v.event_seq desc
+	          limit 1)
+	        union all
+	        (select v.kind, v.id, v.event_id, v.event_seq, v.body_from, v.search
+	           from public.search_text_versions v
+	          where k.kind = 'comment' and v.kind = 'message' and v.id = k.id and v.event_seq < k.seq
+	          order by v.event_seq desc
+	          limit 1)
+	        order by event_seq desc
+	        limit 1) l`
 
 func priorVersions(ctx context.Context, tx pgx.Tx, keys []priorKey) (map[int64]*version, error) {
 	before := make(map[int64]*version, len(keys))

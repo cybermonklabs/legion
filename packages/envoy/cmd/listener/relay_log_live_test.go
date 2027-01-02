@@ -192,6 +192,8 @@ func (s *splitSession) nextOf(t *testing.T, text string) listenertest.Frame {
 // judgment, and the counts must match /metrics. The delayed start is held across a real receive-term
 // loss and gain: rebuilding a subscription within a term cannot produce the second gain. The test reads
 // the stream's end on both sides of each start, and the start's last_seq lies between the two readings.
+// The paused relays restart once, for the topic that each registration adds, whether the registration
+// wakes the relay or the pause's own backoff ends first: both causes name that topic.
 func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -283,7 +285,10 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	}
 	waitProcessSeries(t, a, outcomeSeries(outcomeDone), doneBefore+float64(len(sessions)))
 	for _, s := range sessions {
-		requireLiveRewinds(t, a, s.id, relayRewindWakeFilterChanged.String())
+		rewinds := edgeSessionLogLines(a.Output.String(), "INFO", relayRewindPrefix, s.id)
+		if len(rewinds) != 1 || rewinds[0]["cause"] != relayRewindWakeFilterChanged.String() && rewinds[0]["cause"] != relayRewindFilterChanged.String() {
+			t.Errorf("%s's relay logged the rewinds %v, want one, for the topic that its registration added", s.id, rewinds)
+		}
 	}
 
 	for _, s := range sessions {

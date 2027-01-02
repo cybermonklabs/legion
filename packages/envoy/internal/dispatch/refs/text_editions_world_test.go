@@ -113,7 +113,7 @@ func (w *editionsWorld) before(write func()) {
 }
 
 var editionTables = []string{
-	"comments", "asks", "messages", "events", "comment_block_state", "ask_block_state", "comment_blocks", "ask_blocks",
+	"comments", "asks", "events", "comment_block_state", "ask_block_state", "comment_blocks", "ask_blocks",
 	"comment_block_texts", "ask_block_texts", "post_body_history", "text_editions",
 }
 
@@ -126,7 +126,7 @@ func (w *editionsWorld) multiply(copies int) {
 		return `, 'node_id', '` + kind + `/' || md5(n::text || t.` + kind + `_id::text)::uuid || '#' || t.block_id`
 	}
 	changes := map[string]string{
-		"comments": newID("id"), "asks": newID("id"), "messages": newID("id"),
+		"comments": newID("id"), "asks": newID("id"),
 		"events":              `'id', t.id + n * 1000000, 'seq', t.seq + n * 1000000, 'payload', t.payload || jsonb_build_object('id', md5(n::text || (t.payload ->> 'id'))::uuid)`,
 		"comment_block_state": newID("comment_id"), "ask_block_state": newID("ask_id"),
 		"comment_blocks": newID("comment_id") + nodeID("comment"), "ask_blocks": newID("ask_id") + nodeID("ask"),

@@ -75,6 +75,125 @@ func TestAWaitThatIsOverHoldsNoEndBackAndIsNotSent(t *testing.T) {
 	}
 }
 
+func TestAWaitEndsWithTheNextTurnOfItsAgent(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		later func(r *rig)
+		sent  func(first, next string) []string
+	}{
+		"no turn starts":      {later: func(*rig) {}, sent: func(first, _ string) []string { return []string{first} }},
+		"a compaction starts": {later: func(r *rig) { <-r.compact() }, sent: func(first, _ string) []string { return []string{first} }},
+		"a command that asks the model nothing starts": {
+			later: func(r *rig) { r.turn("m2", "/context").next() },
+			sent:  func(first, _ string) []string { return []string{first} },
+		},
+		"a turn runs": {
+			later: func(r *rig) { r.turn("m2", "Work on.").next() },
+			sent:  func(string, string) []string { return nil },
+		},
+		"a turn has ended": {
+			later: func(r *rig) { r.turn("m2", "Say OK.").next() },
+			sent:  func(string, string) []string { return nil },
+		},
+		"a turn and then a compaction have ended": {
+			later: func(r *rig) { r.turn("m2", "Say OK.").next(); pass(time.Minute); <-r.compact() },
+			sent:  func(string, string) []string { return nil },
+		},
+		"a turn declares another wait": {
+			later: func(r *rig) { r.turn("m2", "Wait again.").next() },
+			sent:  func(_, next string) []string { return []string{next} },
+		},
+	} {
+		for agent, ends := range map[string]bool{"and the agent lives": false, "and then the agent ends": true} {
+			t.Run(name+" "+agent, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t)
+					r.agent.Commands, r.agent.Local = []string{"context"}, []string{"context"}
+					var reported, first, next string
+					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+						turn.Show()
+						switch turn.Text() {
+						case "Do it.":
+							reported, first = r.save(report()), r.save(waitFor(24*time.Hour))
+						case "Work on.":
+							return turn.Hold()
+						case "Wait again.":
+							next = r.save(waitFor(24 * time.Hour))
+						}
+						return agentruntest.Outcome{}
+					}
+					r.daemon.dispatchAway(true)
+					r.launch()
+					r.startTask(firstLaunch)
+					r.turn("m1", "Do it.").next()
+					pass(time.Minute)
+					tc.later(r)
+					pass(time.Minute)
+					if ends {
+						if err := r.end(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					waits, reports := len(r.waitsAtDispatch()), r.daemon.sent()
+					r.daemon.dispatchAway(false)
+					if ends {
+						if err := <-r.sendsWithoutAnAgent(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					pass(time.Hour)
+					if sent, want := r.waitsAtDispatch()[waits:], tc.sent(first, next); !slices.Equal(sent, want) {
+						t.Errorf("Dispatch got the waits %q of %q and %q, want %q", sent, first, next, want)
+					}
+					if sent := r.daemon.reports[reports:]; !slices.Equal(sent, []string{reported}) {
+						t.Errorf("Dispatch got the reports %q, want the one of the first turn, %s, once", sent, reported)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestAWaitOnItsWayWhenTheNextTurnStartsIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]error{"Dispatch's answer comes": nil, "Dispatch's answer is lost": errAway} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var first string
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Work on." {
+						return turn.Hold()
+					}
+					first = r.save(waitFor(24 * time.Hour))
+					return agentruntest.Outcome{}
+				}
+				r.daemon.waitTakes = 10 * time.Second
+				r.daemon.answerWait = func(launcherwire.SavedWait) (int, string, error) { return 200, `{"task_wait":{}}`, answer }
+				r.launch()
+				r.startTask(firstLaunch)
+				r.turn("m1", "Do it.").next()
+				pass(5 * time.Second)
+				if got := r.waitsAtDispatch(); len(got) != 0 {
+					t.Fatalf("Dispatch has the waits %q, and the test needs the wait on its way", got)
+				}
+				r.turn("m2", "Work on.").next()
+				pass(6 * time.Second)
+				if ends := r.daemon.ends(); len(ends) != 1 || !slices.Contains(ends[0].Saved, first) {
+					t.Errorf("after Dispatch took the wait the daemon got the ends %+v, want the one of the turn that saved the wait %s, so that it can end that wait", ends, first)
+				}
+				pass(time.Hour)
+				if got := r.waitsAtDispatch(); !slices.Equal(got, []string{first}) {
+					t.Errorf("Dispatch got the waits %q, want %s once", got, first)
+				}
+			})
+		})
+	}
+}
+
 func TestAWaitThatDispatchCannotTakeYetIsSentAgain(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

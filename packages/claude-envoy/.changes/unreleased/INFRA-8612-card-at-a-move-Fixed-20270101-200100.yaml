@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Where a session moves from the listener's relay to Envoy's native path while Claude Code is still
+  writing a card, the card now shows once. Before, it could show twice.
+time: 2027-01-01T20:01:00Z
+custom:
+  Issue: INFRA-8612

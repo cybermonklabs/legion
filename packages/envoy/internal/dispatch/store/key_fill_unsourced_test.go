@@ -142,6 +142,7 @@ func TestTheWholeFillFindsTheSourceOfEveryOldRow(t *testing.T) {
 func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
+	changeRow(t, catalog.database, messageBridgeOffForTest)
 	changeRow(t, catalog.database, `create schema kept`)
 	closed := map[string]int{}
 	var kept []string

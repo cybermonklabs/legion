@@ -396,8 +396,6 @@ func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTes
 	return c.served, c.handler, pid
 }
 
-// unhurriedClock lets the record of a session's use take the time that a busy machine needs. A record past its second ends
-// with its connection closed, and the census then watches a backend that the request no longer uses.
 type unhurriedClock struct{ clock.Clock }
 
 func (unhurriedClock) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {

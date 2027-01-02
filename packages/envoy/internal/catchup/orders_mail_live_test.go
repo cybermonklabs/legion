@@ -154,7 +154,7 @@ func TestTheOrdersOfMailThatTheLibraryKnows(t *testing.T) {
 		o.r.ticksWhile(t, func() { mail = o.comesToStand() })
 		require.True(t, mail.Gaps)
 		require.True(t, mail.ReplacesWanted)
-		require.Zero(t, o.oneGap(true).LastLost)
+		require.Zero(t, o.oneGap(false).LastLost)
 	})
 	t.Run("a hidden later-kind copy has no live body, but its reduced name still comes on the page", func(t *testing.T) {
 		o := startOrder(t)

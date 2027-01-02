@@ -1,7 +1,6 @@
+import type { Ask, AskRead, AskResolution, AskUrgency, AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
 import { type ComponentProps, type ReactNode, type Ref, useContext, useState } from "react";
-
-import type { Ask, AskRead, AskResolution, AskUrgency, AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import {
   BLOCK_PILL_CLASS,

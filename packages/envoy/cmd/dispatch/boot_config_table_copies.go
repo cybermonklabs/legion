@@ -1,7 +1,10 @@
 package main
 
+import "time"
+
 type tableCopiesBootConfig struct {
-	TableCopiesOff bool
+	TableCopiesOff    bool
+	TableCopyInterval time.Duration
 }
 
 func collectBootTableCopies(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

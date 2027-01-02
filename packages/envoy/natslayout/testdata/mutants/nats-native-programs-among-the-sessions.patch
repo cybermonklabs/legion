@@ -1,0 +1,14 @@
+# nats-native-programs-among-the-sessions: programs that follow topics stand in the account of the sessions.
+# package: ./natslayout/
+# must fail: TestNativeLayoutIsTheReviewedOne/logins
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -197,7 +197,7 @@
+ 	}
+ 	return append(p,
+ 		place(KindSession, "", SessionAccount),
+-		place(KindProgram, "", ProgramsAccount),
++		place(KindProgram, "", SessionAccount),
+ 		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ClientsAccount),
+ 		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
+ 		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),

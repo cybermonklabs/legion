@@ -15,23 +15,23 @@ const (
 
 // TextVersionWords is the SQL expression of the words of the row of search_text_versions that the alias row names, read
 // from the one place that holds them: the title that the issue's newest event up to the row gives, the event of a
-// question, and the event of a comment or a message. It names no column body, and runs with the rights of its caller. The
-// row has its columns kind, id, event_id, event_seq, body_from and search.
+// question, and the event of a comment. It names no column body, and runs with the rights of its caller. The row has its
+// columns kind, id, event_id, event_seq, body_from and search. A row of kind message is a version of the comment with its
+// id, whose events can be of both kinds (TextVersionKinds).
 //
 // An issue whose log does not hold its start has its present title until an event names another one. From then on nothing
 // holds the title before it, and the words are null.
 //
-// An event holds only the start of a body of more than 32,000 UTF-16 units. Such a body stands in the comment or the
-// message until an edit or a delete replaces it, and then in the row that kept it: with n of these events after the
-// row's own, in the nth kept row from the end. While the newest kept row is still to be copied, that is the row of an
+// An event holds only the start of a body of more than 32,000 UTF-16 units. Such a body stands in the comment until an
+// edit or a delete replaces it, and then in the edition that kept it: with n of these events after the row's own, in the
+// nth kept edition from the end. While the newest edition is still to be written, that is the row of an
 // earlier body. So kept words are the row's only where they begin as its event does and make its vector, and otherwise
 // the event gives what it has.
 func TextVersionWords(row string) string {
 	return `(case ` + row + `.kind
 	    when 'issue' then ` + TextVersionWordsOf("issue", row) + `
 	    when 'ask' then ` + TextVersionWordsOf("ask", row) + `
-	    when 'comment' then ` + TextVersionWordsOf("comment", row) + `
-	    when 'message' then ` + TextVersionWordsOf("message", row) + `
+	    else ` + TextVersionWordsOf("comment", row) + `
 	  end)`
 }
 
@@ -48,31 +48,24 @@ func TextVersionWordsOf(kind, row string) string {
 	case "ask":
 		return `(select ` + AskEventWords + ` from public.events e where e.id = ` + row + `.event_id)`
 	case "comment":
-		return postVersionWords(row, commentStateTypes,
-			`select c.body from public.comments c where c.id = `+id,
-			`select public.text_edition_words(t) from public.text_editions t
-	                          where t.comment_id = `+id+` and t.correction_id is not null order by t.correction_id + 0 desc`,
-			`when `+row+`.body_from = 'blocks' then
-	                       (select public.text_edition_words(t) from public.text_editions t where t.comment_id = `+id+` and t.number = 1)`)
-	case "message":
-		return postVersionWords(row, messageStateTypes,
-			`select m.body from public.messages m where m.id = `+id,
-			`select h.body from public.post_body_history h where h.message_id = `+id+` order by h.id + 0 desc`, "")
-	}
-	panic("the keyword table has no kind " + kind)
-}
-
-func postVersionWords(row, states, present, kept, other string) string {
-	return `(select case when ` + row + `.body_from in ('event', 'cut') then said.words
+		return `(select case when ` + row + `.body_from in ('event', 'cut') then said.words
 	            else (select case when starts_with(whole.words, said.words)
 	                               and (whole.stands or public.search_vector('', public.search_text(whole.words)) = ` + row + `.search)
 	                              then whole.words else said.words end
-	                    from (select later.changes = 0 as stands, case ` + other + `
-	                       when later.changes = 0 then (` + present + `)
-	                       else (` + kept + ` offset later.changes - 1 limit 1) end as words
+	                    from (select later.changes = 0 as stands, case
+	                       when ` + row + `.body_from = 'blocks' then
+	                       (select public.text_edition_words(t) from public.text_editions t where t.comment_id = ` + id + ` and t.number = 1)
+	                       when later.changes = 0 then (select c.body from public.comments c where c.id = ` + id + `)
+	                       else (select public.text_edition_words(t) from public.text_editions t
+	                              where t.comment_id = ` + id + ` and t.correction_id is not null
+	                              order by t.correction_id + 0 desc offset later.changes - 1 limit 1) end as words
 	                       from (select count(*) as changes
-	                               from (select e.id, e.type from public.events e where e.payload->>'id' = ` + row + `.id and e.type in (` + states + `) offset 0) stated
+	                               from ((select e.id, e.type from public.events e where e.payload->>'id' = ` + row + `.id and e.type in (` + commentStateTypes + `) offset 0)
+	                                     union all
+	                                     (select e.id, e.type from public.events e where e.payload->>'id' = ` + row + `.id and e.type in (` + messageStateTypes + `) offset 0)) stated
 	                              where stated.type in ('comment.edited', 'comment.deleted', 'message.edited', 'message.deleted') and stated.id > ` + row + `.event_id) later
 	                       offset 0) whole) end
 	            from (select ` + postEventWords + ` as words from public.events e where e.id = ` + row + `.event_id offset 0) said)`
+	}
+	panic("the keyword table has no kind " + kind)
 }

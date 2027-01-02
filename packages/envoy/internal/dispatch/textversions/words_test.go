@@ -43,6 +43,11 @@ func TestEachVersionFindsItsWordsInTheirOnePlace(t *testing.T) {
 		correctPost(t, database, broker, kind, later.id, plan(7), false)
 		correctPost(t, database, broker, kind, deleted.id, "", true)
 	}
+	moved := writePost(t, database, broker, kindMessage, plan(10))
+	correctPost(t, database, broker, kindMessage, moved.id, plan(11), false)
+	toHorizon()
+	correctPost(t, database, broker, kindComment, moved.id, plan(12), false)
+	correctPost(t, database, broker, kindComment, moved.id, short, false)
 	unkept := writeComment(t, database, broker, plan(8), true)
 	reviseComment(t, database, broker, unkept.id, short)
 	editComment(t, database, broker, unkept.id, plan(9))
