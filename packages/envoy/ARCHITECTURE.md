@@ -5461,7 +5461,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A route is a row of package `api` or an operation on Huma, which a package under `dispatchops` declares and a module binds to its handler.
   A package under `dispatchops` compiles no handler and no store, so that a client can be built from the declarations alone: of `internal/dispatch/api` it imports only `apicode`, which declares the refusals that the operations share, and the rule `operations` in `checks/subject-order/depguard.yml` refuses the rest.
   Each list that is read from the routes beside serving them, such as the published document or the words of the access log, reads the composed routes, since the rows alone leave an operation out.
-  The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+  The composition refuses at start a route that two modules declare, a route with no handler, a route whose own declaration leaves its read class or its write scope undecided, and an agent's tool that calls an address which no module serves.
+  The comment of `Build` in `internal/dispatch/app/compose.go` names every reason.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 

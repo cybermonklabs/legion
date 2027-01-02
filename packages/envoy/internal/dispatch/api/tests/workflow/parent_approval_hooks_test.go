@@ -103,6 +103,7 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 		{name: "two blocks of its approved version have one id", of: "approved child", make: twice, code: apicode.DocSchema, says: []string{"version 1", "needs a distinct block ID.", askPerson}},
 		{name: "the parent's approved version comes from a newer build", of: "parent", make: newer, code: apicode.DocNewerContent, says: []string{"version 1", later}},
 		{name: "the parent's approved version is outside the schema", of: "parent", make: deep, code: apicode.DocSchema, says: []string{"version 1", outside, askPerson}},
+		{name: "two blocks of the parent's approved version have one id", of: "parent", make: twice, code: apicode.DocSchema, says: []string{"version 1", "needs a distinct block ID.", askPerson}},
 	}
 	for _, kind := range []string{"spec", "Verification"} {
 		t.Run(kind, func(t *testing.T) {
