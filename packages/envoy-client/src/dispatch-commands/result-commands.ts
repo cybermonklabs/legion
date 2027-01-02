@@ -160,7 +160,7 @@ export async function resultsCommand(
   const issue = stringArg(args, "issue");
   const at = optionalString(args, "at");
   const results = await client.issueResults(issue, at, reading.cut);
-  const checks = results.checks ?? [];
+  const { checks } = results;
   const details = {
     issue,
     checks: checks.length,
