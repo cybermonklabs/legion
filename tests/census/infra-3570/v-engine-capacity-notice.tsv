@@ -7,3 +7,4 @@ b554bc8abc12401bf5188329ec4cddcf9ad671d17693ae43d3b8c8ef85e45be5	bazel	//package
 b554bc8abc12401bf5188329ec4cddcf9ad671d17693ae43d3b8c8ef85e45be5	bazel	//packages/daemon/internal/workflow:workflow_test_shard_9	TestACancelledChildEndsItsParentsWaitOnce	-	treatment	-	-
 b554bc8abc12401bf5188329ec4cddcf9ad671d17693ae43d3b8c8ef85e45be5	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestTheManagingParentCancelsAChildWaitingInTodoAndKeepsItsAdmission	-	treatment	-	-
 b554bc8abc12401bf5188329ec4cddcf9ad671d17693ae43d3b8c8ef85e45be5	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAPassRetractedAfterTheCloseReadItRecordsNoVerifiedClose	-	treatment	-	-
+b554bc8abc12401bf5188329ec4cddcf9ad671d17693ae43d3b8c8ef85e45be5	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestManagingParentCannotParkAnUnadmittedChild	-	control	1	tests/census/infra-3570/faults/v-engine-capacity-notice/1.patch
