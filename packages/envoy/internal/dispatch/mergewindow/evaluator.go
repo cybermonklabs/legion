@@ -94,6 +94,7 @@ type Evaluator struct {
 	rulesFailures    map[string]mintFailure
 	botInputs        map[string]string
 	botJudgements    map[string]int64
+	namedApp         int64
 	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
@@ -453,7 +454,36 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
+	if p.appID == 0 && p.left > 0 {
+		var err error
+		if p.appID, err = e.readAppID(m.ctx, reads); err != nil {
+			log.Error("dispatch: merge window: read the App's id", "error", err)
+		}
+	}
 	return p, time.Time{}
+}
+
+func (e *Evaluator) readAppID(ctx context.Context, reads *publicationReadBudget) (int64, error) {
+	if reads.appID == 0 {
+		e.mu.Lock()
+		reads.appID = e.namedApp
+		e.mu.Unlock()
+	}
+	if reads.appID != 0 {
+		return reads.appID, nil
+	}
+	if err := reads.take(); err != nil {
+		return 0, err
+	}
+	id, _, err := e.GitHub.AppIdentity(ctx)
+	if err != nil {
+		return 0, err
+	}
+	reads.appID = id
+	e.mu.Lock()
+	e.namedApp = id
+	e.mu.Unlock()
+	return id, nil
 }
 
 func (e *Evaluator) readOnlyContentsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {

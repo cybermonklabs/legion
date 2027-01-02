@@ -4,8 +4,12 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -16,8 +20,16 @@ import (
 func TestTheWindowKeepsTheRunThatTheReleaseBeforePosted(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
+	t.Run("the configuration names the App", func(t *testing.T) { requireTheRunOfTheReleaseBeforeKept(t, 1) })
+	t.Run("the configuration has the client id alone", func(t *testing.T) { requireTheRunOfTheReleaseBeforeKept(t, 0) })
+}
+
+func requireTheRunOfTheReleaseBeforeKept(t *testing.T, configured int64) {
+	t.Helper()
+	t.Parallel()
 	x := newPair(t)
 	h, w := x.h, x.w
+	h.Evaluator.GitHub = h.GitHubClientWithID(configured)
 	h.Pass()
 	first := w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
 	publicationSQL(t, h, `create temp table posted on commit drop as
@@ -52,6 +64,138 @@ func TestTheWindowKeepsTheRunThatTheReleaseBeforePosted(t *testing.T) {
 	}
 	if run, _ := app("Merge order"); run != 42 {
 		t.Errorf("the window left run %d of the other check, want its run 42", run)
+	}
+}
+
+func TestARunKeepsItsAppWhereTheWriterCannotNameOne(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	h, w := x.h, x.w
+	h.Evaluator.GitHub = h.GitHubClientWithID(0)
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
+	h.Pass()
+	w.require(t, "the first run, whose answer is lost", create(x.p, "success", freeTitle(1)))
+	lost := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	stored := func(step string) {
+		t.Helper()
+		var run, app int64
+		if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, app_id from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = 'merge-window'`,
+			mergewindowtest.Repo, x.p).Scan(&run, &app); err != nil || run != lost.ID || app != 1 {
+			t.Fatalf("%s: the window holds run %d of App %d (%v), want run %d of App 1", step, run, app, err, lost.ID)
+		}
+	}
+	h.Clock.Advance(time.Minute)
+	h.Pass()
+	w.require(t, "the lost run is found")
+	stored("after the recovery")
+	if asked := h.GitHub.PublicationRequests() - h.GitHub.PublicationReads(); asked != 1 {
+		t.Errorf("the window asked GitHub %d times for the App that it is, want once for both passes", asked)
+	}
+
+	h.Evaluator = replica(h.Evaluator)
+	h.GitHub.RefuseAppRead(http.StatusBadGateway)
+	h.Issue("ACME-1", "ACME", 3, "M")
+	h.Pass()
+	if changed := w.since(); len(changed) != 1 || changed[0].Method != http.MethodPatch || changed[0].ID != lost.ID {
+		t.Fatalf("changed facts wrote %+v, want one change of run %d", changed, lost.ID)
+	}
+	stored("after a change by a process that GitHub does not name")
+}
+
+type stallAfter struct {
+	t         *testing.T
+	statement string
+	argument  any
+	armed     atomic.Bool
+}
+
+type stalls struct{}
+
+func (s *stallAfter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, s.statement) && (s.argument == nil || slices.Contains(data.Args, s.argument)) && s.armed.CompareAndSwap(true, false) {
+		return context.WithValue(ctx, stalls{}, true)
+	}
+	return ctx
+}
+
+func (s *stallAfter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(stalls{}) != nil {
+		testwait.Span(s.t, 1300*time.Millisecond, "the process has to stall for longer than the second after which the journal's lock ends a transaction")
+	}
+}
+
+// Each row stalls the window for 1.3 seconds between two statements that store what GitHub answered
+// about P. The passes after the stall post nothing that GitHub already shows at P.
+func TestAStallWhileTheWindowStoresAnAnswerPostsNothingTwice(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name, statement string
+		namesNoHead     bool
+		before          func(t *testing.T, x *pair)
+		posts           int
+	}{
+		{name: "the run of a failure while a lost success is held", statement: "insert into check_run_verdicts", posts: 1,
+			before: func(t *testing.T, x *pair) {
+				x.h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+				x.h.Settle(2, x.q, "ci-ok")
+				x.h.Pass()
+				x.w.require(t, "P's success answered 502", patch(x.q))
+				x.h.Settle(2, x.q)
+			}},
+		{name: "a refusal", statement: "update check_run_verdicts set confirmed=$3 where",
+			before: func(_ *testing.T, x *pair) {
+				x.h.GitHub.RefuseWrites(http.MethodPost, http.StatusUnprocessableEntity, 1)
+				x.h.Settle(2, x.q, "ci-ok")
+			}},
+		{name: "the run of a lost create", statement: "update check_run_post_attempts set received_run_id=$2 where", namesNoHead: true,
+			before: func(t *testing.T, x *pair) {
+				x.h.Settle(2, x.q, "ci-ok")
+				x.h.Pass()
+				x.w.require(t, "P is free", create(x.p, "success", freeTitle(1)), patch(x.q))
+				x.h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "failure", LoseResponse: true})
+				x.h.Settle(2, x.q)
+				x.h.Pass()
+				x.w.require(t, "Q holds P, and the answer is lost", create(x.p, "failure", "Held by #2"), patch(x.q))
+				x.h.Clock.Advance(time.Minute)
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newPair(t)
+			h := x.h
+			stall := &stallAfter{t: t, statement: row.statement}
+			if !row.namesNoHead {
+				stall.argument = x.p
+			}
+			h.Evaluator.Pool = storetest.TracedStore(t, h.Store, stall).Pool
+			h.Approve(2, x.q)
+			h.Pass()
+			x.w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+			row.before(t, x)
+			posted := len(h.Posted())
+			stall.armed.Store(true)
+			h.Pass()
+			if stall.armed.Load() {
+				t.Fatalf("the pass never sent %q", row.statement)
+			}
+			h.Settle(2, x.q)
+			for range 3 {
+				h.Clock.Advance(4 * time.Second)
+				h.Pass()
+			}
+			var creates []string
+			for _, post := range h.Posted()[posted:] {
+				if post.Method == http.MethodPost && post.Head == x.p {
+					creates = append(creates, post.Conclusion+" "+post.Title)
+				}
+			}
+			if len(creates) != row.posts {
+				t.Errorf("after the stall the window made the runs %q at P, want %d", creates, row.posts)
+			}
+			requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+		})
 	}
 }
 
@@ -215,7 +359,7 @@ func TestAReservationTakesTheBudgetsLockBeforeTheJournals(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(t.Context(), `delete from check_run_verdicts where false`); err != nil {
+	if _, err := holder.Exec(t.Context(), `delete from check_run_post_attempts where false`); err != nil {
 		t.Fatal(err)
 	}
 	if err := storetest.LetSitIdle(t.Context(), holder); err != nil {

@@ -384,7 +384,7 @@ var (
 		Name: "check-run-journal", Key: single(literal(CheckRunJournalKey)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The merge window's posted check runs and its attempts to post them, which this release writes in check_run_verdicts and check_run_post_attempts and the release before it in merge_window_verdicts and merge_window_post_attempts, while triggers copy each write into the other pair.",
 		Why:           "The two releases write the two pairs in different orders, and a copy locks a row of the other pair, so two writes of any two repositories' rows could wait for each other. No transaction that holds it waits for GitHub, and PostgreSQL ends one that sends nothing for a second.",
-		ReachedBy:     "A write of one of the four tables fires check_run_journal_lock before the statement locks a row.",
+		ReachedBy:     "A write of an attempt, in either table, fires check_run_journal_lock before the statement locks a row. A write of a verdict, and one that changes only an attempt's unresolved, do not: each build makes them for the merge window only on the session that holds the window's lease.",
 		KeyCapturedAt: "e6ba1a27",
 	}
 	GitHubGraphQLSlot = Row{
