@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -40,6 +41,8 @@ func TestEachGateNamesOneBranchAndOneCommit(t *testing.T) {
 	r.h.GitHub.AnswerComparisons("behind")
 	apitest.SeedExec(t, r.Database, "let the task's gates read the readiness of the repository", `
 		insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, repo)
+	apitest.SeedExec(t, r.Database, "link the pull request to its issue, so that the merge bot takes it", `
+		insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, r.Issue.Key, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number))
 	r.h.Reconcile()
 
 	lateAnswer := func(commit string) {
@@ -128,9 +131,6 @@ func TestEachGateNamesOneBranchAndOneCommit(t *testing.T) {
 		}
 		if !slices.Equal(task, want) || !slices.Equal(bot, want) {
 			t.Errorf("%s: a task is ready at %q, and the merge bot takes the readiness at %q; want both at %q", step.name, task, bot, want)
-		}
-		if t.Failed() {
-			return
 		}
 	}
 }
