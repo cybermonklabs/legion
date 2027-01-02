@@ -1,0 +1,161 @@
+name: Live proof restoration
+
+on:
+  push:
+    branches: [infra-3570/kind-restoration]
+
+permissions:
+  contents: read
+cache-mode: read
+
+env:
+  CHECK_PROOFS_DRIVER_HEAD: 7718338f200357d77719db732cfe41a0392b38fd
+  CHECK_PROOFS_MAP_HEAD: 23318d3208b18da49dc6f0d3a0b64866e016a936
+
+jobs:
+  restoration:
+    name: infra-3570/v-proof-restoration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CHECK_PROOFS_JOB_NAME: infra-3570/v-proof-restoration
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Check out the proof driver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CHECK_PROOFS_DRIVER_HEAD }}
+          path: proof-driver
+          sparse-checkout: scripts/check-proofs
+          persist-credentials: false
+      - name: Check out the case map and fault patches
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CHECK_PROOFS_MAP_HEAD }}
+          path: proof-map
+          sparse-checkout: tests/census/infra-3570
+          persist-credentials: false
+      - name: Prepare isolated proof inputs
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          [[ $(git -C proof-driver rev-parse HEAD) == "$CHECK_PROOFS_DRIVER_HEAD" ]]
+          [[ $(git -C proof-map rev-parse HEAD) == "$CHECK_PROOFS_MAP_HEAD" ]]
+          mv proof-driver proof-map "$RUNNER_TEMP/"
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          base=$(git rev-parse HEAD^)
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 -I bazel/stage-change-base.py "$base" "$snapshots" --fetch-missing-blobs
+          printf 'LEGION_BASE_SHA=%s\nLEGION_BASE_SNAPSHOTS=%s\n' "$base" "$snapshots" >> "$GITHUB_ENV"
+      - name: Compare the protected predecessor and the replacement
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/check-proofs"
+          transition=993265ea55fdd4e4e9dc48d2deb3c4519ea8817c
+          restoration=20448b014e7ec36e2654a974be35f2e9c64e844d
+          predecessor=$(git rev-parse "$transition^1")
+          [[ $predecessor == c53f728e1e21a4b3c9f3cb9f3ad7acf7b8bc2ec1 ]]
+          git merge-base --is-ancestor "$transition" "$restoration"
+          git merge-base --is-ancestor "$restoration" HEAD
+          daemon=packages/daemon/internal/daemon
+          {
+            printf 'predecessor=%s\ntransition=%s\nrestoration=%s\ntested=%s\n' "$predecessor" "$transition" "$restoration" "$GITHUB_SHA"
+            for entry in owner-steps-client task-copies left-issue-reads; do
+              stem=${entry//-/_}
+              printf '\n//scripts:%s_test\n' "$stem"
+              git grep -nF "$entry.sh" "$predecessor" -- scripts/e2e/lib/proofs.bzl
+              git grep -n '^live_daemon_proof ' "$predecessor" -- "scripts/e2e/$entry.sh"
+              git grep -nE '^(func Test|[[:space:]]+[lr]\.(check|row)\()' "$predecessor" -- "$daemon/${stem}_live_test.go"
+            done
+            printf '\nRetired daemon result polling and outbox row removal\n'
+            git show "$predecessor:scripts/e2e/docs/left-issue-reads.md" |
+              awk '/^\| `(reads-time-out|backlog|no-reader-no-row|open-check-keeps-its-read)`/ {print; count++} END {exit count != 4}'
+            git grep -nE 'api/v1/issues/|func .*noReaderNoRow|func .*openCheckKeepsItsRead' "$predecessor" -- "$daemon/left_issue_reads_live_test.go"
+            git grep -n -A8 '^delete from outbox ' HEAD -- packages/daemon/internal/store/migrations/20261228153512_github_read_rows_removed.up.sql
+            if [[ -n $(git ls-tree --name-only HEAD -- scripts/e2e/left-issue-reads.sh) ]]; then
+              echo 'The retired public entry point still exists.' >&2
+              exit 1
+            fi
+            printf '\nRestored public selections\n'
+            git grep -n -A5 '^OWNER_STEPS_CLIENT_PARTS = ' HEAD -- scripts/e2e/lib/proofs.bzl
+            git grep -n '^live_daemon_proof ' HEAD -- scripts/e2e/owner-steps-client.sh scripts/e2e/task-copies.sh
+            printf '\nCurrent workflow revision and Close request after Backlog\n'
+            git grep -nE 'func TestTheCloseReadARunner|transport outage|stale close decision|read and apply the Backlog snapshot|want only the in-flight request' HEAD -- "$daemon/task_reconcile_close_test.go"
+            printf '\nCurrent Dispatch Close authority and protected-merge checks\n'
+            git grep -nE 'func .*readClose|/api/v2/issues/.*"/close"' HEAD -- "$daemon/composed_workflows_delivery_live_test.go"
+            git grep -nE 'CLOSE_CHECK_PENDING|CLOSE_CALLER_FORBIDDEN|want one|did not verify the original issue|did not send a signed close|changed its response' HEAD -- "$daemon/composed_workflows_outside_close_live_test.go"
+            printf '%s\n' \
+              'The migration deletes the old close_read rows and removes that queue kind from the due index. The old per-read timeouts and backoff bounded that queue.' \
+              'After either a transport failure or a stale decision, the native Close test observes the later Backlog revision and requires exactly one Close request at the original revision.' \
+              'The Dispatch test observes the required check, an open issue after a pull-head result, verified closure after the exact protected-merge result, and replay of the original receipt.'
+          } | tee "$RUNNER_TEMP/check-proofs/predecessor.txt"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Execute the named tests and replay all four faults
+        env:
+          CHECK_PROOFS_BAZEL_STARTUP: --host_jvm_args=-Xmx4g
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          map="$RUNNER_TEMP/proof-map"
+          python3 -I - "$map/tests/census/infra-3570/v-proof-restoration.tsv" <<'PY'
+          import csv
+          import sys
+          from pathlib import Path
+
+          with Path(sys.argv[1]).open(newline="", encoding="utf-8") as stream:
+              rows = list(csv.DictReader(stream, delimiter="\t"))
+          daemon = "//packages/daemon/internal/daemon:"
+          close_read = "TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt"
+          required = {
+              (f"//scripts:owner_steps_client_{part}_test", "TestOwnerStepsClientLive")
+              for part in ("planned", "cancelled", "hosts", "older")
+          }
+          required.update({
+              ("//scripts:task_copies_test", "TestTaskCopiesLive"),
+              (daemon + "composed_outside_verified_close_test", "TestComposedWorkflowsLive/outside-verified-close"),
+              (daemon + "daemon_close_read_test", close_read + "/transport_outage"),
+              (daemon + "daemon_close_read_test", close_read + "/stale_close_decision"),
+          })
+          required.update(
+              ("//scripts:proof_selection_test", "proof_selection_test.ProofSelectionTest." + test)
+              for test in (
+                  "test_every_bazel_string_names_a_test",
+                  "test_every_live_test_is_selected_or_unrun",
+                  "test_every_live_daemon_proof_names_a_live_test",
+              )
+          )
+          observed, controls = set(), set()
+          for row in rows:
+              if row["role"] == "treatment":
+                  observed.add((row["target"], row["test"]))
+                  observed.update(
+                      (row["target"], row["test"] + "/" + child.strip())
+                      for child in row["subtests"].split(",") if child.strip() not in ("", "-")
+                  )
+              if row["role"] == "control":
+                  controls.add(row["fault_id"])
+          missing = sorted(required - observed)
+          if missing or controls != {"1", "2", "3", "4"}:
+              sys.exit(f"Incomplete restoration census. Missing treatments: {missing}. Faults: {sorted(controls)}.")
+          PY
+          export CHECK_PROOFS_BAZEL_FLAGS='--local_test_jobs=1'
+          CHECK_PROOFS_BAZEL_FLAGS+=" --repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA --repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS"
+          exec python3 -I -u "$RUNNER_TEMP/proof-driver/scripts/check-proofs/check_proofs.py" run v-proof-restoration \
+            --map "$map/tests/census/infra-3570" --patch-root "$map" --out "$RUNNER_TEMP/check-proofs"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: proof-restoration-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/check-proofs/
+          if-no-files-found: error
+          retention-days: 14
