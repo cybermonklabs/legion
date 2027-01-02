@@ -59,7 +59,6 @@ type wake struct {
 	asked         bool
 	paid          bool
 	ran           bool
-	park          *podHold
 	// taskStart marks the wake of a task process start the pacing held (paceTaskStart): its turn asks the
 	// roster to start the process (Deps.TaskStartDue), since the roster's pass owns the start.
 	taskStart bool
@@ -430,7 +429,7 @@ func (w WakeWait) turnLate(let wakepace.Let) time.Duration {
 }
 
 func (m *Machine) dropWakeFor(ev Event) *wake {
-	if m.wake == nil || m.wake.park != nil || m.wake.taskStart || m.claim.Locator != nil || !dropsWaitingWake(ev) {
+	if m.wake == nil || m.wake.taskStart || m.claim.Locator != nil || !dropsWaitingWake(ev) {
 		return nil
 	}
 	dropped := m.wake

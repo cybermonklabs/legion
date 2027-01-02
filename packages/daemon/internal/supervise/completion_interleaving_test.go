@@ -114,26 +114,6 @@ func TestRepairKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 	}
 }
 
-func TestAnOrdinaryUpdateCannotEraseACommittedRetirement(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name        string
-		repairFails bool
-	}{{"repair still fails", true}, {"repair lands first", false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, completion := owedCompletedAssignment(t)
-			commitOwedRetirement(t, h, completion)
-			if !tc.repairFails {
-				h.store.fail("RetireDelivery", nil)
-			}
-			h.openUpdate(testRound, testReasons)
-			if got := h.store.load(h.token).CompletedPhase; got != completion {
-				t.Fatalf("the non-invalidating update changed %+v to %+v", completion, got)
-			}
-		})
-	}
-}
-
 func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
 	t.Parallel()
 	h, completed := owedCompletedAssignment(t)

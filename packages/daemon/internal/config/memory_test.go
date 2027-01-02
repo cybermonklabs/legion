@@ -10,10 +10,6 @@ func memoryFile(block, extra string) string {
 	return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {memory: "+block+"}\n", 1) + extra
 }
 
-func kubernetesMemoryFile(block string) string {
-	return strings.Replace(kubernetesFile, "  LEGSMOKE: {}\n", "  LEGSMOKE: {memory: "+block+"}\n", 1) + rolePod
-}
-
 func TestProjectMemoryCarriesTheModeTheOverlaysAndTheInstructions(t *testing.T) {
 	for _, tc := range []struct {
 		name, block string
@@ -103,32 +99,6 @@ func TestProjectMemoryRefusals(t *testing.T) {
 	}
 }
 
-func TestProjectMemoryUnderKubernetesMustBeInTheOperatorsMounts(t *testing.T) {
-	for _, tc := range []struct{ name, files, want string }{
-		{"the operator's own sub_path mount", "[/etc/legion-operator/overlay.yml]", ""},
-		{"an item the directory mount projects", "[/etc/legion-route/roles/fallback.yml]", ""},
-		{"a file under a whole secret", "[/etc/legion-creds/anything.yml]", ""},
-		{"a file no mount holds", "[/etc/legion-operator/memory.yml]",
-			"projects.LEGSMOKE.memory.config_files entry /etc/legion-operator/memory.yml is under no runtime.kubernetes.pod.volume_mounts mount_path: a role's pod and the image probe's see only the image and the operator's mounts, so mount the ConfigMap that holds it there"},
-		{"the directory mount itself", "[/etc/legion-route]",
-			"projects.LEGSMOKE.memory.config_files entry /etc/legion-route is the mount_path of volume operator-route, which mounts as a directory: name a file in it, or mount the file with sub_path"},
-		{"a key the projection leaves out", "[/etc/legion-route/memory.yml]",
-			"projects.LEGSMOKE.memory.config_files entry /etc/legion-route/memory.yml is not among the items volume operator-route projects at /etc/legion-route (overlay.yml, roles/fallback.yml): add an item with path memory.yml"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesMemoryFile("{mode: on, config_files: "+tc.files+"}")), noEnv)
-			switch {
-			case tc.want == "" && err != nil:
-				t.Fatalf("LoadForValidation: %v", err)
-			case tc.want == "" && len(cfg.Projects["LEGSMOKE"].Memory.ConfigFiles) != 1:
-				t.Fatalf("Memory.ConfigFiles = %v, want the project's one file", cfg.Projects["LEGSMOKE"].Memory.ConfigFiles)
-			case tc.want != "" && (err == nil || err.Error() != tc.want):
-				t.Fatalf("LoadForValidation error = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
 func TestProjectMemoryOffKeepsThePathsItIsGivenAndIsHeldToThem(t *testing.T) {
 	block := "{mode: off, config_files: [/etc/legion-operator/memory.yml], instructions: /etc/legion-operator/memory.md}"
 	cfg, err := Load(writeConfigFile(t, memoryFile(block, "")), noEnv)
@@ -150,9 +120,4 @@ func TestProjectMemoryOffKeepsThePathsItIsGivenAndIsHeldToThem(t *testing.T) {
 		t.Fatalf("Load of an off block naming overlays beside a Claude role = %v, want %q", err, wantErr)
 	}
 
-	_, err = LoadForValidation(writeConfigFile(t, kubernetesMemoryFile("{mode: off, config_files: [/etc/legion-operator/memory.yml]}")), noEnv)
-	wantErr = "projects.LEGSMOKE.memory.config_files entry /etc/legion-operator/memory.yml is under no runtime.kubernetes.pod.volume_mounts mount_path: a role's pod and the image probe's see only the image and the operator's mounts, so mount the ConfigMap that holds it there"
-	if err == nil || err.Error() != wantErr {
-		t.Fatalf("LoadForValidation of an off block outside every mount = %v, want %q", err, wantErr)
-	}
 }

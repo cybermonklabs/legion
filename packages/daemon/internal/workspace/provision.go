@@ -330,13 +330,6 @@ func CloneRoot(stateDir string) string {
 
 func WorkspaceRoot(stateDir string) string { return filepath.Join(stateDir, "workspaces") }
 
-const (
-	VirtualRoot     = "/vws/workspaces"
-	VirtualStateDir = "/legion"
-)
-
-var virtualRoot, virtualStateDir = VirtualRoot, VirtualStateDir
-
 func Location(stateDir string, repository ghrepo.Repository, issue string) (Workspace, error) {
 	return LocationIn(WorkspaceRoot(stateDir), stateDir, repository, issue)
 }
@@ -383,11 +376,8 @@ func stateDirOf(dir string) string {
 }
 
 func locationOf(dir string) (Workspace, error) {
-	root, stateDir := filepath.Dir(filepath.Dir(filepath.Dir(dir))), virtualStateDir
-	if root != virtualRoot {
-		stateDir = stateDirOf(dir)
-		root = WorkspaceRoot(stateDir)
-	}
+	stateDir := stateDirOf(dir)
+	root := WorkspaceRoot(stateDir)
 	owner, name := filepath.Base(filepath.Dir(filepath.Dir(dir))), filepath.Base(filepath.Dir(dir))
 	repository, err := ghrepo.Parse("workspace repository", owner+"/"+name)
 	if err != nil {
@@ -822,7 +812,7 @@ func registerTaskAt(ctx context.Context, run Runner, task Workspace, revision st
 			return err
 		}
 	}
-	return registerWorkspace(ctx, run, task, revision, nil)
+	return registerWorkspace(ctx, run, task, revision)
 }
 
 func importTaskCommits(ctx context.Context, run Runner, clone string) error {

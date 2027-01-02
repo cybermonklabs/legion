@@ -125,8 +125,6 @@ func (c Config) validateActor() error {
 		return nil
 	}
 	switch {
-	case c.Pool:
-		return errors.New("launcher: an actor's launcher is no warm pod's: no --" + PoolFlag)
 	case c.RolesDir == "":
 		return errors.New("launcher: an actor's launcher runs the roles-dir form: it needs --roles-dir")
 	case len(c.Roles) != 0:

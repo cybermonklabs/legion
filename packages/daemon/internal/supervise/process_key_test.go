@@ -2,8 +2,6 @@ package supervise
 
 import (
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // The daemon takes a request by the key of the agent's process, so a key names nobody once that process
@@ -11,7 +9,6 @@ import (
 func TestTheKeyOfAnAgentsProcessEndsWithIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.rt.ScriptSpawn(fake.SpawnResult{Locator: podProcess("pod-1", 1)})
 	h.launch()
 	if key := h.m.ProcessKey(); key != "" {
 		t.Fatalf("a process that said nothing yet has the key %q, want none", key)
@@ -22,7 +19,6 @@ func TestTheKeyOfAnAgentsProcessEndsWithIt(t *testing.T) {
 	}
 	h.register()
 	h.ready()
-	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess("pod-1", 2)})
 	h.dies()
 	h.wantState(StateLaunching)
 	if key := h.m.ProcessKey(); key != "" {

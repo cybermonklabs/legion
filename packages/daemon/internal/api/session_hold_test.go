@@ -1,11 +1,8 @@
 package api
 
 import (
-	"context"
-	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -45,7 +42,7 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 			},
 		},
 		{
-			name:        "two claims in one issue pod, the second reporting the first's id",
+			name:        "two claims of one issue, the second reporting the first's id",
 			holderIssue: "LEGION-901",
 			leave: func(h *harness, holder claim.Token, _ claim.RegisterResponse) {
 				h.wantRecords(holder, supervise.StateReady, "ses_holder")
@@ -53,7 +50,7 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, broker := sessionHoldHarness(t)
+			h := sessionHoldHarness(t)
 			holder, holderBoot := h.podRole(tc.holderIssue, claim.RoleImplementer, 1)
 			registered := h.registered(holderBoot, "ses_holder")
 			h.readyAt(holder, "ses_holder", registered)
@@ -61,28 +58,22 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 			settled(h, holder)
 
 			taker, takerBoot := h.podRole("LEGION-901", claim.RoleTester, 1)
-			h.wantSessionRefused(broker, taker, takerBoot, "ses_holder", holder)
-			if enrolled := broker.enrolledAs(holder); len(enrolled) != 1 || enrolled[0] != "ses_holder" {
-				t.Errorf("the holder was enrolled as %v, want once as ses_holder", enrolled)
-			}
+			h.wantSessionRefused(taker, takerBoot, "ses_holder", holder)
 		})
 	}
 
 	t.Run("a fresh id, admitted for the first claim that reports it and then refused to a second", func(t *testing.T) {
-		h, broker := sessionHoldHarness(t)
+		h := sessionHoldHarness(t)
 		first, firstBoot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
 		h.registered(firstBoot, "ses_new")
 		h.wantRecords(first, supervise.StateRegistered, "ses_new")
-		if got := broker.enrolledAs(first); len(got) != 1 || got[0] != "ses_new" {
-			t.Errorf("the first claim was enrolled as %v, want once as ses_new", got)
-		}
 
 		second, secondBoot := h.podRole("LEGION-901", claim.RoleTester, 1)
-		h.wantSessionRefused(broker, second, secondBoot, "ses_new", first)
+		h.wantSessionRefused(second, secondBoot, "ses_new", first)
 	})
 
 	t.Run("this claim's own earlier id, after a new session, is admitted", func(t *testing.T) {
-		h, broker := sessionHoldHarness(t)
+		h := sessionHoldHarness(t)
 		owner, boot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
 		h.readyAt(owner, "ses_first", h.registered(boot, "ses_first"))
 
@@ -92,13 +83,10 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 		boot = h.freshSession(owner, 3)
 		h.registered(boot, "ses_first")
 		h.wantRecords(owner, supervise.StateRegistered, "ses_first")
-		if got := broker.enrolledAs(owner); strings.Join(got, ",") != "ses_first,ses_second,ses_first" {
-			t.Errorf("the claim was enrolled as %v, want ses_first, ses_second, then ses_first again", got)
-		}
 	})
 
 	t.Run("a relaunch registers this claim's own id again", func(t *testing.T) {
-		h, broker := sessionHoldHarness(t)
+		h := sessionHoldHarness(t)
 		owner, boot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
 		registered := h.registered(boot, "ses_own")
 		h.readyAt(owner, "ses_own", registered)
@@ -110,15 +98,12 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 		if again.ClaimToken != owner || again.Generation != registered.Generation+1 {
 			t.Fatalf("the relaunch registered as %+v, want %s at generation %d", again, owner, registered.Generation+1)
 		}
-		if got := broker.enrolledAs(owner); strings.Join(got, ",") != "ses_own,ses_own" {
-			t.Errorf("the claim was enrolled as %v, want twice as ses_own, once per process", got)
-		}
 	})
 }
 
-func (h *harness) wantSessionRefused(broker *enrollmentRecorder, token claim.Token, boot, session string, holder claim.Token) {
+func (h *harness) wantSessionRefused(token claim.Token, boot, session string, holder claim.Token) {
 	h.t.Helper()
-	before, calls := h.stored(token), broker.calls()
+	before := h.stored(token)
 	recorder := h.register(boot, session)
 	if recorder.Code != http.StatusConflict {
 		h.t.Errorf("%s registering %s, which %s recorded first, = %d, want 409; body %s", token, session, holder, recorder.Code, recorder.Body)
@@ -134,12 +119,6 @@ func (h *harness) wantSessionRefused(broker *enrollmentRecorder, token claim.Tok
 	if got.State != before.State || got.Session != "" || got.SessionFile != "" || len(got.CapabilityHash) != 0 {
 		h.t.Errorf("the refused claim is %s recording session %q, file %q and a capability %t; want it %s with none of them",
 			got.State, got.Session, got.SessionFile, len(got.CapabilityHash) != 0, before.State)
-	}
-	if enrolled := broker.enrolledAs(token); len(enrolled) != 0 {
-		h.t.Errorf("the refused claim %s was enrolled with the broker as %v, want no enrollment", token, enrolled)
-	}
-	if got := broker.calls(); got != calls {
-		h.t.Errorf("the broker received %d calls from the refused registration, want none", got-calls)
 	}
 }
 
@@ -169,12 +148,9 @@ func (h *harness) freshSession(token claim.Token, generation uint64) string {
 	return h.bootToken(token)
 }
 
-func sessionHoldHarness(t *testing.T) (*harness, *enrollmentRecorder) {
+func sessionHoldHarness(t *testing.T) *harness {
 	t.Helper()
-	h := newHarness(t)
-	broker := &enrollmentRecorder{}
-	h.supervisor.deps.Secrets = broker
-	return h, broker
+	return newHarness(t)
 }
 
 func (h *harness) podRole(issue string, role claim.Role, generation uint64) (claim.Token, string) {
@@ -208,81 +184,4 @@ func podLocator(token claim.Token, podUID string, generation uint64) runtime.Loc
 			Namespace: "legion", Name: "legion-" + podUID, PodUID: podUID, Container: runtime.IssuePodContainer, Generation: generation,
 		},
 	}
-}
-
-type enrollmentRecorder struct {
-	mu          sync.Mutex
-	enrollments []supervise.PodEnrollment
-	revocations int
-	carried     map[string][]supervise.CarriedEnrollment
-	carriedErr  error
-	asked       int
-}
-
-func (e *enrollmentRecorder) Enroll(_ context.Context, p supervise.PodEnrollment) (string, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.enrollments = append(e.enrollments, p)
-	return fmt.Sprintf("enr-%d", len(e.enrollments)), nil
-}
-
-func (e *enrollmentRecorder) Revoke(context.Context, string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.revocations++
-	return nil
-}
-
-func (e *enrollmentRecorder) Carried(_ context.Context, sessionIDs []string) ([]supervise.CarriedEnrollment, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.asked++
-	if e.carriedErr != nil {
-		return nil, e.carriedErr
-	}
-	answer := []supervise.CarriedEnrollment{}
-	for _, id := range sessionIDs {
-		answer = append(answer, e.carried[id]...)
-	}
-	return answer, nil
-}
-
-func (e *enrollmentRecorder) carry(c supervise.CarriedEnrollment) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.carried == nil {
-		e.carried = map[string][]supervise.CarriedEnrollment{}
-	}
-	e.carried[c.SessionID] = append(e.carried[c.SessionID], c)
-}
-
-func (e *enrollmentRecorder) failCarried(err error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.carriedErr = err
-}
-
-func (e *enrollmentRecorder) endCarry(sessionID string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	delete(e.carried, sessionID)
-}
-
-func (e *enrollmentRecorder) calls() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return len(e.enrollments) + e.revocations + e.asked
-}
-
-func (e *enrollmentRecorder) enrolledAs(token claim.Token) []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	agent, _ := token.Slot()
-	var sessions []string
-	for _, p := range e.enrollments {
-		if cut := strings.LastIndex(p.Slot, "-g"); cut >= 0 && p.Slot[:cut] == string(agent) {
-			sessions = append(sessions, p.Session)
-		}
-	}
-	return sessions
 }

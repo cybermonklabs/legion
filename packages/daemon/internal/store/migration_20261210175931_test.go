@@ -53,15 +53,14 @@ func TestTheClaimPodSessionRegisteredWayBackLeavesTheStoreAsBeforeTheMigration(t
 	if got := rowsAsText(t, store, markerQuery); !reflect.DeepEqual(got, []string{existingToken + "=<null>"}) {
 		t.Fatalf("pre-migration claim after migration = %v, want NULL", got)
 	}
-	if read := onlyClaim(t, store); read.PodSessionRegistered != "" {
-		t.Fatalf("pre-migration claim read back PodSessionRegistered=%q, want empty", read.PodSessionRegistered)
-	}
 
 	const writtenToken = "legion-LEGION-209-implementer"
-	written := tmuxClaim(writtenToken)
-	written.PodSessionRegistered = "pod-uid-9/1"
-	if _, err := store.PutClaim(ctx, written); err != nil {
-		t.Fatalf("put claim with registration marker: %v", err)
+	if _, err := store.PutClaim(ctx, tmuxClaim(writtenToken)); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	// No release writes the marker now; an older one wrote it as this statement does.
+	if _, err := store.Pool().Exec(ctx, `update claims set agent_secrets_registered_incarnation = 'pod-uid-9/1' where token = $1`, writtenToken); err != nil {
+		t.Fatalf("write the registration marker: %v", err)
 	}
 	if got := rowsAsText(t, store, markerQuery); !reflect.DeepEqual(got, []string{
 		existingToken + "=<null>",

@@ -135,7 +135,6 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
-	want.PodSessionRegistered = want.Locator.Incarnation
 	want.Pending = &supervise.Delivery{
 		ID:          "delivery-1",
 		Task:        "implement the plan",
@@ -1200,94 +1199,6 @@ func TestWhatAClaimsDeathWasChargedRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-func TestTheRoundAClaimLeftRoundTrips(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := migratedStore(t)
-	want := tmuxClaim("legion-LEGION-209-leftaround")
-	want.UpdateRound = supervise.PodRound("9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22")
-	want.UpdateLeftRound = want.UpdateRound
-	if _, err := store.PutClaim(ctx, want); err != nil {
-		t.Fatalf("put claim: %v", err)
-	}
-	sameClaim(t, onlyClaim(t, store), want)
-
-	want.UpdateRound = ""
-	want.UpdateLeftRound = ""
-	if _, err := store.PutClaim(ctx, want); err != nil {
-		t.Fatalf("put claim again: %v", err)
-	}
-	sameClaim(t, onlyClaim(t, store), want)
-}
-
-func TestTheRepositoryARoundsPodWasBuiltFromRoundTrips(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := migratedStore(t)
-	want := tmuxClaim("legion-LEGION-209-repositoryround")
-	want.UpdateRound = supervise.PodRound("9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22")
-	want.UpdateRepository = ghrepo.MustParse("acme/widgets")
-	if _, err := store.PutClaim(ctx, want); err != nil {
-		t.Fatalf("put claim: %v", err)
-	}
-	sameClaim(t, onlyClaim(t, store), want)
-
-	want.UpdateRound, want.UpdateRepository = "", ghrepo.Repository{}
-	if _, err := store.PutClaim(ctx, want); err != nil {
-		t.Fatalf("put claim again: %v", err)
-	}
-	sameClaim(t, onlyClaim(t, store), want)
-}
-
-func TestClaimsReadARoundsRepositoryForTheRoundItWasWrittenWithAlone(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := migratedStore(t)
-	want := tmuxClaim("legion-LEGION-209-earlierround")
-	want.UpdateRound = supervise.PodRound("9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22")
-	want.UpdateRepository = ghrepo.MustParse("acme/widgets")
-	if _, err := store.PutClaim(ctx, want); err != nil {
-		t.Fatalf("put claim: %v", err)
-	}
-	const next = "pod:4b8e1d60-3c92-4f7a-ae15-8d0c2b5f6a34"
-	if _, err := store.pool.Exec(ctx, `update claims set update_round = $2, update_reasons = 'image' where token = $1`,
-		string(want.Token), next); err != nil {
-		t.Fatalf("write the next round as the earlier release writes it: %v", err)
-	}
-
-	got := onlyClaim(t, store)
-	if got.UpdateRound != next || !got.UpdateRepository.IsZero() {
-		t.Fatalf("the claim reads round %q with the repository %q, want %q with none",
-			got.UpdateRound, got.UpdateRepository, next)
-	}
-}
-
-func TestClaimsRefusesAStoredRoundRepositoryThatIsNoRepository(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := migratedStore(t)
-	stored := tmuxClaim("legion-LEGION-209-badrepository")
-	stored.UpdateRound = supervise.PodRound("9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22")
-	stored.UpdateRepository = ghrepo.MustParse("acme/widgets")
-	if _, err := store.PutClaim(ctx, stored); err != nil {
-		t.Fatalf("put claim: %v", err)
-	}
-	if _, err := store.pool.Exec(ctx, `update claims set update_repository = 'acme widgets' where token = $1`,
-		string(stored.Token)); err != nil {
-		t.Fatalf("write a repository with no slash: %v", err)
-	}
-
-	_, err := everyStoredClaim(ctx, store)
-	if err == nil {
-		t.Fatal("claims loaded a round's repository that is no repository")
-	}
-	for _, want := range []string{"legion-LEGION-209-badrepository", "acme widgets"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("refusal does not name %q: %v", want, err)
-		}
-	}
-}
-
 func TestTheRepositoryAClaimsProcessWorksRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1594,74 +1505,6 @@ func TestPutClaimAndDeliveryWritesBothOrNeither(t *testing.T) {
 	if stored.State != supervise.StateIdle || stored.Pending != nil {
 		t.Fatalf("claim read back = %s with pending %+v, want the idle row it was, unchanged",
 			stored.State, stored.Pending)
-	}
-}
-
-func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
-	t.Parallel()
-	s := migratedStore(t)
-	ctx := context.Background()
-	c := supervise.Claim{
-		Token: "legion-legion-legion-209-implementer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
-		Role: claim.RoleImplementer, Generation: 3, State: supervise.StateRegistered,
-		Locator: &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: "legion-legion-legion-209-implementer", Incarnation: "pod-uid-3/3",
-			Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: "pod-uid-3", Container: "roles", Generation: 3}},
-		Enrollment: &supervise.Enrollment{ID: "enr-1", Incarnation: "pod-uid-3/3"},
-	}
-	if _, err := s.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	claims, err := everyStoredClaim(ctx, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(claims) != 1 || claims[0].Enrollment == nil || *claims[0].Enrollment != *c.Enrollment {
-		t.Fatalf("read back %+v", claims)
-	}
-	c.Enrollment = nil
-	if _, err := s.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	claims, _ = everyStoredClaim(ctx, s)
-	if claims[0].Enrollment != nil {
-		t.Fatalf("a cleared enrollment read back as %+v", claims[0].Enrollment)
-	}
-}
-
-func TestAClaimsPodSessionRegistrationRoundTripsIndependentlyOfEnrollment(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := migratedStore(t)
-	c := tmuxClaim("legion-LEGION-209-implementer")
-	for _, marker := range []string{"", c.Locator.Incarnation, "an-older-incarnation", ""} {
-		c.PodSessionRegistered = marker
-		c.Enrollment = &supervise.Enrollment{ID: "enr-1", Incarnation: c.Locator.Incarnation}
-		if _, err := s.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
-		sameClaim(t, onlyClaim(t, s), c)
-		supervise.ClearEnrollment(&c)
-		if _, err := s.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
-		sameClaim(t, onlyClaim(t, s), c)
-		var stored *string
-		if err := s.pool.QueryRow(ctx, `select agent_secrets_registered_incarnation from claims where token = $1`, string(c.Token)).Scan(&stored); err != nil {
-			t.Fatal(err)
-		}
-		if marker == "" && stored != nil || marker != "" && (stored == nil || *stored != marker) {
-			t.Fatalf("marker %q stored as %v, want empty as NULL and nonempty unchanged", marker, stored)
-		}
-	}
-}
-
-func TestAnEnrollmentWithoutAnIncarnationIsRefusedByTheSchema(t *testing.T) {
-	t.Parallel()
-	s := migratedStore(t)
-	c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
-		Role: claim.RoleTester, State: supervise.StateQueued, Enrollment: &supervise.Enrollment{ID: "enr-1"}}
-	if _, err := s.PutClaim(context.Background(), c); err == nil {
-		t.Fatal("an enrollment naming no incarnation was stored")
 	}
 }
 

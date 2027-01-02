@@ -15,7 +15,7 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 	const holderFile = "/sessions/ses_holder.jsonl"
 
 	t.Run("a registration naming another claim's session file", func(t *testing.T) {
-		h, broker := sessionHoldHarness(t)
+		h := sessionHoldHarness(t)
 		holder, holderBoot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
 		h.readyAt(holder, "ses_holder", h.registered(holderBoot, "ses_holder"))
 		if got := h.stored(holder).SessionFile; got != holderFile {
@@ -23,7 +23,7 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		}
 
 		taker, takerBoot := h.podRole("LEGION-901", claim.RoleTester, 1)
-		before, calls := h.stored(taker), broker.calls()
+		before := h.stored(taker)
 		recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 			BootToken: takerBoot, SessionID: "ses_fresh", OmpSessionFile: holderFile,
 			AgentID: "agent-ses_fresh", PluginContract: DaemonAPIVersion(),
@@ -37,13 +37,10 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		if got := h.stored(taker); got.SessionFile == holderFile || got.Session != before.Session {
 			t.Errorf("the refused claim records session %q and file %q; want neither the fresh id nor %s's file", got.Session, got.SessionFile, holder)
 		}
-		if got := broker.calls(); got != calls {
-			t.Errorf("the broker received %d calls from the refused registration, want none", got-calls)
-		}
 	})
 
 	t.Run("a relaunch resuming another claim's session file", func(t *testing.T) {
-		h, _ := sessionHoldHarness(t)
+		h := sessionHoldHarness(t)
 		holder, holderBoot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
 		h.readyAt(holder, "ses_holder", h.registered(holderBoot, "ses_holder"))
 

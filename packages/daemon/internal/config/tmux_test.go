@@ -21,8 +21,8 @@ func TestTheTmuxBlockSettlesPaneVariablesAndOverlays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadForValidation: %v", err)
 	}
-	if cfg.Runtime.Name != "tmux" || cfg.Runtime.Kubernetes != nil {
-		t.Fatalf("Runtime = %+v, want tmux with no kubernetes block", cfg.Runtime)
+	if cfg.Runtime.Name != "tmux" {
+		t.Fatalf("Runtime = %+v, want tmux", cfg.Runtime)
 	}
 	want := &Tmux{
 		PaneEnv:       map[string]string{"ELAN_HOME": "/opt/elan", "DISPATCH_PUBLIC_URL": "https://dispatch.example", "LEDGER_DSN_FILE": "/etc/legion-ledger/dsn"},
@@ -55,32 +55,12 @@ func TestTheTmuxRuntimeWithoutABlockAddsNothing(t *testing.T) {
 	}
 }
 
-func TestTheTmuxBlockTakesOverKubernetesOnlyWhenTheKeySaysSo(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"runtime: {tmux: {take_over: kubernetes}}\n"), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	if cfg.Runtime.Tmux == nil || cfg.Runtime.Tmux.TakeOver != TakeOverKubernetes {
-		t.Fatalf("Runtime.Tmux = %+v, want take_over kubernetes", cfg.Runtime.Tmux)
-	}
-	cfg, err = LoadForValidation(writeConfigFile(t, minimalFile+"runtime: {tmux: {pane_env: {ELAN_HOME: /opt/elan}}}\n"), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	if cfg.Runtime.Tmux == nil || cfg.Runtime.Tmux.TakeOver != "" {
-		t.Fatalf("Runtime.Tmux = %+v, want no take_over", cfg.Runtime.Tmux)
-	}
-}
-
 func TestTheTmuxBlockRefusesWhatTheRuntimeOwnsOrWhatHoldsAPassword(t *testing.T) {
 	const password = "hunter2-load"
 	const credentialName = "madeUp_pane_credential_0123456789"
 	for _, tc := range []struct {
 		name, body, want string
 	}{
-		{"take_over naming another runtime", "runtime: {tmux: {take_over: tmux}}\n",
-			`runtime.tmux.take_over is "tmux": the one runtime whose claims the tmux runtime takes over is kubernetes`},
-		{"take_over not a string", "runtime: {tmux: {take_over: [kubernetes]}}\n", "runtime.tmux.take_over must be a string"},
 		{"Oh My Pi's session store", "runtime: {tmux: {pane_env: {OMP_SESSION_STORAGE: sql}}}\n",
 			"runtime.tmux.pane_env entry 1: it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"},
 		{"Oh My Pi's session database", "runtime: {tmux: {pane_env: {OMP_SESSION_SQL_DSN_FILE: /etc/acme/dsn}}}\n",
@@ -146,7 +126,7 @@ func TestRuntimeTmuxSettlesTheSessionStore(t *testing.T) {
 			if want != "" && !filepath.IsAbs(want) {
 				want = filepath.Join(filepath.Dir(path), want)
 			}
-			if cfg.Runtime.Name != "tmux" || cfg.Runtime.Kubernetes != nil || cfg.Runtime.Tmux.SessionDSN() != want {
+			if cfg.Runtime.Name != "tmux" || cfg.Runtime.Tmux.SessionDSN() != want {
 				t.Errorf("Runtime = %+v, want tmux with session_dsn_file %q", cfg.Runtime, want)
 			}
 			if cfg.Runtime.Tmux.SessionStore() != tc.store {

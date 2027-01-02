@@ -5,7 +5,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -83,20 +82,6 @@ func (s *stopRefusingStore) PutClaimStep(ctx context.Context, token claim.Token,
 		return false, err
 	}
 	return s.memStore.PutClaimStep(ctx, token, step)
-}
-
-func (s *stopRefusingStore) HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	return s.memStore.HoldPodReplacement(ctx, token, round, opened, hold)
-}
-
-func (s *stopRefusingStore) ReleasePodReplacement(ctx context.Context, token claim.Token, hold PodReplacementHold) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return s.memStore.ReleasePodReplacement(ctx, token, hold)
 }
 
 func (s *stopRefusingStore) HoldSessions(ctx context.Context, project string, token claim.Token, holds []Hold) ([]claim.Token, error) {
@@ -233,7 +218,7 @@ func (s staleTurn) turnEnd() StreamTurnEnd {
 // the turn's end owes work the stale process cannot take.
 func staleClaimInATurn(t *testing.T, numbered bool) staleTurn {
 	t.Helper()
-	h := updateHarness(t, podUpdateContract-1)
+	h := pluginHarness(t, podUpdateContract-1)
 	store := &stopRefusingStore{memStore: h.store, stop: h.shutdown}
 	refused := &refusedCalls{}
 	rt := stopRefusingRuntime{Runtime: h.rt, refused: refused}

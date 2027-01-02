@@ -26,7 +26,6 @@ func listDaemon(t *testing.T, paged bool, claims []api.OperatorClaim) (port stri
 	t.Helper()
 	var mu sync.Mutex
 	var seen []string
-	rounds := &api.PodUpdateRounds{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		seen = append(seen, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
@@ -34,7 +33,7 @@ func listDaemon(t *testing.T, paged bool, claims []api.OperatorClaim) (port stri
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == claimsRoute:
-			answer := api.OperatorClaims{Claims: claims, PodUpdateRounds: rounds}
+			answer := api.OperatorClaims{Claims: claims}
 			if paged {
 				query := r.URL.Query()
 				limit, err := strconv.Atoi(query.Get("limit"))
@@ -110,8 +109,8 @@ func TestClaimsListPagesToTheEnd(t *testing.T) {
 		}
 		if len(extra) > 0 {
 			var answer api.OperatorClaims
-			if err := json.Unmarshal([]byte(paged), &answer); err != nil || len(answer.Claims) != len(pagedClaims) || answer.Next != "" || answer.PodUpdateRounds == nil {
-				t.Errorf("list --json wrote %q (%v), want the whole answer: three claims, the sweep's record and no next", paged, err)
+			if err := json.Unmarshal([]byte(paged), &answer); err != nil || len(answer.Claims) != len(pagedClaims) || answer.Next != "" {
+				t.Errorf("list --json wrote %q (%v), want the whole answer: three claims and no next", paged, err)
 			}
 		}
 	}

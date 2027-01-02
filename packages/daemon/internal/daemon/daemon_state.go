@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
-	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -101,7 +100,6 @@ type source struct {
 	p0Bound         *int
 	startedAt       time.Time
 	now             func() time.Time
-	secretsLogin    *cipher.Client
 	dispatchSession string
 	deployment      func() capabilities.Deployment
 	reports         func() map[claim.Token]capabilities.Report
@@ -133,7 +131,6 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		p0Bound:         cfg.AdmissionP0Bound,
 		startedAt:       startedAt,
 		now:             p.clock.Now,
-		secretsLogin:    p.secretsLogin,
 		deployment:      s.deployment,
 		reports:         s.capabilityReports,
 		wakes:           s.waitingWakes,
@@ -243,9 +240,6 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	state.ControllerLocator = api.ControllerLocatorOf(s.runtime, controller)
-	if s.secretsLogin != nil {
-		state.AgentSecretsLogin = &api.AgentSecretsLoginView{State: s.secretsLogin.LoginStatus().State}
-	}
 	state.Capabilities = api.CapabilityStatesOf(s.deployment().Report())
 	if s.repositories != nil {
 		issues, err := s.records.LiveIssues(ctx, tx, s.project)

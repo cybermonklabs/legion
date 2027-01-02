@@ -56,10 +56,6 @@ func newControllersDaemon(t *testing.T, done bool) (*operatorDaemon, string) {
 		opts.State, opts.StateTransactions = pauseState{store: st, now: time.Now}, st.Pool()
 		opts.AgentRun = func(legionclaim.Token, uint64) bool { return true }
 		opts.AgentOrders = cliOrders{done: done}
-		opts.DeleteIssuePod = func(_ context.Context, issue, _ string) (string, error) { return "pod-of-" + issue, nil }
-		opts.RequestPodUpdate = func(context.Context, string) (api.PodUpdateResponse, error) {
-			return api.PodUpdateResponse{Round: "round-1", Reasons: "the controller asked for it", Opened: done}, nil
-		}
 	})
 	if code, _, _ := d.claims(d.spawnArgs()...); code != 0 {
 		t.Fatalf("spawn exited %d, want 0", code)
@@ -116,16 +112,8 @@ func TestTheControllerGivesItsOrdersWithTheSecretItWasStartedWith(t *testing.T) 
 			map[string]string{"claim": string(architectClaim)}, "started the agent in a new conversation\n"},
 		{"a stop", true, append([]string{"stop"}, agent...), "/legion/v1/agents/stop",
 			map[string]string{"claim": string(architectClaim)}, "stopped the agent; its state is queued\n"},
-		{"a retry of an issue that is not stopped", true, []string{"retry", "--issue", "LEGION-208"}, "/legion/v1/issues/retry",
-			map[string]string{"issue": "LEGION-208"}, "the daemon had stopped starting no such issue; nothing changed\n"},
-		{"a delete of a pod", true, []string{"delete-pod", "--issue", "LEGION-208", "--reason", "its node is gone"}, "/legion/v1/issues/pod-delete",
-			map[string]string{"issue": "LEGION-208", "reason": "its node is gone"}, "deleted the pod pod-of-LEGION-208. Work that was not pushed"},
 		{"a pause", true, []string{"pause", "--reason", "an outage"}, "/legion/v1/project/pause",
 			map[string]string{"reason": "an outage"}, "project paused: pause 1 since "},
-		{"a replacement of a pod", true, []string{"replace-pod", "--issue", "LEGION-208"}, "/legion/v1/issues/pod-update",
-			map[string]string{"issue": "LEGION-208"}, "opened round round-1: the controller asked for it. Legion replaces the pod once no agent in it is in a turn or has an unfinished task, and nothing else holds the round. Work that is not pushed by then is lost with the pod's disk, unless the new pod keeps the volume\n"},
-		{"a replacement that was asked for before", false, []string{"replace-pod", "--issue", "LEGION-208"}, "/legion/v1/issues/pod-update",
-			map[string]string{"issue": "LEGION-208"}, "round round-1 was open already: the controller asked for it\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, secret := newControllersDaemon(t, tc.done)
@@ -155,11 +143,11 @@ func TestTheControllerGivesItsOrdersWithTheSecretItWasStartedWith(t *testing.T) 
 	}
 }
 
-func TestARetryNamesOneAgentOneIssueOrAll(t *testing.T) {
+func TestARetryNamesOneAgent(t *testing.T) {
 	for _, args := range [][]string{
 		nil,
-		{"--issue", ""},
-		{"--issue", "LEGION-208", "--all"},
+		{"--issue", "LEGION-208"},
+		{"--all"},
 		{"--claim", string(architectClaim), "--issue", "LEGION-208"},
 		{"--claim", string(architectClaim), "--all"},
 	} {

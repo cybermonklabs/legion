@@ -1498,7 +1498,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 			t.Fatalf("due rows while leased = %#v, want none", due)
 		}
 		must(t, records.FinishOutbox(ctx, tx, row.ID, "stale-lease"))
-		must(t, records.RetryOutbox(ctx, tx, row.ID, "stale-lease", now.Add(24*time.Hour), "stale", nil))
+		must(t, records.RetryOutbox(ctx, tx, row.ID, "stale-lease", now.Add(24*time.Hour), "stale"))
 	})
 
 	lapsed := now.Add(2 * time.Minute)
@@ -1558,7 +1558,7 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 	first := claim(now)
 	now = now.Add(time.Second)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, id, first.LeaseToken, now, "GitHub answered 502", nil))
+		must(t, records.RetryOutbox(ctx, tx, id, first.LeaseToken, now, "GitHub answered 502"))
 	})
 
 	const held = "the project release holds every start until the daemon's next boot"
@@ -2510,7 +2510,7 @@ func (r *catchUpDrop) claim(id int64) OutboxRow {
 func (r *catchUpDrop) retry(row OutboxRow) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) {
-		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, r.claimedAt, "the listener did not answer", nil))
+		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, r.claimedAt, "the listener did not answer"))
 	})
 }
 
@@ -2638,7 +2638,7 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 			switch {
 			case row.Kind != OutboxKindDispatchStatus:
 			case row.Issue == "LEGION-208":
-				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, backoffUntil, "Dispatch unavailable", nil))
+				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, backoffUntil, "Dispatch unavailable"))
 			default:
 				must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
 			}
@@ -3066,7 +3066,7 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 	tester := claim.Token("legion-legion-legion-208-tester")
 	held := supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
 		Generation: 1, State: supervise.StateQueued, LastStartRow: 17, Session: "ses_tester", SessionFile: "/tmp/tester.jsonl",
-		UpdateRound: supervise.PodRound("a-pod-uid")}
+		UpdateRound: supervise.PluginRoundPrefix + "a-pod-uid"}
 	task := supervise.Delivery{ID: "outbox:17", Task: "Test it.", Generation: 1, Phase: phase.Testing,
 		QueuedAt: time.Now(), DeliveredAt: time.Now(), ConfirmedAt: time.Now()}
 	if _, err := st.PutClaimAndDelivery(ctx, held, task); err != nil {
@@ -3090,8 +3090,8 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 		if read.Pending == nil || read.Pending.Generation != 1 || read.Pending.Phase != phase.Testing || read.Pending.ConfirmedAt.IsZero() {
 			t.Fatalf("the task on the tester's claim = %+v, want the confirmed delivery the fixture wrote", read.Pending)
 		}
-		if read.UpdateRound != supervise.PodRound("a-pod-uid") {
-			t.Fatalf("the round the tester's claim is in = %q, want the pod round the fixture wrote", read.UpdateRound)
+		if read.UpdateRound != supervise.PluginRoundPrefix+"a-pod-uid" {
+			t.Fatalf("the round the tester's claim is in = %q, want the plugin round the fixture wrote", read.UpdateRound)
 		}
 		if _, found := claims[merger]; found {
 			t.Fatalf("the answer holds %s, a role the store has no claim of", merger)

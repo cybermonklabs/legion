@@ -11,12 +11,11 @@ import (
 )
 
 type workspaceProcess struct {
-	environ             []string
-	clock               workspace.Clock
-	fetchBound          time.Duration
-	newRunner           func(environ []string, timeout time.Duration, tools map[string]string) workspace.Runner
-	standardLog         bool
-	vwsRun, virtualRoot string
+	environ     []string
+	clock       workspace.Clock
+	fetchBound  time.Duration
+	newRunner   func(environ []string, timeout time.Duration, tools map[string]string) workspace.Runner
+	standardLog bool
 }
 
 func processWorkspace() workspaceProcess {

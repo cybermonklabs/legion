@@ -10,7 +10,6 @@ import (
 type afterRecord struct {
 	stops         []processStop
 	stopPrevious  bool
-	revoke        []Enrollment
 	forgetProcess bool
 	lost          *lostSession
 	told          *providerErrorNotice
@@ -27,7 +26,6 @@ type lostSession struct {
 func (a afterRecord) join(b afterRecord) afterRecord {
 	a.stops = append(a.stops, b.stops...)
 	a.stopPrevious = a.stopPrevious || b.stopPrevious
-	a.revoke = append(a.revoke, b.revoke...)
 	a.forgetProcess = a.forgetProcess || b.forgetProcess
 	if b.lost != nil {
 		a.lost = b.lost
@@ -46,7 +44,7 @@ func (a afterRecord) empty() bool {
 
 // emptyButFailures holds nothing to do after the write but report its role failures, which change nothing.
 func (a afterRecord) emptyButFailures() bool {
-	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil &&
+	return len(a.stops) == 0 && !a.stopPrevious && !a.forgetProcess && a.lost == nil && a.told == nil &&
 		!a.architectExit
 }
 
@@ -117,12 +115,8 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 				"generation", m.claim.Generation, "error", err)
 		}
 	}
-	for _, e := range a.revoke {
-		m.revoke(e)
-	}
 	if a.forgetProcess {
-		m.identity, m.enrollmentSent, m.helloKey = nil, false, helloKey{}
-		m.stopRegistration()
+		m.helloKey = helloKey{}
 	}
 	if l := a.lost; l != nil && m.deps.SessionLost != nil {
 		m.deps.SessionLost(l.claim, l.cause, l.detail)

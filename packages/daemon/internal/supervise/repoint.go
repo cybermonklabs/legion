@@ -177,16 +177,15 @@ const continuedFromOutsideLine = "supervise: the claim's pod ended from outside 
 type ProcessEnd string
 
 const (
-	EndNotMade             ProcessEnd = "not made"
-	EndRelaunched          ProcessEnd = "relaunched"
-	EndRelaunchParked      ProcessEnd = "relaunch parked"
-	EndRelaunchWaitsForPod ProcessEnd = "relaunch waits for its pod"
-	EndRelaunchPending     ProcessEnd = "relaunch pending"
-	EndFailed              ProcessEnd = "failed"
+	EndNotMade         ProcessEnd = "not made"
+	EndRelaunched      ProcessEnd = "relaunched"
+	EndRelaunchParked  ProcessEnd = "relaunch parked"
+	EndRelaunchPending ProcessEnd = "relaunch pending"
+	EndFailed          ProcessEnd = "failed"
 )
 
 func ProcessEnds() []ProcessEnd {
-	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndFailed}
+	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchPending, EndFailed}
 }
 
 func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
@@ -214,9 +213,6 @@ func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemo
 
 func (m *Machine) endReached(found string, parked *wake) ProcessEnd {
 	if m.wake != nil && m.wake != parked {
-		if m.wake.park != nil {
-			return EndRelaunchWaitsForPod
-		}
 		return EndRelaunchParked
 	}
 	if loc := m.claim.Locator; loc != nil {

@@ -412,7 +412,7 @@ func TestReadActorActivationReadsTheActivationAtEachCall(t *testing.T) {
 	}
 }
 
-// An actor's launcher runs the roles-dir form with no roles, workspace or pool, and an https origin
+// An actor's launcher runs the roles-dir form with no roles or workspace, and an https origin
 // for its token route; a launcher that is no actor names none of the actor's flags.
 func TestTheActorLauncherConfigRefusals(t *testing.T) {
 	t.Parallel()
@@ -425,7 +425,6 @@ func TestTheActorLauncherConfigRefusals(t *testing.T) {
 		change func(*Config)
 		want   string
 	}{
-		{"a pool", func(c *Config) { c.Pool = true }, "--" + PoolFlag},
 		{"no roles directory", func(c *Config) { c.RolesDir = "" }, "--roles-dir"},
 		{"roles", func(c *Config) { c.Roles = []string{"controller"} }, "--role"},
 		{"a workspace", func(c *Config) { c.Workspace = "/w" }, "--" + WorkspaceFlag},

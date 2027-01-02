@@ -14,16 +14,16 @@ import (
 )
 
 func Deployment(cfg config.Config) capabilities.Deployment {
-	return capabilities.Deployment{Decided: cfg.Capabilities.Decided, Runtime: cfg.Runtime.Name}
+	d := capabilities.Deployment{Decided: cfg.Capabilities.Decided, Runtime: cfg.Runtime.Name}
+	if block := cfg.Runtime.Actors; cfg.Runtime.Name == config.RuntimeActors && block != nil {
+		d.AgentSecretsBroker = block.CipherAudience()
+	}
+	return d
 }
 
 func (s *supervision) deployment() capabilities.Deployment {
 	d := Deployment(s.cfg)
-	if s.plan.secretsLogin != nil {
-		d.SecretsLogin = s.plan.secretsLogin.LoginStatus().State
-	}
 	d.Probed, d.ModelFallback = s.probed, s.imageReport.ModelFallback
-	d.ProbeCapacityWaits, d.ProbeCapacityReason = s.imageReport.CapacityWaits, s.imageReport.CapacityReason
 	if s.supervisor == nil {
 		return d
 	}

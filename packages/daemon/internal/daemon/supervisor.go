@@ -338,8 +338,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 				"claim", c.Token, "stored", c.State, "generation", c.Generation)
 			c.State = supervise.StateLaunching
 		}
-		enrollment, normalized := supervise.NormalizeClaim(&c)
-		normalized = normalized || repaired || dropped
+		normalized := supervise.NormalizeClaim(&c) || repaired || dropped
 		if normalized {
 			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
 			over, err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
@@ -349,9 +348,6 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			}
 			c.Over = over
 			claims[i] = c
-		}
-		if enrollment != nil {
-			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
 		if unfinishedLaunch || c.BootRelaunchOwed || c.State == supervise.StateQueued && c.ArchitectExitStep != "" {
 			unfinished = append(unfinished, c.Token)

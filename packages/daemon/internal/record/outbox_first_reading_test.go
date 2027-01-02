@@ -79,7 +79,7 @@ func TestARowKeepsTheReadingOfItsFirstAttemptUntilItIsGone(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, id, run.LeaseToken, now, "Dispatch's reply was lost", nil))
+		must(t, records.RetryOutbox(ctx, tx, id, run.LeaseToken, now, "Dispatch's reply was lost"))
 	})
 	again := claim()
 	if kept, err := keep(again.LeaseToken, 9); err != nil || kept != 3 {

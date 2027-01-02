@@ -33,7 +33,7 @@ func TestApplyLinkedPluginsGivesAnActorsDaemonTheBinarysPair(t *testing.T) {
 
 	cfg = config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{}}}
 	applyLinkedPlugins(&cfg)
-	if cfg.Runtime.Actors != nil || cfg.Runtime.Kubernetes != nil {
+	if cfg.Runtime.Actors != nil {
 		t.Fatalf("a tmux daemon settled a runtime block %+v, want none", cfg.Runtime)
 	}
 }

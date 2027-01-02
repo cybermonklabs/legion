@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -143,14 +142,4 @@ func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) [
 	return func(c supervise.Claim) []string {
 		return namer.PaneDataDirs(c.Token, cmp.Or(c.RecordedSessionBackend(), configuredBackend(cfg, c)))
 	}
-}
-
-func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *supervise.PodStarts {
-	if cfg.Runtime.Name != "kubernetes" {
-		return nil
-	}
-	if settle != 0 {
-		return supervise.NewPodStartsSettling(clock, settle)
-	}
-	return supervise.NewPodStarts(clock)
 }

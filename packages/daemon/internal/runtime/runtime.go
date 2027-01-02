@@ -143,28 +143,6 @@ const OrphanSweepCaller = "orphan_sweep"
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
 
-// PodFailure is one failed start of an issue's pod, one try of an update whose old pod did not go (Update), or
-// one pod whose launcher stopped answering (Frozen), which the daemon then ends. A failure of one agent in a
-// pod that runs is none. Claim is the agent whose start failed, and empty for a frozen pod and an update. WaitedIn
-// is the UID of the pod in which the start waited for its launcher: when that pod is found frozen too, both are one
-// failure. Round is the round of the issue's tries in which the start began. Only the daemon knows it, so a runtime
-// leaves it 0, and a failure without one belongs to the round in which it is recorded.
-type PodFailure struct {
-	Issue             string
-	Claim             claim.Token
-	Pod, PodUID, Node string
-	Created           time.Time
-	WaitedIn          string
-	Round             int64
-	Frozen, Update    bool
-	At                time.Time
-	Cause             string
-}
-
-// ErrPodFailed is a start that failed because of the issue's pod. The daemon counts it for the pod, so the
-// agent is not charged for it.
-var ErrPodFailed = errors.New("the pod of the issue failed")
-
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
@@ -654,8 +632,6 @@ const (
 	DeathDiskLimit       DeathCauseKind = "disk_limit"
 	DeathDiskRequest     DeathCauseKind = "disk_request"
 	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
-	// DeathPodFroze is the end of a pod whose launcher did not answer. The daemon counts it for the pod.
-	DeathPodFroze DeathCauseKind = "pod_froze"
 )
 
 type DeathCause struct {

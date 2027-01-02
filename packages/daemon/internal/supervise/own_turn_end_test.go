@@ -264,7 +264,7 @@ func TestATurnEndTheShimSendsAgainIsTakenOnceAndAcknowledgedEachTime(t *testing.
 
 func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCaused(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, podUpdateContract-2)
+	h := pluginHarness(t, podUpdateContract-2)
 	h.reach(StateIdle)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
@@ -296,7 +296,7 @@ func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCause
 
 func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierRun(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, podUpdateContract-2)
+	h := pluginHarness(t, podUpdateContract-2)
 	h.reach(StateIdle)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
@@ -327,7 +327,7 @@ func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierR
 }
 func TestAnUnseenTurnEndOfARunTheClaimHasLeftEndsNoTurnOfTheRunItRunsNow(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, podUpdateContract-2)
+	h := pluginHarness(t, podUpdateContract-2)
 	h.reach(StateIdle)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)

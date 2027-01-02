@@ -335,19 +335,14 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 	tmux := func() Deployment {
 		return Deployment{Roles: BuiltinRoles(), Models: listing.Models, ModelsShown: listing.ModelsShown, GHDirBesideFiles: true}
 	}
-	const otherVolume = "gh-other"
-	pods := func(volumes ...string) Deployment {
+	apart := func() Deployment {
 		d := tmux()
-		d.GHDirBesideFiles, d.PodVolumes = false, volumes
+		d.GHDirBesideFiles = false
 		return d
 	}
 	const fails = ": the claim of that role would write its file where the directory is, and the later of the two to launch fails."
 	ghTaken := func(role, agent string) []Refusal {
 		return []Refusal{{Reason: "the plan defines the role " + role + ", the name of the GitHub directory the tmux runtime keeps for the agent " + agent + " beside its files" + fails}}
-	}
-	slotTaken := func(role, agent, volume string) []Refusal {
-		return []Refusal{{Reason: "the role " + role + " has the agent " + agent + ", whose slot in the earlier issue-pod layout would hold the volume " + volume +
-			", already named in runtime.kubernetes.pod.volumes; these names remain reserved for the controller and earlier issue pods."}}
 	}
 	for _, tc := range []struct {
 		name string
@@ -381,8 +376,8 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 		{name: "a prompt of 900,000 bytes", plan: withRoles("implementer prober", PlanRole{Name: "prober", Type: TypeTesting, Prompt: strings.Repeat("p", 900_000)})},
 		{name: "a role named for the reviewer's GitHub directory, under tmux", plan: withRoles("implementer reviewer-gh", PlanRole{Name: "reviewer-gh", Type: TypeTesting}),
 			d: tmux(), want: ghTaken("reviewer-gh", "reviewer")},
-		{name: "a role named for the reviewer's GitHub directory, under kubernetes", plan: withRoles("implementer reviewer-gh", PlanRole{Name: "reviewer-gh", Type: TypeTesting}),
-			d: pods(otherVolume)},
+		{name: "a role named for the reviewer's GitHub directory, with no directory beside the files", plan: withRoles("implementer reviewer-gh", PlanRole{Name: "reviewer-gh", Type: TypeTesting}),
+			d: apart()},
 		{name: "a role named for the merger's GitHub directory, under tmux", plan: withRoles("implementer merger-gh", PlanRole{Name: "merger-gh", Type: TypeTesting}),
 			d: tmux(), want: ghTaken("merger-gh", "merger")},
 		{name: "the owner's acceptance has no GitHub directory under tmux", plan: withRoles("implementer acceptance:owner", PlanRole{Name: "acceptance-gh", Type: TypeTesting}),
@@ -390,14 +385,11 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 		{name: "a role named for the GitHub directory of another role of the plan, under tmux", plan: withRoles("implementer cache cache-gh",
 			PlanRole{Name: "cache", Type: TypeTesting}, PlanRole{Name: "cache-gh", Type: TypeTesting}),
 			d: tmux(), want: ghTaken("cache-gh", "cache")},
-		{name: "a role named for the GitHub directory of another role of the plan, under kubernetes", plan: withRoles("implementer cache cache-gh",
+		{name: "a role named for the GitHub directory of another role of the plan, with no directory beside the files", plan: withRoles("implementer cache cache-gh",
 			PlanRole{Name: "cache", Type: TypeTesting}, PlanRole{Name: "cache-gh", Type: TypeTesting}),
-			d: pods(otherVolume)},
+			d: apart()},
 		{name: "a role named for the GitHub directory of no agent, under tmux", plan: withRoles("implementer prober-gh", PlanRole{Name: "prober-gh", Type: TypeTesting}),
 			d: tmux()},
-		{name: "a role whose slot takes an operator's pod volume", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}),
-			d: pods("gh-cache"), want: slotTaken("cache", "cache", "gh-cache")},
-		{name: "control: the role beside an operator's pod volume of another name", plan: withRoles("implementer cache", PlanRole{Name: "cache", Type: TypeTesting}), d: pods(otherVolume)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := tc.d
@@ -985,24 +977,5 @@ func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 				t.Errorf("the error %.1000q names %s, the length of the word with its credential", err.Error(), raw)
 			}
 		})
-	}
-}
-
-func TestPlanSlotNamesAreCheckedOnlyForKubernetes(t *testing.T) {
-	p := oneTask("a", "implementer probe-")
-	p.Roles = []PlanRole{{Name: "probe-", Type: TypeTesting}}
-	pods := Deployment{Roles: BuiltinRoles(), PodSlots: true}
-	want := []Refusal{{Reason: "the role probe- has the agent probe-, whose name Kubernetes cannot use for a physical slot: its volume names and annotation keys must end in a letter or digit."}}
-	if got := Validate(p, pods); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Validate under Kubernetes with no operator volumes = %+v, want %+v", got, want)
-	}
-	if got := Validate(p, Deployment{Roles: BuiltinRoles(), GHDirBesideFiles: true}); len(got) != 0 {
-		t.Fatalf("tmux refused the shared role grammar: %+v", got)
-	}
-	if got := AssignedSlotRefusals(p, pods, map[claim.Agent]claim.Role{"probe-": "probe-"}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the assigned invalid slot = %+v, want %+v", got, want)
-	}
-	if got := AssignedSlotRefusals(p, pods, map[claim.Agent]claim.Role{"probe--2": "probe-"}); len(got) != 0 {
-		t.Fatalf("the valid numbered slot was refused: %+v", got)
 	}
 }

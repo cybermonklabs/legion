@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-var roundAt = supervise.PodRound(statePodUID)
+var roundAt = supervise.PluginRoundPrefix + "1"
 
 var (
 	askedAt    = time.Date(2026, 9, 22, 9, 16, 0, 0, time.UTC)

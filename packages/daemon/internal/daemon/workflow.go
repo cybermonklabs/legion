@@ -90,7 +90,6 @@ type workflowRuntime struct {
 	unprovedEnds                                            sync.Map
 	taskEndsRead                                            sync.Map
 	formerWaits                                             sync.Map
-	podRounds                                               sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
@@ -378,20 +377,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 }
 
 var errTotalsBound = errors.New("the read of an agent's calls ran out its bound")
-
-func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role, error) {
-	issue, err := w.recordedIssue(ctx, key)
-	if err != nil {
-		return "", fmt.Errorf("read %s for the role of its phase: %w", key, err)
-	}
-	if issue == nil {
-		return "", nil
-	}
-	if open, ok := issue.FirstOpenStep(); ok {
-		return open.Role, nil
-	}
-	return "", nil
-}
 
 func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim) (bool, error) {
 	waits := false

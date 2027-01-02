@@ -56,7 +56,7 @@ func (m *Machine) pauseGate(ctx context.Context, waiting *wake, pause int64) err
 
 func (m *Machine) pauseHeldTry(ctx context.Context, l launchTry, pause int64) error {
 	m.stopLetGo(ctx, "the project's pause to end")
-	return m.pauseGate(ctx, m.heldTryWake(l, ""), pause)
+	return m.pauseGate(ctx, m.heldTryWake(l), pause)
 }
 
 func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {

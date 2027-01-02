@@ -182,7 +182,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		conns = taskway.Conns(conns, agentRuns, launcher)
 	}
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
-	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
+	gated.codexIssues = p.codexIssues
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
 		Conns:             conns,
@@ -204,8 +204,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkerRelease:           p.workerRelease,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
 		CommentReviews:          cfg.Projects[cfg.Project].CommentReviews,
-		Secrets:                 p.secretsEnroller,
-		Registrar:               p.secretsRegistrar,
 		StepStands:              p.stepStands,
 		RecordStartFailure:      p.recordStartFailure,
 		WaitHolds:               p.waitHolds,
@@ -213,7 +211,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		LookHolds:               p.lookHolds,
 		RetroWakeHolds:          p.retroWakeHolds,
 		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
-		PhaseRole:               p.phaseRole,
 		WaitsOnChildren:         p.waitsOnChildren,
 		ExitAwaits:              p.exitAwaits,
 		RootHears:               p.rootHears,
@@ -265,7 +262,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Burst:    cfg.WorkerWakeBurst,
 		},
 		RefreshGate:         refreshGate,
-		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:      api.DaemonAPIVersion(),
 		PluginRelaunchable:  p.pluginRelaunchable,
 		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
@@ -273,9 +269,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 		StopRow:             outboxStopRow(st),
 		LiftStop:            st.LiftClaimStop,
-	}
-	if p.agentRuns != nil {
-		sup.deps.TaskWorkerKeyReady = p.agentRuns.readsIssuesOf
 	}
 	recorder := registryRecorder(cfg, p, st, log)
 	restoreRegistry := func(ctx context.Context) {

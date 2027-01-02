@@ -194,7 +194,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			planner, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RolePlanner)
 			h.ready(planner, "ses_planner", 1)
 
-			grant := controllerGrant(t, h).GrantID
 			released.Store(true)
 			before, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
 			if err != nil {
@@ -202,7 +201,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			}
 			calls := len(h.runtime.Calls())
 			wantReleaseRefusal(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleTester), "retry")
-			wantReleaseRefusal(t, askPodUpdate(h, grant, "LEGION-209"), "the pod update of LEGION-209")
 			after, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
 			if err != nil {
 				t.Fatal(err)
@@ -225,7 +223,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			if got := len(h.runtime.CallsOf("Resume")) - resumes; got != 1 {
 				t.Fatalf("the retry with the mark clear made %d resumes of a session, want the tester's", got)
 			}
-			refused(t, askPodUpdate(h, grant, "LEGION-209"), http.StatusNotFound, "NO_POD")
 		},
 	}
 
@@ -282,7 +279,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/operator/claims/{token}/compact": {"compaction: the operator's claims compact"},
 		"POST /legion/v1/claims/compact":                  {"compaction: the controller's compact"},
 		"POST /legion/v1/agents/retry":                    {"the controller's retry and pod update"},
-		"POST /legion/v1/issues/pod-update":               {"the controller's retry and pod update"},
 	}
 	const (
 		reads     = "it reads, and starts or prompts no role"
@@ -302,7 +298,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"GET /readyz":                                            reads,
 		"POST /legion/v1/claims/register":                        rolesOwn,
 		"POST /legion/v1/claims/ready":                           rolesOwn,
-		"POST /legion/v1/claims/ready-for-update":                "a role's answer to an update round's ask, the project release's own among them (ProjectRelease.Answer), which the release waits for",
+		"POST /legion/v1/claims/ready-for-update":                removed,
 		"POST /legion/v1/claims/exit":                            rolesOwn,
 		"POST /legion/v1/claims/turn-outcome":                    rolesOwn,
 		"POST /legion/v1/claims/activity":                        rolesOwn,
@@ -324,8 +320,9 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/issues/status":                          removed,
 		"POST /legion/v1/agents/stop":                            stops,
 		"POST " + cancelTurnPath:                                 "it ends a turn of an agent, and starts or prompts no role",
-		"POST " + issuePodDeletePath:                             "refused: TestADeleteOfAPodIsRefusedWithoutPodsAndDuringAProjectsRelease",
-		"POST " + issueRetryPath:                                 "it ends the stop of an issue's pod; each start that follows meets the release's hold",
+		"POST " + issuePodDeletePath:                             removed,
+		"POST /legion/v1/issues/pod-update":                      removed,
+		"POST " + issueRetryPath:                                 removed,
 		"POST /legion/v1/agents/suspend":                         removed,
 		"POST /legion/v1/agents/resume":                          removed,
 		"POST /legion/v1/gates/register":                         removed,

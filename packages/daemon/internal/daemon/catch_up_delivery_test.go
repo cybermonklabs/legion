@@ -570,7 +570,7 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	mustName(t, "the forward the listener stored", stored.CatchUp.Decided, fillWindowAsk)
 
 	w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, lost.Error(), nil)
+		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, lost.Error())
 	})
 	if err := w.digest(ctx); err != nil {
 		t.Fatal(err)
@@ -655,7 +655,7 @@ func TestACatchUpComposedAgainSettlesTheKeptApprovalByTheTextDelivered(t *testin
 					inPlaceOfItsNotice(t, w.pool, w.records)
 			default:
 				w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-					return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, err.Error(), nil)
+					return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, err.Error())
 				})
 			}
 			if err := w.digest(ctx); err != nil {
@@ -671,7 +671,7 @@ func TestACatchUpComposedAgainSettlesTheKeptApprovalByTheTextDelivered(t *testin
 					t.Fatalf("attempt %d after the digest = %v, want it delivered", attempt, err)
 				}
 				w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-					return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, err.Error(), nil)
+					return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, err.Error())
 				})
 				if tc.later != 0 {
 					told := record.ToldStanding(w.gate)

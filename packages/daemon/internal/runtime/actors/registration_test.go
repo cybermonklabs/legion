@@ -434,35 +434,6 @@ func TestAFoundTaskProcessInAnActorKeepsItsOutsideTaskMark(t *testing.T) {
 	}
 }
 
-// The actor runtime reads no pod drift and replaces no pod: each call refuses with
-// runtime.ErrNoPodReplacement, naming the claim, and ReplacePod never calls its due check, since an
-// actor moves to a new template only at its next suspend. The control is a runtime that answers no
-// drift and a replacement done, as the runtime did before: the test fails at the first call.
-func TestTheActorRuntimeRefusesToReadPodDriftOrReplaceAPod(t *testing.T) {
-	t.Parallel()
-	g := newRig(t)
-	spec := g.spec(testIssue, claim.RoleTester, 1)
-	loc, err := g.r.Spawn(g.ctx, spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	known := runtime.Known{Claim: spec.Claim, Locator: &loc}
-	drift, err := g.r.PodDrift(g.ctx, known)
-	if !errors.Is(err, runtime.ErrNoPodReplacement) || !strings.Contains(err.Error(), string(spec.Claim)) || drift != nil {
-		t.Errorf("PodDrift = %v, %v; want no reasons and runtime.ErrNoPodReplacement naming %s", drift, err, spec.Claim)
-	}
-	called := false
-	err = g.r.ReplacePod(g.ctx, known, func(context.Context) error { called = true; return nil })
-	if !errors.Is(err, runtime.ErrNoPodReplacement) || !strings.Contains(err.Error(), string(spec.Claim)) || called {
-		t.Errorf("ReplacePod = %v with its due check called %t; want runtime.ErrNoPodReplacement naming %s and no call", err, called, spec.Claim)
-	}
-	// Nor does it list the project's pods, so the daemon refuses a project release under it, and
-	// config refuses pod_update_grace_minutes, which bounds a release, with the round limits.
-	if _, lists := any(g.r).(runtime.ProjectPods); lists {
-		t.Errorf("the actor runtime is a runtime.ProjectPods; a project release would move its pods, and config's refusal of the pod-update keys under runtime actors (checkPodUpdateRuntime) must go")
-	}
-}
-
 // A task's start in an issue's actor keeps the actor the daemon selected. The runtime places a task
 // in the issue's live actor and reports each slot that actor's launcher neither serves nor can add,
 // and each role none of its slots names: a slot whose role names a GitHub App is added live. A

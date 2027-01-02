@@ -38,7 +38,7 @@ type PodDeleteResponse struct {
 	Paused    bool   `json:"paused"`
 }
 
-const podRouteRemoved = "This route is removed: each agent runs in its own actor, so there is no issue pod to update, replace or delete. " +
+const podRouteRemoved = "This route is removed: each agent runs in its own actor, so no pod holds an issue's agents to update, replace or delete. " +
 	"To start an agent again, use retry; to start it in a new session, use fresh_session."
 
 func (s *server) removedPodRoute(w http.ResponseWriter, r *http.Request) {

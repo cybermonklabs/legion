@@ -254,7 +254,6 @@ type harness struct {
 	reportedContextErr *[]error
 	roleHolders        *[]supervise.Claim
 	roleHoldersErr     *error
-	podUpdateRounds    *PodUpdateRounds
 	handoffs           *statusRecorder
 	completions        workflowcore.CompletionRunner
 	serverLog          *lockedLog
@@ -357,7 +356,6 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	readied := &[]supervise.Claim{}
 	reported, reportedContextErr := &[]capabilities.Report{}, &[]error{}
 	roleHolders, roleHoldersErr := &[]supervise.Claim{}, new(error)
-	rounds := &PodUpdateRounds{}
 	serverLog := &lockedLog{}
 	h := &harness{
 		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tokens: tokens, supervisor: sup,
@@ -366,7 +364,6 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		reportedContextErr: reportedContextErr,
 		roleHolders:        roleHolders,
 		roleHoldersErr:     roleHoldersErr,
-		podUpdateRounds:    rounds,
 		serverLog:          serverLog,
 	}
 	server := NewServer("127.0.0.1", 8437, Options{
@@ -377,7 +374,6 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		PluginRelaunchable: relaunchable,
 		ClaimReady:         func(c supervise.Claim) { *readied = append(*readied, c) },
 		PromptAgents:       testPromptAgents,
-		PodUpdateRounds:    func() PodUpdateRounds { return *rounds },
 		CapabilityReported: func(ctx context.Context, _ supervise.Claim, report capabilities.Report) {
 			*reported = append(*reported, report)
 			*reportedContextErr = append(*reportedContextErr, ctx.Err())

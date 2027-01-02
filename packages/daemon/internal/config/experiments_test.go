@@ -17,10 +17,6 @@ func experimentsFile(block, extra string) string {
 	return projectBodyFile("experiments: "+block, extra)
 }
 
-func kubernetesExperimentsFile(block, extra string) string {
-	return strings.Replace(kubernetesFile, "  LEGSMOKE: {}\n", "  LEGSMOKE: {experiments: "+block+"}\n", 1) + rolePod + extra
-}
-
 func TestProjectExperimentsCarryTheFileOrderAndTheVariants(t *testing.T) {
 	block := "{alpha: {mode: off, variants: [{name: only}]}, " +
 		"beta: {mode: random, unit: issue, variants: [{name: treated, weight: 3, config_files: [/etc/legion-operator/b.yml, /etc/legion-operator/c.yml], instructions: /etc/legion-operator/b.md}, {name: control}]}}"
@@ -379,33 +375,15 @@ func TestProjectExperimentsHoldTheirArmsToTheTelemetryBound(t *testing.T) {
 	}
 }
 
-func TestProjectExperimentsUnderKubernetesMustBeInTheOperatorsMounts(t *testing.T) {
-	for _, tc := range []struct{ name, files, extra, want string }{
-		{name: "the operator's own sub_path mount", files: "[/etc/legion-operator/overlay.yml]"},
-		{name: "an item the directory mount projects", files: "[/etc/legion-route/roles/fallback.yml]"},
-		{name: "a file under a whole secret", files: "[/etc/legion-creds/anything.yml]"},
-		{name: "a file no mount holds", files: "[/etc/legion-operator/memory.yml]",
-			want: "projects.LEGSMOKE.experiments.alpha.variants.treated.config_files entry /etc/legion-operator/memory.yml is under no runtime.kubernetes.pod.volume_mounts mount_path: a role's pod and the image probe's see only the image and the operator's mounts, so mount the ConfigMap that holds it there"},
-		{name: "the directory mount itself", files: "[/etc/legion-route]",
-			want: "projects.LEGSMOKE.experiments.alpha.variants.treated.config_files entry /etc/legion-route is the mount_path of volume operator-route, which mounts as a directory: name a file in it, or mount the file with sub_path"},
-		{name: "a key the projection leaves out", files: "[/etc/legion-route/memory.yml]",
-			want: "projects.LEGSMOKE.experiments.alpha.variants.treated.config_files entry /etc/legion-route/memory.yml is not among the items volume operator-route projects at /etc/legion-route (overlay.yml, roles/fallback.yml): add an item with path memory.yml"},
-		{name: "a role on a harness that reads no overlay", files: "[/etc/legion-operator/overlay.yml]",
-			extra: "worker_backends: {reviewer: claude}\n",
-			want:  "projects.LEGSMOKE.experiments.alpha.variants.treated names config_files, and worker_backends.reviewer is claude, which reads no PI_CONFIG_FILES: put every issue role on omp, or take the overlays out of the variant"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			block := "{alpha: {mode: off, variants: [{name: treated, config_files: " + tc.files + "}, {name: control}]}}"
-			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesExperimentsFile(block, tc.extra)), noEnv)
-			switch {
-			case tc.want == "" && err != nil:
-				t.Fatalf("LoadForValidation: %v", err)
-			case tc.want == "" && len(cfg.Projects["LEGSMOKE"].Experiments[0].Variants[0].ConfigFiles) != 1:
-				t.Fatalf("Variants[0].ConfigFiles = %v, want the variant's one file", cfg.Projects["LEGSMOKE"].Experiments[0].Variants[0].ConfigFiles)
-			case tc.want != "" && (err == nil || err.Error() != tc.want):
-				t.Fatalf("LoadForValidation error = %v, want %q", err, tc.want)
-			}
-		})
+func TestProjectExperimentsOverlaysNeedEveryIssueRoleOnOmp(t *testing.T) {
+	block := "{alpha: {mode: off, variants: [{name: treated, config_files: [/etc/legion-operator/overlay.yml]}, {name: control}]}}"
+	if _, err := Load(writeConfigFile(t, experimentsFile(block, "")), noEnv); err != nil {
+		t.Fatalf("control: Load of a variant's overlays with every role on omp: %v", err)
+	}
+	_, err := Load(writeConfigFile(t, experimentsFile(block, "worker_backends: {reviewer: claude}\n")), noEnv)
+	const want = "projects.DEMO.experiments.alpha.variants.treated names config_files, and worker_backends.reviewer is claude, which reads no PI_CONFIG_FILES: put every issue role on omp, or take the overlays out of the variant"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Load error = %v, want %q", err, want)
 	}
 }
 

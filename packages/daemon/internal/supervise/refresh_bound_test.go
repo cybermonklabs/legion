@@ -22,7 +22,6 @@ type boundRig struct {
 
 type boundRigOptions struct {
 	withPause bool
-	withPods  bool
 }
 
 func newBoundRig(t *testing.T, n int, opts boundRigOptions) *boundRig {
@@ -38,14 +37,6 @@ func newBoundRig(t *testing.T, n int, opts boundRigOptions) *boundRig {
 		flag = &pauseFlag{}
 		tunes = append(tunes, func(d *Deps) {
 			d.Paused = flag.Paused
-		})
-	}
-	if opts.withPods {
-		tunes = append(tunes, func(d *Deps) {
-			clock := d.Clock.(*fakeClock)
-			pods := NewPodStarts(clock)
-			pods.post = clock.whenStill
-			d.PodStarts = pods
 		})
 	}
 
@@ -73,16 +64,6 @@ func boundStaleClaim(index int) Claim {
 	c.Issue = issue
 	c.State = StateIdle
 	return c
-}
-
-func (r *boundRig) addPodRole(m *Machine, role claim.Role) *Machine {
-	r.t.Helper()
-	issue := m.View().Issue
-	token := claim.Token(fmt.Sprintf("legion-%s-%s", issue, role))
-	c := endedClaim(token)
-	c.Issue = issue
-	c.Role = role
-	return r.h.machineFor(c)
 }
 
 func (r *boundRig) waitingRefreshes() int {
@@ -376,50 +357,6 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 		r.wantWithinRate("after path 4 let-out entered the pacing")
 	})
 
-	t.Run("pod_gate_then_path_2", func(t *testing.T) {
-		r := newBoundRig(t, wakeRate+1, boundRigOptions{withPods: true})
-		u := r.machines[0]
-		others := r.machines[1:wakeRate]
-		peer := r.addPodRole(u, claim.RoleArchitect)
-
-		r.postAdmitted(u)
-		wantWaitingKind(t, u, WakePluginRefresh, "after first admission")
-		queueAhead(r.h, queueDepth)
-		if got := r.sweep(); got != wakeRate-1 {
-			t.Fatalf("setup: first sweep admitted %d claims, want %d", got, wakeRate-1)
-		}
-		wantOthersWaiting(t, others, "after first sweep")
-
-		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestAskedRetry{Claim: peerToken, By: AskedByOperator})
-		r.h.wantStarts(peerToken, 1)
-
-		r.advanceToTurn(u)
-		ws := readWake(u)
-		if !ws.held || !ws.parked {
-			t.Fatalf("setup: after u's turn its wake = %+v, want a try parked at the pod gate", ws)
-		}
-		if w := u.View().WakeWaiting; w != nil {
-			t.Fatalf("setup: u's view shows %+v while parked at the pod gate, want none", w)
-		}
-		r.h.wantStarts(u.View().Token, 0)
-
-		r.sweep()
-
-		r.registerPeer(peer)
-		r.h.store.fail("HoldSessions", errBoom)
-		r.advance(podLoadSettle)
-		r.h.store.fail("HoldSessions", nil)
-
-		wantRetrySetup(t, u, "path 2 after pod grant")
-
-		r.sweep()
-
-		r.advance(testProbe)
-		wantWaitingKind(t, u, WakePluginRefresh, "after post-pod path 2 retry fired")
-		wantOthersWaiting(t, others, "when post-pod path 2 retry entered the pacing")
-		r.wantWithinRate("after post-pod path 2 retry entered the pacing")
-	})
 }
 
 func TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate(t *testing.T) {
@@ -565,35 +502,6 @@ func TestRefreshBoundARetryEntersThePacingAtItsTimer(t *testing.T) {
 		checkStore.failing = false
 
 		wantEnteredAtTimer(t, r, u, "path 3")
-	})
-
-	t.Run("path_2_after_pod_grant", func(t *testing.T) {
-		r := newBoundRig(t, 1, boundRigOptions{withPods: true})
-		u := r.machines[0]
-		peer := r.addPodRole(u, claim.RoleArchitect)
-
-		r.postAdmitted(u)
-		wantWaitingKind(t, u, WakePluginRefresh, "after admission")
-		fillRest(t, r)
-		queueAhead(r.h, queueDepth)
-
-		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestAskedRetry{Claim: peerToken, By: AskedByOperator})
-		r.h.wantStarts(peerToken, 1)
-
-		r.advanceToTurn(u)
-		ws := readWake(u)
-		if !ws.held || !ws.parked {
-			t.Fatalf("setup: after u's turn its wake = %+v, want a try parked at the pod gate", ws)
-		}
-
-		r.registerPeer(peer)
-		r.h.store.fail("HoldSessions", errBoom)
-		r.advance(podLoadSettle)
-		r.h.store.fail("HoldSessions", nil)
-		wantRetrySetup(t, u, "path 2 after pod grant")
-
-		wantEnteredAtTimer(t, r, u, "path 2 after pod grant")
 	})
 
 	t.Run("path_4_resume_before_the_pause_stop", func(t *testing.T) {
@@ -834,87 +742,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		r.advance(testProbe)
 		wantWaitingKind(t, u, WakePluginRefresh, "A05 second retry entered pacing")
 		r.wantEveryWaitingRefreshCredited("road A5")
-	})
-
-	t.Run("A06_path_2_after_pod_start_gate_grant", func(t *testing.T) {
-		r := newBoundRig(t, 1, boundRigOptions{withPods: true})
-		u := r.machines[0]
-		peer := r.addPodRole(u, claim.RoleArchitect)
-
-		r.postAdmitted(u)
-		wantWaitingKind(t, u, WakePluginRefresh, "A06 initial park")
-		r.wantEveryWaitingRefreshCredited("road A6 after admission")
-		queueAhead(r.h, queueDepth)
-
-		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestAskedRetry{Claim: peerToken, By: AskedByOperator})
-		r.h.wantStarts(peerToken, 1)
-
-		r.advanceToTurn(u)
-		ws := readWake(u)
-		if !ws.held || !ws.parked {
-			t.Fatalf("setup: A06 wake = %+v, want a try parked at the pod start gate", ws)
-		}
-		r.h.wantStarts(u.View().Token, 0)
-		r.wantCreditHeld(u, "road A6 while parked at pod gate")
-
-		r.registerPeer(peer)
-		r.h.store.fail("HoldSessions", errBoom)
-		r.advance(podLoadSettle)
-		r.h.store.fail("HoldSessions", nil)
-		wantRetrySetup(t, u, "A06 path 2 after pod grant")
-
-		r.advance(testProbe)
-		wantWaitingKind(t, u, WakePluginRefresh, "A06 retry entered pacing")
-		r.wantEveryWaitingRefreshCredited("road A6")
-	})
-
-	t.Run("A07_path_3_after_pod_grant_meeting_pause", func(t *testing.T) {
-		r := newBoundRig(t, 1, boundRigOptions{withPods: true, withPause: true})
-		u := r.machines[0]
-		peer := r.addPodRole(u, claim.RoleArchitect)
-
-		r.postAdmitted(u)
-		wantWaitingKind(t, u, WakePluginRefresh, "A07 initial park")
-		r.wantEveryWaitingRefreshCredited("road A7 after admission")
-
-		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestAskedRetry{Claim: peerToken, By: AskedByOperator})
-		r.h.wantStarts(peerToken, 1)
-
-		r.advanceToTurn(u)
-		ws := readWake(u)
-		if !ws.held || !ws.parked {
-			t.Fatalf("setup: A07 wake = %+v, want a try parked at the pod start gate", ws)
-		}
-		r.h.wantStarts(u.View().Token, 0)
-
-		r.registerPeer(peer)
-		r.pause.set(7)
-		r.advance(podLoadSettle)
-		ws = readWake(u)
-		if !ws.held || ws.pause != 7 || ws.parked {
-			t.Fatalf("setup: A07 wake after pod grant in pause = %+v, want held by pauseGate for pause 7", ws)
-		}
-		if !timerArmed(u, TimerPause) {
-			t.Fatal("setup: A07 podStartDue did not arm TimerPause")
-		}
-		r.h.wantStarts(u.View().Token, 0)
-
-		r.pause.set(0)
-		checkStore := &unansweredCheckLaunchStore{memStore: r.h.store, failing: true}
-		u.deps.Store = checkStore
-		if err := r.h.postTo(u, ResumePause{Claim: u.View().Token, Pause: 7}); err == nil {
-			t.Fatal("setup: A07 ResumePause with failing CheckLaunch succeeded, want error")
-		}
-		wantRetrySetup(t, u, "A07 refused CheckLaunch at let-out after pod grant met pause")
-		r.h.wantStarts(u.View().Token, 0)
-
-		checkStore.failing = false
-		r.queueSpawns(queueDepth)
-		r.advance(testProbe)
-		wantWaitingKind(t, u, WakePluginRefresh, "A07 retry entered pacing")
-		r.wantEveryWaitingRefreshCredited("road A7")
 	})
 
 	t.Run("A08_path_3_after_pause_held_try", func(t *testing.T) {
@@ -1263,48 +1090,13 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 		r.wantAllCreditsReturned("G5 after the earlier stop ended the claim of a held lane wake")
 	})
 
-	t.Run("G6_end_of_session_cuts_pod_parked_lane_try", func(t *testing.T) {
-		r := newBoundRig(t, 1, boundRigOptions{withPods: true})
-		u := r.machines[0]
-		peer := r.addPodRole(u, claim.RoleArchitect)
-
-		r.postAdmitted(u)
-		wantWaitingKind(t, u, WakePluginRefresh, "G6 initial park")
-
-		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestAskedRetry{Claim: peerToken, By: AskedByOperator})
-		r.h.wantStarts(peerToken, 1)
-
-		r.advanceToTurn(u)
-		ws := readWake(u)
-		if !ws.held || !ws.parked {
-			t.Fatalf("setup: G6 wake = %+v, want try parked at pod start gate", ws)
-		}
-		r.h.wantStarts(u.View().Token, 0)
-
-		r.h.mustPostTo(u, RequestEnd{Claim: u.View().Token, Reason: "operator drain"})
-		if c := u.View().Claim; c.State != StateQueued || c.Locator != nil {
-			t.Fatalf("setup: G6 claim after the end of its session = %s with process %+v, want %s with none",
-				c.State, c.Locator, StateQueued)
-		}
-		if ws := readWake(u); ws.held {
-			t.Fatalf("setup: G6 wake = %+v still held after the end of its session, want none", ws)
-		}
-		if got := len(r.h.records.of(podLaunchCutShortLine)); got != 1 {
-			t.Fatalf("setup: G6 podLaunchCutShortLine logged %d times, want 1 (endPodPark)", got)
-		}
-		r.h.wantStarts(u.View().Token, 0)
-		r.wantAllCreditsReturned("G6 after the end of its session cut pod-parked lane try")
-	})
-
-	t.Run("G7_session_store_or_pod_round_retry_is_launch_kind", func(t *testing.T) {
+	t.Run("G7_session_store_retry_is_launch_kind", func(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
 			err   error
 			retry time.Duration
 		}{
 			{"ErrSessionStore", runtime.ErrSessionStore, sessionStoreRetry},
-			{"ErrAwaitingPodRound", runtime.ErrAwaitingPodRound, podRoundRetry},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := newBoundRig(t, 1, boundRigOptions{})
@@ -1466,30 +1258,4 @@ func TestRefreshBoundACorrectionKeepsTheCreditOfALaunchThatWaitsOutsideThePacing
 		r.wantAllCreditsReturned("wake_held_by_pause_gate after let-out started process")
 	})
 
-	t.Run("try_parked_at_pod_start_gate", func(t *testing.T) {
-		r := newBoundRig(t, 1, boundRigOptions{withPods: true})
-		u := r.machines[0]
-		peer := r.addPodRole(u, claim.RoleArchitect)
-
-		r.postAdmitted(u)
-		wantWaitingKind(t, u, WakePluginRefresh, "try_parked_at_pod_start_gate initial park")
-
-		peerToken := peer.View().Token
-		r.h.mustPostTo(peer, RequestAskedRetry{Claim: peerToken, By: AskedByOperator})
-		r.h.wantStarts(peerToken, 1)
-
-		r.advanceToTurn(u)
-		ws := readWake(u)
-		if !ws.held || !ws.parked {
-			t.Fatalf("setup: try_parked_at_pod_start_gate wake = %+v, want try parked at pod start gate", ws)
-		}
-		r.h.wantStarts(u.View().Token, 0)
-
-		checkTwoCorrections(t, r, u, "try_parked_at_pod_start_gate")
-
-		r.registerPeer(peer)
-		r.advance(podLoadSettle)
-		r.h.wantStarts(u.View().Token, 1)
-		r.wantAllCreditsReturned("try_parked_at_pod_start_gate after pod grant started process")
-	})
 }

@@ -132,7 +132,6 @@ const (
 	TimerWake           TimerKind = "wake"
 	TimerPromptRetry    TimerKind = "prompt_retry"
 	TimerPause          TimerKind = "pause"
-	TimerPodStart       TimerKind = "pod_start"
 	TimerReread         TimerKind = "reread"
 	TimerWindowEnd      TimerKind = "window_end"
 	TimerRestoredResult TimerKind = "restored_result"
@@ -409,7 +408,6 @@ func (ResumePause) isEvent()           {}
 func (MessageMarked) isEvent()         {}
 func (OverMoved) isEvent()             {}
 func (SignOffMarked) isEvent()         {}
-func (PodSessionTaken) isEvent()       {}
 func (SessionConflict) isEvent()       {}
 
 type eventKind string
@@ -435,7 +433,6 @@ const (
 	onWakeTimer             eventKind = timerPrefix + eventKind(TimerWake)
 	onPromptRetryTimer      eventKind = timerPrefix + eventKind(TimerPromptRetry)
 	onPauseTimer            eventKind = timerPrefix + eventKind(TimerPause)
-	onPodStartTimer         eventKind = timerPrefix + eventKind(TimerPodStart)
 	onRereadTimer           eventKind = timerPrefix + eventKind(TimerReread)
 	onWindowEndTimer        eventKind = timerPrefix + eventKind(TimerWindowEnd)
 	onRestoredResultTimer   eventKind = timerPrefix + eventKind(TimerRestoredResult)
@@ -471,7 +468,6 @@ const (
 	onMessageMarked   eventKind = "message_marked"
 	onOverMoved       eventKind = "over_moved"
 	onSignOffMarked   eventKind = "sign_off_marked"
-	onPodSessionTaken eventKind = "pod_session_taken"
 	onSessionConflict eventKind = "session_conflict"
 	onNewTriesSpent   eventKind = "new_tries_spent"
 
@@ -556,8 +552,6 @@ func kindOf(ev Event) eventKind {
 		return onOverMoved
 	case SignOffMarked:
 		return onSignOffMarked
-	case PodSessionTaken:
-		return onPodSessionTaken
 	case SessionConflict:
 		return onSessionConflict
 	case NewTriesSpent:
@@ -770,12 +764,6 @@ func fillTable(t *builder) {
 	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and an end, a failure and an undecided pane each leave the claim without one",
 		processless...)
 
-	t.row(onPodStartTimer, "the issue pod's gate granted this claim's parked launch its start: ask the runtime for its process now", podStartDue,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateLaunching)
-	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a parked launch keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its park",
-		StateQueued, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
-		StateFailed)
-
 	t.ignore(onRereadTimer, "no read of the claim is owed: a read after a refused claim write that landed built the machine again over the row, which leaves this timer disarmed",
 		slices.Concat(live, processless)...)
 
@@ -908,9 +896,6 @@ func fillTable(t *builder) {
 	t.row(onOverMoved, "the claim's issue moved into or out of the workflow: the claim takes the over mark its row holds", overMoved,
 		nil, slices.Concat(live, processless)...)
 
-	t.row(onPodSessionTaken, "record the current process's taken pod-session registration", podSessionTaken,
-		nil, slices.Concat(live, processless)...)
-
 	t.row(onSignOffMarked, "the merger's start after the owner's sign-off marks the claim: its paced wake goes to the first queue", signOffMarked,
 		nil, slices.Concat(live, processless)...)
 }
@@ -952,9 +937,6 @@ func withExhausted(states []ClaimState) []ClaimState {
 func observe(m *Machine, ctx context.Context, ev Event) error {
 	observation := ev.(RuntimeObservation).Observation
 	alive := func(ctx context.Context) error {
-		if err := m.ensureEnrolled(ctx); err != nil {
-			return err
-		}
 		m.tellAnsweredFailures(ctx)
 		if m.restoredTurn && m.unnumberedShim && m.claim.State == StateWorking {
 			return m.askRestoredTurn(ctx, ev)
@@ -971,15 +953,12 @@ func helloed(m *Machine, ctx context.Context, ev Event) error {
 	m.unnumberedShim = !ev.(StreamHello).TurnEnds
 	m.claim.State = StateShimConnected
 	m.armRegistration()
-	if err := m.persist(ctx); err != nil {
-		return err
-	}
-	return m.ensureEnrolled(ctx)
+	return m.persist(ctx)
 }
 
-func reconnectedBeforeReady(m *Machine, ctx context.Context, ev Event) error {
+func reconnectedBeforeReady(m *Machine, _ context.Context, ev Event) error {
 	m.unnumberedShim = !ev.(StreamHello).TurnEnds
-	return m.ensureEnrolled(ctx)
+	return nil
 }
 
 // reconnectedMidTurn takes a hello on a working claim. A shim that numbers its turn ends sends
@@ -992,9 +971,6 @@ func reconnectedBeforeReady(m *Machine, ctx context.Context, ev Event) error {
 // process go forgets it.
 func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
 	m.unnumberedShim = !ev.(StreamHello).TurnEnds
-	if err := m.ensureEnrolled(ctx); err != nil {
-		return err
-	}
 	if !m.unnumberedShim || !m.restoredTurn {
 		return nil
 	}
@@ -1039,9 +1015,6 @@ func reconnected(m *Machine, ctx context.Context, ev Event) error {
 	m.unnumberedShim = !ev.(StreamHello).TurnEnds
 	if m.send != nil {
 		m.helloDuringSend = true
-	}
-	if err := m.ensureEnrolled(ctx); err != nil {
-		return err
 	}
 	return m.sendPending(ctx)
 }
@@ -2008,10 +1981,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	if err := m.finishRegistration(ctx, r.PluginContract, activate); err != nil {
-		return err
-	}
-	return m.ensureEnrolled(ctx)
+	return m.finishRegistration(ctx, r.PluginContract, activate)
 }
 
 func reregister(m *Machine, ctx context.Context, ev Event) error {

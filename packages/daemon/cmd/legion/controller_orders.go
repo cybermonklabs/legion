@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -43,7 +42,7 @@ func controllerOrders(stdout, stderr io.Writer) []*cobra.Command {
 		controllerOrder("pause", "hold new starts and task delivery of the project while running agents continue", &defaultWait, pauseOrder, stdout, stderr),
 		controllerOrder("resume", "end the project's pause and release the held work", &defaultWait, resumeOrder, stdout, stderr),
 		controllerOrder("stop", "stop an agent; its conversation stays", &defaultWait, stopOrder, stdout, stderr),
-		controllerOrder("retry", "start an agent again, or the pods of one issue or of all issues that the daemon stopped starting", &defaultWait, retryOrder, stdout, stderr),
+		controllerOrder("retry", "start an agent again", &defaultWait, retryOrder, stdout, stderr),
 	}
 }
 
@@ -152,35 +151,7 @@ func stopOrder(c *controllerCall) clicmd.Action {
 func retryOrder(c *controllerCall) clicmd.Action {
 	retryAgent := agentAction(c, "/legion/v1/agents/retry", "asked for a start of the agent")
 	c.flags.Lookup("claim").Usage = "the agent's token, from `legion controller state --json`"
-	issue := c.flags.String("issue", "", "the key of an issue whose pod the daemon stopped starting")
-	all := c.flags.Bool("all", false, "each issue of the project whose pod the daemon stopped starting")
-	c.cmd.MarkFlagsOneRequired("claim", "issue", "all")
-	c.cmd.MarkFlagsMutuallyExclusive("claim", "issue", "all")
-	return func(ctx context.Context, args []string) int {
-		if c.flags.Changed("claim") {
-			return retryAgent(ctx, args)
-		}
-		if !*all && *issue == "" {
-			return clicmd.Refuse(c.cmd, "name one agent with --claim, one issue with --issue, or each stopped issue with --all")
-		}
-		if code, ok := c.check(); !ok {
-			return code
-		}
-		return c.give(ctx, "/legion/v1/issues/retry", func(grant string) any {
-			return api.IssueRetryRequest{GrantID: grant, Issue: *issue, All: *all}
-		}, func(w io.Writer, answer []byte) error {
-			var retried api.IssueRetryResponse
-			err := decodeAnswer(answer, &retried)
-			switch {
-			case err != nil:
-			case len(retried.Issues) == 0:
-				_, err = fmt.Fprintln(w, "the daemon had stopped starting no such issue; nothing changed")
-			default:
-				_, err = fmt.Fprintln(w, "the daemon starts the agents of these issues again: "+strings.Join(retried.Issues, ", "))
-			}
-			return err
-		})
-	}
+	return retryAgent
 }
 
 func agentAction(c *controllerCall, path, did string) clicmd.Action {

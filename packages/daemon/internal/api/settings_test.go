@@ -9,48 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/consumernames"
-
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
-
-func TestTheTmuxSettingsShowTheTakeOver(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		block *config.Tmux
-		want  string
-	}{
-		{&config.Tmux{TakeOver: config.TakeOverKubernetes}, `{"pane_env":[],"pi_config_files":[],"take_over":"kubernetes"}`},
-		{&config.Tmux{}, `{"pane_env":[],"pi_config_files":[]}`},
-	} {
-		encoded, err := json.Marshal(tmuxSettingsOf(tc.block))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(encoded) != tc.want {
-			t.Errorf("tmuxSettingsOf(%+v) = %s, want %s", tc.block, encoded, tc.want)
-		}
-	}
-}
-
-func TestTheMemoryGuardSettingsShowEachPodKindsOwnBlock(t *testing.T) {
-	t.Parallel()
-	encoded, err := json.Marshal(kubernetesSettingsOf(&config.Kubernetes{MemoryGuard: config.MemoryGuardConfig{
-		IssuePods:     config.MemoryGuardPodConfig{Enabled: true, ActPercent: 80, FloorPercent: 15, WaitSeconds: 8, IntervalMilliseconds: 250},
-		ControllerPod: config.MemoryGuardPodConfig{Enabled: false, ActPercent: 70, FloorPercent: 20, WaitSeconds: 9, IntervalMilliseconds: 400},
-	}}).MemoryGuard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `{"issue_pods":{"enabled":true,"act_percent":80,"floor_percent":15,"wait_seconds":8,"interval_milliseconds":250},` +
-		`"controller_pod":{"enabled":false,"act_percent":70,"floor_percent":20,"wait_seconds":9,"interval_milliseconds":400}}`
-	if string(encoded) != want {
-		t.Errorf("settings.runtime.kubernetes.memory_guard = %s, want %s", encoded, want)
-	}
-}
 
 var settingsFixturePlanted = []string{
 	"BEGIN", "PRIVATE KEY",
@@ -74,238 +37,6 @@ var settingsForbiddenKeys = []string{
 
 var settingsPathKeys = map[string]string{
 	"settings.hooks[].prompt_file": "the file a hook's words are read from, the deployment's own prose for its agents, carried as a path exactly as `instructions` is",
-}
-
-func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T) {
-	t.Parallel()
-	native := `native_nats_urls: ["wss://legion:fixture-native-password` + `@nats-1.example.com:443", "wss://nats-2.example.com:443"]` + "\n"
-	settings := SettingsOf(apifixture.LoadSettings(t, apifixture.SettingsFile+"role_types: [security]\nmodels: [checker-model]\n"+native))
-	encoded, err := json.Marshal(settings)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-
-	wantTop := []string{
-		"project", "port", "bind", "advertise_host", "state_dir", "runtime", "admission_cap", "admission_p0_bound", "daemon_url",
-		"worker_stream_port", "omp_launch_prefix", "provider_keys", "instructions", "plan_guidance",
-		"worker_boot_timeout_seconds", "worker_rpc_timeout_seconds", "worker_stop_timeout_seconds",
-		"tree_stop_timeout_seconds", "slow_command_timeout_seconds", "probe_interval_seconds",
-		"controller_wake_interval_seconds", "worker_boot_registration_deadline_intervals",
-		"launch_failure_limit", "prompt_failure_limit", "prompt_retire_limit",
-		"worker_wakes_per_minute", "worker_wake_burst", "envoy_url", "nats_urls", "native_nats_urls",
-		"dispatch_url", "projects", "gates", "github_apps", "linger_hours", "production_check_hours",
-		"pod_update_grace_minutes", "goal_check_interval_minutes",
-		"pod_update_max_open_rounds", "pod_update_rounds_per_minute",
-		"controller", "controller_session_max_age_hours", "consumer_names",
-		"capabilities", "worker_backends", "role_config_files", "repository_renames",
-		"hooks", "role_types", "models",
-	}
-	top := keysOf(t, encoded)
-	assertKeys(t, "settings", top, wantTop)
-
-	runtimeKeys := keysOf(t, top["runtime"])
-	assertKeys(t, "settings.runtime", runtimeKeys, []string{"name", "kubernetes"})
-	kubernetesKeys := keysOf(t, runtimeKeys["kubernetes"])
-	assertKeys(t, "settings.runtime.kubernetes", kubernetesKeys, []string{
-		"namespace", "image", "storage_class", "issue_volume", "scheduling", "resources", "session_store",
-		"capture_session_evidence", "agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk",
-		"repository_cache", "memory_guard", "volume_trim", "sandbox",
-	})
-	assertKeys(t, "settings.runtime.kubernetes.volume_trim", keysOf(t, kubernetesKeys["volume_trim"]), []string{
-		"enabled", "high_percent", "low_percent", "min_age_minutes", "interval_seconds",
-	})
-	memoryGuardKeys := keysOf(t, kubernetesKeys["memory_guard"])
-	assertKeys(t, "settings.runtime.kubernetes.memory_guard", memoryGuardKeys, []string{"issue_pods", "controller_pod"})
-	for _, kind := range []string{"issue_pods", "controller_pod"} {
-		assertKeys(t, "settings.runtime.kubernetes.memory_guard."+kind, keysOf(t, memoryGuardKeys[kind]), []string{
-			"enabled", "act_percent", "floor_percent", "wait_seconds", "interval_milliseconds",
-		})
-	}
-	assertKeys(t, "settings.runtime.kubernetes.repository_cache", keysOf(t, kubernetesKeys["repository_cache"]), []string{
-		"volume", "refresh_minutes", "retain_hours", "resources",
-	})
-	apps := keysOf(t, top["github_apps"])
-	assertKeys(t, "settings.github_apps", apps, []string{"implement", "review"})
-	assertKeys(t, "settings.github_apps.implement", keysOf(t, apps["implement"]), []string{"app_id", "installations"})
-	projects := keysOf(t, top["projects"])
-	assertKeys(t, "settings.projects", projects, []string{"LEGION", "WIDGETS"})
-	assertKeys(t, "settings.projects.WIDGETS", keysOf(t, projects["WIDGETS"]), []string{
-		"memory", "experiments", "production_check", "default_steps", "deploys",
-	})
-	if got := string(top["role_types"]); got != `["security"]` {
-		t.Errorf("settings.role_types = %s, want [\"security\"]", got)
-	}
-
-	for _, planted := range settingsFixturePlanted {
-		if !strings.Contains(apifixture.SettingsFile, planted) {
-			t.Errorf("settingsFixturePlanted names %q, which SettingsFile does not plant", planted)
-		}
-		if bytes.Contains(encoded, []byte(planted)) {
-			t.Errorf("settings carry %q: %s", planted, encoded)
-		}
-	}
-	var document any
-	if err := json.Unmarshal(encoded, &document); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	exercised := map[string]bool{}
-	for _, key := range everyKey(document, "settings") {
-		if _, path := settingsPathKeys[key]; path {
-			exercised[key] = true
-			continue
-		}
-		name := key[strings.LastIndex(key, ".")+1:]
-		if slices.Contains(settingsForbiddenKeys, name) || strings.HasSuffix(name, "_file") {
-			t.Errorf("settings carry the key %s", key)
-		}
-	}
-	for path := range settingsPathKeys {
-		if !exercised[path] {
-			t.Errorf("the fixture carries no %s, so the exemption for it is never read: set the key in SettingsFile or drop the exemption", path)
-		}
-	}
-
-	if bytes.Contains(encoded, []byte("null")) {
-		t.Errorf("settings carry null: %s", encoded)
-	}
-
-	if want := []string{"ANTHROPIC_API_KEY", "GEMINI_API_KEY"}; !slices.Equal(settings.ProviderKeys, want) {
-		t.Errorf("provider_keys = %q, want %q", settings.ProviderKeys, want)
-	}
-	if settings.Runtime.Kubernetes.SessionStore != "postgres" {
-		t.Errorf("session_store = %q, want postgres", settings.Runtime.Kubernetes.SessionStore)
-	}
-	if got := settings.Projects["LEGION"].ProductionCheck; got != "tester" {
-		t.Errorf("projects.LEGION.production_check = %q, want tester, which a project that names no key gets", got)
-	}
-	if got := settings.Projects["WIDGETS"].ProductionCheck; got != "off" {
-		t.Errorf("projects.WIDGETS.production_check = %q, want the file's off as the word", got)
-	}
-	if got, want := settings.Projects["LEGION"].DefaultSteps, []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}; !slices.Equal(got, want) {
-		t.Errorf("projects.LEGION.default_steps = %q, want %q, which a project that names no key runs", got, want)
-	}
-	if got, want := settings.Projects["WIDGETS"].DefaultSteps, []string{"implementer", "reviewer"}; !slices.Equal(got, want) {
-		t.Errorf("projects.WIDGETS.default_steps = %q, want the file's %q", got, want)
-	}
-	if settings.ProductionCheckHours != 336 {
-		t.Errorf("production_check_hours = %v, want the default 336: legion.yaml sets it for nothing", settings.ProductionCheckHours)
-	}
-	if want := map[string]string{"tester": "omp"}; !maps.Equal(settings.WorkerBackends, want) {
-		t.Errorf("worker_backends = %q, want %q", settings.WorkerBackends, want)
-	}
-	if want := []RepositoryRenameSettings{{From: "acme/widgets-legacy", To: "acme/widgets"}, {From: "sjawhar/legion", To: "cybermonklabs/legion"}}; !slices.Equal(settings.RepositoryRenames, want) {
-		t.Errorf("repository_renames = %+v, want the file's pairs %+v", settings.RepositoryRenames, want)
-	}
-	if want := []string{"/bin/sh", "-c", "echo fixture-setup"}; !slices.Equal(settings.Runtime.Kubernetes.Setup, want) {
-		t.Errorf("runtime.kubernetes.setup = %q, want %q", settings.Runtime.Kubernetes.Setup, want)
-	}
-	cache := settings.Runtime.Kubernetes.RepositoryCache
-	if cache.Volume != "40Gi" || cache.RefreshMinutes != 15 || cache.RetainHours != 48 || cache.Resources.CPU != "500m" || cache.Resources.CPURequest != "500m" || cache.Resources.Memory != "1Gi" || cache.Resources.EphemeralStorage != "2Gi" {
-		t.Errorf("runtime.kubernetes.repository_cache = %+v, want the file's volume, refresh, retention, cpu and memory with the default ephemeral storage", cache)
-	}
-	if settings.LingerHours != 1.5 || settings.WorkerStopTimeoutSeconds != 30 || settings.Controller != config.ControllerLaunchDaemon {
-		t.Errorf("linger_hours %v, worker_stop_timeout_seconds %d, controller %q; want 1.5, 30, daemon", settings.LingerHours, settings.WorkerStopTimeoutSeconds, settings.Controller)
-	}
-	if settings.ConsumerNames != consumernames.ModeFixed {
-		t.Errorf("consumer_names = %q, want fixed", settings.ConsumerNames)
-	}
-	controller := settings.Runtime.Kubernetes.Resources.Controller
-	if controller.CPU != "2" || controller.CPURequest != "1" || controller.MemoryRequest != "4Gi" || controller.EphemeralStorage != "10Gi" {
-		t.Errorf("resources.controller = %+v, want the file's cpu, cpu_request and memory_request with the default ephemeral storage", controller)
-	}
-	if issue := settings.Runtime.Kubernetes.Resources.Issue; issue != (ReservationSettings{CPU: "4", CPURequest: "4", Memory: "24Gi", MemoryRequest: "24Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"}) {
-		t.Errorf("resources.issue = %+v, want the file's cpu and memory, each requested in full, with the default disk bound", issue)
-	}
-	if want := map[string]string{"pool-capacity": "the pool is sized by hand for the admission cap"}; !maps.Equal(settings.Capabilities.Decided, want) {
-		t.Errorf("capabilities.decided = %q, want %q", settings.Capabilities.Decided, want)
-	}
-	if want := "http://" + redact.URLWithCredentials; settings.EnvoyURL != want {
-		t.Errorf("envoy_url = %q, want %q", settings.EnvoyURL, want)
-	}
-	if want := []string{"nats://" + redact.URLWithCredentials, "nats://nats-2.internal.example:4222"}; !slices.Equal(settings.NatsURLs, want) {
-		t.Errorf("nats_urls = %q, want %q: the first entry's authority marked, the second unchanged", settings.NatsURLs, want)
-	}
-	if want := []string{"wss://" + redact.URLWithCredentials, "wss://nats-2.example.com:443"}; !slices.Equal(settings.NativeNatsURLs, want) {
-		t.Errorf("native_nats_urls = %q, want %q: the first entry's authority marked, the second unchanged", settings.NativeNatsURLs, want)
-	}
-	want := PluginsSettings{PiLegion: "10.4.0", PiEnvoy: "https://" + redact.URLWithCredentials + "/pi-envoy-10.4.0.tgz"}
-	if plugins := settings.Runtime.Kubernetes.Plugins; plugins == nil || *plugins != want {
-		t.Errorf("runtime.kubernetes.plugins = %+v, want %+v", plugins, want)
-	}
-}
-
-func TestSettingsOfTheSandboxShowsEachMember(t *testing.T) {
-	t.Parallel()
-	const pool = "example-project.svc.id.goog"
-	const provider = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
-	const metadata = `
-        metadata:
-          workload_pool: ` + pool + `
-          identity_provider: ` + provider + `
-`
-	for _, tc := range []struct {
-		name, block string
-		want        SandboxSettings
-		wire        string
-	}{
-		{
-			name: "no block",
-			want: SandboxSettings{Type: "gvisor", CanaryIssues: []string{}},
-			wire: `{"type":"gvisor","canary_issues":[]}`,
-		},
-		{
-			name:  "a canary list on a gVisor project",
-			block: "    sandbox:\n      canary_issues: [LEGION-208, LEGION-209]\n      microvm:\n        compute_class: example-microvm\n        storage_class: example-microvm-disk" + metadata,
-			want: SandboxSettings{Type: "gvisor", CanaryIssues: []string{"LEGION-208", "LEGION-209"}, MicroVM: &MicroVMSettings{
-				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "example-microvm-disk",
-				Metadata: &MetadataSettings{WorkloadPool: pool, IdentityProvider: provider},
-			}},
-			wire: `{"type":"gvisor","canary_issues":["LEGION-208","LEGION-209"],"microvm":{"compute_class":"example-microvm","runtime_class":"microvm","default_memory":256,` +
-				`"storage_class":"example-microvm-disk","keep_volume":false,"metadata":{"workload_pool":"` + pool + `","identity_provider":"` + provider + `"}}}`,
-		},
-		{
-			name:  "a microVM project",
-			block: "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, runtime_class: legion-microvm-roomy, default_memory: 512, keep_volume: true}\n",
-			want: SandboxSettings{Type: "microvm", CanaryIssues: []string{}, MicroVM: &MicroVMSettings{
-				ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 512, StorageClass: "gp3", KeepVolume: true,
-			}},
-			wire: `{"type":"microvm","canary_issues":[],"microvm":{"compute_class":"example-microvm","runtime_class":"legion-microvm-roomy","default_memory":512,` +
-				`"storage_class":"gp3","keep_volume":true}}`,
-		},
-		{
-			name:  "a microVM project with a kept volume limit of 0",
-			block: "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: true, keep_volume_limit: 0}\n",
-			want: SandboxSettings{Type: "microvm", CanaryIssues: []string{}, MicroVM: &MicroVMSettings{
-				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp3", KeepVolume: true, KeepVolumeLimit: new(0),
-			}},
-			wire: `{"type":"microvm","canary_issues":[],"microvm":{"compute_class":"example-microvm","runtime_class":"microvm","default_memory":256,` +
-				`"storage_class":"gp3","keep_volume":true,"keep_volume_limit":0}}`,
-		},
-		{
-			name:  "an inert microvm block",
-			block: "    sandbox:\n      microvm:" + metadata,
-			want: SandboxSettings{Type: "gvisor", CanaryIssues: []string{}, MicroVM: &MicroVMSettings{
-				RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp3", Metadata: &MetadataSettings{WorkloadPool: pool, IdentityProvider: provider},
-			}},
-			wire: `{"type":"gvisor","canary_issues":[],"microvm":{"runtime_class":"microvm","default_memory":256,"storage_class":"gp3","keep_volume":false,` +
-				`"metadata":{"workload_pool":"` + pool + `","identity_provider":"` + provider + `"}}}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			settings := SettingsOf(apifixture.LoadSettings(t, apifixture.SettingsFile+tc.block))
-			if got := settings.Runtime.Kubernetes.Sandbox; !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("runtime.kubernetes.sandbox = %+v, want %+v", got, tc.want)
-			}
-			encoded, err := json.Marshal(settings)
-			if err != nil {
-				t.Fatalf("marshal: %v", err)
-			}
-			kubernetes := keysOf(t, keysOf(t, keysOf(t, encoded)["runtime"])["kubernetes"])
-			if got := string(kubernetes["sandbox"]); got != tc.wire {
-				t.Errorf("settings.runtime.kubernetes.sandbox =\n%s\nwant\n%s", got, tc.wire)
-			}
-		})
-	}
 }
 
 func TestEndpointOfMasksUserinfoAndKeepsThePath(t *testing.T) {
@@ -361,8 +92,8 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	if settings.WorkerBootTimeoutSeconds != 120 {
 		t.Errorf("worker_boot_timeout_seconds %d; want the default 120", settings.WorkerBootTimeoutSeconds)
 	}
-	if settings.Runtime.Name != "tmux" || settings.Runtime.Kubernetes != nil {
-		t.Errorf("runtime = %+v, want tmux with no kubernetes block", settings.Runtime)
+	if settings.Runtime.Name != "tmux" {
+		t.Errorf("runtime = %+v, want tmux", settings.Runtime)
 	}
 	if settings.GitHubApps != nil {
 		t.Errorf("github_apps = %+v, want none", settings.GitHubApps)
@@ -382,9 +113,8 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	if err := json.Unmarshal(encoded, &document); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	wantNull := []string{"settings.pod_update_max_open_rounds", "settings.pod_update_rounds_per_minute"}
-	if got := slices.Sorted(slices.Values(nullKeys(document, "settings"))); !slices.Equal(got, wantNull) {
-		t.Errorf("settings carry the null keys %q, want %q and no other: %s", got, wantNull, encoded)
+	if got := nullKeys(document, "settings"); len(got) != 0 {
+		t.Errorf("settings carry the null keys %q, want none: %s", got, encoded)
 	}
 	if bytes.Contains(encoded, []byte("postgres://")) || bytes.Contains(encoded, []byte("fixture-dsn-password")) {
 		t.Errorf("settings carry the DSN: %s", encoded)
@@ -644,45 +374,6 @@ func TestTheSettingsCarryThePlanOfAVariant(t *testing.T) {
 	}
 }
 
-func TestSettingsPodUpdateRounds(t *testing.T) {
-	t.Parallel()
-	maximal := SettingsOf(settingsFixtureConfig(t))
-	if maximal.PodUpdateMaxOpenRounds == nil || maximal.PodUpdateRoundsPerMinute == nil {
-		t.Fatalf("pod_update_max_open_rounds = %v, pod_update_rounds_per_minute = %v; want the file's two numbers",
-			maximal.PodUpdateMaxOpenRounds, maximal.PodUpdateRoundsPerMinute)
-	}
-	if *maximal.PodUpdateMaxOpenRounds != 6 || *maximal.PodUpdateRoundsPerMinute != 2 {
-		t.Errorf("pod_update_max_open_rounds = %d, pod_update_rounds_per_minute = %d; want the file's 6 and 2",
-			*maximal.PodUpdateMaxOpenRounds, *maximal.PodUpdateRoundsPerMinute)
-	}
-	encoded, err := json.Marshal(maximal)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	for key, want := range map[string]string{"pod_update_max_open_rounds": "6", "pod_update_rounds_per_minute": "2"} {
-		if got := string(keysOf(t, encoded)[key]); got != want {
-			t.Errorf("%s = %s, want %s", key, got, want)
-		}
-	}
-
-	minimal := SettingsOf(minimalSettingsConfig(t))
-	if minimal.PodUpdateMaxOpenRounds != nil || minimal.PodUpdateRoundsPerMinute != nil {
-		t.Errorf("pod_update_max_open_rounds = %v, pod_update_rounds_per_minute = %v; want nil for both, since the file names no limit",
-			minimal.PodUpdateMaxOpenRounds, minimal.PodUpdateRoundsPerMinute)
-	}
-	encoded, err = json.Marshal(minimal)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	top := keysOf(t, encoded)
-	for _, key := range []string{"pod_update_max_open_rounds", "pod_update_rounds_per_minute"} {
-		raw, present := top[key]
-		if !present || string(raw) != "null" {
-			t.Errorf("%s = %s (present: %v), want null, the limit no file named", key, raw, present)
-		}
-	}
-}
-
 func TestSettingsOfTheHooksNamesEachHookAndNoWords(t *testing.T) {
 	t.Parallel()
 	byDefault := SettingsOf(minimalSettingsConfig(t))
@@ -798,31 +489,6 @@ func nullKeys(document any, prefix string) []string {
 		}
 	}
 	return keys
-}
-
-func TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct{ audience, want string }{
-		"set":   {"legion-broker-exchange", `"exchange_audience":"legion-broker-exchange"`},
-		"unset": {"", ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cfg := settingsFixtureConfig(t)
-			cfg.Runtime.Kubernetes.AgentSecrets.ExchangeAudience = tc.audience
-			encoded, err := json.Marshal(SettingsOf(cfg).Runtime.Kubernetes.AgentSecrets)
-			if err != nil {
-				t.Fatal(err)
-			}
-			const before = `{"url":"https://agent-secrets.internal.example","audience":"fixture-broker-audience","token_expiry_seconds":1800`
-			want := before + "}"
-			if tc.want != "" {
-				want = before + "," + tc.want + "}"
-			}
-			if string(encoded) != want {
-				t.Fatalf("settings.runtime.kubernetes.agent_secrets = %s, want %s", encoded, want)
-			}
-		})
-	}
 }
 
 func TestPGDiskTheSettingsNameTheTestDatabasesDiskOnlyWhereItIsSet(t *testing.T) {

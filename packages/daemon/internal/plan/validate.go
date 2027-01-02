@@ -76,8 +76,6 @@ const (
 	roleTaken
 	roleType
 	numberedRole
-	slotName
-	slotVolume
 	ghDirectory
 	unlistedModel
 	agentModel
@@ -110,8 +108,6 @@ var causeWords = [causes]string{
 	roleTaken:              "roles the plan defines whose name Legion defines already",
 	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
 	numberedRole:           "roles the plan defines that share a name with an agent of another role",
-	slotName:               "agents of the plan whose names Kubernetes cannot use for a physical slot",
-	slotVolume:             "agents of the plan whose slot would collide with an operator volume in the earlier issue-pod layout",
 	ghDirectory:            "names that would take the path of another agent's GitHub directory",
 	unlistedModel:          "roles whose model the deployment does not list",
 	agentModel:             "steps whose role runs on another model than their agent's",
@@ -195,10 +191,8 @@ func Validate(p Plan, d Deployment) []Refusal {
 	roles := RolesOf(p, d)
 	roleReasons(p, &found)
 	numberedRoleRefusals(p, d, &found)
-	if d.PodSlots || len(d.PodVolumes) != 0 || d.GHDirBesideFiles {
-		agents := planAgents(p, d)
-		slotReasons(agents, d, &found)
-		ghReasons(p, d, agents, &found)
+	if d.GHDirBesideFiles {
+		ghReasons(p, d, planAgents(p, d), &found)
 	}
 	modelReasons(p, d, roles, &found)
 	agentReasons(p, roles, &found)
@@ -328,30 +322,6 @@ func planAgents(p Plan, d Deployment) []planAgent {
 	return agents
 }
 
-func slotReasons(agents []planAgent, d Deployment, found *reasons) {
-	if !d.PodSlots && len(d.PodVolumes) == 0 {
-		return
-	}
-	for _, agent := range agents {
-		if d.PodSlots && !claim.IsPodSlot(agent.name) {
-			found.add(slotName, "", func() string {
-				return fmt.Sprintf("the role %s has the agent %s, whose name Kubernetes cannot use for a physical slot: its volume names and annotation keys must end in a letter or digit.",
-					quoted(agent.role), quoted(string(agent.name)))
-			})
-		}
-		for _, prefix := range claim.SlotVolumePrefixes {
-			volume := claim.SlotVolume(prefix, agent.name)
-			if !slices.Contains(d.PodVolumes, volume) {
-				continue
-			}
-			found.add(slotVolume, "", func() string {
-				return fmt.Sprintf("the role %s has the agent %s, whose slot in the earlier issue-pod layout would hold the volume %s, already named in runtime.kubernetes.pod.volumes; these names remain reserved for the controller and earlier issue pods.",
-					quoted(agent.role), quoted(string(agent.name)), quoted(volume))
-			})
-		}
-	}
-}
-
 func ghReasons(p Plan, d Deployment, agents []planAgent, found *reasons) {
 	if !d.GHDirBesideFiles {
 		return
@@ -380,7 +350,6 @@ func AssignedSlotRefusals(p Plan, d Deployment, slots map[claim.Agent]claim.Role
 	}
 	slices.SortFunc(agents, func(a, b planAgent) int { return strings.Compare(string(a.name), string(b.name)) })
 	var found reasons
-	slotReasons(agents, d, &found)
 	ghReasons(p, d, agents, &found)
 	return found.refusals()
 }

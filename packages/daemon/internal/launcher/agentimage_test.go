@@ -50,7 +50,7 @@ func TestAStartNamesTheFileItsImageLacks(t *testing.T) {
 	}
 	without := order
 	without.Beside = [][]string{{filepath.Join(dir, "envoy-agent")}}
-	if err := m.agentFilesOfTheImage(without, argv); err == nil || !strings.Contains(err.Error(), without.Beside[0][0]) {
+	if err := m.agentFilesOfTheImage(without, argv, 7); err == nil || !strings.Contains(err.Error(), without.Beside[0][0]) {
 		t.Fatalf("a start whose image lacks the program beside the agent gave %v, want its path named: no message would reach the agent", err)
 	}
 	gone := filepath.Join(dir, "claude-code-acp", "dist", "index.js")
@@ -61,7 +61,7 @@ func TestAStartNamesTheFileItsImageLacks(t *testing.T) {
 		t.Fatalf("a command of relative names is for the role's own PATH to find: %v", err)
 	}
 	unwritten := filepath.Join(dir, "private", "g1", "omp-rules")
-	if err := m.agentFilesOfTheImage(order, []string{"/bin/sh", "acp", "--extension", unwritten}); err != nil {
+	if err := m.agentFilesOfTheImage(order, []string{"/bin/sh", "acp", "--extension", unwritten}, 1); err != nil {
 		t.Fatalf("a start whose rules are written only after this check was refused: %v", err)
 	}
 }

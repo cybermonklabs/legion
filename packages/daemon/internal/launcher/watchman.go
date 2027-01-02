@@ -139,9 +139,6 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 		}
 		dir = wd
 	}
-	if _, virtual := inVirtualRoot(dir); virtual {
-		return off("the workspace %q is a virtual workspace, whose working copy runs no file monitor", dir)
-	}
 	if _, err := workspace.WorkspaceOf(dir); err != nil {
 		return off("the working directory %q is no issue workspace (%q)", dir, err.Error())
 	}

@@ -107,12 +107,6 @@ func TestARunUnderTheProvisioningCredentialReturnsItsTokenScrubbed(t *testing.T)
 				requireCredentialScrubbed(t, said, token)
 			}
 		})
-		t.Run("a fetch from the git cache, "+ending.name, func(t *testing.T) {
-			run := echoesTheToken{word: "fetch", token: token, end: ending.end}
-			cache := GitCache{URL: "https://git-cache.example.test/acme/widgets"}
-			err := fetchFromGitCache(t.Context(), run, cache, staticToken(token), t.TempDir(), time.Minute, nil, "+refs/heads/main:refs/heads/main")
-			requireCredentialScrubbed(t, fmt.Sprint(err), token)
-		})
 	}
 	t.Run("the clone's format read, refused for what it lists", func(t *testing.T) {
 		source, err := newProvisioningCredential(t.TempDir(), token)

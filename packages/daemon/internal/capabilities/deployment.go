@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
@@ -12,30 +11,14 @@ import (
 )
 
 type Deployment struct {
-	Decided             map[Name]string
-	Runtime             string
-	Probed              bool
-	SecretsLogin        string
-	UnreservedPods      []Pod
-	BurstablePods       []Pod
-	ModelFallback       string
-	ProbeCapacityWaits  int
-	ProbeCapacityReason string
-	Sessions            []Session
-	Caches              []Cache
-}
-
-type Cache struct {
-	Repo               string
-	Claim              string
-	Read               bool
-	Reported           bool
-	VolumeBytes        uint64
-	AvailableBytes     uint64
-	VolumeError        string
-	Bytes              int64
-	FetchOutOfSpaceAt  time.Time
-	RepackOutOfSpaceAt time.Time
+	Decided map[Name]string
+	Runtime string
+	// AgentSecretsBroker is the origin of the agent-secrets broker that the deployment gives its
+	// actors, or "" where it gives none.
+	AgentSecretsBroker string
+	Probed             bool
+	ModelFallback      string
+	Sessions           []Session
 }
 
 const (
@@ -206,15 +189,13 @@ func (d Deployment) measure(name Name) (bool, Source, string) {
 		switch {
 		case tmux:
 			return false, SourceConfiguration, "the tmux runtime enrolls no process with the secrets broker"
-		case d.SecretsLogin == "issued":
-			return true, SourceBoot, "every pod is enrolled with the agent-secrets broker runtime.kubernetes.agent_secrets names, and the daemon's login is issued"
-		case d.SecretsLogin == "":
-			return false, SourceBoot, "the agent-secrets login has not run: the daemon's boot measures it"
+		case d.AgentSecretsBroker == "":
+			return false, SourceConfiguration, "the deployment names no agent-secrets broker for its actors (runtime.actors.egress.cipher_api)"
 		default:
-			return false, SourceBoot, fmt.Sprintf("the agent-secrets login is %s, not issued", d.SecretsLogin)
+			return true, SourceConfiguration, "each actor is given the agent-secrets broker at " + d.AgentSecretsBroker + " (runtime.actors.egress.cipher_api)"
 		}
 	case ModelFallback:
-		where, reader := "the pod's Oh My Pi settings (read by the probe)", "no probe has reported"
+		where, reader := "the worker image's Oh My Pi settings (read by the probe)", "no probe has reported"
 		if tmux {
 			where, reader = "the host's Oh My Pi settings (read by the plugin gate)", "the plugin gate could not read"
 		}
@@ -224,122 +205,15 @@ func (d Deployment) measure(name Name) (bool, Source, string) {
 		case bootprobe.ModelFallbackOff:
 			return false, SourceBoot, "retry.modelFallback is false under " + where
 		case bootprobe.ModelFallbackUnread:
-			return false, SourceBoot, "not read: the probe could not read retry.modelFallback under the pod's Oh My Pi settings (the probe pod's log says why)"
+			return false, SourceBoot, "not read: the probe could not read retry.modelFallback under the worker image's Oh My Pi settings (the probe's log says why)"
 		default:
 			return false, SourceBoot, "not read: " + reader + " retry.modelFallback"
 		}
 	case ResourceLimits:
-		switch {
-		case tmux:
+		if tmux {
 			return false, SourceConfiguration, "the tmux runtime sets no requests or limits on a pane"
-		case len(d.UnreservedPods) > 0:
-			return false, SourceConfiguration, "no CPU and memory requests and limits under runtime.kubernetes.resources for " + joinPods(d.UnreservedPods)
-		case len(d.BurstablePods) == 0:
-			return true, SourceConfiguration, "every pod has CPU and memory requests and limits under runtime.kubernetes.resources, each request equal to its limit, so every pod is Guaranteed"
-		default:
-			return true, SourceConfiguration, "every pod has CPU and memory requests and limits under runtime.kubernetes.resources; " + d.BurstableLine()
 		}
-	case PoolCapacity:
-		switch {
-		case tmux:
-			return true, SourceConfiguration, "the tmux runtime runs no probe pod"
-		case d.ProbeCapacityWaits == 0:
-			return true, SourceBoot, "the image probe pod scheduled at its first attempt"
-		default:
-			return false, SourceBoot, fmt.Sprintf("the image probe pod was Unschedulable %d time(s) at boot before it scheduled: %s; the pool had no room for its 500m / 1Gi reservation",
-				d.ProbeCapacityWaits, d.ProbeCapacityReason)
-		}
-	case RepositoryCacheRoom:
-		satisfied, detail := d.cacheRoom()
-		return satisfied, SourceCaches, detail
+		return false, SourceConfiguration, "Legion's configuration gives an actor no CPU or memory requests or limits"
 	}
 	return false, "", "no measurement"
-}
-
-func (d Deployment) cacheRoom() (bool, string) {
-	if d.Runtime == "tmux" {
-		return true, "the tmux runtime runs no repository cache"
-	}
-	if len(d.Caches) == 0 {
-		return true, "no repository cache is running"
-	}
-	var failing []string
-	read, silent, unread := 0, 0, 0
-	for _, cache := range d.Caches {
-		switch {
-		case !cache.Read:
-			unread++
-			continue
-		case !cache.Reported:
-			silent++
-		}
-		read++
-		if !cache.FetchOutOfSpaceAt.IsZero() || !cache.RepackOutOfSpaceAt.IsZero() {
-			failing = append(failing, cache.outOfRoom())
-		}
-	}
-	if len(failing) > 0 {
-		return false, fmt.Sprintf("%d of %d repository caches ran out of room: %s. Room comes from growing the cache's claim in place and raising runtime.kubernetes.repository_cache.volume",
-			len(failing), len(d.Caches), strings.Join(failing, ". "))
-	}
-	counts := []string{counted(read, "cache read", "caches read")}
-	if silent > 0 {
-		counts = append(counts, counted(silent, "sends no room figures", "send no room figures"))
-	}
-	if unread > 0 {
-		counts = append(counts, fmt.Sprintf("%d unread", unread))
-	}
-	return true, "no repository cache reports a failure for lack of space (" + strings.Join(counts, ", ") + ")"
-}
-
-func (c Cache) outOfRoom() string {
-	volume := fmt.Sprintf("on a %s volume (claim %s) with %s available", gib(float64(c.VolumeBytes)), c.Claim, gib(float64(c.AvailableBytes)))
-	if c.VolumeError != "" {
-		volume = fmt.Sprintf("on a volume (claim %s) whose room it could not read (%s)", c.Claim, cleanDetail(c.VolumeError))
-	}
-	var steps []string
-	for _, step := range []struct {
-		name string
-		at   time.Time
-	}{{"fetch", c.FetchOutOfSpaceAt}, {"repack", c.RepackOutOfSpaceAt}} {
-		if !step.at.IsZero() {
-			steps = append(steps, "its "+step.name+" failed for lack of space at "+step.at.UTC().Format(time.RFC3339))
-		}
-	}
-	return fmt.Sprintf("%s %s, its clone %s; %s", c.Repo, volume, gib(float64(c.Bytes)), strings.Join(steps, " and "))
-}
-
-func gib(bytes float64) string { return fmt.Sprintf("%.1f GiB", bytes/(1<<30)) }
-
-func counted(n int, one, many string) string {
-	if n == 1 {
-		return "1 " + one
-	}
-	return fmt.Sprintf("%d %s", n, many)
-}
-
-type Pod string
-
-const (
-	PodIssue      Pod = "the issue pod"
-	PodController Pod = "the controller's pod"
-)
-
-func (d Deployment) BurstableLine() string {
-	if len(d.BurstablePods) == 0 {
-		return ""
-	}
-	line := "Burstable (a request below the limit): " + joinPods(d.BurstablePods) + "; every other pod is Guaranteed"
-	if slices.Contains(d.BurstablePods, PodIssue) {
-		line += ". A Burstable issue pod also asks GKE Autopilot for no extended run time: it carries no cluster-autoscaler.kubernetes.io/safe-to-evict annotation, so it shares a node instead of holding one of its own"
-	}
-	return line
-}
-
-func joinPods(pods []Pod) string {
-	names := make([]string, len(pods))
-	for i, pod := range pods {
-		names[i] = string(pod)
-	}
-	return strings.Join(names, " and ")
 }

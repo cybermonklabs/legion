@@ -15,7 +15,7 @@ const (
 
 func floorHarness(t *testing.T) *harness {
 	t.Helper()
-	h := updateHarness(t, olderContract)
+	h := pluginHarness(t, olderContract)
 	h.reach(StateReady)
 	h.deps.PluginContract = floorContract
 	h.m.deps.PluginContract = floorContract
@@ -25,7 +25,7 @@ func floorHarness(t *testing.T) *harness {
 func TestAMarkedTaskGoesToASessionAtOrAboveItsFloor(t *testing.T) {
 	t.Parallel()
 	for _, floor := range []int{floorContract, olderContract} {
-		h := updateHarness(t, floorContract)
+		h := pluginHarness(t, floorContract)
 		h.reach(StateReady)
 
 		h.must(RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: floor})
@@ -129,7 +129,7 @@ func TestAMarkedTaskToAnOlderPluginGoesWithTheRelaunchThatMovesIt(t *testing.T) 
 
 func TestARegistrationBelowAHeldTasksFloorIsAcceptedAndTheTaskStaysHeld(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, floorContract)
+	h := pluginHarness(t, floorContract)
 	h.deps.NoPluginInstall = func(Claim) bool { return true }
 	h.m.deps.NoPluginInstall = h.deps.NoPluginInstall
 	h.m.deps.PluginRelaunchable = true

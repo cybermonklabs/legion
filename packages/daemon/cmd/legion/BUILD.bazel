@@ -42,7 +42,6 @@ go_library(
     srcs = glob(
         ["*.go"],
         exclude = [
-            "*_test.go",
         ],
     ),  # keep
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
@@ -87,7 +86,6 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/rolerules",
         "//packages/daemon/internal/runtime",
-        "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/tmux",
         "//packages/daemon/internal/shim",
@@ -96,8 +94,6 @@ go_library(
         "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/versioninfo",
-        "//packages/daemon/internal/vwsclient",
-        "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/daemon/internal/workspace",
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
@@ -284,7 +280,6 @@ go_test(
         "//packages/daemon/internal/repocache/fakegcs",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
-        "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/tmux",
         "//packages/daemon/internal/runtime/workerbin",
@@ -306,8 +301,6 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
-        "//packages/daemon/internal/vwsclient/vwstest",
-        "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -15,7 +14,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,12 +24,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// poolRoles are the roles the tests' warm pod runs.
+// poolRoles are the roles the tests' actor runs.
 var poolRoles = []string{"architect", "tester"}
 
-// poolRolesDir is a warm pod's roles directory as its roles container mounts it: each role's
-// launcher, gh, private and state directories, the pool token's directory and the store-token
-// directory, every one empty but the pool token.
+// poolRolesDir is an actor's roles directory: each role's launcher, gh, private and state
+// directories, the store-token directory and the provision's temporary directory, every one empty.
 func poolRolesDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -42,18 +39,15 @@ func poolRolesDir(t *testing.T) string {
 			}
 		}
 	}
-	for _, sub := range []string{PoolTokenDirName, StoreTokenDirName, WorkspaceInitTempDirName} {
+	for _, sub := range []string{StoreTokenDirName, WorkspaceInitTempDirName} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, PoolTokenDirName, LauncherTokenFile), []byte("pool-token\n"), 0o400); err != nil {
-		t.Fatal(err)
-	}
 	return dir
 }
 
-// testAdoption is an adoption of issue for the warm pod whose roles directory is dir: its
+// testAdoption is an adoption of issue for the actor whose roles directory is dir: its
 // provision writes `provisioned <issue>` to dir/provisioned, and every secret it carries names
 // the issue, so a file one adoption wrote is told from another's.
 func testAdoption(dir, issue string) shimwire.LauncherAdopt {
@@ -66,10 +60,10 @@ func testAdoption(dir, issue string) shimwire.LauncherAdopt {
 	}
 	return shimwire.LauncherAdopt{
 		ID: "adopt-" + issue, Issue: issue, Repo: "acme/widgets", DefaultBranch: "main",
-		Workspace: "/vws/workspaces/acme/widgets/" + strings.ToLower(issue),
+		Workspace: "/legion/workspaces/acme/widgets/" + strings.ToLower(issue),
 		InitArgv:  []string{"/bin/sh", "-c", `printf 'provisioned %s\n' "$ISSUE" >> "$MARK"`},
 		InitEnv:   []string{"ISSUE=" + issue, "MARK=" + filepath.Join(dir, "provisioned")},
-		Provision: map[string]string{"LEGION_PROVISION_TOKEN": "github-" + issue, "LEGION_GIT_CACHE_CA": "ca-" + issue, "ca.crt": "ca-" + issue},
+		Provision: map[string]string{"LEGION_PROVISION_TOKEN": "github-" + issue, "ca.crt": "ca-" + issue},
 		Roles:     roles,
 	}
 }
@@ -96,26 +90,26 @@ func filesUnder(t *testing.T, dir string) map[string]string {
 	return files
 }
 
+// newTestPoolLink is an actor's launcher link over the roles directory dir, which says hello with a
+// fixed token.
 func newTestPoolLink(t *testing.T, dir string) *poolLink {
 	t.Helper()
-	link, err := newPoolLink(Config{RolesDir: dir, Roles: poolRoles, Sandbox: "pool-legion-acme-widgets-0a1b2c3d-0", PodUID: "uid-pool"}, &pidGuard{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	link := newActorLink(Config{RolesDir: dir, Roles: poolRoles, Actor: true}, &pidGuard{})
+	link.tokens, link.token = nil, "pool-token"
 	return link
 }
 
-// The pool launcher writes the git cache's token and CA into the store-token directory under the
-// roles directory, where the vws sidecar's mount of the same volume reads them, each role's
-// launcher token and gh files under that role's own directory, every file owner-only, and runs the
-// workspace provision once with the environment the adoption names. A second adoption of the same
-// issue writes each file anew and provisions nothing again. The control: before the adoption the
-// directories hold the pool token alone, so the files read afterwards are the adoption's.
+// The launcher writes the provision's files into the store-token directory under the roles
+// directory, each role's launcher token and gh files under that role's own directory, every file
+// owner-only, and runs the workspace provision once with the environment the adoption names. A
+// second adoption of the same issue writes each file anew and provisions nothing again. The
+// control: before the adoption the directories hold no file, so the files read afterwards are the
+// adoption's.
 func TestPoolLauncherWritesTheStoreTokenAndRoleFiles(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
-	if got := filesUnder(t, dir); len(got) != 1 || got[filepath.Join(PoolTokenDirName, LauncherTokenFile)] != "pool-token\n" {
-		t.Fatalf("control: before any adoption the roles directory holds %v, want the pool token alone", got)
+	if got := filesUnder(t, dir); len(got) != 0 {
+		t.Fatalf("control: before any adoption the roles directory holds %v, want no file", got)
 	}
 	link := newTestPoolLink(t, dir)
 	ctx := testwait.Context(t)
@@ -123,9 +117,7 @@ func TestPoolLauncherWritesTheStoreTokenAndRoleFiles(t *testing.T) {
 		t.Fatalf("adopt = %+v, want OK for ACME-7", answer)
 	}
 	want := map[string]string{
-		filepath.Join(PoolTokenDirName, LauncherTokenFile):         "pool-token\n",
 		filepath.Join(StoreTokenDirName, "LEGION_PROVISION_TOKEN"): "github-ACME-7",
-		filepath.Join(StoreTokenDirName, "LEGION_GIT_CACHE_CA"):    "ca-ACME-7",
 		filepath.Join(StoreTokenDirName, "ca.crt"):                 "ca-ACME-7",
 		"provisioned": "provisioned ACME-7\n",
 	}
@@ -138,7 +130,7 @@ func TestPoolLauncherWritesTheStoreTokenAndRoleFiles(t *testing.T) {
 		t.Fatalf("after the adoption the roles directory holds %v, want %v", got, want)
 	}
 	for rel := range want {
-		if rel == "provisioned" || strings.HasPrefix(rel, PoolTokenDirName) {
+		if rel == "provisioned" {
 			continue
 		}
 		info, err := os.Stat(filepath.Join(dir, rel))
@@ -155,7 +147,7 @@ func TestPoolLauncherWritesTheStoreTokenAndRoleFiles(t *testing.T) {
 	default:
 		t.Fatal("the pool launcher is not ready after its adoption's provision succeeded")
 	}
-	if got := link.adopted(); got != "/vws/workspaces/acme/widgets/acme-7" {
+	if got := link.adopted(); got != "/legion/workspaces/acme/widgets/acme-7" {
 		t.Errorf("adopted workspace = %q", got)
 	}
 	again := testAdoption(dir, "ACME-7")
@@ -273,7 +265,7 @@ func TestPoolLauncherRetriesAFailedProvision(t *testing.T) {
 	<-link.ready
 }
 
-// fakePoolDaemon is the daemon's side of a warm pod's launcher stream for Run: it answers every
+// fakePoolDaemon is the daemon's side of an actor's launcher stream for Run: it answers every
 // hello, sends the pool hello's connection one adoption, and keeps each role hello's token.
 type fakePoolDaemon struct {
 	listener net.Listener
@@ -421,87 +413,6 @@ func received[T any](ctx context.Context, t *testing.T, frames <-chan T, done <-
 		t.Fatalf("no sign of %s before the test's context ended: %v", what, context.Cause(ctx))
 	}
 	panic("unreachable")
-}
-
-// A warm pod's launcher run as `legion launcher --pool` says hello with the pod's pool token and
-// no role, and once the daemon has adopted the pod it says hello for each role with the launcher
-// token the adoption carried, after the provision ran.
-func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
-	t.Parallel()
-	dir := poolRolesDir(t)
-	d := newFakePoolDaemon(t, testAdoption(dir, "ACME-7"))
-	checkPoolLauncherServesRolesAfterAdoption(t, dir, d, "tcp://"+d.listener.Addr().String(), "")
-}
-
-// The pool connection takes the worker stream's transport as each role's connection does, so a
-// warm pod's launcher told to connect to wss:// says its pool hello over TLS. The control: a pool
-// connection that dials the address as TCP never reaches the daemon, and the pool hello never
-// arrives.
-func TestPoolLauncherServesRolesAfterAdoptionOverTLS(t *testing.T) {
-	t.Parallel()
-	dir := poolRolesDir(t)
-	d, address, caFile := newFakeTLSPoolDaemon(t, testAdoption(dir, "ACME-7"))
-	checkPoolLauncherServesRolesAfterAdoption(t, dir, d, address, caFile)
-}
-
-func checkPoolLauncherServesRolesAfterAdoption(t *testing.T, dir string, d *fakePoolDaemon, connect, caFile string) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
-	cfg := Config{
-		Connect: connect, StreamCAFile: caFile, Sandbox: "pool-legion-acme-widgets-0a1b2c3d-0", PodUID: "uid-pool",
-		RolesDir: dir, Roles: poolRoles, Pool: true, StopGrace: time.Second, LeakCheckDir: t.TempDir(), WatchmanDir: t.TempDir(),
-	}
-	done := make(chan error, 1)
-	go func() { done <- Run(ctx, cfg) }()
-	pool := received(ctx, t, d.hellos, done, "the pool hello")
-	if !pool.Pool || pool.Role != "" || pool.Token != "pool-token" || pool.Sandbox != cfg.Sandbox {
-		t.Fatalf("the first hello is %+v, want the pool hello with the pod's pool token and no role", pool)
-	}
-	if answer := received(ctx, t, d.answers, done, "the adoption's answer"); !answer.OK {
-		t.Fatalf("the adoption's answer is %+v, want OK", answer)
-	}
-	if body, err := os.ReadFile(filepath.Join(dir, "provisioned")); err != nil || string(body) != "provisioned ACME-7\n" {
-		t.Fatalf("the provision's mark is %q, %v; want it run once for ACME-7", body, err)
-	}
-	tokens := map[string]string{}
-	for len(tokens) < len(poolRoles) {
-		hello := received(ctx, t, d.hellos, done, fmt.Sprintf("a role's hello, after those of %v", slices.Sorted(maps.Keys(tokens))))
-		if hello.Pool {
-			continue
-		}
-		tokens[hello.Role] = hello.Token
-	}
-	for _, role := range poolRoles {
-		if tokens[role] != "launcher-"+role+"-ACME-7" {
-			t.Errorf("role %s said hello with %q, want the adoption's token", role, tokens[role])
-		}
-	}
-	cancel()
-	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-		t.Errorf("Run = %v", err)
-	}
-	if got := slices.Sorted(maps.Keys(tokens)); !slices.Equal(got, slices.Sorted(slices.Values(poolRoles))) {
-		t.Errorf("roles = %v", got)
-	}
-}
-
-// A launcher in --pool mode needs the roles-dir form and names no workspace of its own.
-func TestPoolLauncherConfigRefusals(t *testing.T) {
-	t.Parallel()
-	base := Config{Connect: "tcp://127.0.0.1:1", Sandbox: "pool-x-0", PodUID: "uid", RolesDir: "/roles", Roles: poolRoles, Pool: true}
-	if err := base.validate(); err != nil {
-		t.Fatalf("control: a pool launcher in the roles-dir form = %v, want it valid", err)
-	}
-	single := Config{Connect: base.Connect, Sandbox: base.Sandbox, PodUID: base.PodUID, Token: "t", Role: "architect", PrivateDir: "/p", Pool: true}
-	if err := single.validate(); err == nil || !strings.Contains(err.Error(), "--roles-dir") {
-		t.Errorf("a pool launcher in the single-role form = %v, want a refusal naming --roles-dir", err)
-	}
-	told := base
-	told.Workspace = "/vws/workspaces/acme/widgets/acme-7"
-	if err := told.validate(); err == nil || !strings.Contains(err.Error(), "--"+WorkspaceFlag) {
-		t.Errorf("a pool launcher told a workspace = %v, want a refusal naming --%s", err, WorkspaceFlag)
-	}
 }
 
 func TestStartupCopiesEachSlotsFilesFromOneProjection(t *testing.T) {

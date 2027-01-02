@@ -46,28 +46,6 @@ func TestAProjectReleasesEndOfAClaimInATurnWaitsForItsBoundThenCutsTheTurn(t *te
 	}
 }
 
-func TestAProjectReleasesEndTakesTheClaimOutOfItsRound(t *testing.T) {
-	t.Parallel()
-	for _, release := range []bool{true, false} {
-		t.Run(map[bool]string{true: "the project release's end", false: "control: the daemon's end"}[release], func(t *testing.T) {
-			t.Parallel()
-			h := updateHarness(t, podUpdateContract)
-			h.reach(StateIdle)
-			h.openUpdate(testRound, testReasons)
-			h.wantRound(testRound)
-			h.must(RequestEnd{Claim: h.token, Reason: "the issue's pods move", ProjectRelease: release})
-			h.wantState(StateQueued)
-			want := testRound
-			if release {
-				want = ""
-			}
-			if got, stored := h.claim().UpdateRound, h.store.load(h.token).UpdateRound; got != want || stored != want {
-				t.Fatalf("after the end the claim's round is %q, stored %q; want %q", got, stored, want)
-			}
-		})
-	}
-}
-
 func TestTheProjectReleasesMarkIsItsEndsAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

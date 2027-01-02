@@ -227,7 +227,7 @@ func TestOutsideRunnerHelper(t *testing.T) {
 			fail(err)
 		}
 	}
-	virtualStateDir = plan.State
+	outsideStateDir = plan.State
 	for name, value := range map[string]string{
 		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "TMPDIR": plan.TempDir,
 		"GH_CONFIG_DIR": plan.Home, "LEGION_WORKSPACE": plan.Workspace, "LEGION_ISSUE": "ACME-1",

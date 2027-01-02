@@ -19,9 +19,6 @@ func TestARequestForAnotherGenerationIsRefusedBeforeTheMachineWritesAnything(t *
 		{"exit", func(generation uint64, session string) Event {
 			return RequestExit{Claim: testToken, Generation: generation, Session: session, Reason: "phase complete"}
 		}},
-		{"ready for update", func(generation uint64, session string) Event {
-			return PodUpdateSignalled{Claim: testToken, Generation: generation, Session: session, Round: "pod:round", Head: "head"}
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

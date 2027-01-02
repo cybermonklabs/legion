@@ -59,11 +59,6 @@ if [ -n "$WINIT_FAIL_FSMONITOR" ] && [ "$1 $2 $3 $4" = "config set --repo fsmoni
 	printf '%s\n' "$WINIT_FAIL_FSMONITOR" >&2
 	exit 1
 fi
-if [ "$1 $2 $3 $4 $5" = "workspace add --working-copy vws --vws-base" ] && [ "$7" = "--vws-record" ]; then
-	# The virtual fixture provides a directory in place of a FUSE mount.
-	shift 8
-	set -- workspace add --sparse-patterns empty "$@"
-fi
 PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 `
 
@@ -677,121 +672,6 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			says: func(*issueVolume) string { return "git is not on PATH" },
 		},
 		{
-			name: "--virtual with a LEGION_REPOSITORY_CACHE_URL",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "http://10.0.0.5:8418" },
-			code: 3,
-			says: func(*issueVolume) string {
-				return "LEGION_REPOSITORY_CACHE_URL is set: a virtual workspace reads the git cache (LEGION_GIT_CACHE_URL), and no repository cache"
-			},
-		},
-		{
-			name: "--virtual with no LEGION_GIT_CACHE_URL",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			code: 3,
-			says: func(*issueVolume) string {
-				return "LEGION_GIT_CACHE_URL is not set: a virtual workspace reads the git cache"
-			},
-		},
-		{
-			name: "--virtual with an http git cache address",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[workspace.GitCacheURLVariable] = "http://git-cache.example/acme/widgets"
-			},
-			code: 3,
-			says: func(*issueVolume) string {
-				return `LEGION_GIT_CACHE_URL "http://git-cache.example/acme/widgets" is not the address of acme/widgets on a git cache: https://HOST[/PATH]/acme/widgets`
-			},
-		},
-		{
-			name: "--virtual with a git cache address of another repository",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/gadgets"
-			},
-			code: 3,
-			says: func(*issueVolume) string {
-				return `LEGION_GIT_CACHE_URL "https://git-cache.example/acme/gadgets" is not the address of acme/widgets on a git cache`
-			},
-		},
-		{
-			name: "--virtual with a git cache address ending in /",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets/"
-			},
-			code: 3,
-			says: func(*issueVolume) string {
-				return `LEGION_GIT_CACHE_URL "https://git-cache.example/acme/widgets/" is not the address of acme/widgets on a git cache`
-			},
-		},
-		{
-			name: "--virtual with a git cache address in another case",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/Acme/Widgets"
-			},
-			code: 3,
-			says: func(*issueVolume) string {
-				return `LEGION_GIT_CACHE_URL "https://git-cache.example/Acme/Widgets" is not the address of acme/widgets on a git cache`
-			},
-		},
-		{
-			name: "--virtual with a git cache address that carries a query",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets?token=planted"
-			},
-			code: 3,
-			says: func(*issueVolume) string {
-				return `LEGION_GIT_CACHE_URL "https://git-cache.example/acme/widgets" is not the address of acme/widgets on a git cache`
-			},
-		},
-		{
-			name: "--virtual with a git cache address whose path holds an escape",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/%6dirror/acme/widgets"
-			},
-			code: 3,
-			says: func(*issueVolume) string {
-				return `LEGION_GIT_CACHE_URL "https://git-cache.example/%6dirror/acme/widgets" is not the address of acme/widgets on a git cache`
-			},
-		},
-		{
-			name: "--virtual with a git cache address ending in an empty fragment",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets#"
-			},
-			code: 3,
-			says: func(*issueVolume) string {
-				return `is not the address of acme/widgets on a git cache`
-			},
-		},
-		{
-			name: "--virtual with a git cache and no LEGION_GIT_CACHE_CA_FILE",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets"
-			},
-			code: 3,
-			says: func(*issueVolume) string {
-				return "LEGION_GIT_CACHE_CA_FILE is not set: a git cache needs the CA its certificate chains to"
-			},
-		},
-		{
-			name: "--virtual with a git cache CA file that holds no CA certificate",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets"
-				v.env[workspace.GitCacheCAFileVariable] = writeCacheToken(t, "not a certificate\n")
-			},
-			code: 3,
-			says: func(*issueVolume) string { return "the git cache's CA is not one PEM certificate" },
-		},
-		{
 			name: "no jj on PATH",
 			env: func(t *testing.T, v *issueVolume) {
 				git, err := exec.LookPath("git")
@@ -812,22 +692,6 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--bogus") },
 			code: 2,
 			says: func(*issueVolume) string { return "-bogus" },
-		},
-		{
-			name: "a --listing that is neither whole nor lazy",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual", "--listing", "half") },
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets"
-				v.env[workspace.GitCacheCAFileVariable] = writeGitCacheCA(t)
-			},
-			code: 3,
-			says: func(*issueVolume) string { return `--listing must be whole or lazy (got "half")` },
-		},
-		{
-			name: "a --listing without --virtual",
-			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--listing", "lazy") },
-			code: 3,
-			says: func(*issueVolume) string { return "--listing is --virtual's alone" },
 		},
 		{
 			name: "a positional argument",

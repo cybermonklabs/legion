@@ -462,7 +462,7 @@ func TestProjectNamesEachClaimsOwnWakeAndRoundState(t *testing.T) {
 	architect := claim.Token("legion-s2-3-architect")
 	planner := claim.Token("legion-s2-3-planner")
 	implementer := claim.Token("legion-s2-3-implementer")
-	round := supervise.PodRound("8c1f2e5a-7b93-4d06-9e4a-1c2b3d4e5f60")
+	round := supervise.PluginRoundPrefix + "8c1f2e5a-7b93-4d06-9e4a-1c2b3d4e5f60"
 	asked, answered := projectedAt.Add(-2*time.Minute), projectedAt.Add(-time.Minute)
 	wakes := []api.WakeWaiting{
 		{Claim: architect, Issue: issue, Role: claim.RoleArchitect, Kind: supervise.WakeCatchUp, DueAt: projectedAt.Add(time.Minute)},

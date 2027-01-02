@@ -20,20 +20,6 @@ import (
 
 const testDaemonURL = "http://daemon.example:8437"
 
-type quietBroker struct{}
-
-func (quietBroker) Enroll(context.Context, supervise.PodEnrollment) (string, error) {
-	return "enr-1", nil
-}
-func (quietBroker) Revoke(context.Context, string) error { return nil }
-func (quietBroker) Carried(context.Context, []string) ([]supervise.CarriedEnrollment, error) {
-	return nil, nil
-}
-func (quietBroker) KeepPodSession(context.Context, supervise.PodSession) (func(), error) {
-	return func() {}, nil
-}
-func (quietBroker) ReleasePodSessions(context.Context, []string) error { return nil }
-
 type provingAgent struct {
 	t     *testing.T
 	h     *harness
@@ -111,7 +97,6 @@ func newProofHarness(t *testing.T) (h *harness, opts *Options, taken *int, durin
 		}
 		opts = o
 	})
-	h.supervisor.deps.Secrets, h.supervisor.deps.Registrar = quietBroker{}, quietBroker{}
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	return h, opts, taken, during
 }
@@ -170,7 +155,6 @@ func TestAnAgentInAnActorProvesItsRequestForTheAddressItCalls(t *testing.T) {
 				return TaskTakeResponse{Issue: issue, Task: task, Attempt: "24ba7cc0-9418-4c22-9ce0-52148a4bd885"}, nil
 			}
 		})
-		h.supervisor.deps.Secrets, h.supervisor.deps.Registrar = quietBroker{}, quietBroker{}
 		seedTree(t, h, "LEGION-208", "LEGION-209")
 		architect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
 		agent := newProvingAgent(t, h)
@@ -195,7 +179,6 @@ func TestAnAgentInAnActorProvesItsRequestForTheAddressItCalls(t *testing.T) {
 
 func provenArchitect(t *testing.T, h *harness) (agent *provingAgent, token claim.Token) {
 	t.Helper()
-	h.supervisor.deps.Secrets, h.supervisor.deps.Registrar = quietBroker{}, quietBroker{}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	agent = newProvingAgent(t, h)
 	agent.hello(architect.token)

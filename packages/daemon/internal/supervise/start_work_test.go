@@ -222,7 +222,7 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 			Task: "A retro's finding wakes the tree's architect."}, true, false, false},
 		{"the control: a retro after a close that is no longer open", RequestDeliver{ID: "outbox:44", Row: 44,
 			Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: 1, RetroRun: 1}, true, false, false},
-		{"the control: an older daemon's ask of an update round", RequestDeliver{ID: updateTaskID("pod:r1"),
+		{"the control: an older daemon's ask of an update round", RequestDeliver{ID: updateTaskPrefix + "pod:r1:older",
 			Task: "Push your work: the pod is updated next."}, true, true, false},
 		{"the control: the daemon's own delivery of a relaunch's record that no longer tells", RequestDeliver{ID: relaunchTaskID(),
 			Task: "Your last process ended while it worked."}, true, true, false},
@@ -670,7 +670,7 @@ func TestNormalizeClaimClearsTheStartOfAClaimThatRecordsItsProcess(t *testing.T)
 	} {
 		c := queuedClaim()
 		c.State, c.Generation, c.Locator, c.Start = tc.state, 1, tc.locator, startOfPhase
-		if _, changed := NormalizeClaim(&c); c.Start != tc.want || changed != tc.changed {
+		if changed := NormalizeClaim(&c); c.Start != tc.want || changed != tc.changed {
 			t.Errorf("NormalizeClaim of %s left the start %+v and reported a change %v, want %+v and %v", tc.name, c.Start, changed, tc.want, tc.changed)
 		}
 	}

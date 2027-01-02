@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
@@ -36,48 +34,9 @@ type ReleasedNames struct {
 }
 
 const (
-	CheckedByBroker = "the secrets broker carries nothing of them"
 	CheckedNoBroker = "this daemon has no secrets broker configured, so no broker was asked"
 	CheckedNothing  = "it held no name to free, so no broker was asked"
 )
-
-var ErrCarryUnanswered = errors.New("the secrets broker did not answer which of the names it still carries")
-
-var ErrCarryRefused = errors.New("the secrets broker refused the question of which of the names it still carries")
-
-var ErrReleaseUnanswered = errors.New("the secrets broker did not answer that it released the claim's session names")
-
-var ErrReleaseRefused = errors.New("the secrets broker refused to release the claim's session names")
-
-type RouteUnservedError interface{ RouteUnserved() bool }
-
-const releaseAttempts = 3
-
-type UnlistedCarryError interface{ UnlistedCarry() bool }
-
-type NamesCarriedError struct {
-	Claim    claim.Token
-	Carried  []CarriedEnrollment
-	Unlisted error
-}
-
-func (e *NamesCarriedError) Error() string {
-	if e.Unlisted != nil {
-		return fmt.Sprintf("the secrets broker still carries grants or requests for names the release of %s would free, so it frees none: %v; run it again once fewer of them carry, or each has ended",
-			e.Claim, e.Unlisted)
-	}
-	parts := make([]string, len(e.Carried))
-	for i, c := range e.Carried {
-		switch c.State {
-		case CarriedLive:
-			parts[i] = fmt.Sprintf("%s (enrollment %s, live: its lease ends at %s unless its process renews it)", c.SessionID, c.EnrollmentID, c.EndsAt.UTC().Format(time.RFC3339))
-		default:
-			parts[i] = fmt.Sprintf("%s (enrollment %s, %s: its carry ends at %s)", c.SessionID, c.EnrollmentID, c.State, c.EndsAt.UTC().Format(time.RFC3339))
-		}
-	}
-	return fmt.Sprintf("the secrets broker still carries grants or requests for %d of the names the release of %s would free, so it frees none: %s; run it again once each has ended",
-		len(e.Carried), e.Claim, strings.Join(parts, "; "))
-}
 
 func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	m.mu.Lock()
@@ -98,48 +57,14 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 		return ReleasedNames{}, err
 	}
 	free := releasable(holds, m.claim.Session, m.claim.SessionFile)
-	if r := m.registration; r != nil && r.session != m.claim.Session {
-		free = releasable(free, r.session, "")
-	}
 	a := m.claim.Abandoned
-	current := a.Session == m.claim.Session || m.registration != nil && a.Session == m.registration.session
-	mark := a.Session != "" && !current && a.Released.IsZero()
+	mark := a.Session != "" && a.Session != m.claim.Session && a.Released.IsZero()
 	released := ReleasedNames{Checked: CheckedNothing}
 	switch {
-	case len(free) == 0:
-		if !mark {
-			return released, nil
-		}
-	case m.deps.Secrets == nil:
+	case len(free) != 0:
 		released.Checked = CheckedNoBroker
-	default:
-		names := make([]string, len(free))
-		for i, h := range free {
-			names[i] = h.Name
-		}
-		slices.Sort(names)
-		names = slices.Compact(names)
-		asking, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
-		carried, err := m.deps.Secrets.Carried(asking, names)
-		cancel()
-		var unlisted UnlistedCarryError
-		var permanent PermanentError
-		switch {
-		case errors.As(err, &unlisted) && unlisted.UnlistedCarry():
-			return ReleasedNames{}, m.refuseCarried(&NamesCarriedError{Claim: m.claim.Token, Unlisted: err}, len(free))
-		case errors.As(err, &permanent) && permanent.Permanent():
-			return ReleasedNames{}, fmt.Errorf("release the names of %s: %w: %w", m.claim.Token, ErrCarryRefused, err)
-		case err != nil:
-			return ReleasedNames{}, fmt.Errorf("release the names of %s: %w: %w", m.claim.Token, ErrCarryUnanswered, err)
-		case len(carried) > 0:
-			return ReleasedNames{}, m.refuseCarried(&NamesCarriedError{Claim: m.claim.Token, Carried: carried}, len(free))
-		}
-		released.Checked = CheckedByBroker
-	}
-	if m.deps.Registrar != nil {
-		if err := m.releaseSessions(ctx, free); err != nil {
-			return ReleasedNames{}, err
-		}
+	case !mark:
+		return released, nil
 	}
 	if err := m.writeCarried(ctx); err != nil {
 		return ReleasedNames{}, err
@@ -172,43 +97,6 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	m.log.Info("supervise: released the names of a claim's other sessions",
 		"freed", len(released.Freed), "checked", released.Checked, "abandoned", released.Abandoned)
 	return released, nil
-}
-
-func (m *Machine) refuseCarried(refusal *NamesCarriedError, names int) error {
-	m.log.Warn("supervise: refused a release of a claim's names: the secrets broker still carries some of them",
-		"names", names, "carried", len(refusal.Carried), "error", refusal.Error())
-	return &RefusedError{State: m.claim.State, Request: "release-names", Err: refusal}
-}
-
-func (m *Machine) releaseSessions(ctx context.Context, free []Hold) error {
-	var names []string
-	for _, h := range free {
-		if h.Kind == HoldSessionID {
-			names = append(names, h.Name)
-		}
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	releasing, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
-	defer cancel()
-	var err error
-	for attempt := 1; ; attempt++ {
-		if err = m.deps.Registrar.ReleasePodSessions(releasing, names); err == nil {
-			return nil
-		}
-		m.log.Warn("supervise: the secrets broker did not release a claim's session names; they stay held",
-			"names", len(names), "attempt", attempt, "error", err)
-		if attempt == releaseAttempts || m.deps.Clock.Sleep(releasing, time.Duration(attempt)*time.Second) != nil {
-			break
-		}
-	}
-	var permanent PermanentError
-	var unserved RouteUnservedError
-	if errors.As(err, &permanent) && permanent.Permanent() && !(errors.As(err, &unserved) && unserved.RouteUnserved()) {
-		return fmt.Errorf("release the names of %s: %w: %w", m.claim.Token, ErrReleaseRefused, err)
-	}
-	return fmt.Errorf("release the names of %s: %w: %w", m.claim.Token, ErrReleaseUnanswered, err)
 }
 
 func releasable(holds []Hold, session, sessionFile string) []Hold {

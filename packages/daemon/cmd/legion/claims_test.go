@@ -176,11 +176,6 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
-	held := s.rows[c.Token].PodReplacement
-	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
-	}
 	c.BootTokenHash = slices.Clone(c.BootTokenHash)
 	s.rows[c.Token] = c
 	return c.Over, nil
@@ -196,31 +191,6 @@ func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (super
 }
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
-
-func (s *memoryClaims) HoldPodReplacement(_ context.Context, token legionclaim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
-	s.rowsMu.Lock()
-	defer s.rowsMu.Unlock()
-	c, found := s.rows[token]
-	if !found || !hold.Matches(c.Locator) ||
-		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
-		(c.PodReplacement != (supervise.PodReplacementHold{}) && c.PodReplacement != hold) {
-		return false, nil
-	}
-	c.PodReplacement = hold
-	s.rows[token] = c
-	return true, nil
-}
-
-func (s *memoryClaims) ReleasePodReplacement(_ context.Context, token legionclaim.Token, hold supervise.PodReplacementHold) error {
-	s.rowsMu.Lock()
-	defer s.rowsMu.Unlock()
-	c := s.rows[token]
-	if c.PodReplacement == hold && hold.Matches(c.Locator) {
-		c.PodReplacement = supervise.PodReplacementHold{}
-		s.rows[token] = c
-	}
-	return nil
-}
 
 func (s *memoryClaims) PutDelivery(context.Context, legionclaim.Token, supervise.Delivery) error {
 	return nil
@@ -777,69 +747,6 @@ func TestClaimsListFiltersByIssue(t *testing.T) {
 	}
 	if len(answer.Claims) != 1 || answer.Claims[0].Issue != "LEGION-209" {
 		t.Fatalf("claims = %+v, want only LEGION-209", answer.Claims)
-	}
-}
-
-func TestClaimsListPodUpdateLine(t *testing.T) {
-	t.Parallel()
-	waiting := make([]string, 25)
-	for i := range waiting {
-		waiting[i] = fmt.Sprintf("INFRA-%d", 100+i)
-	}
-	for _, testCase := range []struct {
-		name   string
-		rounds *api.PodUpdateRounds
-		want   string
-	}{
-		{
-			name: "both limits set",
-			rounds: &api.PodUpdateRounds{
-				Swept: true, MaxOpenRounds: new(2), RoundsPerMinute: new(1),
-				InRound: []string{"INFRA-10", "INFRA-1000"}, WaitingOnMaxOpenRounds: []string{"INFRA-2"},
-			},
-			want: "pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; " +
-				"waiting on the open-round limit: 1 — INFRA-2; waiting on the limit a minute: none",
-		},
-		{
-			name:   "neither key set",
-			rounds: &api.PodUpdateRounds{Swept: true, InRound: []string{"INFRA-10"}},
-			want: "pod update rounds: max open no limit, no limit a minute; in a round: 1 — INFRA-10; " +
-				"waiting on the open-round limit: none; waiting on the limit a minute: none",
-		},
-		{
-			name: "more issues waiting than the line names",
-			rounds: &api.PodUpdateRounds{
-				Swept: true, MaxOpenRounds: new(2), RoundsPerMinute: new(1),
-				InRound: []string{"INFRA-10", "INFRA-1000"}, WaitingOnMaxOpenRounds: waiting,
-			},
-			want: "pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; " +
-				"waiting on the open-round limit: 25 — " + strings.Join(waiting[:20], ", ") + ", and 5 more; " +
-				"waiting on the limit a minute: none",
-		},
-		{
-			name:   "a daemon that has not swept",
-			rounds: &api.PodUpdateRounds{},
-			want:   podUpdateNotSwept,
-		},
-		{
-			name:   "a daemon that does not report the rounds",
-			rounds: nil,
-			want:   "pod update rounds: this daemon does not report them; it is older than this binary",
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			answer := []byte(`{"claims":[]}`)
-			if testCase.rounds != nil {
-				encoded, err := json.Marshal(api.OperatorClaims{PodUpdateRounds: testCase.rounds})
-				if err != nil {
-					t.Fatalf("encode the daemon's answer: %v", err)
-				}
-				answer = encoded
-			}
-			if listing := listingOf(t, answer); listing != testCase.want+"\n" {
-				t.Fatalf("the listing is %q, want %q", listing, testCase.want+"\n")
-			}
-		})
 	}
 }
 

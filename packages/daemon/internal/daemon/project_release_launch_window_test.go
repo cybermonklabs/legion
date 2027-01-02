@@ -31,7 +31,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	commits := make(chan releaseWindowStop, 1)
 	window := &releaseStartWindow{launched: make(chan time.Time, 1)}
 	rig := newIdleRigWith(t, idleRigOptions{
-		Clock: supervise.RealClock{}, podLoadSettle: idleRigFastPodLoadSettle, refreshClock: clocktest.New(time.Now()),
+		Clock: supervise.RealClock{}, refreshClock: clocktest.New(time.Now()),
 		reviewedPulls: []string{name},
 		BeforeBoot: func(r *idleWakeRig) {
 			ctx := t.Context()

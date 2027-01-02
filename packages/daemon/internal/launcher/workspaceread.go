@@ -222,7 +222,7 @@ func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home str
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: jj is not on PATH (%s); no jj to read the workspace with", os.Getenv("PATH"))
 	}
-	if err := guardRead(fallbackCheckout(dir)); err != nil {
+	if err := guardRead(dir); err != nil {
 		return "", false, nil, err
 	}
 	if err := os.WriteFile(filepath.Join(home, readUserConfig), nil, 0o600); err != nil {

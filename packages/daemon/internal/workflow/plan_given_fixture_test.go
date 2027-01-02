@@ -164,7 +164,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 	}
 	given.steps = named
-	if !e.cfg.Deployment.PodSlots && len(e.cfg.Deployment.PodVolumes) == 0 && !e.cfg.Deployment.GHDirBesideFiles {
+	if !e.cfg.Deployment.GHDirBesideFiles {
 		return given, nil, nil
 	}
 	slots := record.AssignedPlanSlots(given.steps, claims, fact.Plan.Roles)

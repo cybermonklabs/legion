@@ -2273,9 +2273,6 @@ type ownStartWait struct{ claim.TaskLaunch }
 // under its lock, after it has written the end of the last process and before it lets that process go,
 // so no end can come between the check and the start.
 func (w *workflowRuntime) checkProcessStart(ctx context.Context, c supervise.Claim) error {
-	if err := w.podTriesStopped(ctx, c); err != nil {
-		return err
-	}
 	if err := w.checkArchitectProcessStart(ctx, c); err != nil {
 		return err
 	}

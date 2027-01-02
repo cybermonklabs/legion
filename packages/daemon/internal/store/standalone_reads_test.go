@@ -126,10 +126,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.IssueSuspension(ctx, "legion", IssueClose{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
 			return err
 		}},
-		{name: "PodReplacements", run: func(ctx context.Context, s *Store) error {
-			_, err := s.PodReplacements(ctx, "legion")
-			return err
-		}},
 		{name: "ProjectReleaseStopSet", run: func(ctx context.Context, s *Store) error {
 			_, err := s.ProjectReleaseStopSet(ctx, "legion")
 			return err

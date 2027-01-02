@@ -26,13 +26,10 @@ func samples() map[string][]Event {
 		"StreamLateRefusal":     {StreamLateRefusal{}},
 		"PromptAcked":           {PromptAcked{}},
 		"PromptRefused":         {PromptRefused{}},
-		"PodUpdateOpen":         {PodUpdateOpen{}},
 		"PodUpdateEnded":        {PodUpdateEnded{}},
-		"RoundHoldReleased":     {RoundHoldReleased{}},
 		"StalePlugin":           {StalePlugin{}},
 		"RecordedDeath":         {RecordedDeath{}},
 		"ReportSettled":         {ReportSettled{}},
-		"PodUpdateSignalled":    {PodUpdateSignalled{}},
 		"RequestSpawn":          {RequestSpawn{}},
 		"RequestRegister":       {RequestRegister{}},
 		"RequestReady":          {RequestReady{}},
@@ -54,7 +51,6 @@ func samples() map[string][]Event {
 		"MessageMarked":         {MessageMarked{}},
 		"OverMoved":             {OverMoved{}},
 		"SignOffMarked":         {SignOffMarked{}},
-		"PodSessionTaken":       {PodSessionTaken{}},
 		"SessionConflict":       {SessionConflict{}},
 		"NewTriesSpent":         {NewTriesSpent{}},
 	}
@@ -239,14 +235,8 @@ func fenced(ev Event, c Claim) Event {
 		return RecordedDeath{Claim: c.Token, Generation: c.Generation}
 	case ReportSettled:
 		return ReportSettled{Claim: c.Token}
-	case PodUpdateSignalled:
-		return PodUpdateSignalled{Claim: c.Token, Generation: c.Generation, Session: session, Head: "deadbeef"}
-	case PodUpdateOpen:
-		return PodUpdateOpen{Claim: c.Token, Round: PodRound("a-pod-uid"), Reasons: "image"}
 	case PodUpdateEnded:
 		return PodUpdateEnded{Claim: c.Token}
-	case RoundHoldReleased:
-		return RoundHoldReleased{Claim: c.Token, Hold: PodReplacementHold{Incarnation: "an-incarnation", Operation: "an-operation", PodUID: "pod-uid"}}
 	case RequestSpawn:
 		return RequestSpawn{Claim: c.Token}
 	case RequestSpawnRetire:
@@ -392,7 +382,7 @@ func wantsRefusal(ev Event) bool {
 	case RequestSpawn, RequestRegister, RequestReady, RequestEnd, RequestFreshSession, RequestStop,
 		RequestRetry, RequestAskedRetry, RequestDeliver, RequestExit, RequestCompact,
 		RequestSpawnRetire,
-		RequestTurnOutcome, PodUpdateSignalled, SessionConflict:
+		RequestTurnOutcome, SessionConflict:
 		return true
 	}
 	return false
