@@ -3,6 +3,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { TruncatedText } from "../../components/TruncatedText";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { TONE_TEXT, WORK_LINK } from "../activity-strip/design-tone";
 import {
@@ -12,7 +13,6 @@ import {
   utcDayClock,
   utcWeekday,
 } from "../activity-strip/design-words";
-import { useMediaQuery } from "../shell/useDialog";
 import type { LogEntry, LogTone } from "./event-log-model";
 
 const PHONE_QUERY = "(max-width: 719px)";

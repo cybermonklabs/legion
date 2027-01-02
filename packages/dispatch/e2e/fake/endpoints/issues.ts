@@ -23,7 +23,6 @@ import {
   MAX_INTEGER_COLUMN,
   named,
   refusal,
-  singleQuery,
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
@@ -225,11 +224,25 @@ function cutRefusal(world: World, issue: Issue, ask: Ask): Answer | undefined {
 
 const ISSUE_READ_V2_PARTS = { exclude: "artifacts", include: "open_asks,progress" } as const;
 
+function checkInRead(ask: Ask): boolean {
+  return (
+    ask.query.getAll("include").join(",") === "check_in" &&
+    ask.query.getAll("exclude").join(",") === "artifacts" &&
+    !ask.query.has("as_of")
+  );
+}
+
 const issueReadV2: Endpoint = {
   answer: (world, ask) => {
+    if (checkInRead(ask)) {
+      const issue = heldIssue(world, named(issueReadV2, ask).key);
+      return answers({ ...patchAnswer(world, issue, stateOf(world, issue)), check_in: null });
+    }
     for (const [name, expected] of Object.entries(ISSUE_READ_V2_PARTS)) {
       if (ask.query.getAll(name).sort().join(",") !== expected) {
-        throw new UnmodelledQuery(`expected ${name} to be ${expected.replaceAll(",", " and ")}`);
+        throw new UnmodelledQuery(
+          "expected include=check_in and exclude=artifacts, or include=open_asks and progress with exclude=artifacts"
+        );
       }
     }
     const issue = heldIssue(world, named(issueReadV2, ask).key);
@@ -331,18 +344,6 @@ const issueRead: Endpoint = {
   path: "/api/v1/issues/{key}",
   queries: [...issueReadOptions.map(([name]) => name), "as_of"],
 };
-
-const issueCheckIn: Endpoint = getEndpoint(
-  "/api/v2/issues/{key}",
-  (world, ask) => {
-    if (singleQuery(ask, "include") !== "check_in" || singleQuery(ask, "exclude") !== "artifacts") {
-      throw new UnmodelledQuery("expected include=check_in and exclude=artifacts");
-    }
-    const issue = heldIssue(world, named(issueCheckIn, ask).key);
-    return { ...patchAnswer(world, issue, stateOf(world, issue)), check_in: null };
-  },
-  ["include", "exclude"]
-);
 
 const issueArtifacts: Endpoint = {
   answer: (world, ask) => {
@@ -643,7 +644,6 @@ const issueSubscribers: Endpoint = getEndpoint(
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
   issueReadV2,
-  issueCheckIn,
   issueArtifacts,
   issueReferenceCounts,
   issueStatusWrite,

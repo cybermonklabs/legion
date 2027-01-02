@@ -2,7 +2,7 @@ import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { TruncatedText } from "../../components/TruncatedText";
-import { useMediaQuery } from "../shell/useDialog";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { type ChartAxis, chartAxis, chartTicks } from "./chart-axis";
 import type {
   AgentRow,
