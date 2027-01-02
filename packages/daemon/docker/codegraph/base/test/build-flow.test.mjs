@@ -6,11 +6,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { engineHash, readEngine } from "../lib/engine.mjs";
 import { createFileBackend } from "../lib/file-backend.mjs";
-import { objectNames } from "../lib/model.mjs";
+import { indexName, objectNames } from "../lib/model.mjs";
 import { bucketsOf, ENGINE, HISTORY, ID, index, publish, REPO } from "./flow-helpers.mjs";
-import { env, FAKE_ENGINE, git, repo, run, tmpdir } from "./helpers.mjs";
+import { env, git, HERE, repo, run, tmpdir } from "./helpers.mjs";
 import { unknownMembers } from "./s2names.mjs";
 
 test("build publishes a sealed base to both buckets in s2's record shapes", async () => {
@@ -270,6 +269,43 @@ test("build writes its receipt under runs/ with counts and times only", async ()
   assert.ok(parsed.phases.some((p) => p.step === "full-build"));
 });
 
-test("the engine hash the builder publishes is the one the pod computes", () => {
-  assert.equal(ENGINE, engineHash(readEngine(FAKE_ENGINE, {}).engine));
+test("a published manifest names the fixed engine of the fake engine's package files, and its chain is that engine's hash", async () => {
+  // Fixed values, not computed by the tool: the engine object of CodeGraph 1.6.4 (extraction 29, schema 16, no setting)
+  // and the SHA-256 of its compact JSON (s2's ManifestEngineHash).
+  const fixture = JSON.parse(
+    fs.readFileSync(path.join(HERE, "s2-golden", "fake-engine-manifest.json"), "utf8")
+  );
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  const result = publish(e, dir, commits[1]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.engineHash, fixture.engineHash);
+  const backend = createFileBackend(bucketsOf(e));
+  for (const bucket of ["west", "central"]) {
+    const got = await backend.read(bucket, indexName(REPO, ID, fixture.engineHash));
+    assert.ok(got, `the index of ${bucket} is under the fixture's engine hash`);
+    const idx = JSON.parse(got.data);
+    assert.equal(idx.engine.hash, fixture.engineHash);
+    const entry = idx.entries.at(-1);
+    assert.ok(
+      entry.manifest.object.startsWith(
+        `v1/${REPO}/repositories/${ID}/engines/${fixture.engineHash}/generations/`
+      )
+    );
+    const manifest = JSON.parse(
+      (
+        await backend.read(bucket, entry.manifest.object, {
+          generation: entry.manifest.objectGeneration,
+        })
+      ).data
+    );
+    for (const [member, value] of Object.entries(fixture.manifest))
+      assert.deepEqual(manifest[member], value, member);
+    // s2 hashes the engine's JSON in its own member order, so the order is part of the fixture.
+    assert.equal(JSON.stringify(manifest.engine), JSON.stringify(fixture.manifest.engine));
+    assert.equal(
+      crypto.createHash("sha256").update(JSON.stringify(manifest.engine)).digest("hex"),
+      fixture.engineHash
+    );
+  }
 });

@@ -1,0 +1,10 @@
+{
+  "engineHash": "1e18a5c26f834bedba3666d32bf3a02ee83bd0939a7f8e1734db8dd73cfd3187",
+  "manifest": {
+    "repo": "github.com/cybermonklabs/legion",
+    "repositoryId": 1146927990,
+    "parent": null,
+    "engine": { "cli": "1.6.4", "extraction": 29, "kind": "stock", "schema": 16, "settings": {} },
+    "resolutionInputs": []
+  }
+}
