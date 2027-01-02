@@ -17,7 +17,6 @@ var searchAsOfPriceOfWords = searchAsOfPriceOfRow("v.number")
 const searchAsOfPhrase = `(
           select found[1]
             from q cross join lateral regexp_matches(querytree(q.tsq), '''(?:[^'']|'''')*''(?: <(?:-|[0-9]+)> ''(?:[^'']|'''')*'')+', 'g') found
-           where regexp_replace(querytree(q.tsq), '''(?:[^'']|'''')*''', '', 'g') !~ '\|'
            order by regexp_count(found[1], ' <'), found[1] limit 1)`
 
 func searchAsOfWordsOf(query string) string {
