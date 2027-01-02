@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -178,5 +181,62 @@ func TestTheDispatchToolOfARunReadsAHiddenSessionAsOneThatDispatchDoesNotKnow(t 
 	if ofHidden.Status != ofUnknown.Status || !bytes.Equal(ofHidden.Body, ofUnknown.Body) || ofHidden.ContentType != ofUnknown.ContentType || ofHidden.ETag != ofUnknown.ETag {
 		t.Errorf("the run of %s tells a session of a project it may not see, %d %s, from one that Dispatch does not know, %d %s",
 			apitest.UnlistedPerson, ofHidden.Status, ofHidden.Body, ofUnknown.Status, ofUnknown.Body)
+	}
+}
+
+// TestTheFirstLineOfAPageWithAHiddenSessionIsTheSameOnBothPools reads the first line of the command bar on a page of a
+// public issue that also names an agent session of a private project, as a person who may not see that project. The
+// place is lost, so the decision model is not told the page's issue (this_issue). The line answers the same on a server
+// that reads as the tables' owner and with every statement in the role of requests and row security on. A page whose
+// session is public tells the model its issue on both.
+func TestTheFirstLineOfAPageWithAHiddenSessionIsTheSameOnBothPools(t *testing.T) {
+	t.Parallel()
+	roster := &apitest.FakeRoster{}
+	roster.Set("ses-hidden")
+	roster.Set("ses-public")
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: testserver.RosterListenerURL(t, roster)})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue of the public project", nil)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	apitest.SeedExec(t, rig.Database, "place a session in each project", `insert into session_projects_filled default values on conflict do nothing;
+		insert into session_projects (session_id, project_key) values ('ses-hidden', '`+apitest.PrivateTestProject+`'), ('ses-public', '`+apitest.BrokerTestProject+`')`)
+	rig.MakePrivate(t)
+	var mu sync.Mutex
+	var told []string
+	testserver.ScriptDecisions(t, rig.Served, &apitest.ScriptedDecisions{Seen: func(body []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		told = append(told, string(body))
+	}})
+	storetest.TurnRowSecurityOn(t, rig.Database)
+	requests := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "POST "+commandBarLines)
+	tellsTheIssue := func(handler http.Handler, session string) bool {
+		t.Helper()
+		mu.Lock()
+		told = nil
+		mu.Unlock()
+		res := apitest.DispatchRequest(t, handler, http.MethodPost, commandBarLines,
+			map[string]any{"words": "close it", "context": map[string]string{"issue": issue, "session": session}}, apitest.UnlistedPerson)
+		apitest.RequireTaken(t, "read the first line", res, http.StatusOK)
+		mu.Lock()
+		defer mu.Unlock()
+		if len(told) == 0 {
+			t.Fatalf("the first line on a page with %s asked the decision model nothing", session)
+		}
+		return slices.ContainsFunc(told, func(body string) bool { return strings.Contains(body, `"this_issue"`) })
+	}
+	for _, pool := range []struct {
+		name    string
+		handler http.Handler
+	}{{"the tables' owner", rig.Handler}, {"the role of requests", requests}} {
+		if !tellsTheIssue(pool.handler, "ses-public") {
+			t.Fatalf("control: as %s, a page whose session is public does not tell the model its issue", pool.name)
+		}
+	}
+	owner := tellsTheIssue(rig.Handler, "ses-hidden")
+	if owner {
+		t.Fatal("control: as the tables' owner, a page whose session the person may not see tells the model its issue")
+	}
+	if request := tellsTheIssue(requests, "ses-hidden"); request != owner {
+		t.Errorf("in the role of requests a page whose session the person may not see tells the model its issue: %t, as the tables' owner: %t", request, owner)
 	}
 }
