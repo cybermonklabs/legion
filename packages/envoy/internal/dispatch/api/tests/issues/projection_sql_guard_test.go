@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -960,6 +961,8 @@ var (
 		"create policy dispatch_open_role on %s to dispatch_open using (true) with check (true)", "drop policy dispatch_open_role on %s"}
 	otherTextSource = regexp.MustCompile(`(?i):=|\binto\b`)
 	executedText    = regexp.MustCompile(`(?i)\bexecute\b[^;]*`)
+	requestRolesIn  = regexp.MustCompile(`(?i)create function public\.dispatch_equal_request_roles\(\)`)
+	bridgeIn        = regexp.MustCompile(`(?i)create function public\.message_comments_make\(p_ids uuid\[\]\)[^$]*(\$\w*\$)`)
 )
 
 func changesOnlyRequestRoles(definition string) bool {
@@ -972,14 +975,34 @@ func changesOnlyRequestRoles(definition string) bool {
 }
 
 func requestRolesFunction(migration string) string {
-	_, made, _ := strings.Cut(migration, "create function public.dispatch_equal_request_roles()")
-	definition, _, _ := strings.Cut(made, "$$;")
+	at := requestRolesIn.FindStringIndex(migration)
+	if at == nil {
+		return ""
+	}
+	definition, _, _ := strings.Cut(migration[at[1]:], "$$;")
 	return definition
 }
 
 func openRoleRuns(migration, unresolved string) bool {
 	return unresolved == "execute: pg_catalog.format('revoke dispatch_app from dispatch_open granted by %s', held.grantor)" ||
 		unresolved == "execute: change" && changesOnlyRequestRoles(requestRolesFunction(migration))
+}
+
+func changesRolesOfARequest(name, sql string, unresolved []string, i int) bool {
+	return (name == openRoleFile || pgmigrate.IsBaselineText(sql)) && openRoleRuns(sql, unresolved[i]) && !slices.Contains(unresolved[:i], unresolved[i])
+}
+
+const bridgeBodySHA256 = "a3a26ac23e0edeee1398c5539b71afc1e946e85f1fa4c3d4253be7a66e0edf26"
+
+func repeatsTheBridgesWrite(sql string, writes []sqlProjectionFinding, i int) bool {
+	at := bridgeIn.FindStringSubmatchIndex(sql)
+	if at == nil || !pgmigrate.IsBaselineText(sql) || writes[i].clause != "insert into comments" {
+		return false
+	}
+	body, _, _ := strings.Cut(sql[at[1]:], sql[at[2]:at[3]])
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:]) == bridgeBodySHA256 &&
+		!slices.ContainsFunc(writes[:i], func(write sqlProjectionFinding) bool { return write.clause == writes[i].clause })
 }
 
 func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
@@ -1003,6 +1026,67 @@ func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
 		if changesOnlyRequestRoles(strings.Replace(definition, control.old, control.replacement, 1)) {
 			t.Errorf("control: %s is taken for a right or a policy", control.name)
 		}
+	}
+}
+
+// TestSQLProjectionGuardJudgesTheStatementsOfABaselineByTheirText: a baseline repeats the functions and the blocks of the
+// files it covers under its own name and in pg_dump's capitals, so the name of a judged file can't admit them there.
+func TestSQLProjectionGuardJudgesTheStatementsOfABaselineByTheirText(t *testing.T) {
+	t.Parallel()
+	const marker = "-- pgmigrate:baseline\n"
+	body, err := fs.ReadFile(store.Migrations(), "migrations/"+openRoleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridgeFile, bridgeWrite, _ := strings.Cut(bridgeProjectionWrites["migration"][0], ": ")
+	bridge, err := fs.ReadFile(store.Migrations(), "migrations/"+bridgeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, made, _ := strings.Cut(string(bridge), "create function message_comments_make(p_ids uuid[]) returns void language plpgsql as $$")
+	made, _, _ = strings.Cut(made, "$$;")
+	baseline := marker + strings.NewReplacer("create function ", "CREATE FUNCTION ", "\nas $", "\nAS $").Replace(string(body)) +
+		"\nCREATE FUNCTION public.message_comments_make(p_ids uuid[]) RETURNS void\n    LANGUAGE plpgsql\n    AS $_$" + made + "$_$;\n"
+	const requestRoles = "CREATE FUNCTION public.dispatch_equal_request_roles()"
+	for _, tc := range []struct {
+		name, old, replacement string
+		findings               []string
+	}{
+		{"the judged statements", marker, marker, nil},
+		{"a write of a projected table", marker, marker + "delete from public.comments;\n", []string{"delete from comments"}},
+		{"the same statements in a file that is no baseline", marker, "",
+			[]string{"execute: pg_catalog.format('revoke dispatch_app from dispatch_open granted by %s', held.grantor)", "execute: change", bridgeWrite}},
+		{"one more write of the bridge's table", marker, marker + "insert into public.comments (id) values (null);\n", []string{bridgeWrite}},
+		{"a changed function of the bridge", "'^message/', 'comment/'), m.edited_at", "'^message/', 'answer/'), m.edited_at", []string{bridgeWrite}},
+		{"another statement of the request roles", "'drop policy dispatch_open_role on %s'", "'delete from %s'", []string{"execute: change"}},
+		{"one more function that runs a text of the same name", requestRoles,
+			"CREATE FUNCTION public.dispatch_run(change text) returns void language plpgsql as $$ begin execute change; end $$;\n" + requestRoles, []string{"execute: change"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if strings.Count(baseline, tc.old) != 1 {
+				t.Fatalf("the baseline does not hold %q once", tc.old)
+			}
+			sql := strings.Replace(baseline, tc.old, tc.replacement, 1)
+			report, err := inspectSQLForProjectionWrites(sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var findings []string
+			for i, write := range report.writes {
+				if write.held && !repeatsTheBridgesWrite(sql, report.writes, i) {
+					findings = append(findings, write.clause)
+				}
+			}
+			for i, unresolved := range report.unresolved {
+				if !changesRolesOfARequest("20990101000000_baseline.up.sql", sql, report.unresolved, i) {
+					findings = append(findings, unresolved)
+				}
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(findings)), slices.Sorted(slices.Values(tc.findings))) {
+				t.Errorf("the guard finds %q; want %q", findings, tc.findings)
+			}
+		})
 	}
 }
 

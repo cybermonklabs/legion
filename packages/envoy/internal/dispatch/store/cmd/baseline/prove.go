@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -34,7 +35,7 @@ func embeddedHead() (headSet, error) {
 	return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error { return opened.Migrate(ctx) }}, nil
 }
 
-func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, error)) int {
+func runProve(ctx context.Context, args []string, stdout, stderr io.Writer, head func() (headSet, error)) int {
 	flags := flag.NewFlagSet("baseline prove", flag.ContinueOnError)
 	server := flags.String("database-url", "", "the URL of the Postgres server to make the proof's databases on (required)")
 	repo := flags.String("repo", "", "a checkout of this repository whose main holds each commit the baselines pin (required)")
@@ -65,7 +66,6 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 		return exitNoAnswer
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
-	ctx := context.Background()
 	p := &proof{log: stdout, server: *server, repo: *repo, head: set, lists: shipped, scratch: scratch}
 	baselines, err := p.baselines(ctx)
 	if errors.Is(err, errNothingCompared) {
@@ -126,13 +126,17 @@ func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
 	if len(baselines) == 0 {
 		return nil, errNothingCompared
 	}
+	remedy := fetchAgain
+	if p.drivers != "" {
+		remedy = fmt.Sprintf("this proof has only the commits that %s names, so run %s from the root of the checkout, which writes that file", pinsPath, calibration.CutCommand)
+	}
 	for _, baseline := range baselines {
-		if err := onMain(ctx, p.repo, baseline.Baseline.From); err != nil {
+		if err := onMain(ctx, p.repo, baseline.Baseline.From, remedy); err != nil {
 			return nil, fmt.Errorf("the source commit of %s: %w", baseline.Name, err)
 		}
 	}
 	newest := baselines[len(baselines)-1]
-	if err := onMain(ctx, p.repo, newest.Baseline.Release); err != nil {
+	if err := onMain(ctx, p.repo, newest.Baseline.Release, remedy); err != nil {
 		return nil, fmt.Errorf("the release of %s: %w", newest.Name, err)
 	}
 	return baselines, nil
@@ -173,11 +177,13 @@ func (p *proof) database(ctx context.Context) (testdb.Scratch, func(), error) {
 	if err != nil {
 		return testdb.Scratch{}, nil, err
 	}
-	return database, func() {
-		if err := database.Drop(ctx, p.server); err != nil {
-			_, _ = fmt.Fprintf(p.log, "prove: %v\n", err)
-		}
-	}, nil
+	return database, func() { dropScratch(ctx, p.log, p.server, database) }, nil
+}
+
+func dropScratch(ctx context.Context, log io.Writer, server string, database testdb.Scratch) {
+	if err := database.Drop(ctx, server); err != nil {
+		_, _ = fmt.Fprintf(log, "baseline: a database of this run is still on the server: %v\n", err)
+	}
 }
 
 func (p *proof) drive(ctx context.Context, driver string, database testdb.Scratch, label string) error {
@@ -267,15 +273,21 @@ func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]fi
 	return o.findings, err
 }
 
+func readC0(ctx context.Context, databaseURL string) (c0 versionRows, recorded map[int]bool, err error) {
+	if c0, err = readVersionRows(ctx, databaseURL, nil); err == nil {
+		recorded, err = c0.recorded()
+	}
+	if err != nil {
+		return c0, nil, fmt.Errorf("read C0, C's schema_migrations: %w", err)
+	}
+	return c0, recorded, nil
+}
+
 func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]finding, error) {
 	release := newest.Baseline.Release
 	_, _ = fmt.Fprintf(p.log, "prove: the upgrade from %s, the release of %s\n", release, newest.Name)
 	dir := filepath.Join(p.scratch, "upgrade")
 	driver, err := p.releaseDriver(ctx, release, filepath.Join(dir, "driver"))
-	if err != nil {
-		return nil, err
-	}
-	_, source, _, err := p.readSourceSet(ctx, newest.Baseline.From, filepath.Join(dir, "source"))
 	if err != nil {
 		return nil, err
 	}
@@ -287,9 +299,22 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	if err := p.drive(ctx, driver, c, "C, by the runner of "+release); err != nil {
 		return nil, err
 	}
-	c0, err := readVersionRows(ctx, c.URL(), nil)
+	c0, recorded, err := readC0(ctx, c.URL())
 	if err != nil {
-		return nil, fmt.Errorf("read C0, C's schema_migrations: %w", err)
+		return nil, err
+	}
+	if len(pgmigrate.MissingCovers(p.head.migrations, recorded)) > 0 {
+		from := newest.Baseline.From
+		_, _, built, err := p.readSourceSet(ctx, from, filepath.Join(dir, "source"))
+		if err != nil {
+			return nil, err
+		}
+		if err := p.drive(ctx, built.driver, c, "C, by the runner of "+from+", because this set lacks a file that the release did not run"); err != nil {
+			return nil, err
+		}
+		if c0, _, err = readC0(ctx, c.URL()); err != nil {
+			return nil, err
+		}
 	}
 	_, _ = fmt.Fprintf(p.log, "prove: C0 records %d versions\n", len(c0.versions))
 	cMigrated, err := p.migrate(ctx, c, "C, by this binary's runner", p.head.migrate)
@@ -317,14 +342,14 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 		}
 		fresh[i] = database.URL()
 	}
-	o, err := compareUpgrade(ctx, p.log, c.URL(), c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations, p.lists)
+	o, err := compareUpgrade(ctx, p.log, c.URL(), c0, cMigrated, fresh[0], fresh[1], p.head.migrations)
 	p.report("the upgrade from "+release, upgradeChecks, o, err)
 	return o.findings, err
 }
 
 var (
 	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "rights", "versions"}
-	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "pending"}
+	upgradeChecks = []string{"plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "pending"}
 )
 
 func (p *proof) report(half string, checks []string, o outcome, err error) {

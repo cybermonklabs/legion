@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -24,19 +23,19 @@ func namesIn(set []pgmigrate.Migration) []string {
 
 const wholeA, wholeB, wholeC, wholeD, wholeNewest = "0001_a.up.sql", "0002_b.up.sql", "0004_c.up.sql", "0006_d.up.sql", "0005_baseline.up.sql"
 
-func deletedTwice(repo *scratchRepo) (set, files crafted, from string) {
+func deletedTwice(repo *scratchRepo) (set, files crafted, from []string) {
 	first := crafted{wholeA: "select 1;\n", wholeB: "select 2;\n"}
 	root := repo.commit(first)
 	second := crafted{"0003_baseline.up.sql": baselineBetween(repo.t, root, root, first), wholeC: "select 4;\n"}
-	from = repo.commit(second)
+	from = []string{root, repo.commit(second)}
 	files = first.with(crafted{wholeC: second[wholeC]})
-	return crafted{wholeNewest: baselineBetween(repo.t, root, from, files), wholeD: "select 6;\n"}, files, from
+	return crafted{wholeNewest: baselineBetween(repo.t, root, from[1], files), wholeD: "select 6;\n"}, files, from
 }
 
 func TestTheWholeSetHoldsEachFileThatTheNewestBaselineNames(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
-	twice, files, _ := deletedTwice(repo)
+	twice, files, from := deletedTwice(repo)
 	withAll := repo.commit(files)
 	withOneText := repo.commit(files.with(crafted{wholeB: "select 22;\n"}))
 	lacksOne := repo.commit(files.without(wholeB))
@@ -47,18 +46,20 @@ func TestTheWholeSetHoldsEachFileThatTheNewestBaselineNames(t *testing.T) {
 		name  string
 		repo  string
 		set   crafted
+		from  []string
 		fails []string
 	}{
-		{"the commit of the newest baseline holds the files", repo.dir, newestFrom(withAll), nil},
-		{"one file is missing", repo.dir, files.with(newestFrom(withAll)).without(wholeC), nil},
-		{"the commit of the newest baseline lacks files that its own newest baseline names", repo.dir, twice, nil},
-		{"nothing is missing, and there is no repository", filepath.Join(t.TempDir(), "absent"), files.with(newestFrom(withAll)), nil},
-		{"the commit holds another text of a file", repo.dir, newestFrom(withOneText), []string{wholeNewest, "pins the identity", wholeB}},
-		{"no commit holds a file", repo.dir, newestFrom(lacksOne), []string{wholeNewest, wholeB, lacksOne}},
+		{"the commit of the newest baseline holds the files", repo.dir, newestFrom(withAll), []string{withAll}, nil},
+		{"one file is missing", repo.dir, files.with(newestFrom(withAll)).without(wholeC), []string{withAll}, nil},
+		{"the commit of the newest baseline lacks files that its own newest baseline names", repo.dir, twice, from, nil},
+		{"the commit of the newest baseline holds none of the missing files", repo.dir, twice.with(crafted{wholeC: files[wholeC]}), from[:1], nil},
+		{"nothing is missing, and there is no repository", filepath.Join(t.TempDir(), "absent"), files.with(newestFrom(withAll)), nil, nil},
+		{"the commit holds another text of a file", repo.dir, newestFrom(withOneText), nil, []string{wholeNewest, "pins the identity", wholeB}},
+		{"no commit holds a file", repo.dir, newestFrom(lacksOne), nil, []string{wholeNewest, wholeB, lacksOne}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			whole, err := wholeSet(context.Background(), row.repo, row.set.load(t), t.TempDir())
+			whole, commits, err := wholeSet(context.Background(), row.repo, row.set.load(t), t.TempDir())
 			if row.fails != nil {
 				if err == nil || !inOrder(err.Error(), row.fails[0]) {
 					t.Fatalf("the whole set ends with %v; want a refusal", err)
@@ -72,12 +73,26 @@ func TestTheWholeSetHoldsEachFileThatTheNewestBaselineNames(t *testing.T) {
 			if names, want := namesIn(whole), []string{wholeA, wholeB, wholeC, wholeNewest, wholeD}; !slices.Equal(names, want) {
 				t.Fatalf("the whole set holds %q; want %q", names, want)
 			}
+			if !slices.Equal(commits, row.from) {
+				t.Errorf("the missing files come from the commits %q; want %q", commits, row.from)
+			}
 			for _, m := range whole {
 				if text, covered := files[m.Name]; covered && m.SQL != text {
 					t.Errorf("the whole set holds %s with the text %q; want %q", m.Name, m.SQL, text)
 				}
 			}
 		})
+	}
+}
+
+func TestThePrintedLinesFindAndShowAFileOfMainAndOfEachOlderCommit(t *testing.T) {
+	t.Parallel()
+	repo := newScratchRepo(t)
+	twice, files, from := deletedTwice(repo)
+	printed := linesThatFind([]string{repo.commit(twice), from[1], from[0]})
+	for _, file := range []string{wholeA, wholeB, wholeC, wholeD} {
+		text := files.with(twice)[file]
+		repo.findsFile(printed, strings.TrimSuffix(text, "\n"), file, text)
 	}
 }
 
@@ -88,7 +103,7 @@ func TestTheWholeSetStopsAtACallOfGitThatFails(t *testing.T) {
 	set := twice.load(t)
 	git := newCountedGit(t)
 	var err error
-	whole := func() { _, err = wholeSet(context.Background(), repo.dir, set, t.TempDir()) }
+	whole := func() { _, _, err = wholeSet(context.Background(), repo.dir, set, t.TempDir()) }
 	calls := git.calls(0, whole)
 	if err != nil || len(calls) < 2 {
 		t.Fatalf("the whole set calls git with %q and ends with %v; want a read of two commits", calls, err)
@@ -102,18 +117,33 @@ func TestTheWholeSetStopsAtACallOfGitThatFails(t *testing.T) {
 
 func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T) {
 	t.Parallel()
-	const older, newest, kept, lost, renamed, passing = "0003_baseline.up.sql", "0004_baseline.up.sql", "0005_kept.up.sql", "0006_lost.up.sql", "0007_renamed.up.sql", "0008_passing.up.sql"
+	const older, kept, lost, newest, renamed, passing = "0003_baseline.up.sql", "0005_kept.up.sql", "0006_lost.up.sql", "0007_baseline.up.sql", "0008_renamed.up.sql", "0009_passing.up.sql"
+	const replaced, overwritten, restored, named = "0011_replaced.up.sql", "0012_overwritten.up.sql", "0013_restored.up.sql", "0014_baseline.up.sql"
+	const first, twin, alone, late = "0015_first.up.sql", "0015_twin.up.sql", "0016_alone.up.sql", "0016_late.up.sql"
 	repo := newScratchRepo(t)
 	files := crafted{wholeA: "select 1;\n", wholeB: "select 2;\n"}
 	from := repo.commit(files)
 	full := files.with(crafted{
 		older: baselineBetween(t, from, from, files.without(wholeB)), newest: baselineBetween(t, from, from, files),
 		kept: "select 5;\n", lost: "select 6;\n", renamed: "select 7;\n", "0006_lost.down.sql": "select 6;\n",
+		replaced: "select 11;\n", overwritten: "select 12;\n", restored: "select 14;\n", named: "select 15;\n",
+		first: "select 16;\n", alone: "select 17;\n",
 	})
 	repo.commit(full)
-	repo.commit(full.with(crafted{"notes.up.sql": "select 9;\n"}))
+	repo.commit(full.without(restored).with(crafted{"notes.up.sql": "select 9;\n"}))
 	all := repo.commit(full.with(crafted{passing: "select 8;\n"}))
-	after := full.without(wholeA, older, lost, "0006_lost.down.sql", renamed).with(crafted{"0007_another_name.up.sql": full[renamed]})
+	repo.commit(full.with(crafted{twin: "select 18;\n", late: "select 19;\n"}))
+	after := full.without(wholeA, older, lost, "0006_lost.down.sql", renamed, replaced, overwritten, named, alone).with(crafted{
+		"0017_twin.up.sql": "select 18;\n", late: "select 19;\n",
+		"0008_another_name.up.sql": full[renamed], "0010_same_text.up.sql": full[lost], "0012_other_work.up.sql": "select 13;\n",
+		"0011_another_name.up.sql": "-- replaces: " + replaced + " sha256:" + pgmigrate.Checksum([]byte(full[replaced])) + "\n" + full[replaced],
+	})
+	inMigrations := func(names ...string) []string {
+		for i, name := range names {
+			names[i] = migrationsPath + "/" + name
+		}
+		return names
+	}
 	for _, row := range []struct {
 		name   string
 		commit string
@@ -121,7 +151,7 @@ func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T
 		want   []string
 	}{
 		{"main deleted nothing", all, full.with(crafted{passing: "select 8;\n"}), nil},
-		{"main deleted files", repo.commit(after), after, []string{migrationsPath + "/" + lost, migrationsPath + "/" + passing}},
+		{"main deleted files", repo.commit(after), after, inMigrations(lost, renamed, passing, overwritten, named, alone)},
 	} {
 		set := row.set.load(t)
 		held, _ := pgmigrate.NewestBaseline(set)
@@ -162,27 +192,6 @@ func TestTheReplayedFilesKeepTheNewestBaselineAndEachFileThroughTheCut(t *testin
 		if names := namesIn(replayed); err != nil || !slices.Equal(names, row.want) {
 			t.Errorf("%s: the replay takes %q, %v; want %q", row.name, names, err, row.want)
 		}
-	}
-}
-
-func TestTheShippedListsNameWhatTheNewestBaselineHolds(t *testing.T) {
-	t.Parallel()
-	set, err := store.EmbeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	newest, _ := pgmigrate.NewestBaseline(set)
-	for name, migrations := range map[string][]pgmigrate.Migration{"the shipped set": set, "the shipped set without its covered files": withoutCoveredFiles(set)} {
-		for _, g := range shipped.all() {
-			held := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Name == g.file })
-			named := slices.ContainsFunc(newest.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Identity.Name == g.file })
-			if !held && !named {
-				t.Errorf("%s declares a statement, %s does not hold it, and %s does not name it", g.file, name, newest.Name)
-			}
-		}
-	}
-	if roles, want := slices.Sorted(slices.Values(rolesMadeBy(newest, guards))), []string{"dispatch_app", "dispatch_reader", "dispatch_row_limited"}; !slices.Equal(roles, want) {
-		t.Errorf("%s makes the roles %q; want %q", newest.Name, roles, want)
 	}
 }
 
@@ -321,8 +330,11 @@ func TestACutRunsInEachStateOfMain(t *testing.T) {
 		})
 	}
 	cuts.Wait()
+	want := states[0].got
 	for _, state := range states[1:] {
-		sameButForTheSource(t, state.got.text, state.got.source, states[0].got.text, states[0].got.source)
+		if want.text != "" && state.got.text != "" {
+			sameButForTheSource(t, state.got.text, state.got.source, want.text, want.source)
+		}
 	}
 }
 

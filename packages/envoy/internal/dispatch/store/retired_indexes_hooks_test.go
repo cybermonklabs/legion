@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
@@ -251,7 +253,9 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	store, _ := openStepTestStore(t, WithLargeTableBytes(1))
-	if err := store.Migrate(ctx); err != nil {
+	covering := pgmigrate.BaselinesCovering(shippedMigrations(t), 20261231003000)
+	files := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return slices.Contains(covering, m.Name) })
+	if _, err := store.applyPending(ctx, files, pgmigrate.Through(latestVersion)); err != nil {
 		t.Fatalf("migrate an empty database: %v", err)
 	}
 	claim := func(toKind, wantRefusedBy string) {

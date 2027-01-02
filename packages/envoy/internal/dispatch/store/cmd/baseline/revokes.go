@@ -18,7 +18,7 @@ import (
 var (
 	mayChangeRevokes = regexp.MustCompile(`(?i)^(?:revoke|drop|alter|do)\b`)
 	mayDropInBlock   = regexp.MustCompile(`(?i)\b(?:drop|rename|set\s+schema)\b`)
-	wordsOfBlock     = regexp.MustCompile(`[\w$]+`)
+	words            = regexp.MustCompile(`[\w$\x{80}-\x{10FFFF}]+`)
 )
 
 var kindsWithRights = []pg_query.ObjectType{
@@ -33,17 +33,42 @@ func decidedRevokes(source []pgmigrate.Migration, cut int, declared []guard, rol
 	revokes, err := plainRevokes(source, cut, declared, roles)
 	switch {
 	case unknown == nil:
-		return revokes, err
+		return statementsOf(revokes), err
 	case errors.As(err, new(undecided)):
-		return nil, undecided{fmt.Errorf("%w\n%w", unknown, err)}
+		return nil, undecided{fmt.Errorf("%w\n%w", unknown, err), ofAStatement + "\n" + ofABlock}
 	}
 	return nil, unknown
 }
 
-func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles []string) ([]string, error) {
-	var kept []*pg_query.Node
-	files := map[*pg_query.Node]string{}
-	var asked []string
+type repeat struct{ file, statement string }
+
+func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles []string) ([]repeat, error) {
+	kept, taken, asked, err := followRevokes(source, cut, declared, func(revoke *pg_query.Node) bool { return carried(revoke, roles) })
+	if err != nil {
+		return nil, err
+	}
+	if len(asked) > 0 {
+		slices.Sort(asked)
+		return nil, undecided{errors.New(strings.Join(slices.Compact(asked), "; ")), ofABlock}
+	}
+	var repeats []repeat
+	for _, revoke := range kept {
+		if len(revoke.GetGrantStmt().Objects) == 0 {
+			continue
+		}
+		statement, err := pgquery.Deparse(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: revoke}}})
+		if err != nil {
+			return nil, fmt.Errorf("write a revoke again: %w", err)
+		}
+		if !slices.ContainsFunc(repeats, func(r repeat) bool { return r.statement == statement }) {
+			repeats = append(repeats, repeat{taken[revoke].file, statement})
+		}
+	}
+	return repeats, nil
+}
+
+func followRevokes(source []pgmigrate.Migration, cut int, declared []guard, takes func(*pg_query.Node) bool) (kept []*pg_query.Node, taken map[*pg_query.Node]repeat, asked []string, err error) {
+	taken = map[*pg_query.Node]repeat{}
 	for _, m := range source {
 		if m.Baseline != nil || m.Version > cut {
 			continue
@@ -57,15 +82,15 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles
 				if carriedUnread.MatchString(statement) {
 					continue
 				}
-				return nil, fmt.Errorf("%s: parse %q: %w", m.Name, statement, err)
+				return nil, nil, nil, fmt.Errorf("%s: parse %q: %w", m.Name, statement, err)
 			}
 			node := parsed.Stmts[0].Stmt
 			switch s := node.Node.(type) {
 			case *pg_query.Node_GrantStmt:
-				if carried(node, roles) && !s.GrantStmt.IsGrant && keepsForTheRoles(s.GrantStmt) {
+				if takes(node) && !s.GrantStmt.IsGrant && keepsForTheRoles(s.GrantStmt) {
 					for _, revoke := range oneForEachTable(node) {
 						kept = append(kept, revoke)
-						files[revoke] = m.Name
+						taken[revoke] = repeat{m.Name, startOf(statement)}
 					}
 				}
 			case *pg_query.Node_DropStmt:
@@ -84,12 +109,12 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles
 				if !mayDropInBlock.MatchString(statement) {
 					continue
 				}
-				words := wordsOfBlock.FindAllString(statement, -1)
+				named := objectsNamedIn(statement)
 				for _, revoke := range kept {
 					for _, object := range revoke.GetGrantStmt().Objects {
-						name, _, _ := objectOf(object)
-						if slices.ContainsFunc(words, func(word string) bool { return strings.EqualFold(word, name[strings.LastIndex(name, ".")+1:]) }) {
-							asked = append(asked, fmt.Sprintf("%s takes a right on %s, and a block of %s can drop, rename or move it", files[revoke], name, m.Name))
+						if named(object) {
+							name, _, _ := objectOf(object)
+							asked = append(asked, fmt.Sprintf("%s takes a right on %s with %q, and a block of %s can drop, rename or move it", taken[revoke].file, name, taken[revoke].statement, m.Name))
 						}
 					}
 				}
@@ -98,24 +123,34 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles
 			}
 		}
 	}
-	if len(asked) > 0 {
-		slices.Sort(asked)
-		return nil, undecided{errors.New(strings.Join(slices.Compact(asked), "; "))}
-	}
+	return kept, taken, asked, nil
+}
+
+func statementsOf(repeats []repeat) []string {
 	var statements []string
-	for _, revoke := range kept {
-		if len(revoke.GetGrantStmt().Objects) == 0 {
-			continue
-		}
-		statement, err := pgquery.Deparse(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: revoke}}})
-		if err != nil {
-			return nil, fmt.Errorf("write a revoke again: %w", err)
-		}
-		if !slices.Contains(statements, statement) {
-			statements = append(statements, statement)
-		}
+	for _, r := range repeats {
+		statements = append(statements, r.statement)
 	}
-	return statements, nil
+	return statements
+}
+
+func objectsNamedIn(text string) func(object *pg_query.Node) bool {
+	held, lower := words.FindAllString(text, -1), strings.ToLower(text)
+	return func(object *pg_query.Node) bool {
+		name := bareName(object)
+		if words.FindString(name) == name {
+			return slices.ContainsFunc(held, func(word string) bool { return strings.EqualFold(word, name) })
+		}
+		quoted := strings.ToLower(strings.ReplaceAll(name, `"`, `""`))
+		return strings.Contains(lower, `"`+quoted+`"`) || strings.Contains(lower, "'"+quoted+"'")
+	}
+}
+
+func bareName(object *pg_query.Node) string {
+	if function := object.GetObjectWithArgs(); function != nil {
+		return function.Objname[len(function.Objname)-1].GetString_().GetSval()
+	}
+	return object.GetRangeVar().GetRelname()
 }
 
 func isPublic(grantee *pg_query.Node) bool {
@@ -123,7 +158,7 @@ func isPublic(grantee *pg_query.Node) bool {
 }
 
 func keepsForTheRoles(revoke *pg_query.GrantStmt) bool {
-	if revoke.Objtype == pg_query.ObjectType_OBJECT_FUNCTION {
+	if slices.Contains(callable, revoke.Objtype) {
 		revoke.Grantees = slices.DeleteFunc(revoke.Grantees, isPublic)
 	}
 	return len(revoke.Grantees) > 0

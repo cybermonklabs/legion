@@ -71,7 +71,8 @@ func Without(version int) From {
 	})
 }
 
-// OpenWithout gives t a database of its own that has every migration of this tree but the one of version.
+// OpenWithout gives t a database of its own that has every migration of this tree but the one of
+// version and each baseline that covers it.
 func OpenWithout(t testing.TB, version int) *store.Store {
 	t.Helper()
 	without := Without(version)

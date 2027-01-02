@@ -17,6 +17,7 @@ go_library(
         "dump.go",
         "guide.go",
         "inventory.go",
+        "left.go",
         "main.go",
         "manifest.go",
         "next.go",
@@ -152,7 +153,7 @@ go_test_part(
     },
     tags = [
         "cpu:40",
-        "resources:memory:1280",
+        "resources:memory:1536",
         "x86_64",
     ],
     tools = [

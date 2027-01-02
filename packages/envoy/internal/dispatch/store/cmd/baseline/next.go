@@ -43,11 +43,11 @@ type nextCut struct {
 	logins      []string
 }
 
-func runNext(args []string, stdout, stderr io.Writer) int {
-	return (&nextCut{stdout: stdout, stderr: stderr, template: "template0", now: time.Now, lookPath: exec.LookPath}).run(args)
+func runNext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return (&nextCut{stdout: stdout, stderr: stderr, template: "template0", now: time.Now, lookPath: exec.LookPath}).run(ctx, args)
 }
 
-func (c *nextCut) run(args []string) int {
+func (c *nextCut) run(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("baseline cut", flag.ContinueOnError)
 	flags.StringVar(&c.server, "database-url", "", "the URL of the Postgres server to replay the migrations on")
 	flags.Func("recorded", "`<name>=<file>`: the rows of schema_migrations of the deployed database that you call <name>; give it once for each", func(value string) error {
@@ -66,7 +66,6 @@ func (c *nextCut) run(args []string) int {
 	if c.calibrate && c.calibration != "" {
 		return c.refuse(errors.New("--calibrate prints how to make the records of a calibration, and --calibration takes them. Give one of them"))
 	}
-	ctx := context.Background()
 	calibrates := c.calibrate || c.calibration != ""
 	if len(c.logins) > 0 {
 		if calibrates {
@@ -108,7 +107,7 @@ func (c *nextCut) run(args []string) int {
 	case len(work.baselines) > 0:
 		return c.goOnIfWhole(ctx, main, work)
 	case calibrates:
-		return c.calibrateAlone(main, work)
+		return c.calibrateAlone(ctx, main, work)
 	case len(work.own) > 0 && main.unfinished != rebase:
 		return c.startAgain(ctx, main, startOver{files: work.own})
 	}
@@ -146,7 +145,7 @@ func (c *nextCut) goOnIfWhole(ctx context.Context, main *trunk, work checkoutWor
 	return c.startAgain(ctx, main, over)
 }
 
-func (c *nextCut) calibrateAlone(main *trunk, work checkoutWork) int {
+func (c *nextCut) calibrateAlone(ctx context.Context, main *trunk, work checkoutWork) int {
 	if main.unfinished != "" {
 		return c.needsOnly(c.sameRun(), needsWhole(main))
 	}
@@ -162,13 +161,11 @@ func (c *nextCut) calibrateAlone(main *trunk, work checkoutWork) int {
 		return c.needsOnly(calibration.CutCommand+" --calibrate", needsNewestBaseline(main))
 	}
 	c.sayUnusedInput()
-	newest, _ := pgmigrate.NewestBaseline(head.migrations)
 	alone := progress{base: main.base}
 	if c.calibration == "" {
-		c.printf("%s", c.calibrationSteps(newest, alone, changesInCovered{}))
-		return exitDone
+		return c.askForCalibration(ctx, main, head.migrations, alone, changesInCovered{})
 	}
-	record, code := c.takeCalibration(newest, alone, changesInCovered{})
+	record, code := c.takeCalibration(ctx, main, head.migrations, alone, changesInCovered{})
 	if code == exitDone {
 		c.printf("%s", calibratedAlone(record))
 	}
@@ -231,13 +228,18 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 		return c.needs(main, needs)
 	}
 
+	if _, err := directoryHead(c.path(migrationsPath)); err != nil {
+		return c.refuse(stopped(fmt.Errorf("the migrations of the checkout do not load: %w", err)))
+	}
 	if err := c.refuseLostMigrations(ctx, main); err != nil {
 		return c.refuse(stopped(err))
 	}
-	whole, err := wholeSet(ctx, c.repo, set, filepath.Join(main.dir, "whole"))
+	whole, commits, err := wholeSet(ctx, c.repo, set, filepath.Join(main.dir, "whole"))
 	if err != nil {
 		return c.refuse(stopped(fmt.Errorf("the migrations that the newest baseline of main covers: %w", err)))
 	}
+	commits = append(commits, main.commit)
+	slices.Reverse(commits)
 	chosen, err := chooseSource(ctx, c.repo, main.commit, whole, databases)
 	for _, row := range chosen.refused {
 		c.printf("cut: %s\n", row)
@@ -255,11 +257,11 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 		return exitFinding
 	}
 	if err != nil {
-		return c.refuse(err)
+		return c.refuse(stopped(err))
 	}
 	tag, release, err := releaseAt(ctx, c.repo, chosen.commit)
 	if err != nil {
-		return c.refuse(fmt.Errorf("the history of the source commit %s holds no release tag (%s) of origin, and the proof upgrades from a release: %w", chosen.commit, releaseTags, err))
+		return c.refuse(stopped(fmt.Errorf("the history of the source commit %s holds no release tag (%s) of origin, and the proof upgrades from a release: %w", chosen.commit, releaseTags, err)))
 	}
 	c.printf("cut: the databases that you named: %s\n", namesOf(databases))
 	c.printf("cut: the source: %s, the newest commit of main that each of them ran in full\n", chosen.commit)
@@ -272,8 +274,8 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 
 	version := c.version(set)
 	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, lists: shipped})
-	if errors.As(err, new(undecided)) {
-		return c.refuse(fmt.Errorf("%w\n%s", err, howToDecide))
+	if asks := (undecided{}); errors.As(err, &asks) {
+		return c.refuse(fmt.Errorf("%w\n%s", err, howToDecide(asks.advice, commits)))
 	}
 	if err != nil {
 		return c.refuse(stopped(err))
@@ -301,7 +303,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	}
 	if len(findings) > 0 {
 		keep = true
-		c.printf("%s", failedProof(filepath.Join(proving, name)))
+		c.printf("%s", failedProof(filepath.Join(proving, name), commits))
 		return exitFinding
 	}
 	pins, err := pinsText(ctx, c.repo, proved.migrations)
@@ -323,8 +325,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	if err != nil {
 		return c.refuse(err)
 	}
-	c.printf("%s", c.calibrationSteps(newest, done, covered))
-	return exitDone
+	return c.askForCalibration(ctx, main, proved.migrations, done, covered)
 }
 
 type verdicts struct{ out io.Writer }
@@ -507,7 +508,7 @@ func (c *nextCut) extensionProblems(ctx context.Context, extensions []string) []
 	if err != nil {
 		return []string{err.Error()}
 	}
-	defer func() { _ = database.Drop(ctx, c.server) }()
+	defer dropScratch(ctx, c.stderr, c.server, database)
 	conn, err := testdb.Connect(ctx, urlFlag, database.URL())
 	if err != nil {
 		return []string{err.Error()}
@@ -598,7 +599,7 @@ func (c *nextCut) goOn(ctx context.Context, main *trunk, head headSet, newest pg
 		return c.refuse(err)
 	}
 	if c.calibration != "" {
-		if _, code := c.takeCalibration(newest, done, covered); code != exitDone {
+		if _, code := c.takeCalibration(ctx, main, head.migrations, done, covered); code != exitDone {
 			return code
 		}
 	}
@@ -620,8 +621,7 @@ func (c *nextCut) goOn(ctx context.Context, main *trunk, head headSet, newest pg
 		}
 	}
 	if c.calibrate || record.Baseline != newest.Name {
-		c.printf("%s", c.calibrationSteps(newest, done, covered))
-		return exitDone
+		return c.askForCalibration(ctx, main, head.migrations, done, covered)
 	}
 	since, machine, err := c.machineChanges(ctx, main, record)
 	if err != nil {
@@ -639,7 +639,7 @@ type progress struct {
 	command  bool
 	record   bool
 	conflict bool
-	entry    string
+	entries  []string
 	choices  bool
 	older    *calibration.Record
 }
@@ -684,7 +684,7 @@ func (c *nextCut) progress(ctx context.Context, main *trunk, newest pgmigrate.Mi
 			return done, err
 		}
 		if strings.Contains(commit, entryOf+newest.Name) || strings.Contains(text, newerBaseline) {
-			done.entry = entry
+			done.entries = append(done.entries, entry)
 		}
 	}
 	choices, err := ofTheBranch("AM", choicesPath)
@@ -713,10 +713,21 @@ func storeShards(build string) (int, error) {
 	return strconv.Atoi(string(found[0][1]))
 }
 
-func (c *nextCut) takeCalibration(newest pgmigrate.Migration, done progress, covered changesInCovered) (calibration.Record, int) {
+func (c *nextCut) askForCalibration(ctx context.Context, main *trunk, set []pgmigrate.Migration, done progress, covered changesInCovered) int {
+	steps, err := c.calibrationSteps(ctx, main, set, done, covered)
+	if err != nil {
+		return c.refuse(err)
+	}
+	c.printf("%s", steps)
+	return exitDone
+}
+
+func (c *nextCut) takeCalibration(ctx context.Context, main *trunk, set []pgmigrate.Migration, done progress, covered changesInCovered) (calibration.Record, int) {
+	newest, _ := pgmigrate.NewestBaseline(set)
 	record, err := c.calibrationIn(newest.Name)
 	if err != nil {
-		_, _ = fmt.Fprintf(c.stderr, "cut: no calibration, and no file changed: %v\n%s", err, c.calibrationSteps(newest, done, covered))
+		steps, unread := c.calibrationSteps(ctx, main, set, done, covered)
+		_, _ = fmt.Fprintf(c.stderr, "cut: no calibration, and no file changed: %v\n%s", errors.Join(err, unread), steps)
 		return record, exitNoAnswer
 	}
 	if err := os.WriteFile(c.path(calibration.Path), record.Text(), 0o644); err != nil {

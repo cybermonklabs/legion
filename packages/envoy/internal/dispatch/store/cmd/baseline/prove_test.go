@@ -7,11 +7,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -28,6 +28,36 @@ func craftedHead(t *testing.T, set crafted) func() (headSet, error) {
 	}
 }
 
+func TestAnInterruptedRunDropsItsDatabasesAndNamesOneThatStays(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	interrupted, stop := context.WithCancel(t.Context())
+	scratch, err := testdb.CreateScratch(interrupted, server, "template0", "baseline_interrupted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	var log strings.Builder
+	dropScratch(interrupted, &log, "postgres://nobody@127.0.0.1:1/unreached?sslmode=disable", scratch)
+	if !strings.Contains(log.String(), scratch.Name) {
+		t.Errorf("a drop that fails prints %q; want the name of the database", log.String())
+	}
+	log.Reset()
+	dropScratch(interrupted, &log, server, scratch)
+	conn, err := testdb.Connect(t.Context(), urlFlag, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	var left bool
+	if err := conn.QueryRow(t.Context(), "select exists (select from pg_database where datname = $1)", scratch.Name).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left || log.Len() > 0 {
+		t.Errorf("the database is left: %v, and the drop prints %q", left, log.String())
+	}
+}
+
 func TestTheProveRefusesItsInputs(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -40,7 +70,7 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	prove := func(t *testing.T, set crafted) (int, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := runProve(args, &stdout, &stderr, craftedHead(t, set))
+		code := runProve(t.Context(), args, &stdout, &stderr, craftedHead(t, set))
 		t.Logf("baseline prove exited %d\nstdout:\n%sstderr:\n%s", code, stdout.String(), stderr.String())
 		return code, stdout.String() + stderr.String()
 	}
@@ -55,8 +85,17 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	}
 	baseline := pgmigrate.Baseline{From: side, Release: onMain, Covers: []pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}}.Header() +
 		"create table a (id integer primary key);\n"
-	if code, out := prove(t, set.with(crafted{"0002_baseline.up.sql": baseline})); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, fetchOfMain) {
+	withSide := set.with(crafted{"0002_baseline.up.sql": baseline})
+	if code, out := prove(t, withSide); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, fetchOfMain) {
 		t.Errorf("a proof of a baseline cut from a side branch exited %d; want %d, naming %s and %s", code, exitNoAnswer, side, fetchOfMain)
+	}
+	head, err := craftedHead(t, withSide)()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ofThePins := &proof{repo: repo.dir, head: head, drivers: t.TempDir()}
+	if _, err := ofThePins.baselines(context.Background()); err == nil || !strings.Contains(err.Error(), side) || !strings.Contains(err.Error(), pinsPath) || strings.Contains(err.Error(), fetchOfMain) {
+		t.Errorf("a proof over the history of the pins, which lacks %s, ends with %v; want the file %s, and no fetch of main", side, err, pinsPath)
 	}
 }
 
@@ -115,22 +154,20 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 func TestTheBaselineEqualsItsHistory(t *testing.T) {
 	t.Parallel()
 	p, baselines := embeddedProof(t)
-	var histories sync.WaitGroup
 	for _, baseline := range baselines {
-		own := *p
-		own.log = &testLog{t: t}
-		histories.Go(func() {
+		t.Run(baseline.Name, func(t *testing.T) {
+			t.Parallel()
+			own := *p
+			own.log = &testLog{t: t}
 			findings, err := own.history(context.Background(), baseline)
 			if err != nil {
-				t.Errorf("the history of %s: %v", baseline.Name, err)
-				return
+				t.Fatal(err)
 			}
 			if len(findings) > 0 {
-				t.Errorf("the history of %s:%s", baseline.Name, findingsOf(findings))
+				t.Errorf("the findings:%s", findingsOf(findings))
 			}
 		})
 	}
-	histories.Wait()
 }
 
 func TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated(t *testing.T) {
