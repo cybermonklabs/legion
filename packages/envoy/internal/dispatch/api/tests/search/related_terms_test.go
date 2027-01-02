@@ -568,6 +568,16 @@ func TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows(t *testing.T) {
 	require("once the worker took the retitle", source, others)
 }
 
+func writeSearchItemsWithoutThePass(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	for more := true; more; {
+		var err error
+		if _, more, _, err = database.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
+			t.Fatalf("write the items as the worker does: %v", err)
+		}
+	}
+}
+
 // TestTheRelatedCheckOffersAnItemBeforeThePassCountsItsWords: the related-item check offers an item
 // once the worker has written it, while the changes of its words still wait for the pass that adds
 // them to the totals. The totals hold none of the item's words, and the check drops a word that no
@@ -582,22 +592,13 @@ func TestTheRelatedCheckOffersAnItemBeforeThePassCountsItsWords(t *testing.T) {
 	apitest.CreateSearchIssue(t, handler, "FRESH", "Sextant mirror polishing", "")
 	const title = "Astrolabe drift spoils the mooring"
 	filed := apitest.CreateSearchIssue(t, handler, "FRESH", "Harbour notes", "")
-	writeWithoutThePass := func() {
-		t.Helper()
-		for more := true; more; {
-			var err error
-			if _, more, _, err = database.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
-				t.Fatalf("write the items as the worker does: %v", err)
-			}
-		}
-	}
 	apitest.DrainSearchItems(t, ctx, database)
 	retitleIssue(t, handler, filed, title)
 	deleted := apitest.SearchComment(t, handler, filed, "alice", "The quokka sat beside a gannet.")
 	apitest.SearchComment(t, handler, filed, "alice", "A gannet came back.")
-	writeWithoutThePass()
+	writeSearchItemsWithoutThePass(t, ctx, database)
 	apitest.WantStatus(t, "delete a comment", apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+deleted, nil, "alice"), http.StatusOK)
-	writeWithoutThePass()
+	writeSearchItemsWithoutThePass(t, ctx, database)
 	var open, counted int
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from search_word_changes where project_key = 'FRESH'),
@@ -642,6 +643,53 @@ func TestTheRelatedCheckOffersAnItemBeforeThePassCountsItsWords(t *testing.T) {
 	if items := wordedRows(t, database, "FRESH"); before[0].Items != items {
 		t.Errorf("before the pass the check counts %d items, want %d", before[0].Items, items)
 	}
+}
+
+// TestAWordThatTheCheckedIssueJustTookCountsForTheOtherItem: the totals hold a word for one other item.
+// The checked issue takes the word in a retitle, which waits for the pass. A count that leaves the issue
+// out still has the other item. Where the other items that hold a word are one more than the match
+// budget, the checked issue's own row does not bring their count back into it.
+func TestAWordThatTheCheckedIssueJustTookCountsForTheOtherItem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _ := relatedTermsServer(t)
+	apitest.CreateSuggestionProject(t, handler, "FRESH")
+	apitest.CreateSearchIssue(t, handler, "FRESH", "Astrolabe drift", "")
+	checked := apitest.CreateSearchIssue(t, handler, "FRESH", "Harbour notes", "")
+	write := func(word string, items int) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
+			insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+			select 'message', i.id, 'FRESH', now(), 'message', i.id, $1, to_tsvector('english', $1)
+			  from generate_series(1, $2::int) n
+			 cross join lateral (select md5($1 || n) as id) i`, word, items); err != nil {
+			t.Fatalf("write %d items with %q: %v", items, word, err)
+		}
+	}
+	write("ballast", core.RelatedMatchBudgetForTest+100)
+	apitest.DrainSearchItems(t, ctx, database)
+	if err := database.ApplySearchWordChanges(ctx); err != nil {
+		t.Fatalf("add the changes of the word counts: %v", err)
+	}
+	retitleIssue(t, handler, checked, "Astrolabe quokka")
+	writeSearchItemsWithoutThePass(t, ctx, database)
+	write("quokka", core.RelatedMatchBudgetForTest+1)
+	require := func(when string) {
+		t.Helper()
+		_, df, err := core.ReadRelatedTermCountsForTest(ctx, database.Pool, "FRESH", []string{"astrolab", "quokka"},
+			*core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{IssueKey: checked}), model.Actor{}, apitest.EveryProjectViewer)
+		if err != nil {
+			t.Fatalf("%s, count the words without the checked issue: %v", when, err)
+		}
+		if df["astrolab"] != 1 || df["quokka"] != core.RelatedMatchBudgetForTest+1 {
+			t.Errorf("%s, without the checked issue the counts are %v, want astrolab in 1 item and quokka in %d", when, df, core.RelatedMatchBudgetForTest+1)
+		}
+	}
+	require("before the pass")
+	if err := database.ApplySearchWordChanges(ctx); err != nil {
+		t.Fatalf("add the changes of the word counts: %v", err)
+	}
+	require("after the pass")
 }
 
 // TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead: a reader who may not read the project

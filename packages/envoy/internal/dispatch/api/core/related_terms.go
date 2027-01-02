@@ -358,29 +358,27 @@ owned as materialized (
     from held h join search_items s on s.kind = h.kind and s.id = h.id
    where s.project_key = $2 and ` + relatedTermRowOwn + `
 ),
-counted as materialized (
-  select w.word, w.items from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
-),
-changed (lexeme, delta) as (
-  select w.word, w.items from counted w
+weighed as materialized (
+  select c.lexeme, sum(c.total) as total, sum(c.own) as own
+    from (
+  select w.word, w.items, 0 from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
   union all
-  select l.lexeme, (
-    select count(*)::int from (
-      select 1 from search_items s
-       where s.search @@ quote_literal(l.lexeme)::tsquery and s.project_key = $2
-       limit ` + strconv.Itoa(relatedMatchBudget+1) + `) fresh)
-    from unnest($1::text[]) l (lexeme)
-   where (select k.answers and k.open from kept k)
-     and not exists (select from counted w where w.word = l.lexeme)
+  select u.lexeme, 0, 1 from owned r cross join lateral unnest(r.held) u (lexeme)
   union all
-  select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)
+  select l.lexeme, 0, 0 from unnest($1::text[]) l (lexeme)
+    ) c (lexeme, total, own)
+   where (select k.answers from kept k)
+   group by c.lexeme
 )
 select null::text, case when k.answers then k.items end from kept k
 union all
-select c.lexeme, greatest(sum(c.delta), 0)::int
-  from changed c
- where (select k.answers from kept k)
- group by c.lexeme`
+select w.lexeme, (case when w.total <= w.own and (select k.open from kept k) then (
+         select count(*) from (
+           select 1 from search_items s
+            where s.search @@ quote_literal(w.lexeme)::tsquery and s.project_key = $2
+              and not ` + relatedTermRowOwn + `
+            limit ` + strconv.Itoa(relatedMatchBudget+1) + `) fresh)
+       else greatest(w.total - w.own, 0) end)::int from weighed w`
 
 var (
 	relatedDigitsLexeme = regexp.MustCompile(`^[0-9[:punct:]]+$`)

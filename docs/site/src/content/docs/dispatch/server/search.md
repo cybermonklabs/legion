@@ -586,8 +586,9 @@ The related-item check prefers open-issue owners in its own project's list becau
 Near the edge of a time window, or after the write of an offer row failed, `other_project_offers` can differ from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
 The related-item and near-copy checks build the text whose terms they score with `search_document_text`, as the stored document vectors are now built, so that the two compare like with like.
 Both weigh a word by the counts kept on `search_items` (`search_word_counts`).
-While a write of the project still waits to be added to those counts, a word that they do not hold is counted in `search_items` itself, so a check finds an item by its new words as soon as the search items worker has written it.
-The count of a word that they already hold follows the worker's write about ten seconds later.
+A write is added to those counts about ten seconds after the search items worker made it.
+While a write of the project waits, a word that they hold for no item but the checked one is counted in `search_items` itself, so a check finds an item by its new words as soon as the worker has written it.
+Every other count follows the write with that delay, which can also move a near-copy score across the limit at which a create is refused.
 A project that the counts' walk has not filled yet is counted live, which costs far more, and so is one whose waiting writes add more items than the counts hold, such as a project in its first seconds.
 Send the match of the chosen words and the read of the counts unnamed, so that no run takes a generic plan: one does not know the project, and the other makes the vector of the chosen words again for each row of the checked item.
 A term-statistics pass applies the queued changes where it can, because a count of every item again costs far more, so both must give the same counts.

@@ -33,6 +33,8 @@ const searchWordChangesLease = "search-word-changes"
 const (
 	lockSearchWordChangesQuery    = `select pg_advisory_xact_lock(hashtext('dispatch-search-word-changes'), 0)`
 	oldestSearchWordChangeQuery   = `select extract(epoch from clock_timestamp() - added_at)::float8 from search_word_changes order by id limit 1`
+	newestSearchWordChangeQuery   = `select coalesce(max(id), 0) from search_word_changes`
+	searchWordChangesOpenQuery    = `select exists (select from search_word_changes where id <= $1)`
 	searchWordChangesTimeoutQuery = `select set_config('statement_timeout', $1, true)`
 	applySearchWordChangesQuery   = `select public.search_word_changes_apply($1)`
 	deleteSearchWordChangesQuery  = `delete from search_word_changes where project_key = $1`
@@ -59,7 +61,7 @@ func lockSearchWordChanges(ctx context.Context, tx pgx.Tx) error {
 func (s *Store) TryApplySearchWordChanges(ctx context.Context, every time.Duration) (added int, next time.Duration, err error) {
 	began, due := time.Now(), every
 	for {
-		taken, wait, err := s.applySearchWordChangesOnce(ctx, due, true)
+		taken, wait, err := s.applyDueSearchWordChanges(ctx, due)
 		added += taken
 		switch {
 		case err != nil:
@@ -74,26 +76,63 @@ func (s *Store) TryApplySearchWordChanges(ctx context.Context, every time.Durati
 }
 
 // ApplySearchWordChanges adds to the totals every open row of search_word_changes that stood there as it
-// began. It waits for another pass and tries for no lease.
+// began, whatever its age. It waits for another pass and tries for no lease.
+//
+// It goes by the ids of the rows, and not by their age: the database's clock can stand still, or differ
+// from this process's. Each transaction takes the lowest ids first and no id comes twice, so it ends. It
+// fails where a transaction takes no row although one of those rows is still open.
 func (s *Store) ApplySearchWordChanges(ctx context.Context) error {
-	for began := time.Now(); ; {
-		if taken, _, err := s.applySearchWordChangesOnce(ctx, time.Since(began), false); err != nil || taken == 0 {
+	var newest int64
+	if err := s.Pool.QueryRow(ctx, newestSearchWordChangeQuery).Scan(&newest); err != nil {
+		return fmt.Errorf("read the newest search word change: %w", err)
+	}
+	for open := newest > 0; open; {
+		var err error
+		if open, err = s.applySearchWordChangesUpTo(ctx, newest); err != nil {
 			return err
 		}
 	}
+	return nil
 }
 
-func (s *Store) applySearchWordChangesOnce(ctx context.Context, due time.Duration, lease bool) (taken int, wait time.Duration, err error) {
+func (s *Store) applySearchWordChangesUpTo(ctx context.Context, newest int64) (open bool, err error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin a pass of the search word changes: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockSearchWordChanges(ctx, tx); err != nil {
+		return false, err
+	}
+	if err := tx.QueryRow(ctx, searchWordChangesOpenQuery, newest).Scan(&open); err != nil {
+		return false, fmt.Errorf("read whether a search word change up to %d is open: %w", newest, err)
+	}
+	if !open {
+		return false, nil
+	}
+	taken, err := applySearchWordChangesIn(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if taken == 0 {
+		return false, fmt.Errorf("a pass took no search word change, and one up to %d is still open", newest)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit a pass of the search word changes: %w", err)
+	}
+	return true, nil
+}
+
+func (s *Store) applyDueSearchWordChanges(ctx context.Context, due time.Duration) (taken int, wait time.Duration, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin a pass of the search word changes: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if lease {
-		if held, err := duty.TryTransactionLease(ctx, tx, searchWordChangesLease); err != nil || !held {
-			return 0, 0, err
-		}
+	if held, err := duty.TryTransactionLease(ctx, tx, searchWordChangesLease); err != nil || !held {
+		return 0, 0, err
 	}
 	var seconds float64
 	err = tx.QueryRow(ctx, oldestSearchWordChangeQuery).Scan(&seconds)

@@ -1830,12 +1830,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Until it does, `api.Register` refuses to start the server and names each index, node kind and visibility that splits a project's readers (`indexesSplittingReaders`, `internal/dispatch/api/split_readers.go`).
 
 - The totals of the search word counts alone equal the aggregate of the project's rows once the worker has added the open changes to them (`public.search_word_changes_apply`): no write touches a total, because a total that every batch updates keeps all its old versions while any transaction holds an old snapshot, and each later update then reads through them.
-  While a project has an open change, the term picker counts each word that the totals do not hold in `search_items` itself, and adds the open changes to the number of the project's items (`relatedTermSetSQL`), so that no check takes the word of a new item for one that no item holds.
+  What the term picker takes off a total, the rows of the checked issue, it reads as they stand now.
+  While a project has an open change, the picker counts a word in `search_items` itself where the total holds no more than those rows, and adds the open changes to the number of the project's items (`relatedTermSetSQL`), so that no check takes the word of a new item for one that no other item holds.
   Where the open changes add more items than the totals hold, it counts every word live, as for a project that is not filled (`relatedTermCountsSQL`), since a frequent word that the totals lack costs far more.
-  A count that the totals do hold can be too high or too low by the changes that are still open.
+  Any other count can be too high or too low by the changes that are still open.
   No total is too high by more than the sum of `removed` over the project's open changes, and `searchTotalFilledSQL`, which must not take a word for more rows than it has, takes that sum off.
   The counts follow a write when the search items worker takes it, and a total follows it with the next pass: they weigh the words a check searches by, and the number of a project's items chooses how a search reads its one keyword list (`keywordListPath`), and a word that stands in enough of them gives that list's search its total (`searchTotalFilledSQL`), so no answer names or returns an item from them.
-  Whatever adds changes to the totals or sets a project's totals back takes the pass's lock (`dispatch-search-word-changes`) first and the search items lock second, and a recount deletes the project's open changes in the same transaction: a pass that had read them would otherwise count the same rows a second time.
+  Whatever adds changes to the totals or sets a project's totals back takes the pass's lock (`dispatch-search-word-changes`), and an ordinary pass takes it alone.
+  The walk, a recount and a pass that finds a count below zero take the search items lock too, and the pass's lock first.
+  A recount deletes the project's open changes in the same transaction: a pass that had read them would otherwise count the same rows a second time.
 
 - With `DISPATCH_MEANING_VECTOR_ARMS` on and the `meaning_vectors` fill done, the meaning arms of a search, of the related-item check and of its cross-project leg read only the rows of `meaning_vectors` of the projects that their reader may read (`meaningVectorReadProjects`), and walk only graphs of one project and one kind (`store.MeaningGraphKinds`), so a row the reader may not read changes no meaning result.
   The default partition holds the vectors of several projects, each private project's among them: no arm walks it, and each exact read of it names the project keys.

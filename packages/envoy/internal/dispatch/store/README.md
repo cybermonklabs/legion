@@ -841,10 +841,14 @@ The triggers on `search_items` and the walk call `search_word_counts_add`, which
 `search_word_changes_apply` adds such rows to the totals in `search_word_counts` and `search_word_projects` and deletes them (migration `20270102060000_search_word_changes`).
 The worker calls it in a loop of its own beside the search items worker, so no text waits for it, and `Store.DrainSearchItemsQueue` calls it after it took rows.
 Until that pass, about ten seconds, the count of a word that the totals already hold is off by the open rows; a word that they do not hold yet is counted in `search_items` itself (`relatedTermSetSQL`), so a new item is found by its new words at once.
+`Store.ApplySearchWordChanges` adds every row that was open as it began, by the rows' ids.
+It does not go by their age, because the build of a seeded test database runs PostgreSQL with a clock that stands still.
 The pass takes the rows by their ids, so one that commits meanwhile stays for the next pass.
 It changes the totals with `merge`, because an `insert … on conflict` cannot carry a negative change: PostgreSQL checks the proposed row's `check (items >= 0)` before it finds the conflict.
 Do not add changes to the totals in a writer's own transaction again: a frequent word's total then gets a new version with each batch, PostgreSQL can remove none of them while any transaction holds an old snapshot, such as a dump or a build of an index, and each later batch reads through all of them.
-Whatever passes, recounts or takes a project off the list takes the lock `dispatch-search-word-changes` first and the search items lock second.
+Whatever passes, walks, recounts or takes a project off the list takes the lock `dispatch-search-word-changes`.
+An ordinary pass takes it alone.
+The walk, a recount and a pass that finds a count below zero take the search items lock second.
 While no worker of this release runs, the open rows gather and the totals stand still, and so they do after a rollback to a release from before the pass.
 On the way back run the down file first, before anybody runs `recount-search-words`: it adds every open row, puts the old function back and drops the table. The release before knows no open rows, so its recount leaves them, and the next pass adds them to the recounted totals a second time.
 The age of its oldest row (`added_at`) says whether the pass keeps up: it passes ten seconds by little.
