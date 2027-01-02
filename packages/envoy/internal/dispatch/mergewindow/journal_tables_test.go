@@ -99,6 +99,22 @@ func TestARunHasTheAppThatTheSnapshotNames(t *testing.T) {
 	requireWindowRunOfApp(t, x, "after the post", posted.ID, 1)
 }
 
+func TestARunFoundAfterALostAnswerHasItsApp(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	h, w := x.h, x.w
+	signWithTheClientIDAlone(h)
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
+	h.Pass()
+	w.require(t, "the run whose answer is lost", create(x.p, "success", freeTitle(1)))
+	lost := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	h.Clock.Advance(time.Minute)
+	h.Pass()
+	w.require(t, "the lost run is found")
+	requireWindowRunOfApp(t, x, "after the run was found", lost.ID, 1)
+}
+
 func TestAConfirmedRunOfTheReleaseBeforeGetsItsApp(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
