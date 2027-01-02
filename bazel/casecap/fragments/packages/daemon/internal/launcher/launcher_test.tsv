@@ -158,6 +158,7 @@
 ["TestARolesRedialIsTakenPastTheConnectionsAheadOfIt"]	300
 ["TestARootAlreadyALinkWhenTheSweepOpensItIsSkippedAndItsBaitUntouched"]	300
 ["TestARootThatIsAbsentOrIsNotADirectoryIsSkippedAndReported"]	300
+["TestARunningLauncherHasStartedThePodStoresGcLoop"]	300
 ["TestASessionDatabaseIsHeldForItsGenerationAndNothingBetween"]	300
 ["TestASessionDatabaseServesItsChildThroughTheChildsShutdownGrace"]	300
 ["TestAShardSwappedForARelativeLinkCrossingAnAbsoluteOneIsSkipped"]	300

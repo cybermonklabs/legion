@@ -9,8 +9,10 @@ import (
 	"time"
 )
 
-// defaultCodegraphBase is where packages/daemon/docker/worker.Dockerfile installs codegraph-base.
-const defaultCodegraphBase = "/opt/codegraph/bin/codegraph-base"
+// defaultCodegraphBase is where packages/daemon/docker/worker.Dockerfile installs codegraph-base. The package's
+// TestMain points it at a path that cannot exist, so that no test that runs the launcher starts the gc loop of the pod
+// that runs the tests; a test that wants a start sets Config.codegraphBase.
+var defaultCodegraphBase = "/opt/codegraph/bin/codegraph-base"
 
 // codegraphLoopBound bounds the one start of the loop: gc-loop --ensure returns as soon as the loop is started.
 const codegraphLoopBound = time.Minute

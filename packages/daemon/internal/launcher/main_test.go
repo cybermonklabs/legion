@@ -45,6 +45,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
 	}
+	// Every launcher a test runs starts no real gc loop (codegraphloop.go): /dev/null is no directory.
+	defaultCodegraphBase = "/dev/null/codegraph-base"
 	if startedAsTheAgentProgram() {
 		if slices.Contains(os.Args, unshownAgentArgument) {
 			unshownAgentProgram()
