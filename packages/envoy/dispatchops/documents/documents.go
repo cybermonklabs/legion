@@ -1,19 +1,39 @@
-package graph
+// Package documents declares Dispatch's operations on documents and on the text that one stores.
+package documents
 
 import (
 	"fmt"
 	"net/http"
 
+	"github.com/danielgtaylor/huma/v2"
+
+	wire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/markdown-round-trips", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightDeployment,
+// Operations is the module's set.
+var Operations = routing.NewSet("documents", routing.Policy{})
+
+// MarkdownRoundTripLimit is the bytes that a round trip's body may hold: a document's largest text,
+// each byte of it written as the six characters of a JSON escape, and the members around it.
+const MarkdownRoundTripLimit = 6*pmdoc.MaxDocumentBytes + 1<<10
+
+// TextRefusalMark is the value of the header contracts.TextRefusalHeader on a refusal of the text
+// itself. A caller reads only that the header is there.
+const TextRefusalMark = "text"
+
+// ErrMarkdownRoundTripTooLarge refuses a round trip's body past MarkdownRoundTripLimit.
+var ErrMarkdownRoundTripTooLarge = wirekit.Errorf(apicode.CapExceededTooLarge,
+	"request body exceeds %d bytes", MarkdownRoundTripLimit)
+
+var RoundTripMarkdown = routing.Declare(Operations, routing.Operation[RoundTripMarkdownInput, RoundTripMarkdownAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodPost,
+		Path:   "/markdown-round-trips",
 		Description: fmt.Sprintf("The markdown Dispatch would store for markdown, the text an inline upload sends "+
 			"as its content, or for file, base64, the bytes of a file an upload sends as its file part: the checks, the "+
 			"parse and the render an upload of a markdown document makes of the text "+
@@ -46,14 +66,47 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"bytes are checked as a file's, in the words the upload refuses its file with: 400 NUL_CHARACTER for a file "+
 			"holding U+0000 and 400 INVALID_UTF8 for one holding a byte that is not UTF-8.",
 			contracts.TextRefusalHeader, TextRefusalMark, MarkdownRoundTripLimit),
-		Handler:  (&Server{Server: s}).postMarkdownRoundTripV2,
-		Resource: "markdown-round-trips", Kind: routing.KindComputation, DelegationRead: true,
-		Body:      routing.RequestBody{Kind: routing.BodyJSON, Type: markdownRoundTripV2Input{}, TextChecked: true},
-		Shape:     core.RouteShape{Status: http.StatusOK, Response: MarkdownRoundTripResponse{}},
-		Scope:     routing.ScopeNoWrite,
-		BodyLimit: MarkdownRoundTripBodyLimit,
-		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal, core.ValueInvalidRefusal,
+	},
+	Policy: routing.Policy{
+		Caller:         routing.Caller{Kind: routing.CallerSignedIn},
+		Versions:       routing.OnlyV2,
+		Sight:          routing.SightDeployment,
+		Resource:       "markdown-round-trips",
+		Kind:           routing.KindComputation,
+		DelegationRead: true,
+		Scope:          routing.ScopeNoWrite,
+		BodyLimit:      wirekit.BodyLimitOf(MarkdownRoundTripLimit, ErrMarkdownRoundTripTooLarge),
+		Refusals: wirekit.MarkdownWriteRefusals(
+			wirekit.ValueInvalidRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter},
 			apicode.Refusal{Condition: apicode.RoundTripFileNotUTF8, Code: apicode.InvalidUTF8}),
-	}
+	},
+	Body: routing.BodyForm{TextChecked: true},
 })
+
+type RoundTripMarkdownInput struct {
+	routing.Chain
+	Body MarkdownRoundTripV2Input
+}
+
+type RoundTripMarkdownAnswer struct {
+	Body wire.MarkdownRoundTripResponse
+}
+
+// MarkdownRoundTripV2Input is the wire's type with the check of the body, whose refusals the wire
+// package cannot name.
+type MarkdownRoundTripV2Input struct {
+	wire.MarkdownRoundTripV2Input `dispatch:"private"`
+}
+
+var _ routing.JSONBodyValidator = (*MarkdownRoundTripV2Input)(nil)
+
+func (input *MarkdownRoundTripV2Input) ValidateJSONBody([]byte) error {
+	switch {
+	case input.Markdown == nil && input.File == nil:
+		return apicode.RefuseInput("markdown", apicode.InvalidInput, "the body names neither markdown nor file: send one of the two, an empty one for an empty text")
+	case input.Markdown != nil && input.File != nil:
+		return apicode.RefuseInput("file", apicode.InvalidInput, "the body names both markdown and file: send only one of the two")
+	}
+	return nil
+}
