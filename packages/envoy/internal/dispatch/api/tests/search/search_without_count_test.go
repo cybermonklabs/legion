@@ -78,6 +78,7 @@ func TestASearchWithoutItsCountAnswersTheSameHitsInTheSameOrder(t *testing.T) {
 				{"q": {searchAtCutQuery}, "kind": {"message"}, "limit": {"7"}},
 				{"q": {searchAtCutQuery}, "author": {"alice"}},
 				{"q": {searchAtCutQuery + " -harbour"}},
+				{"q": {`"` + searchAtCutQuery + ` reads"`}},
 				{"q": {searchAtCutQuery}, core.AsOfParameter: {cut.String()}},
 			} {
 				for _, keywordsOnly := range []string{"true", "false"} {

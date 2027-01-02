@@ -82,7 +82,7 @@ func (p SearchParameters) readableRowsOfKind(ctx context.Context, tx pgx.Tx, eng
 	if err != nil {
 		return nil, 0, err
 	}
-	if items, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || kind != SearchCommentKind {
+	if items, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || kind != SearchCommentKind || p.Uncounted {
 		return items, 0, err
 	}
 	if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {

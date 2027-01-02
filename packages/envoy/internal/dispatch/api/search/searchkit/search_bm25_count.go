@@ -93,11 +93,13 @@ func (p SearchParameters) beforeCount(read searchBM25Read) searchBM25Read {
 }
 
 func countAfterPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, page *searchPage, outcome func(error) string) error {
-	if parameters.Versions != nil || !parameters.countsAfter(read) {
+	switch {
+	case parameters.Versions != nil:
 		return nil
-	}
-	if parameters.Uncounted {
+	case parameters.Uncounted:
 		page.Total = page.Reachable
+		return nil
+	case !parameters.countsAfter(read):
 		return nil
 	}
 	clock := parameters.boundClock()
