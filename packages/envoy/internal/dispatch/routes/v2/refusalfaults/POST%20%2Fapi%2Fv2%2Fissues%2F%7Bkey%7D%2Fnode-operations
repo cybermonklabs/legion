@@ -15,5 +15,4 @@ NOT_FOUND reference node missing
 NOT_FOUND requirement or check missing
 POINTER_INPUT pointer input invalid
 UNDER_INPUT after names no node under under
-UNDER_INPUT comment moved under a message
 UNDER_INPUT under names no node

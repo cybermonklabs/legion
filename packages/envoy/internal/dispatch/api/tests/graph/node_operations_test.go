@@ -220,12 +220,7 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 	needs("a message a session made for alice", "dispatch://"+rig.issue+"/message/"+bySession("message", messages, map[string]any{"body": "Keep the order."}))
 	takes("a comment alice made", rig.comment("alice", map[string]any{"body": "Keep the order."}))
 	needs("a comment a session made for alice", "dispatch://"+rig.issue+"/comment/"+bySession("comment", comments, map[string]any{"body": "Keep the order."}))
-	targeted := rig.source()
-	if _, err := rig.database.Pool.Exec(context.Background(), `update messages set target = 'session:s1' where id = $1::uuid`,
-		targeted[len(targeted)-36:]); err != nil {
-		t.Fatalf("target the message: %v", err)
-	}
-	takes("a person's message to a session", targeted)
+	takes("a person's message to a session", rig.message("alice", map[string]any{"body": "Keep the order.", "target": "session:s1", "delivery": "steer"}))
 
 	agentMessage := rig.message(nodeOperationsAgent, map[string]any{"body": "I would keep the order."})
 	needs("an agent's message no person replied to", agentMessage)
@@ -289,7 +284,7 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 	needs("a message of another issue", "dispatch://"+other+"/message/"+rig.item("message", "/api/v1/issues/"+other+"/messages",
 		map[string]any{"body": "Elsewhere."}, "alice"))
 	here := rig.message("alice", map[string]any{"body": "Here."})
-	first, second := rig.requirement("alice", here), rig.requirement("alice", here)
+	first, second := rig.requirement("alice", here), rig.requirement("alice", strings.Replace(here, "/message/", "/comment/", 1))
 	elsewhere := apitest.DecodeBody[nodeOperationsAnswer](t, rig.sendTo(other, "alice", map[string]any{
 		"op": "create", "kind": "requirement", "text": "Its own rule.",
 		"under": "dispatch://" + other + "/message/" + rig.item("message", "/api/v1/issues/"+other+"/messages", map[string]any{"body": "There."}, "alice"),
@@ -429,6 +424,115 @@ func TestConversationNodesIsWhetherTheReadersConversationListsARequirementOrAChe
 				}
 			}
 		}
+	}
+}
+
+// TestARequirementPlacedUnderAMessageStandsUnderItsComment: an older build stored a requirement
+// under a post by the message's name. A move to that post, by either address, changes nothing of the
+// requirement, a requirement written after it stands right after it, and a move away and back places
+// it last. Production change that fails it: a move or a place that looks for the comment's name alone.
+func TestARequirementPlacedUnderAMessageStandsUnderItsComment(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	message := strings.Replace(comment, "/comment/", "/message/", 1)
+	post := comment[len(comment)-36:]
+	requireOrder := func(when string, want ...nodeOperationAnswer) {
+		t.Helper()
+		var stands, wants []string
+		for _, node := range conversationOf(t, rig.handler, rig.issue, "alice") {
+			if node.Kind == graphstore.KindRequirement && node.Parent != nil && node.Parent.Kind == graphstore.KindComment && node.Parent.ID == post {
+				stands = append(stands, node.ID)
+			}
+		}
+		for _, node := range want {
+			wants = append(wants, node.Address[len(node.Address)-36:])
+		}
+		if !slices.Equal(stands, wants) {
+			t.Errorf("%s: the requirements under the post are %v, want %v", when, stands, wants)
+		}
+	}
+	older, last := rig.requirement("alice", comment), rig.requirement("alice", comment)
+	apitest.MovePartOf(t, rig.database, rig.issue, graphstore.KindRequirement, older.Address[len(older.Address)-36:], graphstore.KindMessage, post, false)
+	requireOrder("stored under the message's name", older, last)
+	_, before := rig.storedNodes()
+	for _, under := range []string{comment, message} {
+		rig.write("move it to its own place", "alice", map[string]any{"op": "move", "node": older.Address, "under": under})
+	}
+	if _, after := rig.storedNodes(); after != before {
+		t.Errorf("a move to its own place wrote %d tuples, want none", after-before)
+	}
+	next := rig.create("the next one", "alice", map[string]any{
+		"op": "create", "kind": "requirement", "text": "The next one.", "under": message, "after": older.Address,
+	})
+	requireOrder("one written after it", older, next, last)
+	for _, under := range []string{rig.source(), comment} {
+		rig.write("move it away and back", "alice", map[string]any{"op": "move", "node": older.Address, "under": under})
+	}
+	requireOrder("moved away and back", next, last, older)
+}
+
+// TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten: an older build's message is a comment at once,
+// and a pass writes its graph node later. Until then a comment moves after the post, a
+// requirement stands under the post and names it in informed_by, an ask moves under it, and the post
+// itself moves, each as with its node. Production change that fails it: a check that asks for the node of a comment.
+func TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	ctx := context.Background()
+	var post string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Every write keeps its order.') returning id::text`,
+		rig.issue).Scan(&post); err != nil {
+		t.Fatalf("write the older build's message: %v", err)
+	}
+	holds := func(when string, want bool) {
+		t.Helper()
+		var held bool
+		if err := rig.database.Pool.QueryRow(ctx, `select exists (select from graph_nodes where kind = 'comment' and id = $1)`, post).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if held != want {
+			t.Fatalf("%s the store holds a node of the post: %t, want %t", when, held, want)
+		}
+	}
+	holds("before the writes", false)
+	here := "dispatch://" + rig.issue + "/message/" + post
+	first := rig.comment("alice", map[string]any{"body": "Which comes first?"})
+	after := rig.write("a comment moves after the post", "alice", map[string]any{
+		"op": "move", "node": first, "under": "dispatch://" + rig.issue, "after": here,
+	})[0]
+	beside := rig.create("a requirement under that comment, which the conversation lists for it", "alice", map[string]any{
+		"kind": "requirement", "text": "Writes keep their order.", "under": first,
+	})
+	under := rig.create("a requirement under the post, informed by it", "alice", map[string]any{
+		"kind": "requirement", "text": "Reads keep it too.", "under": here, "informed_by": []string{here},
+	})
+	ask := rig.item("ask", "/api/v1/issues/"+rig.issue+"/asks", map[string]any{"question": "Which order?", "type": "text", "actor": apitest.SessionActor()}, nodeOperationsAgent)
+	rig.write("an ask moves under the post", "alice", map[string]any{"op": "move", "node": "dispatch://" + rig.issue + "/ask/" + ask, "under": here})
+	moved := rig.write("the post moves", "alice", map[string]any{"op": "move", "node": here, "under": "dispatch://" + rig.issue, "after": after.Address})
+	holds("after the writes", false)
+	if len(moved) != 1 || moved[0].State != graphstore.StateLive || moved[0].Revision == "" {
+		t.Errorf("the post's move answers %+v, want it live at a revision", moved)
+	}
+	events := nodeChangedEvents(t, rig.database, rig.issue)
+	if last := describeAll(events[len(events)-1].payload.Nodes); !slices.Equal(last, []string{"moved comment live->live under dispatch://" + rig.issue}) {
+		t.Errorf("the post's move is told as %q", last)
+	}
+	parents := map[string]string{}
+	var roots []string
+	for _, node := range conversationOf(t, rig.handler, rig.issue, "alice") {
+		if node.Parent == nil || node.Parent.Kind == graphstore.KindIssue {
+			roots = append(roots, node.ID)
+			continue
+		}
+		parents[node.ID] = node.Parent.ID
+	}
+	if want := []string{addressedNode(first).ID, post}; !slices.Equal(roots, want) {
+		t.Errorf("the tree's first level is %v, want %v", roots, want)
+	}
+	if want := map[string]string{addressedNode(beside.Address).ID: addressedNode(first).ID, addressedNode(under.Address).ID: post, ask: post}; !maps.Equal(parents, want) {
+		t.Errorf("the nodes beneath stand under %v, want %v", parents, want)
 	}
 }
 
@@ -1095,11 +1199,11 @@ func brokerTreeIssue(t *testing.T, rig *testserver.BrokerTokenRig) string {
 	}](t, issued).Key
 }
 
-func postAuthor(t *testing.T, rig *testserver.BrokerTokenRig, table, id string) (model.Actor, []byte) {
+func postAuthor(t *testing.T, rig *testserver.BrokerTokenRig, id string) (model.Actor, []byte) {
 	t.Helper()
 	var stored []byte
-	if err := rig.Database.Pool.QueryRow(context.Background(), `select author from `+table+` where id = $1::uuid`, id).Scan(&stored); err != nil {
-		t.Fatalf("read the author of the %s %s: %v", table, id, err)
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select author from comments where id = $1::uuid`, id).Scan(&stored); err != nil {
+		t.Fatalf("read the author of the comment %s: %v", id, err)
 	}
 	var author model.Actor
 	if err := json.Unmarshal(stored, &author); err != nil {
@@ -1249,10 +1353,7 @@ func TestAPostAnAgentOfAPersonWroteIsNoSourceOfARequirement(t *testing.T) {
 		return seed(`insert into comments (issue_key, author, body, reply_to, answers)
 			values ($1, $2::jsonb, 'The order matters.', $3::uuid, $3::uuid) returning id::text`, key, alone, head)
 	}
-	agentMessage := func() string {
-		return seed(`insert into messages (issue_key, author, body) values ($1, $2::jsonb, 'I would keep the order.') returning id::text`, key, alone)
-	}
-	post := func(by *treeAgent, table, path string, body map[string]any) string {
+	post := func(by *treeAgent, path string, body map[string]any) string {
 		t.Helper()
 		var response *httptest.ResponseRecorder
 		if by == nil {
@@ -1266,7 +1367,7 @@ func TestAPostAnAgentOfAPersonWroteIsNoSourceOfARequirement(t *testing.T) {
 		id := apitest.DecodeBody[struct {
 			ID string `json:"id"`
 		}](t, response).ID
-		author, stored := postAuthor(t, rig, table, id)
+		author, stored := postAuthor(t, rig, id)
 		switch {
 		case by != nil && (author.Act == nil || author.Act.Session != by.session):
 			t.Fatalf("the agent's post to %s is stored as written by %s, which names no act of the session %s", path, stored, by.session)
@@ -1281,17 +1382,17 @@ func TestAPostAnAgentOfAPersonWroteIsNoSourceOfARequirement(t *testing.T) {
 		post       func(by *treeAgent) string
 	}{
 		{"a comment", graphstore.KindComment, func(by *treeAgent) string {
-			return post(by, "comments", comments, map[string]any{"body": "Keep the order."})
+			return post(by, comments, map[string]any{"body": "Keep the order."})
 		}},
 		{"an agent's comment replied to", graphstore.KindComment, func(by *treeAgent) string {
 			root := agentComment(nil)
-			post(by, "comments", comments, map[string]any{"body": "Agreed.", "reply_to": root})
+			post(by, comments, map[string]any{"body": "Agreed.", "reply_to": root})
 			return root
 		}},
 		{"an agent's comment answered in its thread", graphstore.KindComment, func(by *treeAgent) string {
 			head := agentComment(nil)
 			answered := agentComment(head)
-			reply := post(by, "comments", comments, map[string]any{"body": "Agreed.", "reply_to": answered})
+			reply := post(by, comments, map[string]any{"body": "Agreed.", "reply_to": answered})
 			var replyTo, answers string
 			if err := rig.Database.Pool.QueryRow(ctx, `select reply_to::text, answers::text from comments where id = $1::uuid`, reply).
 				Scan(&replyTo, &answers); err != nil || replyTo != head || answers != answered {
@@ -1300,11 +1401,11 @@ func TestAPostAnAgentOfAPersonWroteIsNoSourceOfARequirement(t *testing.T) {
 			return answered
 		}},
 		{"a message", graphstore.KindMessage, func(by *treeAgent) string {
-			return post(by, "messages", messages, map[string]any{"body": "Keep the order."})
+			return post(by, messages, map[string]any{"body": "Keep the order."})
 		}},
 		{"an agent's message replied to", graphstore.KindMessage, func(by *treeAgent) string {
-			root := agentMessage()
-			post(by, "messages", messages, map[string]any{"body": "Yes, keep it.", "in_reply_to": root})
+			root := agentComment(nil)
+			post(by, messages, map[string]any{"body": "Yes, keep it.", "in_reply_to": root})
 			return root
 		}},
 	} {
@@ -1419,6 +1520,25 @@ func TestARequirementNamesWhatInformedItBesideItsSource(t *testing.T) {
 	requirement := apitest.DecodeBody[nodeOperationsAnswer](t, created("create", nodeOperationsAgent, agentComment, ask, agentComment)).Nodes[0]
 	if got, want := rig.informedBy(requirement), []string{informedItem(ask), informedItem(agentComment)}; !slices.Equal(got, want) {
 		t.Fatalf("the new requirement was informed by %v, want %v: an agent's comment and an open ask inform a requirement, though neither is a source", got, want)
+	}
+	agentPost := informedItem(agentComment)[len("comment/"):]
+	twice := apitest.DecodeBody[nodeOperationsAnswer](t, created("one post by both its addresses", nodeOperationsAgent, agentComment, "dispatch://"+rig.issue+"/message/"+agentPost)).Nodes[0]
+	if got := rig.informedBy(twice); !slices.Equal(got, []string{"comment/" + agentPost}) {
+		t.Fatalf("a post named by its comment and its message address informs the requirement as %v, want the comment alone", got)
+	}
+	twiceID := twice.Address[len(twice.Address)-36:]
+	apitest.SeedExec(t, rig.database, "the tuples an older build wrote", `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'requirement', $1, 'informed_by', named.kind, $2, now(), '{"kind":"user","id":"alice"}', 0, named.kind = 'message'
+		from unnest(array['comment', 'message']) named(kind)`, twiceID, agentPost)
+	held := rig.write("read the node", nodeOperationsAgent, map[string]any{"op": "text", "node": twice.Address, "text": "Writes keep their order."})[0]
+	kept := rig.write("name the post the older build named", nodeOperationsAgent, nodeOp("set", held, "informed_by", []string{agentComment}))[0]
+	if got := rig.informedBy(kept); !slices.Equal(got, []string{"message/" + agentPost}) || kept.Revision != held.Revision {
+		t.Fatalf("naming the post an older build named leaves informed_by %v at revision %s (was %s), want it as it was", got, kept.Revision, held.Revision)
+	}
+	emptied := rig.write("clear the older build's informed_by", nodeOperationsAgent, nodeOp("set", kept, "informed_by", []string{}))[0]
+	if got := rig.informedBy(emptied); len(got) != 0 {
+		t.Fatalf("set [] leaves the older build's informed_by %v, want none", got)
 	}
 	replaced := rig.write("replace informed_by", nodeOperationsAgent, nodeOp("set", requirement, "informed_by", []string{ask}))[0]
 	if got := rig.informedBy(replaced); !slices.Equal(got, []string{informedItem(ask)}) {

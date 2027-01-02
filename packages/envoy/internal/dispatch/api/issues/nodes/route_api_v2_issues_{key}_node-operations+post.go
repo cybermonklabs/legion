@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"set {node, any of fields, serves and informed_by}, " +
 			"move {node, under, after}, settle, unsettle, delete or restore {node}, state {node, state} or " +
 			"pointers {node, kind, action, to, from}. under is the node's source on this issue: an ask a " +
-			"person answered, a person's comment or message, on a document's text or not, an agent's comment or message a person " +
+			"person answered, a person's comment, on a document's text or not, an agent's comment a person " +
 			"replied to, a constraint every reader of the issue sees, or for a check a requirement it serves; a check with no " +
 			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. after names the node right " +
 			"above the node's place among the nodes that stand right under under, or under itself for the first place; the node keeps " +
@@ -38,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"from 1, so one write proposes a requirement and the check that serves it. fields are a " +
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
 			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). informed_by is a " +
-			"requirement's alone: the asks, comments, messages and constraints of this issue that informed it beside its " +
+			"requirement's alone: the asks, comments and constraints of this issue that informed it beside its " +
 			"source, each one the writer reads, else 400 INFORMED_BY_UNREADABLE; set replaces the whole list, [] clears it, " +
 			"and the source rule of under does not apply to it. A credential that " +
 			"holds approve, which a signed-in browser's does, writes a node settled and settles, unsettles, deletes and " +
@@ -62,9 +62,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"NODE_UNDER_ITSELF. A move also takes as node an ask or a root comment of the issue that every reader of the issue " +
 			"sees, dispatch://{key}/ask/<uuid> or dispatch://{key}/comment/<uuid>, and gives it a new place in the tree; no other " +
 			"op takes one (400 NODE_OPERATION_INPUT). Its under is the issue itself, dispatch://{key}, for the top of the tree, or " +
-			"a requirement or a check of the issue, or an ask or a comment of the issue, and for an ask a message of it too, each " +
-			"one that every reader sees, and no deleted comment or message; any other under is 400 UNDER_INPUT, a comment under " +
-			"a message included. A comment written under an ask or a comment is a reply to it; a comment moved under one is only " +
+			"a requirement or a check of the issue, or an ask or a comment of the issue, each one that every reader sees, and no " +
+			"deleted comment; any other under is 400 UNDER_INPUT. An address dispatch://{key}/message/<uuid> names the comment " +
+			"with that id, in every op. A comment written under an ask or a comment is a reply to it; a comment moved under one is only " +
 			"a place there: the move writes no reply, leaves its thread as it was, wakes nobody, and it moves out again. A move " +
 			"of a reply, or of an ask or a comment on a document's text, is 400 " +
 			"NODE_OPERATION_INPUT, of a deleted comment 409 NODE_GONE, and of a post that is not the issue's or that a reader " +
@@ -73,7 +73,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the issue without after. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. create {kind: supersession, under, of} supersedes a branch of the conversation. under is its head: an " +
-			"ask, a comment or a message of the issue that every reader sees, else 400 NODE_NEEDS_SOURCE; of: answer makes the head the " +
+			"ask or a comment of the issue that every reader sees, else 400 NODE_NEEDS_SOURCE; of: answer makes the head the " +
 			"current answer of the ask under names. The branch is the head, what stands under it, and each ask and comment that " +
 			"responds to a row of the branch, with what stands under it; the read GET /api/v2/issues/{key}/tree?view=conversation names " +
 			"it on each row. A supersession is written proposed, also by a credential that holds approve, and settle is a person's " +
@@ -83,8 +83,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"head takes one supersession that is not gone, and an answer that replaces a superseded one is a new head: a second create " +
 			"or restore is 409 SUPERSESSION_EXISTS. " +
 			"settle, unsettle, delete and restore write the state of a requirement, a check or a supersession alone; state writes that of " +
-			"every other node the issue holds: a block of a document, a lens, a finding, a risk, a constraint, an ask, a comment or a " +
-			"message. node is there the node's store address under the issue (<ref_key>#<block id> for a block of a document, " +
+			"every other node the issue holds: a block of a document, a lens, a finding, a risk, a constraint, an ask or a " +
+			"comment. node is there the node's store address under the issue (<ref_key>#<block id> for a block of a document, " +
 			"lens/<uuid>) or its whole dispatch:// address, and no op:N; a node that the caller may not see under the issue, gone or not, " +
 			"a requirement, a check and a supersession are 404 NOT_FOUND, as one that nobody wrote. state settled settles a proposed node " +
 			"(any other is 409 NODE_NOT_PROPOSED): a person settles any, another caller only one whose recorded author its credential " +
@@ -153,7 +153,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeUnderItsOwnTree, Code: apicode.NodeUnderItself},
 			{Condition: apicode.NodePostDeleted, Code: apicode.NodeGone},
 			{Condition: apicode.NodePostNotMovable, Code: apicode.NodeOperationInput},
-			{Condition: apicode.NodeCommentUnderMessage, Code: apicode.UnderInput},
 			conversationkit.UnderRefusal,
 			{Condition: apicode.NodeInformedByUnreadable, Code: apicode.InformedByUnreadable},
 			nodeAttributeInvalidRefusal, nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,

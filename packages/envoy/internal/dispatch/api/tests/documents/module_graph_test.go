@@ -85,7 +85,7 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 		{route: "/api/v2/references", form: "the texts linking to an issue", kinds: scopedEveryKind(),
 			target: scopedTarget("/api/v2/references", "&limit=200"), texts: scopedGraphNodesV2, expect: scopedMentioning()},
 		{route: "/api/v2/references", form: "the blocks of texts linking to an issue",
-			kinds: []string{"comment", "message"},
+			kinds: []string{"comment"},
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/references?to=" + url.QueryEscape("dispatch://"+f.blockTarget) + "&limit=200"
 			},
@@ -98,7 +98,7 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 			target: scopedShortReference("/api/v2/references", "comment", scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
 		{route: "/api/v2/references", form: "a short ask id", kinds: []string{"ask"}, status: http.StatusConflict,
 			target: scopedShortReference("/api/v2/references", "ask", scopedReadAskPrefix), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
-		{route: "/api/v2/references", form: "a short message id", kinds: []string{"message"}, status: http.StatusConflict,
+		{route: "/api/v2/references", form: "a short message id", kinds: []string{"comment"}, status: http.StatusConflict,
 			target: scopedShortReference("/api/v2/references", "message", scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 		{route: "/api/v2/issues/{key}/references", form: "linked from", kinds: scopedEveryKind(),
 			target: func(f *scopedReadFixture) string {
