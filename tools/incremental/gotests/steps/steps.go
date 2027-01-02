@@ -44,8 +44,9 @@ type Answer struct {
 	// Made are the files beside the tests that programs of this repository make, and Doubt says why the content of some of them is not known.
 	Made  []Made
 	Doubt string
-	// Read are the files of the repository whose content Steps holds. An answer that is kept rests on them.
-	Read []string
+	// Read are the files of the repository whose content Steps holds. An answer that is kept rests on them. Repos are the repositories outside
+	// this one that steps come from or hold files of.
+	Read, Repos []string
 }
 
 // Made is what one step makes for the tests. By is the digest of all that makes it, and line what stands for it in Lines.
@@ -54,6 +55,7 @@ type Made struct {
 	Files     []string
 	line      string
 	read      []string
+	repos     []string
 }
 
 // Tree says where the files are that a list names, and which of them the tests own.
@@ -133,8 +135,10 @@ type reader struct {
 	content map[string]string
 	whole   map[*action]string
 	ways    map[*action]string
-	// read are the files of the repository whose content the whole line of a step holds.
-	read map[*action][]string
+	// read are the files of the repository whose content the whole line of a step holds, and repos the repositories outside this one that the
+	// step comes from or holds files of.
+	read  map[*action][]string
+	repos map[*action][]string
 }
 
 // Read reads a list for the target of this label.
@@ -149,7 +153,7 @@ func Read(from io.Reader, label string, tree Tree) (*Answer, error) {
 // ReadAll reads one list for the targets of these labels. A target that it can give no answer for is missing among the answers, and the error says
 // of each such one why. Where the list itself can't be read, there is no answer at all.
 func ReadAll(from io.Reader, labels []string, tree Tree) (map[string]*Answer, error) {
-	r := &reader{tree: tree, names: map[uint64]string{}, sets: map[uint64]int{}, list: &list{}, makes: map[uint64]*action{}, content: map[string]string{}, whole: map[*action]string{}, ways: map[*action]string{}, read: map[*action][]string{}}
+	r := &reader{tree: tree, names: map[uint64]string{}, sets: map[uint64]int{}, list: &list{}, makes: map[uint64]*action{}, content: map[string]string{}, whole: map[*action]string{}, ways: map[*action]string{}, read: map[*action][]string{}, repos: map[*action][]string{}}
 	if err := json.NewDecoder(from).Decode(r.list); err != nil {
 		return nil, fmt.Errorf("bazel's list of steps: %w", err)
 	}
@@ -368,7 +372,7 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 	for file := range elsewhere {
 		delete(only, file)
 	}
-	lines, read := map[string]bool{}, map[string]bool{}
+	lines, read, repos := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, a := range around {
 		if a == program {
 			continue
@@ -383,6 +387,9 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 			for _, file := range m.read {
 				read[file] = true
 			}
+			for _, repo := range m.repos {
+				repos[repo] = true
+			}
 			continue
 		}
 		line, files, err := r.line(a, only)
@@ -392,6 +399,9 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 		lines[line] = true
 		for _, file := range files {
 			read[file] = true
+		}
+		for _, repo := range r.repos[a] {
+			repos[repo] = true
 		}
 	}
 	for _, a := range r.reached(program, func(*action) bool { return true }) {
@@ -409,11 +419,14 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 		if err != nil {
 			return nil, err
 		}
+		for _, repo := range r.repos[a] {
+			repos[repo] = true
+		}
 		lines[line] = true
 	}
 	out.Lines = slices.Sorted(maps.Keys(lines))
 	out.Steps = digest(out.Lines...)
-	out.Files, out.Read = slices.Sorted(maps.Keys(only)), slices.Sorted(maps.Keys(read))
+	out.Files, out.Read, out.Repos = slices.Sorted(maps.Keys(only)), slices.Sorted(maps.Keys(read)), slices.Sorted(maps.Keys(repos))
 	var data []string
 	for _, file := range out.Files {
 		held, err := r.holds(file)
@@ -451,7 +464,7 @@ func (r *reader) listed(program *action) map[string]bool {
 // made says what one step makes for the tests, and with what.
 func (r *reader) made(a *action, files []string) (Made, error) {
 	var by []string
-	read := map[string]bool{}
+	read, repos := map[string]bool{}, map[string]bool{}
 	for _, a := range r.reached(a, func(*action) bool { return true }) {
 		line, err := once(r.whole, a, r.all)
 		if err != nil {
@@ -461,9 +474,12 @@ func (r *reader) made(a *action, files []string) (Made, error) {
 		for _, file := range r.read[a] {
 			read[file] = true
 		}
+		for _, repo := range r.repos[a] {
+			repos[repo] = true
+		}
 	}
 	slices.Sort(by)
-	m := Made{Label: a.label, By: digest(by...), Files: files, read: slices.Sorted(maps.Keys(read))}
+	m := Made{Label: a.label, By: digest(by...), Files: files, read: slices.Sorted(maps.Keys(read)), repos: slices.Sorted(maps.Keys(repos))}
 	m.line = m.says(m.By)
 	return m, nil
 }
@@ -516,6 +532,10 @@ func (r *reader) line(a *action, only map[string]bool) (line string, read []stri
 		parts = append(parts, "key "+a.Key)
 	}
 	var files []string
+	repos := map[string]bool{}
+	if repo, ok := repoOf(a.label); ok {
+		repos[repo] = true
+	}
 	for _, id := range r.inputs(a) {
 		file := r.names[id]
 		if r.makes[id] != nil {
@@ -530,11 +550,15 @@ func (r *reader) line(a *action, only map[string]bool) (line string, read []stri
 			return "", nil, err
 		}
 		files = append(files, file+" "+held)
-		if !outside(file) {
+		if repo, ok := strings.CutPrefix(file, "external/"); ok {
+			repo, _, _ = strings.Cut(repo, "/")
+			repos[repo] = true
+		} else {
 			read = append(read, file)
 		}
 	}
 	slices.Sort(files)
+	r.repos[a] = slices.Sorted(maps.Keys(repos))
 	return counted.ReplaceAllString(a.Mnemonic+" "+a.label+" "+path.Base(r.names[a.Primary]), "+_repo_rules+") + " " + digest(slices.Concat(r.uncounted(parts), []string{""}, r.uncounted(files))...), read, nil
 }
 
@@ -553,6 +577,10 @@ func (r *reader) way(a *action) (string, error) {
 		parts = append(parts, r.plain(arg))
 	}
 	var files []string
+	repos := map[string]bool{}
+	if repo, ok := repoOf(a.label); ok {
+		repos[repo] = true
+	}
 	for _, id := range r.inputs(a) {
 		file := r.names[id]
 		switch {
@@ -567,10 +595,20 @@ func (r *reader) way(a *action) (string, error) {
 				return "", err
 			}
 			files = append(files, file+" "+held)
+			repo, _, _ := strings.Cut(strings.TrimPrefix(file, "external/"), "/")
+			repos[repo] = true
 		}
 	}
 	slices.Sort(files)
+	r.repos[a] = slices.Sorted(maps.Keys(repos))
 	return a.Mnemonic + " of the test program " + digest(slices.Concat(r.uncounted(parts), []string{""}, r.uncounted(files))...), nil
+}
+
+// repoOf gives the repository outside this one that a label names.
+func repoOf(label string) (string, bool) {
+	repo, _, ok := strings.Cut(label, "//")
+	repo = strings.TrimLeft(repo, "@")
+	return repo, ok && repo != ""
 }
 
 // started leaves out of a test's arguments which tests it is to run: whoever asks here chooses them.

@@ -10,8 +10,9 @@
 // each: the options of go test, a tab, and the packages.
 //
 // Bazel's answer can be kept for the next commit. With -answer the command writes it, with what each target's answer rests on, which -closure
-// names (bazel query --output=streamed_jsonproto 'deps(set(<labels>))'). There, -hold <kept answer> -ask <file> -out <file> writes the answers that
-// still hold and the labels to ask Bazel about again; -kept <the answers that hold> gives them to the other uses, beside Bazel's answer for the rest.
+// names (bazel query --output=streamed_jsonproto 'deps(set(<labels>))'), and what the repositories of this module that it holds files of read, as
+// Bazel noted it in the output base of -base. There, -hold <kept answer> -ask <file> -out <file> writes the answers that still hold and the labels
+// to ask Bazel about again; -kept <the answers that hold> gives them to the other uses, beside Bazel's answer for the rest.
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -253,8 +255,8 @@ func testsIn(text string) map[string][]string {
 // answersOf gives what Bazel says of each label of the list: the kept answer where it holds, and for the others what Bazel's steps and variables say
 // now. Read are the files whose content the new answers hold. Without variables only the packages and their options are known. A label that
 // Bazel's steps give no Go test program for is no Go test: it stays in the list.
-func answersOf(list, listed, environment []byte, settings []string, tree steps.Tree, kept *answer) (out map[string]said, read map[string][]string, err error) {
-	out, read = map[string]said{}, map[string][]string{}
+func answersOf(list, listed, environment []byte, settings []string, tree steps.Tree, kept *answer) (out map[string]said, read, repos map[string][]string, err error) {
+	out, read, repos = map[string]said{}, map[string][]string{}, map[string][]string{}
 	var asked []string
 	for _, label := range strings.Fields(string(list)) {
 		if s, ok := kept.targets()[label]; ok {
@@ -264,14 +266,14 @@ func answersOf(list, listed, environment []byte, settings []string, tree steps.T
 		asked = append(asked, label)
 	}
 	if len(asked) == 0 {
-		return out, read, nil
+		return out, read, repos, nil
 	}
 	if len(listed) == 0 {
-		return nil, nil, fmt.Errorf("nobody asked Bazel how it builds %d targets, such as %s", len(asked), asked[0])
+		return nil, nil, nil, fmt.Errorf("nobody asked Bazel how it builds %d targets, such as %s", len(asked), asked[0])
 	}
 	answers, err := steps.ReadAll(bytes.NewReader(listed), asked, tree)
 	if answers == nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	given := map[string]string{}
 	for line := range strings.Lines(string(environment)) {
@@ -290,10 +292,10 @@ func answersOf(list, listed, environment []byte, settings []string, tree steps.T
 			out[label] = said{Starts: a.Starts, Lists: a.Lists, Unknown: "Bazel does not say which variables its test gets"}
 		default:
 			out[label] = saidOf(a, given[label], settings)
-			read[label] = a.Read
+			read[label], repos[label] = a.Read, a.Repos
 		}
 	}
-	return out, read, nil
+	return out, read, repos, nil
 }
 
 func run(answers map[string]said, tests []byte, notes io.Writer) (map[string]target, error) {
@@ -372,12 +374,16 @@ func main() {
 				return err
 			}
 		}
-		answers, reads, err := answersOf(read[0], read[1], read[2], settings, tree, held)
+		answers, reads, repos, err := answersOf(read[0], read[1], read[2], settings, tree, held)
 		if err != nil {
 			return err
 		}
 		if *keepAs != "" {
-			if err := keeping(*keepAs, *closure, *root, *flags, answers, reads, held); err != nil {
+			markers := ""
+			if *base != "" {
+				markers = filepath.Join(*base, "external")
+			}
+			if err := keeping(*keepAs, *closure, *root, *flags, markers, answers, reads, repos, held); err != nil {
 				return err
 			}
 		}
@@ -426,8 +432,13 @@ func holding(name, root, flags string, labels []string, out, ask string) error {
 	counts := map[string]int{}
 	for _, label := range asked {
 		reason, _, _ := strings.Cut(why[label], " is another")
-		if strings.HasPrefix(reason, "the package ") || strings.HasPrefix(reason, "the file ") {
+		switch {
+		case strings.HasPrefix(reason, "the package ") || strings.HasPrefix(reason, "the file "):
 			reason = strings.Join(strings.Fields(reason)[:2], " ")
+		case strings.HasPrefix(reason, "the input "):
+			reason = "an input of a repository of this module"
+		case strings.HasPrefix(reason, "it is never kept"):
+			reason = "it is never kept"
 		}
 		counts[reason]++
 	}
@@ -449,8 +460,9 @@ func holding(name, root, flags string, labels []string, out, ask string) error {
 	return os.WriteFile(ask, []byte(text), 0o644)
 }
 
-// keeping writes the answer to keep: the new answers with the packages that the query says they reach, and the held ones as they are.
-func keeping(name, closure, root, flags string, answers map[string]said, reads map[string][]string, held *answer) error {
+// keeping writes the answer to keep: the new answers with the packages that the query says they reach and what the repositories of this module
+// that they hold files of read, as Bazel noted it in markers, and the held ones as they are.
+func keeping(name, closure, root, flags, markers string, answers map[string]said, reads, repos map[string][]string, held *answer) error {
 	whole, err := global(root, flags)
 	if err != nil {
 		return err
@@ -458,6 +470,7 @@ func keeping(name, closure, root, flags string, answers map[string]said, reads m
 	fresh := map[string]said{}
 	for label, s := range answers {
 		if _, ok := held.targets()[label]; !ok {
+			s.Outside, s.Unkept = outsideRests(markers, root, repos[label])
 			fresh[label] = s
 		}
 	}

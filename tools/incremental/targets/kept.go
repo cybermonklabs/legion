@@ -34,6 +34,8 @@ type answer struct {
 	// Files are the files of the repository whose content an answer holds, with that content's digest.
 	Files   map[string]string `json:"files"`
 	Targets map[string]said   `json:"targets"`
+	// Outside are what the repositories that this module defines read when Bazel made them, each with its digest.
+	Outside map[string]string `json:"outside"`
 }
 
 // targets are the answers, also where there is no answer at all.
@@ -45,7 +47,7 @@ func (a *answer) targets() map[string]said {
 }
 
 // said is what Bazel said of one target. None says why it is no Go test that the plug-in runs, and Unknown why nobody knows how it is built.
-// Packages and Files are what the answer rests on, beside what counts for all.
+// Packages, Files and Outside are what the answer rests on, beside what counts for all, and Unkept says why it is asked again each time.
 type said struct {
 	Built    string   `json:"built,omitempty"`
 	Starts   []string `json:"starts,omitempty"`
@@ -54,6 +56,8 @@ type said struct {
 	Unknown  string   `json:"unknown,omitempty"`
 	Packages []string `json:"packages,omitempty"`
 	Files    []string `json:"files,omitempty"`
+	Outside  []string `json:"outside,omitempty"`
+	Unkept   string   `json:"unkept,omitempty"`
 }
 
 // globalNames are the files that count for every target wherever they are: they say how Bazel itself, the modules outside this repository and the
@@ -321,9 +325,88 @@ func packageOf(label string) (string, bool) {
 	return dir, true
 }
 
+// outsideRests are what the repositories of this module whose files an answer holds read when Bazel made them, as Bazel noted it beside each one
+// in markers: files and directories of this repository, files of the machine, and variables. Such a repository has a name that starts with "+"
+// (use_repo_rule, or an extension of this module); what the others hold follows from the modules and their lock, which count for all targets.
+// Unknown says why what they read is not known.
+func outsideRests(markers, root string, repos []string) (rests []string, unknown string) {
+	seen, todo := map[string]bool{}, slices.Clone(repos)
+	for len(todo) > 0 {
+		repo := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if seen[repo] || !strings.HasPrefix(repo, "+") {
+			continue
+		}
+		seen[repo] = true
+		if markers == "" {
+			return nil, "nobody said where Bazel notes what the repository " + repo + " read"
+		}
+		text, err := os.ReadFile(filepath.Join(markers, "@"+repo+".marker"))
+		if err != nil {
+			return nil, "Bazel noted nothing of what the repository " + repo + " read"
+		}
+		lines := strings.Split(strings.TrimSuffix(string(text), "\n"), "\n")
+		for _, line := range lines[1:] {
+			key, _, _ := strings.Cut(line, " ")
+			kind, what, _ := strings.Cut(unescape(key), ":")
+			switch kind {
+			case "REPO_MAPPING":
+				// Which repository a name stands for follows from the modules.
+			case "ENV":
+				rests = append(rests, "variable "+what)
+			case "FILE", "DIRENTS", "DIRTREE":
+				if strings.HasPrefix(what, "/") {
+					rests = append(rests, "host "+what)
+					continue
+				}
+				in, name, ok := strings.Cut(strings.TrimPrefix(what, "@@"), "//")
+				switch {
+				case !ok || !strings.HasPrefix(what, "@@"):
+					return nil, "the repository " + repo + " read " + what + ", and nobody knows where that is"
+				case in != "":
+					todo = append(todo, in)
+				case name == "":
+					return nil, "the repository " + repo + " read all of this repository"
+				default:
+					if _, err := os.Lstat(filepath.Join(root, name)); err != nil {
+						return nil, "the repository " + repo + " read " + name + ", which is not here"
+					}
+					rests = append(rests, "file "+name)
+				}
+			default:
+				return nil, "Bazel noted " + kind + " of the repository " + repo + ", which nobody reads here"
+			}
+		}
+	}
+	slices.Sort(rests)
+	return slices.Compact(rests), ""
+}
+
+// unescape undoes what Bazel does to a name in its notes: a space is \s, a new line \n and a backslash \\.
+func unescape(text string) string {
+	return strings.NewReplacer(`\\`, `\`, `\s`, " ", `\n`, "\n").Replace(text)
+}
+
+// outsideDigest is the digest of one input of such a repository as it is here. A directory counts with all that is in it.
+func outsideDigest(root, rest string) string {
+	kind, name, _ := strings.Cut(rest, " ")
+	switch kind {
+	case "variable":
+		value, set := os.LookupEnv(name)
+		return digest(fmt.Sprintf("%t %s", set, value))
+	case "file":
+		name = filepath.Join(root, name)
+	}
+	held, err := steps.Content(name)
+	if err != nil {
+		return "absent"
+	}
+	return held
+}
+
 // keep writes the answer that a later commit can keep: the new answers with what they rest on, and the held ones as they were.
 func keep(fresh map[string]said, reads, reached map[string][]string, held *answer, root, whole string) (*answer, error) {
-	out := &answer{Global: whole, Packages: map[string]string{}, Files: map[string]string{}, Targets: map[string]said{}}
+	out := &answer{Global: whole, Packages: map[string]string{}, Files: map[string]string{}, Targets: map[string]said{}, Outside: map[string]string{}}
 	for label, s := range fresh {
 		packages, ok := reached[label]
 		if !ok {
@@ -344,6 +427,11 @@ func keep(fresh map[string]said, reads, reached map[string][]string, held *answe
 				out.Files[file] = content
 			}
 		}
+		for _, rest := range s.Outside {
+			if _, ok := out.Outside[rest]; !ok {
+				out.Outside[rest] = outsideDigest(root, rest)
+			}
+		}
 		out.Targets[label] = s
 	}
 	if held != nil {
@@ -358,6 +446,9 @@ func keep(fresh map[string]said, reads, reached map[string][]string, held *answe
 			for _, file := range s.Files {
 				out.Files[file] = held.Files[file]
 			}
+			for _, rest := range s.Outside {
+				out.Outside[rest] = held.Outside[rest]
+			}
 		}
 	}
 	return out, nil
@@ -366,9 +457,9 @@ func keep(fresh map[string]said, reads, reached map[string][]string, held *answe
 // hold says which answers of a kept one still hold here: those whose packages and files are all as they were, where what counts for all is too. The
 // others are asked of Bazel again.
 func (a *answer) hold(root, whole string, labels []string) (held *answer, ask []string, why map[string]string) {
-	held = &answer{Global: whole, Packages: map[string]string{}, Files: map[string]string{}, Targets: map[string]said{}}
+	held = &answer{Global: whole, Packages: map[string]string{}, Files: map[string]string{}, Targets: map[string]said{}, Outside: map[string]string{}}
 	why = map[string]string{}
-	packages, files := map[string]string{}, map[string]string{}
+	packages, files, outside := map[string]string{}, map[string]string{}, map[string]string{}
 	for _, label := range labels {
 		s, ok := a.Targets[label]
 		switch {
@@ -376,6 +467,8 @@ func (a *answer) hold(root, whole string, labels []string) (held *answer, ask []
 			why[label] = "what counts for all targets is another"
 		case !ok:
 			why[label] = "no answer was kept"
+		case s.Unkept != "":
+			why[label] = "it is never kept: " + s.Unkept
 		}
 		for _, dir := range s.Packages {
 			if why[label] != "" {
@@ -406,6 +499,19 @@ func (a *answer) hold(root, whole string, labels []string) (held *answer, ask []
 				why[label] = "the file " + file + " is another"
 			}
 		}
+		for _, rest := range s.Outside {
+			if why[label] != "" {
+				break
+			}
+			now, ok := outside[rest]
+			if !ok {
+				now = outsideDigest(root, rest)
+				outside[rest] = now
+			}
+			if now != a.Outside[rest] {
+				why[label] = "the input " + rest + " of a repository of this module is another"
+			}
+		}
 		if why[label] != "" {
 			ask = append(ask, label)
 			continue
@@ -416,6 +522,9 @@ func (a *answer) hold(root, whole string, labels []string) (held *answer, ask []
 		}
 		for _, file := range s.Files {
 			held.Files[file] = a.Files[file]
+		}
+		for _, rest := range s.Outside {
+			held.Outside[rest] = a.Outside[rest]
 		}
 	}
 	return held, ask, why

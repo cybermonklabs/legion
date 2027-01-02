@@ -468,4 +468,9 @@ func TestReadNamesEachFileWhoseContentCounts(t *testing.T) {
 	if !slices.Contains(was.Read, "tools/names/names.go") {
 		t.Errorf("the code of the program that makes a file for the tests is not among %q", was.Read)
 	}
+	if !slices.Contains(was.Repos, "+_repo_rules3+lib") || !slices.Contains(was.Repos, "bazel_tools") || slices.ContainsFunc(was.Repos, func(repo string) bool {
+		return repo == "" || strings.Contains(repo, "/")
+	}) {
+		t.Errorf("the repositories outside this one are %q, want the one of the code from outside and the one that sets up the test", was.Repos)
+	}
 }

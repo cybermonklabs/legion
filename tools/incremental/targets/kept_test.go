@@ -159,6 +159,88 @@ func TestAKeptAnswerIsWrittenAndReadAgain(t *testing.T) {
 	}
 }
 
+// An answer that holds files of a repository of this module rests on what Bazel noted that the repository read: files and directories of this
+// repository, also through another such repository, files of the machine, and variables. Where nothing was noted, or something that nobody reads
+// here, the answer is asked each time.
+func TestAnAnswerRestsOnWhatTheRepositoriesOfThisModuleRead(t *testing.T) {
+	root := repository(t)
+	put(t, root, "conf/versions.json", "{}\n")
+	put(t, root, "conf/with space.txt", "a space\n")
+	put(t, root, "conf/list/a.txt", "a\n")
+	markers := t.TempDir()
+	put(t, markers, "@+_repo_rules+tools.marker", "0123\nFILE:@@//conf/versions.json 1\nENV:QD_TOOLS one\nREPO_MAPPING:+_repo_rules+tools,bazel_tools bazel_tools\n"+
+		"FILE:@@rules_go+//go/def.bzl 4\nFILE:@@+data+list//BUILD.bazel 5\nFILE:@@//conf/with\\sspace.txt 6\n")
+	put(t, markers, "@+data+list.marker", "4567\nDIRENTS:@@//conf/list 7\nFILE:/qd/absent/tool 8\n")
+	t.Setenv("QD_TOOLS", "one")
+	rests, unknown := outsideRests(markers, root, []string{"rules_go+", "+_repo_rules+tools"})
+	want := []string{"file conf/list", "file conf/versions.json", "file conf/with space.txt", "host /qd/absent/tool", "variable QD_TOOLS"}
+	if unknown != "" || !slices.Equal(rests, want) {
+		t.Fatalf("the answer rests on %q (%s), want %q", rests, unknown, want)
+	}
+	if rests, unknown := outsideRests("", root, []string{"rules_go+", "go_sdk"}); rests != nil || unknown != "" {
+		t.Errorf("repositories of other modules rest on %q (%s)", rests, unknown)
+	}
+	for name, marker := range map[string]string{
+		"nothing was noted":       "",
+		"what nobody reads":       "0\nWHATEVER:x 1\n",
+		"a file that is not here": "0\nFILE:@@//conf/gone.txt 1\n",
+		"all of this repository":  "0\nDIRTREE:@@// 1\n",
+		"a place nobody knows":    "0\nFILE:conf/versions.json 1\n",
+	} {
+		odd := t.TempDir()
+		if marker != "" {
+			put(t, odd, "@+_repo_rules+odd.marker", marker)
+		}
+		if _, unknown := outsideRests(odd, root, []string{"+_repo_rules+odd"}); unknown == "" {
+			t.Errorf("%s: what the repository read is known", name)
+		}
+	}
+	if _, unknown := outsideRests("", root, []string{"+_repo_rules+tools"}); unknown == "" {
+		t.Error("without the notes, what the repository read is known")
+	}
+	whole, err := global(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := map[string]said{"//app:t": {Built: "b", Outside: rests}, "//app:never": {Built: "n", Unkept: "nobody knows"}}
+	kept, err := keep(fresh, nil, map[string][]string{"//app:t": {"app"}, "//app:never": {"app"}}, nil, root, whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := []string{"//app:t", "//app:never"}
+	if _, ask, why := kept.hold(root, whole, labels); !slices.Equal(ask, []string{"//app:never"}) || !strings.Contains(why["//app:never"], "never kept") {
+		t.Fatalf("as it was, Bazel is asked about %q (%q)", ask, why)
+	}
+	for name, change := range map[string]func(){
+		"a file that it read":      func() { put(t, root, "conf/versions.json", "{\"go\": 2}\n") },
+		"a file with a space":      func() { put(t, root, "conf/with space.txt", "another\n") },
+		"a directory that it read": func() { put(t, root, "conf/list/b.txt", "b\n") },
+		"a variable":               func() { t.Setenv("QD_TOOLS", "two") },
+		"a file of the machine":    func() { kept.Outside["host /qd/absent/tool"] = "was there" },
+	} {
+		was := map[string]string{}
+		for _, name := range []string{"conf/versions.json", "conf/with space.txt"} {
+			text, _ := os.ReadFile(filepath.Join(root, name))
+			was[name] = string(text)
+		}
+		host := kept.Outside["host /qd/absent/tool"]
+		change()
+		_, ask, why := kept.hold(root, whole, labels)
+		if !slices.Contains(ask, "//app:t") || !strings.Contains(why["//app:t"], "of a repository of this module") {
+			t.Errorf("%s: Bazel is asked about %q (%q)", name, ask, why)
+		}
+		for name, text := range was {
+			put(t, root, name, text)
+		}
+		_ = os.Remove(filepath.Join(root, "conf/list/b.txt"))
+		t.Setenv("QD_TOOLS", "one")
+		kept.Outside["host /qd/absent/tool"] = host
+	}
+	if _, ask, _ := kept.hold(root, whole, labels); slices.Contains(ask, "//app:t") {
+		t.Error("the answer does not hold where all is as it was again")
+	}
+}
+
 // Each label reaches the packages of all rules and files below it, through the rules that make a file too, and no package outside the repository.
 func TestTheClosureFollowsRulesAndTheRulesThatMakeFiles(t *testing.T) {
 	text := strings.Join([]string{
