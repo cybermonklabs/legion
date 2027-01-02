@@ -27,8 +27,11 @@ type Same<Ours, Theirs> = [Ours] extends [Theirs]
   : false;
 
 const ANSWER_IS_THE_CONTRACTS: Same<NodeOperationsAnswer, NodeOperationsWritten> = true;
-const OPS_ARE_THE_CONTRACTS: Same<(NodeOperation | CreateOperation)["op"], WireOperation["op"]> =
-  true;
+type OpsTheTabNeverSends = "state" | "pointers";
+const OPS_ARE_THE_CONTRACTS: Same<
+  (NodeOperation | CreateOperation)["op"] | OpsTheTabNeverSends,
+  WireOperation["op"]
+> = true;
 
 let restore: (() => void) | undefined;
 
