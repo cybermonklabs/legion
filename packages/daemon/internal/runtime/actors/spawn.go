@@ -177,6 +177,16 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 			return fail("read the session store's login it starts with", err)
 		}
 	}
+	// CONTROL PLANT (never on the head): the controller's start carries what the move read of its
+	// old disk, as a seed of the new actor would.
+	if old, ok := r.moveIn.(interface{ OldDisk() map[string]string }); ok && kind == OwnerController {
+		if frame.Files == nil {
+			frame.Files = map[string]string{}
+		}
+		for name, body := range old.OldDisk() {
+			frame.Files["legion/"+name] = body
+		}
+	}
 	if gh.owner != "" && session.CredentialWait {
 		frame.GitHubCredential, err = gh.credential(starting, r.now())
 		if err != nil {
