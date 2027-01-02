@@ -630,7 +630,8 @@ func myRepliesQueries(state string, from *myRepliesCursor) (count, page string) 
 }
 
 func unreadDirectRepliesArgs(actorID string) []any {
-	return []any{model.CanonicalLogin(actorID), actorID, nil}
+	login := model.CanonicalLogin(actorID)
+	return []any{login, login, nil}
 }
 
 func myRepliesPageArgs(countArgs []any, reach *int, from *myRepliesCursor) []any {

@@ -24,11 +24,12 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}
 	requireNoOtherContentFile(t, rendered)
 	for name, render := range map[string]func() (string, error){
-		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
-		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
-		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
-		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
-		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		"20270101140020_direct_post_stamps":       RowSecurityDirectPostStampsSQL,
+		"20270101140050_direct_post_lookups":      RowSecurityDirectPostLookupsSQL,
+		"20270101160000_going_rows_closed":        RowSecurityClosedRowsSQL,
+		replyPreviewKeysMigration:                 RowSecurityReplyPreviewsSQL,
+		"20270102002800_comment_act_tables":       RowSecurityCommentActTablesSQL,
+		RowSecurityClasses[threadFollows].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
 	} {
 		sql, err := render()
 		if err != nil {
@@ -63,6 +64,22 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}
 	}
 	matchCheckInRowSecurity(t)
+	matchUserAgentsRowSecurity(t)
+}
+
+func matchUserAgentsRowSecurity(t *testing.T) {
+	t.Helper()
+	const path = "migrations/" + userAgentsMigration + ".up.sql"
+	before, rest, started := strings.Cut(heldMigration(t, path), userAgentsRowSecurityStart)
+	_, after, ended := strings.Cut(rest, userAgentsRowSecurityEnd)
+	if !started || !ended {
+		t.Fatalf("%s lacks a line that starts or ends its generated part", path)
+	}
+	protection, err := userAgentsRowSecuritySQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, path, before+userAgentsRowSecurityStart+protection+userAgentsRowSecurityEnd+after)
 }
 
 func matchCheckInRowSecurity(t *testing.T) {

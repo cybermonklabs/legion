@@ -980,6 +980,17 @@ The six share one module, which pins their dependency versions, and one image; t
   Three deferred triggers, over two functions, carry each agreement with a decision over at the commit, in both directions.
   No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
 
+- `internal/dispatch/marks` alone writes the table `user_agents`, which holds what a person marked on an agent: up to when they read the conversation with it, up to when they cleared it, and when they pinned it.
+  A person has one row for an agent, under their canonical login, and only while they have a mark on it.
+  The time of a read moves only forward, and a new clear takes the place of the one before, also at an earlier time.
+  The caller holds the lock of the person's marks (`core.LockPersonMarks`) and appends the event `user_agent_state.updated`.
+  Each other package reads the table itself.
+
+- For a build that does not know `user_agents`, the database keeps the tables `user_agent_read`, `user_agent_state` and `user_agent_pin`.
+  The trigger `user_agents_to_old_tables` carries each mark to them, and `user_agents_from_old_table` carries what such a build writes there back, both in the transaction of the write.
+  Both name the columns they carry, so a write of the row-security keys alone fires neither.
+  No program of this release reads or writes the three tables, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
+
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
   A limited member is held to it then too.

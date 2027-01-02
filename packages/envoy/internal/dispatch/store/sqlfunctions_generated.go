@@ -309,6 +309,8 @@ var writingSQLFunctions = map[string]struct{}{
 	"task_progress_owe":                                    {},
 	"user_agent_comment_thread_dismissed_clear":            {},
 	"user_agent_thread_dismissed_clear":                    {},
+	"user_agents_from_old_table":                           {},
+	"user_agents_to_old_tables":                            {},
 	"user_threads_ask":                                     {},
 	"user_threads_comment":                                 {},
 	"user_threads_message":                                 {},

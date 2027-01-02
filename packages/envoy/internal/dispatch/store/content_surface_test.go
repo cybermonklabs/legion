@@ -59,6 +59,7 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		{"copied-document-and-post-history", []string{"doc_checkpoints", "doc_snapshots", "doc_updates", "outbox_role_copy_expiries", "post_body_history", "project_access_changes"}, contentSeedOverrides, nil, "Document checkpoints, snapshots and updates retain the document protection stamped with their stored bytes; body history retains its post protection, and event-derived rows follow the event's immutable copied home, not a later source move.", ""},
 		{"command-runs-and-plans", []string{"going_events", "going_plan_landings", "going_plan_rows", "going_plans", "going_requests", "going_run_events", "going_run_steps", "going_runs"}, contentSeedOverrides, moveContentCatalogRuns, "", ""},
 		{"personal-state", []string{"user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state"}, contentSeedOverrides, nil, "Personal agent state belongs to its login, not to any project of the session named in its address.", "person:carol"},
+		{"marks-on-an-agent", []string{"user_agents"}, contentSeedOverrides, nil, "A person's marks on an agent belong to the person alone, and no write gives a row another login.", "person:carol"},
 		{"deployment-roster", []string{"route_roster"}, contentSeedOverrides, nil, "The roster is deployment-owned and has no project parent or writing credential.", "deployment"},
 		{"broadcast-writing-credential", []string{"broadcasts"}, contentSeedOverrides, moveContentCatalogBroadcast, "", ""},
 	} {
@@ -291,6 +292,7 @@ var contentOldAssignments = map[string]string{
 	"user_agent_reply_read":               "reply_id = '55000000-0000-4000-8000-000000000001'",
 	"user_agent_state":                    "cleared_before = cleared_before + interval '1 microsecond'",
 	"user_agent_thread_dismissed":         "dismissed_at = dismissed_at + interval '1 microsecond'",
+	"user_agents":                         "pinned_at = now()",
 	"user_ask_snooze":                     "snoozed_until = snoozed_until + interval '1 microsecond'",
 	"user_document_reads":                 "version = version + 1",
 	"user_issue_state":                    "pinned = not pinned",
@@ -777,6 +779,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"user_threads":                {"kind": "'comment'", "thread_id": comment, "project_key": "'SEEDA'", "login": "'carol'"},
 		"user_agent_thread_dismissed": {"message_id": message},
 		"user_agent_pin":              {"login": "'carol'"}, "user_agent_read": {"login": "'carol'"}, "user_agent_reply_read": {"login": "'carol'"}, "user_agent_state": {"login": "'carol'"},
+		"user_agents":                         {"login": "'carol'", "session_id": "'marked-session'", "read_through": "now()"},
 		"comment_acceptances":                 {"comment_id": comment},
 		"comment_send_request_keys":           {"comment_id": comment},
 		"user_agent_comment_thread_dismissed": {"comment_id": comment},

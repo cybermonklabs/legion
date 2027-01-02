@@ -146,8 +146,8 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 	`, seed.AgentReply); read != 1 {
 		t.Fatalf("%d rows for the agent reply, want the one the mark wrote", read)
 	}
-	if marks := apitest.CountRows(t, database, `select count(*) from user_agent_read where login = 'alice'`); marks != 0 {
-		t.Fatalf("%d user_agent_read rows, want none: a mark-all moves no session's read mark", marks)
+	if marks := apitest.CountRows(t, database, `select count(*) from user_agents where login = 'alice'`); marks != 0 {
+		t.Fatalf("%d rows of user_agents, want none: a mark-all moves no session's read mark", marks)
 	}
 
 	if projects := markAllProjects(t, database); !slices.Equal(projects, []string{"OTHER", "TEST"}) {
@@ -408,8 +408,8 @@ func TestAMarkFromAClockThatIsAheadReachesNoReplyThatCameWhileItWaited(t *testin
 	t.Parallel()
 	const (
 		threadRead = `select read_through from user_threads where login = 'alice' and thread_id = $1`
-		agentRead  = `select read_through from user_agent_read where login = 'alice' and session_id = $1`
-		agentClear = `select cleared_before from user_agent_state where login = 'alice' and session_id = $1`
+		agentRead  = `select read_through from user_agents where login = 'alice' and session_id = $1`
+		agentClear = `select cleared_before from user_agents where login = 'alice' and session_id = $1`
 	)
 	for name, mark := range map[string]struct {
 		method, route, field, stored string

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -433,37 +434,25 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if err := requireMarkableAgent(ctx, tx, sessionID, write.readReplies); err != nil {
 		return false, err
 	}
+	login := model.CanonicalLogin(actor.ID)
 	clearedBefore, readThrough, readReplies := write.clearedBefore, write.readThrough, write.readReplies
 	announce := clearedBefore != nil || readThrough != nil || write.pinned != nil
 	if clearedBefore != nil {
-		if _, err := tx.Exec(ctx, `
-			insert into user_agent_state (login, session_id, cleared_before)
-			values ($1, $2, least($3::text::timestamptz, now()))
-			on conflict (login, session_id) do update set cleared_before = excluded.cleared_before
-		`, actor.ID, sessionID, *clearedBefore); err != nil {
+		if err := marks.ClearAgent(ctx, tx, login, sessionID, *clearedBefore); err != nil {
 			return false, err
 		}
 	}
 	if readThrough != nil {
-		if _, err := tx.Exec(ctx, `
-			insert into user_agent_read (login, session_id, read_through)
-			values ($1, $2, least($3::text::timestamptz, now()))
-			on conflict (login, session_id) do update set
-				read_through = greatest(user_agent_read.read_through, excluded.read_through)
-		`, model.CanonicalLogin(actor.ID), sessionID, *readThrough); err != nil {
+		if err := marks.ReadAgent(ctx, tx, login, sessionID, *readThrough); err != nil {
 			return false, err
 		}
 	}
 	if write.pinned != nil {
-		pin := `delete from user_agent_pin where login = $1 and session_id = $2`
+		pin := marks.UnpinAgent
 		if *write.pinned {
-			pin = `
-				insert into user_agent_pin (login, session_id, pinned_at)
-				values ($1, $2, now())
-				on conflict (login, session_id) do update set pinned_at = excluded.pinned_at
-			`
+			pin = marks.PinAgent
 		}
-		if _, err := tx.Exec(ctx, pin, model.CanonicalLogin(actor.ID), sessionID); err != nil {
+		if err := pin(ctx, tx, login, sessionID); err != nil {
 			return false, err
 		}
 	}
@@ -474,19 +463,19 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 			from unnest($3::uuid[]) with ordinality as wanted(id, position)
 			where not exists (
 				select 1 from comments
-				join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = $2
-				where comments.id = wanted.id and comments.created_at <= user_agent_read.read_through
+				join user_agents on user_agents.login = $1 and user_agents.session_id = $2
+				where comments.id = wanted.id and comments.created_at <= user_agents.read_through
 			)
 			order by wanted.position
 			on conflict do nothing
-		`, model.CanonicalLogin(actor.ID), sessionID, readReplies)
+		`, login, sessionID, readReplies)
 		if err != nil {
 			return false, err
 		}
 		announce = announce || inserted.RowsAffected() > 0
 	}
 	if readThrough != nil {
-		if err := pruneAgentReplies(ctx, tx, model.CanonicalLogin(actor.ID), []string{sessionID}); err != nil {
+		if err := pruneAgentReplies(ctx, tx, login, []string{sessionID}); err != nil {
 			return false, err
 		}
 	}
@@ -506,18 +495,18 @@ func foreignReplySQL(seen string) string {
 
 const (
 	agentReplyIsCovered = `user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
-		and user_agent_read.login = $1 and user_agent_read.session_id = user_agent_reply_read.session_id
+		and user_agents.login = $1 and user_agents.session_id = user_agent_reply_read.session_id
 		and comments.id = user_agent_reply_read.reply_id
-		and comments.created_at <= user_agent_read.read_through`
+		and comments.created_at <= user_agents.read_through`
 
 	lockCoveredAgentReplies = `
-	select 1 from user_agent_reply_read, comments, user_agent_read
+	select 1 from user_agent_reply_read, comments, user_agents
 	where ` + agentReplyIsCovered + `
 	order by user_agent_reply_read.reply_id
 	for no key update of user_agent_reply_read`
 
 	deleteCoveredAgentReplies = `
-	delete from user_agent_reply_read using comments, user_agent_read
+	delete from user_agent_reply_read using comments, user_agents
 	where ` + agentReplyIsCovered
 )
 

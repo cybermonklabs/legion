@@ -87,7 +87,7 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select '`+seenReader+`', id, now() from comments where reply_to is null`,
 		`insert into comments (direct_session_id, author, body)
 			select agent, jsonb_build_object('kind', 'session', 'id', author, 'act', jsonb_build_object('session', writer)), 'Ready?' from `+each("agent")+`, `+each("author")+`, `+each("writer"),
-		`insert into user_agent_read (login, session_id, read_through) select '`+seenReader+`', agent, '2026-01-01' from `+each("agent")+` where agent like 'marked %'`)
+		`insert into user_agents (login, session_id, read_through) select '`+seenReader+`', agent, '2026-01-01' from `+each("agent")+` where agent like 'marked %'`)
 	passed := func(viewer any, columns, statement string, args ...any) []string {
 		t.Helper()
 		rows, err := rig.database.Pool.Query(t.Context(), `select `+columns+` from `+statement, append([]any{viewer}, args...)...)
@@ -200,9 +200,10 @@ func seedConversationsWithAgents(t *testing.T, rig seenRig) {
 		`insert into comments (direct_session_id, author, body, created_at, reply_to)
 			select agent, '{"kind":"user","id":"`+seenReader+`"}', 'Thanks.', '2026-03-03', md5('new ' || agent || 1)::uuid from `+agents,
 		`insert into user_agent_reply_read (login, session_id, reply_id) select '`+seenReader+`', agent, md5('answer to new ' || agent || 1)::uuid from `+agents,
-		`insert into user_agent_read (login, session_id, read_through) values ('`+seenReader+`', 'read', '2026-02-01'), ('`+seenReader+`', 'both', '2026-02-01'), ('carol', 'crowded', now())`,
-		`insert into user_agent_state (login, session_id, cleared_before) values ('`+seenReader+`', 'cleared', '2026-02-01'), ('`+seenReader+`', 'both', '2026-01-01')`,
-		`insert into user_agent_pin (login, session_id, pinned_at) values ('`+seenReader+`', 'pinned', now())`,
+		`insert into user_agents (login, session_id, read_through, cleared_before, pinned_at) values
+			('`+seenReader+`', 'read', '2026-02-01', null, null), ('`+seenReader+`', 'cleared', null, '2026-02-01', null),
+			('`+seenReader+`', 'both', '2026-02-01', '2026-01-01', null), ('`+seenReader+`', 'pinned', null, null, now()),
+			('carol', 'crowded', now(), null, null)`,
 		`insert into session_projects (session_id, project_key) select agent, '`+countsPublicProject+`' from `+agents,
 		`insert into session_owners (session_id, login) select agent, 'carol' from `+agents,
 		`insert into session_projects_filled default values on conflict do nothing`)

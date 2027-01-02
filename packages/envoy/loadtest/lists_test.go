@@ -381,6 +381,7 @@ func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
 		{"the big document's comments", count("document comments", `select count(*) from comments where artifact_id = $1`, corpus.BigDocument), sizes.DocumentComments},
 		{"the sessions' events", count("session events", `select count(*) from events where project_key = $1`, listseed.SecondProject), sizes.SessionEvents},
 	}
+	agents := []struct{ read, cleared, pinned int }{{2, 1, 1}, {2, 1, 2}}
 	for index, person := range sizes.People {
 		login := listseed.Login(index)
 		checks = append(checks,
@@ -389,6 +390,9 @@ func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
 			seedCount{login + "'s document marks", count("document marks", `select count(*) from user_document_reads where login = $1`, login), person.DocumentMarks},
 			seedCount{login + "'s thread marks", count("thread marks", `select count(*) from user_threads where login = $1 and kind = 'comment'`, login), person.ThreadMarks},
 			seedCount{login + "'s message marks", count("message marks", `select count(*) from user_agent_comment_thread_dismissed where login = $1`, login), person.MessageMarks},
+			seedCount{login + "'s agents with a read time", count("read times", `select count(read_through) from user_agents where login = $1`, login), agents[index].read},
+			seedCount{login + "'s cleared agents", count("clears", `select count(cleared_before) from user_agents where login = $1`, login), agents[index].cleared},
+			seedCount{login + "'s pinned agents", count("pins", `select count(pinned_at) from user_agents where login = $1`, login), agents[index].pinned},
 			seedCount{login + "'s ask marks", count("ask marks", `select count(*) from user_ask_snooze where login = $1`, login), person.AskMarks},
 		)
 	}

@@ -25,23 +25,32 @@ type UserAgentStates map[string]UserAgentState
 
 var (
 	everyAgentState   = agentStatesQuery("", "")
-	markedAgentStates = agentStatesQuery("$6", "")
-	seenAgentStates   = agentStatesQuery("$6", ` where `+access.SessionClauseAmongAsked("held.session_id", "$6"))
+	markedAgentStates = agentStatesQuery("$5", "")
+	seenAgentStates   = agentStatesQuery("$5", ` where `+access.SessionClauseAmongAsked("held.session_id", "$5"))
 )
 
 const (
 	agentRoot = `root.direct_session_id is not null and root.reply_to is null
 			  and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1`
-	agentAsked = `($3::text[] is null or session_id = any($3::text[]))`
+	agentAsked = `($2::text[] is null or session_id = any($2::text[]))`
 	agentBatch = `64`
 
-	agentsWhole = `$3::text[] is null and $4::int is null`
+	agentsWhole = `$2::text[] is null and $3::int is null`
 )
 
 func unreadReplies(replies string) string {
 	return `with reply as materialized (` + replies + `)
 		select session_id, root_id, id, author from reply
 		where id not in (select reply_id from user_agent_reply_read where login = $1 and reply_id = any(array(select id from reply)))`
+}
+
+func answersToOwnPosts(agents string) string {
+	return `
+			select reply.direct_session_id as session_id, reply.reply_to as root_id, reply.id, reply.author from comments reply
+			where reply.author->>'kind' = 'session' and reply.reply_to = any(array(
+				select root.id from comments root
+				where ` + agentRoot + ` and root.direct_session_id = any(array(
+					` + agents + `))))`
 }
 
 func marksOfPage(marks string) string {
@@ -64,7 +73,7 @@ func agentStatesQuery(viewer, listed string) string {
 		reply = ` and ` + inboxsql.ReplyRead("unread", "unread.session_id", viewer)
 		countedWithoutMark = `
 	first_post_without_mark as materialized (` + access.FirstPostsSQL(`select root_id from unread_without_mark`) + `),
-	` + access.AskedSessions(`select * from written_to union all select * from marked union all select * from pinned
+	` + access.AskedSessions(`select * from written_to union all select * from marked
 		union all `+access.FirstPostSessions("first_post_without_mark"), viewer) + `,
 	counted_without_mark as materialized (
 		` + counted("unread_without_mark", "first_post_without_mark") + `
@@ -77,7 +86,7 @@ func agentStatesQuery(viewer, listed string) string {
 	step as (
 		select (select array_agg(distinct batch.session_id order by batch.session_id) from (
 			select root.direct_session_id as session_id from comments root
-			where $3::text[] is null and ` + agentRoot + `
+			where $2::text[] is null and ` + agentRoot + `
 			order by root.direct_session_id limit ` + agentBatch + `) batch) as agents
 		union all
 		select (select array_agg(distinct batch.session_id order by batch.session_id) from (
@@ -89,53 +98,42 @@ func agentStatesQuery(viewer, listed string) string {
 	written_to as materialized (
 		select unnest(agents) as session_id from step
 		union
-		select named.session_id from unnest($3::text[]) named(session_id)
+		select named.session_id from unnest($2::text[]) named(session_id)
 		where exists (select from comments root where ` + agentRoot + ` and root.direct_session_id = named.session_id offset 0)
 	),
-	-- $1, the canonical login, keys user_agent_read, and $2, the login as typed, keys
-	-- user_agent_state. A build from before user_agent_read reads and writes its key as typed.
-	marked as materialized (
-		select session_id from user_agent_read where login = $1 and ` + agentAsked + `
-		union
-		select session_id from user_agent_state where login = $2 and ` + agentAsked + `
-	),
-	pinned as materialized (select session_id from user_agent_pin where login = $1 and ` + agentAsked + `),
-	-- The replies of an agent without a mark are read from the person's own first posts, and those of an agent with one from
-	-- the mark on: without a start, the read is of every post that anybody exchanged with the agent. An "in" or "not in" a list
-	-- that Postgres expects to be too long to hash goes through the whole list for each agent, hence "except" and in_cut.
-	unread_without_mark as materialized (` + unreadReplies(`
-			select reply.direct_session_id as session_id, reply.reply_to as root_id, reply.id, reply.author from comments reply
-			where reply.author->>'kind' = 'session' and reply.reply_to = any(array(
-				select root.id from comments root
-				where `+agentRoot+` and root.direct_session_id = any(array(
-					select session_id from written_to except select session_id from marked))))`) + `
+	-- The index of user_agents answers which agents the person marked. What a mark holds stands in the row alone, so only the
+	-- rows of the page are read for it.
+	marked as materialized (select session_id from user_agents where login = $1 and ` + agentAsked + `),
+	-- The replies of an agent that the person never read or cleared are read from their own first posts, and those of another
+	-- from that time on: without a start, the read is of every post that anybody exchanged with the agent. An "in" or "not in" a
+	-- list that Postgres expects to be too long to hash goes through the whole list for each agent, hence "except" and in_cut.
+	unread_without_mark as materialized (` + unreadReplies(answersToOwnPosts(`select session_id from written_to except select session_id from marked`)) + `
 	),` + countedWithoutMark + `,
 	listed as materialized (
-		select session_id from (select * from marked union select * from pinned union select * from counted_without_mark) held` + listed + `
+		select session_id from (select * from marked union select * from counted_without_mark) held` + listed + `
 	),
-	cut as materialized (select session_id from listed order by session_id collate "C" limit $4 offset $5),
+	cut as materialized (select session_id from listed order by session_id collate "C" limit $3 offset $4),
 	-- The marks of a page are looked up by its agents. To look up each of a person's thousands takes longer than to read them all.
 	page as materialized (
 		select session_id, max(cleared_before) as cleared_before, max(read_through) as read_through, max(pinned_at) as pinned_at,
 		       greatest(max(cleared_before), max(read_through)) as at, session_id in (select session_id from written_to) as written_to
 		from (
 			select session_id, null::timestamptz as cleared_before, null::timestamptz as read_through, null::timestamptz as pinned_at, true as in_cut from cut
-			union all ` + marksOfPage(`session_id, cleared_before, null, null, false from user_agent_state where login = $2`) + `
-			union all ` + marksOfPage(`session_id, null, read_through, null, false from user_agent_read where login = $1`) + `
-			union all ` + marksOfPage(`session_id, null, null, pinned_at, false from user_agent_pin where login = $1`) + `
+			union all ` + marksOfPage(`session_id, cleared_before, read_through, pinned_at, false from user_agents where login = $1`) + `
 		) mark group by session_id having bool_or(in_cut)
 	),
-	unread_after_mark as materialized (` + unreadReplies(`
+	unread_on_page as materialized (` + unreadReplies(`
 			select page.session_id, reply.root_id, reply.id, reply.author from page cross join lateral (
 				select reply.reply_to as root_id, reply.id, reply.author from comments reply
 				where reply.direct_session_id = page.session_id and reply.created_at > page.at
 				  and reply.reply_to is not null and reply.author->>'kind' = 'session'
 				offset 0) reply
-			where page.written_to and page.at is not null`) + `
+			where page.written_to and page.at is not null
+			union all`+answersToOwnPosts(`select session_id from page where written_to and at is null and pinned_at is not null`)) + `
 	),
-	first_post_after_mark as materialized (` + access.FirstPostsSQL(`select root_id from unread_after_mark`) + `),
-	counted_after_mark as materialized (
-		` + counted("unread_after_mark", "first_post_after_mark") + `
+	first_post_on_page as materialized (` + access.FirstPostsSQL(`select root_id from unread_on_page`) + `),
+	counted_on_page as materialized (
+		` + counted("unread_on_page", "first_post_on_page") + `
 	)
 	-- Postgres can only guess how many rows each of these relations holds, and where it guesses few, it joins two of them by a
 	-- loop over both. So they are grouped here, and "is true" above keeps the look for a first post from becoming a join.
@@ -148,7 +146,7 @@ func agentStatesQuery(viewer, listed string) string {
 			union all
 			select session_id, null, null, null, false from counted_without_mark
 			union all
-			select session_id, null, null, null, false from counted_after_mark
+			select session_id, null, null, null, false from counted_on_page
 		) part group by session_id having bool_or(on_page)
 	) agent on true
 	order by session_id collate "C"`
@@ -183,7 +181,7 @@ func (s *Server) agentStates(ctx context.Context, login string, sessions []strin
 	if err != nil {
 		return nil, 0, err
 	}
-	statement, args := everyAgentState, []any{model.CanonicalLogin(login), login, sessions, limit, offset}
+	statement, args := everyAgentState, []any{model.CanonicalLogin(login), sessions, limit, offset}
 	if !access.SeesEveryRow(viewer) {
 		statement, args = seenAgentStates, append(args, access.VisibilityArgument(viewer))
 		if core.CallerAtOwnSignIn(ctx) {
