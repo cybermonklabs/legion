@@ -22,15 +22,18 @@ type Reading struct {
 }
 
 // Case is a text and the editor's reading of it. Refused says that the server takes no document of the
-// text, so that the text splits into blocks at its blank lines. GoCopy is what the readers written in Go
-// answer, which is the editor's reading but for the fields that the row's `go` names.
+// text, so that the text splits into blocks at its blank lines. The editor itself reads most of these
+// texts, so only the readers written in Go are held to Refused and to the blocks of a refused text.
+// GoCopy and GoRefuses are what those readers answer, which is the editor's reading but for the fields
+// that the row's `go` names.
 type Case struct {
 	Name    string `json:"name"`
 	Text    string `json:"text"`
 	Refused bool   `json:"refused"`
 	Reading
-	Go     json.RawMessage `json:"go"`
-	GoCopy Reading         `json:"-"`
+	Go        json.RawMessage `json:"go"`
+	GoCopy    Reading         `json:"-"`
+	GoRefuses bool            `json:"-"`
 }
 
 // Read decodes the cases of the table at path.
@@ -47,15 +50,16 @@ func Read(t testing.TB, path string) []Case {
 	for index := range cases {
 		c := &cases[index]
 		differing := struct {
-			Why string `json:"why"`
+			Why     string `json:"why"`
+			Refused bool   `json:"refused"`
 			Reading
-		}{Reading: goCopies[index].Reading}
+		}{Refused: c.Refused, Reading: goCopies[index].Reading}
 		if c.Go != nil {
 			if err := decode(c.Go, &differing); err != nil || differing.Why == "" {
 				t.Fatalf("%s: decode what the Go copy answers, for the reason %q: %v", c.Name, differing.Why, err)
 			}
 		}
-		c.GoCopy = differing.Reading
+		c.GoCopy, c.GoRefuses = differing.Reading, differing.Refused
 	}
 	return cases
 }
