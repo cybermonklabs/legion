@@ -71,7 +71,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: CreatePlain,
 		routes: []Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/issues",
-			Relations: []string{"child_of", "blocked_by", "affects", "mentions"}, UndoRoutes: []string{issuePatch},
+			Relations: []string{"part_of", "needs", "affects", "mentions"}, UndoRoutes: []string{issuePatch},
 		}},
 	},
 	"dispatch_issue_update": {
@@ -83,7 +83,7 @@ var fieldWrites = map[string]fieldWrite{
 			},
 			{
 				Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-				Relations: []string{"child_of", "affects"}, UndoRoutes: []string{issuePatch},
+				Relations: []string{"part_of", "affects"}, UndoRoutes: []string{issuePatch},
 				Members: map[string]Member{
 					"before": {To: "rank.before"},
 					"after":  {To: "rank.after"},
@@ -96,7 +96,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"blocked_by"}, UndoRoutes: []string{issuePatch},
+			Relations: []string{"needs"}, UndoRoutes: []string{issuePatch},
 			BodyArguments: map[string]string{"blocked_by": "needs_add"},
 		}},
 	},
@@ -104,7 +104,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"blocked_by"}, UndoRoutes: []string{issuePatch},
+			Relations: []string{"needs"}, UndoRoutes: []string{issuePatch},
 			BodyArguments: map[string]string{"blocked_by": "needs_remove"},
 		}},
 	},
