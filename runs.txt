@@ -10,8 +10,9 @@
 |`8e33e5c32b1a`|32 browser and design shards|All passed|
 |`9104f5397d5e`|The picture comparison `//packages/dispatch:e2e_visual`, with 26 new pictures|Passed. Each new picture differs from the old one by the words alone|
 |`9104f5397d5e`|`artifacts_test_shard_2`, `asks_test_shard_1` and `asks_test_shard_2`|Passed. They had run out of time beside other tests|
-|`c75e58a1f19d`|34 browser shards: what the last two joins and the last repair reach|@@E2ER@@|
+|`c75e58a1f19d`|34 browser shards: what the last two joins and the last repair reach|33 passed. Shard 1076, the timeline, did not start: #22343 had not named its file of plans in `browser-reads.bzl`. This head names it|
 |`c75e58a1f19d`|The two checks of the API documents, `merge-bot-check_test` and `dispatch_issue_rls_previous_test`|All four passed|
+|@@H34@@|Shard 1076, the timeline|@@TL@@|
 |`b5e78fb19fcf`|The picture comparison, after `main` changed the row under the mouse (#21724)|26 of 28 passed. The other two are the Inbox, whose three pictures this head takes from that run|
 
 `c75e58a1f19d` is a throwaway merge of our `596578d40720` with #22486. `main` had two migrations with one version from 05:14Z to 05:45Z, so no Dispatch server of it started, and #22486 repaired that. `b5e78fb19fcf` is the same kind of merge with `32c49440a90c`. Between `596578d40720` and this head, our own edits are the three pictures of the Inbox, the two guide notes and the generated file. The rest is `main`'s, joined with no line solved by hand, and `ci` tests it here.
