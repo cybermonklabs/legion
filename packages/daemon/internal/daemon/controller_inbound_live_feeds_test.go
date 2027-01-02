@@ -327,11 +327,11 @@ type controllerFeedExpected struct {
 	text                 []string
 }
 
-type controllerFeedChange struct {
+type controllerFeedProofChange struct {
 	Kind, Issue, Priority, Field, Before, After string
 }
 
-func (c controllerFeedChange) matches(want controllerFeedExpected) bool {
+func (c controllerFeedProofChange) matches(want controllerFeedExpected) bool {
 	record, detail := c.Issue, c.Field
 	if c.Kind == "priority" {
 		record = c.Priority
@@ -348,7 +348,7 @@ func (c controllerFeedChange) matches(want controllerFeedExpected) bool {
 type controllerFeedProofRow struct {
 	id      int64
 	text    string
-	changes []controllerFeedChange
+	changes []controllerFeedProofChange
 }
 
 func (row controllerFeedProofRow) eventID() string {
