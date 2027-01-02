@@ -14,6 +14,7 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv(runAsChecker) == "1" {
+		acceptedMigrations = nil
 		main()
 		os.Exit(0)
 	}

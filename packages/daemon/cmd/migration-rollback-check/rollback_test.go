@@ -430,12 +430,12 @@ func checkerCopyRefusal() error {
 	return nil
 }
 
-// TestTheCheckerExitsAsTheWrapperReadsIt runs main() as a process on commits. The wrapper reads only
-// its exit status and output: a static refusal must exit 1, a static run that leaves an index to the
-// replay must exit 0, --records --static checks the records as a pull request's static check and
-// exits 0 with no record, --replay with --static, --records with --replay and --records with both
-// --release and --static are usage errors, and a run with neither mode refuses the index that a
-// static run leaves to the replay.
+// TestTheCheckerExitsAsTheWrapperReadsIt runs main() as a process on commits, with no compiled-in
+// record, so a record in accepted.go changes no row. The wrapper reads only its exit status and
+// output: a static refusal must exit 1, a static run that leaves an index to the replay must exit 0,
+// --records --static checks the records as a pull request's static check and exits 0 with no record,
+// --replay with --static, --records with --replay and --records with both --release and --static are
+// usage errors, and a run with neither mode refuses the index that a static run leaves to the replay.
 func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 	const migration = daemon + "/internal/store/migrations/20990101000001_probe.up.sql"
 	const index = "create index claims_probe on claims (token);\n"
