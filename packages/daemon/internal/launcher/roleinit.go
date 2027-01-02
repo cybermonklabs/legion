@@ -78,8 +78,7 @@ func (c RoleCover) systemPath(path string) string {
 // fixed root, under which the role's own directories are bound back at the paths every role is
 // told; the roles' temporary directory on the pod's volume, which holds each role's own /tmp and
 // /var/tmp; the pod's home layers directory on the pod's volume, which holds each role's home
-// overlay outside a microVM; and, in a virtual-mode pod, vwsd's admin directory, which every
-// namespace built from it covers.
+// overlay outside a microVM.
 //
 // It is one value rather than a field of each caller's own: the launcher builds it once
 // (Config.cover), role-init carries it (RoleInitConfig), every sweep's deleter is given it
@@ -99,7 +98,6 @@ type RoleCover struct {
 	FixedRoot  string `json:"fixedRoot"`
 	TempDir    string `json:"tempDir"`
 	HomeLayers string `json:"homeLayers"`
-	AdminDir   string `json:"adminDir"`
 	systemRoot string
 }
 
@@ -145,13 +143,6 @@ var roleCoverFlags = []struct {
 		def:   "",
 		at:    func(c *RoleCover) *string { return &c.HomeLayers },
 	},
-	{
-		flag: "admin-dir", what: "vwsd admin directory",
-		usage:    "the directory vwsd serves its admin socket in, in a virtual-mode pod: every namespace built from the cover is given an empty read-only filesystem over it; empty in a pod with no vwsd",
-		def:      "",
-		at:       func(c *RoleCover) *string { return &c.AdminDir },
-		optional: true,
-	},
 }
 
 type CoverFlagSet interface {
@@ -186,7 +177,7 @@ func (c RoleCover) validate(command string) error {
 	if !isOneName(filepath.Base(c.HomeLayers)) || c.homeLayersRoot() == string(filepath.Separator) {
 		return fmt.Errorf("%s: pod's home layers directory %q is not one pod's directory in a directory of its own below the root", command, c.HomeLayers)
 	}
-	for _, other := range []string{c.RolesDir, c.Home, c.HomeMounts, c.FixedRoot, c.TempDir, c.AdminDir} {
+	for _, other := range []string{c.RolesDir, c.Home, c.HomeMounts, c.FixedRoot, c.TempDir} {
 		if other != "" && overlaps(c.homeLayersRoot(), other) {
 			return fmt.Errorf("%s: the directory %q that holds every pod's home layers, which the cover hides whole, holds or lies in %q", command, c.homeLayersRoot(), other)
 		}
@@ -218,7 +209,6 @@ const (
 	roleQueues
 	roleProc
 	roleHidden
-	roleAdmin
 )
 
 type roleReplacement struct {
@@ -274,9 +264,6 @@ func (c RoleCover) replaced() []roleReplacement {
 		{path: c.TempDir, kind: roleHidden},
 		{path: c.homeLayersRoot(), kind: roleHidden},
 		{path: c.HomeMounts, kind: roleHidden},
-	}
-	if c.AdminDir != "" {
-		replaced = append(replaced, roleReplacement{path: c.AdminDir, kind: roleAdmin})
 	}
 	return append(replaced, roleReplacement{path: c.systemPath("proc"), kind: roleProc})
 }
@@ -435,8 +422,6 @@ const roleStatusFD = 3
 const roleNamespaceDrain = 2 * time.Second
 
 var roleDrainBound = roleNamespaceDrain
-
-var coverAdminDir = mountEmptyReadOnlyDir
 
 const (
 	roleDrainEmptied = "the role's namespace emptied"

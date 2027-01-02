@@ -136,13 +136,6 @@ const agentModelsMark = "agent-models="
 
 const extensionsMark = "extensions=discovered"
 
-// VwsdRunnableMark appears on the OK line after the virtual workspace executable check passes.
-// A virtual workspace image must report `vwsd=runnable` between `omp-resume-in-cwd=<state>` and the
-// final `daemon-api-version=<N>` in that record. An older daemon can read a record with the extra
-// virtual workspace mark because the existing fields keep their order and the numeric contract
-// stays last.
-const VwsdRunnableMark = "vwsd=runnable"
-
 const (
 	CapabilitiesAll            = "checked"
 	CapabilitiesBrowserSkipped = "browser-skipped"
@@ -207,7 +200,6 @@ type Result struct {
 	OmpVersion           string
 	SessionID            OmpFlagState
 	ResumeInCWD          OmpFlagState
-	VwsdRunnable         bool
 	NATSUser             string
 }
 
@@ -219,10 +211,12 @@ var (
 const resultPathEnd = ") " + sessionStorageMark
 const flagState = `(taken|absent|unread)`
 
+// resultFields reads the fields of an OK record. The probe-image of an older image may write
+// ` vwsd=runnable` before the contract; it is read and ignored.
 var resultFields = regexp.MustCompile(`^(probed|skipped)` +
 	`(?: extensions=(discovered))?(?: agent-models=(resolved|skipped))?(?: capabilities=(checked|browser-skipped))?` +
 	`(?: model-fallback=(on|off|unread))?(?: omp-version=([^[:space:][:cntrl:]]+) omp-session-id=` + flagState +
-	`(?: omp-resume-in-cwd=` + flagState + `)?)?( vwsd=runnable)? daemon-api-version=([0-9]+)$`)
+	`(?: omp-resume-in-cwd=` + flagState + `)?)?(?: vwsd=runnable)? daemon-api-version=([0-9]+)$`)
 
 var finalContract = regexp.MustCompile(` daemon-api-version=[0-9]+$`)
 
@@ -297,17 +291,14 @@ func parseResultLine(record string) (Result, error) {
 	if fields == nil {
 		return Result{}, malformed
 	}
-	contract, err := strconv.Atoi(fields[10])
+	contract, err := strconv.Atoi(fields[9])
 	if err != nil || contract < 1 {
 		return Result{}, ErrUnconfirmedContract
 	}
 	result := Result{
 		OmpPath: body[:end], Contract: contract, SessionStorage: fields[1],
 		ExtensionsDiscovered: fields[2] != "", AgentModels: fields[3], Capabilities: fields[4],
-		ModelFallback: fields[5], OmpVersion: fields[6], SessionID: fields[7], ResumeInCWD: fields[8], VwsdRunnable: fields[9] != "",
-	}
-	if result.VwsdRunnable && (fields[2] == "" || fields[3] == "" || fields[4] == "" || fields[5] == "" || fields[8] == "") {
-		return Result{}, errors.New("incomplete marked probe-image: OK record")
+		ModelFallback: fields[5], OmpVersion: fields[6], SessionID: fields[7], ResumeInCWD: fields[8],
 	}
 	if strings.HasPrefix(result.OmpPath, `"`) {
 		if path, err := strconv.Unquote(result.OmpPath); err == nil {

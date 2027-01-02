@@ -78,11 +78,6 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := roleWorkspace(stop); err != nil {
 		return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 	}
-	if cfg.RoleCover.AdminDir != "" {
-		if err := verifyAdminSocketCover(cfg.RoleCover.AdminDir); err != nil {
-			return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
-		}
-	}
 	if err := runRoleShim(stop, cfg, exits); errors.Is(err, ErrRoleLeft) {
 		return err
 	} else if err != nil {
@@ -187,13 +182,17 @@ func writeLogin(path string, body []byte) error {
 
 const roleMemoryDir = "/dev/shm"
 
+// outsideStateDir is the state directory under which role-init lays out an outside task's
+// repository: the issue volume's root. Only a test sets another.
+var outsideStateDir = "/legion"
+
 func provisionOutsideRepository(ctx context.Context, dir, name string) error {
 	repo, err := ghrepo.Parse("the outside task repository", name)
 	if err != nil {
 		return err
 	}
 	issue := os.Getenv("LEGION_ISSUE")
-	where, err := workspace.Location(virtualStateDir, repo, issue)
+	where, err := workspace.Location(outsideStateDir, repo, issue)
 	if err != nil {
 		return err
 	}
@@ -218,7 +217,7 @@ func provisionOutsideRepository(ctx context.Context, dir, name string) error {
 	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout,
 		map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
 	_, err = workspace.ProvisionOutsideRepository(ctx, run, workspace.Request{
-		StateDir: virtualStateDir, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
+		StateDir: outsideStateDir, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
 		CredentialHelper: workspace.GitHubCredentialHelper,
 		Source:           workspace.ForIssuePod(token, roleMemoryDir, "", "", clock.Real(), 0, procgroup.NoReaper, log),
 		Log:              log, Origin: origin,
@@ -426,8 +425,6 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 			if err := mountTmpfs(path, "size=1m,mode=0755"); err != nil {
 				return fmt.Errorf("cover %s: %w", path, err)
 			}
-		case roleAdmin:
-			return hideAdminSocket(path)
 		case roleProc:
 			if cfg.MicroVM {
 				return nil
@@ -1024,43 +1021,6 @@ func privateMounts() error {
 	return unix.Mount("none", "/", "", unix.MS_REC|unix.MS_PRIVATE, "")
 }
 
-func hideAdminSocket(dir string) error {
-	if err := coverAdminDir(dir); err != nil {
-		return fmt.Errorf("hide vwsd's admin socket: cover %s: %w", dir, err)
-	}
-	return verifyAdminSocketCover(dir)
-}
-
-func mountEmptyReadOnlyDir(dir string) error {
-	return unix.Mount("tmpfs", dir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555")
-}
-
-func verifyAdminSocketCover(dir string) error {
-	var cover, parent unix.Statx_t
-	if err := unix.Statx(unix.AT_FDCWD, dir, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &cover); err != nil {
-		return fmt.Errorf("inspect admin socket cover: %w", err)
-	}
-	if err := unix.Statx(unix.AT_FDCWD, filepath.Dir(dir), unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &parent); err != nil {
-		return fmt.Errorf("inspect admin socket cover parent: %w", err)
-	}
-	if cover.Mask&unix.STATX_MNT_ID == 0 || parent.Mask&unix.STATX_MNT_ID == 0 || cover.Mnt_id == parent.Mnt_id {
-		return fmt.Errorf("admin socket cover at %s is not a separate mount", dir)
-	}
-	var stat unix.Statfs_t
-	if err := unix.Statfs(dir, &stat); err != nil {
-		return fmt.Errorf("verify admin socket cover: %w", err)
-	}
-	const flags = unix.ST_RDONLY | unix.ST_NOSUID | unix.ST_NODEV | unix.ST_NOEXEC
-	if stat.Type != unix.TMPFS_MAGIC || stat.Flags&flags != flags {
-		return fmt.Errorf("admin socket cover at %s is not a restricted tmpfs", dir)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 0 {
-		return fmt.Errorf("admin socket cover at %s is not empty: %v", dir, err)
-	}
-	return nil
-}
-
 func containDeletions(cover RoleCover, microVM bool) error {
 	proc := procOwn
 	if microVM {
@@ -1104,8 +1064,6 @@ func containCovered(cover RoleCover, proc procCover, absentMayStay bool) error {
 	}
 	if err := eachReplacedOf(leavingAbsent(cover.replaced(), absent), func(replaced roleReplacement, path string) error {
 		switch {
-		case replaced.kind == roleAdmin:
-			return hideAdminSocket(path)
 		case replaced.kind == roleProc:
 			switch proc {
 			case procContainer:

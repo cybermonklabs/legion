@@ -153,21 +153,10 @@ func ForIssuePod(token func() (string, error), credentialDir, cacheURL, cacheTok
 	}
 }
 
-func ForIssuePodFromGitCache(token func() (string, error), credentialDir string, cache GitCache, clock Clock, bound time.Duration, log func(string)) Source {
-	return issuePodSource{
-		gitHubSource: gitHubSource{token: token, credentialDir: credentialDir},
-		gitCache:     cache,
-		clock:        clock,
-		bound:        bound,
-		log:          log,
-	}
-}
-
 type issuePodSource struct {
 	gitHubSource
 	cacheURL   string
 	cacheToken string
-	gitCache   GitCache
 	clock      Clock
 	bound      time.Duration
 	start      procgroup.Starter
@@ -180,9 +169,6 @@ func (s issuePodSource) check(repository ghrepo.Repository) error {
 	}
 	if s.cacheURL != "" && s.cacheToken == "" {
 		return errors.New("workspace provision: a repository cache needs its token")
-	}
-	if s.cacheURL != "" && s.gitCache.URL != "" {
-		return errors.New("workspace provision: a pod reads one cache, a repository cache or a git cache")
 	}
 	if s.clock == nil {
 		return errors.New("workspace provision clock is required")
@@ -383,9 +369,7 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	}
 
 	var stream StreamReport
-	var fromGitCache gitCacheFill
-	switch {
-	case issue.cacheURL != "":
+	if issue.cacheURL != "" {
 		var err error
 		stream, err = StreamCache(ctx, run, CacheStream{
 			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken, Tip: listing.HeadID,
@@ -393,11 +377,6 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 		}, gitDir)
 		logCacheSource(issue.log, stream)
 		if err != nil {
-			return err
-		}
-	case issue.gitCache.URL != "":
-		var err error
-		if fromGitCache, err = fillFromGitCache(ctx, run, issue.issuePodSource, source.steps(), gitDir, issue.defaultRef); err != nil {
 			return err
 		}
 	}
@@ -411,12 +390,7 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 		return err
 	}
 	issue.fetched = true
-	switch {
-	case issue.gitCache.URL != "":
-		issue.log(fmt.Sprintf("%s bytes from the git cache %s in %s; %s bytes from GitHub for the delta (%s)",
-			groupedBytes(fromGitCache.bytes), issue.gitCache.URL, fromGitCache.took.Round(time.Millisecond), groupedBytes(bytes), refCount(refs)))
-		return nil
-	case issue.cacheURL == "":
+	if issue.cacheURL == "" {
 		issue.log(fmt.Sprintf("no repository cache named: fetched the default branch of %s from GitHub (%s bytes)", issue.repository, groupedBytes(bytes)))
 		return nil
 	}

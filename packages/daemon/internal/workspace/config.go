@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
 const CommandTimeout = 5 * time.Minute
@@ -103,8 +102,6 @@ type Request struct {
 	CheckoutSlot     func(ctx context.Context) (release func(), err error)
 	CheckoutBound    time.Duration
 	Steps            Steps
-	WorkspaceRoot    string
-	Listing          vwsv1.Listing
 }
 
 func (r Request) checkoutPlace(ctx context.Context) (func(), error) {

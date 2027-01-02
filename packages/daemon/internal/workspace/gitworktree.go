@@ -177,12 +177,6 @@ func WorkspaceOf(dir string) (Workspace, error) {
 	if len(own) > 0 || errors.As(unread, &unreadable) {
 		return workspace, nil
 	}
-	if rel, err := filepath.Rel(virtualRoot, dir); err == nil && filepath.IsLocal(rel) {
-		if err := verifyVirtualGitBackend(workspace); err != nil {
-			return Workspace{}, err
-		}
-		return workspace, nil
-	}
 	gitDir := filepath.Join(workspace.Clone, ".git")
 	if _, err := os.Stat(gitDir); err != nil {
 		return Workspace{}, fmt.Errorf("the clone of %s has no git directory at %s: %w", dir, gitDir, err)
@@ -191,34 +185,6 @@ func WorkspaceOf(dir string) (Workspace, error) {
 		return Workspace{}, fmt.Errorf("the clone of %s: %w", dir, unread)
 	}
 	return Workspace{}, fmt.Errorf("the git directory %s of the clone of %s serves no git worktree of it", gitDir, dir)
-}
-
-func verifyVirtualGitBackend(workspace Workspace) error {
-	guard, err := guardWorkspace(workspace.Dir, workspace.Clone, true)
-	if err != nil {
-		return err
-	}
-	store := filepath.Join(guard.repo, "store")
-	target, err := readGitdir(filepath.Join(store, "git_target"))
-	if err != nil {
-		return fmt.Errorf("read the virtual workspace's git backend: %w", err)
-	}
-	if !filepath.IsAbs(target) {
-		target = store + string(filepath.Separator) + target
-	}
-	actual, err := os.Stat(target)
-	if err != nil {
-		return fmt.Errorf("inspect the virtual workspace's git backend %q: %w", target, err)
-	}
-	expected := filepath.Join(workspace.Clone, ".git")
-	own, err := os.Stat(expected)
-	if err != nil {
-		return fmt.Errorf("inspect the shared clone's git directory %s: %w", expected, err)
-	}
-	if !os.SameFile(actual, own) {
-		return fmt.Errorf("the virtual workspace's git backend %q is not the shared clone's %s", target, expected)
-	}
-	return nil
 }
 
 func resolvedPath(path string) (string, error) {

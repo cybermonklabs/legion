@@ -25,15 +25,10 @@ var (
 )
 
 func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
-	return addWorkspace(ctx, run, workspace, log, nil)
+	return addWorkspace(ctx, run, workspace, log)
 }
 
-type virtualCopy struct {
-	base, record string
-	held         *fetchCredential
-}
-
-func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string), virtual *virtualCopy) error {
+func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
 	cloneDir := workspace.Clone
 	remote := workspace.Bookmark + "@origin"
 	rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
@@ -86,37 +81,23 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 				workspace.Bookmark, listed(setAside), workspace.Dir, workspace.DefaultBranch, cloneDir))
 		}
 	}
-	return registerWorkspace(ctx, run, workspace, revision, virtual)
+	return registerWorkspace(ctx, run, workspace, revision)
 }
 
-func registerWorkspace(ctx context.Context, run Runner, workspace Workspace, revision string, virtual *virtualCopy) error {
+func registerWorkspace(ctx context.Context, run Runner, workspace Workspace, revision string) error {
 	cloneDir, workspaceName := workspace.Clone, filepath.Base(workspace.Dir)
 	if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
 		return fmt.Errorf("create workspace parent: %w", err)
 	}
-	if virtual == nil {
-		if err := removeGitWorktree(cloneDir, workspace.Dir); err != nil {
-			return err
-		}
+	if err := removeGitWorktree(cloneDir, workspace.Dir); err != nil {
+		return err
 	}
 
 	add := []string{
 		"jj", "workspace", "add", workspace.Dir, "--name", workspaceName, "--revision", byCommitID(revision), "--sparse-patterns", "empty", "-R", cloneDir,
 	}
-	var env []string
-	if virtual != nil {
-		add = []string{
-			"jj", "workspace", "add", "--working-copy", "vws", "--vws-base", virtual.base, "--vws-record", virtual.record,
-			"--name", workspaceName, "--revision", byCommitID(revision), "--no-colocate", workspace.Dir, "-R", cloneDir,
-		}
-		env = virtual.held.remote.env
-	}
 	register := func() (Result, error) {
-		result, err := runCommand(ctx, run, add, env, cloneDir)
-		if virtual != nil {
-			result.Stderr = virtual.held.scrub(result.Stderr)
-		}
-		return result, err
+		return runCommand(ctx, run, add, nil, cloneDir)
 	}
 	result, err := register()
 	if err != nil {
@@ -135,10 +116,8 @@ func registerWorkspace(ctx context.Context, run Runner, workspace Workspace, rev
 			return err
 		}
 	}
-	if virtual == nil {
-		if err := writeCheckoutMarker(workspace.Dir); err != nil {
-			return err
-		}
+	if err := writeCheckoutMarker(workspace.Dir); err != nil {
+		return err
 	}
 	return RecordCreated(workspace.Dir, time.Now())
 }

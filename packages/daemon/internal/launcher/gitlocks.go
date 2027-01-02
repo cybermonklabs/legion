@@ -112,7 +112,7 @@ func newGitLockSweep(log func(format string, args ...any), start procgroup.Start
 		}
 		what, from = "working directory", "which is the launcher's own working directory"
 	}
-	ws, err := workspace.WorkspaceOf(fallbackCheckout(dir))
+	ws, err := workspace.WorkspaceOf(dir)
 	if err != nil {
 		s.log("launcher: the git lock sweep's %s %q is no jj workspace it can sweep (%q); it takes its workspace from the first role start", what, dir, err)
 		return s

@@ -136,9 +136,6 @@ func (c Config) cover() RoleCover {
 	if c.roleHomeMounts != "" {
 		cover.HomeMounts = c.roleHomeMounts
 	}
-	if _, virtual := inVirtualRoot(c.Workspace); virtual {
-		cover.AdminDir = vwsAdminDir
-	}
 	return cover
 }
 

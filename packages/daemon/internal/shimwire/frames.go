@@ -177,10 +177,9 @@ type LauncherHello struct {
 	AdoptedRoles  []string `json:"adoptedRoles,omitempty"`
 }
 
-// LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
-// otherwise have from Secret volumes: Provision, the files of the pod's store-token directory
-// (the git cache's token and CA, which the vws sidecar and workspace-init read), by file name,
-// and for each role the pod runs its launcher token and its gh files, each gh file by its path
+// LauncherAdopt binds an actor to Issue and hands its launcher what its roles and its workspace
+// provision read: Provision, the files of the store-token directory (the provision's GitHub token),
+// by file name, and for each role the actor runs its launcher token and its gh files, each gh file by its path
 // under the role's gh directory with `/` between its elements. InitArgv and InitEnv are the
 // `legion workspace-init provision` command the launcher runs once, as its child, before it
 // serves any role, and its whole environment; Workspace is the issue's workspace, which the

@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -33,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -518,15 +516,8 @@ func (s *shim) spawnOnce() bool {
 
 const sessionIDVariable = "LEGION_SESSION_ID"
 
-func agentSession(argv, env []string, resumed string) ([]string, string) {
-	if id := cmp.Or(resumed, sessionOf(argv)); id != "" {
-		return argv, id
-	}
-	if rel, err := filepath.Rel(workspace.VirtualRoot, shimwire.EnvValue(env, "LEGION_WORKSPACE")); err != nil || !filepath.IsLocal(rel) {
-		return argv, ""
-	}
-	id := claudelaunch.NewSessionID()
-	return append(slices.Clip(argv), "--session-id", id), id
+func agentSession(argv, _ []string, resumed string) ([]string, string) {
+	return argv, cmp.Or(resumed, sessionOf(argv))
 }
 
 func agentSessionEnv(env []string, session string) []string {
