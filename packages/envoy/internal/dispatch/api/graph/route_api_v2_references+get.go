@@ -18,8 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"does not emit is listed in unknown_kinds beside the page rather than refused; a kind of commas alone names none, which is " +
 			"400 INVALID_REFERENCE. Each edge comes once. " +
 			"needs joins an issue to one it waits on, and a component to one it depends on; part_of joins an issue to its " +
-			"parent, and a document to its issue; and replies_to joins a reply to the comment or the ask that it " +
-			"replies to directly, which is its one edge. The names that /api/v1 has for these (blocked_by, depends_on, child_of, attached_to, answers) " +
+			"parent, and a document to its issue; and replies_to, the one edge of a reply, joins it to the comment or the ask that it " +
+			"replies to directly, or to the block or part of it that the reply names, where the caller gets that block. The names that /api/v1 has for these (blocked_by, depends_on, child_of, attached_to, answers) " +
 			"are 400 INVALID_REFERENCE naming the one to ask for. " +
 			"dependency_kind=build or runtime " +
 			"keeps the edges of that kind between components alone, and each of them answers its " +

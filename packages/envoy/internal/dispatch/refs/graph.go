@@ -29,14 +29,15 @@ import (
 // of a message's block, is the read of the comment with the same id, or of its block
 // (MovedPostTarget): no edge that starts at a message or at one of its blocks is listed
 // (releaseOneEdge), and an edge that ends at one is listed at the comment, or at its block.
-// A reply that names a current block of a comment is listed once, at that block, by a read of
-// either: its replies_to edge to the whole comment is not listed.
+// A reply that names a block of a post is listed once by a read of either: at that block where the
+// read lists the link to it, and else at the post (repliesAtBlocks). A read lists no link to a block
+// that is removed, that the reader may not see, or that a direct post holds.
 // A reply to a comment is an answers edge in a read of answers without replies_to, and a replies_to
 // edge in every other read.
 // A direct post, a comment of no issue and no document, counts as no reference of what its text
 // names, for a reader of its conversation too: on "in" no mention and no link of a kind that the
 // block schema declares is listed from one. Its replies_to edge is listed, and "out" reads what the
-// post itself names.
+// post itself names, at the post: the block that holds a direct post's mention is no node.
 type Query struct {
 	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
 	// excerpt is cut around as references (itemExcerpt).
@@ -212,7 +213,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	if err != nil {
 		return nil, err
 	}
-	edges := make([]resolvedEdge, 0, len(rows))
+	edges, listed := make([]resolvedEdge, 0, len(rows)), make([]edgeRow, 0, len(rows))
 	for _, row := range rows {
 		node, found := nodes[[2]string{row.otherKind, row.otherID}]
 		if !found || (query.Direction == "in" && node.direct && isTextLink(row.kind)) {
@@ -226,9 +227,34 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			}
 			edge.Block = &block.GraphNode
 		}
-		edges = append(edges, edge)
+		edges, listed = append(edges, edge), append(listed, row)
 	}
-	return edges, nil
+	atItsBlock := repliesAtBlocks(listed)
+	once := edges[:0]
+	for index, row := range listed {
+		if !atItsBlock(row) {
+			once = append(once, edges[index])
+		}
+	}
+	return once, nil
+}
+
+func repliesAtBlocks(rows []edgeRow) func(edgeRow) bool {
+	type post struct{ kind, id string }
+	held := map[post]bool{}
+	for _, row := range rows {
+		if row.kind != edgeRepliesTo {
+			continue
+		}
+		if row.atBlock != nil {
+			held[post{row.otherKind, row.otherID}] = true
+		} else if item, id, _, isBlock := ParseItemBlockNode(row.otherID); isBlock {
+			held[post{string(item), id}] = true
+		}
+	}
+	return func(row edgeRow) bool {
+		return row.kind == edgeRepliesTo && row.atBlock == nil && held[post{row.otherKind, row.otherID}]
+	}
 }
 
 func edgeOf(row edgeRow, node resolvedNode, query Query) resolvedEdge {

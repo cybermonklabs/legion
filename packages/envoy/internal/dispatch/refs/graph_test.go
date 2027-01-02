@@ -622,7 +622,9 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 // its blocks, whose comment with the same id and its blocks hold it (releaseOneEdge), and reads a
 // message, or a block of one, as that comment or its block (MovedPostTarget): main's rows of the
 // comment beside the message's own, an edge at a block of the message listed at the comment's
-// block of the same id. The head's statement answers dependency_kind besides, which only a
+// block of the same id. Main's statement leaves out a reply's link to the whole node where it holds
+// the one to a block of it, and Edges leaves that link out of the head's rows (repliesAtBlocks). The
+// head's statement answers dependency_kind besides, which only a
 // depends_on edge carries: a row of any other kind that carries one fails.
 func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
@@ -650,7 +652,8 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 		want = append(want, releaseOneRows(twinRows)...)
 		slices.SortFunc(want, inStatementOrder)
 	}
-	got, kinds := edgeStatementRows(t, q, read.statement)
+	rows, kinds := edgeStatementRows(t, q, read.statement)
+	got := repliesListedOnce(rows)
 	if !slices.Equal(got, want) {
 		t.Errorf("the in statement answered %d rows that are not main's %d, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
 	}
@@ -658,10 +661,28 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 		t.Errorf("the in statement answers no dependency_kind beside main's six columns")
 	}
 	for index, kind := range kinds {
-		if kind != nil && got[index].kind != "depends_on" {
-			t.Errorf("the in statement answers %s with the dependency kind %q, which only a depends_on edge carries", got[index], *kind)
+		if kind != nil && rows[index].kind != "depends_on" {
+			t.Errorf("the in statement answers %s with the dependency kind %q, which only a depends_on edge carries", rows[index], *kind)
 		}
 	}
+}
+
+func repliesListedOnce(keys []edgeKey) []edgeKey {
+	rows := make([]edgeRow, len(keys))
+	for index, key := range keys {
+		rows[index] = edgeRow{kind: key.kind, otherKind: key.otherKind, otherID: key.otherID}
+		if key.atBlock != "" {
+			rows[index].atBlock = &key.atBlock
+		}
+	}
+	atItsBlock := repliesAtBlocks(rows)
+	var once []edgeKey
+	for index, key := range keys {
+		if !atItsBlock(rows[index]) {
+			once = append(once, key)
+		}
+	}
+	return once
 }
 
 func releaseOneRows(rows []edgeKey) []edgeKey {
@@ -802,9 +823,7 @@ func requireKeyedReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawM
 		t.Helper()
 		tests := namesRepliesToBlock.MatchString(cond) || namesRepliesToBlock.MatchString(filter) || namesRepliesToBlock.MatchString(recheck) ||
 			slices.ContainsFunc(indexes, func(index string) bool { return slices.Contains(edgesReplyIndexes, index) })
-		switch {
-		case !tests, condKeysRepliesToBlock.MatchString(cond):
-		default:
+		if tests && !condKeysRepliesToBlock.MatchString(cond) {
 			fail("%s (loops %g, rows %g) tests replies_to_block with Index Cond %q, Filter %q and Recheck Cond %q: it does not read by replies_to_block", scan, loops, rows, cond, filter, recheck)
 		}
 	}

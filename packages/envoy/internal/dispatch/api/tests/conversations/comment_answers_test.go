@@ -276,28 +276,6 @@ func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
 	requireAnswers(t, "GET the callback's reply", read.Answers, &mentioned.ID)
 }
 
-func TestARootsDirectReplyIsReferencedOnce(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "One direct reply", "A spec")
-	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Root."}, "alice")
-	direct := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Direct.", "reply_to": root.ID}, "bob")
-	rootRef := "dispatch://" + issue.Key + "/comment/" + root.ID
-	directRef := "dispatch://" + issue.Key + "/comment/" + direct.ID
-	for _, read := range []struct {
-		query url.Values
-		want  string
-	}{
-		{url.Values{"to": {rootRef}}, direct.ID},
-		{url.Values{"from": {directRef}}, root.ID},
-	} {
-		edges := apitest.ReadGraph(t, handler, read.query).Edges
-		if len(edges) != 1 || edges[0].Node.ID != read.want || edges[0].Kind != "replies_to" {
-			t.Fatalf("%s lists %#v, want one replies_to edge to %s", read.query.Encode(), edges, read.want)
-		}
-	}
-}
-
 // TestAReplyIsReferencedByThePostItRepliesToAlone holds the one link of a reply, in the thread of a
 // comment and in the thread of an ask: the first post lists the reply to itself, that reply lists the
 // reply to it, and a request for answers gets the link between two comments under that name. The

@@ -19,8 +19,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if boot.MeaningVectorArms != on {
 				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: MeaningVectorArms = %v, want %v", value, boot.MeaningVectorArms, on)
 			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectorArms != on {
-				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed MeaningVectorArms = %t, want %t", value, options.MeaningVectorArms, on)
+			arms := core.MeaningVectorArmsOff
+			if on {
+				arms = core.MeaningVectorArmsOn
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectorArms != arms {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed MeaningVectorArms = %d, want %d", value, options.MeaningVectorArms, arms)
 			}
 		}
 		for _, value := range []string{"ON", "On", " on", "1", "true", "yes", "enabled"} {
