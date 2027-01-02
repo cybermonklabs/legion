@@ -12,8 +12,10 @@ RUNNER = Path(__file__).with_name("check_proofs.py")
 HEADER = "check_sha256 runner target test subtests role fault_id patch".split()
 DIGEST = "a" * 64
 PASS = "=== RUN   TestProof\n--- PASS: TestProof (0.00s)\nPASS\n"
-FAIL = "=== RUN   TestProof\n    graph_test.go:23: expected both reviewers\n--- FAIL: TestProof (0.00s)\nFAIL\n"
-PATCH = "diff --git a/graph b/graph\n--- a/graph\n+++ b/graph\n@@ -1 +1 @@\n-original\n+mutated\n"
+FAIL = "\x16=== RUN   TestProof\n\x0f    graph_test.go:23: expected both reviewers\x0e\n\x16--- FAIL: TestProof (0.00s)\n\x16FAIL\n"
+PATCH = ("Fault: replace the fixture behavior.\n"
+         "Expect: ^(graph_test\\.go:23: expected both|AssertionError: expected both)\n\n"
+         "diff --git a/graph b/graph\n--- a/graph\n+++ b/graph\n@@ -1 +1 @@\n-original\n+mutated\n")
 FAKE_BAZEL = '''#!/usr/bin/env python3
 import json
 from pathlib import Path
@@ -160,6 +162,24 @@ class RunnerTest(unittest.TestCase):
         self.proof()
         self.output("fault", "FAILED", FAIL + "panic: unexpected crash\n", 3)
         self.verify("CONTROL_CRASH")
+
+    def test_control_log_is_not_an_assertion(self):
+        self.proof()
+        self.output("fault", "FAILED", FAIL.replace("\x0f", "").replace("\x0e", ""), 3)
+        self.verify("CONTROL_CRASH")
+
+    def test_control_failure_must_match_the_patch_expectation(self):
+        self.proof()
+        self.output("fault", "FAILED", FAIL.replace("graph_test.go:23", "other_test.go:19"), 3)
+        receipt = self.verify("CONTROL_WRONG_FAILURE")
+        self.assertTrue(receipt["faults"][0]["applied"])
+        self.assertIn("other_test.go:19", receipt["faults"][0]["first_failing_line"])
+
+    def test_target_main_failure_overrules_a_passing_case(self):
+        self.proof()
+        self.output("base", "FAILED", PASS + "TestMain: SQL change was rejected\n", 3)
+        receipt = self.verify("TARGET_RED")
+        self.assertIn("TestMain: SQL change was rejected", receipt["detail"])
 
     def test_not_runnable_here(self):
         self.proof(runner="none")

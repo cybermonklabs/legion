@@ -20,13 +20,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref || github.event.pull_request.head.sha || github.run_id }}
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'check-proofs-main' || format('check-proofs-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: false
 
 env:
   CHECK_PROOFS_MAP: tests/census/infra-3570
   CHECK_PROOFS_MAP_BRANCH: infra-3570/check-proofs
-  CHECK_PROOFS_TRIAL_MAP_HEAD: 8d599906169c99dd6fa5a2a7478c36717f65720c
+  CHECK_PROOFS_TRIAL_MAP_HEAD: 71bf0d3ad43830da62b0391857d9bd6be0bb93a1
   CHECK_PROOFS_DRIVER_HEAD: ${{ github.event_name == 'workflow_dispatch' && github.workflow_sha || github.sha }}
   CHECK_PROOFS_TESTED_HEAD: ${{ github.event.pull_request.head.sha || inputs.commit || github.sha }}
 
@@ -52,12 +52,15 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       map-head: ${{ steps.fallback.outputs.head || env.CHECK_PROOFS_DRIVER_HEAD }}
+      name-prefix: ${{ steps.matrix.outputs.name-prefix }}
+      driver-changed: ${{ steps.matrix.outputs.driver-changed }}
     steps:
       - name: Check out proof maps and planner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.CHECK_PROOFS_DRIVER_HEAD }}
           persist-credentials: false
+          fetch-depth: 2
           sparse-checkout: |
             scripts/check-proofs
             tests/census/infra-3570
@@ -102,17 +105,30 @@ jobs:
           if [[ -d proof-map ]]; then map="proof-map/$map"; fi
           event="$GITHUB_EVENT_NAME"
           checks="$TRIAL_CHECKS"
+          prefix=''
+          if [[ $event == workflow_dispatch ]]; then prefix=manual; fi
           if [[ $TOOL_TRIAL == true ]]; then
             event=workflow_dispatch
             checks=trial-v-steps
+            prefix=trial
           fi
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            changed=$(git diff --name-only HEAD^1 HEAD -- .github/workflows/check-proofs.yaml scripts/check-proofs tests/census)
+            driver_changed=false
+            if [[ -n $changed ]]; then driver_changed=true; fi
+            printf 'driver-changed=%s\n' "$driver_changed" >> "$GITHUB_OUTPUT"
+          fi
+          printf 'name-prefix=%s\n' "$prefix" >> "$GITHUB_OUTPUT"
           matrix=$(python3 -I scripts/check-proofs/check_proofs.py plan --map "$map" \
             --event "$event" --branch "$HEAD_BRANCH" --checks "$checks")
           printf '%s\n' "$matrix"
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
   proof:
-    name: ${{ matrix.check != '' && format('infra-3570/{0}', matrix.check) || format('unfinished checks ({0})', matrix.part) }}
+    name: >-
+      ${{ matrix.check != '' &&
+          format('{0}infra-3570/{1}', needs.plan.outputs.name-prefix != '' && format('{0}: ', needs.plan.outputs.name-prefix) || '', matrix.check) ||
+          format('unfinished checks ({0})', matrix.part) }}
     needs: plan
     if: needs.plan.outputs.matrix != '' && needs.plan.outputs.matrix != '{"include":[]}'
     runs-on: ubuntu-24.04
@@ -123,7 +139,11 @@ jobs:
       id-token: write
     env:
       CHECK_PROOFS_MAP_HEAD: ${{ needs.plan.outputs.map-head }}
-      CHECK_PROOFS_JOB_NAME: ${{ matrix.check != '' && format('infra-3570/{0}', matrix.check) || format('unfinished checks ({0})', matrix.part) }}
+      CHECK_PROOFS_JOB_NAME: >-
+        ${{ matrix.check != '' &&
+            format('{0}infra-3570/{1}', needs.plan.outputs.name-prefix != '' && format('{0}: ', needs.plan.outputs.name-prefix) || '', matrix.check) ||
+            format('unfinished checks ({0})', matrix.part) }}
+      CHECK_PROOFS_DRIVER_CHANGED: ${{ needs.plan.outputs.driver-changed }}
     environment:
       name: build-service
       deployment: false
@@ -140,6 +160,7 @@ jobs:
           path: proof-driver
           persist-credentials: false
           sparse-checkout: |
+            .github/scripts
             scripts/check-proofs
             tests/census/infra-3570
 
@@ -201,7 +222,13 @@ jobs:
         env:
           BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
           BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
-        run: '[[ -z $BUILD_SERVICE ]] || bash .github/scripts/build-service.sh tailnet >> "$GITHUB_OUTPUT"'
+        run: |
+          set -euo pipefail
+          driver="$GITHUB_WORKSPACE"
+          if [[ $CHECK_PROOFS_DRIVER_HEAD != "$CHECK_PROOFS_TESTED_HEAD" ]]; then
+            driver="$RUNNER_TEMP/proof-driver"
+          fi
+          [[ -z $BUILD_SERVICE ]] || bash "$driver/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"
 
       - name: Join the build service's private network
         if: steps.tailnet.outputs.join == 'true'
@@ -216,10 +243,26 @@ jobs:
           args: --accept-dns=false
           log-mode: quiet
 
+      - name: Sign in to the build service
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+        run: |
+          set -euo pipefail
+          driver="$GITHUB_WORKSPACE"
+          if [[ $CHECK_PROOFS_DRIVER_HEAD != "$CHECK_PROOFS_TESTED_HEAD" ]]; then
+            driver="$RUNNER_TEMP/proof-driver"
+          fi
+          remote=$(bash "$driver/.github/scripts/build-service.sh" sign-in)
+          if [[ -n $remote ]]; then
+            umask 077
+            while IFS= read -r option; do
+              printf 'build:check-proofs-remote %s\n' "$option"
+            done <<< "$remote" > "$RUNNER_TEMP/check-proofs.bazelrc"
+          fi
+
       - name: Run named cases and replay their faults
         timeout-minutes: 60
         env:
-          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
           CHECK_PROOFS_PULL_REQUEST: ${{ github.event.pull_request.number }}
           CHECK: ${{ matrix.check }}
           PROBE: ${{ matrix.probe }}
@@ -238,13 +281,11 @@ jobs:
             map="$RUNNER_TEMP/proof-map"
           fi
           [[ $(git -C "$map" rev-parse HEAD) == "$CHECK_PROOFS_MAP_HEAD" ]]
-          remote=$(bash .github/scripts/build-service.sh sign-in)
-          unset BUILD_SERVICE ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           export CHECK_PROOFS_BAZEL_FLAGS='--config=test-env --config=ci-test-env --test_timeout=60,300,900,4200 --package_path=%workspace% --repository_cache= --jobs=8'
           CHECK_PROOFS_BAZEL_FLAGS+=" --repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA --repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS"
-          if [[ -n $remote ]]; then
-            rc="$RUNNER_TEMP/check-proofs.bazelrc"
-            (umask 077; while IFS= read -r option; do printf 'build:check-proofs-remote %s\n' "$option"; done <<< "$remote" > "$rc")
+          rc="$RUNNER_TEMP/check-proofs.bazelrc"
+          if [[ -s $rc ]]; then
             printf -v CHECK_PROOFS_BAZEL_STARTUP '%q %q' "--bazelrc=$rc" --host_jvm_args=-Xmx8g
             export CHECK_PROOFS_BAZEL_STARTUP
             export CHECK_PROOFS_BAZEL_FLAGS="$CHECK_PROOFS_BAZEL_FLAGS --config=check-proofs-remote"

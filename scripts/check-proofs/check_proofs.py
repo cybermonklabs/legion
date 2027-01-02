@@ -116,12 +116,14 @@ def assert_clean(head):
 
 def go_cases(log):
     ran, ends = defaultdict(int), defaultdict(list)
-    diagnostics, assertions = {}, {}
+    assertions = defaultdict(list)
     current, package_end = None, None
+    framed = "\x16=== RUN" in log
     for raw in log.split("\n"):
         line = raw.lstrip("\x16").replace("\x0f", "").replace("\x0e", "")
-        progress = GO_PROGRESS.match(line)
-        end = GO_END.match(line)
+        runner_line = raw.startswith("\x16") or not framed
+        progress = GO_PROGRESS.match(line) if runner_line else None
+        end = GO_END.match(line) if runner_line else None
         if progress:
             action, name = progress.groups()
             current = None if action == "PAUSE" else name
@@ -131,18 +133,15 @@ def go_cases(log):
             status, name = end.groups()
             ends[name].append(status.lower())
             current = None
-        elif line in {"PASS", "FAIL"}:
+        elif runner_line and line in {"PASS", "FAIL"}:
             package_end = line
-        elif current and GO_DIAGNOSTIC.match(line):
-            diagnostics.setdefault(current, line.strip())
-            if "\x0f" in raw:
-                assertions.setdefault(current, line.strip())
+        elif current and "\x0f" in raw and GO_DIAGNOSTIC.match(line):
+            assertions[current].append(line.strip())
     cases = {}
     for name, outcomes in ends.items():
         if ran[name] != 1 or len(outcomes) != 1:
             continue
-        failed_child = any(child.startswith(name + "/") and "fail" in terminal for child, terminal in ends.items())
-        cases[name] = (outcomes[0], assertions.get(name) or (None if failed_child else diagnostics.get(name)))
+        cases[name] = (outcomes[0], "\n".join(assertions[name]) or None)
     return cases, package_end
 
 
@@ -185,13 +184,22 @@ class TestRun:
     cases: dict
     crash: bool
     complete: bool
+    diagnostic: str | None
+
+
+def target_failure_line(log):
+    lines = [line.strip("\x16\x0e\x0f \t") for line in log.split("\n")]
+    end = max((index for index, line in enumerate(lines) if GO_END.match(line)), default=-1)
+    return next((line for line in lines[end + 1:] if line and line not in {"PASS", "FAIL"}
+                 and not line.startswith("===")), None)
 
 
 def read_attempts(events, target, go, code):
     statuses, cases = [], defaultdict(list)
     crash, complete = False, False
+    diagnostic = None
     if not events.is_file():
-        return statuses, {}, crash, complete
+        return statuses, {}, crash, complete, diagnostic
     with events.open(encoding="utf-8") as stream:
         for line in stream:
             event = json.loads(line)
@@ -210,6 +218,8 @@ def read_attempts(events, target, go, code):
                     if path.is_file():
                         reports[item["name"]] = path.read_text(encoding="utf-8", errors="replace")
             log = reports.get("test.log", "")
+            if statuses[-1] == "FAILED":
+                diagnostic = diagnostic or target_failure_line(log)
             crash |= bool(CRASH.search(log))
             if go:
                 reported, terminal = go_cases(log)
@@ -220,7 +230,7 @@ def read_attempts(events, target, go, code):
                 reported = xml_cases(reports.get("test.xml"))
             for name, finding in reported.items():
                 cases[name].append(finding)
-    return statuses, {name: items[0] for name, items in cases.items() if len(items) == 1}, crash, complete
+    return statuses, {name: items[0] for name, items in cases.items() if len(items) == 1}, crash, complete, diagnostic
 
 
 def tool_version(tool):
@@ -244,17 +254,17 @@ def run_bazel(row, directory, commands, test_flags=None):
     receipt = {"argv": command, "exit": run.returncode, "seconds": round(time.monotonic() - started, 3)}
     commands.append(receipt)
     try:
-        statuses, cases, crash, complete = read_attempts(events, row.target, row.go, run.returncode)
+        statuses, cases, crash, complete, diagnostic = read_attempts(events, row.target, row.go, run.returncode)
     except (OSError, ValueError, ElementTree.ParseError) as error:
         receipt["report_error"] = str(error)
-        statuses, cases, crash, complete = [], {}, True, False
+        statuses, cases, crash, complete, diagnostic = [], {}, True, False, None
     receipt["statuses"] = statuses
-    if run.returncode and (not statuses or crash):
-        receipt["diagnostic"] = "\n".join(run.stdout.splitlines()[-20:])
-    return TestRun(run.returncode, statuses, cases, crash, complete)
+    if run.returncode:
+        receipt["diagnostic"] = diagnostic or "\n".join(run.stdout.splitlines()[-20:])
+    return TestRun(run.returncode, statuses, cases, crash, complete, diagnostic)
 
 
-def expected_cases(row, observed, names, control):
+def expected_cases(observed, names, control, expect=None):
     if control and not observed.statuses and observed.code == 1:
         return "CONTROL_NO_COMPILE"
     if control and (observed.crash or not observed.complete or observed.code not in {0, 3}
@@ -266,13 +276,17 @@ def expected_cases(row, observed, names, control):
     if "skip" in ends:
         return "SKIPPED"
     if not control:
-        if not observed.complete or observed.code or observed.crash or not observed.statuses or set(ends) != {"pass"}:
+        if observed.complete and set(ends) == {"pass"} and (observed.code or set(observed.statuses) != {"PASSED"}):
+            return "TARGET_RED"
+        if not observed.complete or observed.crash or set(ends) != {"pass"}:
             return "TREATMENT_RED"
         return None
     if "pass" in ends or observed.code == 0:
         return "CONTROL_STAYS_GREEN"
     if "FAILED" not in observed.statuses or any(not observed.cases[name][1] for name in names):
         return "CONTROL_CRASH"
+    if expect is not None and any(not expect.search(observed.cases[name][1]) for name in names):
+        return "CONTROL_WRONG_FAILURE"
     return None
 
 
@@ -281,6 +295,15 @@ def apply_fault(row, patch_root, head, fault, execute):
     if not path.is_relative_to(patch_root) or not path.is_file():
         raise Refusal("CONTROL_NOT_APPLIED", f"Patch {row.patch!r} is outside the map checkout or missing")
     patch = path.read_text(encoding="utf-8")
+    preamble = patch.partition("diff --git ")[0]
+    expectations = re.findall(r"^Expect:[ \t]+(.+)$", preamble, re.MULTILINE)
+    if len(expectations) != 1:
+        raise Refusal("CONTROL_WRONG_FAILURE", f"Patch {row.patch!r} needs one Expect line before its diff")
+    try:
+        expect = re.compile(expectations[0])
+    except re.error as error:
+        raise Refusal("CONTROL_WRONG_FAILURE", f"Patch {row.patch!r} has an invalid Expect regex: {error}") from error
+    fault["expect"] = expect.pattern
     result = git("apply", "--index", "-", input_text=patch, check=False)
     if result.returncode:
         raise Refusal("CONTROL_NOT_APPLIED", f"Patch {row.patch!r} did not apply: {result.stderr.strip()}")
@@ -288,7 +311,7 @@ def apply_fault(row, patch_root, head, fault, execute):
         if not git("diff", "--cached", "--name-only").stdout:
             raise Refusal("CONTROL_NOT_APPLIED", f"Patch {row.patch!r} made no change")
         fault["applied"] = True
-        return execute()
+        return execute(expect)
     finally:
         result = git("apply", "--index", "--reverse", "-", input_text=patch, check=False)
         if result.returncode:
@@ -340,12 +363,15 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
             results[key] = run_bazel(row, temporary, report["commands"])
         return results[key]
 
-    def record(row, phase, names, observation):
+    def record(row, phase, names, observation, expect=None):
         for case in case_slots[(row, phase)]:
             case["end"] = observation.cases.get(case["case"], ("absent", None))[0]
-        reason = expected_cases(row, observation, names, phase == "fault")
+        reason = expected_cases(observation, names, phase == "fault", expect)
         if reason:
-            issues.append((reason, f"{row.target} {' '.join(names)} ({phase})"))
+            detail = f"{row.target} {' '.join(names)} ({phase})"
+            if reason == "TARGET_RED":
+                detail += f": {observation.diagnostic or 'Bazel exited ' + str(observation.code)}"
+            issues.append((reason, detail))
         return reason
 
     baseline = {}
@@ -362,16 +388,16 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
             continue
         fault = fault_reports[key]
 
-        def replay():
+        def replay(expect):
             replays = {}
             for row in group:
                 observed = execute(row, replays)
                 names = row.control_names
-                record(row, "fault", names, observed)
+                record(row, "fault", names, observed, expect)
                 for name in names:
                     end, line = observed.cases.get(name, ("absent", None))
                     if end == "fail" and line and not fault["first_failing_line"]:
-                        fault["first_failing_line"] = line
+                        fault["first_failing_line"] = line.splitlines()[0]
 
         try:
             apply_fault(group[0], patch_root, report["head"], fault, replay)
@@ -380,11 +406,29 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
             assert_clean(report["head"])
 
 
+def redact_output(text):
+    temp = os.environ.get("RUNNER_TEMP")
+    if not temp:
+        return text
+    values = set()
+    for name in ("redact", "token"):
+        path = Path(temp) / "build-service" / name
+        if path.is_file():
+            values.update(line for line in path.read_text(encoding="utf-8").splitlines() if line)
+    if values:
+        pattern = "|".join(re.escape(value) for value in sorted(values, key=len, reverse=True))
+        text = re.sub(pattern, "[redacted]", text)
+    return text
+
+
 def save_report(args, report):
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    (output / f"{args.check}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    lines = [report["outcome"], "", f"`{args.check}` at `{report['head']}`"]
+    (output / f"{args.check}.json").write_text(redact_output(json.dumps(report, indent=2)) + "\n", encoding="utf-8")
+    provenance = f"Driver `{report['driver_head']}`."
+    if report["driver_changed_in_pr"] is not None:
+        provenance += " Pull request changes proof files." if report["driver_changed_in_pr"] else " Pull request leaves proof files unchanged."
+    lines = [report["outcome"], provenance, "", f"`{args.check}` at `{report['head']}`"]
     if report["reason"]:
         lines.extend(["", f"**{report['reason']}**", "", report["detail"]])
     lines.extend(["", f"{len(report['cases'])} case results across {len(report['commands'])} Bazel calls."])
@@ -392,7 +436,7 @@ def save_report(args, report):
         lines.extend(["", f"- `{fault['id']}` {'applied' if fault['applied'] else 'did not apply'}"])
         if fault["first_failing_line"]:
             lines.extend(["", "      " + fault["first_failing_line"]])
-    summary = "\n".join(lines) + "\n"
+    summary = redact_output("\n".join(lines)) + "\n"
     (output / f"{args.check}.md").write_text(summary, encoding="utf-8")
     if destination := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(destination).open("a", encoding="utf-8") as stream:
@@ -405,7 +449,9 @@ def run(args):
     report = {"check_id": args.check, "sha256": None, "repo": os.environ.get("GITHUB_REPOSITORY"),
               "pull_request": os.environ.get("CHECK_PROOFS_PULL_REQUEST") or None,
               "head": None, "tree": None, "driver_head": os.environ.get("CHECK_PROOFS_DRIVER_HEAD"),
+              "driver_changed_in_pr": {"true": True, "false": False}.get(os.environ.get("CHECK_PROOFS_DRIVER_CHANGED")),
               "map_head": os.environ.get("CHECK_PROOFS_MAP_HEAD"),
+              "event": os.environ.get("GITHUB_EVENT_NAME"), "event_head": os.environ.get("GITHUB_SHA"),
               "run_id": os.environ.get("GITHUB_RUN_ID"), "job": os.environ.get("CHECK_PROOFS_JOB_NAME", os.environ.get("GITHUB_JOB")),
               "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"), "mode": "treatment_only" if args.treatment_only else "proof",
               "bazel_version": None, "go_version": None, "commands": [], "cases": [], "faults": []}
@@ -461,7 +507,7 @@ def probe(args):
     os.chdir(root)
     head = git("rev-parse", "HEAD").stdout.strip()
     assert_clean(head)
-    report = {"mode": "treatment_only", "head": head, "commands": [], "cases": []}
+    report = {"mode": "treatment_only", "head": head, "commands": [], "cases": [], "red_targets": []}
     started = time.monotonic()
     output.mkdir(parents=True, exist_ok=True)
     artifact = output / f"unfinished-{args.part}.json"
@@ -473,16 +519,18 @@ def probe(args):
             flags = (f"--test_arg=-test.run={'|'.join(selectors)}", "--test_arg=-test.v") if selectors else ()
             result = run_bazel(rows[0], Path(work), report["commands"], flags)
             assert_clean(head)
+            if result.code and result.cases and all(end == "pass" for end, _ in result.cases.values()):
+                report["red_targets"].append({"target": key[0], "reason": "TARGET_RED", "first_failing_line": result.diagnostic})
             for check, row in items:
                 for name in row.names:
                     end = result.cases.get(name, ("absent", None))[0]
                     report["cases"].append({"check_id": check, "target": row.target, "case": name, "end": end})
-            artifact.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            artifact.write_text(redact_output(json.dumps(report, indent=2)) + "\n", encoding="utf-8")
     counts = {end: sum(case["end"] == end for case in report["cases"]) for end in ("pass", "fail", "skip", "absent")}
     failed_commands = sum(command["exit"] != 0 for command in report["commands"])
     outcome = "absent" if counts["absent"] or counts["skip"] else "failed" if failed_commands or counts["fail"] else "passed"
     report.update(outcome=outcome, counts=counts, seconds=round(time.monotonic() - started, 3))
-    artifact.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    artifact.write_text(redact_output(json.dumps(report, indent=2)) + "\n", encoding="utf-8")
     summary = f"{outcome}\n\n{len(report['commands'])} Bazel calls, {counts}, {report['seconds']:.3f}s\n"
     (output / f"unfinished-{args.part}.md").write_text(summary, encoding="utf-8")
     if destination := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -517,7 +565,8 @@ def plan(args):
             if not any(row.role == "treatment" for row in rows):
                 notes.append((check, "no treatment"))
             elif any(row.runner != "bazel" for row in rows):
-                notes.append((check, "unavailable runner"))
+                reasons = sorted({row.target for row in rows if row.runner == "none" and row.target})
+                notes.append((check, "unavailable runner" + (f" ({reasons[0]})" if reasons else "")))
             elif not any(row.role != "treatment" for row in rows):
                 notes.append((check, "no controls"))
             elif not (args.map / f"{check}.complete").is_file():
