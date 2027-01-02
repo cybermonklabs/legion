@@ -35,6 +35,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -164,6 +165,7 @@ type step3Bench struct {
 	server   string
 	gone     bool
 	asks     *store.Pool
+	served   *api.ServerForTest
 	counts   *os.File
 }
 
@@ -532,9 +534,11 @@ func (search step3Search) in(form step3Form) string {
 type step3Pages map[string][2]int64
 
 // pages reads the counts. A connection reports its own at the latest after ten idle seconds, so each one that the server holds is told to
-// report now. The pool keeps each of them as it was, and gives the one that it used last to the next search again.
+// report now. The pool keeps each of them as it was, and gives the one that it used last to the next search again. The server writes the
+// record of a search after its answer, on a connection of the same pool, so that has to end first.
 func (b *step3Bench) pages() step3Pages {
 	b.t.Helper()
+	testserver.AwaitBackgroundWrites(b.t, b.served)
 	for range b.asks.Stat().IdleConns() {
 		conn, err := b.asks.AcquireJudged(b.t.Context())
 		if err != nil {
@@ -1519,7 +1523,7 @@ func step3Vocabulary() []string {
 	return words
 }
 
-func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
+func step3MadeUp(t *testing.T) (http.Handler, *store.Store, *api.ServerForTest, []step3Search) {
 	t.Helper()
 	words := step3Vocabulary()
 	vectors := map[string][]float32{}
@@ -1529,7 +1533,7 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 	for _, query := range queries {
 		vectors[query] = apitest.QueryVector()
 	}
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CutStatementBound: 66 * time.Second, Logger: slog.New(slog.DiscardHandler), Embedder: &apitest.FakeEmbedder{Vectors: vectors}})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CutStatementBound: 66 * time.Second, Logger: slog.New(slog.DiscardHandler), Embedder: &apitest.FakeEmbedder{Vectors: vectors}})
 	apitest.CreateTestProject(t, handler, "STPA", "STPB", "STPC")
 	ctx := t.Context()
 	run := func(what, sql string, args ...any) {
@@ -1629,7 +1633,7 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 			}
 		}
 	}
-	return handler, database, searches
+	return handler, database, served, searches
 }
 
 // step3Past is every recorded search at a past time that can be asked again, with its row by how far back it asked.
@@ -2415,7 +2419,7 @@ func step3Measure(t *testing.T) (address string) {
 	var batches [][]step3Search
 	var database *store.Store
 	if address == "" {
-		b.handler, database, searches = step3MadeUp(t)
+		b.handler, database, b.served, searches = step3MadeUp(t)
 		var name string
 		if err := database.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&name); err != nil {
 			t.Fatal(step3Told(err))
@@ -2473,7 +2477,7 @@ func step3Measure(t *testing.T) (address string) {
 			t.Fatal(step3Told(err))
 		}
 		t.Cleanup(func() { database.Pool.Close() })
-		b.handler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, CutStatementBound: time.Duration(setting("STEP3_BOUND", 15)) * time.Second, Logger: slog.New(slog.DiscardHandler)})
+		b.handler, _, _, b.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, CutStatementBound: time.Duration(setting("STEP3_BOUND", 15)) * time.Second, Logger: slog.New(slog.DiscardHandler)})
 		searches = nil
 		for _, name := range strings.Fields(cmp.Or(os.Getenv("STEP3_BATCHES"), "1")) {
 			if batch, err := strconv.Atoi(name); err == nil {
