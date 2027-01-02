@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -249,7 +248,7 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	if got, want := facts(), "deploy made=true"; got != want {
 		t.Fatalf("component facts after the delete = %q, want %q", got, want)
 	}
-	read := apitest.DecodeBody[issues.IssueDetailForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, "alice"))
+	read := apitest.ReadIssue(t, handler, issue.Key, "alice")
 	if !reflect.DeepEqual(read.Components.IDs, []string{"deploy"}) || !reflect.DeepEqual(read.Components.Unknown, []string{"api"}) {
 		t.Fatalf("issue components after the delete = %+v, want deploy live and api retired", read.Components)
 	}
@@ -822,7 +821,7 @@ func TestASyncWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 		body         any
 		imports      []string
 	}{
-		{"one source", v2, map[string]any{"repos": []string{"acme/infra"}}, []string{"acme/infra"}},
+		{"one source at v2", v2, map[string]any{"repos": []string{"acme/infra"}}, []string{"acme/infra"}},
 		{"every source", "/api/v1/projects/CORE/architecture-sources/sync", nil, both},
 		{"every source for an older client", "/api/v1/projects/CORE/architecture-source/sync", nil, both},
 		{"every source at v2", v2, map[string]any{}, both},

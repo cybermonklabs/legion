@@ -32,7 +32,7 @@ func TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller(t *testing.T) {
 		body       any
 	}{
 		{"v1", apitest.SourceSyncPath(fenceTestProject, repo), nil},
-		{"v2", "/api/v2/projects/" + fenceTestProject + "/architecture-syncs", map[string]any{"repos": []string{repo}}},
+		{"v2", apitest.ArchitectureSyncsPath(fenceTestProject), map[string]any{"repos": []string{repo}}},
 	} {
 		for _, shared := range []struct {
 			name  string
