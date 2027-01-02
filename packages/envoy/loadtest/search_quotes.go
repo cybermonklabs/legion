@@ -29,11 +29,13 @@ const (
 	searchQuotePartsMost  = 5
 	searchPhraseWordsMost = 8
 
-	searchPhraseTexts   = 20000
-	searchPhraseSlice   = 20000
-	searchPhraseSlices  = 10
-	searchPhraseBound   = 20 * time.Minute
-	searchPhraseLetters = 120
+	searchPhraseTexts  = 20000
+	searchPhraseSlice  = 20000
+	searchPhraseSlices = 10
+	// With fewer samples, over one in ten of the phrases classed just above the rarest are as rare as those.
+	searchPhraseSlicesFew = 3
+	searchPhraseBound     = 20 * time.Minute
+	searchPhraseLetters   = 120
 
 	searchPhraseControl = 50
 	// An exact count reads the search vector of each row that holds all the words. Above this class
@@ -269,12 +271,14 @@ func (p *searchPools) samplePercent(rows int64) float64 {
 // searchPhraseWord is a lexeme of a phrase and its place among the phrase's words, stop words counted.
 type searchPhraseWord struct{ lexeme, place int }
 
-// searchCutPhrase is a phrase cut out of a text, its lexemes with the rarest first, and how many of the
-// rows weighed hold them all and hold them as the phrase.
+// searchCutPhrase is a phrase cut out of a text, its lexemes with the rarest first, the place of its first
+// one, and how many of the rows weighed hold them all and hold them as the phrase.
 type searchCutPhrase struct {
 	text, row   string
 	words       []searchPhraseWord
+	first       int
 	inItsRow    bool
+	found       bool
 	all, phrase int64
 }
 
@@ -284,15 +288,29 @@ type searchPhraseScale struct {
 	lexemes  map[string]int
 	phrases  []searchCutPhrase
 	byRarest [][]int
+	byPair   map[uint64][]int
+	widest   int
 	here     []bool
-	places   [][]pgtype.TSVectorPosition
+	at       [][]int
+	end      int
+}
+
+// searchPhrasePlaces is one more than the last place that a tsvector holds.
+const searchPhrasePlaces = 1 << 14
+
+func searchPhrasePair(first, second, apart int) uint64 {
+	return uint64(first)<<32 | uint64(second)<<8 | uint64(apart)
 }
 
 func (s *searchPhraseScale) lay(vector pgtype.TSVector) (laid []int) {
 	for _, l := range vector.Lexemes {
 		if lexeme, ok := s.lexemes[l.Word]; ok {
-			s.here[lexeme], s.places[lexeme] = true, l.Positions
+			s.here[lexeme] = true
 			laid = append(laid, lexeme)
+			for _, place := range l.Positions {
+				s.at[place.Position] = append(s.at[place.Position], lexeme)
+				s.end = max(s.end, int(place.Position)+1)
+			}
 		}
 	}
 	return laid
@@ -302,15 +320,38 @@ func (s *searchPhraseScale) clear(laid []int) {
 	for _, lexeme := range laid {
 		s.here[lexeme] = false
 	}
+	for place := range s.at[:s.end] {
+		s.at[place] = s.at[place][:0]
+	}
+	s.end = 0
 }
 
-func (s *searchPhraseScale) holdsPhrase(words []searchPhraseWord) bool {
-	return slices.ContainsFunc(s.places[words[0].lexeme], func(first pgtype.TSVectorPosition) bool {
-		return !slices.ContainsFunc(words[1:], func(word searchPhraseWord) bool {
-			at := int(first.Position) + word.place - words[0].place
-			return !slices.ContainsFunc(s.places[word.lexeme], func(p pgtype.TSVectorPosition) bool { return int(p.Position) == at })
-		})
-	})
+// held gives the phrases in the row on the scale. It looks up the pairs of words along the row: a long
+// text holds all the words of tens of thousands of phrases, and testing the order of each would take most
+// of the preparation's time.
+func (s *searchPhraseScale) held() (held []int) {
+	for place, firsts := range s.at[:s.end] {
+		for apart := 1; apart <= s.widest && place+apart < s.end; apart++ {
+			for _, second := range s.at[place+apart] {
+				for _, first := range firsts {
+					for _, at := range s.byPair[searchPhrasePair(first, second, apart)] {
+						phrase := &s.phrases[at]
+						if !phrase.found && !slices.ContainsFunc(phrase.words, func(word searchPhraseWord) bool {
+							there := place + word.place - phrase.first
+							return there >= s.end || !slices.Contains(s.at[there], word.lexeme)
+						}) {
+							phrase.found = true
+							held = append(held, at)
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, at := range held {
+		s.phrases[at].found = false
+	}
+	return held
 }
 
 func (s *searchPhraseScale) weigh(vector pgtype.TSVector) {
@@ -318,14 +359,13 @@ func (s *searchPhraseScale) weigh(vector pgtype.TSVector) {
 	for _, lexeme := range laid {
 		for _, at := range s.byRarest[lexeme] {
 			phrase := &s.phrases[at]
-			if slices.ContainsFunc(phrase.words, func(word searchPhraseWord) bool { return !s.here[word.lexeme] }) {
-				continue
-			}
-			phrase.all++
-			if s.holdsPhrase(phrase.words) {
-				phrase.phrase++
+			if !slices.ContainsFunc(phrase.words[1:], func(word searchPhraseWord) bool { return !s.here[word.lexeme] }) {
+				phrase.all++
 			}
 		}
+	}
+	for _, at := range s.held() {
+		s.phrases[at].phrase++
 	}
 	s.clear(laid)
 }
@@ -486,9 +526,17 @@ func scalePhrases(ctx context.Context, tx pgx.Tx, cuts []searchCutPhrase) (*sear
 	}); err != nil {
 		return nil, nil, err
 	}
-	s.byRarest, s.here, s.places = make([][]int, len(lexemes)), make([]bool, len(lexemes)), make([][]pgtype.TSVectorPosition, len(lexemes))
+	s.byRarest, s.here, s.at = make([][]int, len(lexemes)), make([]bool, len(lexemes)), make([][]int, searchPhrasePlaces)
+	s.byPair = map[uint64][]int{}
 	for i := range s.phrases {
 		words := s.phrases[i].words
+		slices.SortFunc(words, func(a, b searchPhraseWord) int { return cmp.Compare(a.place, b.place) })
+		s.phrases[i].first = words[0].place
+		if len(words) > 1 {
+			apart := words[1].place - words[0].place
+			pair := searchPhrasePair(words[0].lexeme, words[1].lexeme, apart)
+			s.byPair[pair], s.widest = append(s.byPair[pair], i), max(s.widest, apart)
+		}
 		slices.SortStableFunc(words, func(a, b searchPhraseWord) int { return cmp.Compare(items[a.lexeme], items[b.lexeme]) })
 		if len(words) > 1 {
 			s.byRarest[words[0].lexeme] = append(s.byRarest[words[0].lexeme], i)
@@ -509,7 +557,12 @@ func (p *searchPools) weighPhrases(ctx context.Context, tx pgx.Tx, scale *search
 		laid := scale.lay(vector)
 		for _, at := range byRow[key] {
 			phrase := &scale.phrases[at]
-			phrase.inItsRow = !slices.ContainsFunc(phrase.words, func(word searchPhraseWord) bool { return !scale.here[word.lexeme] }) && scale.holdsPhrase(phrase.words)
+			phrase.inItsRow = len(phrase.words) == 1 && scale.here[phrase.words[0].lexeme]
+		}
+		for _, at := range scale.held() {
+			if phrase := &scale.phrases[at]; phrase.row == key {
+				phrase.inItsRow = true
+			}
 		}
 		scale.clear(laid)
 	}); err != nil {
@@ -917,6 +970,9 @@ func (l *searchQuotesLedger) record(quotes searchQuotes, pools *searchPools) *se
 			out.Sizes[i+1].From = int64(math.Round(limit * float64(pools.Items)))
 		}
 		out.Largest = out.Sizes[len(out.Sizes)-1].inWords()
+		if r := pools.Reading; r != nil && r.Samples < min(r.Planned, searchPhraseSlicesFew) {
+			out.Largest = fmt.Sprintf("ONLY %d OF %d SAMPLES WERE WEIGHED, SO THE SIZES ARE COARSE: %s", r.Samples, r.Planned, out.Largest)
+		}
 	}
 	for _, row := range quotes.Parts {
 		if count := *l.phrases[row.searchPhraseCell]; !slices.ContainsFunc(out.Phrases, func(c searchPhraseCount) bool { return c.searchPhraseCell == row.searchPhraseCell }) {

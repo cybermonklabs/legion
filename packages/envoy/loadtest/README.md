@@ -703,6 +703,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      `search-prepare` prints that line before any load.
      The report also gives the phrases' hits beside production's, and the times and the errors at 15 s with and without quotes.
      The weighing ends early after 20 minutes, and the report says so: the classes are then coarser.
+     With fewer than three samples of 20,000 rows, the line on the largest size says so too, in capitals.
      Otherwise the copy and the profile alone decide the phrases, so the runs of one copy send the same.
      The record holds the SHA-256 of the list, and *SHAPES.md* names the runs of one copy whose lists differ.
      With version 2 or 3 the load sends no quotes and no OR, and the record says so.
