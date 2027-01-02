@@ -13,7 +13,8 @@ import (
 // of the issue that Dispatch's record names, or whose spans name the issue with no agent name. A
 // subagent is a session whose spans name the issue and an agent; it belongs to the agent its chain
 // of parents reaches. SpansUnknown is set when the spans could not be read, and then every figure
-// of work is null or empty and SubagentsParentUnknown is null.
+// of work is null or empty and SubagentsParentUnknown is null. Whether an agent of Dispatch's record
+// has a row depends on Dispatch's rule alone, never on what the store shows.
 type IssueSessions struct {
 	Issue                  IssueRef          `json:"issue"`
 	ObservedAt             time.Time         `json:"observed_at"`
@@ -26,7 +27,9 @@ type IssueSessions struct {
 }
 
 // IssueAgent is one agent of an issue inside the window, with the figures SessionDetail gives it
-// save its events, and the sum over the subagents below it, null when the spans could not be read.
+// save its events, and the sum over the subagents below it. For an agent of which the store gives
+// no span in the window, as when the spans could not be read, every figure of work is null or empty
+// beside CostUnknown, and the sum is null.
 type IssueAgent struct {
 	SessionID        string              `json:"session_id"`
 	Role             *string             `json:"role"`

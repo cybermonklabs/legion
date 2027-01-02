@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The detail reads of a session and of an issue's agents tie a session to an issue by a role it
+  held inside the window, not by the holders Dispatch keeps now. A holder that a later change
+  replaced is read from the issue's `issue.role_holders_changed` events, from its `recorded_at` to
+  the change, so a window in the past shows the agents that held its roles then, and no longer shows
+  a holder that took a role after the window's end. A session that holds the issue's claim at the
+  cut and first wrote on the issue after the window's end is no longer tied to that window either.
+  `role` is the role of the newest such hold,
+  and `alive` says whether the session held a role or the claim at the cut. Those events name one
+  session for each role, so a second session of one role that has since given it up is not known.
+time: 2027-01-02T13:37:39Z
+custom:
+    Issue: INFRA-9398

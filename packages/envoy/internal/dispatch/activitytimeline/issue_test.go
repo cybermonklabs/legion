@@ -52,9 +52,9 @@ func TestIssueAgentsSumNestedSubagentsUnderTheirAgent(t *testing.T) {
 		t.Errorf("unplaced = %+v, want an empty sum", got.SubagentsParentUnknown)
 	}
 	v := got.Items[1]
-	if v.StartedAt != nil || v.Alive == nil || *v.Alive || v.Ended == nil || v.Ended.How != "released" || v.Subagents == nil || v.Subagents.Count != 0 ||
-		v.ClaimedAt == nil || !v.ClaimedAt.Equal(at(2)) || got.Items[0].ClaimedAt != nil {
-		t.Errorf("reviewer = %+v, want a released agent with no spans", v)
+	if v.StartedAt != nil || v.Alive == nil || *v.Alive || v.Ended == nil || v.Ended.How != "released" || v.Subagents != nil ||
+		v.CostUnknown == nil || v.CostUnknown.Reason != ReasonNoSpans || v.ClaimedAt == nil || !v.ClaimedAt.Equal(at(2)) || got.Items[0].ClaimedAt != nil {
+		t.Errorf("reviewer = %+v, want a released agent with no spans, its figures unknown beside no_spans", v)
 	}
 	if calls := got.Items[0].LongestToolCalls; len(calls) != 1 || calls[0].CallID != "r1" || calls[0].Tool != "task" ||
 		len(v.LongestToolCalls) != 0 || v.LongestToolCalls == nil {

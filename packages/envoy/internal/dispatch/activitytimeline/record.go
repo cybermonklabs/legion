@@ -19,11 +19,17 @@ import (
 )
 
 // Record reads what Dispatch's own PostgreSQL holds of issues and sessions. Issues answers the key
-// and title of each of keys. Ties answers each session that the record ties to one of issues as it
-// stood at the cut: one that wrote an event on it before the window's end, held its claim, or held
-// one of its roles; sessions, when not nil, keeps only those. Withheld answers which of sessions the
-// scope's viewer may not know by name (activity.WithheldSessions), and Titles the stored title of each of sessions. Events answers the events of issues inside the window, and
-// not after cut, that session wrote, newest first.
+// and title of each of keys. Ties answers each session that the record ties to one of issues: one
+// that wrote an event on it before the window's end and the cut, holds its claim at the cut unless
+// it first wrote on the issue at or after the window's end, or held one of its roles at some time
+// inside the window and not after the cut; sessions, when not nil, keeps only those. The holders of
+// the roles come from the holders Dispatch keeps now and, for the holders a change replaced, from
+// the issue's issue.role_holders_changed events, each hold lasting from the holder's recorded_at to
+// the change, or open where the change came after the cut. Those events name one session for each role, so a second session of one role that
+// gave the role up before the read is not known. Withheld answers which of
+// sessions the scope's viewer may not know by name (activity.WithheldSessions), and Titles the
+// stored title of each of sessions. Events answers the events of issues inside the window, and not
+// after cut, that session wrote, newest first.
 type Record interface {
 	Issues(ctx context.Context, keys []string) ([]IssueRef, error)
 	Ties(ctx context.Context, issues, sessions []string, window activity.Window, cut time.Time) ([]RecordTie, error)
@@ -32,10 +38,10 @@ type Record interface {
 	Events(ctx context.Context, scope activity.Scope, session string, issues []string, window activity.Window, cut time.Time) ([]activity.TimelineMark, error)
 }
 
-// RecordTie is one session that Dispatch's record ties to one issue at the cut: the role it held
-// there, empty when it held none; whether it held the issue's claim or a role of it; whether and
-// when it last claimed the issue at or before the cut; and, for a claim it no longer held, how and
-// when the claim ended.
+// RecordTie is one session that Dispatch's record ties to one issue: the role of its newest hold of
+// a role of the issue inside the window, empty when it held none there; whether it held the issue's
+// claim or a role of it at the cut; whether and when it last claimed the issue at or before the cut;
+// and, for a claim it no longer held, how and when the claim ended.
 type RecordTie struct {
 	Issue     string
 	SessionID string
@@ -72,8 +78,25 @@ func (r PGRecord) Issues(ctx context.Context, keys []string) ([]IssueRef, error)
 	})
 }
 
+const holdsQuery = `
+	select h.issue_key, h.session, h.role, h.recorded_at, null::timestamptz from issue_role_session_holders h
+	where h.issue_key = any($1::text[]) and ($2::text[] is null or h.session = any($2::text[])) and h.recorded_at <= $3
+	union all
+	select h.issue_key, h.session, h.role, h.recorded_at, null::timestamptz from issue_role_holders h
+	where h.issue_key = any($1::text[]) and ($2::text[] is null or h.session = any($2::text[])) and h.recorded_at <= $3
+	union all
+	select e.issue_key, p.session, p.role, p.recorded_at, e.created_at from events e
+	cross join lateral jsonb_to_recordset(case jsonb_typeof(e.payload -> 'previous_holders')
+		when 'array' then e.payload -> 'previous_holders' else '[]'::jsonb end) p (session text, role text, recorded_at timestamptz)
+	where e.issue_key = any($1::text[]) and e.type = 'issue.role_holders_changed' and e.created_at > $4
+		and coalesce(p.session, '') <> '' and coalesce(p.role, '') <> '' and p.recorded_at <= $3
+		and ($2::text[] is null or p.session = any($2::text[]))`
+
 const tiesQuery = `
-	with tied as (
+	with held as (
+		select * from unnest($5::text[], $6::text[], $7::text[], $8::boolean[]) as h (issue_key, session, role, holds)
+	),
+	tied as (
 		select s.issue_key, s.session_id from issue_sessions s
 		where s.issue_key = any($1::text[]) and s.first_at < least($3::timestamptz, $4::timestamptz)
 			and ($2::text[] is null or s.session_id = any($2::text[]))
@@ -81,26 +104,16 @@ const tiesQuery = `
 		select i.key, i.claimed_by ->> 'id' from issues i
 		where i.key = any($1::text[]) and i.claimed_by ->> 'kind' = 'session' and coalesce(i.claimed_by ->> 'id', '') <> ''
 			and ($2::text[] is null or i.claimed_by ->> 'id' = any($2::text[]))
+			and not exists (select 1 from issue_sessions s where s.issue_key = i.key and s.session_id = i.claimed_by ->> 'id'
+				and s.first_at >= $3 and s.first_at <= $4)
 		union
-		select h.issue_key, h.session from issue_role_session_holders h
-		where h.issue_key = any($1::text[]) and h.recorded_at <= $4 and ($2::text[] is null or h.session = any($2::text[]))
-		union
-		select h.issue_key, h.session from issue_role_holders h
-		where h.issue_key = any($1::text[]) and h.recorded_at <= $4 and ($2::text[] is null or h.session = any($2::text[]))
+		select h.issue_key, h.session from held h where h.role <> ''
 	)
 	select t.issue_key, t.session_id,
-		coalesce(
-			(select h.role from issue_role_session_holders h where h.issue_key = t.issue_key and h.session = t.session_id
-				and h.recorded_at <= $4 order by h.recorded_at desc, h.role limit 1),
-			(select h.role from issue_role_holders h where h.issue_key = t.issue_key and h.session = t.session_id
-				and h.recorded_at <= $4 order by h.recorded_at desc, h.role limit 1),
-			''),
+		coalesce((select h.role from held h where h.issue_key = t.issue_key and h.session = t.session_id), ''),
 		exists (select 1 from issues i where i.key = t.issue_key and i.claimed_by ->> 'kind' = 'session'
 				and i.claimed_by ->> 'id' = t.session_id)
-			or exists (select 1 from issue_role_session_holders h where h.issue_key = t.issue_key and h.session = t.session_id
-				and h.recorded_at <= $4)
-			or exists (select 1 from issue_role_holders h where h.issue_key = t.issue_key and h.session = t.session_id
-				and h.recorded_at <= $4),
+			or exists (select 1 from held h where h.issue_key = t.issue_key and h.session = t.session_id and h.holds),
 		c.claimed_at, n.type, n.created_at
 	from tied t
 	left join lateral (
@@ -116,16 +129,86 @@ const tiesQuery = `
 	) n on true
 	order by t.issue_key, t.session_id`
 
-// Ties reads the sessions the record ties to issues.
+type roleHold struct {
+	issue, session, role string
+	from                 time.Time
+	until                *time.Time
+}
+
+type heldRoles struct {
+	issues, sessions, roles []string
+	holds                   []bool
+}
+
+func foldHolds(holdsRead []roleHold, window activity.Window, cut time.Time) heldRoles {
+	type key struct{ issue, session string }
+	type state struct {
+		role  string
+		from  time.Time
+		holds bool
+	}
+	states := map[key]*state{}
+	var order []key
+	for _, h := range holdsRead {
+		if h.from.After(cut) {
+			continue
+		}
+		atCut := h.until == nil || h.until.After(cut)
+		meets := h.from.Before(window.To) && (atCut || h.until.After(window.From))
+		if !meets && !atCut {
+			continue
+		}
+		k := key{h.issue, h.session}
+		st := states[k]
+		if st == nil {
+			st = &state{}
+			states[k] = st
+			order = append(order, k)
+		}
+		if meets && (st.role == "" || h.from.After(st.from) || (h.from.Equal(st.from) && h.role < st.role)) {
+			st.role, st.from = h.role, h.from
+		}
+		st.holds = st.holds || atCut
+	}
+	out := heldRoles{issues: []string{}, sessions: []string{}, roles: []string{}, holds: []bool{}}
+	for _, k := range order {
+		st := states[k]
+		out.issues = append(out.issues, k.issue)
+		out.sessions = append(out.sessions, k.session)
+		out.roles = append(out.roles, st.role)
+		out.holds = append(out.holds, st.holds)
+	}
+	return out
+}
+
+// Ties reads the sessions the record ties to issues. It reads the holds of the issues' roles before
+// it binds the cut, since a hold that the record no longer keeps is known only from the change that
+// ended it, which can come after the cut.
 func (r PGRecord) Ties(ctx context.Context, issues, sessions []string, window activity.Window, cut time.Time) ([]RecordTie, error) {
 	if len(issues) == 0 || (sessions != nil && len(sessions) == 0) {
 		return []RecordTie{}, nil
 	}
+	since := window.From
+	if cut.Before(since) {
+		since = cut
+	}
+	rows, err := r.DB.Query(ctx, holdsQuery, issues, sessions, cut, since)
+	if err != nil {
+		return nil, fmt.Errorf("read the holders of the roles of %d issues: %w", len(issues), err)
+	}
+	holdsRead, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (roleHold, error) {
+		var out roleHold
+		return out, row.Scan(&out.issue, &out.session, &out.role, &out.from, &out.until)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the holders of the roles of %d issues: %w", len(issues), err)
+	}
+	held := foldHolds(holdsRead, window, cut)
 	statement, err := asof.Bind(tiesQuery, asof.CutAt(cut))
 	if err != nil {
 		return nil, fmt.Errorf("bind the read of the sessions of %d issues to %s: %w", len(issues), cut.UTC(), err)
 	}
-	rows, err := r.DB.Query(ctx, statement, issues, sessions, window.To, cut)
+	rows, err = r.DB.Query(ctx, statement, issues, sessions, window.To, cut, held.issues, held.sessions, held.roles, held.holds)
 	if err != nil {
 		return nil, err
 	}

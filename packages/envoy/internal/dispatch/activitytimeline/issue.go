@@ -1,6 +1,7 @@
 package activitytimeline
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -16,7 +17,10 @@ import (
 // (activity.WithheldSessions) is read as if it did not exist: it is no agent and no subagent, and
 // none of its spans is read, so a subagent whose parent it is has no parent. The reader rechecks
 // the scope before it answers. A failed read of the spans leaves every figure of work unknown beside SpansUnknown; a
-// failed read of the record is an error.
+// failed read of the record is an error. An agent of which the store gives no span in the window has every figure of
+// work null or empty beside CostUnknown and no subagent sum, as when the spans could not be read: whether an agent of
+// Dispatch's record has a row depends on Dispatch's rule alone, and its row says the same whether the store could not
+// be read or gave none of its spans, save the reason.
 func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSessions, error) {
 	if !slices.Contains(read.Scope.Issues, key) {
 		return IssueSessions{}, ErrIssueNotFound
@@ -120,14 +124,12 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		}
 		item.Alive, item.AliveUnknown, item.Ended = holdOf(tiesOf[session])
 		item.ClaimedAt = claimedAt(tiesOf[session])
-		if unknown != nil {
-			item.CostUnknown = unknown
+		if unknown != nil || f.spans == 0 {
+			item.CostUnknown = cmp.Or(unknown, spansNone())
 			out.Items = append(out.Items, item)
 			continue
 		}
-		if f.spans > 0 {
-			item.StartedAt, item.LastEventAt, item.LastStep, item.Errors, item.TimeByPart = f.startedAt, f.lastEventAt, f.lastStep, &f.errors, &f.time
-		}
+		item.StartedAt, item.LastEventAt, item.LastStep, item.Errors, item.TimeByPart = f.startedAt, f.lastEventAt, f.lastStep, &f.errors, &f.time
 		item.Activity, item.Compactions, item.LongestToolCalls = f.activity, f.compactions, f.longest
 		item.Cost, item.CostUnknown = f.cost, f.costUnknown
 		sum := subagentSum(below[session], spans.figures)
