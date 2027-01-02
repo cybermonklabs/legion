@@ -1395,7 +1395,8 @@ func keyedStopRecoversWithdrawals(t *testing.T, invocation string) {
 func TestAKeyedStopRecordsItsWithdrawalsWhereItsKeyCannotKeepThem(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	logged, logger := apitest.ServerLog()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t), Logger: logger})
 	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
 	apitest.RefuseKeptWithdrawals(t, database)
@@ -1408,6 +1409,9 @@ func TestAKeyedStopRecordsItsWithdrawalsWhereItsKeyCannotKeepThem(t *testing.T) 
 		t.Errorf("the stop left %d withdrawal events, want one", len(got))
 	}
 	awaitStopWork(t, served)
+	if logs := logged.String(); !strings.Contains(logs, "a stop's withdrawals were not kept for a retry") || !strings.Contains(logs, "P0001") || strings.Contains(logs, "this key keeps nothing") {
+		t.Errorf("want the log to name the fault by PostgreSQL's code and hold none of its message; it reads %s", logs)
+	}
 }
 
 func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {

@@ -1013,7 +1013,9 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		case routing.ScopeProject:
 			codes = append(codes, apicode.ProjectScope)
 		case routing.ScopeDeployment:
-			codes = append(codes, apicode.ProjectScopeDeployment)
+			if !requestkit.CallerNamesNoProject(p.Caller) {
+				codes = append(codes, apicode.ProjectScopeDeployment)
+			}
 		}
 		if !tooLarge.IsZero() {
 			codes = append(codes, tooLarge)

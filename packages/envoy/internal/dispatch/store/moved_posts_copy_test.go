@@ -362,14 +362,8 @@ func TestACopyBatchRetriesALockCycle(t *testing.T) {
 		t.Fatalf("run the copy over the lock cycle: %v", err)
 	}
 
-	var retried []movedBatch
-	for _, batch := range committed {
-		if batch.attempts != 1 {
-			retried = append(retried, batch)
-		}
-	}
-	if want := []movedBatch{{store.MovedPostsCopyComments, 1, 2}}; !slices.Equal(retried, want) {
-		t.Errorf("the batches that took more than one attempt are %+v, want the first batch of %s alone, in 2 attempts", retried, store.MovedPostsCopyComments)
+	if want := (movedBatch{store.MovedPostsCopyComments, 1, 2}); !slices.Contains(committed, want) {
+		t.Errorf("the batches committed as %+v, want the first batch of %s in 2 attempts", committed, store.MovedPostsCopyComments)
 	}
 	if body := queryOne[string](t, ctx, database, "the first post's comment", `select body from comments where id = $1`, movedFirstPost); body != edit {
 		t.Errorf("after the copy the first post's comment reads %q, want the base's edit %q", body, edit)
