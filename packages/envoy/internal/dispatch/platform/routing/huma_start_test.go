@@ -47,7 +47,9 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		byHuma  string
 		decoded string
 	}{
-		{"an address that /api/v1 has too", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Policy.Versions = 0 }), "OnlyV2", ""},
+		{"an address that /api/v1 has too", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Policy.Versions = 0 }), "neither OnlyV2 nor OnlyInternal", ""},
+		{"an address of /api/v2 alone", startsWith[struct{}](Policy{}, BodyForm{}, nil), "", ""},
+		{"an address of /api/internal alone", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Policy.Versions = OnlyInternal }), "", ""},
 		{"a union", startsWith[struct{ Body any }](Policy{}, union, nil), "one of several types", ""},
 		{"an upload", startsWith[struct {
 			Body boundBody
