@@ -69,7 +69,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261230231800_merge_window_repairs_read_owed": {
 			"merge_window_repairs": {"AccessExclusiveLock"},
 		},
-		"20261229071434_document_block_text_ranges": {},
+		"20261229071434_document_block_text_ranges": {
+			"document_block_history":    {"AccessExclusiveLock"},
+			"document_block_text_store": {"ShareUpdateExclusiveLock"},
+		},
 		"20261229071433_document_block_texts_kept_text": {
 			"document_block_texts": {"AccessExclusiveLock", "ShareRowExclusiveLock", "ShareUpdateExclusiveLock"},
 		},

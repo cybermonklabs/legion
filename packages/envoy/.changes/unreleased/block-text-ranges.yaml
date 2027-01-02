@@ -18,7 +18,7 @@ body: |-
   pass goes on at its place after a restart.
 
   A process that runs the `worker` role holds one more PostgreSQL connection, for the lease of the
-  pass: 143 with all roles at the default pool sizes. The lease pool's default is 52 connections, and
+  pass: 143 in all at the default pool sizes. The lease pool's default is 53 connections, and
   the Pulumi component's `dispatchConnectionsPerPod` is 143. If you set `connectionBudget`, raise
   `roles.server` by one for each process that it counts, before you deploy this release.
 
@@ -28,6 +28,9 @@ body: |-
 
   `card-questions.sh load` writes each block's text to `document_block_text_store` where the
   database has that name, and to `document_block_texts` where it has not.
+
+  `dispatch-seed --no-migrate` needs the schema of its own build or of a later one. It refuses a database
+  without the column `document_block_versions.texts_written_at` before it writes a row.
 time: 2026-12-29T09:01:00Z
 custom:
     Issue: INFRA-7288

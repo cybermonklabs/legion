@@ -549,11 +549,12 @@ func TestAPassRecordsTheTextOfABlockOverALaterOne(t *testing.T) {
 			if form.keep != nil {
 				form.keep(t, database)
 			}
-			compactionExec(t, database, `update document_block_versions set version = null, texts_written_at = now() - interval '13 hours' where artifact_id = $1`, d.id)
+			compactionExec(t, database, `update document_block_versions set version = null where artifact_id = $1`, d.id)
 			d.edit(t, reworded(t, 0, "The first text."))
 			if version := blockIndexAt(t, database, d.id); version != nil {
 				t.Fatalf("the edit indexed version %d itself, so no pass completes the document", *version)
 			}
+			compactionExec(t, database, `update document_block_versions set texts_written_at = now() - interval '13 hours' where artifact_id = $1`, d.id)
 			pass("of the third version")
 			for block, text := range d.newest().blocks {
 				if recorded, err := refs.CurrentBlockText(ctx, database.Pool, d.id, block); err != nil || recorded != text {
