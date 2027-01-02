@@ -99,6 +99,7 @@ static sqlite3_mutex *vfs_mutex;
 static MappingFd *mapping_fds;
 
 static void reap_retired(const char *path);
+static void reap_orphans(const char *path);
 
 static uint64_t blocks_for(uint64_t size) {
     return (size + BLOCK - 1) / BLOCK;
@@ -962,6 +963,7 @@ static int cow_open(sqlite3_vfs *vfs, const char *path, sqlite3_file *file, int 
             return refuse("invalid or unmapped pointer", path);
         if (marker != CONTAINER_FILE) {
             if (generation_prefix(path)) return refuse("invalid or missing container", path);
+            if (marker == PLAIN_FILE && (flags & SQLITE_OPEN_READWRITE)) reap_orphans(path);
             goto plain;
         }
         kind = MAIN;
@@ -1100,7 +1102,8 @@ static const char *const generation_suffixes[] = {
 static size_t obsolete_generation(const char *name, const char *pointer, const char *current) {
     size_t n = strlen(pointer);
     size_t end = n + NAME_SUFFIX_LEN;
-    if (strlen(name) < end || strncmp(name, pointer, n) || !strncmp(name, current, end) ||
+    if (strlen(name) < end || strncmp(name, pointer, n) ||
+        (current && !strncmp(name, current, end)) ||
         memcmp(name + n, CONTAINER_SUFFIX, sizeof(CONTAINER_SUFFIX) - 1)) return 0;
     char id[ID_LEN + 1];
     memcpy(id, name + end - ID_LEN, ID_LEN);
@@ -1178,6 +1181,7 @@ static void reap_retired(const char *path) {
 static int remove_obsolete(DIR *dir, const char *pointer, const char *current) {
     int fd = dirfd(dir);
     int failure = 0;
+    bool changed = false;
     for (;;) {
         errno = 0;
         struct dirent *entry = readdir(dir);
@@ -1187,6 +1191,7 @@ static int remove_obsolete(DIR *dir, const char *pointer, const char *current) {
         }
         size_t end = obsolete_generation(entry->d_name, pointer, current);
         if (end) {
+            changed = true;
             char name[NAME_MAX + 1];
             memcpy(name, entry->d_name, end);
             name[end] = '\0';
@@ -1194,6 +1199,30 @@ static int remove_obsolete(DIR *dir, const char *pointer, const char *current) {
             if (error) failure = error;
         }
     }
+    if (!current && changed && fsync(fd) && !failure) failure = errno;
+    return failure;
+}
+
+static void reap_orphans(const char *path) {
+    const char *leaf = filename(path);
+    size_t n = (size_t)(leaf - path);
+    if (!n || n >= PATH_MAX) return;
+    char directory[PATH_MAX], target[PATH_MAX];
+    memcpy(directory, path, n);
+    directory[n] = '\0';
+    DIR *dir = opendir(directory);
+    if (!dir) return;
+    int fd = dirfd(dir);
+    /* A stock rebuild has removed the pointer. Recheck under the same lock
+     * as attach, and leave the newly opened plain database's sidecars alone. */
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0 &&
+        read_marker(path, target, sizeof(target)) == PLAIN_FILE)
+        remove_obsolete(dir, leaf, NULL);
+    closedir(dir);
+}
+
+static int remove_legacy_sidecars(int fd, const char *pointer) {
+    int failure = 0;
     const char *legacy[] = { "-wal", "-shm", "-journal" };
     for (size_t i = 0; i < sizeof(legacy) / sizeof(*legacy); i++) {
         char name[NAME_MAX + 1];
@@ -1353,6 +1382,7 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     if (fsync(dirfd(dir))) goto failed;
     phase = "remove obsolete files";
     int cleanup_error = remove_obsolete(dir, filename(pointer), filename(container));
+    if (!cleanup_error) cleanup_error = remove_legacy_sidecars(index_fd, leaf);
     if (cleanup_error) {
         errno = cleanup_error;
         goto failed;
