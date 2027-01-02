@@ -1,6 +1,7 @@
 package shimwire
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -193,7 +194,8 @@ type LauncherRegister struct {
 	PluginContract int    `json:"pluginContract"`
 }
 
-// LauncherRegisterAnswer has either the answer of `POST /legion/v1/claims/register` or an Error.
+// LauncherRegisterAnswer has either the answer of `POST /legion/v1/claims/register` or an Error. As on
+// that route, a worker's answer names its tree, issue and promptAgents, and a controller's names none.
 type LauncherRegisterAnswer struct {
 	*claim.RegisterResponse
 	ID    string `json:"id"`
@@ -219,9 +221,10 @@ func (f LauncherRegisterAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_register_answer carries no id", ErrMalformedFrame)
 	case (f.RegisterResponse != nil) == (f.Error != ""):
 		return fmt.Errorf("%w: launcher_register_answer carries not exactly one of a registration and an error", ErrMalformedFrame)
-	case f.RegisterResponse != nil && (f.ClaimToken == "" || f.Generation == 0 || f.Secret == "" ||
-		f.Tree == "" || f.Issue == "" || f.Role == "" || f.PromptAgents == nil):
-		return fmt.Errorf("%w: launcher_register_answer carries a registration without its claimToken, generation, secret, tree, issue, role or promptAgents", ErrMalformedFrame)
+	case f.RegisterResponse != nil && (f.ClaimToken == "" || f.Generation == 0 || f.Secret == "" || f.Role == ""):
+		return fmt.Errorf("%w: launcher_register_answer carries a registration without its claimToken, generation, secret or role", ErrMalformedFrame)
+	case f.RegisterResponse != nil && f.Role != claim.RoleController && (f.Tree == "" || f.Issue == "" || f.PromptAgents == nil):
+		return fmt.Errorf("%w: launcher_register_answer carries a worker's registration without its tree, issue or promptAgents", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -265,8 +268,8 @@ type LauncherHarnessStateAnswer struct {
 }
 
 // UnmarshalJSON requires the sessions array: a line without it, or with null, could read as a state that
-// holds nothing, and a state replaces the whole of the last one. Each error it returns, a field of the
-// wrong JSON type among them, is an ErrMalformedFrame.
+// holds nothing, and a state replaces the whole of the last one. It refuses null for id, generation and
+// revision. Each error it returns, a field of the wrong JSON type among them, is an ErrMalformedFrame.
 func (f *LauncherHarnessState) UnmarshalJSON(data []byte) error {
 	type plain LauncherHarnessState
 	var line struct {
@@ -282,6 +285,9 @@ func (f *LauncherHarnessState) UnmarshalJSON(data []byte) error {
 	if line.Sessions == nil {
 		return fmt.Errorf("%w: launcher_harness_state carries no sessions array", ErrMalformedFrame)
 	}
+	if err := refuseNull(data, "launcher_harness_state", "id", "generation", "revision"); err != nil {
+		return err
+	}
 	*f = LauncherHarnessState(line.plain)
 	f.Sessions = *line.Sessions
 	if f.Sessions == nil {
@@ -290,8 +296,8 @@ func (f *LauncherHarnessState) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// UnmarshalJSON requires keepIdentity. Each error it returns, a field of the wrong JSON type among them,
-// is an ErrMalformedFrame.
+// UnmarshalJSON requires keepIdentity, and refuses null for session. Each error it returns, a field of the
+// wrong JSON type among them, is an ErrMalformedFrame.
 func (s *LauncherHarnessSession) UnmarshalJSON(data []byte) error {
 	type plain LauncherHarnessSession
 	var row struct {
@@ -304,8 +310,39 @@ func (s *LauncherHarnessSession) UnmarshalJSON(data []byte) error {
 	if row.KeepIdentity == nil {
 		return fmt.Errorf("%w: a harness session carries no keepIdentity", ErrMalformedFrame)
 	}
+	if err := refuseNull(data, "a harness session", "session"); err != nil {
+		return err
+	}
 	*s = LauncherHarnessSession(row.plain)
 	s.KeepIdentity = *row.KeepIdentity
+	return nil
+}
+
+// UnmarshalJSON refuses null for each field of a workspace, since a workspace is whole or absent. Each
+// error it returns, a field of the wrong JSON type among them, is an ErrMalformedFrame.
+func (w *LauncherHarnessWorkspace) UnmarshalJSON(data []byte) error {
+	type plain LauncherHarnessWorkspace
+	var held plain
+	if err := json.Unmarshal(data, &held); err != nil {
+		return fmt.Errorf("%w: a harness workspace: %w", ErrMalformedFrame, err)
+	}
+	if err := refuseNull(data, "a harness workspace", "revision", "executorId", "executorIncarnation", "hostRef"); err != nil {
+		return err
+	}
+	*w = LauncherHarnessWorkspace(held)
+	return nil
+}
+
+func refuseNull(data []byte, what string, keys ...string) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrMalformedFrame, what, err)
+	}
+	for _, key := range keys {
+		if raw, given := fields[key]; given && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return fmt.Errorf("%w: %s carries null for %s", ErrMalformedFrame, what, key)
+		}
+	}
 	return nil
 }
 
@@ -441,8 +478,8 @@ type LauncherWorkspaceRelease struct {
 }
 
 // LauncherWorkspaceReleaseAnswer answers a LauncherWorkspaceRelease of the same id and opId. State is
-// LifecycleReleased, LifecyclePending, LifecycleStale or LifecycleRefused, with its Reason. A released
-// workspace names the WorkspaceRevision that was released.
+// LifecycleReleased, LifecyclePending, LifecycleStale or LifecycleRefused. WorkspaceRevision and Reason
+// are optional in every state: the harness may name the revision it released, and the reason of a state.
 type LauncherWorkspaceReleaseAnswer struct {
 	ID                string `json:"id"`
 	OpID              string `json:"opId"`
@@ -475,7 +512,7 @@ type LauncherExecutorRetire struct {
 }
 
 // LauncherExecutorRetireAnswer answers a LauncherExecutorRetire of the same id and opId. State is
-// LifecycleRetired, LifecyclePending, LifecycleStale or LifecycleRefused, with its Reason.
+// LifecycleRetired, LifecyclePending, LifecycleStale or LifecycleRefused. Reason is optional in every state.
 type LauncherExecutorRetireAnswer struct {
 	ID     string `json:"id"`
 	OpID   string `json:"opId"`

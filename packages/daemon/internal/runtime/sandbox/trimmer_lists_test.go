@@ -32,8 +32,6 @@ var (
 		runtime.BackendOmp:    ompVolumeVariables,
 		runtime.BackendClaude: append(slices.Clone(ompVolumeVariables), "CLAUDE_CONFIG_DIR"),
 		runtime.BackendCodex:  append(slices.Clone(ompVolumeVariables), "CODEX_HOME", "LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_WORK_DIR"),
-		// A role on the Go harness adds nothing of its own to the issue pod's environment: the pod renders the
-		// common paths, and whatever the harness's executor adds must be named here when it is added.
 		runtime.BackendLegion: ompVolumeVariables,
 	}
 	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 13, runtime.BackendClaude: 14, runtime.BackendCodex: 16, runtime.BackendLegion: 13}

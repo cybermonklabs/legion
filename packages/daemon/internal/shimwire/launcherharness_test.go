@@ -74,6 +74,10 @@ func TestTheLinesOfAHarnessRoundTripTheirWireLine(t *testing.T) {
 			LauncherRegisterAnswer{RegisterResponse: registered, ID: "reg-1"}},
 		{"a refused registration", `{"type":"launcher_register_answer","id":"reg-1","error":"another session holds generation 9"}`,
 			LauncherRegisterAnswer{ID: "reg-1", Error: "another session holds generation 9"}},
+		{"a controller's answer", `{"type":"launcher_register_answer","claimToken":"legion-acme-controller","tree":"","issue":"","role":"controller",` +
+			`"generation":3,"secret":"capability","promptAgents":null,"id":"reg-1"}`,
+			LauncherRegisterAnswer{RegisterResponse: &claim.RegisterResponse{ClaimToken: "legion-acme-controller", Role: claim.RoleController,
+				Generation: 3, Secret: "capability"}, ID: "reg-1"}},
 		{"a state", `{"type":"launcher_harness_state","id":"st-1","generation":9,"revision":4,"sessions":[` +
 			`{"session":"` + harnessTestRoot + `","keepIdentity":true,"workspace":` + workspace + `},` +
 			`{"session":"` + harnessTestChild + `","parent":"` + harnessTestRoot + `","keepIdentity":false,"workspace":` + workspace + `}]}`, harnessState()},
@@ -329,6 +333,14 @@ func TestARegistrationAndItsAnswerRefuseTheirMalformedForms(t *testing.T) {
 			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)
 		}
 	}
+	route := `{"type":"launcher_register_answer","id":"reg-1","claimToken":"legion-acme-controller","role":"controller","generation":3,"secret":"capability"}`
+	decoded, err := Decode([]byte(route))
+	if err != nil {
+		t.Fatalf("Decode(%s): %v", route, err)
+	}
+	if answer, ok := decoded.(LauncherRegisterAnswer); !ok || answer.Validate() != nil {
+		t.Errorf("the route's answer for a controller decodes as %#v, want a valid registration", decoded)
+	}
 }
 
 func TestAHarnessStateRefusesWhatTheDaemonCanKnowIsWrong(t *testing.T) {
@@ -433,6 +445,19 @@ func TestAHarnessStateCarriesItsSessionsArrayEvenWhenEmpty(t *testing.T) {
 			t.Errorf("%s: Decode = %v, want ErrMalformedFrame", tc.name, err)
 		}
 	}
+	nullHost := head + `,"sessions":[{"session":"` + harnessTestRoot + `","keepIdentity":true,"workspace":` +
+		`{"revision":4,"executorId":"` + harnessTestClaim + `/9","executorIncarnation":"` + harnessTestIncarn + `","hostRef":null}}]}`
+	for key, line := range map[string]string{
+		"id":         `{"type":"launcher_harness_state","id":null,"generation":9,"revision":4,"sessions":[]}`,
+		"generation": `{"type":"launcher_harness_state","id":"st-1","generation":null,"revision":4,"sessions":[]}`,
+		"revision":   `{"type":"launcher_harness_state","id":"st-1","generation":9,"revision":null,"sessions":[]}`,
+		"session":    head + `,"sessions":[{"session":null,"keepIdentity":true}]}`,
+		"hostRef":    nullHost,
+	} {
+		if _, err := Decode([]byte(line)); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "null for "+key) {
+			t.Errorf("a null %s: Decode = %v, want ErrMalformedFrame that names null for %s", key, err, key)
+		}
+	}
 	empty := head + `,"sessions":[]}`
 	decoded, err := Decode([]byte(empty))
 	if err != nil {
@@ -527,7 +552,6 @@ func TestTheAnswersToAReleaseAndARetirementRefuseTheirMalformedForms(t *testing.
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	// Part 8's table makes workspaceRevision and reason optional, so no state requires or refuses either.
 	for _, tc := range []struct {
 		name string
 		err  error

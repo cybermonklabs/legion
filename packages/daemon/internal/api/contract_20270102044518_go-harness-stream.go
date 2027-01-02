@@ -12,8 +12,9 @@ package api
 // four switches. On such a
 // link: `launcher_register{id, generation, session, pluginContract}` is answered with
 // `launcher_register_answer`, the register answer of `POST /legion/v1/claims/register` with no
-// boot token, whose answer carries the claim token, tree, issue, role, generation, secret and a
-// promptAgents array; `launcher_harness_state` (the whole `sessions` array, never absent or null, of
+// boot token: a worker's carries the claim token, tree, issue, role, generation, secret and a
+// promptAgents array, and a controller's, as on that route, names no tree, issue or promptAgents;
+// `launcher_harness_state` (the whole `sessions` array, never absent or null, of
 // the sessions that keep their identity or hold a workspace, each with its session and a required
 // `keepIdentity`, and optionally its parent and its workspace) with `launcher_harness_state_answer`;
 // `launcher_workspace_release` (opId
