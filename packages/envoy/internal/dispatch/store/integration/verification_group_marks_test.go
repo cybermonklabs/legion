@@ -314,6 +314,46 @@ func TestAMembersNewHeadMarksTheLiveGroupsThatHoldIt(t *testing.T) {
 	}
 }
 
+// A member's new decision at the head its group merges marks each live group that holds it at that
+// head. A decision of the member at another commit, a decision of a pull request outside every
+// group and a decision of a destroyed group's member mark none.
+func TestAMembersDecisionAtTheMergedHeadMarksTheGroup(t *testing.T) {
+	g := newGroupMarks(t)
+	decide := func(number int, head string) {
+		t.Helper()
+		g.exec(`insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
+			values ($1, $2, $3, 'PROJ-1', true, true, '[]', '[]')`, wRepo, number, head)
+	}
+	g.recordGroup(groupOne)
+	g.recordGroup(groupTwo)
+	g.readQueue(
+		queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"},
+		queued{Number: 8, Head: head2, Group: groupTwo, Position: 2, State: "QUEUED"},
+	)
+	g.clearMarks()
+	decide(7, head2)
+	decide(9, head1)
+	decide(7, groupOne)
+	if g.mark(groupOne) != 0 || g.mark(groupTwo) != 0 {
+		t.Fatalf("decisions at other commits marked groups one %d and two %d, want none", g.mark(groupOne), g.mark(groupTwo))
+	}
+	decide(8, head2)
+	if g.mark(groupOne) != 0 || g.mark(groupTwo) == 0 {
+		t.Fatalf("#8's decision at its merged head marked groups one %d and two %d, want two alone", g.mark(groupOne), g.mark(groupTwo))
+	}
+	g.clearMarks()
+	decide(7, head1)
+	if g.mark(groupOne) == 0 || g.mark(groupTwo) == 0 {
+		t.Fatalf("#7's decision at its merged head marked groups one %d and two %d, want both", g.mark(groupOne), g.mark(groupTwo))
+	}
+	g.clearMarks()
+	g.destroyGroup(groupOne)
+	decide(7, head1)
+	if g.mark(groupOne) != 0 {
+		t.Fatal("a member's decision marked a destroyed group")
+	}
+}
+
 // Each mark wakes the writer on its channel.
 func TestAGroupMarkWakesTheWriter(t *testing.T) {
 	g := newGroupMarks(t)

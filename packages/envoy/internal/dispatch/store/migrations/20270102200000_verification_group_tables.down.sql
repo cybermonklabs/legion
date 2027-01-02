@@ -1,5 +1,5 @@
 -- Rollback of 20270102200000_verification_group_tables: it drops the verification writer's merge
--- group tables and their functions. Run the rollbacks of 20270102200100 to 20270102200300 first,
+-- group tables and their functions. Run the rollbacks of 20270102200100 to 20270102200400 first,
 -- since their triggers call these functions, and only with no process of that release serving. The
 -- marks, the bindings and the group decisions it drops are lost; a later release binds and decides
 -- each live group again from the next read of the merge queue.

@@ -14,13 +14,15 @@ const KindMember = "member"
 // GroupMember is one member of a merge group (spec R28 (4)): a pull request that the merge queue
 // listed at or before the group's last entry when Dispatch first read the group there. Head is the
 // head the queue listed it at then, the head the group commit merges; Current is the head Dispatch
-// stores for the pull request now, "" where it stores none. Decisions holds the newest stored
-// decision of each issue that decides the pull request at Head.
+// stores for the pull request now, "" where it stores none. NoIssue holds where no issue owns the
+// pull request (verification_pr_issue answers none). Decisions holds the newest stored decision of
+// the issue that owns the pull request, at Head.
 type GroupMember struct {
 	Number    int              `json:"number"`
 	Head      string           `json:"head"`
 	Position  int              `json:"position"`
 	Current   string           `json:"current"`
+	NoIssue   bool             `json:"no_issue,omitempty"`
 	Decisions []MemberDecision `json:"decisions"`
 }
 

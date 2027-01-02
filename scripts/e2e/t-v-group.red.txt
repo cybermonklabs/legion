@@ -1,0 +1,25 @@
+# The plan task t-v-group: each test below passes at this head and is red at the base
+# (infra-4843/t-v-writer): it fails there (RED), or it does not compile there because it needs code
+# the base lacks (BUILD-FAILED). A BUILD-FAILED row shows only that; each row's planted fault, named
+# in the pull request, shows which assertion catches the code it guards.
+# Run as bash scripts/red-at-base.sh --base <commit> --list scripts/e2e/t-v-group.red.txt
+go packages/envoy/internal/dispatch/verification ^TestAGroupPassesWhenEveryMemberPassesAtItsQueuedHead$ packages/envoy/internal/dispatch/verification/group_test.go
+go packages/envoy/internal/dispatch/verification ^TestAGroupFailsAndNamesAMemberThatDoesNotPass$ packages/envoy/internal/dispatch/verification/group_test.go
+go packages/envoy/internal/dispatch/verification ^TestAGroupFailsWhenAMemberMovedAfterTheQueueListedIt$ packages/envoy/internal/dispatch/verification/group_test.go
+go packages/envoy/internal/dispatch/verification ^TestEveryIssueThatDecidesAMemberMustPassIt$ packages/envoy/internal/dispatch/verification/group_test.go
+go packages/envoy/internal/dispatch/verification ^TestAGroupWithAnUndecidedMemberIsOwedUnlessAnotherFails$ packages/envoy/internal/dispatch/verification/group_test.go
+go packages/envoy/internal/dispatch/verification ^TestAGroupTheQueueHasNotListedIsOwedAndAnEndedGroupHasNoDecision$ packages/envoy/internal/dispatch/verification/group_test.go
+go packages/envoy/internal/dispatch/verification ^TestAGroupFailsAMemberThatNoIssueOwns$ packages/envoy/internal/dispatch/verification/group_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestAQueueReadBindsEachRecordedGroupToTheEntriesUpToItsLastOne$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestALaterQueueReadKeepsTheHeadsAGroupWasBoundAt$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestAQueueReadEqualToTheLastOneMarksNothing$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestAGroupStaysUnboundWhileAnEntryBeforeItNamesNoHead$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestAGroupsMembersFollowTheQueuePositions$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestADestroyedGroupEndsItsMarkAndADeletedOneItsRows$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestAMembersNewHeadMarksTheLiveGroupsThatHoldIt$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestAMembersDecisionAtTheMergedHeadMarksTheGroup$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/store/integration ^TestAGroupMarkWakesTheWriter$ packages/envoy/internal/dispatch/store/integration/verification_group_marks_test.go
+go packages/envoy/internal/dispatch/verification ^TestAMergeGroupPassesOnlyWithTheMemberHeadsItMerges$ packages/envoy/internal/dispatch/verification/writer_groups_test.go packages/envoy/internal/dispatch/verification/writer_test.go packages/envoy/internal/dispatch/verification/main_test.go
+go packages/envoy/internal/dispatch/verification ^TestAResultAtAnotherCommitPassesNoMember$ packages/envoy/internal/dispatch/verification/writer_groups_test.go packages/envoy/internal/dispatch/verification/writer_test.go packages/envoy/internal/dispatch/verification/main_test.go
+go packages/envoy/internal/dispatch/verification ^TestADestroyedOrUnlistedGroupGetsNoRun$ packages/envoy/internal/dispatch/verification/writer_groups_test.go packages/envoy/internal/dispatch/verification/writer_test.go packages/envoy/internal/dispatch/verification/main_test.go
+go packages/envoy/internal/dispatch/verification ^TestTheCatchUpMarksEachLiveGroupWithNoRunOfItsNewestDecision$ packages/envoy/internal/dispatch/verification/writer_groups_test.go packages/envoy/internal/dispatch/verification/writer_test.go packages/envoy/internal/dispatch/verification/main_test.go

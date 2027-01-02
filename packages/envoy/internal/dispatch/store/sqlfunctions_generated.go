@@ -278,6 +278,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"verification_owe_group_on_merge_window_merge_groups":  {},
 	"verification_owe_group_on_merge_window_queues":        {},
 	"verification_owe_group_on_pull_request_heads":         {},
+	"verification_owe_group_on_verification_decisions":     {},
 	"workflow_sync_step":                                   {},
 	"workflow_sync_step_link":                              {},
 	"workflow_sync_step_node":                              {},

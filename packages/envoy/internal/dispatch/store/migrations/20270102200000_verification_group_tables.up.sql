@@ -21,7 +21,9 @@ create table public.verification_owed_groups (
   head_sha text not null,
   mark bigint not null default nextval('public.verification_owed_groups_marks'),
   due_at timestamptz not null default now(),
-  failures integer not null default 0,
+  -- failures counts the writer's failed rounds of the mark, a small number.
+  -- squawk-ignore prefer-bigint-over-int
+  failures integer not null default 0 check (failures >= 0),
   primary key (repo, head_sha)
 );
 create index verification_owed_groups_due on public.verification_owed_groups (due_at);
@@ -29,8 +31,12 @@ create index verification_owed_groups_due on public.verification_owed_groups (du
 create table public.verification_group_members (
   repo text not null,
   head_sha text not null,
+  -- number stays integer: it is a pull request number, which Dispatch stores as integer.
+  -- squawk-ignore prefer-bigint-over-int
   number integer not null,
   member_head text not null,
+  -- position is the member's place in the queue read that bound the group, a small number.
+  -- squawk-ignore prefer-bigint-over-int
   position integer not null,
   bound_at timestamptz not null default now(),
   primary key (repo, head_sha, number)
