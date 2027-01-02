@@ -36,24 +36,30 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The writer's process tests decide one pull request: #7 of mergewindowtest.Repo, at one head,
-// owned by issue VER-1, whose assignee is alice. Its head branch is no Legion branch, so its
-// decision reads its checks (the issue has none) and alice's acceptance of the head.
 const (
 	writerProcessProject = "VER"
 	writerProcessIssue   = "VER-1"
 	writerProcessPull    = 7
 	writerProcessHead    = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 	writerProcessLog     = "dispatch: verification: posted the check run"
-	// writerProcessQuiet is how long the test with the setting off waits for a run after it opens
-	// the pull request: twice the writer's retry, where a writer that runs posts on the wake.
-	writerProcessQuiet = 10 * time.Second
+	writerProcessQuiet   = 10 * time.Second
+	writerProcessOverlap = 2 * time.Second
 )
 
-// writerProcessRevisions finds each revision a run's summary names: the command's --revision and a
-// link's revision parameter.
-var writerProcessRevisions = regexp.MustCompile(`(?:--revision |[?&]revision=)(\d+)`)
+var writerProcessRevisions = regexp.MustCompile(`(?:--revision |[?&]revision=)(\d+)\b`)
 
+// TestTheVerificationWriterPostsItsDecisionThroughTheRealPublisher boots an api and rooms process
+// and a worker on one database with DISPATCH_VERIFICATION on. Their GitHub is the merge window's
+// publication fake behind a router that lets through only the App's reads, the token mints within
+// the fake's grant and the reads and writes of Dispatch verification runs. Pull request #7 of the
+// fake's repository is owned by VER-1, whose assignee alice has not accepted its head, and its head
+// branch is no Legion branch. The worker posts one finished failing run through the real publisher
+// at the revision of the decision it stored, and the api and rooms process posts none. The live read
+// agrees with the stored one, and while the writer's next decision is held back, the live read
+// already passes on alice's acceptance while the stored one still fails. The acceptance then patches
+// the same run to a finished success at a higher revision, and the first revision still reads the
+// failure.
+//
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestTheVerificationWriterPostsItsDecisionThroughTheRealPublisher(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
@@ -82,11 +88,22 @@ func TestTheVerificationWriterPostsItsDecisionThroughTheRealPublisher(t *testing
 	}
 	stored := rig.requireStoredDecision(api, failed, false)
 	rig.requireSummaryNames(run, stored.Revision)
-	if stored.Missing == nil || !slices.ContainsFunc(stored.Missing, func(m writerProcessMissing) bool { return m.Kind == "acceptance" }) {
+	if !slices.ContainsFunc(stored.Missing, writerProcessAcceptanceMissing) {
 		t.Fatalf("the stored decision %+v misses no acceptance; want the assignee's acceptance missing", stored)
 	}
+	worker.awaitLoggedLine(t, logLine(writerProcessLog, "head", writerProcessHead, "conclusion", "failure"))
 
+	gate := rig.holdDecisions()
 	rig.accept(api)
+	if live, _ := rig.readDecision(api, url.Values{"live": {"true"}}); !live.Pass || len(live.Missing) != 0 || live.Revision != 0 {
+		t.Fatalf("with the writer's next decision held back, the live decision after alice's acceptance is %+v; want one decided now that passes", live)
+	}
+	if newest, _ := rig.readDecision(api, nil); newest.Revision != stored.Revision || newest.Pass {
+		t.Fatalf("with the writer's next decision held back, the newest stored decision is %+v; want revision %d, which fails", newest, stored.Revision)
+	}
+	if err := gate.Rollback(testwait.Context(t)); err != nil {
+		t.Fatalf("release the held table of decisions: %v", err)
+	}
 	passed := rig.awaitVerdict("the writer's run after alice's acceptance", func(v writerProcessVerdict) bool {
 		return v.conclusion == "success" && v.revision > failed.revision
 	})
@@ -97,8 +114,8 @@ func TestTheVerificationWriterPostsItsDecisionThroughTheRealPublisher(t *testing
 		t.Fatalf("after the acceptance the journal names run %d, want run %d at the same head", passed.runID, run.ID)
 	}
 	patch, found := rig.github.lastPatch(run.ID, "success")
-	if !found || patch.Head != writerProcessHead || patch.Name != checknames.DispatchVerificationCheck {
-		t.Fatalf("the stand-in took no patch of run %d at %s to success: %+v", run.ID, writerProcessHead, rig.github.verificationRuns())
+	if !found || patch.Head != writerProcessHead || patch.Name != checknames.DispatchVerificationCheck || patch.Status != "completed" {
+		t.Fatalf("the stand-in took no patch of run %d at %s to a completed success: %+v", run.ID, writerProcessHead, rig.github.verificationRuns())
 	}
 	if latest, _ := rig.github.fake.LatestCheckRun(writerProcessHead); latest.ID != run.ID || latest.Conclusion != "success" {
 		t.Fatalf("GitHub's latest run at %s is %+v, want run %d with success", writerProcessHead, latest, run.ID)
@@ -108,14 +125,25 @@ func TestTheVerificationWriterPostsItsDecisionThroughTheRealPublisher(t *testing
 		t.Fatalf("the decision after the acceptance is revision %d, want one above %d", accepted.Revision, stored.Revision)
 	}
 	rig.requireSummaryNames(patch, accepted.Revision)
-	if !worker.loggedLine(logLine(writerProcessLog, "head", writerProcessHead, "conclusion", "success")) {
-		t.Fatalf("the worker logged no post of the success at %s:\n%s", writerProcessHead, worker.Output.String())
+	first, _ := rig.readDecision(api, url.Values{"revision": {strconv.FormatInt(stored.Revision, 10)}})
+	if first.Revision != stored.Revision || first.Pass || !slices.ContainsFunc(first.Missing, writerProcessAcceptanceMissing) {
+		t.Fatalf("revision %d reads %+v after revision %d; want the failure it stored", stored.Revision, first, accepted.Revision)
 	}
+	worker.awaitLoggedLine(t, logLine(writerProcessLog, "head", writerProcessHead, "conclusion", "success"))
+	api.awaitLinesQueuedSoFar(t)
 	if api.loggedLine(logLine(writerProcessLog)) {
 		t.Fatalf("the api and rooms process posted a run:\n%s", rawLines(api.linesMatching(logLine(writerProcessLog))))
 	}
 }
 
+// TestWithTheVerificationSettingOffNoProcessRunsTheWriter boots an api and rooms process and a worker
+// with DISPATCH_VERIFICATION off and every other setting of the writer's other tests. Neither
+// starts the writer, and GET /api/v2/verification answers 404 FEATURE_OFF before and after the pull
+// request opens. A writer that does not run leaves no state to wait on, so the test waits ten
+// seconds after the pull request marks its issue owed: twice the writer's retry, where a running
+// writer posts on the mark's wake. In that span both processes keep running, no run is posted and
+// no decision stored, and after both stop, neither has logged the writer or a pass of its lease.
+//
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestWithTheVerificationSettingOffNoProcessRunsTheWriter(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
@@ -126,16 +154,7 @@ func TestWithTheVerificationSettingOffNoProcessRunsTheWriter(t *testing.T) {
 	worker.waitHealthy(t)
 	rig.requireWriterJob(api, "the api and rooms process", false)
 	rig.requireWriterJob(worker, "the worker", false)
-	lease := jobs[jobVerificationWriter].duties[0]
-	for _, p := range []*dispatchProcess{api, worker} {
-		if lines := p.linesMatching(logLineStarting("dispatch: verification writer")); len(lines) != 0 {
-			t.Fatalf("a process with the setting off logged the writer:\n%s", rawLines(lines))
-		}
-	}
-	answer := rig.askDecision(api, nil)
-	if answer.status != http.StatusNotFound || answer.code() != "FEATURE_OFF" {
-		t.Fatalf("GET /api/v2/verification with the setting off answered %s, want 404 FEATURE_OFF", answer)
-	}
+	rig.requireFeatureOff(api, "before the pull request opens")
 
 	rig.openPull()
 	testwait.Eventually(t, "the pull request's head row to mark its issue owed", func() bool {
@@ -143,19 +162,41 @@ func TestWithTheVerificationSettingOffNoProcessRunsTheWriter(t *testing.T) {
 	})
 	testwait.Span(t, writerProcessQuiet, "a writer that does not run leaves no state this test can wait on: "+
 		"a run posted, a decision stored or a lease pass within this span, in which a running writer posts on the owed mark's wake, is the setting ignored")
+	processes := map[string]*dispatchProcess{"the api and rooms process": api, "the worker": worker}
+	for who, p := range processes {
+		select {
+		case <-p.Exited:
+			t.Fatalf("%s exited while the test waited for a writer:\n%s", who, p.Output.String())
+		default:
+		}
+	}
+	rig.requireFeatureOff(api, "with the pull request open")
 	if runs := rig.github.verificationRuns(); len(runs) != 0 {
 		t.Fatalf("the stand-in took Dispatch verification runs with the setting off: %+v", runs)
 	}
 	if decisions := rig.count(`select count(*) from verification_decisions`); decisions != 0 {
 		t.Fatalf("%d decisions were stored with the setting off, want none", decisions)
 	}
-	for _, p := range []*dispatchProcess{api, worker} {
+	lease := jobs[jobVerificationWriter].duties[0]
+	for who, p := range processes {
+		p.Terminate(t)
+		p.WaitExit(t, "SIGTERM")
+		if lines := p.linesMatching(logLineStarting("dispatch: verification writer")); len(lines) != 0 {
+			t.Fatalf("%s logged the writer with the setting off:\n%s", who, rawLines(lines))
+		}
 		if ran, skipped := countLease(p, leaseRan, lease), countLease(p, leaseSkipped, lease); ran+skipped != 0 {
-			t.Fatalf("a process with the setting off ran %d and skipped %d passes of the lease %s", ran, skipped, lease)
+			t.Fatalf("%s ran %d and skipped %d passes of the lease %s with the setting off", who, ran, skipped, lease)
 		}
 	}
 }
 
+// TestTheVerificationWriterRunsInOneWorkerAndMovesWhenItsHolderStops boots two workers with
+// DISPATCH_VERIFICATION on and holds verification_decisions in SHARE mode, which stops a writer's
+// insert of a decision and no read. When the pull request opens, exactly one worker holds the
+// writer's lease and waits to store the decision, and the other meets the lease held, then neither
+// takes the lease nor waits to store a decision while the holder lives. When the holder is killed
+// and the table released, the other posts the head's one run and the head has one decision.
+//
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestTheVerificationWriterRunsInOneWorkerAndMovesWhenItsHolderStops(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
@@ -201,8 +242,10 @@ func TestTheVerificationWriterRunsInOneWorkerAndMovesWhenItsHolderStops(t *testi
 	testwait.Eventually(t, other+" to meet the lease "+holder+" holds", func() bool {
 		return countLease(workers[other], leaseSkipped, lease) > skipped[other]
 	})
-	if rig.holdsWriterLease(other, lease) {
-		t.Fatalf("%s holds the lease %s beside %s", other, lease, holder)
+	if testwait.Holds(writerProcessOverlap, testwait.Poll, func() bool {
+		return rig.holdsWriterLease(other, lease) || rig.decisionWaits(other)
+	}) {
+		t.Fatalf("%s took the lease %s or waited to store a decision while %s held the lease", other, lease, holder)
 	}
 	if runs := rig.github.verificationRuns(); len(runs) != 0 {
 		t.Fatalf("a run was posted while the one holder's decision waited: %+v", runs)
@@ -219,9 +262,7 @@ func TestTheVerificationWriterRunsInOneWorkerAndMovesWhenItsHolderStops(t *testi
 	if len(creates) != 1 || creates[0].ID != verdict.runID || creates[0].Head != writerProcessHead || creates[0].Conclusion != "failure" {
 		t.Fatalf("after %s stopped the stand-in took %+v, journalled as %+v; want one run at %s that fails", holder, creates, verdict, writerProcessHead)
 	}
-	if !workers[other].loggedLine(logLine(writerProcessLog, "head", writerProcessHead)) {
-		t.Fatalf("%s logged no post at %s:\n%s", other, writerProcessHead, workers[other].Output.String())
-	}
+	workers[other].awaitLoggedLine(t, logLine(writerProcessLog, "head", writerProcessHead))
 	if stopped.loggedLine(logLine(writerProcessLog)) {
 		t.Fatalf("%s posted before it stopped:\n%s", holder, rawLines(stopped.linesMatching(logLine(writerProcessLog))))
 	}
@@ -230,8 +271,6 @@ func TestTheVerificationWriterRunsInOneWorkerAndMovesWhenItsHolderStops(t *testi
 	}
 }
 
-// writerProcessRig is one database, NATS server and GitHub stand-in, and the settings of each
-// Dispatch process a test starts on them, with VER-1 and its project seeded.
 type writerProcessRig struct {
 	t        *testing.T
 	database *store.Store
@@ -251,10 +290,8 @@ func newWriterProcessRig(t *testing.T, on bool) *writerProcessRig {
 	}
 	env := githubAppEnv(t, github.url)
 	maps.Copy(env, map[string]string{
-		// The fake GitHub reads as App 1, "merge-window-test", and names App 1 the creator of each run.
-		"DISPATCH_APP_ID":   "1",
-		"DISPATCH_APP_SLUG": "merge-window-test",
-		// An entry of DISPATCH_VERIFICATION_REPOS names a repository of the merge window's list.
+		"DISPATCH_APP_ID":                  "1",
+		"DISPATCH_APP_SLUG":                "merge-window-test",
 		"DISPATCH_MERGE_WINDOW_REPOS":      mergewindowtest.Repo,
 		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 		"DISPATCH_VERIFICATION_REPOS":      mergewindowtest.Repo + "=" + writerProcessProject,
@@ -300,8 +337,13 @@ func (r *writerProcessRig) requireWriterJob(p *dispatchProcess, who string, want
 	}
 }
 
-// openPull stores the pull request's open head row, as the delivery intake stores a pull request
-// event, read now by the current attribution rule, so no reconcile reads it again from GitHub.
+func (r *writerProcessRig) requireFeatureOff(p *dispatchProcess, when string) {
+	r.t.Helper()
+	if answer := r.askDecision(p, nil); answer.status != http.StatusNotFound || answer.code() != "FEATURE_OFF" {
+		r.t.Fatalf("GET /api/v2/verification with the setting off %s answered %s, want 404 FEATURE_OFF", when, answer)
+	}
+}
+
 func (r *writerProcessRig) openPull() {
 	r.t.Helper()
 	r.exec("open the pull request", `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
@@ -310,8 +352,6 @@ func (r *writerProcessRig) openPull() {
 		mergewindowtest.Repo, writerProcessPull, writerProcessHead, writerProcessIssue, delivery.AttributionRuleVersion)
 }
 
-// accept records alice's acceptance of the head through the process's route, as she accepts it on
-// the issue's page.
 func (r *writerProcessRig) accept(p *dispatchProcess) {
 	r.t.Helper()
 	id := workflowstore.AcceptanceStepID(writerProcessIssue, mergewindowtest.Repo, writerProcessPull, writerProcessHead)
@@ -330,7 +370,6 @@ func (r *writerProcessRig) accept(p *dispatchProcess) {
 	}
 }
 
-// writerProcessVerdict is the publication journal's row of the head's Dispatch verification run.
 type writerProcessVerdict struct {
 	runID      int64
 	conclusion string
@@ -338,8 +377,6 @@ type writerProcessVerdict struct {
 	confirmed  bool
 }
 
-// verdict reads the journal's row of the head's run. ended is whether the test's wait ended the
-// read: testwait.Context ends where testwait.Until gives up.
 func (r *writerProcessRig) verdict() (v writerProcessVerdict, found, ended bool) {
 	r.t.Helper()
 	ctx := testwait.Context(r.t)
@@ -358,8 +395,6 @@ func (r *writerProcessRig) verdict() (v writerProcessVerdict, found, ended bool)
 	return v, true, false
 }
 
-// awaitVerdict waits for the journal's row of the head's run to hold. A read the wait's end cuts
-// short answers not yet, so the wait reports what it waited for and the last row it read.
 func (r *writerProcessRig) awaitVerdict(what string, holds func(writerProcessVerdict) bool) writerProcessVerdict {
 	r.t.Helper()
 	var last writerProcessVerdict
@@ -373,7 +408,6 @@ func (r *writerProcessRig) awaitVerdict(what string, holds func(writerProcessVer
 	})
 }
 
-// writerProcessDecision is the answer of GET /api/v2/verification.
 type writerProcessDecision struct {
 	Repo     string                 `json:"repo"`
 	Number   int                    `json:"number"`
@@ -390,6 +424,8 @@ type writerProcessMissing struct {
 	Detail string `json:"detail"`
 }
 
+func writerProcessAcceptanceMissing(m writerProcessMissing) bool { return m.Kind == "acceptance" }
+
 func (r *writerProcessRig) askDecision(p *dispatchProcess, more url.Values) httpAnswer {
 	r.t.Helper()
 	query := url.Values{"repo": {mergewindowtest.Repo}, "number": {strconv.Itoa(writerProcessPull)}}
@@ -397,7 +433,6 @@ func (r *writerProcessRig) askDecision(p *dispatchProcess, more url.Values) http
 	return p.send(r.t, http.MethodGet, "/api/v2/verification?"+query.Encode(), "", asUser("alice"))
 }
 
-// readDecision answers the route's decision, typed and whole.
 func (r *writerProcessRig) readDecision(p *dispatchProcess, more url.Values) (writerProcessDecision, map[string]any) {
 	r.t.Helper()
 	answer := r.askDecision(p, more)
@@ -415,10 +450,6 @@ func (r *writerProcessRig) readDecision(p *dispatchProcess, more url.Values) (wr
 	return typed, whole
 }
 
-// requireStoredDecision reads the pull request's newest stored decision and requires its revision
-// to be the one the journal holds for the run, the read of that revision to answer it, and a live
-// read to decide the same: the same head, issue, pass, Legion mark, counted and missing records,
-// with revision 0.
 func (r *writerProcessRig) requireStoredDecision(p *dispatchProcess, verdict writerProcessVerdict, pass bool) writerProcessDecision {
 	r.t.Helper()
 	stored, whole := r.readDecision(p, nil)
@@ -456,8 +487,6 @@ func (r *writerProcessRig) requireSummaryNames(run mergewindowtest.PostedCheckRu
 	}
 }
 
-// holdDecisions holds verification_decisions in SHARE mode, which stops a writer's insert of a
-// decision and no read, until the caller ends the transaction.
 func (r *writerProcessRig) holdDecisions() pgx.Tx {
 	r.t.Helper()
 	ctx := testwait.Context(r.t)
@@ -477,8 +506,6 @@ func (r *writerProcessRig) holdDecisions() pgx.Tx {
 	return gate
 }
 
-// holdsWriterLease answers whether the lease connection of the process tag names holds the duty
-// lease of the writer.
 func (r *writerProcessRig) holdsWriterLease(tag, lease string) bool {
 	r.t.Helper()
 	var held bool
@@ -493,8 +520,6 @@ func (r *writerProcessRig) holdsWriterLease(tag, lease string) bool {
 	return held
 }
 
-// decisionWaits answers whether the lease connection of the process tag names waits for a lock
-// to store a decision.
 func (r *writerProcessRig) decisionWaits(tag string) bool {
 	r.t.Helper()
 	var waits bool
@@ -508,13 +533,6 @@ func (r *writerProcessRig) decisionWaits(tag string) bool {
 	return waits
 }
 
-// writerProcessGitHub is the GitHub stand-in of the writer's process tests: the publication fake of
-// the writer's own package tests (mergewindowtest.GitHub), which checks the scoped Checks write
-// token, the explicit permissions and the filtered reads of each run, behind a router that lets
-// through only the App read, the repository reads, the token mints within the fake's grant and the
-// reads and writes of a Dispatch verification run, and itself answers the App's read of its
-// installation. It answers every other request, of every other loop of the processes, 404, and
-// lists them where the test fails.
 type writerProcessGitHub struct {
 	t    *testing.T
 	fake *mergewindowtest.GitHub
@@ -545,9 +563,6 @@ func (g *writerProcessGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/app/installations/1" {
-		// The App's read of its installation, which the fake does not serve, answers the grant the
-		// fake's installation read of the repository answers, so the writer's Checks write mint reads
-		// the same grant whichever it reads.
 		if err := json.NewEncoder(w).Encode(map[string]any{"id": 1, "app_id": 1, "app_slug": "merge-window-test",
 			"account": map[string]string{"login": "o"}, "permissions": writerProcessGrant}); err != nil {
 			g.t.Errorf("answer the installation read: %v", err)
@@ -583,13 +598,8 @@ func (g *writerProcessGitHub) forwards(r *http.Request) bool {
 	return false
 }
 
-// writerProcessGrant is what the fake's installation grants (mergewindowtest.NewPublicationGitHub).
 var writerProcessGrant = map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": "write"}
 
-// writerProcessMintFits answers whether a token mint asks the fake for what it serves: explicit
-// permissions within its grant, for every repository or for mergewindowtest.Repo alone by its id,
-// and one permission where it names the repository. The publisher's mints of its reading token and
-// of its Checks write token fit; a mint the fake would fail the test for goes no further.
 func writerProcessMintFits(body []byte) bool {
 	var grant struct {
 		Permissions   map[string]string `json:"permissions"`
@@ -599,11 +609,13 @@ func writerProcessMintFits(body []byte) bool {
 	if json.Unmarshal(body, &grant) != nil || len(grant.Permissions) == 0 || len(grant.Repositories) != 0 {
 		return false
 	}
-	if len(grant.RepositoryIDs) != 0 && (!slices.Equal(grant.RepositoryIDs, []int64{mergewindowtest.RepositoryID}) || len(grant.Permissions) != 1) {
+	scoped := len(grant.RepositoryIDs) != 0
+	if scoped && (!slices.Equal(grant.RepositoryIDs, []int64{mergewindowtest.RepositoryID}) || len(grant.Permissions) != 1) {
 		return false
 	}
 	for name, access := range grant.Permissions {
-		if maximum := writerProcessGrant[name]; access != maximum && (maximum != "write" || access != "read") {
+		maximum := writerProcessGrant[name]
+		if access != maximum && (maximum != "write" || access != "read") || access == "write" && !scoped {
 			return false
 		}
 	}
@@ -616,7 +628,6 @@ func writerProcessBody(r *http.Request) []byte {
 	return body
 }
 
-// verificationRuns is each create and patch of a Dispatch verification run the stand-in took.
 func (g *writerProcessGitHub) verificationRuns() []mergewindowtest.PostedCheckRun {
 	var runs []mergewindowtest.PostedCheckRun
 	for _, run := range g.fake.Posted() {
@@ -637,7 +648,6 @@ func (g *writerProcessGitHub) creates() []mergewindowtest.PostedCheckRun {
 	return creates
 }
 
-// lastPatch is the last patch of run id to conclusion.
 func (g *writerProcessGitHub) lastPatch(id int64, conclusion string) (mergewindowtest.PostedCheckRun, bool) {
 	runs := g.verificationRuns()
 	for i := len(runs) - 1; i >= 0; i-- {
