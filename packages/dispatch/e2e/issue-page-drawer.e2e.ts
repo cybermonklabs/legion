@@ -240,6 +240,7 @@ test(`${ROWS.conversation}: at 1024 px an unsent draft survives 1023 px`, async 
   const scene = await seedConversation();
   await page.setViewportSize(viewportAt(1024));
   await gotoIssue(page, scene.path);
+  await expect(drawer(page), "the thread's address did not open the drawer").toBeVisible();
   await openThreadWithDraft(page, scene);
   for (const width of [1023, 1024]) {
     await resizeTo(page, viewportAt(width));
