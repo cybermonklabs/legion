@@ -150,9 +150,14 @@ func (w *fillWorld) keyOf(by agreer, doc *fillDoc, block string) agreementKey {
 
 func newFillWorld(t *testing.T, b *twoBuilds) *fillWorld {
 	t.Helper()
+	return newFillWorldOn(t, b, b.startCurrent)
+}
+
+func newFillWorldOn(t *testing.T, b *twoBuilds, start func(*testing.T, map[string]string) *dispatchProcess) *fillWorld {
+	t.Helper()
 	w := &fillWorld{b: b, log: agreementLog{}, old: map[string]agreementLog{}, oldDocs: map[string]map[string]*fillDoc{}}
 	began := time.Now()
-	p := b.startCurrent(t, fillQuick("tester seed"))
+	p := start(t, fillQuick("tester seed"))
 	for n := range fillIssues {
 		project := uniqueProjectKey(t, "FIL")
 		p.createProject(t, project, fmt.Sprintf("The fill %d", n))
@@ -824,5 +829,94 @@ func TestTesterRollbackInAPausedFill(t *testing.T) {
 	t.Logf("RUN 2a AT THE END: %d deadlocks in all, fill ended %t", found, ended)
 	if refused > 0 || slow > 0 || found > 0 || !ended {
 		t.Errorf("FAULT run 2a: refused %d, slow %d, deadlocks %d, ended %t", refused, slow, found, ended)
+	}
+}
+
+// TestTesterMigrationLandsInARunningFill rolls this tree out over an earlier release whose key fill runs.
+func TestTesterMigrationLandsInARunningFill(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"agreements", "decision_keeps"} {
+		t.Run(step, func(t *testing.T) { rollOutInARunningFill(t, step) })
+	}
+}
+
+func rollOutInARunningFill(t *testing.T, step string) {
+	t.Helper()
+	b := unmigratedPair(t, openReleaseBeforeBuild(t))
+	dispatchSlots.reserve(t, 3)
+	w := newFillWorldOn(t, b, b.startPrevious)
+	bulk := w.bulk(t, 5000, 100, 5000)
+	deadlocks := fillRead[int64](t, w, agreementDeadlocks)
+	older := b.startPrevious(t, fillQuick("tester older"))
+	logs := map[string]*dispatchProcess{"the earlier release": older}
+	always := func(*dispatchProcess) bool { return true }
+	stands := func() string {
+		return fillRead[string](t, w, `select coalesce(string_agg(format('%s: started %s, done %s, block %s, filled %s', table_name, started_at is not null, done_at is not null, next_block, filled), '; ' order by table_name), 'no row')
+			from key_fills where table_name in ('agreements', 'decision_keeps')`)
+	}
+	refused, slow := 0, 0
+	phase := func(name string, began time.Time) {
+		r, s := w.report(t, name, began, time.Now())
+		refused, slow = refused+r, slow+s
+	}
+
+	began := time.Now()
+	load := w.start(t, "client", always, older)
+	time.Sleep(time.Second)
+	w.exec(t, `update key_fill_control set duty = 0.5, wal_bytes_per_second = 8388608, paused = false`)
+	for deadline := time.Now().Add(10 * time.Minute); fillRead[int](t, w, `select count(*)::int from key_fills where table_name = $1 and started_at is not null and next_block > 0 and done_at is null`, step) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the fill never stood in %s: %s; %s", step, stands(), w.fillState(t))
+		}
+	}
+	w.exec(t, `update key_fill_control set duty = 0.02, wal_bytes_per_second = 262144`)
+	t.Logf("%s: the migration starts; %s", time.Now().Format("15:04:05.000"), stands())
+	page := lanePage(t)
+	migration := time.Now()
+	run := startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil)
+	requireLaneMigrate(t, b.database, page, run)
+	t.Logf("%s: the migration is done after %s; %s; %s", time.Now().Format("15:04:05.000"), time.Since(migration).Round(time.Millisecond), stands(), w.fillState(t))
+	if done := fillRead[bool](t, w, `select coalesce(bool_and(done_at is not null), false) from key_fills where table_name = 'decision_keeps'`); !done {
+		t.Errorf("FAULT: the migration left the step of decision_keeps open: %s", stands())
+	}
+	time.Sleep(5 * time.Second)
+	load.end()
+	phase("RUN 3 "+step+", the earlier release alone, before, during and after the migration", began)
+	w.report(t, "RUN 3 "+step+", during the migration alone", migration, time.Now().Add(-5*time.Second))
+
+	newer := b.startCurrent(t, fillQuick("tester newer"))
+	logs["this tree"] = newer
+	began = time.Now()
+	load = w.start(t, "both", always, older, newer)
+	time.Sleep(20 * time.Second)
+	load.end()
+	phase("RUN 3 "+step+", both releases", began)
+	w.checkEnd(t, "with both releases up", bulk, older, newer)
+	t.Logf("both releases up: %s; %s", stands(), w.fillState(t))
+	open := fillRead[int](t, w, fillOpenSteps)
+
+	began = time.Now()
+	load = w.start(t, "alone", always, newer)
+	stop(t, older)
+	t.Logf("%s: the earlier release stopped with %d steps of the fill open", time.Now().Format("15:04:05.000"), open)
+	w.exec(t, `update key_fill_control set duty = 0.5, wal_bytes_per_second = 8388608`)
+	ended := w.awaitFill(t, 15*time.Minute)
+	t.Logf("this tree ended the fill: %t, after %s; %s; %s", ended, time.Since(began).Round(time.Second), stands(), w.fillState(t))
+	time.Sleep(5 * time.Second)
+	load.end()
+	phase("RUN 3 "+step+", this tree alone", began)
+	w.checkEnd(t, "at the end", bulk, newer)
+	w.logKeyless(t, "at the end")
+	if wrong := fillRead[int](t, w, `select (select count(*) from agreements where project_key is null and owner is null)
+		+ (select count(*) from agreements g join artifacts a on a.id = g.artifact_id where g.project_key is distinct from a.project_key)
+		+ (select count(*) from agreements g join asks q on q.id = g.ask_id where g.project_key is distinct from split_part(q.issue_key, '-', 1))`); wrong != 0 {
+		t.Errorf("FAULT at the end: %d rows of agreements without keys, or with another project than their document or question", wrong)
+	}
+	stop(t, newer)
+	w.readLogs(t, logs)
+	found := w.deadlocksAfter(t) - deadlocks
+	t.Logf("RUN 3 %s RESULT: %d writes refused, %d writes over 3 s, %d deadlocks, %d steps open at the handover, fill ended %t", step, refused, slow, found, open, ended)
+	if refused > 0 || slow > 0 || found > 0 || !ended || open == 0 {
+		t.Errorf("FAULT run 3 %s: refused %d, slow %d, deadlocks %d, open at the handover %d, ended %t", step, refused, slow, found, open, ended)
 	}
 }
