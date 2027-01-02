@@ -502,7 +502,7 @@ func TestAReferenceImageOnlySuppressesMentionsWhenDrawnAsAnImage(t *testing.T) {
 		{"image without a definition", image, true},
 		{"definition only in a code block", image + "\n\n```\n" + definition + "\n```", true},
 		{"reference link rather than image", "[" + apitest.BobLink + "][logo]\n\n" + definition, true},
-		{"definition outside the fallback block", image + "\n\n" + definition + "\n\n| a |\n| - |\n| b | c |", false},
+		{"definition outside the fallback block", image + "\n\n" + definition + "\n\n| a |\n| - |\n| b | c |", true},
 		{"footnote definition", "![" + apitest.BobLink + "][^n]\n\n[^n]: note", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -8,7 +8,7 @@ load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # k
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 10
+_DOWN_FILE_PARTS = 20
 
 # keep
 _BY_SERVICE = {
