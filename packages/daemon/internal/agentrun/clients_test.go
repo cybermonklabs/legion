@@ -397,6 +397,28 @@ func TestAWarningOfTheProgramIsNoWordOfTheAgent(t *testing.T) {
 	})
 }
 
+func TestAWarningThatTheProgramRepeatsIsShownOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			turn.Warn("The model does not know Code Mode.")
+			if turn.Text() == "And again." {
+				turn.Warn("The disk is almost full.")
+			}
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		v := r.view("watch")
+		first := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted)
+		synctest.Wait()
+		second := r.turn("m-2", "And again.").next().(launcherwire.TurnStarted)
+		v.wants(`begins `+first.Turn+` for "m-1"`, "in: Do it.", "notice", "out: Done.", "ends "+first.Turn+" with end_turn",
+			`begins `+second.Turn+` for "m-2"`, "in: And again.", "notice", "out: Done.", "ends "+second.Turn+" with end_turn")
+	})
+}
+
 type namesNoPrompt struct{ agentrun.Program }
 
 func (p namesNoPrompt) Update(update acpclient.Update) agentrun.Signal {
