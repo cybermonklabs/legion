@@ -581,25 +581,25 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
 
 type KeptLine = Line & { readonly typedAt?: unknown };
 
-export function typedByNameless(at: number): Typed {
-  return { at, by: String(at) };
+export function namelessTab(key: string, at: number): string {
+  return `${key} ${at}`;
 }
 
-export function isNameless({ at, by }: Typed): boolean {
-  return by === String(at);
+export function isNameless({ key, typed }: Line): boolean {
+  return typed !== undefined && typed.by === namelessTab(key, typed.at);
 }
 
 function withTyped({ typedAt, ...line }: KeptLine): Line {
   if (typeof typedAt !== "number" || (line.typed?.at ?? Number.NEGATIVE_INFINITY) >= typedAt) {
     return line;
   }
-  return { ...line, typed: typedByNameless(typedAt) };
+  return { ...line, typed: { at: typedAt, by: namelessTab(line.key, typedAt) } };
 }
 
 function withTypedAt(line: Line): KeptLine {
   const { typed } = line;
   if (typed === undefined || typed.left === true) return line;
-  return { ...line, typed: isNameless(typed) ? undefined : typed, typedAt: typed.at };
+  return { ...line, typed: isNameless(line) ? undefined : typed, typedAt: typed.at };
 }
 
 export function keptText(lines: readonly Line[]): string {

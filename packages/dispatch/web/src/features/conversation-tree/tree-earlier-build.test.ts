@@ -2,8 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 
 import { tick } from "../../__tests__/fake-clock";
 import { keptLinesEntry } from "./kept-lines";
-import { KEY } from "./tree-fixtures";
+import { KEY, nodeId } from "./tree-fixtures";
 import { NEW_POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
+import { rowLine, storedRowId } from "./tree-lines";
 import {
   beginOf,
   crash,
@@ -79,6 +80,9 @@ const earlierTabCrashes = (reader: Tab, text: string) => {
 
 const ALL_WAITS_MS = NEW_POST_PAUSE_MS + 10_000;
 
+const SECOND_DRAFT =
+  "The second draft, which is so long that the name of its own tab finds no room either.";
+
 for (const kind of KINDS) {
   for (const opens of ["after the crash", "before the crash"] as const) {
     test(`the words typed over a saved ${kind} in a tab of the earlier build that crashed are saved by a tab that opened ${opens}, once the pause of a tab that still types is over`, () =>
@@ -144,6 +148,36 @@ for (const kind of KINDS) {
       }, kind)
     ));
 }
+
+test("words kept without room for the name of their tab are saved after that tab crashed, though another open tab typed in another row in the same moment", () =>
+  withFullStorage((fill) =>
+    onIssue(async (server, tab) => {
+      const other = nodeId(100);
+      server.rows.set(other, { kind: "ask", negative: "", revision: 1, text: OLD, was: [OLD] });
+      const [first, second, watcher] = [tab(), tab(), tab()];
+      const key = openSaved(first);
+      const row = server.tree().rows.get(storedRowId({ id: other, kind: "ask" }));
+      const line = row === undefined ? undefined : rowLine(row);
+      if (line === undefined) throw new Error("the tree holds no second question");
+      second.store.open(line);
+      first.type(key, "One.");
+      second.type(line.key, "Two.");
+      fill(5);
+      first.type(key, "The first draft.");
+      second.type(line.key, SECOND_DRAFT);
+      const kept = keptNow();
+      expect(kept.map(({ text }) => text).sort()).toEqual(["The first draft.", SECOND_DRAFT]);
+      expect(new Set(kept.map(({ typedAt }) => typedAt)).size).toBe(1);
+      expect(kept.filter((each) => "typed" in each)).toEqual([]);
+      watcher.hear();
+      watcher.read();
+      crash(first);
+      await tick(ALL_WAITS_MS);
+      expect(server.rows.get(SAVED)?.text).toBe("The first draft.");
+      expect(server.rows.get(other)?.text).toBe(OLD);
+      expect(second.page.current.live).toBe(line.key);
+    }, "question")
+  ));
 
 test("a post begun in a tab of the earlier build that crashed stays as a draft", () =>
   onIssue(async (server, tab) => {

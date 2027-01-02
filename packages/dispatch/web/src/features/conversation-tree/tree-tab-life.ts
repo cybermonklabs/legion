@@ -1,4 +1,4 @@
-import { type Line, type Typed, typedByNameless } from "./tree-lines";
+import type { Line, Typed } from "./tree-lines";
 
 export const WATCHER_MARGIN_MS = 3_000;
 export const WATCHER_SPREAD_MS = 3_000;
@@ -11,7 +11,7 @@ export interface TabLife {
   readonly isWatched: (line: Line) => boolean;
   readonly heldBy: (line: Line) => string | undefined;
   readonly awaitGone: (by: string) => void;
-  readonly holdNameless: (times: ReadonlySet<number>) => void;
+  readonly holdNameless: (names: ReadonlySet<string>) => void;
   readonly end: () => void;
 }
 
@@ -33,17 +33,17 @@ export function tabLife(onGone: (by: string) => void): TabLife {
   hold(tab, life.promise);
   const gone = new Set<string>();
   const asking = new Set<string>();
-  const nameless = new Map<number, () => void>();
-  const holdNameless = (times: ReadonlySet<number>) => {
-    for (const at of times) {
-      if (nameless.has(at)) continue;
+  const nameless = new Map<string, () => void>();
+  const holdNameless = (names: ReadonlySet<string>) => {
+    for (const name of names) {
+      if (nameless.has(name)) continue;
       const { promise, resolve } = Promise.withResolvers<void>();
-      nameless.set(at, resolve);
-      hold(typedByNameless(at).by, promise);
+      nameless.set(name, resolve);
+      hold(name, promise);
     }
-    for (const [at, release] of nameless) {
-      if (times.has(at)) continue;
-      nameless.delete(at);
+    for (const [name, release] of nameless) {
+      if (names.has(name)) continue;
+      nameless.delete(name);
       release();
     }
   };

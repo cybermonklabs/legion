@@ -49,6 +49,7 @@ import {
   type LineKind,
   type LineWords,
   linesOfKept,
+  namelessTab,
   needsFailsWhen,
   onlyAKind,
   onlyClashes,
@@ -64,7 +65,6 @@ import {
   storedAddress,
   storedFrom,
   storedRowId,
-  typedByNameless,
   underAddress,
   unsaved,
   withOpened,
@@ -417,7 +417,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const { key, stored, typed } = line;
     const holder = heldBy(line);
     if (typed === undefined || holder === undefined) return;
-    const waitMs = isNameless(typed) ? typed.at + NEW_POST_PAUSE_MS - Date.now() : 0;
+    const waitMs = isNameless(line) ? typed.at + NEW_POST_PAUSE_MS - Date.now() : 0;
     if (waitMs <= 0) awaitGone(holder);
     else if (stored !== undefined) startPause(key, waitMs);
   };
@@ -449,8 +449,9 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (isAsKnown(line) && own !== undefined) return own;
       const before = known.get(line.key);
       if (before === undefined || sameWords(line, before) || !unsaved(line)) return line;
+      const at = Date.now();
       return isSameMark(line.typed, before.typed)
-        ? { ...line, typed: typedByNameless(Date.now()) }
+        ? { ...line, typed: { at, by: namelessTab(line.key, at) } }
         : line;
     });
     tookFromOthers(kept);
@@ -492,7 +493,7 @@ function createStore(login: string, issueKey: string): HeldStore {
         else window.localStorage.setItem(entry, text);
         written = text;
         const own = text === raw ? [] : kept.filter(({ typed }) => typed?.by === tab);
-        holdNameless(new Set(own.map(({ typed }) => typed?.at ?? 0)));
+        holdNameless(new Set(own.map(({ key, typed }) => namelessTab(key, typed?.at ?? 0))));
         return;
       } catch {}
     }
