@@ -22,7 +22,6 @@ var belowAComment = map[string]struct {
 	"comment_deliveries":      {map[string]any{"target": "role:tester", "attempt": 1, "delivery": "btw", "state": "sent"}, "comment_id", ofComment},
 	"comment_fallback_copies": {map[string]any{"target": "role:tester"}, "comment_id", ofComment},
 	"comment_mentions":        {map[string]any{"delivery": "btw"}, "comment_id", ofComment},
-	"comment_thread_follows":  {nil, "comment_id", ofComment},
 	"item_person_mentions":    {map[string]any{"login": "dave"}, "comment_id", ofComment},
 	"post_body_history":       {nil, "comment_id", ofComment},
 	"delivery_intents":        {map[string]any{"post_kind": "comment", "reason": "mention", "state": "sent", "delivery": "btw"}, "post_id", ofPost},

@@ -276,7 +276,7 @@ tool_harness_test(
     services = ["postgres_dispatch_client"],
     shard_count = 1,
     tags = [
-        "cpu:4",
+        "exclusive",
         "requires-docker",
         "x86_64",
     ],
