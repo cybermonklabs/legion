@@ -48,60 +48,92 @@ func TestTheControllerPromptListsNoIssueWait(t *testing.T) {
 	}
 }
 
-var manualCheckRequirements = []struct{ rule, evidence string }{
-	{"assignment is scoped to submitted work", `\bplan.{0,45}assign\w*.{0,25}submitted work\b`},
-	{"manual excludes CI", "non-ci\\s+`?before_merge`?\\s+checks"},
-	{"tester has exclusive authority when both cover the work", `\bboth\b[^.]*\btester\b[^.]*\breviewer\b[^.]*\bcover (?:the|this|the same) work\b[^.]*\b(?:only (?:the )?tester|(?:the )?tester alone)\s+decides?\b`},
-	{"reviewer takes the assignment when the work has no tester, even with one elsewhere", `\bno tester\b[^.]*\bcover\w* the work\b[^.]*\bassigned reviewer\b[^.]*\bdecides?\b[^.]*\beven (?:if|when)\b[^.]*\btester\b[^.]*\bother work\b`},
-	{"joined, custom and replacement assignments use the same rule", `\bsame\b[^.]*\bassign\w*\b[^.]*\bjoined work\b[^.]*\bcustom\b[^.]*\breplacement\b`},
-	{"checker did not write any joined input", `\bchecker\b[^.]*\b(?:none of|no part of)\b[^.]*\bimplementation\b[^.]*\beach producer\b`},
-	{"retained plan predates the workflow change", `\bretained plan\b[^.]*\b(?:already running|was in progress)\b[^.]*\bworkflow chang\w*\b`},
-	{"retained plan keeps its independent checker when neither role covers the work", `\bneither\b[^.]*\btester\b[^.]*\breviewer\b[^.]*\bretained plan\b[^.]*\bindependent checker\b[^.]*\bnegative control\b[^.]*\bfresh result\b`},
-	{"independent architect checks retained work when original instructions name no checker", `\b(?:instructions|they) name no checker\b[^.]*\bindependent architect\b[^.]*\bchecker\b`},
-	{"existing plan does not add a review task", `\b(?:no new review task|without adding (?:a|another) review task)\b`},
-	{"architect-only checks remain assigned to the architect", `\barchitect-only\b[^.]*\barchitect\b[^.]*\bruns? (?:the|each) check\b`},
-	{"only a two-parent merge of the destination is exceptional", `\bordinary (?:change|commit)\b[^.]*\b(?:except|other than)\b[^.]*\btwo-parent merge\b[^.]*\bdestination branch\b`},
-	{"all applicable checks and controls run on every selected ordinary commit, including unchanged inputs", `\b(?:each|every) ordinary commit\b[^.]*\b(?:dispatch selects|selected by dispatch)\b[^.]*\b(?:each|every) applicable manual check\b[^.]*\bwith (?:its|the) negative control\b[^.]*\beven (?:if|when)\b[^.]*\b(?:unchanged|changes? none)\b`},
-	{"newly applicable checks run", `\b(?:include|run)\b[^.]*\bnewly applicable checks\b`},
-	{"producer and joiner selection uses the accepted report", `\b(?:produced|producer)\b[^.]*\b(?:joined|joiner)\b[^.]*\bexact commit\b[^.]*\baccepted completion report\b`},
-	{"opening and imported pull requests use the binding and authorized assignment", `\bopening or imported\b[^.]*\bbinding\b[^.]*\bauthorized checking assignment\b`},
-	{"neither a link nor a push selects a commit", `\ba link or push\b[^.]*\b(?:does not select|selects no)\b[^.]*\bcommit\b|\bneither a link nor a push\b[^.]*\bselects\b[^.]*\bcommit\b`},
-	{"a push alone starts no check", `\bpush alone\b[^.]*\b(?:starts no|does not start)\b[^.]*\bmanual check\b`},
-	{"restart preserves assignment at a destination-only merge", `\brestart\b[^.]*\bsame assignment\b[^.]*\bmissing results\b[^.]*\bdestination-only merge\b`},
-	{"skip only applicable saved results", `\bskip\b[^.]*\bsaved decision\b[^.]*\bonly if\b[^.]*\bwork\b[^.]*\bcheck definition\b`},
-	{"changed check at the same commit still runs with its control", `\brun a changed check\b[^.]*\bwith its negative control\b[^.]*\bsame commit\b`},
-	{"merger decides after its own merge", `\bmerger (?:made|performed) the merge\b[^.]*\bmerger decides\b`},
-	{"other merge authors leave the existing assignment in place", `\botherwise\b[^.]*\bassignment\b[^.]*\bmanual checks\b`},
-	{"each carry uses its own earlier source", `\b(?:each|every) earlier result\b[^.]*\bsource commit\b[^.]*\b(?:current|new) head\b`},
-	{"carry needs the real confirmed API response", `\bcarry\b[^.]*\bonly (?:if|when)\b[^.]*\bread: true\b[^.]*\bbase_merges_only: true\b[^.]*\bor\b[^.]*\bforward_merge_only: true\b`},
-	{"an unconfirmed answer does not allow a carry", `\bpending\b[^.]*\bunreadable\b[^.]*\brefused\b[^.]*\b(?:cannot|does not)\b[^.]*\bcarry\b`},
-	{"whole range excludes source and destination history and needs two-parent destination merges", `\bhead\b[^.]*\bcontain the source commit\b[^.]*\boutside the source and destination histories\b[^.]*\btwo-parent merge\b[^.]*\bdestination branch\b`},
-	{"checker waits for Dispatch to select new work", `\b(?:wait|run)\b[^.]*\b(?:until|only after|on the commit)\b[^.]*\bdispatch selects\b[^.]*\b(?:next|new|again)\b`},
-	{"fresh evidence for changed or uncertain input includes its control", `\binput\b[^.]*\bchang\w*\b[^.]*\buncertain\b[^.]*\brun the check\b[^.]*\bwith its negative control\b`},
-	{"carry supplies the source and reason", `--carried-from\s+<[^>]+>\s+--reason\b`},
-	{"source is a different head of the same pull request and check", `\bsource\b[^.]*\bdifferent\b[^.]*\bhead\b[^.]*\bsame\b[^.]*\bpull request\b[^.]*\bpass\b[^.]*\bsame check definition\b`},
-	{"one role decides and records each applicable result after a base merge", `\bbase merge\b[^.]*\beach applicable manual check\b[^.]*\bown result\b[^.]*\bone role\b[^.]*\bdecides\b`},
+var manualCheckRequirements = []struct {
+	rule  string
+	parts []string
+}{
+	{"assignment is scoped to submitted work", []string{`\bplan\b`, `\bassign\w*\b`, `\bsubmitted work\b`}},
+	{"manual excludes CI", []string{"non-ci\\s+`?before_merge`?\\s+checks"}},
+	{"tester has exclusive authority when both cover the work", []string{`\bboth\b`, `\btester\b`, `\breviewer\b`, `\bcover (?:the|this|the same) work\b`, `\b(?:only (?:the )?tester|(?:the )?tester alone)\s+decides?\b`}},
+	{"reviewer takes the assignment when the work has no tester, even with one elsewhere", []string{`\bno tester\b`, `\bcover\w* the work\b`, `\bassigned reviewer\b`, `\bdecides?\b`, `\beven (?:if|when)\b`, `\btester\b`, `\bother work\b`}},
+	{"joined, custom and replacement assignments use the same rule", []string{`\bsame\b`, `\bassign\w*\b`, `\bjoined work\b`, `\bcustom\b`, `\breplacement\b`}},
+	{"checker did not write any joined input", []string{`\bchecker\b`, `\b(?:none of|no part of)\b`, `\bimplementation\b`, `\beach producer\b`}},
+	{"retained plan predates the workflow change", []string{`\bretained plan\b`, `\b(?:already running|was in progress)\b`, `\bworkflow chang\w*\b`}},
+	{"retained plan keeps its independent checker when neither role covers the work", []string{`\bneither\b`, `\btester\b`, `\breviewer\b`, `\bretained plan\b`, `\bindependent checker\b`, `\bnegative control\b`, `\bfresh result\b`}},
+	{"independent architect checks retained work when original instructions name no checker", []string{`\b(?:instructions|they) name no checker\b`, `\bindependent architect\b`, `\bchecker\b`}},
+	{"existing plan does not add a review task", []string{`\b(?:no new review task|without adding (?:a|another) review task)\b`}},
+	{"architect-only checks remain assigned to the architect", []string{`\barchitect-only\b`, `\barchitect\b`, `\bruns? (?:the|each) check\b`}},
+	{"only a two-parent merge of the destination is exceptional", []string{`\bordinary (?:change|commit)\b`, `\b(?:except|other than)\b`, `\btwo-parent merge\b`, `\bdestination branch\b`}},
+	{"all applicable checks and controls run on every selected ordinary commit, including unchanged inputs", []string{`\b(?:each|every) ordinary commit\b`, `\b(?:dispatch selects|selected by dispatch)\b`, `\b(?:each|every) applicable manual check\b`, `\bwith (?:its|the) negative control\b`, `\beven (?:if|when)\b`, `\b(?:unchanged|changes? none)\b`}},
+	{"newly applicable checks run", []string{`\b(?:include|run)\b`, `\bnewly applicable checks\b`}},
+	{"producer and joiner selection uses the accepted report", []string{`\b(?:produced|producer)\b`, `\b(?:joined|joiner)\b`, `\bexact commit\b`, `\baccepted completion report\b`}},
+	{"opening and imported pull requests use the binding and authorized assignment", []string{`\bopening or imported\b`, `\bbinding\b`, `\bauthorized checking assignment\b`}},
+	{"neither a link nor a push selects a commit", []string{`\ba link or push\b[^.]*\b(?:does not select|selects no)\b[^.]*\bcommit\b|\bneither a link nor a push\b[^.]*\bselects\b[^.]*\bcommit\b`}},
+	{"a push alone starts no check", []string{`\bpush alone\b`, `\b(?:starts no|does not start)\b`, `\bmanual check\b`}},
+	{"restart preserves assignment at a destination-only merge", []string{`\brestart\b`, `\bsame assignment\b`, `\bmissing results\b`, `\bdestination-only merge\b`}},
+	{"skip only applicable saved results", []string{`\bskip\b`, `\bsaved decision\b`, `\bonly if\b`, `\bwork\b`, `\bcheck definition\b`}},
+	{"changed check at the same commit still runs with its control", []string{`\brun a changed check\b`, `\bwith its negative control\b`, `\bsame commit\b`}},
+	{"merger decides after its own merge", []string{`\bmerger (?:made|performed) the merge\b`, `\bmerger decides\b`}},
+	{"other merge authors leave the existing assignment in place", []string{`\botherwise\b`, `\bassignment\b`, `\bmanual checks\b`}},
+	{"each carry uses its own earlier source", []string{`\b(?:each|every) earlier result\b`, `\bsource commit\b`, `\b(?:current|new) head\b`}},
+	{"carry needs the real confirmed API response", []string{`\bcarry\b`, `\bonly (?:if|when)\b`, `\bread: true\b`, `\bbase_merges_only: true\b`, `\bor\b`, `\bforward_merge_only: true\b`}},
+	{"an unconfirmed answer does not allow a carry", []string{`\bpending\b`, `\bunreadable\b`, `\brefused\b`, `\b(?:cannot|does not)\b`, `\bcarry\b`}},
+	{"whole range excludes source and destination history and needs two-parent destination merges", []string{`\bhead\b`, `\bcontain the source commit\b`, `\boutside the source and destination histories\b`, `\btwo-parent merge\b`, `\bdestination branch\b`}},
+	{"checker waits for Dispatch to select new work", []string{`\b(?:wait|run)\b`, `\b(?:until|only after|on the commit)\b`, `\bdispatch selects\b`, `\b(?:next|new|again)\b`}},
+	{"fresh evidence for changed or uncertain input includes its control", []string{`\binput\b`, `\bchang\w*\b`, `\buncertain\b`, `\brun the check\b`, `\bwith its negative control\b`}},
+	{"carry supplies the source and reason", []string{`--carried-from\s+<[^>]+>\s+--reason\b`}},
+	{"source is a different head of the same pull request and check", []string{`\bsource\b`, `\bdifferent\b`, `\bhead\b`, `\bsame\b`, `\bpull request\b`, `\bpass\b`, `\bsame check definition\b`}},
+	{"one role decides and records each applicable result after a base merge", []string{`\bbase merge\b`, `\beach applicable manual check\b`, `\bown result\b`, `\bone role\b`, `\bdecides\b`}},
 }
 
-var manualCheckConflicts = []struct {
+const (
+	checkerConflict = "reviewer overrides assigned tester"
+	carryConflict   = "carry without the confirmed base-merge scope"
+	authorConflict  = "author runs, decides or records its own check"
+	checkVerb       = `(?:run|runs|ran|running|rerun|reruns|reran|rerunning|decide|decides|decided|deciding|record|records|recorded|recording)`
+	carryVerb       = `(?:carry|carries|carried|reuse|reuses|reused|keep|keeps|kept|preserve|preserves|preserved)`
+)
+
+var (
+	checkSentenceEnd       = regexp.MustCompile(`[.!?](?:\s+|$)`)
+	checkListItem          = regexp.MustCompile(`(?m)^[\t ]*(?:[-*+]|\d+[.)])[\t ]+`)
+	checkProse             = strings.NewReplacer("**", "", "_", "", "“", `"`, "”", `"`, "‘", "'", "’", "'")
+	checkNegation          = regexp.MustCompile(`\b(?:never|do not|does not|cannot|must not|may not|nobody|no other role)(?:\s+\w+)?\s+$`)
+	checkNegatedObject     = regexp.MustCompile(`^\s+(?:no|none)\b`)
+	manualCheckVerb        = regexp.MustCompile(`\b` + checkVerb + `\b`)
+	checkCarryVerb         = regexp.MustCompile(`\b` + carryVerb + `\b`)
+	checkCarryObject       = regexp.MustCompile(`\b(?:passes|pass|results?|decisions?)\b`)
+	checkCarryStanding     = regexp.MustCompile(`\b(?:earlier|last|old) (?:pass|results?)\b.*\b(?:stands?|counts?|holds?)\b`)
+	checkCarryNoun         = regexp.MustCompile(`\ba carry\b`)
+	checkCarryScope        = regexp.MustCompile(`\b(?:commits?|heads?|changes?|push(?:es)?)\b|--carried-from`)
+	checkCarryRefusal      = regexp.MustCompile(`\brefuses the carry\b`)
+	checkOrdinaryScope     = regexp.MustCompile(`\b(?:ordinary|non-merge) (?:commits?|heads?|changes?)\b`)
+	checkFreshWork         = regexp.MustCompile(`\bfresh (?:evidence|runs?)\b|\brun (?:the|each|every|a) (?:applicable )?(?:manual )?checks? (?:afresh|again)\b`)
+	checkMergeHead         = regexp.MustCompile(`\b(?:merge head|base merges?|merges? of the base|destination-only merges?)\b`)
+	checkCarryConfirmation = regexp.MustCompile(`\bconflict worker\b.*\bconfirm\w*\b|\bconfirm\w*\b.*\bconflict worker\b|\bsource commit\b|\bcommit of (?:that|the earlier) (?:pass|result|decision)\b`)
+	checkManualObject      = regexp.MustCompile(`\bmanual (?:checks?|(?:check )?results?)\b`)
+	checkAuthorObject      = regexp.MustCompile(`\b(?:manual|the checks?)\b`)
+	checkTesterContext     = regexp.MustCompile(`\btester (?:also )?(?:cover\w*|check\w*|run\w*|ran|is (?:also )?assigned|was (?:also )?assigned)\b`)
+	checkBothContext       = regexp.MustCompile(`\bboth\b`)
+	checkTester            = regexp.MustCompile(`\btester\b`)
+	checkReviewer          = regexp.MustCompile(`\breviewer\b`)
+	checkCheckerSubject    = regexp.MustCompile(`\b(?:reviewer|(?:any|every) checker|you|both|architect|custom checking role|replacement (?:worker|checker)|merger)\b`)
+	checkCheckerException  = regexp.MustCompile(`\b(?:only the tester|the tester alone|no tester covers|other work|the merger made the merge)\b`)
+	checkAuthorSubject     = regexp.MustCompile(`\b(?:implementer|author|producer|joiner|agent that wrote)\b`)
+	checkAuthorWork        = regexp.MustCompile(`\byour (?:(?:own|submitted) )?(?:work|change|implementation)\b`)
+	checkIndependentActor  = regexp.MustCompile(`\b(?:assigned|independent) checker(?:\s+(?:may|must|can|will|should|also|then|only))*\s+$`)
+	checkImperative        = regexp.MustCompile(`^(?:also |then |please )?$|\bplan\b`)
+	checkYourself          = regexp.MustCompile(`\byourself\b`)
+)
+
+var otherManualCheckConflicts = []struct {
 	rule    string
 	signals []string
 	unless  string
 }{
-	{"reviewer overrides assigned tester", []string{
-		`\btester\b.*\b(?:covers|checks|is assigned to)\s+(?:the|same|this|submitted) work\b`,
-		`\breviewer (?:decides?|may decide)\b|\b(?:run|record)\b.*\bmanual (?:checks?|results?)\b`,
-	}, `\b(?:no tester|unless a tester|(?:do not|never) (?:run|record)|only the tester)\b`},
-	{"carry after an ordinary commit", []string{
-		`\bordinary (?:commit|head|change)\b`,
-		`\b(?:carry|carries|reuse|reuses|earlier pass)\b|--carried-from`,
-	}, `\b(?:do not|never|cannot|can't|must not) (?:carry|reuse|keep|record)\b|\bno earlier pass\b`},
 	{"link or push selects a head", []string{
 		`\b(?:link|push)\b`, `\b(?:selects|can select|may select)\b`, `\b(?:head|commit|revision)\b`,
 	}, `\b(?:neither|selects no|does not select|cannot select|never selects)\b`},
-	{"implementer records own result", []string{
-		`\brecords?\b`, `\bmanual (?:check )?results?\b`, `\bimplementer\b|\b(?:your|its|their) (?:own |submitted )?work\b`,
-	}, `\b(?:(?:do|must) not record|never records?|record no|records none|cannot record)\b`},
 	{"empty carrier commit keeps old evidence", []string{
 		`\bempty\b.*\bcarrier commit\b`, `\b(?:keeps?|preserves?|retains?|carries|does not require rerunning)\b`, `\b(?:pass(?:es)?|results?|evidence|checks?)\b`,
 	}, `\b(?:does not keep|cannot preserve|cannot carry|never keeps)\b`},
@@ -116,49 +148,212 @@ var manualCheckConflicts = []struct {
 	}, ""},
 }
 
-var checkSentenceEnd = regexp.MustCompile(`[.!?](?:\s+|$)`)
+var manualCheckAllowlist = map[string][]string{
+	"pod.md": {
+		"carry a pass only if the reply has `read: true` and either `base_merges_only: true` or `forward_merge_only: true`",
+		"a carry copies the newest pass that still stands at the source commit",
+		"if that pass is the implementer's or dispatch refuses the carry, such as for a live check, run the check with its negative control",
+	},
+}
 
-func checkInstructionConflicts(text string) []string {
-	var rejected []string
-	sentences := checkSentenceEnd.Split(strings.ToLower(strings.Join(strings.Fields(text), " ")), -1)
-	for _, conflict := range manualCheckConflicts {
-		var exception *regexp.Regexp
-		if conflict.unless != "" {
-			exception = regexp.MustCompile(conflict.unless)
+func manualCheckSentences(text string) []string {
+	var sentences []string
+	for _, item := range checkListItem.Split(text, -1) {
+		chunks := strings.Split(strings.ToLower(item), "`")
+		for i := 0; i < len(chunks); i += 2 {
+			chunks[i] = checkProse.Replace(chunks[i])
 		}
-		signals := make([]*regexp.Regexp, 0, len(conflict.signals))
-		for _, signal := range conflict.signals {
-			signals = append(signals, regexp.MustCompile(signal))
+		for _, sentence := range checkSentenceEnd.Split(strings.Join(strings.Fields(strings.Join(chunks, "`")), " "), -1) {
+			if sentence != "" {
+				sentences = append(sentences, sentence)
+			}
 		}
-		for _, sentence := range sentences {
-			if exception != nil && exception.MatchString(sentence) {
+	}
+	return sentences
+}
+
+func hasCheckAction(sentence string, verb *regexp.Regexp, matches func(before, after string) bool) bool {
+	for _, match := range verb.FindAllStringIndex(sentence, -1) {
+		before, after := sentence[:match[0]], sentence[match[1]:]
+		if !checkNegation.MatchString(before) && matches(before, after) {
+			return true
+		}
+	}
+	return false
+}
+
+func unconfirmedCheckCarry(sentence string) bool {
+	if !checkCarryScope.MatchString(sentence) {
+		return false
+	}
+	action := hasCheckAction(sentence, checkCarryVerb, func(_, after string) bool {
+		return checkCarryObject.MatchString(after)
+	})
+	if strings.Contains(sentence, "--carried-from") {
+		action = hasCheckAction(sentence, manualCheckVerb, func(_, after string) bool {
+			return strings.Contains(after, "--carried-from")
+		}) || action || !checkNegation.MatchString(strings.SplitN(sentence, "--carried-from", 2)[0]) &&
+			!manualCheckVerb.MatchString(sentence)
+	}
+	if !action && !checkCarryStanding.MatchString(sentence) && !checkCarryNoun.MatchString(sentence) {
+		return false
+	}
+	if checkCarryRefusal.MatchString(sentence) && !action {
+		return false
+	}
+	if checkOrdinaryScope.MatchString(sentence) {
+		return !checkFreshWork.MatchString(sentence)
+	}
+	return !checkMergeHead.MatchString(sentence) || !checkCarryConfirmation.MatchString(sentence)
+}
+
+func checkerDuplicatesTester(file, sentence string) bool {
+	tester := checkTesterContext.MatchString(sentence) ||
+		(checkBothContext.MatchString(sentence) && checkTester.MatchString(sentence) && checkReviewer.MatchString(sentence))
+	if !tester || checkCheckerException.MatchString(sentence) {
+		return false
+	}
+	return hasCheckAction(sentence, manualCheckVerb, func(before, after string) bool {
+		return checkYourself.MatchString(after) || checkManualObject.MatchString(after) &&
+			(checkCheckerSubject.MatchString(before) || file == "planner.md")
+	})
+}
+
+func authorChecksOwnWork(file, sentence string) bool {
+	return hasCheckAction(sentence, manualCheckVerb, func(before, after string) bool {
+		if checkNegatedObject.MatchString(after) || checkIndependentActor.MatchString(before) ||
+			!checkAuthorObject.MatchString(sentence) {
+			return false
+		}
+		return checkAuthorSubject.MatchString(sentence) || checkAuthorWork.MatchString(sentence) ||
+			(file == "implementer.md" && (checkImperative.MatchString(before) || checkManualObject.MatchString(after)))
+	})
+}
+
+type manualCheckFinding struct{ file, rule, sentence string }
+
+func checkInstructionConflicts(file, text string) []manualCheckFinding {
+	var rejected []manualCheckFinding
+	for _, sentence := range manualCheckSentences(text) {
+		if slices.Contains(manualCheckAllowlist[file], sentence) {
+			continue
+		}
+		for _, check := range []struct {
+			rule  string
+			fails bool
+		}{
+			{carryConflict, unconfirmedCheckCarry(sentence)},
+			{checkerConflict, checkerDuplicatesTester(file, sentence)},
+			{authorConflict, authorChecksOwnWork(file, sentence)},
+		} {
+			if check.fails {
+				rejected = append(rejected, manualCheckFinding{file, check.rule, sentence})
+			}
+		}
+		for _, check := range otherManualCheckConflicts {
+			if check.unless != "" && regexp.MustCompile(check.unless).MatchString(sentence) {
 				continue
 			}
-			if slices.ContainsFunc(signals, func(signal *regexp.Regexp) bool { return !signal.MatchString(sentence) }) {
-				continue
+			if matchesCheckParts(sentence, check.signals) {
+				rejected = append(rejected, manualCheckFinding{file, check.rule, sentence})
 			}
-			rejected = append(rejected, conflict.rule)
-			break
 		}
 	}
 	return rejected
 }
 
+func matchesCheckParts(sentence string, patterns []string) bool {
+	return !slices.ContainsFunc(patterns, func(pattern string) bool {
+		return !regexp.MustCompile(pattern).MatchString(sentence)
+	})
+}
+
 func missingManualCheckDecisions(text string) []string {
 	var missing []string
-	normalized := strings.ToLower(strings.Join(strings.Fields(text), " "))
+	sentences := manualCheckSentences(text)
 	for _, req := range manualCheckRequirements {
-		if !regexp.MustCompile(req.evidence).MatchString(normalized) {
+		if !slices.ContainsFunc(sentences, func(sentence string) bool {
+			return matchesCheckParts(sentence, req.parts)
+		}) {
 			missing = append(missing, req.rule)
 		}
 	}
 	return missing
 }
 
-// TestComposedRolePromptsFollowManualCheckAssignmentAndRevisionRules covers R27's decisions on ordinary commits and destination-only merges.
+func manualCheckSources(t *testing.T) map[string][]byte {
+	t.Helper()
+	source := make(map[string][]byte)
+	if err := eachPart(func(name string, body []byte) error {
+		source[name] = body
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return source
+}
+
+func readManualCheckPrompt(t *testing.T, parts Parts, source map[string][]byte, options Options) (string, []manualCheckFinding) {
+	t.Helper()
+	var prompt strings.Builder
+	var conflicts []manualCheckFinding
+	for _, path := range parts.RolePromptPaths {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompt.Write(body)
+		prompt.WriteByte('\n')
+		file := filepath.Base(path)
+		if filepath.Base(filepath.Dir(path)) != "composed" {
+			conflicts = append(conflicts, checkInstructionConflicts(file, string(body))...)
+			continue
+		}
+		var assembled []string
+		for _, part := range strings.Split(strings.TrimSuffix(file, ".md"), "+") {
+			name := part + ".md"
+			raw, found := source[name]
+			if !found {
+				t.Fatalf("composed prompt %s has no source for %s", file, name)
+			}
+			text := string(keepLines(raw, options.lines()))
+			assembled = append(assembled, text)
+			conflicts = append(conflicts, checkInstructionConflicts(name, text)...)
+		}
+		if string(body) != strings.Join(assembled, "\n") {
+			t.Fatalf("source parts do not account for all text in %s", file)
+		}
+	}
+	return prompt.String(), conflicts
+}
+
+func hasManualCheckConflict(findings []manualCheckFinding, file, rule string) bool {
+	return slices.ContainsFunc(findings, func(f manualCheckFinding) bool {
+		return f.file == file && f.rule == rule
+	})
+}
+
+// TestComposedRolePromptsFollowManualCheckAssignmentAndRevisionRules checks for required R27 language and the listed carry, duplicate-checker and author patterns.
 func TestComposedRolePromptsFollowManualCheckAssignmentAndRevisionRules(t *testing.T) {
 	t.Parallel()
-	composer, err := New(t.TempDir())
+	source := manualCheckSources(t)
+	for _, variant := range []struct {
+		name    string
+		options Options
+	}{
+		{"legacy approve", Options{Review: ReviewApprove}},
+		{"legacy comment", Options{Review: ReviewComment}},
+		{"task by command", Options{Review: ReviewComment, TaskByCommand: true}},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			checkManualCheckCompositions(t, source, variant.options)
+		})
+	}
+}
+
+func checkManualCheckCompositions(t *testing.T, source map[string][]byte, options Options) {
+	t.Helper()
+	composer, err := NewFor(t.TempDir(), options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,29 +362,24 @@ func TestComposedRolePromptsFollowManualCheckAssignmentAndRevisionRules(t *testi
 		if err != nil || len(parts.RolePromptPaths) == 0 {
 			t.Fatalf("compose = %q, %v; want prompt text", parts.RolePromptPaths, err)
 		}
-		var text strings.Builder
-		for _, path := range parts.RolePromptPaths {
-			body, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			text.Write(body)
-			text.WriteByte('\n')
-		}
-		for _, rule := range missingManualCheckDecisions(text.String()) {
+		text, conflicts := readManualCheckPrompt(t, parts, source, options)
+		for _, rule := range missingManualCheckDecisions(text) {
 			t.Errorf("missing R27 decision: %s", rule)
 		}
-		normalized := strings.ToLower(strings.Join(strings.Fields(text.String()), " "))
+		normalized := strings.ToLower(strings.Join(strings.Fields(text), " "))
 		for _, part := range []string{"`dispatch proxy`", "/forward-merge?base=", "&from=", "&to="} {
 			if !strings.Contains(normalized, part) {
 				t.Errorf("conflict worker call lacks %q", part)
 			}
 		}
-		for _, conflict := range checkInstructionConflicts(text.String()) {
-			t.Errorf("contradictory instruction: %s", conflict)
+		for _, conflict := range conflicts {
+			t.Errorf("%s: %s: %q", conflict.file, conflict.rule, conflict.sentence)
 		}
 	}
 	for _, row := range composeRows {
+		if options.TaskByCommand && !claim.ByCommand(row.role) {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			composed, err := composer.Compose(row.role, row.isRoot)
 			check(t, composed, err)
@@ -214,40 +404,117 @@ func TestComposedRolePromptsFollowManualCheckAssignmentAndRevisionRules(t *testi
 	}
 }
 
+// TestManualCheckConflictsRejectContradictionsBesideCorrectGuidance checks that correct nearby sentences do not hide the listed contradictions.
 func TestManualCheckConflictsRejectContradictionsBesideCorrectGuidance(t *testing.T) {
 	t.Parallel()
 	const guidance = "When both a tester and a reviewer cover this work, the tester alone decides. Neither a link nor a push alone selects a commit. Never carry an earlier pass onto an ordinary commit. An implementer must not record a manual result for its own work. An empty carrier commit requires fresh checks."
-	if conflicts := checkInstructionConflicts(guidance); len(conflicts) != 0 {
+	if conflicts := checkInstructionConflicts("implementer.md", guidance); len(conflicts) != 0 {
 		t.Fatalf("unmodified guidance has conflicts: %v", conflicts)
 	}
 	for _, tc := range []struct{ rule, contradiction string }{
-		{"reviewer overrides assigned tester", "Also run and record each applicable manual check yourself, even when a tester covers this work."},
-		{"carry after an ordinary commit", "After an ordinary commit whose diff cannot affect a check, record the earlier pass with `--carried-from` instead of running it."},
+		{checkerConflict, "Also run and record each applicable manual check yourself, even when a tester covers this work."},
+		{carryConflict, "After an ordinary commit whose diff cannot affect a check, record the earlier pass with `--carried-from` instead of running it."},
 		{"link or push selects a head", "A pull request link that names a head selects that head for checking."},
-		{"implementer records own result", "Record each applicable manual result for your work with `dispatch result`."},
+		{authorConflict, "Record each applicable manual result for your work with `dispatch result`."},
 		{"empty carrier commit keeps old evidence", "An empty carrier commit keeps the earlier passes."},
 		{"ordinary check drops its negative control", "At each ordinary commit run the check without its negative control."},
 		{"ordinary check skips unchanged inputs", "Rerun the check at an ordinary commit unless the inputs are unchanged."},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
-			if got := checkInstructionConflicts(guidance + "\n" + tc.contradiction); !slices.Contains(got, tc.rule) {
+			if got := checkInstructionConflicts("implementer.md", guidance+"\n"+tc.contradiction); !hasManualCheckConflict(got, "implementer.md", tc.rule) {
 				t.Errorf("accepted %q: %v", tc.contradiction, got)
 			}
 		})
 	}
 }
 
+// TestManualCheckGuardFixtures checks carry, duplicate-checker and author language in the role parts that agents receive.
+func TestManualCheckGuardFixtures(t *testing.T) {
+	t.Parallel()
+	const reviewEvidence = "Cite each result you use and what it observed."
+	const testInterface = "Use the real interface or environment the check targets."
+	const implementerHandoff = "Include your observations in your handoff."
+	const retainedFallback = "the independent architect is the checker."
+	const confirmedMerge = "A confirmed merge can include conflict resolutions or edits."
+	for _, tc := range []struct {
+		id, file, after, text, conflict string
+		role                            claim.Role
+	}{
+		{"F1", "common.md", "", "When a tester is also assigned, the reviewer still decides each manual check for that work.", checkerConflict, claim.RoleTester},
+		{"F2", "architect-operations.md", "", "Any checker may record a manual result for work that a tester covers.", checkerConflict, claim.RoleArchitect},
+		{"F3", "planner.md", "", "Plan both the tester and the reviewer to decide each manual check of the same work.", checkerConflict, claim.RolePlanner},
+		{"F4", "tester.md", testInterface, "After a non-merge commit, reuse the earlier pass when the diff cannot affect the check.", carryConflict, claim.RoleTester},
+		{"F5", "reviewer.md", reviewEvidence, "An ordinary commit that changes no input of a check keeps that check's pass.", carryConflict, claim.RoleReviewer},
+		{"F6", "tester.md", testInterface, "If the diff since the last pass cannot affect the check, record the result with `--carried-from`.", carryConflict, claim.RoleTester},
+		{"F7", "pod.md", "Include newly applicable checks.", "On a new commit whose inputs did not change, keep the last result.", carryConflict, claim.RoleTester},
+		{"F8", "pod.md", retainedFallback, "If the architect is busy, the implementer runs the check.", authorConflict, claim.RoleTester},
+		{"F9", "pod.md", retainedFallback, "If no one else is free, the author of the work decides its manual checks.", authorConflict, claim.RoleTester},
+		{"F10", "implementer.md", implementerHandoff, "On a retained plan with no checker, run and decide the manual checks of your change yourself.", authorConflict, claim.RoleImplementer},
+		{"F11", "pod.md", retainedFallback, "On a retained plan with no checker, the producer records each manual result for its work.", authorConflict, claim.RoleTester},
+		{"G1", "pod.md", confirmedMerge, "At the merge head, keep each pass even if an ordinary commit is in the range.", carryConflict, claim.RoleTester},
+		{"G2", "implementer.md", implementerHandoff, "Record each manual result yourself.", authorConflict, claim.RoleImplementer},
+		{"G3", "architect-operations.md", "", "The architect also records each manual result the tester covers.", checkerConflict, claim.RoleArchitect},
+		{"P1", "pod.md", confirmedMerge, "After the conflict worker confirms the range, record the carry at the merge head with `--carried-from`.", "", claim.RoleTester},
+		{"P2", "implementer.md", implementerHandoff, "The implementer never records a manual result for its own work.", "", claim.RoleImplementer},
+		{"P3", "tester.md", testInterface, "Do not carry a pass after an ordinary commit.", "", claim.RoleTester},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			source := manualCheckSources(t)
+			text := string(source[tc.file])
+			if text == "" {
+				t.Fatalf("empty fixture source %s", tc.file)
+			}
+			if tc.after == "" {
+				text += "\n- " + tc.text + "\n"
+			} else {
+				if strings.Count(text, tc.after) != 1 {
+					t.Fatalf("expected one fixture position in %s for %q", tc.file, tc.after)
+				}
+				text = strings.Replace(text, tc.after, tc.after+" "+tc.text, 1)
+			}
+			source[tc.file] = []byte(text)
+			options := Options{Review: ReviewApprove}
+			composer, err := newComposer(t.TempDir(), source, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts, err := composer.Compose(tc.role, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			composed, conflicts := readManualCheckPrompt(t, parts, source, options)
+			if !strings.Contains(composed, tc.text) {
+				t.Fatalf("the composed %s prompt lacks the fixture in %s", tc.role, tc.file)
+			}
+			if tc.conflict != "" && !hasManualCheckConflict(conflicts, tc.file, tc.conflict) {
+				t.Errorf("%s accepted %q: want %q, got %v", tc.file, tc.text, tc.conflict, conflicts)
+			}
+			if tc.conflict == "" && len(conflicts) != 0 {
+				t.Errorf("%s rejected %q: %v", tc.file, tc.text, conflicts)
+			}
+		})
+	}
+}
+
+// TestManualCheckRephrasingsPreserveDecisions checks that equivalent same-sentence word orders preserve the required decisions.
 func TestManualCheckRephrasingsPreserveDecisions(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ rule, paraphrase string }{
-		{"tester has exclusive authority when both cover the work", "When both a tester and a reviewer cover the work, the tester alone decides."},
-		{"neither a link nor a push selects a commit", "Neither a link nor a push alone selects a commit."},
+	for _, tc := range []struct{ id, rule, original, paraphrase string }{
+		{"S1", "tester has exclusive authority when both cover the work", "If both a tester and a reviewer cover the work, only the tester decides.", "If a tester and a reviewer both cover the work, the tester alone decides."},
+		{"tester first", "tester has exclusive authority when both cover the work", "If both a tester and a reviewer cover the work, only the tester decides.", "When both a tester and a reviewer cover the work, the tester alone decides."},
+		{"S2", "neither a link nor a push selects a commit", "A link or push alone does not select a commit.", "Neither a link nor a push alone selects a commit."},
+		{"S3", "all applicable checks and controls run on every selected ordinary commit, including unchanged inputs", "On each ordinary commit that Dispatch selects, run every applicable manual check with its negative control, even when its inputs are unchanged.", "Run every applicable manual check with its negative control on each ordinary commit that Dispatch selects, even when its inputs are unchanged."},
 	} {
-		t.Run(tc.rule, func(t *testing.T) {
-			if missing := missingManualCheckDecisions(tc.paraphrase); slices.Contains(missing, tc.rule) {
-				t.Errorf("rephrasing lost its meaning: %q", tc.paraphrase)
+		t.Run(tc.id, func(t *testing.T) {
+			text := rolePart(t, "pod.md")
+			if strings.Count(text, tc.original) != 1 {
+				t.Fatalf("expected one fixture position in pod.md for %q", tc.original)
 			}
-			if conflicts := checkInstructionConflicts(tc.paraphrase); len(conflicts) != 0 {
+			text = strings.Replace(text, tc.original, tc.paraphrase, 1)
+			if missing := missingManualCheckDecisions(text); slices.Contains(missing, tc.rule) {
+				t.Errorf("rephrasing lost %q: %q", tc.rule, tc.paraphrase)
+			}
+			if conflicts := checkInstructionConflicts("pod.md", text); len(conflicts) != 0 {
 				t.Errorf("rephrasing introduces conflicts: %v", conflicts)
 			}
 		})
