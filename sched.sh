@@ -72,6 +72,22 @@ if os.environ.get('TESTER_LISTENER_LINES') == '1':
               { grep -v 'go: downloading' "$log" || true; } | tail -40 | cut -c1-400 > "$d/$(basename "$log").tail"
             done
 """ + rm_stack)
+omp_run = os.environ.get('TESTER_OMP_RUN')
+if omp_run:
+    assert omp_run.isdigit()
+    anchor = '      - name: Build the named listener beside the current programs\n'
+    assert s.count(anchor) == 1
+    s = s.replace(anchor, """      - name: Fetch the unreleased Oh My Pi that the rig pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          d=$RUNNER_TEMP/omp-build; mkdir -p "$d"
+          gh run download %s -R cybermonklabs/oh-my-pi -n mise-linux-x64 -D "$d"
+          (cd "$d" && ls -la && sha256sum *.tar.gz)
+          archive=$(ls "$d"/*linux-x64.tar.gz)
+          test "$(grep -c . <<<"$archive")" = 1
+          echo "HOST_RECORDS_PI_OMP_ARCHIVE=$archive" >> "$GITHUB_ENV"
+""" % omp_run + anchor, 1).replace("permissions:\n  contents: read\n", "permissions:\n  contents: read\n  actions: read\n", 1)
 qualifier = os.environ.get('TESTER_RUNNER_QUALIFIER')
 if qualifier:
     body = open(qualifier).read()
