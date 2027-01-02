@@ -56,7 +56,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   No sign pairs across the ends of a paragraph, so a whole paragraph needs only its place (`seat`), the footnotes that it calls, and a stored text that reads there as its stored tree.
   The caller cuts a stretch only out of a block whose text the engine reads and writes with the same bytes: there the engine has escaped each sign that could pair, so no sign outside the stretch waits for a partner in it.
   A stretch ends at blanks, also inside one run of bold, italic, struck or linked words, or at the edge of a table cell, and its letters stand once in the block.
-  The engine refuses a piece where its stored text does not read as its stored tree, and a stretch where its first word could open a block.
+  The engine refuses a piece where its stored text does not read as its stored tree, with the same blanks and line breaks at its ends, and a stretch where its first word could open a block.
   It refuses a whole paragraph where its new text begins with a sign that can reach beyond the paragraph: a colon can end a typed block, and a tag can open HTML.
   It refuses one that begins with U+FEFF too, because the writer writes that sign as a reference only at the start of a document.
   It refuses a stretch where the new text leaves a sign bare that the engine would escape, or could close the mark that the stretch ends in.
