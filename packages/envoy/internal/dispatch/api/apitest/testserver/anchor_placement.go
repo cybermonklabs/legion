@@ -135,7 +135,17 @@ func (r *AnchorRig) Post(t *testing.T, what, target string, body any) *httptest.
 
 func (r *AnchorRig) Edit(t *testing.T, what string, ops ...map[string]any) {
 	t.Helper()
-	response := apitest.EditDocument(t, r.Handler, r.Spec, map[string]any{"ops": ops})
+	r.EditFrom(t, what, nil, ops...)
+}
+
+// EditFrom is Edit with the precondition that the caller read.
+func (r *AnchorRig) EditFrom(t *testing.T, what string, precondition map[string]string, ops ...map[string]any) {
+	t.Helper()
+	body := map[string]any{"ops": ops}
+	if precondition != nil {
+		body["precondition"] = precondition
+	}
+	response := apitest.EditDocument(t, r.Handler, r.Spec, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
@@ -176,7 +186,7 @@ func (r *AnchorRig) RequireAsk(t *testing.T, when, id string, want apitest.Place
 
 func (r *AnchorRig) Blocks(t *testing.T) apitest.VersionBlocksAnswer {
 	t.Helper()
-	return apitest.ReadVersionBlocks(t, r.Handler, "/api/v1/artifacts/"+r.Spec+"/text?blocks=true")
+	return apitest.ReadVersionBlocks(t, r.Handler, "/api/v2/artifacts/"+r.Spec+"?include=text,blocks")
 }
 
 func (r *AnchorRig) BlockID(t *testing.T, text string) string {
@@ -337,7 +347,7 @@ func (r *AnchorRig) MarkAcrossTwoParagraphs(t *testing.T) (model.Comment, string
 
 func (r *AnchorRig) RequireClearedWithItsBlock(t *testing.T, id, held, quote string) {
 	t.Helper()
-	r.Edit(t, "delete the block the orphan names", map[string]any{"op": "delete", "block": held})
+	r.EditFrom(t, "delete the block the orphan names", apitest.UploadBase(t, r.Handler, r.Spec), map[string]any{"op": "delete", "block": held})
 	r.RequireComment(t, "after the block the orphan names was deleted", id, apitest.Placement{Quote: quote, Orphaned: true})
 	r.RequireCleared(t, "after the block the orphan names was deleted", "comments", id, held)
 	if cleared := r.ClearEvents(t, id); len(cleared) == 0 || cleared[len(cleared)-1] != held {

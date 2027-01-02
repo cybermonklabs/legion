@@ -33,6 +33,7 @@ type sightLeftOut struct {
 var sightUnshown = []sightLeftOut{
 	{"GET /api/v2/search-records", "items[]", "a record that names no project goes, once a project is private, to its maker and to a caller who sees every project; a limited member reads their own records alone", false},
 	{"GET /api/v1/agents/{session_id}/messages", "[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
+	{"GET /api/v2/agents/{session_id}/comments", "items[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
 	{"GET /api/v2/agents/{session_id}/messages", "items[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
 }
 
