@@ -626,7 +626,7 @@ func recordSessionsWork(t *testing.T, tour *testserver.RouteTour) {
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "the work of the tour's sessions", `
 		insert into session_projects (session_id, project_key) select session, $2 from unnest($1::text[]) session`,
-		[]string{apitest.TourRecipient, apitest.InterruptTestSession}, tour.Project(t))
+		[]string{apitest.TourRecipient, apitest.InterruptTestSession, apitest.OtherInterruptTestSession}, tour.Project(t))
 }
 
 func (rec *sideBySideRecording) sendStep(t *testing.T, tour *testserver.RouteTour, step testserver.TourStep) int {
