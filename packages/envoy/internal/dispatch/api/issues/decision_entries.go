@@ -111,11 +111,10 @@ func decisionEntriesRead() string {
 
 var decisionEntriesOnSpec = `
 	where exists (
-		select 1 from (` + graphstore.CurrentTupleRead(
-	`t.to_kind, t.to_id`, `t.asserted`,
-	`t.from_kind = m.kind and t.from_id = m.id and t.kind = '`+graphstore.TupleShaped+`'
-				and t.to_kind = '`+refs.BlockNodeKind+`' and split_part(t.to_id, '#', 1) = $5`,
-) + `) links where links.asserted
+		select 1 from text_links l
+		where l.from_kind = 'artifact' and l.from_id = doc.id
+		  and l.block_id = case when m.kind = '` + graphstore.KindAsk + `' then q.block_id else substr(m.id, length(doc.ref_key) + 2) end
+		  and l.kind = '` + graphstore.TupleShaped + `' and l.to_kind = '` + refs.BlockNodeKind + `' and split_part(l.to_id, '#', 1) = $5
 	)`
 
 func decisionEntriesSQL(scope string) string {
@@ -136,8 +135,7 @@ func decisionEntriesSQL(scope string) string {
 		`t.to_kind = 'artifact' and t.to_id = doc.ref_key and t.kind = '`+graphstore.TuplePartOf+`'`) + `) part
 				where doc.owed and part.asserted and part.from_kind = '` + refs.BlockNodeKind + `'
 				union
-				select r.node_address from block_refs r
-				where doc.owed and r.artifact_id = doc.id and r.node_kind = '` + refs.BlockNodeKind + `'
+				select linked.id from (` + refs.LinkedBlocks("doc.id", "doc.ref_key") + `) linked where doc.owed
 				offset 0
 			) held
 		),

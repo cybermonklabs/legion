@@ -7,9 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The check of a batch of candidates (checkRead) answers, of the whole read's rows, those whose
@@ -34,16 +31,12 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
 	}
-	keys := make([]inEdgeKey, len(candidates))
-	for index, candidate := range candidates {
-		keys[index] = candidate.key
-	}
 	whole := checkedRows(t, ctx, fixture, query, nil)
 	run := fmt.Sprintf("%s artifact %s", graphstore.TupleChangedByRun, document)
 	if !slices.Contains(whole, run) {
 		t.Fatalf("the document's changed_by_run, %s, is no row of the whole read: %v", run, whole)
 	}
-	if got := checkedRows(t, ctx, fixture, query, keys); !slices.Equal(got, whole) {
+	if got := checkedRows(t, ctx, fixture, query, candidates); !slices.Equal(got, whole) {
 		t.Errorf("the check of every candidate answers\n  %v\nthe whole read answers\n  %v", got, whole)
 	}
 }
@@ -78,7 +71,7 @@ func TestAPlaceInTheConversationTreeIsNoReferencedByCandidate(t *testing.T) {
 	}
 }
 
-func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixture, query ReferencedByQuery, only []inEdgeKey) []string {
+func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixture, query ReferencedByQuery, only []referencedByCandidate) []string {
 	t.Helper()
 	edges, err := resolveEdges(ctx, fixture.database.Pool, referencedByBob.actor(), Query{
 		Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, list: checkRead(only),
@@ -92,49 +85,4 @@ func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixt
 	}
 	slices.Sort(rows)
 	return rows
-}
-
-// The check of a batch reads at most one of the store's tuples for each source it names: over the
-// probe fixture (seedBlockRefProbe), whose issue 1,700 blocks mention by a tuple of the store each,
-// the scans of graph_tuples in the check of a batch of 32 of those blocks answer from 1 to 32 tuples,
-// in the plan Postgres builds for the statement's values and in its generic plan. A check that
-// reads the issue's whole tuple arm answers all 1,700.
-func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	seedBlockRefProbe(t, ctx, database.Pool)
-	who := model.Actor{Kind: "user", ID: "alice", Viewer: &model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
-	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement(), "PROBE-1")
-	if err != nil {
-		t.Fatalf("read the candidates: %v", err)
-	}
-	keys := make([]inEdgeKey, 0, referencedByFirstChecks)
-	for _, candidate := range candidates {
-		if candidate.key.fromKind == BlockNodeKind && len(keys) < referencedByFirstChecks {
-			keys = append(keys, candidate.key)
-		}
-	}
-	argument, err := readerAccess(who)
-	if err != nil {
-		t.Fatalf("read the reader's access: %v", err)
-	}
-	sql, args, err := edgeRowsStatement(who, argument, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", list: checkRead(keys)})
-	if err != nil {
-		t.Fatalf("write the check's statement: %v", err)
-	}
-	statement := explaintest.Statement{SQL: sql + edgeRowsOrder, Args: args}
-	for _, mode := range explaintest.PlanCacheModes {
-		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
-		scanned := 0.0
-		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == "graph_tuples" && node.Alias == "tuple" {
-				scanned += node.Rows * node.Loops
-			}
-		}
-		if scanned == 0 || scanned > float64(len(keys)) {
-			t.Errorf("under %s the tuple arm's scan of graph_tuples answers %.0f tuples for a batch of %d sources; want some, and at most one each:\n%s",
-				mode, scanned, len(keys), explaintest.Outline(t, plan))
-		}
-	}
 }

@@ -687,7 +687,6 @@ func (a graphViewArm) String() string {
 }
 
 var graphViewArms = []graphViewArm{
-	{table: "refs"},
 	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
 	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
 	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
@@ -703,7 +702,6 @@ var graphViewArms = []graphViewArm{
 	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
 	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
 	{table: "issue_component_members", fromKind: "issue", kind: "affects", toKind: "component"},
-	{table: "block_refs", fromKind: "block"},
 	{table: "graph_tuples"},
 	{table: "graph_tuples", fromKind: "lens_block"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
@@ -711,9 +709,6 @@ var graphViewArms = []graphViewArm{
 	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
 	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
 	{table: "ask_blocks", fromKind: "ask_block", kind: "part_of", toKind: "ask"},
-	{table: "comment_block_refs", fromKind: "comment_block"},
-	{table: "message_block_refs", fromKind: "message_block"},
-	{table: "ask_block_refs", fromKind: "ask_block"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
 	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
@@ -724,15 +719,15 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	fixture := newBacklinkFixture(t)
 	var definition string
 	if err := fixture.database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+		`select pg_get_viewdef('graph_ties'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the graph_ties definition: %v", err)
 	}
 
 	got := parseGraphViewArms(t, definition)
 	gotText, wantText := armTexts(got), armTexts(graphViewArms)
 	if !slices.Equal(gotText, wantText) {
-		t.Fatalf("graph_edges' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
-			"Declare each new arm in backlinkArms (or, when its to_kind is a column, in mentionBacklinkArms), "+
+		t.Fatalf("graph_ties' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
+			"Declare each new arm in backlinkArms, "+
 			"add it to graphViewArms in this test, and fill it in newBacklinkFixture.",
 			strings.Join(gotText, "\n  "), strings.Join(wantText, "\n  "))
 	}
@@ -749,31 +744,16 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 			}
 		}
 	}
-	mentionTables := map[string]bool{}
-	for _, arm := range mentionBacklinkArms(backlinkTarget{kind: "issue"}, nil) {
-		match := regexp.MustCompile(`\bfrom (\w+)`).FindStringSubmatch(arm)
-		if match == nil {
-			t.Fatalf("a mention arm names no table: %s", arm)
-		}
-		mentionTables[match[1]] = false
-	}
 	for _, arm := range got {
 		if arm.toKind != "" {
 			viewed = append(viewed, arm.toKind+"/"+arm.kind)
-		} else if _, ok := mentionTables[arm.table]; !ok {
-			t.Errorf("the view's arm over %s selects its to_kind as a column, but mentionBacklinkArms does not read %s", arm.table, arm.table)
-		} else {
-			mentionTables[arm.table] = true
+		} else if arm.table != "graph_tuples" {
+			t.Errorf("the view's arm over %s selects its to_kind as a column, which only the arms over graph_tuples do", arm.table)
 		}
 		if arm.fromKind != "" && !slices.Contains(nodeKinds, arm.fromKind) {
 			t.Errorf("the view's arm over %s writes from_kind %q, which nodeRegistry does not resolve: "+
 				"BacklinkCounts filters the source kind on the refs arm alone, which is exact only while every other arm's source kind is one this build reads",
 				arm.table, arm.fromKind)
-		}
-	}
-	for table, seen := range mentionTables {
-		if !seen {
-			t.Errorf("mentionBacklinkArms reads %s, but no arm of the view selects its to_kind as a column from it", table)
 		}
 	}
 	slices.Sort(declared)

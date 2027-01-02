@@ -1,0 +1,42 @@
+package refs
+
+import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+
+func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
+	exclude := ""
+	if len(excludeKinds) > 0 {
+		exclude = ` and not (l.kind = any($4))`
+	}
+	into := func(toIDIs string) string {
+		return `select l.to_id, ` + linkSourceKind + ` as kind, ` + linkSourceID + ` as id, block.address
+			from text_links l
+			` + linkSources + `
+			where l.to_kind = '` + target.kind + `' and l.to_id collate "C"` + toIDIs + ` and l.from_kind = any($2)` + exclude + ` and ` + linkAllowed
+	}
+	links := into(target.addressed())
+	if target.blocks != "" {
+		counted, keyed := target.currentBlockOfItem()
+		links = `select ` + counted + ` as to_id, r.kind, r.id, r.address from ` + target.blocks + ` part
+			cross join lateral (` + into(` = part.node_id`) + ` offset 0) r
+			where ` + keyed
+	}
+	refused := refusedBlocks(BlockNodeKind, `node.state = '`+graphstore.StateGone+`' or `)
+	for _, item := range itemKinds {
+		refused += `
+			union all
+			` + refusedBlocks(item.BlockKind(), "")
+	}
+	return `select linked.to_id from (
+		with links as materialized (` + links + `),
+		refused (id) as materialized (` + refused + `)
+		select links.to_id from links
+		where (links.address is null or links.address not in (select refused.id from refused))
+			and (links.kind in ` + blockNodeKinds + ` or ` + VisibleEnd(refsSources, `links.kind`, `links.id`, false, backlinkSeen) + `)
+	) linked`
+}
+
+func refusedBlocks(kind, gone string) string {
+	return `select node.id from graph_nodes node
+			where node.kind = '` + StoredKindOf(kind) + `' and node.id = any (array(select links.address from links where links.address is not null))
+				and (` + gone + MayBeRefusedRow(kind, "node") + ` and not ` + VisibleKindRow(kind, "node", backlinkSeen) + `)`
+}

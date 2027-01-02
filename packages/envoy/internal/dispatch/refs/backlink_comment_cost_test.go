@@ -24,22 +24,22 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		{"issues", `insert into issues (key,project_key,number,title,created_by,rank) values ('ICOST-1','ICOST',1,'Target','{"kind":"user","id":"alice"}','U'), ('ICOST-2','ICOST',2,'Source','{"kind":"user","id":"alice"}','U')`},
 		{"comment", `insert into comments (issue_key,author,body) values ('ICOST-2','{"kind":"user","id":"alice"}','Source')`},
 		{"private source nodes", `insert into graph_nodes (kind,id,supertag,visibility,state,made_at,made_by,source_event)
-			select 'comment_block',c.id::text||'#b'||n,'paragraph','author','live',now(),'{"kind":"user","id":"alice"}',0
+			select 'comment_block','comment/'||c.id||'#b'||n,'paragraph','author','live',now(),'{"kind":"user","id":"alice"}',0
 			from comments c cross join generate_series(1,30) n where c.issue_key='ICOST-2'`},
-		{"noise", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
-    select c.id,'noise'||n,c.id::text||'#noise'||n,'issue','NOISE-'||n,'mentions' from comments c cross join generate_series(1,10000) n where c.issue_key='ICOST-2'`},
+		{"noise", `insert into text_links (from_kind,from_id,block_id,kind,to_kind,to_id,created_at)
+			select 'comment',c.id,'noise'||n,'mentions','issue','NOISE-'||n,now() from comments c cross join generate_series(1,10000) n where c.issue_key='ICOST-2'`},
 	})
 	const (
 		controlLinks = 1500
 		totalLinks   = 3000
-		insertLinks  = `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
-			select c.id,'b'||n,c.id::text||'#b'||n,'issue','ICOST-1','mentions'
+		insertLinks  = `insert into text_links (from_kind,from_id,block_id,kind,to_kind,to_id,created_at)
+			select 'comment',c.id,'b'||n,'mentions','issue','ICOST-1',now()
 			from comments c cross join generate_series($1::integer,$2::integer) n where c.issue_key='ICOST-2'`
 	)
 	if _, err := database.Pool.Exec(ctx, insertLinks, 1, controlLinks); err != nil {
 		t.Fatal(err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_block_refs,graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze text_links,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	who := model.Actor{Kind: "user", ID: "alice"}
@@ -52,12 +52,11 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	oldVisibility := VisibleKind("comment_block", `r.from_node`, backlinkSeen)
-	newVisibility := issueCommentBlockVisibility()
-	if strings.Count(statement, newVisibility) != 1 {
-		t.Fatal("the statement does not contain exactly one set visibility test")
+	const readOnce = `(links.address is null or links.address not in (select refused.id from refused))`
+	if strings.Count(statement, readOnce) != 1 {
+		t.Fatal("the statement does not hold exactly one test of the blocks the reader may not see")
 	}
-	control := strings.Replace(statement, newVisibility, oldVisibility, 1)
+	control := strings.Replace(statement, readOnce, VisibleKind("comment_block", `links.id`, backlinkSeen), 1)
 	var controlID string
 	var controlCount int
 	var controlBlocks float64
@@ -90,7 +89,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_block_refs,graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze text_links,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	counts, err := BacklinkCounts(ctx, database.Pool, who, "issue", []string{"ICOST-1"}, nil)
@@ -102,11 +101,11 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		t.Fatalf("other reader's count = %d, error %v; want 2970", other["ICOST-1"], err)
 	}
 	blocks, plan := planBuffers(t, ctx, conn, database.Pool, "custom", "comment_cost", statement, nil, nil, args...)
-	const sourceRestriction = `and hidden.id = any(array(select from_node from links))`
-	if strings.Count(statement, sourceRestriction) != 1 {
+	const sourceRestriction = ` and node.id = any (array(select links.address from links where links.address is not null))`
+	if strings.Count(statement, sourceRestriction) != 1+len(itemKinds) {
 		t.Fatal("the hidden-node source restriction is missing")
 	}
-	unkeyed := strings.Replace(statement, sourceRestriction, "", 1)
+	unkeyed := strings.ReplaceAll(statement, sourceRestriction, "")
 	var unkeyedPlan []byte
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		_, unkeyedPlan = planBuffers(t, ctx, tx, tx, "custom", "comment_cost_unkeyed", unkeyed, nil, nil, args...)
@@ -117,7 +116,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	hiddenRows := func(p []byte) float64 {
 		var rows float64
 		for _, node := range explaintest.Nodes(t, p) {
-			if node.Relation == "graph_nodes" && node.Alias == "hidden" {
+			if node.Relation == "graph_nodes" && strings.HasPrefix(node.Alias, "node") {
 				rows = max(rows, node.Loops*(node.Rows+node.RowsRemovedByFilter+node.RowsRemovedByIndexRecheck))
 			}
 		}

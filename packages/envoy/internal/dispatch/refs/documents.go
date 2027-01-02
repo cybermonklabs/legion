@@ -48,15 +48,11 @@ func forgetDocument(ctx context.Context, q Execer, artifactID string) error {
 func DocumentIsCited(ctx context.Context, q store.Queryer, artifactID, refKey string) (bool, error) {
 	var cited bool
 	if err := q.QueryRow(ctx, `
-		select exists(select 1 from refs r
-		              where ((r.to_kind = 'artifact' and r.to_id = $3) or (r.to_kind = 'block' and r.to_id like $4))
-		                and not (r.from_kind = 'artifact' and r.from_id = $2))
-		       or exists(select 1 from block_refs b
-		                 where ((b.to_kind = 'artifact' and b.to_id = $3) or (b.to_kind = 'block' and b.to_id like $4))
-		                   and b.artifact_id <> $1)
-		       or exists(select 1 from ask_block_refs a
-		                 where (a.to_kind = 'artifact' and a.to_id = $3) or (a.to_kind = 'block' and a.to_id like $4))
-	`, artifactID, artifactID, refKey, refKey+"#%").Scan(&cited); err != nil {
+		select exists(select 1 from text_links l
+			where (`+LinkedTo("l", "'artifact'", "$2")+`
+					or l.to_kind = 'block' and l.to_id collate "C" >= $2 || '#' and l.to_id collate "C" < $2 || '$')
+				and not (l.from_kind = 'artifact' and l.from_id = $1))
+	`, artifactID, refKey).Scan(&cited); err != nil {
 		return false, fmt.Errorf("read what cites the document %s: %w", artifactID, err)
 	}
 	return cited, nil
