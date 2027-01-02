@@ -168,6 +168,8 @@ pub fn for_sources(places: &Places, sources: &[PathBuf]) -> Result<(usize, Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use incremental::message::{Complete, Ended};
+    use incremental::store::Maker;
 
     #[test]
     fn a_build_of_some_units_leaves_what_is_written_of_the_others() {
@@ -178,5 +180,45 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         let has = |unit: &str| now.0.get(unit).cloned().unwrap();
         assert_eq!((has("A"), has("B"), has("C")), (None, None, Some(digest("olean\tz/1\n"))));
+    }
+
+    #[test]
+    fn after_going_back_to_earlier_sources_the_files_are_those_of_the_earlier_result() {
+        let root = std::env::temp_dir().join(format!("leanplug-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = Store::open_to_run(&root.join("store")).unwrap();
+        let maker = Rc::new(Maker::default());
+        let (earlier, later) = ("olean\tearlier/1\n", "olean\tlater/1\n");
+        for text in [earlier, later] {
+            let record = Record {
+                id: String::new(),
+                of: None,
+                unit: "A".to_owned(),
+                maker: maker.clone(),
+                at_ms: 0,
+                standpoint: None,
+                under: 0,
+                took_ms: 0,
+                ended: Ended::Done,
+                complete: Complete::Yes,
+                observed_by: None,
+                outputs: BTreeMap::from([(THERE.to_owned(), Kept::Text(text.to_owned()))]),
+                notes: Vec::new(),
+                sees: None,
+                carried: Vec::new(),
+            };
+            store.write(&maker, vec![record]).unwrap();
+        }
+        // The build after the sources went back keeps the earlier result, and the later one stays the newest in the store.
+        Last::note(&root, [("A", Some(earlier))]).unwrap();
+        let last = Last::of(&std::fs::read_to_string(Last::file(&root)).unwrap());
+        let of = |record: &Record| match &record.outputs[THERE] {
+            Kept::Text(text) => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        let taken = result_with(&store, "A", last.0["A"].as_deref().unwrap()).map(|record| of(record));
+        let newest = of(&store.records("A")[0]);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!((taken.as_deref(), newest.as_str()), (Some(earlier), later));
     }
 }
