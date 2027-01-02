@@ -246,13 +246,14 @@ chmod +x "$work/stored-inner"
 mkdir -p "$work/_main/fixture"
 stored_list=$work/_main/fixture/go_test_stored_passes.tsv
 stored_wrapper() {
-  local outputs
+  local outputs code=0
   outputs=$(mktemp -d "$work/stored.XXXXXX")
   mkdir "$outputs/casecap"
+  stored_outputs=$outputs
   rm -f "$work/stored-args"
   env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u TESTBRIDGE_TEST_ONLY TEST_UNDECLARED_OUTPUTS_DIR="$outputs" TEST_TMPDIR="$work" \
-    "$wrapper" "$@" 2>"$work/stored.err"
-  stored_outputs=$outputs
+    "$wrapper" "$@" 2>"$work/stored.err" || code=$?
+  return "$code"
 }
 stored_args() { paste -sd ' ' "$work/stored-args"; }
 
