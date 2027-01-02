@@ -176,6 +176,7 @@ func goingAPIOperations(
 		Since:         goingAPISince(route.Going.Since),
 		Answer:        answer,
 		Records:       goingAPIRecords(route.Going.Records),
+		Lookup:        route.Going.Lookup,
 		Prefix:        route.Going.Prefix,
 		Fills:         route.Going.Fills,
 		Choices:       route.Going.Choices,

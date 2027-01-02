@@ -20,9 +20,12 @@ import (
 // pattern ("GET /issues/{key}/comments"), and names a path value the same way where the list before
 // it in the path is not that read; the read may carry a query, each value in braces a path value of
 // the write ("GET /lenses?on=dispatch://{key}"). Prefix is the text the write puts before the record it
-// names there ("target": "session:"); Fills names the body members that the bar fills for every
-// write of the route though its schema does not require them, so the bar asks the person for one it
-// cannot find, while a call may still leave them out;
+// names there ("target": "session:"); Lookup names the path values and body members that name a
+// record which no read of the catalogue answers by that value alone, each with the kind of the plan
+// lookup that reads it so as the person ("id": "result"), and Content, on such a write, names the
+// members of the record that every change of it compares; Fills names the body members that the bar
+// fills for every write of the route though its schema does not require them, so the bar asks the
+// person for one it cannot find, while a call may still leave them out;
 // Choices names the body members whose schema lists no values, each with the values a write of the
 // route gives it; People names the body members that name a person, where
 // the schema's format does not say so. Label, on a read that lists records, names the member of each
@@ -70,6 +73,7 @@ type Declared struct {
 	QueryDefaults map[string]string
 	Arms          []Arm
 	Records       map[string]string
+	Lookup        map[string]string
 	Prefix        map[string]string
 	Fills         []string
 	Choices       map[string]Choice
@@ -276,7 +280,7 @@ type Parameter struct {
 // catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading, Count, Words, Example,
+// Records, Lookup, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading, Count, Words, Example,
 // Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves and Unfilled are as the route declares them,
 // Records naming each read, Copied its read and Same a write by the name of its operation in the
 // catalogue, and Of a served pattern; Needs holds the arm's.
@@ -300,6 +304,7 @@ type Operation struct {
 	Undo          Undo
 	Since         Since
 	Records       map[string]string
+	Lookup        map[string]string
 	Prefix        map[string]string
 	Fills         []string
 	Choices       map[string]Choice
@@ -400,8 +405,8 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 				"or takes its body from its answer and also states body members", operation.Name)
 		case (operation.Of != "" || operation.Noun != "") && (operation.Writes() || operation.Noun == "" || !strings.HasSuffix(operation.Of, "}")):
 			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
-		case len(operation.Content) != 0 && operation.Of == "":
-			return Catalogue{}, fmt.Errorf("%s names the own words of the records it lists, and no path that names one of them (Of)", operation.Name)
+		case len(operation.Content) != 0 && operation.Of == "" && (len(operation.Lookup) == 0 || !operation.Writes()):
+			return Catalogue{}, fmt.Errorf("%s names the own words of the records it lists, and no path that names one of them (Of), or of the record a plan lookup reads for it (Lookup)", operation.Name)
 		case operation.After != "" && (operation.Of == "" || !slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == operation.After }) ||
 			!slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == "sort" })):
 			return Catalogue{}, fmt.Errorf("%s pages above a record by %q, and it lists no records by Of or takes no such query key beside sort", operation.Name, operation.After)

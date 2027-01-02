@@ -44,7 +44,6 @@ const (
 	beforeWrapped    = "its read answers the record inside one member"
 	beforeNoRecord   = "no read answers it and no list names it: it is one string of a member of the record above it"
 	beforeTwoValues  = "two path values name its record, where a list names its records by one"
-	beforeNoRead     = "no read at or above its path answers its record, and no list names it"
 	beforeManyAtOnce = "it changes many records at once, and its path names none of them"
 )
 
@@ -59,8 +58,6 @@ var showsNothingNow = map[string]string{
 	"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": beforeTwoValues,
 	"PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}":            beforeTwoValues,
 	"DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}":         beforeTwoValues,
-	"PUT /api/v2/results/{id}/state state=retracted":                    beforeNoRead,
-	"PUT /api/v2/results/{id}/supersession":                             beforeNoRead,
 	"PATCH /api/v2/me/marks":                                            beforeManyAtOnce,
 }
 
@@ -194,12 +191,6 @@ func beforeReasonFault(catalogue goingapi.Catalogue, operation goingapi.Operatio
 		_, held := catalogue.Named(http.MethodGet + " " + pattern)
 		return held || len(catalogue.Lists(pattern)) != 0
 	}
-	above := slices.ContainsFunc(catalogue.Operations(), func(read goingapi.Operation) bool {
-		return !read.Writes() && strings.HasSuffix(read.Pattern, "}") && strings.HasPrefix(operation.Pattern+"/", read.Pattern+"/")
-	})
-	for at := 1; at < len(segments); at++ {
-		above = above || len(catalogue.Lists(strings.Join(segments[:at+1], "/"))) != 0
-	}
 	switch why {
 	case beforeKept:
 		if operation.Kept == "" {
@@ -224,10 +215,6 @@ func beforeReasonFault(catalogue goingapi.Catalogue, operation goingapi.Operatio
 	case beforeTwoValues:
 		if reads(operation.Pattern) || !strings.HasPrefix(segments[len(segments)-1], "{") || !strings.HasPrefix(segments[len(segments)-2], "{") {
 			return "its path does not end in two values, or a read answers it"
-		}
-	case beforeNoRead:
-		if above {
-			return "a read at or above its path answers a record, or a list names one"
 		}
 	case beforeManyAtOnce:
 		if strings.Contains(operation.Pattern, "{") {
