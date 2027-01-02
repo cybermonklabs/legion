@@ -1,7 +1,5 @@
-// Package artifactcmd holds the artifact leaves of the Go dispatch that write and check documents:
-// artifact upload, edit, check, delete, restore and update. They take the place of today's artifact,
-// doc-edit, spec-form, artifact-delete, artifact-restore and artifact-rename, whose rows the
-// migration table holds.
+// Package artifactcmd holds the artifact leaves of the Go dispatch that write documents: artifact
+// upload, delete, restore, update and edit. artifact check, approve and review are reviewcmd's.
 package artifactcmd
 
 import (
@@ -9,13 +7,22 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type leaf func() (*cobra.Command, dispatchcli.Command)
+const groupShort = "Upload, change and remove Dispatch documents."
 
-// Add registers the leaves under the group artifact.
+// Add registers the artifact leaves of this group with the frame.
 func Add(r dispatchcli.Registrar) {
-	artifact := r.Group("artifact", "Write, check and manage the documents, files and pictures of issues and projects.")
-	for _, l := range []leaf{artifactDelete, artifactRestore, artifactUpdate} {
-		cmd, c := l()
-		r.Add(artifact, cmd, c)
+	group := r.Group("artifact", groupShort)
+	addUpload(r, group)
+	addDelete(r, group)
+	addRestore(r, group)
+	addUpdate(r, group)
+	addEdit(r, group)
+}
+
+func stringFlag(cmd *cobra.Command, name string) (string, bool) {
+	flag := cmd.Flags().Lookup(name)
+	if flag == nil || !flag.Changed {
+		return "", false
 	}
+	return flag.Value.String(), true
 }
