@@ -1974,25 +1974,29 @@ describe("a person's unsubscribe that comes late to one process, while the other
   }
 
   test.each([
-    { to: "the relay", how: "after it left it", named: ISSUE_TOPIC, isLeft: true },
-    { to: "the native path", how: "after it left it", named: ISSUE_TOPIC, isLeft: true },
-    { to: "the relay", how: "after it left it", named: CARD, isLeft: true },
-  ])("leaves $named, where it comes by $to and the topic was asked for $how", async (row) => {
-    const topics = row.named === ISSUE_TOPIC ? [ISSUE_TOPIC.slice(0, -2), ISSUE_TOPIC] : [row.named]
-    const machine = await machineFollowing(row.named, topics)
-    const first = await startNative({ machine })
-    const path = CARD_PATHS.find(({ path }) => path === row.to)
-    const second = await path?.start(machine)
-    if (path === undefined || second === undefined) throw new Error("no such path")
-    await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-    if (row.isLeft) await tool(first, "envoy_unsubscribe", { topics: [row.named] })
-    await tool(first, "envoy_subscribe", { topics: [row.named] })
-    const removal = removalNotice([row.named], Date.now() - HOUR)
-    expect(await path.give(second, removal)()).toBe(path.shown)
-    for (const run of [second, first, second])
-      await tool(run, "envoy_subscribe", { topics: [`notifications.team.${row.to.length}`] })
-    expect([first, second].map(issueTopicsOf)).toEqual([topics, topics])
-  })
+    { to: "the relay", named: ISSUE_TOPIC },
+    { to: "the native path", named: ISSUE_TOPIC },
+    { to: "the relay", named: CARD },
+  ])(
+    "leaves $named, which the other one had left before that ask, where it comes by $to",
+    async (row) => {
+      const topics =
+        row.named === ISSUE_TOPIC ? [ISSUE_TOPIC.slice(0, -2), ISSUE_TOPIC] : [row.named]
+      const machine = await machineFollowing(row.named, topics)
+      const first = await startNative({ machine })
+      const path = CARD_PATHS.find(({ path }) => path === row.to)
+      const second = await path?.start(machine)
+      if (path === undefined || second === undefined) throw new Error("no such path")
+      await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+      await tool(first, "envoy_unsubscribe", { topics: [row.named] })
+      await tool(first, "envoy_subscribe", { topics: [row.named] })
+      const removal = removalNotice([row.named], Date.now() - HOUR)
+      expect(await path.give(second, removal)()).toBe(path.shown)
+      for (const run of [second, first, second])
+        await tool(run, "envoy_subscribe", { topics: [`notifications.team.${row.to.length}`] })
+      expect([first, second].map(issueTopicsOf)).toEqual([topics, topics])
+    },
+  )
 })
 
 test("a session that a resume leaves stays at Envoy, and the next one takes its role and replaces none", async () => {
