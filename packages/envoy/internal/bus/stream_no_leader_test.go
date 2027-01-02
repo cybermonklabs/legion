@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -182,6 +183,10 @@ func TestAWaitThatEndsInSilenceNamesTheEarlierAnswerThatJetStreamHasNoLeader(t *
 	}{
 		{"a request sent again", func(ctx context.Context, answers *leaderlessThenSilent) error {
 			_, err := sentAgain(ctx, logger, "a request", func() (struct{}, error) { return struct{}{}, answers.answer() })
+			return err
+		}},
+		{"a read sent again", func(ctx context.Context, answers *leaderlessThenSilent) error {
+			_, err := readAgain(ctx, logger, "a read", readLimitOf(ctx), func() (struct{}, error) { return struct{}{}, answers.answer() })
 			return err
 		}},
 		{"a request sent again on that answer alone", func(ctx context.Context, answers *leaderlessThenSilent) error {
@@ -521,5 +526,136 @@ func TestCreateMissingCopiedBucketMarksCreateAnsweredNoLeader(t *testing.T) {
 	}
 	if answers := logs.recordsWithMsg(t, noLeaderWaitLine); len(answers) == 0 {
 		t.Fatalf("the create logged no %q: the client never read the 10008", noLeaderWaitLine)
+	}
+}
+
+type noLeaderFirstStreamRead struct {
+	nats.JetStreamContext
+	reads atomic.Int32
+}
+
+func (js *noLeaderFirstStreamRead) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if js.reads.Add(1) == 1 {
+		return nil, noLeaderError()
+	}
+	return js.JetStreamContext.StreamInfo(stream, opts...)
+}
+
+func TestAStartWhoseFirstStreamReadDrawsNoLeaderReadsTheStreamAgain(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := &noLeaderFirstStreamRead{JetStreamContext: js}
+	own := parseConnectOptions([]ConnectOption(nil)).streamConfig()
+	if _, err := ensureStreamWithConfig(answeredStart(t), slog.New(slog.DiscardHandler), plainCalls{reads}, heldNoConsumer, &own, capsAnUnsetStream, atStart); err != nil {
+		t.Fatalf("the start whose first read of the stream drew 10008 = %v, want the stream made once a read answers", err)
+	}
+	if got := reads.reads.Load(); got < 2 {
+		t.Fatalf("the start read the stream %d times, want the read that drew 10008 and one after it", got)
+	}
+	if info := deployedStream(t, js); info.Config.Name != Stream {
+		t.Fatalf("the start left the stream %q, want %s", info.Config.Name, Stream)
+	}
+}
+
+func TestAReadThatDrawsNoLeaderPastItsBoundAnswersThat(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	ctx := withReadLimit(withWaitClock(testwait.Context(t), fake))
+	var reads atomic.Int32
+	_, err := readAgain(ctx, slog.New(slog.DiscardHandler), "a read", readLimitOf(ctx), func() (struct{}, error) {
+		reads.Add(1)
+		fake.StepWall(noLeaderReadFor / 2)
+		return struct{}{}, noLeaderError()
+	})
+	if !NoLeader(err) || ctx.Err() != nil || reads.Load() != 3 {
+		t.Fatalf("a read that drew 10008 for %s made %d reads and answered %v, want three and the answer itself, so that its caller reads the cluster's state", noLeaderReadFor, reads.Load(), err)
+	}
+}
+
+type lostAnswerUpdates struct {
+	nats.JetStreamContext
+	leaderless     bool
+	onLost, onRead func()
+	mu             sync.Mutex
+	stored         nats.StreamConfig
+	updates, reads int
+}
+
+func (js *lostAnswerUpdates) UpdateStream(config *nats.StreamConfig, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	js.mu.Lock()
+	js.stored = *config
+	js.updates++
+	js.mu.Unlock()
+	if js.onLost != nil {
+		js.onLost()
+	}
+	return nil, nats.ErrTimeout
+}
+
+func (js *lostAnswerUpdates) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if js.onRead != nil {
+		js.onRead()
+	}
+	js.mu.Lock()
+	js.reads++
+	reads, stored := js.reads, js.stored
+	js.mu.Unlock()
+	if js.leaderless && reads == 1 {
+		return nil, noLeaderError()
+	}
+	info := servingStreamInfo(stream)
+	info.Config = stored
+	return info, nil
+}
+
+func (js *lostAnswerUpdates) counts() (updates, reads int) {
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	return js.updates, js.reads
+}
+
+func raisedToFive(current *nats.StreamInfo) (nats.StreamConfig, bool) {
+	raised := current.Config
+	raised.Replicas = 5
+	return raised, true
+}
+
+func holdsFive(again *nats.StreamInfo) bool { return again.Config.Replicas == 5 }
+
+func TestAnUpdateWhoseAnswerIsLostReadsTheStreamAgainThroughNoLeader(t *testing.T) {
+	t.Parallel()
+	js := &lostAnswerUpdates{leaderless: true}
+	if _, err := updateStream(countedReads(testwait.Context(t)), slog.New(slog.DiscardHandler), plainCalls{js}, servingStreamInfo("KV_envoy_readback_test"), raisedToFive, holdsFive); err != nil {
+		t.Fatalf("the update whose answer was lost, and whose read after it drew 10008 once = %v, want nil: the next read finds the update stored", err)
+	}
+	if updates, reads := js.counts(); updates != 1 || reads != 2 {
+		t.Fatalf("the update sent %d updates and %d reads, want one update and two reads: the read that drew 10008 and the one that found the update", updates, reads)
+	}
+}
+
+func TestAnUpdateWhoseAnswerIsLostIsReadBackBeforeItWaits(t *testing.T) {
+	t.Parallel()
+	errWaitEnded := errors.New("the caller's wait ended")
+	ctx, end := context.WithCancelCause(countedReads(testwait.Context(t)))
+	defer end(nil)
+	var late atomic.Pointer[time.Timer]
+	js := &lostAnswerUpdates{
+		onLost: func() { late.Store(time.AfterFunc(bucketAppliedInterval*4/5, func() { end(errWaitEnded) })) },
+		onRead: func() {
+			if timer := late.Load(); timer != nil {
+				timer.Stop()
+			}
+		},
+	}
+	if _, err := updateStream(ctx, slog.New(slog.DiscardHandler), plainCalls{js}, servingStreamInfo("KV_envoy_readback_test"), raisedToFive, holdsFive); err != nil {
+		t.Fatalf("the update whose answer was lost, whose caller's wait ends %s later = %v, want nil: a read at once finds the update stored", bucketAppliedInterval*4/5, err)
+	}
+	if updates, reads := js.counts(); updates != 1 || reads != 1 {
+		t.Fatalf("the update sent %d updates and %d reads, want one of each", updates, reads)
 	}
 }

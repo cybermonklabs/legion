@@ -64,6 +64,8 @@ const bucketAppliedInterval = 25 * time.Millisecond
 
 const noLeaderInterval = 250 * time.Millisecond
 
+const noLeaderReadFor = 5 * time.Second
+
 func pause(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -415,6 +417,9 @@ func sendUnwrapped[T any](send func() (T, error)) (T, error) {
 func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, each func(send func() (T, error)) (T, error), read func() (T, error)) (T, error) {
 	var none T
 	var lastErr, refusal error
+	var leaderless noLeaderAnswer
+	var leaderlessSince time.Time
+	unansweredSends := 0
 	answers, over := make(chan sentRead[T]), make(chan struct{})
 	defer close(over)
 	open := 0
@@ -425,9 +430,19 @@ func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request stri
 		}
 		return got, answered
 	}
+	readAgainOnNoLeader := func(got sentRead[T]) bool {
+		if !NoLeader(got.err) {
+			return false
+		}
+		if leaderless.err == nil {
+			leaderlessSince = limit.clock.Now()
+		}
+		leaderless.drew(logger, request, got.err)
+		return limit.clock.Now().Sub(leaderlessSince) < noLeaderReadFor
+	}
 	for sends := 1; ; sends++ {
 		if ctx.Err() != nil {
-			return none, unansweredUntil(sends-1, lastErr, refusal, context.Cause(ctx))
+			return none, leaderless.until(unansweredSends, lastErr, refusal, context.Cause(ctx))
 		}
 		wait := limit.limit
 		waiting, stop := limit.clock.WithTimeout(ctx, wait)
@@ -435,6 +450,7 @@ func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request stri
 		sendRead(waiting, answers, over, logger, sends, limit.clock.Now(), each, read)
 		got, answered := answeredWithin(waiting, sends)
 		stop()
+		again := bucketAppliedInterval
 		switch {
 		case answered && refusedUnsent(got.err) && LockHeld(ctx):
 			return got.value, got.err
@@ -450,13 +466,15 @@ func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request stri
 			}()
 			earlier, answered := answeredWithin(reconnecting, 0)
 			stop()
-			if answered {
+			if answered && !readAgainOnNoLeader(earlier) {
 				return earlier.value, earlier.err
 			}
+		case answered && readAgainOnNoLeader(got):
+			again = noLeaderInterval
 		case answered && !unanswered(got.err):
 			return got.value, got.err
 		case !answered && ctx.Err() != nil:
-			return none, unansweredUntil(sends-1, lastErr, refusal, context.Cause(ctx))
+			return none, leaderless.until(unansweredSends, lastErr, refusal, context.Cause(ctx))
 		default:
 			if !answered {
 				got.err = fmt.Errorf("no answer within %s: %w", wait, context.DeadlineExceeded)
@@ -464,15 +482,16 @@ func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request stri
 			if !errors.Is(got.err, ErrRequestLostWithConnection) {
 				limit.lost()
 			}
+			unansweredSends++
 			lastErr = got.err
 			logger.Warn("envoy nats stream request unanswered; sending it again",
 				slog.String("request", request), slog.Int("sent", sends), slog.String("error", lastErr.Error()))
 			awaitReconnect(ctx, limit.clock, nil, lastErr)
 		}
-		pausing, stop := context.WithTimeout(ctx, bucketAppliedInterval)
+		pausing, stop := context.WithTimeout(ctx, again)
 		got, answered = answeredWithin(pausing, 0)
 		stop()
-		if answered {
+		if answered && !readAgainOnNoLeader(got) {
 			return got.value, got.err
 		}
 	}
