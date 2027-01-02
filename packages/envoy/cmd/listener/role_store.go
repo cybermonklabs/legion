@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,8 +26,9 @@ type heardCutoff struct {
 
 type unansweredStore struct {
 	storeTerms
-	at   time.Time
-	send conditionedStore
+	at    time.Time
+	place rolelease.Place
+	send  conditionedStore
 }
 
 // storeTerms is the condition that a write carries. Where no note says which group its role belongs to, beside is the
@@ -144,30 +147,77 @@ func (s *roleSides) widestCondition() *bus.LastOn {
 
 type conditionedStore func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error)
 
+type namedStore func(ctx context.Context, on *bus.LastOn, msgID string) (bus.StoredAck, error)
+
+// storeAnew stores a message that the log may hold from before a move: one that is done by the place reaches nobody
+// any more, so it is no duplicate of this one.
+func (s *roleSides) storeAnew(ctx context.Context, role, msgID string, send namedStore) (bus.StoredAck, error) {
+	for as, next := msgID, ""; ; as = next {
+		ack, settled, err := s.storeOnce(ctx, role, as, func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error) { return send(ctx, on, as) })
+		if s == nil || role == "" || err != nil || !ack.Duplicate || settled {
+			return ack, err
+		}
+		place := s.place(role)
+		done, err := s.doneInLog(ctx, place, ack.Sequence)
+		if err != nil {
+			return bus.StoredAck{}, err
+		}
+		if next = pastPlaceMsgID(msgID, place); !done || next == as {
+			return ack, nil
+		}
+	}
+}
+
+func pastPlaceMsgID(msgID string, place rolelease.Place) string {
+	return fmt.Sprintf("%s:past-place:%d-%d", msgID, place.Number, place.At.UnixMilli())
+}
+
+func (s *roleSides) doneInLog(ctx context.Context, place rolelease.Place, sequence uint64) (bool, error) {
+	if sequence == 0 || sequence > place.Number {
+		return false, nil
+	}
+	stored, err := s.logged(ctx, sequence)
+	switch {
+	case errors.Is(err, nats.ErrMsgNotFound):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("%w: read the message at %d that a role message repeats: %w", bus.ErrUnacknowledged, sequence, err)
+	}
+	return place.Done(sequence, stored.Time, stored.MsgID), nil
+}
+
 func (s *roleSides) store(ctx context.Context, role, msgID string, send conditionedStore) (bus.StoredAck, error) {
+	ack, _, err := s.storeOnce(ctx, role, msgID, send)
+	return ack, err
+}
+
+// storeOnce answers settled where the log holds the message from an earlier try of this listener.
+func (s *roleSides) storeOnce(ctx context.Context, role, msgID string, send conditionedStore) (ack bus.StoredAck, settled bool, err error) {
 	if s == nil || role == "" {
-		return send(ctx, nil)
+		ack, err = send(ctx, nil)
+		return ack, false, err
 	}
 	for tries := 0; ; tries++ {
 		changed := s.waiting()
 		terms, err := s.storeCondition(ctx, role)
 		if err != nil {
 			if !movedMeanwhile(err) {
-				return bus.StoredAck{}, err
+				return bus.StoredAck{}, false, err
 			}
 			if ack, stored, unsure := s.settleStore(ctx, msgID); stored || unsure != nil {
-				return ack, unsure
+				return ack, stored, unsure
 			}
 			if !inAStop(err) {
-				return bus.StoredAck{}, err
+				return bus.StoredAck{}, false, err
 			}
 			select {
 			case <-changed:
 				continue
 			case <-ctx.Done():
-				return bus.StoredAck{}, err
+				return bus.StoredAck{}, false, err
 			}
 		}
+		place := s.place(role)
 		ack, err := send(ctx, &terms.on)
 		inTime := false
 		if err == nil {
@@ -176,7 +226,7 @@ func (s *roleSides) store(ctx context.Context, role, msgID string, send conditio
 		switch {
 		case inTime:
 			s.stores.settled(msgID)
-			return ack, nil
+			return ack, false, nil
 		case err == nil:
 			s.stores.settled(msgID)
 			s.stores.forget(terms.beside)
@@ -185,15 +235,15 @@ func (s *roleSides) store(ctx context.Context, role, msgID string, send conditio
 		case bus.LastOnBusy(err):
 		default:
 			if forwardMayHaveStored(err) {
-				s.stores.lost(msgID, unansweredStore{storeTerms: terms, at: s.clk.Now(), send: send})
+				s.stores.lost(msgID, unansweredStore{storeTerms: terms, at: s.clk.Now(), place: place, send: send})
 			}
-			return ack, err
+			return ack, false, err
 		}
 		if !pauseForCondition(ctx, tries) {
 			if err == nil {
 				err = s.away(role, roleCutOff)
 			}
-			return bus.StoredAck{}, err
+			return bus.StoredAck{}, false, err
 		}
 	}
 }
@@ -208,6 +258,11 @@ func (s *roleSides) settleStore(ctx context.Context, msgID string) (ack bus.Stor
 		inTime := false
 		if err == nil {
 			inTime, err = s.storedInTime(ctx, earlier.storeTerms, ack)
+		}
+		if inTime && ack.Duplicate {
+			var before bool
+			before, err = s.doneInLog(ctx, earlier.place, ack.Sequence)
+			inTime = err == nil && !before
 		}
 		switch {
 		case inTime:

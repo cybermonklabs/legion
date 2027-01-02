@@ -227,6 +227,7 @@ func (c relayRewindCause) String() string {
 }
 
 type sessionRelays struct {
+	waiting           waitingRoleMail
 	delivery          *sessionDelivery
 	checkCounters     productionCheckCounters
 	cfg               listenerDeliveryHandlerConfig

@@ -103,6 +103,7 @@ type listenerDeliveryHandlerConfig struct {
 	roleReceipts               *metrics.Counter
 	roleKeptExpiryNotices      *metrics.Counter
 	roleKeptUndecodable        *metrics.Counter
+	carriedOver                *metrics.Counter
 	handoversPending           *metrics.Counter
 	outcomes                   *deliveryOutcomes
 	roleKeptSweepWalked        *metrics.Counter

@@ -858,7 +858,7 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	if err != nil {
 		return keptRoleCopy{}, false, err
 	}
-	if bus.KeptCopyExpired(cfg.now(), kept.Stored, listenerRoleKeepWindow) || !keptCopyReaches(cfg, kept) {
+	if bus.KeptCopyExpired(cfg.now(), kept.Stored, listenerRoleKeepWindow) || !keptCopyReaches(cfg, kept) || cfg.sides.passesOver(role, kept.Stored) {
 		return keptRoleCopy{}, false, nil
 	}
 	lane, _ := keptLaneOf(kept.Stored.Subject)
@@ -1254,7 +1254,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		var ledgered dedupe.Attempt
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, func(key bus.MsgKey, recipient string) bool {
 			ledgered, ledgerErr = cfg.ledger.Attempt(key.String(), recipient, keptIntent(stored, role, recipient)...)
-			if ledgerErr != nil || ledgered.Verdict != dedupe.Delivered {
+			if ledgerErr != nil || ledgered.Verdict != dedupe.Delivered || stored.Keep.Moved {
 				return false
 			}
 			var took bool
@@ -1522,6 +1522,9 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 				slog.String("dedupe_key", item.DedupeKey),
 				slog.Uint64("sequence", stored.Sequence))
 		}}
+	}
+	if cfg.sides.passesOver(role, stored) {
+		return keptCopyVerdict{step: keptCopyEnd, item: item, report: cfg.carriedOver.Inc}
 	}
 	if judged := judgeSource(cfg, stored.Subject, stored.Keep.Origin, stored.Data); judged.reason != "" {
 		kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
