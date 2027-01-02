@@ -130,17 +130,30 @@ func MarkSent(ctx context.Context, tx pgx.Tx, run string, plan, row int) error {
 	return err
 }
 
+// ErrNoTryLeft is CountTry's refusal of a try past the last of a change that is not done.
+var ErrNoTryLeft = errors.New("the change had its tries")
+
 // CountTry counts one more try of a plan row's change that is approved, whose outcome is unknown, or
 // that is done and sent again for the route of the issue it filed, and answers its tries with this one. The
 // caller commits it before the change is sent, so a try that a crash cut off still counts and a later
 // claim goes on from there. A try after the first of a change not yet done tells the run's reader,
-// whose person sees that Dispatch tries the change again. The caller holds the live run lock.
+// whose person sees that Dispatch tries the change again. A change not done that had its
+// agentwire.RowTries tries is not counted again: CountTry answers ErrNoTryLeft, and the change is not
+// sent. The caller holds the live run lock.
 func CountTry(ctx context.Context, tx pgx.Tx, run string, plan, row int) (int, error) {
 	var tries int
 	var state string
 	err := tx.QueryRow(ctx, `update going_plan_rows set tries = tries + 1
-		where run_id = $1::uuid and plan = $2 and row = $3 and state in ('approved', 'unknown', 'done')
-		returning tries, state`, run, plan, row).Scan(&tries, &state)
+		where run_id = $1::uuid and plan = $2 and row = $3 and (state = 'done' or state in ('approved', 'unknown') and tries < $4)
+		returning tries, state`, run, plan, row, agentwire.RowTries).Scan(&tries, &state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `select tries from going_plan_rows
+			where run_id = $1::uuid and plan = $2 and row = $3 and state in ('approved', 'unknown')`, run, plan, row).Scan(&tries)
+		if err == nil {
+			err = ErrNoTryLeft
+		}
+		return tries, err
+	}
 	if err != nil || tries < 2 || state == "done" {
 		return tries, err
 	}

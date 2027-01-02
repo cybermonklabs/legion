@@ -92,8 +92,8 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller core.Resolv
 }
 
 type goingTry struct {
-	final bool
-	named *agentwire.Error
+	final, spent bool
+	named        *agentwire.Error
 }
 
 func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted core.ResolvedCaller, try goingTry) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
@@ -649,6 +649,8 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 			landing.Answer = agentwire.CallAnswer{Status: http.StatusAccepted, ContentType: "application/json",
 				Body: apirefusal.AgentBody(apicode.AgentCallUnknown, goingRowUnknownWords)}
 			state = "unknown"
+		} else {
+			landing.Answer, state = a.unmadeCallOutcome(ctx, tx, req, landing.Answer)
 		}
 	}
 	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil && !(failing && refusal.HasCode(apicode.AgentSignInUnavailable)) {
