@@ -89,7 +89,7 @@ go_test(
 
 # keep
 _CONTROLS = [
-    ("allowlist-from-none-only", "TestRouteToolChangeCapability", "the route is classified as allowlist-capable"),
+    ("allowlist-from-none-only", "TestRouteToolChangeCapability/kimi-k3.1-pro", "the route is classified as allowlist-capable"),
 ]
 
 # keep

@@ -2243,8 +2243,8 @@ func TestDefinitionModelCalls(t *testing.T) {
 		modelCalls, steps int
 		want              int
 	}{
-		{"the definition's lower limit", 3, 4, 3},
-		{"the driver's lower limit", 50, 2, 2},
+		{"definition-limit", 3, 4, 3},
+		{"driver-limit", 50, 2, 2},
 	} {
 		t.Run(leg.name, func(t *testing.T) {
 			t.Parallel()
@@ -2260,12 +2260,12 @@ func TestDefinitionModelCalls(t *testing.T) {
 			end := decode[event.TurnEnded](t, r.await(sid, "the turn to reach its model-call limit", turnEnded(1)))
 			seen := r.model.seen()
 			if end.Code != event.CodeStepLimit || len(seen) != leg.want {
-				t.Fatalf("the turn ended %s after %d model requests; want step_limit after %d", end.Code, len(seen), leg.want)
+				t.Fatalf("the turn did not end step_limit after %d model requests: it ended %s after %d", leg.want, end.Code, len(seen))
 			}
 			for i, req := range seen {
 				if req.outputTokens != 2048 || req.streamLimit != 65536 || req.replyLimit != 4096 {
-					t.Fatalf("request %d bounded output to %d tokens, the stream to %d and the reply to %d bytes; "+
-						"want the definition's 2048, 65536 and 4096", i, req.outputTokens, req.streamLimit, req.replyLimit)
+					t.Fatalf("a request did not carry the definition's bounds 2048, 65536 and 4096: request %d bounded output to %d tokens, "+
+						"the stream to %d and the reply to %d bytes", i, req.outputTokens, req.streamLimit, req.replyLimit)
 				}
 			}
 		})

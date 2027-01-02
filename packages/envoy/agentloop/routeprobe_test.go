@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -74,16 +75,16 @@ func TestRouteToolChangeCapability(t *testing.T) {
 func checkRouteProbe(t *testing.T, p ToolChangeProbe) {
 	t.Helper()
 	if p.Unrestricted.Fault != "" || !slices.Contains(p.Unrestricted.Called, ProbeTool) {
-		t.Errorf("the unrestricted call answered %+v; want a call of %s", p.Unrestricted, ProbeTool)
+		t.Errorf("the unrestricted call answered %q; want a call of %s", fmt.Sprintf("%+v", p.Unrestricted), ProbeTool)
 	}
 	if p.None.Fault != "" || len(p.None.Called) != 0 {
-		t.Errorf("the tool_choice none call answered %+v; want a reply that calls no tool", p.None)
+		t.Errorf("the tool_choice none call answered %q; want a reply that calls no tool", fmt.Sprintf("%+v", p.None))
 	}
 	if p.Allowlist.Status != http.StatusBadRequest {
-		t.Errorf("the allowed_tools call answered %+v; want the route to reject it with HTTP 400", p.Allowlist)
+		t.Errorf("the allowed_tools call answered %q; want the route to reject it with HTTP 400", fmt.Sprintf("%+v", p.Allowlist))
 	}
 	if p.ToolChanges() {
-		t.Errorf("the route is classified as allowlist-capable from %+v; want no tool changes", p)
+		t.Errorf("the route is classified as allowlist-capable from %q; want no tool changes", fmt.Sprintf("%+v", p))
 	}
 }
 
