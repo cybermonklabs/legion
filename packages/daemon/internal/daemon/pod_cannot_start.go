@@ -74,6 +74,8 @@ func (w *workflowRuntime) recordPodCapacityWait(ctx context.Context, f runtime.P
 	}
 	ctx, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
 	defer cancel()
+	capacity := fmt.Sprintf("The pod of %s is still waiting for room in the cluster. Pod: %s, UID %s. The scheduler reported: %s",
+		f.Issue, f.Pod, f.PodUID, storetext.FarSideError(f.Cause))
 	var queued bool
 	var streakIssue string
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -83,7 +85,7 @@ func (w *workflowRuntime) recordPodCapacityWait(ctx context.Context, f runtime.P
 			return fmt.Errorf("record the capacity notice for the pod of %s: %w", f.Issue, err)
 		}
 		queued = tag.RowsAffected() != 0
-		streakIssue, err = store.RecordPodCapacityInfrastructureOutcome(ctx, tx, w.projectID, f.At)
+		streakIssue, err = store.RecordPodCapacityInfrastructureOutcome(ctx, tx, w.projectID, f.Issue, capacity, f.At)
 		if err != nil {
 			return err
 		}
@@ -91,10 +93,8 @@ func (w *workflowRuntime) recordPodCapacityWait(ctx context.Context, f runtime.P
 			return nil
 		}
 		slot, _ := f.Claim.Slot()
-		reason := fmt.Sprintf("The pod of %s is still waiting for room in the cluster. Pod: %s, UID %s. The scheduler reported: %s\n\n"+
-			"The daemon keeps this pod and will keep trying. If it needs to be replaced, check the UID first, then run "+
-			"`legion controller delete-pod --issue %s --reason <why>`.",
-			f.Issue, f.Pod, f.PodUID, storetext.FarSideError(f.Cause), f.Issue)
+		reason := capacity + fmt.Sprintf("\n\nThe daemon keeps this pod and will keep trying. If it needs to be replaced, check the UID first, then run "+
+			"`legion controller delete-pod --issue %s --reason <why>`.", f.Issue)
 		row, err := record.NewOutboxRow(f.Issue, record.ControllerNotice{Kind: "worker-died", Role: claim.Role(slot), Reason: reason}, w.clockNow())
 		if err != nil {
 			return err
