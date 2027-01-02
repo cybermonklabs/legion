@@ -184,6 +184,32 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
+  test("words and arrows mark a party, Enter chooses it, and the mark goes when the focus leaves", async () => {
+    const at = drawWithParties();
+    const user = userEvent.setup();
+    try {
+      await openNewThread(user);
+      const filter = inPanel().getByRole("combobox", { name: THREADS_WORDS.chooser_filter });
+      const marked = () =>
+        inPanel()
+          .getAllByRole("option")
+          .filter((one) => one.hasAttribute("data-active"))
+          .map((one) => one.getAttribute("data-thread-party"));
+      expect(marked(), "a party is marked before the filter is used").toEqual([]);
+      await user.type(filter, "planner");
+      expect(marked()).toEqual([PLANNER_ROLE]);
+      await user.keyboard("{ArrowDown}");
+      expect(marked()).toEqual([PLANNER_SESSION]);
+      expect(filter).toHaveAttribute("aria-activedescendant", option(PLANNER_SESSION)?.id);
+      await user.keyboard("{Enter}");
+      expect(option(PLANNER_SESSION)).toHaveAttribute("aria-selected", "true");
+      await user.click(messageField());
+      expect(marked(), "the mark stays after the focus left the filter").toEqual([]);
+    } finally {
+      at.done();
+    }
+  });
+
   test("each party is the shared option in the page's palette, and Down and Up in the filter move neither the focus nor the choice", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();

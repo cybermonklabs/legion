@@ -42,11 +42,11 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead
 		earlier[name] = table
 	}
-	return earlier
+	return beforeEventTypes(earlier, milestoneRecordType)
 }
 
 func contentBeforeDirectPosts() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses))))
+	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses)))))
 }
 
 // stampsByWriterSQL renders two stamps for a table of which only some rows are placed by their writer: PostgreSQL then
@@ -298,6 +298,8 @@ func RowSecurityDirectPostLookupsSQL() (string, error) {
 	}
 	return sql.String(), nil
 }
+
+var functionStart = regexp.MustCompile(`(?m)^(?:create|alter) (?:or replace )?function `)
 
 // functionsOf splits rendered SQL into its functions, each with the statements about its rights that follow it.
 func functionsOf(sql string) []string {

@@ -32,6 +32,8 @@ export function dispatch_ask() {
       `${ASK_BLOCK_FORM}\n\n` +
       "Use dispatch plan-approve to record a plan review. Use dispatch request-approval for a person's approval of another document version. " +
       "Use dispatch comment --mention-person <login> for information a person needs now. " +
+      "The command first compares the question with earlier answers. If a person may already have answered it, the command creates no question, shows those answers and exits 1. " +
+      "Act on an answer that settles your question. If none does, ask again with --force. " +
       `${RELATED_CHECK_RESULT} Related asks have links and show their answer state when available. ` +
       `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
@@ -109,6 +111,18 @@ export function dispatch_ask() {
         )
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
+      force: z
+        .boolean()
+        .describe(
+          "Create the question without a comparison with earlier answers. Use this flag after a refusal, only if none of its answers settles your question. Say in the question what is different."
+        )
+        .optional(),
+      refusal: z
+        .string()
+        .describe(
+          "The ID that the refusal printed. Dispatch records which earlier answers you saw. Use it only with --force."
+        )
+        .optional(),
     }),
     validation: askValidation,
   } as const satisfies DispatchToolSpec;

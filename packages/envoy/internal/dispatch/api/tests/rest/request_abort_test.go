@@ -41,7 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -545,7 +545,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 	})
 
 	t.Run("the references closure ending by its own bound while the server's cancel is held", func(t *testing.T) {
-		rig := newHeldCancelRig(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
+		rig := newHeldCancelRig(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: nodes.ReferencesClosureBoundForTest}})
 		apitest.CreateTestProject(t, rig.handler, "TEST")
 		issue := apitest.TitleIssue(t, rig.handler, "An issue whose references are read behind a held lock and a held cancel")
 		read := func(ctx context.Context) *http.Request {

@@ -34,7 +34,7 @@ type releaseOneFrame struct {
 // the six kinds fail here.
 func TestEachReleaseOneFrameIsValidUnderTheBaseSchema(t *testing.T) {
 	t.Parallel()
-	schema, err := os.ReadFile("../../../contracts/fixtures/base-dispatch-frame-schema.json")
+	schema, err := os.ReadFile("../../../contracts/fixtures/base-dispatch-frame-schema.json.txt")
 	if err != nil {
 		t.Fatalf("read the frozen base schema: %v", err)
 	}

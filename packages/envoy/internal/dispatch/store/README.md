@@ -24,6 +24,11 @@ It runs the plain build, because the server runs neither the parser nor the rend
 `store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableIsClassedForRowSecurity`, `TestEveryTableStatesWhatItHolds` and the other tests in its list under the race detector.
 A new check of the entries that the required `ci` must run goes on one of these lists: on `_GENERATED_SQL` when it parses or renders SQL, and else on `_TABLE_CLASSES`.
 
+**A new migration runs the checks of the migration set in the required `ci`.**
+`store_migration_files_test` (`_MIGRATION_FILES` in [`BUILD.bazel`](BUILD.bazel)) runs the checks of the set of migrations in `migrations/` that need no database, such as `TestNoMigrationWritesAgainWhatAnotherWrote`.
+It is small and starts no PostgreSQL server, so the required `ci` runs it for each change of this package, a new migration too.
+A new check of the migration set that needs no database goes on that list.
+
 **A row whose required source nobody stores is closed, and its trigger never refuses its save.**
 A foreign key that holds the source still refuses it, as for an entry with `Unfound: heldByForeignKey`.
 An entry says in `Required` when a row names a source. Where no such row is stored, the trigger writes the closed mark `!` (`NobodyTarget`), which no reader has among their projects.
@@ -119,23 +124,9 @@ A migration that goes on although something is wrong raises a `WARNING`: the run
 PostgreSQL runs it once for each row, also when its first run does the work of the whole transaction.
 Where each later run still reads past the rows that the first one deleted, the time of the commit grows faster than the number of rows.
 
-**A rollback run by hand is one transaction.**
-Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends on the lock timeout.
-One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
-Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
-Read the header of the file before you run it: it can name the only case in which you may run the file or its command.
-Where the header gives a command for your case, such as one without `--single-transaction`, run that one, and keep the timeouts that the lines above give unless the header or the file sets its own: a wait for a lock with no limit can hold back every later read and write of the table.
-The header also decides whether the migration's own row in `schema_migrations` stays: where it says so, as that of `20261230080000_search_items_unwritten.down.sql` does, leave the row.
-Where the header says nothing about the row and the file does not delete it, delete it too: while the row stays, the next deploy skips the migration.
-A rollback that runs the down file of `20270101053000` must also delete its own `schema_migrations` row, or the next deploy skips that migration and the columns stay gone.
-Before a build whose readers of the event log wait for a notification serves again, run the down files of `20270101082501` and `20270101082500`, in this order: their headers say which builds those are, and how to run the files.
-A rollback that runs the down file of `20261221080933`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
-A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
-It deletes the row of a later migration that revokes one of the table's columns too: while that row stays, the next deploy makes the column readable to the role.
-Where the migration's own row goes and a file that drops a table or a column leaves the row of such a later migration, delete that row by hand: run `grep -lw '<table>' internal/dispatch/store/migrations/*_dispatch_reader_*.up.sql` from `packages/envoy` to find these migrations.
-Delete no row of a version that the newest baseline names: the next start then refuses the database.
-The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
-A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
+**A down file deletes the row of a later migration that has no down file and has to run again with it.**
+The down file of `20270101061117` does so for `20270101061119`, which fills the column that `20270101061117` makes.
+Do this only where the later migration can run a second time and brings back no older text of a function.
 
 **A cold migration of the whole set stays under 40 s.**
 `cmd/coldmigration/calibration/calibration.go` holds that time (`Limit`) and the time at which a new baseline is due (`Mark`).
@@ -212,14 +203,46 @@ A migration does not rely on a marked unique build either, since a migration of 
 So three statements run in a task of the store once the catalog reads the index valid: a foreign key whose referenced key a marked build's unique index covers, a constraint `using index` it, and an `insert … on conflict` whose conflict target that index covers, through a view of its table included, which fails with SQLSTATE 42P10 while the index is not valid.
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails on such a migration ([Background index builds](background-index-builds.md), "A later migration leaves a marked build's index alone"), so this rule covers only a function body, or a branch of a `do` body, that no migration runs on an empty database.
 
-**The release that reads a new attribute of a node in `graph_nodes` or `priority_nodes` ships before anything writes it.**
-A read into a Go struct refuses a node that holds a name the struct does not have (`TestReadNodeRefusesAnUnknownAttribute`), except in a block schema newer than the server's own, and servers of the earlier release still run while a migration applies.
-A new supertag in `graph_nodes` also needs one struct that declares it (`TestEverySupertagHasATypedStruct`) and a `supertag` node: without that node `graphstore.Write` and `QueueNodes` refuse its nodes (`ErrSupertagNotHeld`), and `WriteArms` does not.
-
 **A CHECK constraint is held to its Go code only where a test names it.**
 `storetest.HoldCheckRows` inserts rows under the constraint of a migrated database, and fails where PostgreSQL does not answer as the Go code does, or as the exception that the row states.
 It sees only the values in its rows, so a migration that changes a list adds each changed value to the rows of `TestTheCheckRowsAgreeWithTheirGoCode`, or of the test beside the Go code, in the pull request that changes that code.
 No test looks for a constraint that has no such rows.
+
+## Rolling back a migration by hand
+
+**To go back to an earlier release that the [rollback floor](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process) allows, run no down file, unless an index of the newer release refuses writes ([Migration guardrails](#migration-guardrails)).**
+No rollback goes below that floor, so none needs the down file of a migration that the release at the floor holds.
+
+**A rollback run by hand is one transaction.**
+Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends because it did not get a lock.
+One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
+Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
+Read the header of the file before you run it: it can name the only case in which you may run the file or its command.
+Where the header gives a command for your case, such as one without `--single-transaction`, run that one, and keep the timeouts that the lines above give unless the header or the file sets its own: a wait for a lock with no limit can hold back every later read and write of the table.
+The header also decides whether the migration's own row in `schema_migrations` stays: where it says so, as that of `20261230080000_search_items_unwritten.down.sql` does, leave the row.
+Where the header says nothing about the row and the file does not delete it, delete it too: while the row stays, the next deploy skips the migration.
+
+**Run a down file only where no later migration has changed an object that it drops, replaces or alters, or whose rights it changes.**
+Else that change is lost, because `migrate` skips the later migration while its row stays: a table can come back open to `dispatch_app`, and an older function can show a row to somebody who may not read it.
+A down file can also delete rows, or drop a table or a column with what it holds, and it gives a reader back what its own migration took away.
+Run it only once no process serves a build that uses what it drops.
+
+Hold every deploy, server start and command that migrates, from before the search below until the down file has run and its row is deleted or left as above: the search does not show a migration that runs in between.
+Before you run a down file, look for each such object, for example a table, a view, a column with its constraints, a function or a policy.
+Where it only changes a part of a table, such as a column with `alter table … drop column`, a constraint, a setting, an index, a trigger or a policy, look for that part, not for the table.
+Run `grep -lw '<name>' internal/dispatch/store/migrations/*.up.sql` from `packages/envoy` in a checkout of the newest release that migrated this database, with the bare name, without its schema and without quotes, since the files write a name in more than one way.
+For a column, a trigger, a policy or a constraint, only the files that name its table too count.
+Of the files with a higher number than the down file, read each one that has a row in `schema_migrations`, a baseline left out.
+Such a file counts where one of its statements changes the object, and not where it only reads or calls the object.
+Nor does it count where the down file that you want to run deletes the later migration's row, because `migrate` then runs it again.
+Where you are not sure, count it as a change.
+
+Where a later migration has changed the object, or PostgreSQL refuses the down file because another object depends on what it drops, do not run the down file, undo no later migration first, and delete no row.
+Write a new migration instead, which takes back what you wanted to roll back and keeps what the later ones did.
+
+Where the header names a later down file to run first, this rule holds for both files: where one of them may not run, run neither.
+
+Delete no row of a version that the newest baseline names: the next start then refuses the database.
 
 ## Background index builds
 
@@ -264,18 +287,32 @@ With `roles`, each entry has a Deployment of its own, so two builds can serve at
 During a roll the new build's required migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
 Spread a schema change over two or more releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 Stop writing the old shape no earlier than the release after the one that stops reading it, and drop it no earlier than the release after that and once no running build uses it, because a migration runs while an earlier release still serves, and a run applies every migration that is pending.
+An old place that only triggers keep can go earlier, as the list below says.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
 It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
-It refuses such a migration that leaves a table as it was: Postgres takes the lock of `add column if not exists` before it looks for the column.
+It refuses such a migration that leaves a table as it was, unless it drops a table that points to that one: Postgres takes the lock of `add column if not exists` before it looks for the column.
 Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
-One that locks several never waits: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
+One that locks several waits for none of them, except in the form for a busy table below: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
-A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
+A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
+A table that the migration drops does not count as busy.
+Such a migration may also drop tables that point to the busy one, because that drop locks both.
+It first waits at most 500 ms for the busy table alone, and then takes the tables that it drops with `nowait`, with no other command before or between:
+
+```sql
+set local lock_timeout = '500ms';
+lock table public.<busy> in access exclusive mode;
+lock table public.<dropped>, public.<dropped too> in access exclusive mode nowait;
+```
+
+Behind `nowait` for the busy table, the runner could use up its retries, since that table is seldom free at any one moment.
+While the migration waits, it holds nothing that a save wants, so it closes no circle with one, and a read of the busy table waits at most 500 ms for each try.
+Files that run one after another can hold back one request in turn, and then their waits add up: three of them take up to 1.5 s.
+
 Many functions go into a file of their own ahead of the one that installs their triggers, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
-The tables of `contentStampedAlone` get their triggers in a file each, since their writers seldom leave them free at one moment.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
@@ -310,7 +347,28 @@ In the release of that code, do not drop or rename a table or column, change a c
   Test the roll and image rollback with a shipped build that reads the relation, including a read through a prepared statement opened before the migration.
   Plan the shipped reader's queries against the view with representative parameters and verify that their filters still bound the scans of the underlying tables.
 
+- A table that running builds write and lock may become a same-name view in one release too, if the view is plain: columns of one table without an expression, and at most a condition on its rows.
+  PostgreSQL then passes each insert, update, delete, `on conflict` and row lock of those builds on to the table.
+  The view has `security_invoker` and each column that those builds name, and the table keeps a unique constraint for each of their conflict targets.
+  The row policies go with the table to its new name, so where its class changes, the same migration replaces them with those of `rowSecurityPolicySQL`.
+  A test runs a shipped build on the view: its statements are prepared before the migration, it writes while the migration runs, and no write fails or waits over 3 seconds (`TestThePreviousReleaseAgreesAcrossTheMigration`, for `answer_agreements`).
+
+- An old place may go in the release after the one that stops using it, if production cannot go back behind that first release, the program of the first release neither reads nor writes the place, and no job or login outside the server names it.
+  The key fill of the first release may still list the place, if no fill runs from the merge of the release that deletes it until every server runs that release.
+
+- Until the release that deletes them, `decision_keeps`, the link `kept_by` and the value `kept_text_sum` show one agreement of each decision to a build that does not know `agreements`.
+  The triggers `agreements_state_old_decision_written`, `agreements_state_old_decision_removed` and `decision_keeps_make_agreement` keep them in step with `agreements` at each commit, whichever build writes.
+  They name the newest agreement with the words that somebody agreed with last, because no trigger knows the present words: the program makes those from the document.
+  So after the text changes, and until somebody agrees again, such a build can differ in two cases.
+  Where the text returns to words that only an earlier agreement has, it says that the decision waits for review, and this build says that somebody agreed.
+  Where nobody agreed with the present words, both say that it waits, but the two can name different people.
+  Neither ever says that somebody agreed with the present words when nobody did.
+
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
+
+**The release that reads a new attribute of a node in `graph_nodes` or `priority_nodes` ships before anything writes it.**
+A read into a Go struct refuses a node that holds a name the struct does not have (`TestReadNodeRefusesAnUnknownAttribute`), except in a block schema newer than the server's own, and servers of the earlier release still run while a migration applies.
+A new supertag in `graph_nodes` also needs one struct that declares it (`TestEverySupertagHasATypedStruct`) and a `supertag` node: without that node `graphstore.Write` and `QueueNodes` refuse its nodes (`ErrSupertagNotHeld`), and `WriteArms` does not.
 
 **A migration that removes or renames a table or a column, or changes a column's type, names the release that stopped using it.**
 Write that release in a comment line directly above the Squawk waiver, and the waiver directly above the clause that it covers.
@@ -330,6 +388,10 @@ In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts an o
 It takes the newest published release that is at least a day older than the tested commit, or the one that `PREVIOUS_RELEASE_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt` names where that one is newer.
 So a removal whose waiver names a younger release pins that release, and merges once production runs it.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
+
+**A change after which an older release no longer works on the schema raises the rollback floor in the same pull request.**
+`ROLLBACK_FLOOR_COMMIT` in the same file names the oldest release that still works beside this one, and the two-build tests start that release.
+The deployment reads the line at each release's commit, and moves production to the release only while production runs a build that contains the floor.
 
 **A copy of rows the build before still writes runs in committed batches, never in a migration.**
 A migration commits as one transaction, so a migration that reads rows `for share` or writes them holds each row's lock until it commits, and the build before, which serves through the roll, waits that long to write any of those rows.
@@ -352,7 +414,9 @@ Where a row of the table lacks one, such as the session that received a message,
 That is false for almost every reader as soon as one project is private, also for that project's members.
 So keep the read from the sources for them, with its tests and its time limits.
 
-**A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
+**A migration drops a table that the key fill walks only while no step of the fill has begun, or once the table's own row in `key_fills` has a `done_at`.**
+A step has begun once its row has a `started_at` that differs from its `done_at`.
+The migration that makes a table can set both to one time, because a new table has no row to fill, and that is no beginning.
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
 Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
 In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
@@ -370,6 +434,11 @@ With `=`, PostgreSQL can sort the list and join it with the key's index on the s
 A condition that a stored column is empty is written with `num_nulls` and counts a column of the list beside the stored one, as in `num_nulls(r.node_kind, p.block_id) = 1`.
 With `is null` PostgreSQL can take an index that begins with that column, and without statistics it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
 Where a statement must keep both the list and the stored rows, it takes a full join, as `recordRuleWrites` does, because PostgreSQL never runs one by comparing each row with each entry.
+None of these forms helps where the table was analyzed after its first rows were written and before they were committed.
+Its statistics then say that it has pages and no row, so the plan kept for lists of every length expects one stored row and compares each row with each entry: 13,107 links took 22 s.
+So a `WriteBatch` queues such a statement with `QueueList`, and a batch of its own plans it with `QueueListPlan`: from 100 entries on, PostgreSQL makes a plan for that list, which knows its length.
+A statement that also writes a column of a foreign key ends its `where` with `EndListPlan`, because PostgreSQL would otherwise plan the check of the key again for each row.
+A read takes each entry's row in a `cross join lateral` with `limit 1` instead, as `respelledBlocks` does: every plan then looks each entry up by itself, by its key or, in a table of a few pages, in the whole table.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
 After a restore into a server with another ICU version, or where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again; a difference between the two stays after it:
@@ -412,7 +481,8 @@ An index that is built while it has the option keeps every part of its build as 
 
 Each process reads every few seconds how many segments each index has. With `DISPATCH_SEARCH_INDEX_JOINS=steps` it steps on an index only where one of its levels has eight or more: a search waits while a step publishes its join, and a join of fewer segments is not worth that wait.
 Segments of more than 512 MB are then not joined with each other: each makes a search up to about 1.5 ms slower, and a build of the index anew makes one segment of them (without the option).
-The step after a large join first gives the old pages back, and searches and saves of that index wait for each 16 MB of them. With `steps` it therefore runs in many short steps of a second each, and of five seconds for one in 32 (`searchIndexCompaction.step`).
+The step after a join first gives the old pages back, and searches and saves of that index wait for each 16 MB of them. With `steps`, where the join made a segment of more than 64 MB, it therefore runs in many short steps of a second each, and of five seconds for every eighth of the first 32 and for every 32nd after them (`searchIndexCompaction.step`). Until they have ended, a step is taken only where eight of the smallest segments stand, because a short step cannot end a larger join.
+A process takes no step where another one has joined segments since it counted them: it would not know of the old pages of that join, and would give them back at once. It counts again at its next poll.
 After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
 
 One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
@@ -467,7 +537,7 @@ Each process with the role `worker` looks at each of its polls, about every 5 se
 No process cancels a step that is older than 16 minutes (a minute past the limit), its own process included.
 The step's `statement_timeout`, at 20 minutes, also counts through the clean-up after a cancel and would end it, so an older step is left to that timeout.
 An index build that comes to wait for so old a step waits for up to 4 minutes and the clean-up, or until its own limit.
-Nor does a process cancel one of the short steps that `DISPATCH_SEARCH_INDEX_JOINS=steps` takes after a large join: its own limit, of 1 or 5 seconds, ends it anyway, and would end the clean-up after a cancel too.
+Nor does a process cancel one of the short steps that `DISPATCH_SEARCH_INDEX_JOINS=steps` takes after a join that made a segment of more than 64 MB: its own limit, of 1 or 5 seconds, ends it anyway, and would end the clean-up after a cancel too.
 With `io_method = sync` no step is short, so an index build that waits can cancel a step that gives old pages back, and up to 16 MB of them are then lost to the index until a `REINDEX`.
 Where no process with the role `worker` runs, nobody looks: the step ends by itself, or after 20 minutes (its `statement_timeout`, a third longer than the limit) and its clean-up, and an index build waits for that or until its own limit.
 A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step to its end, and so does `pg_repack`, which waits for old snapshots by asking for them again and again, where no look can see it.
@@ -527,6 +597,24 @@ These times are of made-up rows on a build machine, read off a straight line bet
 The lists of each kind read no note, so a server without `DISPATCH_SEARCH_KEYWORD_LIST=one` keeps its speed.
 Do not let the count of notes choose between the two ways: it counts rows that the reader may not see, so hidden rows would then change what a search answers.
 
+The job `search index report` (`search.RunSearchIndexReport`), in each process whose roles include `worker` and with no lease, writes every five minutes what makes searches slow or late without an error: a line `dispatch: segments of a search index` for each index, one for the notes, one for the search items queue, and then `dispatch: segments of the search indexes reported`.
+`small` counts the segments on the three lowest levels, and is a warning once each report that could read found more than 100 for 20 minutes: the joins do not keep up, or nobody makes any.
+Each process counts for itself, and a release often ends a worker after little more than half an hour, so a longer time would leave some workers that can never warn.
+At ten times production's usual saves an index had at most 84 of them, and fewer than 20 again 40 seconds later.
+Beside a join of several gigabytes, which takes minutes, several hundred can gather without a fault, so the first sight of 100 is no warning.
+At 1.48 million characters saved in a second an index gets 10 to 16 more a minute while a large join is open, so a join of more than about ten minutes passes 100.
+Levels are no sizes: after a build of an index its large segments stand on the lowest level until eight are there, and count as `small` until their first join.
+Each index is written out by itself, and one that fails gets no segment.
+The others do, and every note stays where an index of the texts failed.
+So the notes have a count of their own, a warning above 2,000 in two reports in a row with `DISPATCH_SEARCH_KEYWORD_LIST=one`.
+It counts every note up to 5,000 (`store.SearchItemsUnwrittenRows`), since a search scores the row of a note too that an open transaction keeps from being cleared.
+The queue has no column of time, so the report remembers the smallest id that names no text file (`store.SearchItemsQueueHead`), and `stands=true` says that the next round found the same one: the worker takes that row first, and has not.
+`large` counts the segments on the fourth level or above, and above 100 in an index the report writes the warning `dispatch: too many large segments of a search index`.
+The joins do not bring their number down for good: a new segment has at most 4,095 MB, so an index with much more than 20 GB always has six or more.
+A join also writes a large segment anew once half of its texts or more are dead, which makes it smaller and leaves it on its level.
+So that warning asks a person to build the index anew.
+An operator's alerts read these lines, so change the alerts before you change the words or the fields ([the operator's page](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
+
 **The count of the texts' lengths.**
 The job `search item lengths` counts how many items of each kind `search_items` holds and how many words their texts have, and writes one row for each kind to `search_item_lengths` (`store.CountSearchItemLengths`).
 It runs in a worker with `DISPATCH_SEARCH_KEYWORD_MEAN=live` alone, one process at a time, and only the one keyword list of a server with that setting reads the table.
@@ -584,14 +672,15 @@ commit;
 
 ## Row security
 
-A live socket reads content on the server's request pool (`OpenRequestStore`, `Deps.Requests`) for a reader who does not see every row.
+On a route that sets `OnRequestPool`, what the handler reads and writes for its caller runs on the server's request pool (`OpenRequestStore`, `Deps.Requests`).
+A live socket reads content there for a reader who does not see every row.
 In the events view those reads are the events of a page with what the server adds to them (`ReadEventRowsFor`), which of them the reader may see (`hiddenEvents`) and what they name (`ReadEventNames`).
 In the two Legion views they are the rows of a build: of a project's board (`ReadLegionBoard`) and of an issue's Legion part (`ReadLegionIssue`).
 Both functions take the pool from their caller, and a route gives them the system pool.
 A page's events are read in one transaction, whose viewer is fixed (`WithViewer`), and so is each snapshot of a Legion view.
 Whom the `thread_logins` of a page may name, the events that the server reads, which events the reader may see and what the events name are read by other statements.
 Positions, counts and the check for a gap stay on the system pool, because a hidden row is no gap.
-A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`).
+A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`, `OwnerJudgesChecks`).
 An issue's priority is such a question, because it can come from a hidden issue above: on the request pool the board reads it once more as the owner (`resolvePriorities`), and leaves out whose it is.
 Where row security is on or a person is limited, the pool's statements run in the database role of requests, which the policies hold.
 In every other state they run as the tables' owner, since this build is of step 1 (`buildStep`).
@@ -614,7 +703,7 @@ Searches read on the system pool, so `DISPATCH_MEANING_SLOTS` is checked against
 The meaning graphs build there too, and none builds in fewer than 3 connections, so the system part has a floor of 3 and the request part one of 2.
 
 A server gets no request pool where a role of requests is missing, may not be taken by the server's login, or can pass the policies (`ErrRequestRolesUnusable`).
-While row security is off and nobody is limited, such a server logs `dispatch: requests run as the tables' owner until this server starts again` with each fault, and serves: those reads then run on the system pool.
+While row security is off and nobody is limited, such a server logs `dispatch: requests run as the tables' owner until this server starts again` with each fault, and serves: those statements then run on the system pool.
 In every other state it refuses to start.
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` and grants the first two to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
@@ -630,12 +719,15 @@ It gives `AcquireJudged` and `ReadSnapshot` of the system pool to the server's o
 It sends each statement in one batch with its viewer, so it opens in `pgx`'s default query mode alone.
 A statement whose arguments name an execution mode or a result format costs two more round trips there, because pgx puts neither in a batch.
 A transaction sends its viewer in the message of its begin, behind the settings of `BeginSet`, which may set none of the transaction's modes there.
+The viewer's statement takes the snapshot of a repeatable-read transaction, so a lock that the transaction reads under goes in front of it: `Pool.BeginLocked` has the tables' owner take the lock there, under an owner rule that the route declares.
 A repeatable-read transaction resolves its viewer inside its own snapshot (`WithTransactionViewerSource`), because grants read before it could admit a reader who had lost the access by then; so `ReadSnapshot` sends its first batch there in a round trip of its own.
 Without that source it opens only under a fixed viewer (`WithViewer`).
 
 In a policy or an owner-run function, read the viewer's projects as `project_key in (select unnest((select dispatch_viewer_projects())))`, which PostgreSQL runs once for each place in a statement that reads the table, and keeps as a hash table.
 Without the inner `select`, the planner also runs the function while it plans, and `= any((select dispatch_viewer_projects())::text[])` compares each row with each project in turn.
 `dispatch_viewer_projects()` and `dispatch_privacy_active()` read `projects` as their owner, so that a policy on `projects` can call them and cannot hide from them the private project that they look for.
+`dispatch_viewer_projects()` also answers the mark `*` to an open viewer whose list names every project, so that this viewer reads the rows that are for readers of every project: compare the list with a row's projects, and never count it or show it.
+`dispatch_viewer_parties()` names a party for each entry, so such a viewer also has `conversation:project:*`, which no row holds.
 Never let `dispatch_privacy_active()` ask the row security switch: the server's own access checks ask it too, and they alone hide a private project while the switch is off.
 Open it to no login but one that inherits `dispatch_dump_reader`: a deployment can refuse a read login that may run a function of the tables' owner.
 So the policy `dispatch_read_logins_evidence`, which hides the evidence of a run from `dispatch_reader` and `dispatch_row_limited` while a project is private, asks the function's two tables itself, with the rights of the login that reads: a rule that hides a private project from one of these roles would also end that limit.
@@ -670,7 +762,7 @@ In a request they run only under an `ownerrule.Rule` that the route declares; a 
 A transaction that they cannot give its role back is rolled back.
 A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's viewer and role and runs a rule without switching to the owner.
 `dispatch_app` cannot execute the raw inheritance traversal, because that returns hidden ancestors; `dispatch_issue_inherited_values` returns only values derived for subjects that the viewer can read.
-It can execute `search_upkeep_issue_classes`, which answers keys of issues and so must keep its caller's rights: as its owner it would answer the keys of hidden issues.
+It cannot execute `search_upkeep_issue_classes` either, which answers keys of issues: only the search upkeep's worker, the report of search coverage and the trigger function `search_upkeep_truncated()` call it, each as the tables' owner.
 
 The functions that leave the search upkeep's worker its work after a write run as their owner.
 Those that mark a change leave no mark and raise no error where they do not see the row of `search_upkeep_state`, so with a policy that hid it from the writer, search would keep the old text.
@@ -729,7 +821,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
   An edge of these four tables that is not `Late`, also one of `Changes`, needs a foreign key or a reason in `judgedEdges`
   (`TestALateParentsInsertReachesItsRowsAlone`).
 
-- An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: a row below that reads those keys waits for them itself, and its fill reads them. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
+- An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: the fill of a row below reads those keys. Until then such a row has no keys, or its owner alone where it finds its parent by one of the parent's keys. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
 - From the start of a table's fill on, such an update passes the keys on at once, because the fill may have walked past the rows below. So while the fill of `messages` has not reached a message, the deletion of that message and the relay of its delivery can meet in a deadlock. The delete is a write like any other, so it runs again as a new attempt, at most three times in all. If PostgreSQL ends the relay, the relay tries again by itself. The tables below `messages` are filled after it, and not while it is unfinished (`holdDependents`), so they bring no such case of their own.
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
 - While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
@@ -739,7 +831,6 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 - A table without a row in `key_fills` has a fill that has not begun: the fill stores that row before its first block, and then waits for each transaction that could have missed it.
 - A function that gives a row its keys plans each statement once in a connection (`plan_cache_mode = force_generic_plan`) and searches an index where there is one (`enable_seqscan = off`). PL/pgSQL would otherwise plan a statement anew at each of its first five runs, which costs a connection's first saves more than the statements themselves. The one plan is made without the row's values and kept until a table is analyzed. Made on a table of a few rows it would read the whole table, also when the table has grown, which the second setting prevents. A new function names both settings in its own text and joins `onePlanFunctions`, once `TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart1` or its `Part2` covers it, or it stands with a reason in `withoutOnePlan`. The list of `20261231060000_one_plan` itself (`firstOnePlanFunctions`) stays as it is. It must look no whole key up that another index serves in part (`TestAFunctionWithOnePlanLooksUpNoKeyThatALooserIndexServes`): on a small table both cost the same, and the one plan can take the wrong one. It must write nothing, because the triggers of others would run under its settings, and it must not read a partitioned table, because one plan locks every partition.
 - A table whose trigger needs what a later migration makes gets no trigger before that migration, because the key fill would pass over a row with the keys of an earlier form (`contentStampedLater`).
-- The registry that renders the content stage's files leaves `doc_room_state` and `issue_role_holder_revisions` open, because those files are older than their keys. A later file each has the columns and the trigger, and that of `doc_room_state` passes a document's keys on to it (`contentMigrationRegistry`, `RowSecurityDocumentRoomsSQL`, `RowSecurityRoleHolderRevisionsSQL`).
 - A table that has a column `owner` for something else keeps the owner of a row under another name (`OwnerKey`): `doc_room_state.owner` is the server process that holds the document, and `owner_key` is whose document it is.
 - What a writer sees is judged by the list of projects alone, because a session can name a project that Dispatch does not hold (`writerKeysSQL`).
 - A policy reads the reader's projects in a subquery that names no column of the row: PostgreSQL then hashes the list once, and it can copy the policy of a partitioned table onto a partition (`seesProject`, `seesProjects`).
@@ -793,13 +884,15 @@ To add such a column, in two migrations:
 The guard refuses a row that a test writes by hand without a node.
 `storetest/facts` runs the statement and makes the graph follow the rows in the same transaction; its `RowWithoutFacts` stores a row that the guard refuses, for a test whose subject is such a row.
 
-## What a transaction wrote
+## The connection a function takes
 
 **A function that needs only the rows of its statement takes `store.Queryer`, not the pool.**
 The pool, a transaction and a `ReadSnapshot` all have its methods, so the caller chooses the connection, and a statement inside a transaction sees what that transaction wrote.
 A function that takes the pool asks for a second connection there, which can use up the pool, so a request that holds one is refused the other (`poolguard.ErrNestedAcquire`).
 
-Each transaction that `Begin`, `BeginTx` or `BeginTxWithAcquireBound` of a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
+## What a transaction wrote
+
+Each transaction that `Begin` or `BeginTx` of a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
 A read, a lock and a write of a bookkeeping table leave it as it is.
 The release of a savepoint hands its record to the level outside, and a rollback to it drops the record.
 An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
@@ -971,7 +1064,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    - Every server runs a release that notes which projects a run of the command bar read, and keeps back a run without that note.
      An older server gives its author such a run for 7 days, also after they lost a project that it read.
 
-   - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
+   - Every message server (the listener) runs a release that judges each copy by its field `protected_projects`, the entry that starts with `login:` included.
      An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
 
    - Every server runs a release that asks `dispatch_session_recorded` whether an agent ever used Dispatch, and no image rollback goes back past it.
@@ -1074,8 +1167,8 @@ Each build records that in its fleet announcement (`server_build_announcements.r
 
 **The graph census's comment pass states the nodes the bridge leaves.**
 A trigger writes no graph node, since every graph write goes on a write phase's batch (`graphstore/write.go`), so the bridge makes each comment with no node and no facts.
-The moved posts' tick (`docs.Service.ReconcileMovedPosts`) runs a comment pass (`graphcensus.WriteOwedCommentNodes`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over runs.
-It runs under the lease `moved-posts`: at the start, every 30 seconds, and again after 2 seconds while comments without a node are left.
+The object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over runs.
+It runs under a lease of its own, `object-nodes`: while another build serves, once a debt is recorded, while no pass of this build has ended, and ten minutes after the last one ended (`docs.Service.ReconcileObjectNodes`).
 It states the node, the facts and the author of each comment that names no node.
 It also gives the node of a direct post that a build before this one stated with no parties the parties of its conversation (`graphstore.ThreadParties`), walking the direct posts from a cursor of its own (`comment_parties_cursor`).
 Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
@@ -1104,7 +1197,9 @@ No later write queues a row, since every message has its comment by then.
 
 ## Retired indexes
 
-Once no statement of a release reads an index, a later release can retire it, unless it is unique, backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
+Once no statement of a release reads an index, a later release can retire it, unless it backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
+A unique index can go this way only where another unique index keeps its rule, which its entry then names as its `replacement`.
+No running server, and none that can come back, may name its columns as a conflict target: once it is gone, such a write fails with SQLSTATE `42P10`.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and one of its processes whose roles include `worker` drops the index after it serves (`indexretirement.Run`, `store.RetireIndexes`), having first deleted the index's row of `index_build_declarations` ([Background index builds](background-index-builds.md)).
 `<partition>_hnsw`, the one graph of every kind on a partition of `meaning_vectors`, is retired in the release that stops building it, against this rule, because no release reads it: the release before builds it only once the `meaning_vectors` fill is done.
@@ -1114,10 +1209,13 @@ Do not queue a concurrent drop behind an index build of the same table: the drop
 A build that starts after the retirement's last check for a running build can still meet the drop, so do not rebuild a retired index while a process that retires it runs.
 A meaning graph build cannot meet it: it takes `store.MeaningGraphBuildsKey` before it reads the retirement's key, and the retirement takes its own key before it reads the graph builds', so one of the two always finds the other and waits.
 `pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
-Before each drop the retirement also reads whether a session holds `store.SearchIndexLockKey` or `store.MeaningGraphBuildsKey`; while one does, as while a build of the table runs or a named replacement is unusable, it sends no drop at all, the retired index's own included, and tries again a minute later.
+An index whose named replacement is unusable waits alone, whatever runs: the retirement goes on with the others, and tries that one again a minute later.
+Before each drop of another index it also reads whether a build of that index's table runs, and whether a session holds `store.SearchIndexLockKey` or `store.MeaningGraphBuildsKey`; while one does, it ends its round, sends no further drop, the retired index's own included, and tries again a minute later.
 For a retired graph of a `meaning_vectors` partition it reads the graph pass's key (`MVECIDXB`) too, because its drop between two graphs of a pass would end that pass.
 The read of those keys follows the rule of [Background index builds](background-index-builds.md), "The job defers to other builds and gives way to a migration run": the last wait of a search index build or a graph build would wait for the snapshot a queued drop holds.
 While a session holds one of them, the retirement's line `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later` names it in its `error`, at INFO, because that wait ends with the build.
+It is at INFO too where each index that waits does so for a replacement whose build `index_build_declarations` still declares, unless another index stands under the replacement's name.
+A wait that no build ends keeps the line at WARNING, also where a held key ends the round.
 For every other reason to wait, the retirement writes that line at WARNING.
 The retirement writes `dispatch: another session holds the index retirement's advisory lock …` at INFO while another process retires the same indexes, or while a search index build runs, since that build holds the retirement's key (`store.IndexRetirementLockKey`) while it builds.
 The retirement's session carries `dispatch-index-build`, so a migration that needs its table cancels the drop and the retirement tries it again at its next pass.
@@ -1125,12 +1223,17 @@ The retirement's session carries `dispatch-index-build`, so a migration that nee
 Retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)), and so does a newest baseline that covers its migration.
 `store.RetiredIndexes` lists, beside `embeddings_cosine`, four indexes of marked builds that migrations of the newest baseline drop: `issues_in_flight`, `delivery_run_jobs_failed`, `embeddings_window_embedded` and `embeddings_window_unembedded`.
 So the background job builds none of them again.
+It also names the index of each marked build whose table a later migration drops (`indexesOfDroppedTables`): of such an index only its row in `index_build_declarations` is left, which `store.RetireIndexes` deletes.
 It lists four indexes of the older search upkeep too, which no landed migration drops: `embeddings_pending`, `embeddings_window_unembedded_since` (built by `20261124011835`), `embeddings_window_embedded_since` (`20261124011836`) and `embeddings_dead_model` (`20261204071105`).
 `store.RetireIndexes` leaves these four in place, because the coverage report reads two of them until the database has switched; `store.RetireSearchUpkeep` drops them ([Removing the older search upkeep](#removing-the-older-search-upkeep)).
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).
 It lists `issues_rank_order` too, which a marked build makes and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order`.
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
+It lists `comments_artifact_id` in the same way, which no marked build makes: its replacement `comments_artifact_created` (`20270101040900`) has the same first column and the same condition, so each read of a document's comments uses it, also in a process of an earlier build.
+It lists `user_threads_login_thread_project` as it lists `issues_rank_order`: a marked build makes it (`20270101011039`) and no migration drops it.
+Its replacement `user_threads_login_thread_part` (`20270101060329`) has the same keys in the same order and also includes `read_through`, so it can serve each read of the old index, also in a process of an earlier build.
+The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.
@@ -1228,6 +1331,34 @@ It replays each covering index build before the corresponding narrow index drop,
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
 
+### Retire the two older repeat keys of graph_tuples
+
+**`graph_tuples_once` and `graph_tuples_value_once` are retired.**
+The newest baseline creates them.
+`graph_tuples_repeat_key` keeps their rule, one row for each thing that an event says, and is the `replacement` of both in [`retired_indexes.go`](retired_indexes.go).
+
+Deploy the retiring release in this order:
+
+1. Use the [shared scope and process-exit evidence](#index-retirement-evidence-scope) to confirm that every process has stopped whose build writes `graph_tuples` with a conflict target other than `seq`, its primary key.
+   `92a17173` is the first commit whose writes name no other.
+   No controller template or rollback target may name an earlier build.
+   Beside the new index such a build's write can fail with SQLSTATE `23505`, and after the drop each of its writes fails with `42P10`.
+
+2. Confirm that the server has free disk for the new index, since the two older ones stand until it is built.
+
+3. Roll out the retiring release.
+   [`20261231003000`](migrations/20261231003000_graph_tuples_repeat_key.up.sql) declares the new index, and on a table over 64 MiB the background job builds it while the release serves ([Background index builds](background-index-builds.md)).
+   Until it is valid, the retirement drops neither older index: it goes on with the other retired indexes, logs at INFO which ones wait, and tries again each minute.
+   A migration that waits for a lock on `graph_tuples` cancels that build, which then begins again from the table's first row, or a drop, which the next pass finishes.
+   So ship no such migration until step 4 holds.
+   The new index is partial and on an expression, so the builds of the search and meaning-vector indexes wait while its build runs.
+
+4. On the primary, check that both older indexes are absent, and that `graph_tuples_repeat_key` is valid, ready and live.
+
+A rollback to a build whose writes name no conflict target other than `seq` needs neither index back.
+The migration's down file refuses to drop `graph_tuples_repeat_key` until both older indexes stand again, because no other index keeps a repeated fact out.
+It also refuses while a server drops retired indexes or builds a search index: run it again after that.
+
 ## Removing the older search upkeep
 
 `store.RetireSearchUpkeep` drops the triggers, functions, tables, columns and indexes of the older search upkeep.
@@ -1244,6 +1375,8 @@ The one-time repair of the windows still uses the other two.
 **What it refuses.**
 It drops nothing until the database has switched and search upkeep is active.
 On a database that has not switched it returns `ErrOlderUpkeepOwed` while a window's text waits, or an item's failure stands, in `embeddings` alone, and names the release that must run first.
+Migration `20270101230811` refuses a database where such work waits, so a migrated database has some only where a restore of single tables brought it.
+The named release cannot write on this schema, so the error asks to run it on the database that the rows came from.
 The activation returns the same error (`RequireOlderUpkeepSettled`), since the switch would leave that work behind.
 
 **Its steps.**
@@ -1408,6 +1541,8 @@ The row of `direct_posts` says that every direct post, and every row that takes 
 
 A row takes no keys from a row that has none yet.
 So the key fill walks over a table after the tables in `takesKeysFrom`, and leaves it out of a round that could not finish one of them.
+Where a table finds a parent by one of the parent's keys, as `agreements` finds a question, a row written before the parent had that key has its owner and no project.
+So the walk over such a table also reads each row without a project, and writes the row if its keys differ (`fillRows`).
 When a change gives a table a new source, a fill that is under way can have passed the table already.
 The change's migration then begins that step again unless the step of the source has ended, or where a stored row still lacks the keys of the new source, as `20270101140100_direct_posts_fill` does.
 
@@ -1626,28 +1761,28 @@ A step of the search index compaction gets such an id only as it publishes its j
 A claim waits for a session of the other login under such a name as for any other session of that login.
 Give such a name to no session that writes vectors.
 
-To run the first fill:
+### The fill of `meaning_vectors`
 
-1. Read `select done, paused, pause_before, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
-   Migration `20270101053000` pauses each fill that is not done.
-   A pause with `kind` at `comment_block` and `id` and `pause_before` empty is the planned stop of step 5; any other is the migration's or somebody's.
+The fill copies each vector that stood in `embeddings` before `meaning_vectors` did; a vector written since has its copy from the write.
+It needs no command: a `worker` process begins it once the migrations have run, goes on from the last batch after a restart, and builds the graphs of each public project once the fill is done.
+Until it is done, a search by meaning of the present walks the indexes of `embeddings`, whatever `DISPATCH_MEANING_VECTOR_ARMS` says.
+A fill that is done stays done, and a database without vectors has nothing to copy.
 
-2. Take a backup after the deployment, and note its identifier and time.
+The fill and the graphs take about 5 KB of disk for each vector, and the write-ahead log grows with the copies.
+So before the first start of a release with this table on a database that holds many vectors, read `select count(*) from embeddings where embedding is not null;` and have that much free.
+A batch holds 200 vectors, and after each one the worker waits three times as long as the batch took, and longer where the batches would write more than 2 MiB of log a second (`DISPATCH_MEANING_FILL_DUTY`, `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`).
 
-3. Record the backup and start the fill in one statement: `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
-   The table refuses an unpause when it requires a backup and no backup is recorded.
+To watch it, read `select done, paused, kind, id, progress_at from meaning_vectors_fill;` and the `worker` processes' log lines that hold `meaning vector fill`.
+To stop the fill and the graph builds, for instance while storage is short, run `update meaning_vectors_fill set paused = true;`, and `paused = false` to go on.
+A sent concurrent index build runs on, and can still fail.
+A pause does not stop the partition and owner-repair passes.
+Two more columns can hold the fill back, and once the migrations have run nothing sets them: where `pause_before` names a kind, the fill pauses itself once before that kind and empties the column, and while `requires_backup` is true and `backup_ref` is empty, the table refuses `paused = false`.
 
-4. Watch the `worker` processes' log lines that hold `meaning vector fill`, replication lag and free storage.
-   To pause the paced fill and the graph builds, run `update meaning_vectors_fill set paused = true;`.
-   A sent concurrent index build runs on, and can still fail.
-   Set `paused = false` to resume.
-   A pause does not stop the partition and owner-repair passes.
+The fill takes the kinds in the order of `meaning_vectors_fill_order()`.
+A kind counts as copied from the batch that leaves it (`meaning_vectors_kind_filled`), and every later save writes its own copy.
+A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` must take the vector of a text without a copy from `embeddings`.
 
-5. The fill takes the kinds in the order of `meaning_vectors_fill_order()`: the parts of asks, the issues and the messages first.
-   Before the kind that `pause_before` names, which the migration set to `comment_block`, it pauses itself once and empties that column.
-   From there the fill has passed every vector of the three kinds (`meaning_vectors_kind_filled`), and every later save writes its own copy.
-   A copy can still be missing while a project's table stands apart or its owner waits for a repair, so a read of `item_vector` must take the vector of a text without a copy from `embeddings`.
-   To copy the comments and the documents, and then to build the graphs, run `update meaning_vectors_fill set paused = false;`.
+### A copy written beside its source
 
 Once a partition's graphs exist, a vector copied by a write of its source also inserts into its kind's graph inside that statement, holding the source row's locks until commit.
 The queue uses `embedqueue.commitChunkRows` because a 96-row statement took 26.5 s on the loaded random-vector fixture, whose graph was built at `m = 48`, versus 0.85 s for three rows, and without a graph the whole batch in such chunks took only 0.18 s longer than one statement; the production-count prototype measured about 59 ms per vector.
@@ -1798,7 +1933,7 @@ It counts a column of each table it joins (`rowsCounted`), so that PostgreSQL dr
 
 A search reads each large slice in a statement of its own, because one statement over every partition would have one plan, which the planner can turn into a sort of every row.
 Keep `force_custom_plan` on these statements and name their projects as values: a generic plan locks every partition, so a rebuild of a graph that the search does not walk would wait for it.
-PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of two `= any` tests, so the candidate statement and the own-window probe (`meaningVectorArmFinds`) name the projects in one array beside the join's own project test, which looks redundant and is not.
+PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of two `= any` tests, so the candidate statement names the projects in one array beside the join's own project test, which looks redundant and is not.
 Near-duplicate vectors can end a walk before its limit whatever its settings, so a short walk does not show that a slice holds no more rows.
 Test whether a rebuild swapped the graph both in the walk's statement and after it: a test in an earlier statement can still see the old graph once after a swap, and only the later one sees a swap that came once the walk was planned.
 Keep the `+ 0` on the distance in the exact read of `embeddings` at a past time, because the planner can answer an order by the bare distance from the kind's graph, which is an approximate walk.
@@ -1843,8 +1978,7 @@ Its primary key is the event id, and no other index depends on those changing va
 What each table holds, and why the nearest other table cannot hold it:
 
 - `event_delivery_state`: how far the outbox is with one event.
-  It replaces the eight columns of `events` with these names, which no statement of this release writes and a later release drops.
-  Beside the bridge, only the function `dispatch_person_words_event_keys` reads one of them, `published_destinations`, so it finds no event that is sent once `legacy_writes` is off.
+  `events` cannot hold it, because each send would then write a new version of the event's row and of every index entry of it.
 
 - `event_delivery_queue`: the events still to be sent, in the order of sending.
   `event_delivery_state` has neither the event's owner nor its time, and an index there on the time of the next try would end the update of its rows in place.
@@ -1852,75 +1986,27 @@ What each table holds, and why the nearest other table cannot hold it:
 - `event_delivery_publications`: when an event with a person's words went out, for a session to resume its answers by.
   `event_delivery_state` has neither the event's type nor its author, so an index there would hold every event, and a resume would read through all of them.
 
-- `event_delivery_rollout`: one row that says whether every older event has its state (`seeded`) and whether a change is mirrored into the old columns (`legacy_writes`).
-  The release before reads it, and so does the bridge.
-  It is dropped with the old columns.
-
 The three `event_delivery*` views take every delivery value from those tables.
 A null `owed_keys` means that no snapshot is known.
 
 The outbox's two owed reads, of the oldest owed event and of the count by destination, list their events from `event_delivery_outstanding`, then look each one up by its id in `event_delivery` (`outbox/owed.go`).
 
-Migration `20261229085819` creates the tables and the bridge, the triggers on `events` that give an event its state row.
-The release that first carries it copies the older events' values into the state while it serves, in its boot repair `seed-event-delivery-state`, and sets `seeded` once every event at or below `event_delivery_rollout.through_id` has its row.
-
-Migration `20270101185000` sets `legacy_writes = false`.
-Where `seeded` is true it asks nothing more.
-Otherwise it looks for an event at or below `through_id` without a state row, and refuses with SQLSTATE `55000` where it finds one: run `legion-envoy-v90.0.0`, wait until `seeded` is true, and migrate again.
-Where there is none, as in a new database, it sets `seeded` itself.
-Beside an open transaction that wrote an event or read `legacy_writes` it gives up at once, and the migration runner tries again.
-
 An append writes its event's state row in its own statement.
-An event that the database writes itself, such as a controller feed of `append_controller_feed`, gets its row from the bridge.
-The bridge queues both from the inserted row, and runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a state or queue row of that id stood before and says something else.
-While `legacy_writes` is off, the bridge refuses a change of one of the eight old columns with SQLSTATE `55000`.
-A change of another column of an event locks its state row and refreshes the schedule, which depends on the event's payload, owner and time, and replaces no delivery value.
-The four trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.
+Two triggers on `events` do the rest:
+
+- `event_delivery_inserted` queues a new event, unless it is pending or published already, from the inserted row, and gives an event that the database writes itself, such as a controller feed of `append_controller_feed`, its state row.
+  It runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a queue row of that id stood before.
+
+- `event_delivery_source_changed` refreshes the schedule after a change of an event's payload, type, author, owner or time, which are what the schedule depends on.
+  It locks the event's state row first, so it waits for a settlement of the same event that has not committed, and it replaces no delivery value.
+
+The five trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.
 The publisher's `event_delivery_record` function keeps settlement, recipients and graph rows atomic, locks event ids in order and writes no unchanged delivery state.
 The outbox adds a late copy's session to an event that is published already, so it locks the state rows through `event_delivery_lock`, in the same order, and writes the destinations itself.
 
-The old columns go in three releases:
-
-1. The release before this one reads the state and, while `legacy_writes` is on, mirrors each change into the old columns.
-   It also runs while `legacy_writes` is off, beside this release or after a return to it: it asks the flag before it writes an old column, and it reads the same views and calls the same functions.
-
-2. This release reads and writes the state alone, and its migration turns `legacy_writes` off.
-   A build from before the state tables cannot publish beside it, since the bridge refuses what that build records.
-
-3. A later release drops the old columns, the bridge and `event_delivery_rollout`, and retires the columns' indexes through `retired_indexes.go`.
-   Its migration may run beside this release, and not beside the release before, whose statements name what it drops.
-   It needs two triggers in place of the bridge: one that gives an event that the database writes itself its state row, and one that refreshes the schedule after a change of an event's payload, owner or time.
-   It also replaces or drops `dispatch_person_words_event_keys`: PostgreSQL drops a column that only the text of an SQL function names, and from then on each call of that function fails.
-
-A return to the release before needs no step.
-
-A return to a build from before the state tables needs the old columns to hold what the state holds:
-
-1. Stop every process that serves, publishes or writes to the database.
-
-2. Set `legacy_writes = true`, because the bridge refuses a change of the old columns until then.
-
-3. Copy the eight values of `event_delivery_state` into `events`, in pages by event id, and update only the rows whose values differ.
-
-4. Run `20270101185000_event_delivery_state_only.down.sql`.
-   It compares the eight values of every event under an `access exclusive` lock, refuses with SQLSTATE `55000` while an event and its state differ, and puts back the functions and views that mirror.
-
-5. Start the older build.
-   It finds the columns that it reads and writes in place, and the bridge copies its changes into the state.
-
-Removing the schema is an offline step for every build, older ones included.
-Stop every process that serves, publishes or writes to the database before the first down file, and start none until the last one has committed.
-The last file compares the eight values of every event of the history under an `access exclusive` lock on `events`, so for as long as that comparison runs no build can read or write an event.
-A release that carries these migrations may start again only once `migrate` has applied them again.
-Do the first four steps above, then run `20270101120238_event_delivery_caused_by.down.sql`, then `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261230035500_dispatch_reader_event_row_version.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
-Without the first of these, its version stays recorded, and a later upgrade makes the view `event_delivery` again without the column `caused_by`.
-Without the second and the third, their versions stay recorded, and a later upgrade makes the trigger functions again with the rights of the writer and open to `PUBLIC`.
-The fourth takes the read of an event's `xmin` and `ctid` from `dispatch_reader`.
-The last file locks events, state and rollout in writer order before comparing the eight values.
-It refuses removal while `legacy_writes` is off or any state differs from its event.
-Run each down file in one transaction as [Migration guardrails](#migration-guardrails) requires.
-Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
-The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
+A build from before `legion-envoy-v102.0.0` does not run on this schema, because it reads or writes delivery columns of `events` that migration `20270101230812` dropped, and going back to one needs a backup from before that migration.
+Migration `20270101185000` refuses a database that holds an event without a state row, with SQLSTATE `55000`: [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says how to finish the copy first.
+Its `.down.sql` cannot run on this schema, because it reads the columns and the table that `20270101230812` and `20270101230813` drop: going back past `legion-envoy-v102.0.0` needs a backup.
 
 The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
 Compare the logged workload digests of two runs before comparing their costs.
@@ -1933,7 +2019,7 @@ Run the two with `bazel test` on their labels in `//packages/envoy/internal/disp
 Each root keeps the default 60-second case cap, and each part has a 60-second deadline.
 
 Each physical interval records every public table's inserts, updates, deletes, HOT and new-page updates, live/dead estimates, heap/index/total bytes and maintenance counters, with aggregate totals.
-It separates history import, broker append/insert bridge, deterministic timestamp setup, catch-up writes and each settlement phase.
+It separates history import, broker append with its insert trigger, deterministic timestamp setup, catch-up writes and each settlement phase.
 It preserves table reloptions and reports the settings that affect WAL, insert-LSN distance, `pg_stat_wal`, checkpoint counts, autovacuum workers and other active or uninspectable clients.
 Before the initial physical check, a bounded wait lets other clients, including a previous fixture's asynchronous database drop, become idle.
 Each Before snapshot is read inside that bounded wait until the accepted snapshot sees no active or uninspectable client.
@@ -1968,5 +2054,5 @@ The idle fixture never advances its fake hold clock, so lease renewal activity a
 It proves that a retry stores a lost copy once and in order, that a resend after the stream's duplicate window keeps its event id and sequence, and that an event past the dead-letter threshold is still published.
 It requires each committed event row unchanged after each fault.
 `outbox/delivery_state_faults_test.go` covers failed records, takeovers and a death between acknowledgement and record.
-`outbox/delivery_state_release_before_test.go` runs the statements of the release before that ask `legacy_writes`, and holds each to a change of the state alone.
 `store/delivery_state_only_migration_test.go` holds migration `20270101185000` to its refusal of an event without state.
+`store/delivery_columns_gone_test.go` holds the two triggers, and the schema to the absence of what the two migrations after it drop.

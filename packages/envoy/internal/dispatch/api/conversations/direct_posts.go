@@ -61,19 +61,19 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
 	}
-	ctx, seen, err := s.SeesAgent(r.Context(), w, session)
+	ctx, known, err := s.MayWriteToAgent(r.Context(), w, session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	r = r.WithContext(ctx)
-	if !seen {
+	if !known {
 		core.WithholdWriteRecipients(r.Context())
 	}
 	direct := &conversationkit.DirectPost{
 		Actor: actor, Session: session, Urgency: input.Urgency, ConnectedOnly: input.ConnectedOnly,
 		LiveView:      core.HasLiveViewMessageSource(r),
-		ReturnPending: !seen || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
+		ReturnPending: !known || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
 	}
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
@@ -116,7 +116,7 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, w http.ResponseW
 	if comment, err = conversationkit.Of(s.Server).FreshComment(ctx, s.Deps.Store.Pool, who, id); err != nil {
 		return model.Comment{}, false, err
 	}
-	ctx, seen, err := s.SeesAgent(ctx, w, session)
+	ctx, known, err := s.MayWriteToAgent(ctx, w, session)
 	if err != nil {
 		return model.Comment{}, false, err
 	}
@@ -133,8 +133,8 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, w http.ResponseW
 			comment.ReplyBlock = nil
 		}
 	}
-	unseen = !seen
-	if seen {
+	unseen = !known
+	if known {
 		if unseen, err = core.AttemptsWithheld(ctx, s.Database(), comment.ID); err != nil {
 			return model.Comment{}, false, err
 		}

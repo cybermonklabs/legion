@@ -24,7 +24,8 @@ import (
 // (makesADelivery) selects, of every route the table mounts, each write route whose
 // request type declares a member named mentions, target or session_ids, whose path names a
 // session's messages, or whose request is a comment's create or edit (a comment's body names
-// parties, text.ExtractAt), and the four Retry routes by their patterns. Each route it selects is
+// parties, text.ExtractAt), and the four Retry routes by their patterns. It skips the second address
+// of a row, which second_addresses_test.go compares with the public one. Each route it selects is
 // a row of this test or an exemption with its reason, and one that is neither fails by name, as
 // does a row or an exemption of a route it does not select.
 //
@@ -77,7 +78,7 @@ var deliveryRetryRoutes = []string{
 var deliveryIntentRowsByModule apitest.ModuleRows[func(rig *testserver.InventoryRig) []apitest.InventoryRow]
 
 func makesADelivery(route core.ApiRouteForTest) bool {
-	if route.Method == http.MethodGet {
+	if route.Method == http.MethodGet || route.AtSecondAddress() {
 		return false
 	}
 	for _, request := range routeRequestTypes(route) {

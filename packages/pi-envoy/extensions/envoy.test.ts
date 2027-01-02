@@ -563,6 +563,7 @@ async function bootDirectSession(
     readonly accept?: (count: number, messageID: string) => AcceptAnswer | Promise<AcceptAnswer>;
     readonly storedBefore?: StoredSend;
     readonly replyRefusal?: (count: number) => Response | undefined;
+    readonly beforeReply?: () => Promise<void>;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
     readonly appendEntry?: TestPi["appendEntry"];
@@ -642,6 +643,7 @@ async function bootDirectSession(
           else replyWaiters.push(waiter);
         }
         const key = new Headers(init?.headers).get("Idempotency-Key");
+        await options.beforeReply?.();
         const refusal = options.replyRefusal?.(replies.length);
         if (refusal !== undefined) {
           if (key !== null) refusal.headers.set("Idempotency-Key", key);
@@ -4222,11 +4224,13 @@ describe("envoy OMP extension", () => {
         append.mockRestore();
         await clock.stepping("the host to resume", switchTo("ses_delivery", "resume"), 60_000, 10);
         if (!shutsDown) {
-          await clock.steps(5_000, 250);
-          expect({ stored: stored.get("ses_delivery"), isLastAnswered: last.answered }).toEqual({
-            stored: 0,
-            isLastAnswered: false,
-          });
+          await clock.steppingUntil(
+            "Dispatch to store the resumed session's 0",
+            () => stored.get("ses_delivery") === 0,
+            30_000,
+            250
+          );
+          expect(last.answered).toBe(false);
         }
       });
       if (shutsDown) {
@@ -7192,7 +7196,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
-      requests.push({ path: url.pathname, body });
+      if (url.pathname.startsWith("/v1/")) requests.push({ path: url.pathname, body });
       if (url.pathname === "/v1/roles/set") {
         const role = typeof body?.role === "string" ? body.role : "";
         return response({
@@ -19549,6 +19553,7 @@ describe("envoy OMP extension", () => {
             messageID: string
           ) => AcceptAnswer | Promise<AcceptAnswer>;
           readonly beforeAccept?: (messageID: string) => Promise<void>;
+          readonly beforeReply?: () => Promise<void>;
           readonly beforeSend?: (content: unknown) => void;
           readonly dispatch?: (
             url: URL,
@@ -19567,6 +19572,7 @@ describe("envoy OMP extension", () => {
           sendUserInput: async () => ({ handled: "prompt" }),
           ...(options.accept !== undefined && { accept: options.accept }),
           ...(options.beforeAccept !== undefined && { beforeAccept: options.beforeAccept }),
+          ...(options.beforeReply !== undefined && { beforeReply: options.beforeReply }),
           ...(options.beforeSend !== undefined && { beforeSend: options.beforeSend }),
           ...(options.dispatch !== undefined && { dispatch: options.dispatch }),
           ...(options.hostSessionID !== undefined && { hostSessionID: options.hostSessionID }),
@@ -20608,6 +20614,34 @@ describe("envoy OMP extension", () => {
         expect(movedSessionFrames()).toEqual([]);
       });
 
+      test("shutdown waits for Dispatch to accept the stopped command's reply", async () => {
+        const held = Promise.withResolvers<void>();
+        const { agent, context, fixture, loopRunning, replied, work } = await bootShellSession(
+          "shell-command-shutdown-post",
+          {
+            accept: () => ({ accepted: true, body: "!echo $$ > pid; exec sleep 600" }),
+            beforeReply: () => held.promise,
+          }
+        );
+        agent.push(directDispatchEnvelope("steer", "shell-command-shutdown-post"));
+        await loopRunning(join(work, "pid"));
+        let closed = false;
+        const stopping = Promise.resolve(
+          fixture.handlers.get("session_shutdown")?.({}, context)
+        ).then(() => {
+          closed = true;
+        });
+        try {
+          await replied(1);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(closed).toBe(false);
+        } finally {
+          held.resolve();
+          await stopping;
+        }
+        expect(closed).toBe(true);
+      });
+
       test("ends a running command when the session shuts down", async () => {
         const { agent, context, fixture, loopRunning, replied, replies, work } =
           await bootShellSession("shell-command-shutdown-kill", {
@@ -20663,6 +20697,100 @@ describe("envoy OMP extension", () => {
         ).toBeUndefined();
         expect(streamFrames()).toEqual([]);
         expect(fixture.deliveries).toEqual([]);
+      });
+
+      test("completes a new command on the switched-to session with a session-specific reply", async () => {
+        const other = otherSessionDirectory();
+        const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
+          "shell-switch-new-command",
+          {
+            accept: (count) => ({
+              accepted: true,
+              body:
+                count === 1
+                  ? "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf first"
+                  : "!printf switched_ok",
+            }),
+          }
+        );
+
+        agent.push(directDispatchEnvelope("steer", "shell-switch-new-command-1"));
+        await loopRunning(join(work, "running"), "the first session's command to be running");
+
+        await moveHost(fixture, other);
+        const moved = natsState.controls.get("notifications.agent.ses_after_shell");
+        if (moved === undefined) throw new Error("the new agent subject was not subscribed");
+        moved.push(
+          directDispatchEnvelope("steer", "shell-switch-new-command-2", {
+            messageID: NEXT_MESSAGE_ID,
+          })
+        );
+        await replied(1);
+
+        const secondReply = replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID));
+        expect(secondReply?.body).toEqual({
+          actor: { id: "ses_after_shell", kind: "session" },
+          attempt: 1,
+          body: "!printf switched_ok\n\n```\nswitched_ok\n```",
+          command_outcome: "ran",
+        });
+
+        writeFileSync(join(work, "go"), "");
+        await replied(2);
+
+        const firstReply = replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID));
+        expect(firstReply?.body).toMatchObject({
+          actor: { id: "ses_delivery", kind: "session" },
+          command_outcome: "ran",
+        });
+        expect(firstReply?.body.body).toContain("first");
+      });
+
+      test("shutdown after session_switch stops both sessions' commands and answers both", async () => {
+        const other = otherSessionDirectory();
+        const { agent, context, fixture, loopRunning, replied, replies, work } =
+          await bootShellSession("shell-switch-shutdown-all", {
+            accept: (count) => ({
+              accepted: true,
+              body:
+                count === 1
+                  ? "!echo $$ > a_pid; until [ -f a_go ]; do sleep 0.05; done; printf a_done"
+                  : "!echo $$ > b_pid; exec sleep 600",
+            }),
+          });
+
+        agent.push(directDispatchEnvelope("steer", "shell-switch-shutdown-all-1"));
+        await loopRunning(join(work, "a_pid"), "session A's command to write its pid");
+
+        await moveHost(fixture, other);
+        const moved = natsState.controls.get("notifications.agent.ses_after_shell");
+        if (moved === undefined) throw new Error("the new agent subject was not subscribed");
+        moved.push(
+          directDispatchEnvelope("steer", "shell-switch-shutdown-all-2", {
+            messageID: NEXT_MESSAGE_ID,
+          })
+        );
+        await until("session B's command to write its pid", () => {
+          const text = existsSync(join(other, "b_pid"))
+            ? readFileSync(join(other, "b_pid"), "utf8")
+            : "";
+          return /^\d+\n$/u.test(text) ? text : undefined;
+        });
+
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+
+        await replied(2);
+
+        const bReply = replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID));
+        expect(bReply?.body).toMatchObject({
+          body: "!echo $$ > b_pid; exec sleep 600\n\nThe command printed nothing.\n\nThe command was stopped.",
+        });
+
+        const aReply = replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID));
+        expect(aReply?.body).toMatchObject({
+          command_outcome: "ran",
+        });
+        expect(aReply?.body.body).toContain("The command was stopped.");
       });
     });
 

@@ -152,7 +152,7 @@ func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
 			near := apitest.CreateSearchIssue(t, handler, "VRRK", nearTitle, "")
 			far := apitest.CreateSearchIssue(t, handler, "VRRK", farTitle, "")
 			apitest.ProcessAllPending(t, database, embedder)
-			apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+			apitest.MarkMeaningVectorsFillDone(t, database)
 			core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
 			read := func(t *testing.T, suffix string) ([]string, string, testserver.StoredSearchRecord) {
 				t.Helper()
@@ -913,7 +913,7 @@ func TestABareRunIDOverTheVectorArmsIsNotReranked(t *testing.T) {
 		t.Fatalf("write the run ID into %d comments: %v, %d rows", len(holders), err, written.RowsAffected())
 	}
 	apitest.ProcessAllPending(t, database, embedder)
-	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
 	for _, query := range []url.Values{{"q": {runID}}, {"q": {runID}, "kind": {"comment", "ask"}}} {
 		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search/results?"+query.Encode(), "alice", "rerank-exact-vectors-test"))

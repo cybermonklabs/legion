@@ -211,9 +211,7 @@
         "suggestion": null,
         "turn": null,
         "write_recipients": {
-          "event_ids": [
-            1
-          ],
+          "event_ids": [1],
           "items": [
             {
               "id": "alice",
@@ -258,9 +256,7 @@
         "suggestion": null,
         "turn": null,
         "write_recipients": {
-          "event_ids": [
-            2
-          ],
+          "event_ids": [2],
           "items": [
             {
               "id": "alice",
@@ -305,9 +301,7 @@
         "suggestion": null,
         "turn": null,
         "write_recipients": {
-          "event_ids": [
-            3
-          ],
+          "event_ids": [3],
           "items": [],
           "known": true
         }

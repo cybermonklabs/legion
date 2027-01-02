@@ -272,6 +272,10 @@ func CurrentSessionMove(ctx context.Context, q store.Queryer, session string) (s
 	return sightkit.CurrentSessionMove(ctx, q, session)
 }
 
+func CredentialEnded(refusal error) bool {
+	return sightkit.CredentialEnded(refusal)
+}
+
 func CurrentTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, error) {
 	return sightkit.CurrentTaskArchitect(ctx, q, issue)
 }

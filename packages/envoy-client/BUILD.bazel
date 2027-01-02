@@ -96,7 +96,9 @@ _LONG = [
 ]
 
 _NATS_LIVE = [
+    "src/__tests__/gap-purge-nats.test.ts",
     "src/__tests__/nats-auth.test.ts",
+    "src/__tests__/nats-outage.test.ts",
     "src/__tests__/session-reply-grant.test.ts",
 ]
 
@@ -164,6 +166,7 @@ _DELIVERY_TESTS = [
     "src/__tests__/consumer-delivery-admission.test.ts",
     "src/__tests__/consumer-delivery-follows.test.ts",
     "src/__tests__/consumer-delivery-gap.test.ts",
+    "src/__tests__/consumer-delivery-retell.test.ts",
     "src/__tests__/consumer-delivery.test.ts",
     "src/__tests__/delivery.test.ts",
 ]
@@ -375,7 +378,7 @@ envoy_bun_test_shares(
     reads = _RUNTIME_READS,
     script = None,
     share_env = "LEGION_TEST_SESSION_SHARE",
-    shares = 400,
+    shares = 600,
     tests = [
         ":bun_test_native_session",
         ":bun_test_native_session_long",
@@ -778,12 +781,12 @@ envoy_bun_test(
         "//packages/contracts:srcs",
         "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
         "//packages/test-fixtures:srcs",
-        "@legion_release_one_base_d32d78ca//:root_package_json",
-        "@legion_release_one_base_d32d78ca//:srcs",
+        "@legion_release_one_base_42f3fd73//:root_package_json",
+        "@legion_release_one_base_42f3fd73//:srcs",
     ],
     deadline = 60,
     env = {
-        "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_d32d78ca//:root_package_json)",
+        "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_42f3fd73//:root_package_json)",
     },
     reads = _RUNTIME_READS,
     script = None,

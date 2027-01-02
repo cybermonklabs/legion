@@ -1894,6 +1894,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
 	call("CheckProjectRead", true, func() error { return client.CheckProjectRead(ctx, rigP) })
 	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
+	call("ReadTaskImportSteps", true, func() error { _, err := client.ReadTaskImportSteps(ctx, issueKey); return err })
 	call("RankOrder", true, func() error { _, err := client.RankOrder(ctx, rigP); return err })
 	call("DeliveryRank", true, func() error {
 		_, err := client.DeliveryRank(ctx, rigP, nil, []string{issueKey}, nil, []string{issueKey})
@@ -1954,8 +1955,8 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(ends, func(got dispatch.StepEnd) bool {
-			return got.ID == stepID && got.Agent == step.Agent && got.Generation == step.Generation &&
+		if !slices.ContainsFunc(ends, func(got report.StepRecord) bool {
+			return got.ID == stepID && got.Agent == step.Agent && got.Generation == int64(step.Generation) &&
 				got.EndedAt != nil && got.EndedAt.Equal(*step.EndedAt)
 		}) {
 			return fmt.Errorf("IssueStepEnds(%s) did not return the end of step %s", issueKey, stepID)
@@ -1987,7 +1988,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return client.ReplyInThread(ctx, issueKey, refs.comment, refs.replier, "The "+run+" run's daemon answers in the comment's thread.")
 	})
 	call("ReplyToMessage", false, func() error {
-		return client.ReplyToMessage(ctx, refs.message, refs.messageAttempt, refs.replier, "The "+run+" run's daemon answers the message's delivery.")
+		return client.ReplyToMessage(ctx, refs.message, refs.mention, refs.messageAttempt, refs.replier, "The "+run+" run's daemon answers the message's delivery.")
 	})
 	call("ReplyToComment", false, func() error {
 		return client.ReplyToComment(ctx, refs.comment, refs.mention, refs.mentionAttempt, refs.replier, "The "+run+" run's daemon answers the mention's delivery.")
@@ -2124,16 +2125,23 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	return writes
 }
 
+// rigOutsideArchitect is the architect session that the outside team's issue publishes. An outside
+// take names it as the executing team's current architect.
+const rigOutsideArchitect = "rig-outside-team-architect"
+
 type daemonTaskRefs struct {
 	issue, steps, imported, delivery string
 	plan, worker, step, stepBinding  string
-	importBody, continuation         json.RawMessage
-	grants                           map[string]dispatch.TaskGrant
-	requests, bindings               map[string]string
-	receipt                          report.Receipt
-	release                          dispatch.TaskRelease
-	waitID                           string
-	started, wakeAt                  time.Time
+	// outside is the issue of the outside team that takes the handback task of issue, and handback
+	// is the release that its hand back names.
+	outside, handback        string
+	importBody, continuation json.RawMessage
+	grants                   map[string]dispatch.TaskGrant
+	requests, bindings       map[string]string
+	receipt                  report.Receipt
+	release                  dispatch.TaskRelease
+	waitID                   string
+	started, wakeAt          time.Time
 }
 
 func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
@@ -2144,16 +2152,18 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 		imported: r.createIssue(rigP, "The broker's imported workflow", ""),
 		delivery: r.createIssue(rigP, "The broker's verified delivery",
 			":::requirement{#delivery}\nThe daemon requests verified close using standing evidence.\n:::\n"),
-		plan: uuid.NewString(), worker: worker, step: uuid.NewString(), stepBinding: uuid.NewString(),
+		outside:  r.createIssue(rigP, "The broker's outside team", ""),
+		handback: uuid.NewString(),
+		plan:     uuid.NewString(), worker: worker, step: uuid.NewString(), stepBinding: uuid.NewString(),
 		grants: map[string]dispatch.TaskGrant{}, requests: map[string]string{}, bindings: map[string]string{},
 		waitID: uuid.NewString(), started: time.Now().UTC().Truncate(time.Microsecond),
 		wakeAt: time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond),
 	}
-	for _, issue := range []string{refs.issue, refs.steps, refs.imported} {
+	for _, issue := range []string{refs.issue, refs.steps, refs.imported, refs.outside} {
 		r.call(http.MethodPatch, "/api/v1/issues/"+issue, true,
 			map[string]any{"labels": []string{"legion"}, "status": "in_progress"}, http.StatusOK, nil)
 	}
-	for _, task := range []string{"wait", "mismatch", "release"} {
+	for _, task := range []string{"wait", "mismatch", "release", "handback"} {
 		refs.requests[task], refs.bindings[task] = uuid.NewString(), uuid.NewString()
 	}
 	team, imported, plan := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -2235,6 +2245,7 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 				{ID: "wait", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
 				{ID: "mismatch", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
 				{ID: "release", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
+				{ID: "handback", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false), Repository: rigDeliveryRepository},
 			},
 		})
 		return err
@@ -2353,6 +2364,49 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 			return err
 		})
 	}
+	// The outside team of refs.outside takes the handback task and gives it back before the launch it
+	// reserved was confirmed, as a team does whose stop came before that launch started. The daemon
+	// proves the team's project, so the hand back is a real act that the broker must pass, and the
+	// row checks the open release that it answers and the slot that it leaves.
+	outside := uuid.NewSHA1(uuid.NameSpaceOID, []byte(refs.outside+"/team")).String()
+	call("PutRoleHolders", false, func() error {
+		return client.PutRoleHolders(ctx, refs.outside, []dispatch.RoleHolder{{Role: "architect", Session: rigOutsideArchitect}})
+	})
+	handback := slot("handback")
+	call("TakeTask", false, func() error {
+		grant, err := client.TakeTask(ctx, refs.issue, handback.Key, dispatch.TaskTake{
+			TeamRun: outside, RequestID: refs.requests["handback"], ReadinessRevision: handback.ReadinessRevision,
+			TeamIssue: refs.outside, ArchitectSession: rigOutsideArchitect,
+			Capability: &dispatch.TaskCapability{Repository: rigDeliveryRepository, Role: "tester"},
+		})
+		if err == nil {
+			refs.grants["handback"] = grant
+		}
+		return err
+	})
+	call("HandBackTaskRelease", false, func() error {
+		given, err := client.HandBackTaskRelease(ctx, refs.issue, handback.Key, dispatch.TaskReleaseHandback{
+			TeamRun: outside, Attempt: refs.grants["handback"].Attempt, Launch: 1, BindingID: refs.bindings["handback"],
+			ReleaseID: refs.handback,
+		})
+		if err != nil {
+			return err
+		}
+		if given.ClosedAt != nil || given.ReleaseID != refs.handback {
+			return fmt.Errorf("the hand back of %s task %s answered %+v, want the open release %s", refs.issue, handback.Key, given, refs.handback)
+		}
+		snapshot, err := client.WorkflowSnapshot(ctx, refs.issue)
+		if err != nil {
+			return err
+		}
+		for _, task := range snapshot.Tasks {
+			if task.Key == handback.Key && (task.Attempt != "" || task.ClosedAt != nil || task.ReleaseID != refs.handback || !task.Ready) {
+				return fmt.Errorf("after the hand back %s task %s is %+v, want it open, ready and unheld under release %s",
+					refs.issue, handback.Key, task, refs.handback)
+			}
+		}
+		return nil
+	})
 	call("OutsideTaskGrants", true, func() error { _, err := client.OutsideTaskGrants(ctx, rigP); return err })
 	call("CheckPreparedPull", false, func() error {
 		_, err := client.CheckPreparedPull(ctx, r.pDaemon, dispatch.PreparedPullCheck{
@@ -2620,6 +2674,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and, at the direct-reply route, to attempt %d of the person's direct post %s to %s, a session the rig's listener names replaced by %s.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask, daemon.directAttempt, daemon.direct, rigReplacedSession, daemon.replier)
 	report.say("The verified-close fixture has a passing default-branch check at %s in %s. The own-project daemon closes it as verified; the control is refused 403 CLOSE_CALLER_FORBIDDEN. Task workflow writes and report writes under the control are refused 403 RUN_REPORT_FORBIDDEN; task plan selection is refused STEP_WRITER and checked admission STATUS_WRITE_NOT_PERMITTED.", rigCommit, rigDeliveryRepository)
+	report.say("HandBackTaskRelease is the act of an outside team: the daemon takes the handback task of %s for the team of its other issue %s, and gives it back open before the launch it reserved was confirmed. Under the control the take and the hand back are refused 403 RUN_REPORT_FORBIDDEN.", daemon.tasks.issue, daemon.tasks.outside)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
@@ -2668,6 +2723,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutStepCommits":       {steprecord.CodeWriter, daemonOnly},
 		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
 		"PutAttestation":       {steprecord.CodeWriter, daemonOnly},
+		"PutDesignGates":       {steprecord.CodeWriter, fmt.Sprintf("only %s's own proven daemon writes the design gates of %s's issues, and %s is no daemon's session", rigP, rigP, other.session)},
 		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
 		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
 		"ReplyOnAsk":           {"ACTOR_SESSION_MISMATCH", notItsSession},
@@ -2684,7 +2740,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"RequestClose":         {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
 	}
 	for _, name := range []string{
-		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",
+		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "HandBackTaskRelease", "PutTaskLaunchExecution",
 		"DeclareTaskWait", "DeclareTaskWaitBody", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch", "SealReportLaunch",
 		"CancelReportLaunch", "SubmitRunReport", "SubmitRunReportBody", "ApplyRunReport", "ReturnRunReport",
 		"CheckPreparedPull", "ImportTaskWorkflow", "ContinueTaskWorkflow",

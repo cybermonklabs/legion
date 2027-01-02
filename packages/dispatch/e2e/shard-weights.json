@@ -179,7 +179,6 @@
       "issue-page-n-header.e2e.ts": 15.7,
       "issue-page-n-waiting.e2e.ts": 10.63,
       "issue-page-p.e2e.ts": 4.63,
-      "issue-page-plan-chart.e2e.ts": 3.08,
       "issue-page-q.e2e.ts": 7.85,
       "issue-page-switch.e2e.ts": 5.68,
       "issue-page-threads.e2e.ts": 10.22,
@@ -462,7 +461,6 @@
       "issue-page-n-header.e2e.ts": 26.3,
       "issue-page-n-waiting.e2e.ts": 6.66,
       "issue-page-p.e2e.ts": 5.73,
-      "issue-page-plan-chart.e2e.ts": 3.14,
       "issue-page-q.e2e.ts": 7.45,
       "issue-page-switch.e2e.ts": 5.64,
       "issue-page-threads.e2e.ts": 8.76,
@@ -2583,10 +2581,8 @@
         "the three sentences stand with their labels in the Contents pane, the Spec filter and the Outline sheet @phone": 28.81
       },
       "issue-page-k.e2e.ts": {
-        "a late Plan chart address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 5.57,
         "the Plan filter draws the tasks as ordered steps @phone": 4.48,
         "the Plan view names a needed task by its words, with no mark of their source @phone": 3.21,
-        "the Plan view's chart is reached in order with the keyboard @phone": 7.44,
         "the Plan view's steps are drawn as every row of the outline @phone": 13.12
       },
       "issue-page-l.e2e.ts": {
@@ -2767,10 +2763,6 @@
         "the palette's Close issue, run from a header control, leaves the focus in the header": 4.83,
         "the press that ends a title edit reaches the control under it @phone": 9.97,
         "the title is clamped again after a key ends an edit whose words the reader dragged": 3.54
-      },
-      "issue-page-plan-chart.e2e.ts": {
-        "the Plan view's chart draws each task's estimate as its planned bar and its step records as its actual bar, with the arrows, the now line, the due mark and the axis in the reader's zone @phone": 2.11,
-        "the Plan view's chart plans the default plan's tasks from Legion's run, draws an owner's task from its records, ends a stopped run a later task replaced, and draws an overrun and a warning arrow in the page's waiting colour @phone": 4.05
       },
       "issue-page-q.e2e.ts": {
         "a change sent on a decision is drawn on it, and the decision leaves the review list": 5.59,
@@ -3745,7 +3737,7 @@
         "project issues table: 20 title writes 250 ms apart send at most 7 project reads and the last title shows within 2 s": 9.68,
         "replies: a reply in a thread alice wrote in moves her Inbox count, and one in a thread she never wrote in reads nothing": 3.56,
         "sidebar: an issue event while the sidebar's first reads are in flight discards none of them": 1.93,
-        "status writes' control: a read of /api/v1/agents/states that a move sets off counts against the move, and the row fails": 6.63,
+        "status writes' control: a read of /api/v2/agents/states that a move sets off counts against the move, and the row fails": 6.63,
         "status writes' control: a read of /api/v1/credential-requests that a move sets off counts against the move, and the row fails": 7.43,
         "status writes: moving and closing a cited issue each send no more reads than renaming it, and a newly cited issue's summary is read once": 10.56
       },
@@ -5429,10 +5421,8 @@
         "the three sentences stand with their labels in the Contents pane, the Spec filter and the Outline sheet @phone": 30.12
       },
       "issue-page-k.e2e.ts": {
-        "on a phone the Plan chart is one card for each step @phone @phone-only": 2.52,
         "the Plan filter draws the tasks as ordered steps @phone": 4.51,
         "the Plan view names a needed task by its words, with no mark of their source @phone": 3.25,
-        "the Plan view's chart is reached in order with the keyboard @phone": 6.45,
         "the Plan view's steps are drawn as every row of the outline @phone": 13.88
       },
       "issue-page-l.e2e.ts": {
@@ -5465,11 +5455,6 @@
         "the header fits the viewport when the typeface does not load @phone": 10.87,
         "the header shows whole-tree progress and approvals on a large gated root @phone": 7.36,
         "the press that ends a title edit reaches the control under it @phone": 6.32
-      },
-      "issue-page-plan-chart.e2e.ts": {
-        "on a phone the Plan view's chart draws each task as a card whose track holds its bars, the now line and the due mark at the wide chart's times @phone @phone-only": 2.04,
-        "the Plan view's chart draws each task's estimate as its planned bar and its step records as its actual bar, with the arrows, the now line, the due mark and the axis in the reader's zone @phone": 2.68,
-        "the Plan view's chart plans the default plan's tasks from Legion's run, draws an owner's task from its records, ends a stopped run a later task replaced, and draws an overrun and a warning arrow in the page's waiting colour @phone": 4.71
       },
       "issue-page-q.e2e.ts": {
         "an address the view draws no row for draws the outline's line for it in the view's place, with the focus on that line @phone": 22.51,
@@ -5918,9 +5903,6 @@
       },
       "issue-page-j.e2e.ts": {
         "a late Spec absent line after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 8.65
-      },
-      "issue-page-k.e2e.ts": {
-        "a late Plan chart address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 8.32
       },
       "issue-page-l.e2e.ts": {
         "a comment from the line at the foot that lands after a live update took away the control the reader moved to leaves the focus on the body and scrolls nothing @webkit": 19.85,

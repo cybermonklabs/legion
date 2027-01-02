@@ -10,19 +10,23 @@ import (
 
 const searchBuiltinPath = "builtin"
 
-const searchVectorByteLimit = 1 << 20
-
-const searchBuiltinWords = `builtin_words as materialized (
+// builtinSearchWords is the common table expression that holds each word of $1, a question's words, as a query of its
+// own. builtinSearchScore reads it.
+const builtinSearchWords = `builtin_words as materialized (
   select array_agg(('''' || replace(replace(word, '\', '\\'), '''', '''''') || '''')::tsquery) as each
     from unnest(tsvector_to_array(to_tsvector('english', $1))) word)`
 
-func searchNameFits(search, name string) string {
-	return fmt.Sprintf(`pg_column_size(%[1]s) + pg_column_size(%[2]s) - 3 * (length(%[1]s) + length(%[2]s)) < %[3]d`, search, name, searchVectorByteLimit)
-}
-
-func searchBuiltinScore(vector string) string {
+// builtinSearchScore renders the two columns that order a vector in the built-in ranking, each the lower the better:
+// how many of the words of $1 it holds, then PostgreSQL's own rank.
+func builtinSearchScore(vector string) string {
 	return `-(select count(*) from unnest((select each from builtin_words)) word where ` + vector + ` @@ word)::float8 as first,
             -ts_rank(` + vector + `, ` + searchBM25AnyWord("$1") + `)::float8 as second`
+}
+
+const searchVectorByteLimit = 1 << 20
+
+func searchNameFits(search, name string) string {
+	return fmt.Sprintf(`pg_column_size(%[1]s) + pg_column_size(%[2]s) - 3 * (length(%[1]s) + length(%[2]s)) < %[3]d`, search, name, searchVectorByteLimit)
 }
 
 const (
@@ -49,7 +53,7 @@ func searchBuiltinMatched(projects searchProjectScope, kinds SearchKinds, p sear
      offset 0) scored
    where %[5]s and %[6]s%[7]s
      and not %[8]s`,
-			body, searchBuiltinScore("v.search"), titled, searchNameFits("w.search", "w.name"), searchBM25Label(projects), matches,
+			body, builtinSearchScore("v.search"), titled, searchNameFits("w.search", "w.name"), searchBM25Label(projects), matches,
 			searchBM25Filters(projects, kinds, p), searchBM25StatusItem(p))
 	}
 	matched := arm("true", anyWord)
@@ -71,7 +75,7 @@ func searchBuiltinProjectedComments(projects searchProjectScope, p searchBM25Par
    %[3]s
   where projected.search @@ %[4]s%[5]s
   %[6]s
-  limit %[7]d)`, store.QuoteLiteral(searchListKeyword), searchBuiltinScore("projected.search"),
+  limit %[7]d)`, store.QuoteLiteral(searchListKeyword), builtinSearchScore("projected.search"),
 		searchBM25ProjectedComments(projects, p, `numnode(plainto_tsquery('english', $1)) > 0`, searchBM25FiltersOn(projects, 0, p, "")),
 		searchBM25AnyWord("$1"), searchBM25ProjectedCondition(p), searchBuiltinOrder, contracts.SearchKindDepth)
 }
@@ -110,7 +114,7 @@ func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kind
 	if names {
 		everyWord = `plainto_tsquery('english', ` + searchBM25NameQuery(p) + `)`
 	}
-	return `with ` + searchBuiltinWords + `,
+	return `with ` + builtinSearchWords + `,
      ` + searchBuiltinMatched(projects, kinds, p, everyWord, named) + `
 select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists

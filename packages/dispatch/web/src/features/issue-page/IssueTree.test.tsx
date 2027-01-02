@@ -62,10 +62,14 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
   issueStepsQuery,
+  issueTimelineQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { useKeymapScope } from "../../hooks/keymap";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { focusPageMain } from "../../lib/roving";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -80,9 +84,6 @@ import {
 } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
-import { focusPageMain } from "../shell/roving";
 import { writesOf } from "../writes/useWrites";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
@@ -139,6 +140,7 @@ import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
+import { timelineRead } from "./timeline/timeline-fixture";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
@@ -3880,6 +3882,27 @@ test("a references button of a block inside the node's block is a tab stop of th
       stops.flatMap((stop) => stop.getAttribute("data-block-references") ?? []),
       "the references buttons Tab stops at are not those of the node's block and the block in it"
     ).toEqual(["p1", "r1"]);
+  } finally {
+    row.remove();
+  }
+});
+
+test("Retry of a refusal above the text is a tab stop of the row's editor, and one inside another block is not", () => {
+  const row = document.createElement("div");
+  const refusal = '<div role="alert"><button type="button">Retry</button></div>';
+  row.innerHTML = `<div ${EDITOR_BOX_ATTRIBUTE}>${refusal}<div contenteditable="true"><p data-block-id="r1">The statement.</p><section contenteditable="false" data-block-id="t2">${refusal}</section></div></div>`;
+  document.body.append(row);
+  try {
+    const editable = row.querySelector<HTMLElement>('[contenteditable="true"]');
+    const [above, beside] = row.querySelectorAll("button");
+    if (editable === null) throw new Error("the stand-in draws no editable");
+    const stops = (from: Element, back: boolean) =>
+      nodeCaret.tabStopsFrom(row, "r1", from, back) ?? [];
+    expect(stops(editable, true)[0] === above, "Shift+Tab from the text passed by Retry").toBe(
+      true
+    );
+    expect(stops(above, false)[0] === editable, "Tab from Retry passed by the text").toBe(true);
+    expect(stops(editable, false).includes(beside), "Tab stopped in the other block").toBe(false);
   } finally {
     row.remove();
   }
@@ -8509,6 +8532,7 @@ function seedBodyReads(
   client.setQueryData(["decisions", KEY], decisionsRead([]));
   client.setQueryData(["asks", KEY], []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
+  client.setQueryData(issueTimelineQuery(KEY).queryKey, timelineRead());
 }
 
 test("the outline says the issue holds nothing only once the reads its nodes come from have answered", async () => {

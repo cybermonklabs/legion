@@ -2,8 +2,6 @@
 
 package store
 
-import "slices"
-
 // roleFailedEventType is the event an issue's Legion daemon appends when an agent of one of the
 // issue's roles fails (model.IssueRoleFailedEventType, which this package does not import).
 const roleFailedEventType = "issue.role_failed"
@@ -21,13 +19,7 @@ const roleFailedKeysDownHead = `-- Puts back events_row_security_stamp as 202612
 // beforeRoleFailed is classes as the migrations before issue.role_failed render them: the stamp of
 // events does not judge issue.role_failed.
 func beforeRoleFailed(classes RowSecurityList) RowSecurityList {
-	staged := beforeCheckIns(cloneRowSecurityClasses(classes))
-	events := staged["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedBeforeCommentActs()), func(kind string) bool {
-		return kind == roleFailedEventType
-	}), withoutCheckInEvents(ownerlessEventTypes))
-	staged["events"] = events
-	return staged
+	return beforeCheckIns(cloneRowSecurityClasses(classes), roleFailedEventType)
 }
 
 // RowSecurityRoleFailedSQL replaces the stamp of events by one that judges issue.role_failed.

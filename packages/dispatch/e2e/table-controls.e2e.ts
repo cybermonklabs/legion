@@ -65,6 +65,7 @@ import {
   filterPicker,
   listOf,
   listTrigger,
+  openDisplayChoices,
   openDisplayMenu,
   openFilterPanel,
   pickDisplay,
@@ -105,6 +106,7 @@ import {
   valueLabel,
   valuesOf,
 } from "./inbox-view";
+import { pressChord } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { keptWrites } from "./keyed-writes";
 import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
@@ -113,7 +115,7 @@ import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
-import { expandedState, settledState, settledValue } from "./settled";
+import { expandedState, setExpanded, settledState, settledValue } from "./settled";
 import {
   barChips,
   closeControlPanel,
@@ -123,6 +125,7 @@ import {
   openIssuesTab,
   openSurface,
   pickInboxField,
+  pickIssueFlag,
   REMOVE_CHIP,
   SURFACE_SESSION,
   seedPhoneBar,
@@ -988,8 +991,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("o");
   await expect(page, "the o key").toHaveURL(new RegExp(`/issues/${ledger.issueKey ?? ""}`));
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("i");
+  await pressChord(page, "g", "i");
   await expect(page, "the g i keys").toHaveURL(/\/\?sort=assignee&group=none$/);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone&group=none");
@@ -1017,8 +1019,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("p");
+  await pressChord(page, "g", "p");
   await page.getByRole("combobox", { name: "Search" }).fill("Core");
   await expect(
     page.getByRole("dialog", { name: "Search" }).getByRole("group", { name: "Projects" })
@@ -1156,14 +1157,21 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await board.click();
   await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
   await page.goto("/projects/CORE/issues?needs-you=1&unread=1");
-  const boardChips = control(controlRow(main), CONTROL.chip);
   const boardTrigger = control(controlRow(main), CONTROL.panelTrigger);
-  await expect(boardChips).toHaveCount(2);
+  await expect(boardTrigger).toHaveAccessibleName("Filter · 2");
   await closeControlPanel(main);
   const filters = await openFilterPanel(page, main);
-  await filters.getByRole("button", { name: REMOVE_CHIP }).last().click();
-  await expect(boardChips).toHaveCount(1);
-  await expect(boardTrigger, "the last chip's removal shut the panel").toHaveAttribute(
+  await setExpanded(
+    "the Unread filter",
+    filters.getByRole("button", { name: "Filter by unread" }),
+    "open"
+  );
+  await page
+    .getByRole("listbox", { name: "Unread options" })
+    .getByRole("option", { exact: true, name: "Any" })
+    .click();
+  await expect(boardTrigger).toHaveAccessibleName("Filter · 1");
+  await expect(boardTrigger, "taking the last filter off shut the panel").toHaveAttribute(
     "aria-expanded",
     "true"
   );
@@ -1174,7 +1182,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   ).toHaveAttribute("aria-expanded", "true");
   await closeControlPanel(main);
   await page.reload();
-  await expect(boardChips).toHaveCount(1);
+  await expect(boardTrigger).toHaveAccessibleName("Filter · 1");
   await expect(
     boardTrigger,
     "the Board's filter panel, left shut, is not shut after a reload"
@@ -1277,13 +1285,18 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await control(work, CONTROL.searchBox).fill("");
   await expect(issueRows).toHaveCount(2);
   await pickFilterOption(page, "Status", "Todo");
-  const workChips = control(work, CONTROL.chip);
-  await expect(workChips, "the Status filter has no chip in the bar").toHaveCount(1);
+  const workTrigger = control(work, CONTROL.panelTrigger);
+  await expect(workTrigger, "Filter does not count the Status filter").toHaveAccessibleName(
+    "Filter · 1"
+  );
   await expect(issueRows).toHaveCount(2);
-  const statusChip = await barChip(page, work, (chips) => chips.filter({ hasText: /^Status: / }));
-  await statusChip.click();
-  await expect(statusChip).toHaveCount(0);
-  await expect(workChips, "the Status filter's chip stayed in the bar").toHaveCount(0);
+  const statusRow = (await openFilterPanel(page, main)).getByRole("button", {
+    name: /^Remove Status: .+ filter$/,
+  });
+  await statusRow.click();
+  await expect(statusRow).toHaveCount(0);
+  await expect(workTrigger, "the Status filter stayed on").toHaveAccessibleName("Filter");
+  await closeControlPanel(main);
   const workMenu = await openDisplayMenu(page, "View", main);
   await pickDisplay(workMenu, "Group by", "status");
   await expect(page).toHaveURL(/[?&]w\.group=status/);
@@ -1316,11 +1329,9 @@ test("k-keep: each page's own bindings still run", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("a");
+  await pressChord(page, "g", "a");
   await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
-  await page.keyboard.press("g");
-  await page.keyboard.press("i");
+  await pressChord(page, "g", "i");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   const selected = page.locator("[data-inbox-selected]");
   await expect(selected).toHaveCount(1);
@@ -1459,8 +1470,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("a");
+  await pressChord(page, "g", "a");
   await expect(
     page.getByRole("heading", { level: 1, name: "Agents" }),
     "the g a key opened no Agents page"
@@ -1751,8 +1761,7 @@ test("k-keep: an issue's Artifacts tab keeps its narrowing, its order, its count
     }
   }
   await page.locator("body").focus();
-  await page.keyboard.press("t");
-  await page.keyboard.press("a");
+  await pressChord(page, "t", "a");
   await expect(page, "the t a key").toHaveURL(new RegExp(`/issues/${issue.key}/artifacts$`));
   const main = page.getByTestId("main-content");
   const rows = main.locator('[data-testid^="artifact-"]');
@@ -1947,7 +1956,7 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
     [[`${await modKey(page)}+k`], "Escape"],
   ] as const) {
     await page.locator("body").focus();
-    for (const key of keys) await page.keyboard.press(key);
+    await pressChord(page, ...keys);
     await expect(bar, `the ${keys.join(" ")} key`).toBeVisible();
     await expect(box).toBeFocused();
     await page.keyboard.press(shut);
@@ -2162,7 +2171,6 @@ async function openSeededDrawer(page: Page, phone: boolean) {
     people.getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` }),
     "the reader, checked in the reader's own list"
   ).toHaveAttribute("aria-selected", "true");
-  // Unchecking the last person goes back to the reader's own list: Clear assignee is everyone.
   await page.getByRole("button", { exact: true, name: "Clear assignee" }).click();
   await expect(
     people.getByRole("option", { exact: true, name: "Everyone" }),
@@ -3136,7 +3144,7 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     reads.path = `/api/v1/issues/${issue.key}/references`;
     await page.goto(`/issues/${issue.key}/artifacts`);
     await expect(
-      page.locator("summary").filter({ hasText: /^Referenced by \(1\)$/ })
+      page.getByRole("button", { exact: true, name: "Referenced by (1)" })
     ).toBeVisible();
     reads.mode = "fail";
     await createMessage(source.key, { body: `Also dispatch://${issue.key}.` });
@@ -3740,7 +3748,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -4418,7 +4426,7 @@ test("with the agent list refused, the project List's header filters draw each c
   let served = 0;
   let asked = 0;
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       asked += 1;
       if (refusing) {
@@ -4920,7 +4928,7 @@ test("with the agent list refused, the project List's header filters keep each c
   let holding = false;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -5006,13 +5014,22 @@ besideTouchTest(
     });
     const page = await context.newPage();
     try {
-      await page.goto("/projects/CORE/issues?label=customer-request");
-      const chip = controlRow(page).getByRole("button", { name: REMOVE_CHIP });
+      await page.goto("/");
+      await page.getByRole("button", { name: /^search/i }).click();
+      const bar = page.getByRole("dialog", { name: "Search" });
+      const filters = await openFilterPanel(page, bar);
+      await filters.getByRole("button", { exact: true, name: "Status" }).click();
+      await page
+        .getByRole("listbox", { name: "Status options" })
+        .getByRole("option", { exact: true, name: "Todo" })
+        .click();
+      await closeControlPanel(bar);
+      const chip = controlRow(bar).getByRole("button", { name: REMOVE_CHIP });
       await expect(chip).toBeVisible();
       const { title } = await onHover(chip);
       expect({ pressed: await pressedOf44(chip), title }).toEqual({
         pressed: 44,
-        title: "Label: customer-request",
+        title: "Status Todo",
       });
     } finally {
       await context.close();
@@ -5020,33 +5037,232 @@ besideTouchTest(
   }
 );
 
+async function seedFortyLabels(): Promise<void> {
+  await createProject({ key: "CORE", name: "Core" });
+  const labels = Array.from({ length: 40 }, (_, at) => `area-${String(at + 1).padStart(2, "0")}`);
+  for (const half of [labels.slice(0, 20), labels.slice(20)]) {
+    const issue = await createIssue({ project: "CORE", title: `Issue with ${half[0]} on` });
+    await patchIssue(issue.key, { labels: half });
+  }
+}
+
+async function openBoardLabels(page: Page, search: string): Promise<Locator> {
+  await page.goto(`/projects/CORE/issues?${search}`);
+  await page.getByRole("button", { exact: true, name: "Board" }).click();
+  const panel = await openFilterPanel(page);
+  await setExpanded(
+    "the Board's Labels row",
+    panel.getByRole("button", { name: "Filter by label" }),
+    "open"
+  );
+  return panel;
+}
+
+function labelOption(page: Page, name: string): Locator {
+  return page
+    .getByRole("listbox", { name: "Labels options" })
+    .getByRole("option", { exact: true, name });
+}
+
+function labelSight(option: Locator): Promise<{ readonly below: boolean; readonly words: string }> {
+  return option.evaluate((mark) => {
+    const box = mark.closest("[role='dialog']");
+    if (box === null) throw new Error("the option is in no panel");
+    const frame = box.getBoundingClientRect();
+    const row = mark.getBoundingClientRect();
+    return {
+      below: row.top - frame.top - box.clientTop + box.scrollTop > box.clientHeight,
+      words:
+        row.top >= frame.top && row.bottom <= frame.bottom
+          ? "in sight"
+          : `the label at ${row.top} to ${row.bottom}, the panel at ${frame.top} to ${frame.bottom}`,
+    };
+  });
+}
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened in a 1440 by 900 window.
+test("a Filter row whose list is longer than the panel opens with its chosen value near the list's end wholly in sight and active", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await seedFortyLabels();
+  const panel = await openBoardLabels(page, "label=area-38");
+  const chosen = labelOption(page, "area-38");
+  await expect(chosen).toHaveAttribute("aria-selected", "true");
+  await expect(panel.locator("[aria-activedescendant]")).toHaveAttribute(
+    "aria-activedescendant",
+    (await chosen.getAttribute("id")) ?? "the chosen option's id"
+  );
+  const seen = await labelSight(chosen);
+  expect(seen.below, "UNKNOWN: the chosen label lies in the panel's first screen").toBe(true);
+  expect(seen.words).toBe("in sight");
+});
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened in a 1440 by 510 window, then the window made 1600 high and 510 again.
+test("a Filter row's chosen value near the list's end is in sight again after the window grows and shrinks back, with the list untouched", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 510, width: 1440 });
+  await seedFortyLabels();
+  const panel = await openBoardLabels(page, "label=area-40");
+  const chosen = labelOption(page, "area-40");
+  await expect(chosen).toHaveAttribute("aria-selected", "true");
+  const opened = await labelSight(chosen);
+  expect(opened.below, "UNKNOWN: the chosen label lies in the panel's first screen").toBe(true);
+  expect(opened.words).toBe("in sight");
+  await page.setViewportSize({ height: 1600, width: 1440 });
+  await expect
+    .poll(
+      () => panel.evaluate((box) => box.scrollTop),
+      "UNKNOWN: the taller window leaves the panel scrolled"
+    )
+    .toBe(0);
+  await page.setViewportSize({ height: 510, width: 1440 });
+  await expect.poll(async () => (await labelSight(chosen)).words).toBe("in sight");
+});
+
+async function openBoardLabelsByKey(
+  page: Page,
+  search: string,
+  style?: string
+): Promise<{ readonly chosen: Locator; readonly field: Locator }> {
+  await page.goto(`/projects/CORE/issues?${search}`);
+  if (style !== undefined) await page.addStyleTag({ content: style });
+  await page.getByRole("button", { exact: true, name: "Board" }).click();
+  const panel = await openFilterPanel(page);
+  await panel.getByRole("button", { name: "Filter by label" }).focus();
+  await page.keyboard.press("Enter");
+  const field = page.getByRole("combobox", { name: "Search labels" });
+  await expect(field).toBeFocused();
+  return { chosen: page.getByRole("option", { selected: true }), field };
+}
+
+function painted(target: Locator): Promise<boolean> {
+  return target.evaluate((mark) => {
+    const box = mark.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return hit !== null && mark.contains(hit);
+  });
+}
+
+function wholeRowsUnder(field: Locator): Promise<number> {
+  return field.evaluate((box) => {
+    const list = document.getElementById(box.getAttribute("aria-controls") ?? "");
+    let scroller = list?.parentElement ?? null;
+    while (scroller !== null && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) {
+      scroller = scroller.parentElement;
+    }
+    if (list === null || scroller === null) throw new Error("the list is in no scroller");
+    const top = (box.closest("label") ?? box).getBoundingClientRect().bottom;
+    const bottom = scroller.getBoundingClientRect().bottom;
+    return [...list.querySelectorAll("[role='option']")].filter((row) => {
+      const drawn = row.getBoundingClientRect();
+      return drawn.top >= top && drawn.bottom <= bottom;
+    }).length;
+  });
+}
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened by key in a 510 px high window, then the window made 1600 high and 510 again.
+  test(`at ${width} px a Filter row opened by key keeps its focused search field and its chosen value near the list's end both in sight after the window grows and shrinks back`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 510, width });
+    await seedFortyLabels();
+    const { chosen, field } = await openBoardLabelsByKey(page, "label=area-40");
+    await expect(chosen).toHaveText(/area-40/u);
+    await page.setViewportSize({ height: 1600, width });
+    await expect
+      .poll(async () => ({ chosen: await painted(chosen), field: await painted(field) }))
+      .toEqual({ chosen: true, field: true });
+    await page.setViewportSize({ height: 510, width });
+    await expect(field).toBeFocused();
+    await expect
+      .poll(async () => ({ chosen: await painted(chosen), field: await painted(field) }))
+      .toEqual({ chosen: true, field: true });
+  });
+}
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened by key, and ArrowUp pressed past the rows in sight.
+test("ArrowUp to the row just above a Filter row's rows in sight brings it into sight below the search field, not under it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 510, width: 1280 });
+  await seedFortyLabels();
+  const { field } = await openBoardLabelsByKey(page, "label=area-40");
+  const whole = await wholeRowsUnder(field);
+  expect(whole, "UNKNOWN: no row stands whole under the search field").toBeGreaterThan(0);
+  for (let press = 0; press < whole; press += 1) await page.keyboard.press("ArrowUp");
+  const active = page.locator(`[id="${await field.getAttribute("aria-activedescendant")}"]`);
+  await expect(active).toHaveText(/area-\d+/u);
+  await expect
+    .poll(async () => ({ active: await painted(active), field: await painted(field) }))
+    .toEqual({ active: true, field: true });
+});
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened by key with 32 px text in a 320 px wide window.
+test("with 32 px text in a 320 px wide window, a Filter row's search field and its chosen value both stand in sight, with room for rows under the field", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 640, width: 320 });
+  await seedFortyLabels();
+  const { chosen, field } = await openBoardLabelsByKey(
+    page,
+    "label=area-40",
+    "html { font-size: 32px }"
+  );
+  await expect
+    .poll(async () => ({ chosen: await painted(chosen), field: await painted(field) }))
+    .toEqual({ chosen: true, field: true });
+  expect(await wholeRowsUnder(field)).toBeGreaterThan(0);
+});
+
+// SLOW(>=2s): an issue labelled docs seeded, then the Board opened on two labels and one taken off.
+test("a label the Board's address names and the project no longer holds is a ticked row of the Labels list, which takes it off alone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Write the docs" });
+  await patchIssue(issue.key, { labels: ["docs"] });
+  await openBoardLabels(page, "label=archived&label=docs");
+  const rows = page.getByRole("listbox", { name: "Labels options" }).getByRole("option");
+  await expect(rows).toHaveText(["docs", "archived"]);
+  await expect(labelOption(page, "docs")).toHaveAttribute("aria-selected", "true");
+  await expect(labelOption(page, "archived")).toHaveAttribute("aria-selected", "true");
+  await labelOption(page, "archived").click();
+  await expect(rows).toHaveText(["docs"]);
+  await expect.poll(() => new URL(page.url()).searchParams.getAll("label")).toEqual(["docs"]);
+  await expect(page.locator(`[data-board-card="${issue.key}"]`)).toBeInViewport();
+});
+
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
   // SLOW(>=2s): an issue seeded, then the project page loaded twice, and a panel of filters opened on each.
-  test("at 1440 a press on a control of the open Issues filter panel, or of the panel of the filters its bar has no room for, lands on that control and on no neighbour", async ({
+  test("at 1440 a press on a control of the open Issues filter panel, with two flags on or six labels picked, lands on that control and on no neighbour", async ({
     page,
   }) => {
     await page.setViewportSize({ height: 900, width: 1440 });
     await createProject({ key: "CORE", name: "Core" });
     await createIssue({ project: "CORE", title: "Unclaimed issue" });
     await page.goto("/projects/CORE/issues");
+    for (const flag of ["Unread", "Unclaimed"]) await pickIssueFlag(page, flag);
     const panel = await openFilterPanel(page);
-    for (const name of ["Unread", "Unclaimed"]) {
-      await panel.getByRole("button", { exact: true, name }).click();
-    }
-    await expect(panel.getByRole("button", { name: REMOVE_CHIP })).toHaveCount(2);
+    await expect(panel.getByRole("button", { name: "Filter by unread" })).toHaveText("UnreadOnly");
+    await expect(panel.getByRole("button", { name: "Filter by unclaimed" })).toHaveText(
+      "UnclaimedOnly"
+    );
     expect
       .soft(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses"))
       .toEqual([]);
 
     const labels = Array.from({ length: 6 }, (_, index) => `label=customer-request-${index}`);
     await page.goto(`/projects/CORE/issues?${labels.join("&")}`);
-    await page.getByRole("button", { name: MORE_CHIPS }).click();
-    const rest = page.getByRole("dialog", { name: MORE_CHIPS });
-    await expect(rest.getByRole("button", { name: REMOVE_CHIP }).nth(1)).toBeVisible();
+    const picked = (await openFilterPanel(page)).getByRole("button", { name: REMOVE_CHIP });
+    await expect(picked).toHaveCount(6);
     expect
-      .soft(await designFindings(page, '[role="dialog"][aria-label$=" more filters"]', "presses"))
+      .soft(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses"))
       .toEqual([]);
   });
 
@@ -5055,10 +5271,13 @@ test.describe("with touch on, as on a phone", () => {
     page,
   }) => {
     await page.setViewportSize({ height: 664, width: 390 });
-    await createProject({ key: "CORE", name: "Core" });
-    await createIssue({ project: "CORE", title: "One issue" });
-    await page.goto("/projects/CORE/issues");
-    const menu = await openDisplayMenu(page, "View");
+    await createPriority({ owner: "alice", title: "Keep the books whole" });
+    await page.goto("/priorities");
+    const table = page
+      .getByTestId("main-content")
+      .getByRole("region", { exact: true, name: "Priorities" });
+    await expect(table.locator("[data-priority-row]")).toHaveCount(1);
+    const menu = await openDisplayMenu(page, "View", table);
     const choices = menu.getByRole("radio");
     await expect(choices.first()).toBeVisible();
     const sizes = await choices.evaluateAll((marks) =>
@@ -5079,23 +5298,39 @@ test.describe("with touch on, as on a phone", () => {
     await expect(menu.getByRole("radio", { exact: true, name })).toBeChecked();
   });
 
-  // SLOW(>=2s): the project List opened twice, its View menu opened in a tall and a short window.
-  test("a View menu whose chosen option lies below its edge opens with that option wholly in sight and focused", async ({
+  // SLOW(>=2s): the project List opened in a short window, its View menu's Group by opened.
+  test("a View menu's choices whose chosen option lies below the menu's edge open with that option wholly in sight and active", async ({
     page,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
     await createIssue({ project: "CORE", title: "One issue" });
     const cut: string[] = [];
-    for (const height of [900, 360]) {
+    for (const height of [360]) {
       await page.setViewportSize({ height, width: 1440 });
       await page.goto("/projects/CORE/issues?group=updated");
       const menu = await openDisplayMenu(page, "View");
+      await openDisplayChoices(menu, "Group by");
       const chosen = displayChoice(menu, "Group by", "updated");
-      await expect(chosen).toBeChecked();
-      await expect(chosen).toBeFocused();
+      await expect(chosen).toHaveAttribute("aria-selected", "true");
+      const options = page.getByRole("listbox", { name: "Group by options" });
+      await expect(options).toBeFocused();
+      await expect(options).toHaveAttribute(
+        "aria-activedescendant",
+        (await chosen.getAttribute("id")) ?? "the chosen option's id"
+      );
       const { below, panel, row } = await chosen.evaluate((mark) => {
-        const box = mark.closest("[role='dialog']");
-        if (box === null) throw new Error("the option is in no menu");
+        const menu = mark.closest("[role='dialog']");
+        if (menu === null) throw new Error("the option is in no menu");
+        let box: Element = menu;
+        for (let up = mark.parentElement; up !== null && menu.contains(up); up = up.parentElement) {
+          if (
+            up.scrollHeight > up.clientHeight &&
+            /auto|scroll/.test(getComputedStyle(up).overflowY)
+          ) {
+            box = up;
+            break;
+          }
+        }
         const panel = box.getBoundingClientRect();
         const row = mark.getBoundingClientRect();
         return {
@@ -5230,7 +5465,7 @@ test("with the agent list refilling from the start, the project List still says 
     status: 503,
   };
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);

@@ -222,7 +222,20 @@ func (sight keptIssueSight) issue(issue []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return issue, nil
+	if issue, err = replaceMember(issue, "needs_change", sight.needsChange); err != nil {
+		return nil, err
+	}
+	return replaceMember(issue, "components", func(components []byte) ([]byte, error) {
+		return replaceMember(components, "inherited_from", sight.key)
+	})
+}
+
+func (sight keptIssueSight) needsChange(change []byte) ([]byte, error) {
+	change, err := replaceMember(change, "added", sight.keys)
+	if err != nil {
+		return nil, err
+	}
+	return replaceMember(change, "removed", sight.keys)
 }
 
 func (sight keptIssueSight) key(value []byte) ([]byte, error) {

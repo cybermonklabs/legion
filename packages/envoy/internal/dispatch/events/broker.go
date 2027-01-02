@@ -33,19 +33,17 @@ type Broker struct {
 
 const brokerBuffer = 64
 
-// NewBroker returns a broker whose appends write no static recipient and no mark, unless
-// RecordRecipients says so: an outbox of a build that does not know the mark can still take the
-// publisher hold during a roll, and would send a marked event by its own lookups. The outbox looks
-// up the recipients of an event with no mark.
+// NewBroker returns a broker whose appends write each event's static recipients and its mark, unless
+// LeaveRecipients says otherwise. The two go together: a row of an event with no mark would list the
+// event for a session that the outbox's lookups may not choose.
 func NewBroker() *Broker {
-	return &Broker{stream: NewStream[model.Event]()}
+	return &Broker{stream: NewStream[model.Event](), recordsRecipients: true}
 }
 
-// RecordRecipients has b's appends write each event's static recipients and its mark, which go
-// together: a row of an event with no mark would list the event for a session that the outbox's
-// lookups may not choose. Call it before b's first append. It returns b.
-func (b *Broker) RecordRecipients() *Broker {
-	b.recordsRecipients = true
+// LeaveRecipients has b's appends write no static recipient and no mark, so that the outbox looks
+// the recipients up when it sends the event. Call it before b's first append. It returns b.
+func (b *Broker) LeaveRecipients() *Broker {
+	b.recordsRecipients = false
 	return b
 }
 
@@ -365,7 +363,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 }
 
 // deliverySQL is the part of an append's statement that writes, for each row of appended, the event's
-// delivery state and, while the broker records recipients (RecordRecipients), the event's mark. An event of which the
+// delivery state and, while the broker records recipients, the event's mark. An event of which the
 // SQL expression reachesNobody holds is stored as published.
 func (b *Broker) deliverySQL(reachesNobody string) string {
 	written := `, delivery as (
@@ -588,6 +586,8 @@ func eventOwnerKey(e model.Event) (string, error) {
 			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
 		case model.CheckInRemindedPayload:
 			return recordOwnerKey(e.Type, model.CheckInReminded, payload.Issue)
+		case model.MilestoneRecordedEventPayload:
+			return recordOwnerKey(e.Type, model.MilestoneRecordedEventType, payload.Issue)
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -744,7 +744,7 @@ func Quiet(e model.Event) bool {
 		model.UserThreadStateUpdatedEventType, "decision.kept", model.PriorityUpdatedEventType,
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", model.IssueRoleFailedEventType, "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", wireevents.GitHubRepositoryInvalidatedEvent,
-		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
+		model.StepRecordedEventType, model.PlanRecordedEventType, model.MilestoneRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
 		edit, err := model.AskEdited.Payload(e)

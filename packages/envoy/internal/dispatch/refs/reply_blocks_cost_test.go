@@ -5,11 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -57,20 +54,6 @@ const replyBlockWrites = `, author(actor) as (
 	)
 	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
-func replyBlockExec(t *testing.T, database *store.Store, statement string, args ...any) {
-	t.Helper()
-	ctx := context.Background()
-	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, statement, args...)
-		return err
-	}); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
-}
-
 func TestReplyBlocksAtACutReadTheRepliesNamedAndNotTheTable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -81,17 +64,17 @@ func TestReplyBlocksAtACutReadTheRepliesNamedAndNotTheTable(t *testing.T) {
 	database := storetest.Open(t)
 	kinds := []string{string(ItemComment), string(ItemAsk)}
 	for _, table := range []string{"comments", "asks", "comment_blocks", "ask_blocks", "graph_nodes", "events"} {
-		replyBlockExec(t, database, `alter table `+table+` set (autovacuum_enabled = false)`)
+		storetest.PastTheTriggersWithoutTimeout(t, database, `alter table `+table+` set (autovacuum_enabled = false)`)
 	}
-	replyBlockExec(t, database, `insert into projects (key, name, default_assignee) values ('RBLOCK', 'RBLOCK', 'alice')`)
-	replyBlockExec(t, database, `insert into issues (key, project_key, number, title, created_by, rank)
+	storetest.PastTheTriggersWithoutTimeout(t, database, `insert into projects (key, name, default_assignee) values ('RBLOCK', 'RBLOCK', 'alice')`)
+	storetest.PastTheTriggersWithoutTimeout(t, database, `insert into issues (key, project_key, number, title, created_by, rank)
 		values ('RBLOCK-1', 'RBLOCK', 1, 'Threads', '{"kind":"user","id":"alice"}', 'U')`)
-	replyBlockExec(t, database, replyBlockPosts+replyBlockWrites, kinds, 1, early, posts)
+	storetest.PastTheTriggersWithoutTimeout(t, database, replyBlockPosts+replyBlockWrites, kinds, 1, early, posts)
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
 		t.Fatal(err)
 	}
-	replyBlockExec(t, database, replyBlockPosts+replyBlockWrites, kinds, early+1, posts, posts)
-	replyBlockExec(t, database, replyBlockReplies+replyBlockWrites, kinds, replies)
+	storetest.PastTheTriggersWithoutTimeout(t, database, replyBlockPosts+replyBlockWrites, kinds, early+1, posts, posts)
+	storetest.PastTheTriggersWithoutTimeout(t, database, replyBlockReplies+replyBlockWrites, kinds, replies)
 
 	cut := asof.CutAt(time.Now().Add(-30 * 24 * time.Hour))
 	reader := VisibilityArg(model.Actor{Kind: "user", ID: "alice"})

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -48,9 +49,15 @@ func linkWhileItWaits(t *testing.T, rig *dependencyRig, project string, link fun
 	return write.answers(t)
 }
 
-func movesEachProjectSet(t *testing.T, rig *dependencyRig, project string, link func(far string), begin func() *writing) *httptest.ResponseRecorder {
+func movesEachProjectSet(t *testing.T, rig *dependencyRig, project string, link func(far string), begin func(*staleReads) *writing) *httptest.ResponseRecorder {
 	t.Helper()
-	return linkWhileItWaits(t, rig, project, link, []string{project + "A", project + "B"}, begin)
+	changes := make([]func(), 2)
+	for i := range changes {
+		changes[i] = func() { link(planting("ahead", "behind")(t, rig, fmt.Sprintf("%s%c", project, 'A'+i)).key("behind")) }
+	}
+	stale := newStaleReads(t, len(changes), func(sql string) bool { return strings.Contains(sql, "delivery_rank_order_projects(") },
+		func(sql string) bool { return strings.Contains(sql, "public.owner_lock(") })
+	return stale.during(t, begin(stale), changes...)
 }
 
 func rankOrderEventsOf(t *testing.T, database *store.Store, project string) [][]string {
@@ -79,18 +86,17 @@ func TestAPriorityWriteBesideANewLinkLosesNoRankRevision(t *testing.T) {
 		request func(dependencyRoles) *http.Request
 		link    func(dependencyRoles) func(far string)
 		ranked  func(roles dependencyRoles, far string) (project, up, down string)
-		follows bool
 	}{
 		{"an own priority with a higher board rank", requesting(http.MethodPatch, "v2", "issue", "", func(roles dependencyRoles) map[string]any {
 			return map[string]any{"priority": 1, "rank": map[string]string{"before": roles.key("issue root")}}
 		}), func(roles dependencyRoles) func(string) { return roles.makesWait("blocker") }, func(_ dependencyRoles, far string) (string, string, string) {
 			return far, far + "-4", far + "-1"
-		}, false},
+		}},
 		{"a create", creating("v2", func(roles dependencyRoles) map[string]any {
 			return map[string]any{"needs": []string{roles.key("unranked")}, "priority": 1, "parent": roles.key("issue root")}
 		}), func(roles dependencyRoles) func(string) { return roles.waitedOn("unranked") }, func(roles dependencyRoles, _ string) (string, string, string) {
 			return roles.project, roles.key("unranked"), roles.key("unranked root")
-		}, true},
+		}},
 	} {
 		requireStored := func(t *testing.T, answer *httptest.ResponseRecorder, roles dependencyRoles, far string) {
 			t.Helper()
@@ -113,13 +119,8 @@ func TestAPriorityWriteBesideANewLinkLosesNoRankRevision(t *testing.T) {
 			roles := seed(t, rig, fmt.Sprintf("RANKED%d", i+10))
 			request := repeated(t, write.request(roles))
 			events := projectEvents(t, roles)
-			answer := movesEachProjectSet(t, rig, roles.project, write.link(roles),
-				func() *writing { return start(t, rig.Handler, request(), nil) })
-			if write.follows {
-				requireStored(t, answer, roles, roles.project+"B")
-				return
-			}
-			wantConflict(t, answer)
+			wantConflict(t, movesEachProjectSet(t, rig, roles.project, write.link(roles),
+				func(stale *staleReads) *writing { return start(t, rig.Handler, request(), stale.beforeLocks) }))
 			if now := projectEvents(t, roles); now != events {
 				t.Errorf("the refused write left %d events, want %d", now, events)
 			}

@@ -943,10 +943,15 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	}
 }
 
-func itemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
+// ItemWindows builds an item's windows. Pass one stored id per block, or nil to use
+// empty ids when only the window text is needed.
+func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
 	windowed := make([]itemblocks.WindowBlock, len(blocks))
 	for i, block := range blocks {
-		windowed[i] = itemblocks.WindowBlock{ID: ids[i], Type: block.Type, Text: block.Text}
+		windowed[i] = itemblocks.WindowBlock{Type: block.Type, Text: block.Text}
+		if ids != nil {
+			windowed[i].ID = ids[i]
+		}
 	}
 	return itemblocks.Windows(context, windowed)
 }
@@ -1196,7 +1201,7 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 	}
 	if len(i.kept) > 0 {
 		ids, positions, types, _, excerpts, _ := itemBlockColumns(i.kept)
-		b.Queue(fmt.Sprintf("move the unchanged blocks of %s %s", kind, itemID), `
+		b.QueueList(len(i.kept), fmt.Sprintf("move the unchanged blocks of %s %s", kind, itemID), `
 			update `+tables.blocks+` b set position = k.position, type = k.type, excerpt = k.excerpt
 			from unnest($2::text[], $3::int[], $4::text[], $5::text[]) as k (id, position, type, excerpt)
 			where b.`+tables.item+` = $1::uuid and b.block_id = k.id
@@ -1249,7 +1254,7 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	kind, tables, itemID, pairs := i.kind, i.tables, i.itemID, i.pairs
 	if len(i.dropped) > 0 {
 		blockIDs, kinds, toKinds, toIDs := pairColumns(i.dropped)
-		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
+		b.QueueList(len(i.dropped), fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
 			`+namedLinks("", "")+`
 			delete from `+tables.refs+` r using p where r.`+tables.item+` = p.owner_id and `+isLinkOfItsBlock+`
 		`, itemID, blockIDs, kinds, toKinds, toIDs)
@@ -1258,13 +1263,14 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		return
 	}
 	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
-	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
+	b.QueueList(len(pairs), fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
 		`+namedLinks("", "")+`
 		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
 		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
 		from p
 		left join refs r on r.from_kind = $6 and r.from_id = any(array[p.owner_id::text]) and `+isNamedTarget+`
+		where true`+store.EndListPlan(len(pairs))+`
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
 }
@@ -1468,7 +1474,7 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
 	}
 	return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID),
-		itemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
+		ItemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
 }
 
 // itemWindowText is the blocks the item's stored text splits into, in order, and the context

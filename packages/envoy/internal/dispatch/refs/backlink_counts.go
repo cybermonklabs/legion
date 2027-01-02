@@ -398,7 +398,7 @@ func currentRelations(toKind, toIDIs, narrow string) string {
 // "C"`), so that no index can key it and the read stays keyed on the far end whatever the
 // statistics say: it answers what the default collation answers, which is deterministic, and
 // every index of graph_tuples that the near end could key leads with from_kind under the default
-// collation (graph_tuples_as_of_out, graph_tuples_current, graph_tuples_once). Were it keyable, a
+// collation (graph_tuples_as_of_out, graph_tuples_current, graph_tuples_values). Were it keyable, a
 // plan under statistics taken before the store held a block, which read `from_kind = 'block'` as
 // about one row, would key graph_tuples_as_of_out on the kind alone and read and sort every block
 // tuple once for each current part an ask's count reads (blockTupleArm), where the far end reaches
@@ -679,7 +679,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// kept for one release: asks-arms
 		{kind: "owned_by", from: `artifacts a join asks k on k.artifact_id = a.id`, alias: "k", toID: `a.ref_key`,
 			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, projectedIn: "asks"},
-		// comments_artifact_id, and the comment's owned_by in the store.
+		// comments_artifact_created, and the comment's owned_by in the store.
 		{kind: "owned_by", from: `artifacts a join comments c on c.artifact_id = a.id`, alias: "c", toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, projectedIn: "comments"},
 		// The document_blocks primary key (artifact_id, block_id). The row holds the block's

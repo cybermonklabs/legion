@@ -504,6 +504,7 @@ tool_harness_test(
         ".github/scripts/inventory-priority.sh",
         ".github/workflows/ci.yaml",
         "REPO.bazel",
+        "//bazel:check-inventory.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
@@ -832,6 +833,7 @@ _RELEASE_PROGRAMS = {
         "//packages/envoy/cmd/cipher",
         "//packages/envoy/cmd/cipher-helper",
         "//packages/envoy/cmd/dispatch-grant",
+        "//packages/envoy/cmd/envoy-follow",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/merge-bot-check",
     ],
@@ -863,6 +865,7 @@ harness_test(
     data = [
         ".github/release-version-args.json",
         ".github/scripts/release-build-agent-secrets.sh",
+        ".github/scripts/release-build-envoy-follow.sh",
         ".github/scripts/release-build-legion.sh",
         ".github/scripts/release_paths_test.py",
         ".github/workflows/dispatch-grant-backfill.yaml",

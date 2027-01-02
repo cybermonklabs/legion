@@ -34,7 +34,7 @@ import {
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { type ModSession, modSession } from "../src/mod-session"
 import { takeWithdrawn } from "../src/recorded-user-turns"
-import { readReplayState, replayStateFile } from "../src/replay-state"
+import { readReplayState, replayStateFile, writeReplayState } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { claimSessionNotice, removeSessionNotice, sessionNoticeFile } from "../src/session-state"
 import {
@@ -1787,7 +1787,7 @@ test("a late notifier failure after recovery does not re-arm the new episode", a
       )
     }, "the stderr recovery log")
     refusing = true
-    lateFailures[0]!.reject(new Error("late failure"))
+    for (const held of lateFailures) held.reject(new Error("late failure"))
     await settled()
     await settled()
     await waitFor(async () => delivered.length >= 2, "the new-episode notice through the notifier")
@@ -2266,7 +2266,7 @@ test("a reconnect begins a new epoch and registers it at once", async (optionsOn
   }
 })
 
-test("a gap the registration reports is told once, through the notice path", async (optionsOn) => {
+test("a gap the registration reports is told once, through the status path", async (optionsOn) => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
@@ -2284,6 +2284,11 @@ test("a gap the registration reports is told once, through the notice path", asy
     }),
   )
   try {
+    await waitFor(async () => notifier.written.length >= 1, "gap notice at tell time")
+    session.observe({ kind: "turn-start", turnId: "initial-turn" })
+    for (const write of notifier.pending) write.resolve()
+    await settled()
+
     const message = peerMessage("after-gap")
     nats.emitRelay(SESSION, {
       subject: DIRECT,
@@ -2296,8 +2301,9 @@ test("a gap the registration reports is told once, through the notice path", asy
       for (const write of notifier.pending) write.resolve()
       return nats.repliesOn("_INBOX.gap").includes("done")
     }, "done")
-    expect(notifier.written.map((written) => written.eventId)).toEqual([undefined, message.id])
-    const notices = notifier.written.filter((written) => written.eventId === undefined)
+    const gapEventId = expect.stringMatching(new RegExp(`^retention-gap:${STREAM}:[0-9a-f-]{36}$`))
+    expect(notifier.written.map((written) => written.eventId)).toEqual([gapEventId, message.id])
+    const notices = notifier.written.filter((written) => written.status === true)
     expect(notices).toHaveLength(1)
     expect(notices[0]?.content).toContain("72 hours")
   } finally {
@@ -2362,5 +2368,1484 @@ it("GitHub topics withheld before or after a deeper outage are told as followed 
     refuse(outage)
     outage.accepted()
     expect(told.splice(0)).toEqual(["refused", "refused ended"])
+  }
+})
+
+it("retention_gap status at tell time; gapDisplayed at turn-start; restart after turn-start does not retell", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap status written at tell time")
+    expect(held.written[0]?.content).toContain("72 hours")
+    expect(held.written[0]?.status).toBe(true)
+
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after tell")
+    const afterTell = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterTell.consumer?.gap_pending).toBe(true)
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set after notification ack")
+
+    const afterAck = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterAck.consumer?.gap_floor).toBe(150)
+    expect(afterAck.consumer?.gap_pending).toBe(true)
+
+    session.observe({ kind: "turn-start", turnId: "turn-1" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared at turn-start")
+
+    session.observe({ kind: "turn-start", turnId: "turn-2" })
+    await settled()
+    expect(held.written).toHaveLength(1)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+
+  const nats2 = new FakeNats()
+  const held2 = heldNotifier()
+  const { client: client2 } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+  const session2 = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats2,
+      notifier: held2.notifier,
+      client: client2,
+    }),
+  )
+  try {
+    await settled()
+    expect(held2.written).toHaveLength(0)
+    session2.observe({ kind: "turn-start", turnId: "turn-after-restart" })
+    await settled()
+    expect(held2.written).toHaveLength(0)
+  } finally {
+    for (const write of held2.pending) write.resolve()
+    await session2.shutdown()
+  }
+})
+
+it("higher floor before turn-start: later epoch status acked and confirmed at turn-start", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+
+  let gapFloor = 151
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: gapFloor },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "first gap status written")
+    expect(held.written[0]?.status).toBe(true)
+
+    held.pending[0]?.resolve()
+    await settled()
+
+    gapFloor = 201
+    session.capabilitiesChanged()
+    await waitFor(async () => held.written.length >= 2, "second gap status written")
+
+    held.pending[1]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 200
+    }, "gap_floor updated to 200")
+
+    const beforeTurn = await readReplayState(replayStateFile(directory, SESSION))
+    expect(beforeTurn.consumer?.gap_floor).toBe(200)
+    expect(beforeTurn.consumer?.gap_pending).toBe(true)
+
+    session.observe({ kind: "turn-start", turnId: "turn-1" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared at turn-start")
+
+    const afterTurn = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterTurn.consumer?.gap_floor).toBe(200)
+    expect(afterTurn.consumer?.gap_pending).toBeUndefined()
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("acknowledged status keeps gap_pending until turn-start; crash before turn-start retells on restart", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap status written at tell time")
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set after ack")
+
+    const afterAck = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterAck.consumer?.gap_pending).toBe(true)
+    expect(afterAck.consumer?.gap_floor).toBe(150)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+
+  const nats2 = new FakeNats()
+  const held2 = heldNotifier()
+  const { client: client2 } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+  const session2 = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats2,
+      notifier: held2.notifier,
+      client: client2,
+    }),
+  )
+  try {
+    await waitFor(async () => held2.written.length >= 1, "retold gap status after restart")
+    expect(held2.written[0]?.content).toContain("72 hours")
+    expect(held2.written[0]?.status).toBe(true)
+
+    expect(held2.written).toHaveLength(1)
+
+    held2.pending[0]?.resolve()
+    await settled()
+
+    session2.observe({ kind: "turn-start", turnId: "turn-after-restart" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared after turn-start on restart")
+  } finally {
+    for (const write of held2.pending) write.resolve()
+    await session2.shutdown()
+  }
+})
+
+it("failed status preserves gap_pending; restart retells and clears at turn-start", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap status written at tell time")
+
+    held.pending[0]?.reject(new Error("host failed"))
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after reject")
+    const afterReject = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterReject.consumer?.gap_pending).toBe(true)
+    expect(afterReject.consumer?.gap_floor).toBeUndefined()
+  } finally {
+    for (const write of held.pending) {
+      try {
+        write.resolve()
+      } catch {}
+    }
+    await session.shutdown()
+  }
+
+  const nats2 = new FakeNats()
+  const held2 = heldNotifier()
+  const { client: client2 } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+  const session2 = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats2,
+      notifier: held2.notifier,
+      client: client2,
+    }),
+  )
+  try {
+    await waitFor(async () => held2.written.length >= 1, "retold gap status after restart")
+    expect(held2.written[0]?.content).toContain("72 hours")
+    expect(held2.written[0]?.status).toBe(true)
+
+    expect(held2.written).toHaveLength(1)
+
+    held2.pending[0]?.resolve()
+    await settled()
+
+    session2.observe({ kind: "turn-start", turnId: "turn-after-restart" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared after turn-start on restart")
+  } finally {
+    for (const write of held2.pending) write.resolve()
+    await session2.shutdown()
+  }
+})
+
+it("stale relay ack does not clear new relay's gap_pending", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+
+  const nats = new FakeNats()
+  const held = heldNotifier()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const next = "ses_next"
+  const handoff = sessionHandoffFile(directory, 999)
+  await writeSessionHandoff(handoff, SESSION)
+
+  const { client, registrations } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(identity, directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+      handoffPid: 999,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap status written for relay A")
+    expect(held.written[0]?.status).toBe(true)
+
+    await writeSessionHandoff(handoff, next)
+    await waitFor(
+      async () => identity.id === next && registrations.some((input) => input.sessionID === next),
+      "session identity changed to new relay",
+    )
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => held.written.length >= 2, "gap status written for relay B")
+
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, next))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending set for relay B")
+
+    const afterStaleAck = await readReplayState(replayStateFile(directory, next))
+    expect(afterStaleAck.consumer?.gap_pending).toBe(true)
+
+    held.pending[1]?.resolve()
+    await settled()
+
+    session.observe({ kind: "turn-start", turnId: "turn-relay-b" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, next))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared for relay B at turn-start")
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("rejected showStatus leaves gap_pending for retell on restart", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap status written")
+    expect(held.written[0]?.status).toBe(true)
+
+    held.pending[0]?.reject(new Error("host failed"))
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after reject")
+    const afterReject = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterReject.consumer?.gap_pending).toBe(true)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+
+  const nats2 = new FakeNats()
+  const held2 = heldNotifier()
+  const { client: client2 } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+  const session2 = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats2,
+      notifier: held2.notifier,
+      client: client2,
+    }),
+  )
+  try {
+    await waitFor(async () => held2.written.length >= 1, "retold gap status after restart")
+    expect(held2.written[0]?.content).toContain("72 hours")
+
+    held2.pending[0]?.resolve()
+    await settled()
+
+    session2.observe({ kind: "turn-start", turnId: "turn-retry" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared after retry ack")
+  } finally {
+    for (const write of held2.pending) write.resolve()
+    await session2.shutdown()
+  }
+})
+
+it("pending status bound to relay A is not confirmed on relay B after handoff without new gap", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+
+  const nats = new FakeNats()
+  const held = heldNotifier()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const next = "ses_next_no_gap"
+  const handoff = sessionHandoffFile(directory, 888)
+  await writeSessionHandoff(handoff, SESSION)
+
+  let reportGap = true
+  const { client, registrations } = listener(() => {
+    const answer = {
+      ...noInterest(),
+      delivery: reportGap ? { ...CONSUMER, gap: true, consumer_start: 151 } : CONSUMER,
+    }
+    return answer
+  })
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(identity, directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+      handoffPid: 888,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap status written for relay A")
+
+    reportGap = false
+    await writeSessionHandoff(handoff, next)
+    await waitFor(
+      async () => identity.id === next && registrations.some((input) => input.sessionID === next),
+      "session identity changed to relay B",
+    )
+
+    held.pending[0]?.resolve()
+    await settled()
+
+    session.observe({ kind: "turn-start", turnId: "turn-relay-b" })
+    await settled()
+
+    const gapWrites = held.written.filter(
+      (w) => w.status === true && w.content?.includes("72 hours"),
+    )
+    expect(gapWrites).toHaveLength(1)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: rising floor writes two status calls with floor-scoped eventId", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+
+  let gapFloor = 151
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: gapFloor },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "first gap status written")
+    expect(held.written[0]?.content).toContain("72 hours")
+    expect(held.written[0]?.status).toBe(true)
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after tell")
+    const afterTell = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterTell.consumer?.gap_pending).toBe(true)
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set after first ack")
+
+    gapFloor = 201
+    session.capabilitiesChanged()
+    await waitFor(async () => held.written.length >= 2, "second gap status written")
+    expect(held.written[1]?.eventId).toBe("retention-gap:stream-1:200")
+
+    held.pending[1]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 200
+    }, "gap_floor updated to 200")
+
+    session.observe({ kind: "turn-start", turnId: "turn-1" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared at turn-start")
+
+    const final = await readReplayState(replayStateFile(directory, SESSION))
+    expect(final.consumer?.gap_floor).toBe(200)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: gap told at tell time, turn-start acks, restart retells with same eventId", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap status written")
+    expect(held.written[0]?.content).toContain("72 hours")
+    expect(held.written[0]?.status).toBe(true)
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set after notification ack")
+
+    session.observe({ kind: "turn-start", turnId: "active-turn" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared at turn-start")
+
+    session.observe({ kind: "turn-complete", turnId: "active-turn", stopReason: "answer" })
+    await settled()
+    const afterComplete = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterComplete.consumer?.gap_pending).toBeUndefined()
+    expect(afterComplete.consumer?.gap_floor).toBe(150)
+
+    expect(held.written).toHaveLength(1)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+
+  const nats2 = new FakeNats()
+  const held2 = heldNotifier()
+  const { client: client2 } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: false, consumer_start: 151 },
+  }))
+  const session2 = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats2,
+      notifier: held2.notifier,
+      client: client2,
+    }),
+  )
+  try {
+    await settled()
+    expect(held2.written).toHaveLength(0)
+
+    session2.observe({ kind: "turn-start", turnId: "turn-after-restart" })
+    await settled()
+    expect(held2.written).toHaveLength(0)
+  } finally {
+    for (const write of held2.pending) write.resolve()
+    await session2.shutdown()
+  }
+})
+
+it("retention gap: idle restart retells with floor-scoped eventId, host verifies row presence", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap status written")
+    expect(held.written[0]?.content).toContain("72 hours")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set")
+
+    const afterTell = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterTell.consumer?.gap_pending).toBe(true)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+
+  const nats2 = new FakeNats()
+  const held2 = heldNotifier()
+  const { client: client2 } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: false, consumer_start: 151 },
+  }))
+  const session2 = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats2,
+      notifier: held2.notifier,
+      client: client2,
+    }),
+  )
+  try {
+    await waitFor(async () => held2.written.length >= 1, "retold notification")
+    expect(held2.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    held2.pending[0]?.resolve()
+    await settled()
+    session2.observe({ kind: "turn-start", turnId: "first-real-turn" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared after retold ack")
+
+    expect(held2.written).toHaveLength(1)
+  } finally {
+    for (const write of held2.pending) write.resolve()
+    await session2.shutdown()
+  }
+
+  const nats3 = new FakeNats()
+  const held3 = heldNotifier()
+  const { client: client3 } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: false, consumer_start: 151 },
+  }))
+  const session3 = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats3,
+      notifier: held3.notifier,
+      client: client3,
+    }),
+  )
+  try {
+    await settled()
+    expect(held3.written).toHaveLength(0)
+
+    session3.observe({ kind: "turn-start", turnId: "turn-after-second-restart" })
+    await settled()
+    expect(held3.written).toHaveLength(0)
+  } finally {
+    for (const write of held3.pending) write.resolve()
+    await session3.shutdown()
+  }
+})
+
+it("retention gap: typed prompt path — tell-time write visible before turn, turn-start acks", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap status written at tell time")
+    expect(held.written[0]?.content).toContain("72 hours")
+    expect(held.written[0]?.status).toBe(true)
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set")
+
+    const afterTell = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterTell.consumer?.gap_pending).toBe(true)
+
+    session.observe({ kind: "turn-start", turnId: "typed-prompt-turn" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared by typed prompt turn-start")
+
+    expect(held.written).toHaveLength(1)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: rejected tell-time write defers to enqueue, deferredGapStatus preserved through rejection", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap notification written")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    held.pending[0]?.reject(new Error("host refused the write"))
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after reject")
+    const afterReject = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterReject.consumer?.gap_pending).toBe(true)
+
+    session.observe({ kind: "turn-start", turnId: "turn-after-reject" })
+    await settled()
+    const stillPending = await readReplayState(replayStateFile(directory, SESSION))
+    expect(stillPending.consumer?.gap_pending).toBe(true)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: same floor retell uses same eventId across heartbeats", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client, registrations } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "first gap status written")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set")
+
+    const before = registrations.length
+    session.capabilitiesChanged()
+    await waitFor(async () => registrations.length > before, "heartbeat registration completed")
+
+    expect(held.written).toHaveLength(1)
+
+    await settled()
+    session.observe({ kind: "turn-start", turnId: "turn-after-heartbeat" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared")
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: restart before durable — hypothesis observation", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap status written")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set")
+    const afterTell = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterTell.consumer?.gap_pending).toBe(true)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+
+  const nats2 = new FakeNats()
+  const held2 = heldNotifier()
+  const { client: client2 } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: false, consumer_start: 151 },
+  }))
+  const session2 = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats2,
+      notifier: held2.notifier,
+      client: client2,
+    }),
+  )
+  try {
+    await waitFor(async () => held2.written.length >= 1, "retold notification after restart")
+    expect(held2.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    held2.pending[0]?.resolve()
+    await settled()
+    session2.observe({ kind: "turn-start", turnId: "first-turn-after-restart" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared after retell ack")
+  } finally {
+    for (const write of held2.pending) write.resolve()
+    await session2.shutdown()
+  }
+})
+
+it("retention gap: stream recreation at same floor produces different eventId", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+
+  let currentStream = STREAM
+  let gapAnswer: { gap: boolean; consumer_start?: number } = { gap: true, consumer_start: 151 }
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client, registrations } = listener(() => ({
+    ...noInterest(),
+    delivery: {
+      ...consumerDelivery(SESSION, { streamID: currentStream }),
+      ...gapAnswer,
+    },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "first gap status written")
+    expect(held.written[0]?.content).toContain("72 hours")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor settled to 150")
+
+    currentStream = "stream-2"
+    gapAnswer = { gap: false }
+    session.capabilitiesChanged()
+
+    await waitFor(async () => held.written.length >= 2, "stream_recreated notice written")
+    held.pending[1]?.resolve()
+
+    gapAnswer = { gap: true, consumer_start: 151 }
+    const before = registrations.length
+    session.capabilitiesChanged()
+    await waitFor(async () => registrations.length > before, "new stream registration completed")
+
+    await waitFor(async () => held.written.length >= 3, "new stream gap status written")
+    expect(held.written[2]?.eventId).toBe("retention-gap:stream-2:150")
+    expect(held.written[2]?.eventId).not.toBe(held.written[0]?.eventId)
+
+    held.pending[2]?.resolve()
+    await settled()
+    session.observe({ kind: "turn-start", turnId: "turn-after-recreation" })
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: gap:true on recreation produces only stream_recreated", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+
+  let currentStream = STREAM
+  let gapAnswer: { gap: boolean; consumer_start?: number } = { gap: true, consumer_start: 151 }
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client, registrations } = listener(() => ({
+    ...noInterest(),
+    delivery: {
+      ...consumerDelivery(SESSION, { streamID: currentStream }),
+      ...gapAnswer,
+    },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "first gap status written")
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor settled")
+
+    currentStream = "stream-2"
+    gapAnswer = { gap: true, consumer_start: 151 }
+    session.capabilitiesChanged()
+
+    await waitFor(async () => held.written.length >= 2, "stream_recreated written")
+    held.pending[1]?.resolve()
+
+    gapAnswer = { gap: false }
+    const before = registrations.length
+    session.capabilitiesChanged()
+    await waitFor(async () => registrations.length > before, "gap:false registration completed")
+
+    expect(held.written).toHaveLength(2)
+
+    await settled()
+    session.observe({ kind: "turn-start", turnId: "turn-after-recreation" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared")
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: stream switch clears deferredGapStatus so stale status does not fire on new stream", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  let currentStream = STREAM
+  let gapAnswer: { gap: boolean; consumer_start?: number } = { gap: true, consumer_start: 151 }
+
+  const { client, registrations } = listener(() => ({
+    ...noInterest(),
+    delivery: {
+      ...consumerDelivery(SESSION, { streamID: currentStream }),
+      ...gapAnswer,
+    },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap notification written")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+    expect(held.written[0]?.status).toBe(true)
+
+    held.pending[0]?.reject(new Error("host refused the write"))
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after reject")
+    expect(held.written.length).toBe(1)
+
+    const beforeSwitch = held.written.length
+    currentStream = "stream-2"
+    gapAnswer = { gap: false }
+    session.capabilitiesChanged()
+
+    await waitFor(
+      async () => registrations.length >= 2 && held.written.length > beforeSwitch,
+      "the stream-2 registration and stream_recreated notice",
+    )
+    for (const p of held.pending.slice(1)) p.resolve()
+    await settled()
+
+    const afterNotices = held.written.length
+    const message = peerMessage("after-switch")
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      streamID: "stream-2",
+      seq: 1,
+      raw: message.raw,
+      reply: "_INBOX.switch",
+    })
+    await waitFor(
+      async () => held.written.length > afterNotices,
+      "message delivery write on stream-2",
+    )
+    held.pending[held.pending.length - 1]?.resolve()
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.switch").includes("done"),
+      "message done on stream-2",
+    )
+
+    const statusRows = held.written.filter(
+      (row) => row.status === true && row.eventId === "retention-gap:stream-1:150",
+    )
+    expect(statusRows).toHaveLength(1)
+    expect(held.written[0]).toBe(statusRows[0])
+
+    const postSwitchStatus = held.written
+      .slice(beforeSwitch)
+      .filter((row) => row.status === true && row.eventId === "retention-gap:stream-1:150")
+    expect(postSwitchStatus).toHaveLength(0)
+
+    const messageRows = held.written.filter((row) => row.eventId === message.id)
+    expect(messageRows).toHaveLength(1)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: late rejection after stream switch cannot reinstate deferredGapStatus", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  let currentStream = STREAM
+  let gapAnswer: { gap: boolean; consumer_start?: number } = { gap: true, consumer_start: 151 }
+
+  const { client, registrations } = listener(() => ({
+    ...noInterest(),
+    delivery: {
+      ...consumerDelivery(SESSION, { streamID: currentStream }),
+      ...gapAnswer,
+    },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap notification written")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    currentStream = "stream-2"
+    gapAnswer = { gap: false }
+    session.capabilitiesChanged()
+    await waitFor(async () => registrations.length >= 2, "stream-2 registration")
+    await settled()
+
+    held.pending[0]?.reject(new Error("late rejection after switch"))
+    await waitFor(
+      async () => held.written.length >= 2,
+      "stream_recreated notice after late rejection",
+    )
+    held.pending[1]?.resolve()
+    await settled()
+
+    const message = peerMessage("after-late-reject")
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      streamID: "stream-2",
+      seq: 1,
+      raw: message.raw,
+      reply: "_INBOX.late",
+    })
+    await waitFor(
+      async () => held.written.some((row) => row.eventId === message.id),
+      "message delivery after late rejection",
+    )
+    const msgIdx = held.written.findIndex((row) => row.eventId === message.id)
+    held.pending[msgIdx]?.resolve()
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.late").includes("done"),
+      "message done after late rejection",
+    )
+
+    const postSwitchGap = held.written
+      .slice(1)
+      .filter((row) => row.status === true && row.eventId === "retention-gap:stream-1:150")
+    expect(postSwitchGap).toHaveLength(0)
+
+    const messageRows = held.written.filter((row) => row.eventId === message.id)
+    expect(messageRows).toHaveLength(1)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: same-stream deferred gap status retries at next enqueue and clears gap_pending", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap notification written")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+    expect(held.written[0]?.status).toBe(true)
+
+    held.pending[0]?.reject(new Error("host refused the write"))
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted after reject")
+    expect(held.written.length).toBe(1)
+
+    const beforeEnqueue = held.written.length
+    const message = peerMessage("same-stream-after-gap")
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 151,
+      raw: message.raw,
+      reply: "_INBOX.same",
+    })
+
+    await waitFor(async () => held.written.length > beforeEnqueue, "deferred gap status write")
+    held.pending[held.pending.length - 1]?.resolve()
+
+    await waitFor(
+      async () => held.written.length > beforeEnqueue + 1,
+      "message delivery write after deferred gap",
+    )
+    held.pending[held.pending.length - 1]?.resolve()
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.same").includes("done"),
+      "message done on same stream",
+    )
+
+    const statusRows = held.written.filter(
+      (row) => row.status === true && row.eventId === "retention-gap:stream-1:150",
+    )
+    expect(statusRows).toHaveLength(2)
+
+    const [rejected, accepted] = statusRows
+    if (!rejected || !accepted) throw new Error("expected both attempts to display the gap")
+    const rejectedIndex = held.written.indexOf(rejected)
+    const acceptedIndex = held.written.indexOf(accepted)
+    expect(rejectedIndex).toBe(0)
+    expect(acceptedIndex).toBeGreaterThan(rejectedIndex)
+
+    const messageRows = held.written.filter((row) => row.eventId === message.id)
+    expect(messageRows).toHaveLength(1)
+    const delivered = messageRows[0]
+    if (!delivered) throw new Error("expected the message after the gap")
+    const messageIndex = held.written.indexOf(delivered)
+    expect(messageIndex).toBeGreaterThan(acceptedIndex)
+
+    session.observe({ kind: "turn-start", turnId: "deferred-gap-turn" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending !== true && s.consumer !== undefined
+    }, "gap_pending cleared after deferred success and turn-start")
+    const finalState = await readReplayState(replayStateFile(directory, SESSION))
+    expect(finalState.consumer?.gap_pending).not.toBe(true)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: same-stream re-registration does not duplicate deferred", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  let gapAnswer: { gap: boolean; consumer_start?: number } = { gap: true, consumer_start: 151 }
+  const { client, registrations } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, ...gapAnswer },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap notification written")
+    held.pending[0]?.reject(new Error("refused"))
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted")
+
+    gapAnswer = { gap: false }
+    session.capabilitiesChanged()
+    await waitFor(async () => registrations.length >= 2, "re-registration")
+    await waitFor(
+      async () =>
+        held.written.some(
+          (row) =>
+            row.status === true &&
+            row.eventId === "retention-gap:stream-1:150" &&
+            held.written.indexOf(row) > 0,
+        ),
+      "retell gap status from re-registration",
+    )
+    const retellIdx = held.written.findIndex(
+      (row, i) => i > 0 && row.status === true && row.eventId === "retention-gap:stream-1:150",
+    )
+    held.pending[retellIdx]?.resolve()
+    await settled()
+
+    const message = peerMessage("after-rereg")
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 151,
+      raw: message.raw,
+      reply: "_INBOX.rereg",
+    })
+    await waitFor(
+      async () => held.written.some((row) => row.eventId === message.id),
+      "message delivery write",
+    )
+    const msgIdx = held.written.findIndex((row) => row.eventId === message.id)
+    held.pending[msgIdx]?.resolve()
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.rereg").includes("done"),
+      "message done after re-registration",
+    )
+
+    const statusRows = held.written.filter(
+      (row) => row.status === true && row.eventId?.startsWith("retention-gap:stream-1"),
+    )
+    expect(statusRows).toHaveLength(2)
+    expect(statusRows[0]?.eventId).toBe("retention-gap:stream-1:150")
+    expect(statusRows[1]?.eventId).toBe("retention-gap:stream-1:150")
+
+    const messageRows = held.written.filter((row) => row.eventId === message.id)
+    expect(messageRows).toHaveLength(1)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+it("retention gap: late successful deferred retry after higher same-stream floor does not retire newer warning", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  let gapAnswer: { gap: boolean; consumer_start?: number } = { gap: true, consumer_start: 151 }
+
+  const { client, registrations } = listener(() => ({
+    ...noInterest(),
+    delivery: { ...CONSUMER, ...gapAnswer },
+  }))
+
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    await waitFor(async () => held.written.length >= 1, "gap notification written")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+    held.pending[0]?.reject(new Error("refused"))
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === true
+    }, "gap_pending persisted")
+
+    const message = peerMessage("trigger-deferred")
+    nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 151,
+      raw: message.raw,
+      reply: "_INBOX.trigger",
+    })
+    await waitFor(async () => held.written.length >= 2, "deferred gap status write held")
+    expect(held.written[1]?.status).toBe(true)
+    expect(held.written[1]?.eventId).toBe("retention-gap:stream-1:150")
+
+    gapAnswer = { gap: true, consumer_start: 251 }
+    session.capabilitiesChanged()
+    await waitFor(async () => registrations.length >= 2, "higher-floor registration")
+
+    held.pending[1]?.resolve()
+
+    await waitFor(
+      async () => held.written.some((row) => row.eventId === message.id),
+      "message delivery write after late-resolved deferred",
+    )
+    const msgIdx = held.written.findIndex((row) => row.eventId === message.id)
+    held.pending[msgIdx]?.resolve()
+    await waitFor(async () => nats.repliesOn("_INBOX.trigger").includes("done"), "message done")
+
+    await waitFor(
+      async () =>
+        held.written.some(
+          (row) => row.status === true && row.eventId === "retention-gap:stream-1:250",
+        ),
+      "higher-floor gap notice written",
+    )
+
+    const stateBeforeTurn = await readReplayState(replayStateFile(directory, SESSION))
+    expect(stateBeforeTurn.consumer?.gap_pending).toBe(true)
+    session.observe({ kind: "turn-start", turnId: "early-turn" })
+    await settled()
+    const afterEarlyTurn = await readReplayState(replayStateFile(directory, SESSION))
+    expect(afterEarlyTurn.consumer?.gap_pending).toBe(true)
+
+    const higherIdx = held.written.findIndex(
+      (row) => row.status === true && row.eventId === "retention-gap:stream-1:250",
+    )
+    held.pending[higherIdx]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 250
+    }, "gap_floor settled at 250")
+
+    session.observe({ kind: "turn-start", turnId: "late-success-turn" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending !== true && s.consumer !== undefined
+    }, "gap_pending cleared by higher-floor acknowledgement")
+    const finalState = await readReplayState(replayStateFile(directory, SESSION))
+    expect(finalState.consumer?.gap_pending).not.toBe(true)
+    expect(finalState.consumer?.gap_floor).toBe(250)
+
+    const messageRows = held.written.filter((row) => row.eventId === message.id)
+    expect(messageRows).toHaveLength(1)
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
   }
 })

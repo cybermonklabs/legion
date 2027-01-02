@@ -15,7 +15,7 @@ func judgedBeforeCommentActs() []string {
 }
 
 // placeCommentActs gives commentActTables the keys of their comment, and the events commentActTypes those of their comment
-// and its delivery. A file older than 20270101182100_comment_act_tables renders contentBeforeCommentActs or an earlier
+// and its delivery. A file older than 20270102002800_comment_act_tables renders contentBeforeCommentActs or an earlier
 // registry (beforeCommentActs), which has the tables without a class.
 func placeCommentActs(classes RowSecurityList) {
 	events := classes["events"]

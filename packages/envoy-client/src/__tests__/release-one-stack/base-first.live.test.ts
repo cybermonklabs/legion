@@ -22,6 +22,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
   const {
     baseBinary,
     baseDirectory,
+    baseKeyFillEnded,
     cleanup,
     dispatchServer,
     limitRow,
@@ -62,6 +63,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
             readFileSync(base.log, "utf8").includes("dispatch outbox: took the publisher hold")
           )
         );
+        await phase("S3 base key fill", () => baseKeyFillEnded(base));
         const headProcess = await phase("S3 head Dispatch process", () =>
           base.startProcess({ binary: head })
         );

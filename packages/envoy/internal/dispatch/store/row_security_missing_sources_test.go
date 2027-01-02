@@ -130,13 +130,8 @@ func TestAMarkThatTheServerWroteIntoACopyStays(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	facts.Exec(t, database.Pool, insert, older, nil, nil)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `set local session_replication_role = replica;
-			update going_runs set project_key = null, owner = null, parties = null, target_project_keys = null, copied_project_keys = null`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	withoutTriggers(t, t.Context(), database,
+		`update going_runs set project_key = null, owner = null, parties = null, target_project_keys = null, copied_project_keys = null`)
 	facts.Exec(t, database.Pool, insert, run, older, []string{NobodyTarget})
 	for _, step := range []struct{ when, statement string }{
 		{"at its insert", ""},
