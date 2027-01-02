@@ -23,11 +23,11 @@ func UnreadDirectRepliesCTE(viewer string) string {
 	}
 	return `
 	direct_roots as (
-		select id as root_id, direct_session_id as session_id
-		from comments
-		where direct_session_id is not null and reply_to is null and author->>'kind' = 'user'
-		  and lower(author->>'id') = $1
-		  and ($3::text is null or direct_session_id = $3::text)
+		select c.id as root_id, c.direct_session_id as session_id
+		from ` + inboxsql.MyAgentRoots + `
+		where c.direct_session_id is not null and c.reply_to is null and c.author->>'kind' = 'user'
+		  and lower(c.author->>'id') = $1
+		  and ($3::text is null or c.direct_session_id = $3::text)
 	),
 	direct_thread as (
 		select c.id, c.author, c.created_at, direct_roots.root_id, direct_roots.session_id

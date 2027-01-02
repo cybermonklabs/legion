@@ -63,6 +63,7 @@ go_library(
         "request_hooks_testhooks.go",
         "request_indexes.go",
         "request_plans.go",
+        "request_reads.go",
         "request_roles.go",
         "request_rows.go",
         "request_statements.go",

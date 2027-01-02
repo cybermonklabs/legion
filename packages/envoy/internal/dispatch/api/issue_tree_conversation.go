@@ -127,9 +127,9 @@ const newestFailedMentionsSQL = `
 	) newest
 	where state = '` + model.DeliveryStateFailed + `'
 	  and not exists (
-		select 1 from comments answer
-		where (answer.answers = newest.comment_id::uuid or answer.reply_to = newest.comment_id::uuid)
-		  and answer.author->>'kind' = 'session'
+		select 1 from (select newest.comment_id::uuid as id offset 0) post
+		join comments answer on answer.answers = post.id or answer.reply_to = post.id
+		where answer.author->>'kind' = 'session'
 		  and (answer.author->>'id' = newest.session_id or 'session:' || (answer.author->>'id') = newest.target)
 	  )
 	order by comment_id, target`
