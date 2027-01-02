@@ -62,6 +62,7 @@ type RouteRow struct {
 	Delegation              routing.DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DryRunKey               string
 	Judge                   *routing.JudgeAdmission
 	PublisherReads          bool
 	ResultsScope            bool
@@ -78,6 +79,7 @@ type RouteRow struct {
 	NoRequestKey           bool
 	SessionOwnsKey         bool
 	RequiresRequestKey     bool
+	SharedKeysOf           string
 	NoWriteRecipients      bool
 	KeptAnswer             routing.KeptAnswer
 	NoSession              bool
@@ -137,6 +139,8 @@ type ApiRoute struct {
 	SwitchReads   string        `json:"-" dispatch:"private"`
 	Ref           RouteRef      `json:"-" dispatch:"private"`
 	Hooks         routing.Hooks `json:"-" dispatch:"private"`
+
+	PassedOver func(*http.Request) error `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {
