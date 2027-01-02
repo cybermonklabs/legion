@@ -1695,3 +1695,43 @@ func TestTheMergeBotAndTheWindowShareTheBotsRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestFollowupProbe(t *testing.T) {
+	t.Parallel()
+	probeOlder := func(p *mergewindow.PullRequest) {
+		queued(p)
+		p.Unread, p.QueueHead = []string{mergewindow.UnreadQueue}, "older"
+	}
+	const rank2 = "the delivery rank of #2"
+	for _, backlog := range []bool{true, false} {
+		for _, excluded := range []bool{true, false} {
+			for _, take := range []string{"rank", "take", "none"} {
+				for _, twoQueued := range []bool{true, false} {
+					prs := []mergewindow.PullRequest{
+						pull(1, issueAt("ACME", 30)),
+						pull(2, mergewindow.DeliveryRank{}, layerOf(7, "b3")),
+						pull(3, issueAt("ACME", 40), layerOf(7, "main"), probeOlder),
+					}
+					if twoQueued {
+						probeOlder(&prs[1])
+					}
+					s := window(prs...)
+					s.PullRequests[1].IssueBacklog = backlog
+					takes := map[int]mergewindow.BotTake{1: {Take: true}}
+					switch take {
+					case "rank":
+						takes[2] = mergewindow.BotTake{Unread: rank2}
+					case "take":
+						takes[2] = mergewindow.BotTake{Take: true}
+					}
+					s.Bot = &mergewindow.BotFacts{Takes: takes}
+					if excluded {
+						s.Bot.Excluded = []mergewindow.HeadRef{{Number: 3, Head: headOf(3)}}
+					}
+					h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1)
+					t.Errorf("PROBE backlog=%v excluded=%v take2=%s twoQueued=%v: kind=%v title=%q unread=%q asked=%v line=%q", backlog, excluded, take, twoQueued, v.Kind, h.Title, v.Unread, v.Asked, v.Line)
+				}
+			}
+		}
+	}
+}
