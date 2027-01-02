@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -94,6 +96,9 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 			// below it. A take of either completed task fails the test (R41).
 			type level struct {
 				issue, below, completedKey, childTaskKey, attempt, planID string
+				// unfinishedKey names a task of the plan with no attempt yet, and unfinishedAttempt the attempt Dispatch
+				// grants when the daemon takes it. Only the former standalone middle issue has one (plan U2).
+				unfinishedKey, unfinishedAttempt string
 			}
 			levels := []level{
 				{issue: root, below: middle, completedKey: "6f3e1c0a-5b7d-4f0e-9a51-2b8c1d7e4a10", childTaskKey: "0c4d2e61-8a3b-4b9f-b2d7-5e1f3a6c9d21",
@@ -101,6 +106,16 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				{issue: middle, below: leaf, completedKey: "7a4f2d1b-6c8e-4a1f-8b62-3c9d2e8f5b20", childTaskKey: "1d5e3f72-9b4c-4cae-83e8-6f2a4b7dae31",
 					attempt: "ab3c8d5e-2f6a-4b4c-9d7e-8f1a2b3c4d52", planID: "c2e3f4a5-b6c7-4d8e-9fa0-1b2c3d4e5f62"},
 			}
+			// U2: the middle issue ran standalone and Dispatch keeps its accepted attempt of the completed task. Its plan
+			// also holds a task it never finished. After it rejoins the root's tree it must take and start that task,
+			// and never take or rerun the completed one. The unfinished task is a reviewer's, so the implementer check
+			// at the end still names the completed task alone.
+			if tc.formerRoot {
+				levels[1].unfinishedKey, levels[1].unfinishedAttempt = "2e6f4a83-ac5d-4dbf-94f9-7a3b5c8ebf42", "bc4d9e6f-3a7b-4c5d-8e9f-a0b1c2d3e463"
+			}
+			var unfinishedTakes, unfinishedLaunches atomic.Int32
+			var unfinishedTeam atomic.Pointer[string]
+			var admittingMembers atomic.Bool
 			snapshotOf := func(l level, parent *dispatch.WorkflowTaskReference) dispatch.WorkflowSnapshot {
 				status, belowStatus := r.board.issues[l.issue].status, r.board.issues[l.below].status
 				open := status != record.DoneStatus
@@ -109,8 +124,8 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				plan := &dispatch.WorkflowPlan{ID: l.planID, Source: "owner", Generation: 1,
 					ArtifactID: new(docID("reopened-middle-plan-" + l.issue)), Version: new(1), Tasks: []dispatch.WorkflowTask{completed, delegated}}
 				delegation := dispatch.WorkflowIssueState{Issue: l.below, Open: belowStatus != record.DoneStatus, Status: belowStatus}
-				return dispatch.WorkflowSnapshot{Issue: l.issue, Project: r.cfg.Project, Revision: r.board.lastSeq(l.issue), Open: open, Status: status,
-					Labeled: true, Parent: parent, Admission: dispatch.WorkflowAdmission{Eligible: open, Rank: new("A1"), BlockedBy: []string{}},
+				snapshot := dispatch.WorkflowSnapshot{Issue: l.issue, Project: r.cfg.Project, Revision: r.board.lastSeq(l.issue), Open: open, Status: status,
+					Labeled: true, Parent: parent, Admission: dispatch.WorkflowAdmission{Eligible: open && (parent == nil || admittingMembers.Load()), Rank: new("A1"), BlockedBy: []string{}},
 					Plan: plan, Children: []dispatch.WorkflowChild{{WorkflowIssueState: delegation, TaskKey: l.childTaskKey, Labeled: true}},
 					Tasks: []dispatch.WorkflowTaskSlot{
 						{ID: completed.ID, Key: l.completedKey, Role: completed.Role, Attempt: l.attempt},
@@ -118,6 +133,21 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 					},
 					Attempts: []dispatch.WorkflowAttempt{{ID: l.attempt, Task: completed.ID, TaskKey: l.completedKey,
 						PlanID: plan.ID, PlanVersion: 1, Definition: completed, Current: true, PassStands: true, Decision: "pass"}}}
+				if l.unfinishedKey == "" {
+					return snapshot
+				}
+				// Before the take the unfinished task reads ready; after it, Dispatch shows the granted attempt ready to
+				// launch under the team run the daemon named in its take.
+				unfinished := dispatch.WorkflowTask{ID: "unfinished", BlockID: l.unfinishedKey, Role: "reviewer", Agent: "local-worker", Needs: []string{}}
+				plan.Tasks = append(plan.Tasks, unfinished)
+				slot := dispatch.WorkflowTaskSlot{ID: unfinished.ID, Key: l.unfinishedKey, Role: unfinished.Role, ReadinessRevision: snapshot.Revision, Ready: open && admittingMembers.Load()}
+				if team := unfinishedTeam.Load(); team != nil {
+					slot.Ready, slot.TeamRun, slot.Attempt, slot.LaunchReady = false, *team, l.unfinishedAttempt, open
+					snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: l.unfinishedAttempt, Task: unfinished.ID,
+						TaskKey: l.unfinishedKey, TeamRun: *team, PlanID: plan.ID, PlanVersion: 1, Definition: unfinished, Current: true})
+				}
+				snapshot.Tasks = append(snapshot.Tasks, slot)
+				return snapshot
 			}
 			// The leaf's first phase writes its own plan once it holds its slot. The fake accepts that write and counts
 			// it, so a count before the design gate opens shows the leaf started early. A reopened ancestor writes no
@@ -133,6 +163,29 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 					if req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/api/v2/issues/"+l.issue+"/plans/") {
 						t.Errorf("the daemon wrote a plan %s for reopened %s; its plan in force stands", req.URL.Path, l.issue)
 						w.WriteHeader(http.StatusConflict)
+						return true
+					}
+				}
+				if unfinished := levels[1]; unfinished.unfinishedKey != "" {
+					switch {
+					case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+middle+"/tasks/"+unfinished.unfinishedKey+"/take":
+						var take dispatch.TaskTake
+						if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.TeamRun == "" {
+							t.Errorf("decode the take of %s task %s: %+v, %v", middle, unfinished.unfinishedKey, take, err)
+						}
+						unfinishedTakes.Add(1)
+						unfinishedTeam.Store(&take.TeamRun)
+						if err := json.NewEncoder(w).Encode(dispatch.TaskGrant{Task: unfinished.unfinishedKey, Attempt: unfinished.unfinishedAttempt,
+							TeamRun: take.TeamRun}); err != nil && !clientGone(req, err) {
+							t.Errorf("encode the grant of %s task %s: %v", middle, unfinished.unfinishedKey, err)
+						}
+						return true
+					case req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/api/v2/issues/"+middle+"/runs/"+unfinished.unfinishedAttempt+"/launches/"):
+						unfinishedLaunches.Add(1)
+						if err := json.NewEncoder(w).Encode(report.Confirmation{ReportWriteRoute: report.DurableWriteRoute,
+							Placement: &report.Placement{Workspace: "issue", PlaceKey: middle}}); err != nil && !clientGone(req, err) {
+							t.Errorf("encode the launch confirmation of %s attempt %s: %v", middle, unfinished.unfinishedAttempt, err)
+						}
 						return true
 					}
 				}
@@ -159,7 +212,7 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 					open := status != record.DoneStatus
 					snapshot = dispatch.WorkflowSnapshot{Issue: leaf, Project: r.cfg.Project, Revision: r.board.lastSeq(leaf), Open: open, Status: status,
 						Labeled: true, Parent: &dispatch.WorkflowTaskReference{Issue: middle, TaskKey: levels[1].childTaskKey},
-						Admission: dispatch.WorkflowAdmission{Eligible: open, Rank: new("C1"), BlockedBy: []string{}}}
+						Admission: dispatch.WorkflowAdmission{Eligible: open && admittingMembers.Load(), Rank: new("C1"), BlockedBy: []string{}}}
 				default:
 					r.board.mu.Unlock()
 					return false
@@ -280,6 +333,7 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 			// within the first passes after the root's re-admission; the shut gate must hold both through this window.
 			startedEarly := func() bool {
 				return taskAdmissionSlot(t.Context(), t, r, leaf) || taskAdmissionSlot(t.Context(), t, r, middle) || r.board.wrote(leaf, "in_progress") || leafPlans.Load() != 0 ||
+					unfinishedTakes.Load() != 0 ||
 					slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 						return call.Method == "Spawn" && (call.Spec.Issue == leaf || call.Spec.Issue == middle)
 					})
@@ -288,6 +342,7 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				t.Fatalf("leaf %s or middle issue %s took a slot, wrote a plan or started before the design gate of %s opened; slots %v\nlog:\n%s",
 					leaf, middle, root, slotHolders(t, r.st.Pool()), r.logs.String())
 			}
+			admittingMembers.Store(true)
 			register(root, spec)
 			testwait.WithinPolling(t, testwait.Bounded(t, 45*time.Second, time.Second), testwait.Poll,
 				"the reopened leaf to receive its slot after the design gate opens", func() bool {
@@ -313,6 +368,23 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 			}) {
 				t.Fatalf("a reopened ancestor spawned an implementer for its completed task")
 			}
+			if !tc.formerRoot {
+				return
+			}
+			// U2 positive control: the middle issue's unfinished task starts. Dispatch receives the take of that task,
+			// then the launch confirmation of the attempt it granted, and the daemon spawns the task's reviewer for
+			// the middle issue. Without this, a run in which no task of the middle issue starts would pass the checks
+			// above that no completed task reran.
+			testwait.WithinPolling(t, testwait.Bounded(t, 45*time.Second, time.Second), testwait.Poll,
+				"the former middle issue's unfinished task to be taken from Dispatch", func() bool {
+					return unfinishedTakes.Load() != 0
+				})
+			testwait.WithinPolling(t, testwait.Bounded(t, 45*time.Second, time.Second), testwait.Poll,
+				"the former middle issue's unfinished task to start its reviewer", func() bool {
+					return unfinishedLaunches.Load() != 0 && slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+						return call.Method == "Spawn" && call.Spec.Issue == middle && call.Spec.Role == claim.RoleReviewer
+					})
+				})
 		})
 	}
 }

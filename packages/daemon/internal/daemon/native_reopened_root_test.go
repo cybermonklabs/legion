@@ -22,10 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // parentStatusRuleActor is the actor of each event Dispatch writes when the parent-status rule moves an ancestor
@@ -165,11 +167,13 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 					Attempts: []dispatch.WorkflowAttempt{{ID: completedAttempt, Task: completed.ID, TaskKey: completedKey,
 						PlanID: plan.ID, PlanVersion: 1, Definition: completed, Current: true, PassStands: true, Decision: "pass"}}}
 			}
+			// The bound child's typed admission follows the gate Dispatch reports.
+			var admittingChild atomic.Bool
 			childAt := func(seq int64, status string) dispatch.WorkflowSnapshot {
 				open := status != record.DoneStatus
 				return dispatch.WorkflowSnapshot{Issue: child, Project: r.cfg.Project, Revision: seq, Open: open, Status: status, Labeled: tc.labelledChild,
 					Parent:    &dispatch.WorkflowTaskReference{Issue: root, TaskKey: childTaskKey},
-					Admission: dispatch.WorkflowAdmission{Eligible: open && tc.labelledChild, Rank: new("B1"), BlockedBy: []string{}}}
+					Admission: dispatch.WorkflowAdmission{Eligible: open && tc.labelledChild && admittingChild.Load(), Rank: new("B1"), BlockedBy: []string{}}}
 			}
 			// The child's first phase writes its own plan once it holds its slot. The fake accepts that write and
 			// counts it, so a count before the design gate opens shows the child started early.
@@ -345,6 +349,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 					child, root, slotHolders(t, r.st.Pool()), r.logs.String())
 			}
 			if tc.labelledChild {
+				admittingChild.Store(true)
 				register(root, spec)
 				testwait.WithinPolling(t, testwait.Bounded(t, 45*time.Second, time.Second), testwait.Poll,
 					"the reopened child to receive its slot after the design gate opens", func() bool {
@@ -920,6 +925,8 @@ type reopenedAncestorCase struct {
 	labelled                       bool
 	middle                         string
 	overtaken                      bool
+	foldHeld                       bool
+	joinHold                       string
 }
 
 func (c reopenedAncestorCase) name() string {
@@ -1090,6 +1097,29 @@ func TestAReopenedAncestorDecidesItsChildInEveryOrder(t *testing.T) {
 			if tc.order == "RF-E" {
 				return
 			}
+			if tc.middle == "self" && tc.row == "mem" && tc.order == "CF-E" {
+				held := tc
+				held.foldHeld = true
+				t.Run("verified-fold-waits-for-middle", func(t *testing.T) {
+					runReopenedAncestorCase(t, held, "")
+				})
+			}
+			if tc.root == "liveroot" && tc.row == "mem" && tc.order == "CF-E" {
+				former := tc
+				former.row = "selfr"
+				t.Run("former-root-joins-live-parent", func(t *testing.T) {
+					runReopenedAncestorCase(t, former, "")
+				})
+			}
+			if tc.root == "R5" && tc.row == "self" {
+				for _, hold := range []string{"linger", "clearable-stop", "later-stop"} {
+					held := tc
+					held.joinHold = hold
+					t.Run("join-waits-for-"+hold, func(t *testing.T) {
+						runReopenedAncestorCase(t, held, "")
+					})
+				}
+			}
 			twinCase := tc
 			twinCase.order = "RF-E"
 			var twin reopenedAncestorOutcome
@@ -1161,6 +1191,15 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	todo := reopenEvent(1000+seq, childKey, seq, "issue.updated", mover, todoPayload)
 	w, board, logs := newWriteBoard(t, "todo", seq, nil, nil)
 	w.bootStore = openOutboxStore(t, w.pool)
+	var advanceClock func(time.Time)
+	if tc.joinHold == "linger" {
+		var clock atomic.Pointer[time.Time]
+		clock.Store(new(time.Now()))
+		w.now = func() time.Time { return *clock.Load() }
+		advanceClock = func(at time.Time) { clock.Store(&at) }
+		w.engine = workflow.New(w.records, workflow.Config{Project: project, Repositories: testRepositories,
+			Steps: config.DesignGateRootIssues.Steps(), Clock: w.now}, w.log, workflowtest.Core)
+	}
 	checkProtectedSiblings := cold && tc.middle == "mem" && tc.row == "mem"
 	var independentWorker claim.Token
 	capacity := 3
@@ -1215,6 +1254,9 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			closedRoot.Parent = new(rootParent)
 		}
 		putOutboxIssue(t, w.pool, w.records, closedRoot)
+	} else {
+		closedRoot.Phase, closedRoot.OwnState = phase.Admitted, record.IssueAdmitted
+		putOutboxIssue(t, w.pool, w.records, closedRoot)
 	}
 	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := records.PutRankState(ctx, tx, project, record.RankState{
@@ -1242,6 +1284,9 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		busy.LastDispatchSeq = 2
 		putOutboxIssue(t, w.pool, w.records, busy)
 		seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			if err := openTreeTx(ctx, tx, project, oldRoot); err != nil {
+				return err
+			}
 			return records.PutSlot(ctx, tx, record.Slot{Issue: oldRoot, Index: 0, AdmittedAt: catchUpClock()})
 		})
 	}
@@ -1270,13 +1315,19 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			child.Tree = middleKey
 		}
 		child.Generation, child.LastDispatchSeq, child.DispatchStatus, child.HandedOver = 1, 2, record.DoneStatus, tc.labelled
+		if tc.foldHeld {
+			child.ClosedOnChecksAt = new(time.Now().UTC())
+		}
 		switch tc.row {
-		case "self":
+		case "self", "selfr":
 			child.Tree = childKey
 			child.Generation, child.ReadmittedGeneration, child.ReadmittedSeq, child.HandedOver = 2, 2, 1, true
 			previousLabel = true
 			if tc.group == "M2" {
 				child.LingerUntil = new(time.Now().Add(-time.Hour))
+			}
+			if advanceClock != nil {
+				child.LingerUntil = new(w.now().Add(time.Hour))
 			}
 		case "moved":
 			old := closedRoot
@@ -1298,7 +1349,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			}
 		}
 		putOutboxIssue(t, w.pool, w.records, child)
-		if tc.row == "self" && tc.group == "M2" {
+		if tc.row == "selfr" || tc.row == "self" && tc.group == "M2" {
 			seedFinishedReopenTree(t, w, childKey)
 		}
 		switch tc.row {
@@ -1340,9 +1391,15 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	}
 	closePayload := reopenIssuePayload(childKey, record.DoneStatus, previousParent, previousLabel, 2)
 	closePayload["closed_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	closeActor := person
+	if tc.foldHeld {
+		closePayload["closed_at"] = *readIssue(t, w.pool, childKey).ClosedOnChecksAt
+		closePayload["close"] = map[string]string{"disposition": "verified", "request_id": "e622ca77-37ea-4bb7-87ce-22337301f970"}
+		closeActor = map[string]any{"kind": "session", "id": dispatch.DaemonSession(childKey)}
+	}
 	earlier := []json.RawMessage{
 		reopenEvent(1001, childKey, 1, "issue.created", person, reopenIssuePayload(childKey, "backlog", previousParent, previousLabel, 1)),
-		reopenEvent(1002, childKey, 2, "issue.closed", person, closePayload),
+		reopenEvent(1002, childKey, 2, "issue.closed", closeActor, closePayload),
 	}
 	board.logs[childKey] = append(earlier, board.logs[childKey]...)
 	addRuleMove := func(key, under, below, to string, actor map[string]any, firstID, firstSeq int64) {
@@ -1459,6 +1516,9 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 	board.listed = nil
 	for _, key := range append([]string{childKey}, ancestors...) {
 		board.listed = append(board.listed, summaryOf(board.issues[key]))
+	}
+	if cold {
+		board.listed = append(board.listed, summaryOf(board.issues[oldRoot]))
 	}
 	if checkProtectedSiblings {
 		board.listed = append(board.listed, summaryOf(board.issues[independentRoot]), summaryOf(board.issues[stoppedSibling]))
@@ -1624,6 +1684,127 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			return fmt.Errorf("child event %s did not apply", id)
 		}
 		return err
+	}
+	if tc.foldHeld || tc.joinHold != "" {
+		heldKey := childKey
+		if tc.foldHeld {
+			heldKey = middleKey
+			local := readIssue(t, w.pool, childKey)
+			fold, err := intake.ReadTaskChildFold(ctx, wire.EventsPage, snapshot, *local)
+			if err != nil || fold == nil || fold.Reopen.Hint.Event != childHint.Event {
+				t.Fatalf("SETUP: the child's history must reach the verified fold at event %d: %+v, %v", childHint.Event, fold, err)
+			}
+		}
+		if tc.joinHold == "clearable-stop" || tc.joinHold == "later-stop" {
+			stopSeq := seq - 1
+			if tc.joinHold == "later-stop" {
+				stopSeq = seq + 1
+			}
+			seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				if _, err := records.MarkStoppedBy(ctx, tx, []string{childKey}, childKey, "user:a-person"); err != nil {
+					return err
+				}
+				_, err := records.HoldStopSeq(ctx, tx, childKey, childKey, stopSeq)
+				return err
+			})
+			local := readIssue(t, w.pool, childKey)
+			_, fromEvent, err := intake.ReadTaskIssueLifecycle(ctx, wire.IssueEvent, childHint)
+			if err != nil || !workflow.TodoMoveClearsStop(*local, fromEvent) || local.TodoClearsHold(seq) != (tc.joinHold == "clearable-stop") {
+				t.Fatalf("SETUP: wrong release authority for %s at todo %d: %+v, %v", tc.joinHold, seq, local, err)
+			}
+		}
+		local := readIssue(t, w.pool, childKey)
+		beforeHeld := readIssue(t, w.pool, heldKey)
+		projectToken, err := claim.ProjectToken(project)
+		if err != nil {
+			t.Fatalf("SETUP: %v", err)
+		}
+		token, err := claim.NewToken(projectToken, heldKey, claim.RoleRetro)
+		if err != nil {
+			t.Fatalf("SETUP: %v", err)
+		}
+		work := supervise.Claim{Token: token, Project: projectToken, Issue: heldKey, Tree: heldKey,
+			Role: claim.RoleRetro, Generation: beforeHeld.Generation, State: supervise.StateWorking}
+		if _, err := w.bootStore.PutClaim(ctx, work); err != nil {
+			t.Fatalf("SETUP: seed live work in the former tree: %v", err)
+		}
+		applied := func() int64 {
+			got, err := store.ReadOnly(ctx, w.pool, "read the folded child's applied sequence", func(ctx context.Context, tx pgx.Tx) (int64, error) {
+				return w.records.DispatchIssueApplied(ctx, tx, childKey)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		before := applied()
+		apply := deliverTodo
+		if tc.order == "CF-L" {
+			apply = func() error { return list(childKey) }
+		}
+		if err := apply(); err != nil {
+			t.Fatalf("END: the child's decision could not commit its deferral: %v\n%s", err, logs.String())
+		}
+		if err := pass("matrix-join-deferred"); err != nil {
+			t.Fatalf("END: %v", err)
+		}
+		gotRoot, gotHeld, gotChild := readIssue(t, w.pool, rootKey), readIssue(t, w.pool, heldKey), readIssue(t, w.pool, childKey)
+		if gotRoot.Generation != 2 || gotRoot.ReadmittedSeq != 4 || gotHeld.Tree != beforeHeld.Tree ||
+			gotChild.Tree != local.Tree || gotChild.Generation != local.Generation || gotChild.LastDispatchSeq != local.LastDispatchSeq ||
+			gotChild.Status != local.Status || gotChild.StoppedBy != local.StoppedBy || gotChild.StopSeq != local.StopSeq || applied() != before {
+			t.Errorf("END: deferral must commit the root while leaving the old tree and deciding child alone: root=%+v held=%+v child=%+v", gotRoot, gotHeld, gotChild)
+		}
+		spent, err := intake.Applied(ctx, w.pool, "dispatch", []string{intake.DispatchEventID(childHint.Event)})
+		q.mu.Lock()
+		deadline, owed := q.retryAdmissions[childKey]
+		q.mu.Unlock()
+		canRetry := tc.joinHold != "later-stop"
+		if err != nil || spent[intake.DispatchEventID(childHint.Event)] || owed != canRetry {
+			t.Errorf("END: deferred todo must be unprocessed: applied=%v err=%v owed=%t, want retry=%t", spent, err, owed, canRetry)
+		}
+		if tc.foldHeld {
+			return reopenedAncestorOutcome{}
+		}
+		worker, found, err := w.bootStore.ReadClaim(ctx, token)
+		if err != nil || !found || worker.Tree != heldKey || worker.State != work.State {
+			t.Fatalf("END: deferral changed the live retro: found=%t state=%s tree=%s error=%v", found, worker.State, worker.Tree, err)
+		}
+		work.State = supervise.StateQueued
+		if _, err := w.bootStore.PutClaim(ctx, work); err != nil {
+			t.Fatalf("SETUP: record the retro's exit: %v", err)
+		}
+		if advanceClock != nil {
+			if local.LingerUntil == nil || !deadline.Equal(*local.LingerUntil) {
+				t.Fatalf("END: the retry deadline %v does not match the old tree's linger %v", deadline, local.LingerUntil)
+			}
+			q.retry(ctx)
+			if w.owesIssueReconcile() {
+				t.Fatal("WINDOW: admission retried before the former tree's linger expired")
+			}
+			advanceClock(deadline.Add(time.Second))
+			expiry := intake.LingerExpired{Issue: childKey, Generation: local.Generation}
+			if _, err := intake.ApplyFact(ctx, w.pool, "matrix", "old-tree-linger-ended", expiry, w.handlers...); err != nil {
+				t.Fatalf("END: expire the former tree's linger: %v", err)
+			}
+		}
+		if canRetry {
+			q.retry(ctx)
+			w.reconcileOwed(ctx)
+			if err := pass("matrix-join-after-release"); err != nil {
+				t.Fatalf("END: settle the fresh read after the old work ended: %v", err)
+			}
+		} else if err := apply(); err != nil {
+			t.Fatalf("END: the later stop should leave the old row unchanged: %v", err)
+		}
+		gotChild = readIssue(t, w.pool, childKey)
+		if canRetry {
+			if gotChild.Tree != rootKey || gotChild.StoppedBy != "" || gotChild.Generation <= local.Generation {
+				t.Errorf("END: after the old work ended, the child did not join the reopened tree: %+v\n%s", gotChild, logs.String())
+			}
+		} else if gotChild.Tree != heldKey || gotChild.StoppedBy != local.StoppedBy || gotChild.StopSeq != local.StopSeq || q.owesRetry() {
+			t.Errorf("END: releasing the claim incorrectly cleared the later stop or owed a retry: %+v", gotChild)
+		}
+		return reopenedAncestorOutcome{}
 	}
 	decide := func() error {
 		switch tc.order {
@@ -1913,7 +2094,7 @@ deciding:
 	}
 	if cold {
 		if got := slotHolders(t, w.pool); !slices.Equal(got, holders) {
-			t.Fatalf("WINDOW: the deciding transaction changed the occupied slots from %v to %v", holders, got)
+			t.Fatalf("WINDOW: the deciding transaction changed the occupied slots from %v to %v\n%s", holders, got, logs.String())
 		}
 		show(oldRoot, "in_progress", "", false, 3)
 		payload := reopenIssuePayload(oldRoot, "in_progress", "", false, 3)
