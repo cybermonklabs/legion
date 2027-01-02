@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -88,7 +89,9 @@ func TestAnApprovedDocumentChangeThatTwoInstallsOvertakeIsMadeOnce(t *testing.T)
 }
 
 // The write of an approved row parses its document's text, so a document that holds a block whose
-// pointer breaks a rule by then refuses it: the row fails, and it makes nothing.
+// pointer breaks a rule refuses it: the row fails, and it makes nothing. The block put in after the
+// approval is a change of the text, so the row first waits for approval again; approved as the
+// document now reads, its write is refused.
 func TestAnApprovedDocumentChangeOverABlockWhosePointerBreaksARuleIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range documentRows {
@@ -99,24 +102,33 @@ func TestAnApprovedDocumentChangeOverABlockWhosePointerBreaksARuleIsRefused(t *t
 			document := issue.PrimaryArtifactID
 			path, client := w.Propose(t, "Change the opening time of the north gate.", row.change(t, w.Alice, issue.Key, document))
 			plan := w.ReadPlan(t, path)
-			apitest.RequireTaken(t, "the approval", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			tick := apitest.CommandTick{Row: 0, Tick: true}
+			apitest.RequireTaken(t, "the approval", w.Review(t, path, plan, tick), http.StatusOK)
 			if err := api.ServerDepsForTest(w.Server).Docs.Evict(t.Context(), document); err != nil {
 				t.Fatalf("close the room of %s: %v", document, err)
 			}
 			if err := docs.AppendTaskWithNoRoleForTest(t.Context(), w.Db, document); err != nil {
 				t.Fatal(err)
 			}
-			run, step := apitest.ClaimCommandRows(t, client, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), []int{0})
-			given := run.Rows[0]
-			answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
-				Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &given.PlanRow, Tool: given.Tool, Arguments: given.Arguments})
+			call := func() (agentwire.CallRequest, agentwire.CallAnswer, error) {
+				run, step := apitest.ClaimCommandRows(t, client, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), []int{0})
+				given := run.Rows[0]
+				request := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+					Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &given.PlanRow, Tool: given.Tool, Arguments: given.Arguments}
+				answer, err := client.Call(t.Context(), request)
+				return request, answer, err
+			}
+			_, _, err := call()
+			apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+			apitest.RequireTaken(t, "the approval of the document as it now reads", w.Review(t, path, w.ReadPlan(t, path), tick), http.StatusOK)
+			request, answer, err := call()
 			if err == nil && answer.Status < 400 {
 				t.Errorf("the write over a block whose pointer breaks a rule answered %d %s, want a refusal", answer.Status, answer.Body)
 			}
 			if failed := w.ReadPlan(t, path).Rows[0]; failed.State != "failed" {
 				t.Errorf("the refused write left its row %s (%q), want failed", failed.State, failed.Reason)
 			}
-			landings, err := goingplan.Landings(t.Context(), w.Db.Pool, run.ID)
+			landings, err := goingplan.Landings(t.Context(), w.Db.Pool, request.Run)
 			if err != nil || slices.ContainsFunc(landings, func(landing goingplan.Landing) bool { return landing.Effect != nil }) {
 				t.Errorf("the refused write kept landings %+v (%v), want none that made something", landings, err)
 			}
