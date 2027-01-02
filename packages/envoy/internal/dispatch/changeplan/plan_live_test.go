@@ -54,6 +54,7 @@ type lostLive struct {
 	quoteMS   int64
 	quote     string
 	decided   []string
+	asked     map[string]any
 }
 
 func (l *lostLive) Issue(_ context.Context, key string) (changeplan.Issue, bool, error) {
@@ -141,6 +142,9 @@ func (l *lostLive) Decide(ctx context.Context, state json.RawMessage, questions 
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if _, change := questions["change:2"]; change && l.asked == nil {
+		l.asked = map[string]any{"state": string(state), "questions": questions}
+	}
 	for id := range questions {
 		l.decided = append(l.decided, id)
 		if answer := result.Answers[id]; strings.HasPrefix(id, "route") || strings.HasPrefix(id, "change:") {
@@ -232,7 +236,7 @@ func TestPlansOnTheRealModels(t *testing.T) {
 				planned := time.Since(started).Milliseconds()
 				line := map[string]any{"case": c.ID, "try": try, "ms": planned, "note_ms": time.Since(started).Milliseconds() - planned, "rows": lostRows(catalogue, outcome.Proposal),
 					"question": outcome.Question, "judged": run.judged, "lost": run.lost, "lost_ms": run.lostMS, "lost_state": run.lostState, "quote_ms": run.quoteMS, "quote": run.quote,
-					"notes": run.notes, "choices": run.choices, "dists": run.dists, "decided": len(run.decided)}
+					"notes": run.notes, "choices": run.choices, "dists": run.dists, "decided": len(run.decided), "asked": run.asked}
 				if outcome.Proposal != nil {
 					line["summary"] = outcome.Proposal.Summary
 				}
@@ -255,4 +259,65 @@ func TestPlansOnTheRealModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Println("lines", len(lines))
+}
+
+type askedAgain struct {
+	Name      string                        `json:"name"`
+	State     string                        `json:"state"`
+	Questions map[string]agentloop.Question `json:"questions"`
+}
+
+func TestAskedAgainOnTheRealDecisionModel(t *testing.T) {
+	tokenFile, inFile, outFile := os.Getenv("LIVE_DECISION_TOKEN_FILE"), os.Getenv("LIVE_ASK_IN"), os.Getenv("LIVE_OUT")
+	if tokenFile == "" || inFile == "" || outFile == "" {
+		t.Skip("set LIVE_DECISION_TOKEN_FILE, LIVE_ASK_IN and LIVE_OUT")
+	}
+	tries, _ := strconv.Atoi(os.Getenv("LIVE_TRIES"))
+	raw, err := os.ReadFile(inFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asks []askedAgain
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var ask askedAgain
+		if err := json.Unmarshal([]byte(line), &ask); err != nil {
+			t.Fatal(err)
+		}
+		asks = append(asks, ask)
+	}
+	decider := agentloop.Model{ID: "jev-latest", Endpoint: agentloop.Endpoint{Kind: agentloop.SystemOne, BaseURL: "https://api.typesafe.ai", Token: going.FileTokenSource{Path: tokenFile}.Token}}
+	out, err := os.Create(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	var mu sync.Mutex
+	var wait sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for _, ask := range asks {
+		for try := range max(tries, 1) {
+			wait.Add(1)
+			slots <- struct{}{}
+			go func() {
+				defer wait.Done()
+				defer func() { <-slots }()
+				result, err := agentloop.Decide(t.Context(), agentloop.DecideRequest{Model: decider, State: json.RawMessage(ask.State), Questions: ask.Questions, Bounds: agentloop.Bounds{Time: 120 * time.Second}})
+				line := map[string]any{"name": ask.Name, "try": try}
+				if err != nil {
+					line["error"] = err.Error()
+				} else {
+					answers := map[string]any{}
+					for id, answer := range result.Answers {
+						answers[id] = map[string]any{"choice": answer.Choice, "probabilities": answer.Probabilities}
+					}
+					line["answers"] = answers
+				}
+				encoded, _ := json.Marshal(line)
+				mu.Lock()
+				defer mu.Unlock()
+				fmt.Fprintln(out, string(encoded))
+			}()
+		}
+	}
+	wait.Wait()
 }
