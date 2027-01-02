@@ -1,5 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { ChipText, CONTROL_TARGET, CONTROL_WRAP, DisclosureButton } from "@legion/design/ui";
+import { ChipText, CONTROL_WRAP, DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -236,7 +236,7 @@ const PriorityShown = memo(function PriorityShown({
                     .sort((a, b) => a[0].localeCompare(b[0]))
                     .map(([project, keys]) => (
                       <Link
-                        className={`${CONTROL_TARGET} min-h-0! min-w-0! ${linkText} ${linkHoverText}`}
+                        className={`min-h-0! min-w-0! ${linkText} ${linkHoverText}`}
                         key={project}
                         to={addressPath(
                           buildProjectPath({ kind: "issues", project }),
