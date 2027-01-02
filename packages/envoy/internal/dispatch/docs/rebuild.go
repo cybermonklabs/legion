@@ -132,6 +132,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			made.from = FromSavedVersion
 		}
 		var tree, stored *pmdoc.Node
+		var written renderedTree
 		var err error
 		switch made.from {
 		case FromStoredUpdates:
@@ -156,7 +157,8 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			if latestErr == nil {
 				stored = latestTree
 			}
-			tree, _, _, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
+			written, _, _, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
+			tree = written.tree
 		}
 		if err != nil {
 			return rebuiltDocument{}, err
@@ -190,7 +192,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		case FromSavedVersion:
 			made.rendered.markdown, made.rendered.offsets, err = renderTreeWithOffsets(tree)
 		case FromMarkdown:
-			made.rendered, err = wholeDocumentRendering(tree, working)
+			made.rendered, err = wholeDocumentRendering(written, working)
 		}
 		if err != nil {
 			return rebuiltDocument{}, err
@@ -328,7 +330,7 @@ func (s *Service) closeKeptForRebuild(ctx context.Context, tx pgx.Tx, artifactID
 const closeForRebuildWait = 250 * time.Millisecond
 
 func (s *Service) closeForRebuild(ctx context.Context, q store.Queryer, room string, own *liveWrite) bool {
-	ctx, cancel := context.WithTimeout(withRoomClose(ctx), closeForRebuildWait)
+	ctx, cancel := s.clock.WithTimeout(withRoomClose(ctx), closeForRebuildWait)
 	defer cancel()
 	for wait := time.Duration(0); ; {
 		if !s.roomHeld(room) {

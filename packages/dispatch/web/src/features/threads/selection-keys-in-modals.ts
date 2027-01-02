@@ -1,5 +1,5 @@
+import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../../hooks/keymap";
 import { useInnermostModal } from "../../hooks/useInnermostModal";
-import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
 import { selectionBarKeys } from "./quote-reply";
 
 function insideTheModal(modal: HTMLElement): boolean {

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,13 +25,10 @@ const (
 	hiddenResultsRepo = "acme/widgets"
 	hiddenResultRun   = "bash hidden-child-run.sh"
 	shownResultRun    = "bash shown-parent-run.sh"
-
-	hiddenSupersession = `insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by)
-		values ($1, $2, 'The gateway was repaired.', '{"branch":"main","environment":"old"}', '{"branch":"main","environment":"new"}', '{"kind":"user","id":"alice"}')`
 )
 
 type hiddenResults struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	parent, child string
 	agent         *testserver.BrokerCaller
 }
@@ -40,7 +38,7 @@ func newHiddenResults(t *testing.T, options testserver.TestServerOptions) *hidde
 	results := &hiddenResults{agent: testserver.NewBrokerCaller(t)}
 	options.TestHooks = true
 	rig := testserver.NewBrokerTokenRigOn(t, options)
-	results.SightFixture = testserver.SightFixtureOn(t, rig, func(*testserver.SightFixture) {
+	results.SightFixture = routedrives.SightFixtureOn(t, rig, func(*routedrives.SightFixture) {
 		file := func(project, title, parent string) string {
 			body := map[string]any{"project": project, "title": title, "spec": "The spec of " + title + ".\n", "force": true}
 			if parent != "" {
@@ -120,7 +118,7 @@ func TestTheResultsOfAHiddenIssueAreReadByItsReadersAlone(t *testing.T) {
 	shown := results.record(t, results.parent, "both", shownResultRun)
 	hidden := results.record(t, results.child, "both", hiddenResultRun)
 	alone := results.record(t, results.child, "hidden", hiddenResultRun)
-	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
+	apitest.SeedSupersession(t, results.Rig.Database, shown.ID, hidden.ID)
 	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
 	list := "/api/v1/issues/" + results.parent + "/results"
 	for _, read := range []struct {
@@ -309,7 +307,7 @@ func TestTheAnswerOfARetractionNamesNoHiddenEarlierResult(t *testing.T) {
 	hidden := results.record(t, results.child, "both", hiddenResultRun)
 	for reader, names := range map[string]bool{apitest.SightControl: true, apitest.SightOutsider: false} {
 		shown := results.record(t, results.parent, "both", shownResultRun)
-		apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
+		apitest.SeedSupersession(t, results.Rig.Database, shown.ID, hidden.ID)
 		answer := apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPut, "/api/v2/results/"+shown.ID+"/state",
 			map[string]any{"state": "retracted", "reason": "It ran on the wrong host."}, reader)
 		apitest.RequireTaken(t, "retract the shown result as "+reader, answer, http.StatusOK)
@@ -330,7 +328,7 @@ func TestTheRepeatOfARetractionNamesNoEarlierResultThatItsCallerLost(t *testing.
 	first := map[string]string{}
 	for _, reader := range []string{apitest.SightControl, apitest.SightOutsider} {
 		shown, key := results.record(t, results.parent, "both", shownResultRun), uuid.NewString()
-		apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
+		apitest.SeedSupersession(t, results.Rig.Database, shown.ID, hidden.ID)
 		retract[reader] = func() *httptest.ResponseRecorder {
 			return apitest.KeyedRequest(t, results.Rig.Handler, http.MethodPut, "/api/v2/results/"+shown.ID+"/state",
 				map[string]any{"state": "retracted", "reason": "It ran on the wrong host."}, reader, key)
@@ -439,23 +437,63 @@ func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {
 	t.Parallel()
 	results := newHiddenResults(t, testserver.TestServerOptions{})
 	results.record(t, results.parent, "both", shownResultRun)
-	results.record(t, results.child, "both", hiddenResultRun)
-	results.record(t, results.child, "hidden", hiddenResultRun)
-	apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
-	carry := func(check, login string, status int, says string) {
+	hidden := []string{results.record(t, results.child, "both", hiddenResultRun).ID, results.record(t, results.child, "hidden", hiddenResultRun).ID}
+	push := func(before, head string, at int) {
+		apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(before, head, at))
+	}
+	carry := func(check, login, from, to string, status int, says string) string {
 		t.Helper()
 		answer := apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPost, "/api/v1/issues/"+results.parent+"/result-carries",
-			map[string]any{"check": check, "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "The push changes a comment alone."}, login)
+			map[string]any{"check": check, "commit": to, "carried_from": from, "reason": "The push changes a comment alone."}, login)
 		if answer.Code != status || !strings.Contains(answer.Body.String(), says) {
 			t.Fatalf("%s carries %s: %d %s, want %d saying %s", login, check, answer.Code, answer.Body, status, says)
 		}
+		return apitest.DecodeBody[apitest.RecordedResult](t, answer).Result.ID
 	}
-	carry("hidden", apitest.SightOutsider, http.StatusConflict, "(state no: no_result)")
-	carry("both", apitest.SightOutsider, http.StatusCreated, shownResultRun)
-	if _, body := results.checks(t, "/api/v1/issues/"+results.parent+"/results", apitest.SightOutsider); strings.Contains(body, hiddenResultRun) {
-		t.Errorf("after an outsider's carry the results of %s hold the run of HIDDEN's pass: %.1500s", results.parent, body)
+	push(apitest.FormerA, apitest.FormerB, 10)
+	carry("hidden", apitest.SightOutsider, apitest.FormerA, apitest.FormerB, http.StatusConflict, "(state no: no_result)")
+	shown := []string{carry("both", apitest.SightOutsider, apitest.FormerA, apitest.FormerB, http.StatusCreated, shownResultRun)}
+
+	requests := results.onRequests(t, "GET /api/v1/issues/{key}/results", "GET /api/v2/issues/{key}/checks")
+	withholds := func(when string) {
+		t.Helper()
+		for _, path := range []string{"/api/v1/issues/" + results.parent + "/results", "/api/v2/issues/" + results.parent + "/checks"} {
+			for _, view := range []string{"?results=standing", "?check=both", "?check=hidden"} {
+				for _, reader := range []string{apitest.SightControl, apitest.SightOutsider} {
+					system := apitest.DispatchRequest(t, results.Rig.Handler, http.MethodGet, path+view, nil, reader)
+					apitest.RequireTaken(t, when+" GET "+path+view+" as "+reader, system, http.StatusOK)
+					if request := apitest.DispatchRequest(t, requests, http.MethodGet, path+view, nil, reader); request.Code != system.Code || request.Body.String() != system.Body.String() {
+						t.Errorf("%s GET %s answers %s on a request pool %d %s, want the system pool's %s", when, path+view, reader, request.Code, request.Body, system.Body)
+					}
+				}
+			}
+			for pool, handler := range map[string]http.Handler{"the system pool": results.Rig.Handler, "a request pool": requests} {
+				what := when + " GET " + path + " on " + pool
+				member := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, apitest.SightControl).Body.String()
+				outsider := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, apitest.SightOutsider)
+				apitest.RequireTaken(t, what, outsider, http.StatusOK)
+				for _, id := range slices.Concat(hidden, shown) {
+					if !strings.Contains(member, id) {
+						t.Fatalf("%s answers a member of HIDDEN without %s: %s", what, id, member)
+					}
+				}
+				for _, id := range shown {
+					if !strings.Contains(outsider.Body.String(), id) {
+						t.Errorf("%s answers an outsider without the carry %s of a pass they see: %s", what, id, outsider.Body)
+					}
+				}
+				results.hides(t, what, outsider, hidden...)
+			}
+		}
 	}
-	carry("hidden", apitest.SightControl, http.StatusCreated, hiddenResultRun)
+	withholds("after an outsider's carry")
+	hidden = append(hidden, carry("hidden", apitest.SightControl, apitest.FormerA, apitest.FormerB, http.StatusCreated, hiddenResultRun))
+	withholds("after a member's carry of a hidden pass")
+	push(apitest.FormerB, apitest.FormerC, 20)
+	carry("hidden", apitest.SightOutsider, apitest.FormerB, apitest.FormerC, http.StatusConflict, "(state no: no_result)")
+	hidden = append(hidden, carry("hidden", apitest.SightControl, apitest.FormerB, apitest.FormerC, http.StatusCreated, hiddenResultRun))
+	shown = append(shown, carry("both", apitest.SightOutsider, apitest.FormerB, apitest.FormerC, http.StatusCreated, shownResultRun))
+	withholds("after a carry of each carry")
 }
 
 func TestTheAdviceOnAnEditNamesNoGateOfAHiddenIssue(t *testing.T) {

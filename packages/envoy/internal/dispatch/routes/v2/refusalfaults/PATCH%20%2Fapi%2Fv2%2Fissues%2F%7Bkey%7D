@@ -11,7 +11,6 @@ INVALID_PRIORITY priority invalid
 INVALID_STATUS issue status invalid
 INVALID_URL external url invalid
 ISSUE_CHANGED issue sequence moved
-LABELS_INPUT labels invalid
 NEEDS_INPUT needs invalid
 NOT_FOUND the selected plan version has no row
 PARENT_INPUT parent invalid

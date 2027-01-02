@@ -7,3 +7,6 @@ type FenceHooks struct{}
 
 // RunAfterAnswered does nothing without the tag testhooks.
 func (FenceHooks) RunAfterAnswered() {}
+
+// RunAfterHandedOn does nothing without the tag testhooks.
+func (FenceHooks) RunAfterHandedOn() {}

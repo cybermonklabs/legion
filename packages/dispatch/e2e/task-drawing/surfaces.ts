@@ -348,13 +348,16 @@ export interface WatchedAnswers {
 
 const requestIds = new WeakMap<Request, string>();
 
-export function watchAnswers(page: Page, wanted: (path: string) => boolean): WatchedAnswers {
+export function watchAnswers(
+  page: Page,
+  wanted: (path: string, query: URLSearchParams) => boolean
+): WatchedAnswers {
   const answers: WatchedAnswers["answers"] = [];
   const reading = new Set<Promise<void>>();
   const listener = (request: Request): void => {
     const url = new URL(request.url());
     const path = url.pathname;
-    if (!wanted(path) || request.method() !== "GET") return;
+    if (!wanted(path, url.searchParams) || request.method() !== "GET") return;
     const { startTime: startedAt, responseEnd } = request.timing();
     const endedAt = startedAt + responseEnd;
     const requestId = requestIds.get(request) ?? randomUUID();
