@@ -5,6 +5,8 @@ import { claimedRole } from "./host-records-role";
 import { DeadlineError, type Json, Refusal, until } from "./host-records-runtime";
 
 const REACHES_MS = 10_000;
+/** Longer than the two minutes after which a session calls itself silent. */
+const STAYS_AWAY_MS = 240_000;
 
 
 const aged = (): Promise<void> => Bun.sleep(Number(process.env.HOST_RECORDS_SERVICES_AGE_MS ?? "0"));
@@ -182,6 +184,9 @@ export async function goesBackToTheLeft(session: NativeSession, how: WayBack, is
   const namedBeforeTheReturn = await isNamed();
   const replacesBeforeTheReturn = await namesTheOlder();
   const returnsAfterMs = Date.now() - clearedAt;
+  const listsOfTheOlder = async (): Promise<number> =>
+    (await session.records(old)).filter((row) => JSON.stringify(row).replaceAll('\\"', '"').includes('"payload":{"list":{')).length;
+  const listsBeforeTheReturn = await listsOfTheOlder();
   let back: Json;
   if (how === "in a new program for each") {
     await session.stopInOrder();
@@ -190,7 +195,26 @@ export async function goesBackToTheLeft(session: NativeSession, how: WayBack, is
   const handovers = async (): Promise<readonly Json[]> => (await stores.lists()).filter(({ isHandover }) => isHandover === true).map(({ seq, at }) => ({ seq, at }));
   const handedOverAtTheReturn = await handovers();
   const again = marker("for-the-older-one-again");
-  await arrives(session, again, AFTER_A_KILL_MS);
+  let cameWithNobodyTyping: boolean | null = null;
+  if (isAnswered) {
+    // Until the older conversation has its list again, its mail still goes to the newer one.
+    const returnedAt = Date.now();
+    await until("the older conversation to have its list again", async () => ((await listsOfTheOlder()) > listsBeforeTheReturn ? true : undefined), MAIL_MS, session.log);
+    const hasItsListAfterMs = Date.now() - returnedAt;
+    await relay.publish(old, again);
+    const comes = (): Promise<true> => until("the message for the conversation that is open again", async () => ((await rowsWith(session, old, again)) > 0 ? true : undefined), STAYS_AWAY_MS, session.log);
+    const isShown = async (): Promise<boolean> =>
+      comes().catch((error: unknown) => {
+        if (error instanceof DeadlineError) return false;
+        throw error;
+      });
+    cameWithNobodyTyping = await isShown();
+    const typedAfterMs = Date.now() - returnedAt;
+    const cameOnceTyped = cameWithNobodyTyping ? null : (await asks(session), await isShown());
+    const inTheOlder = await rowsWith(session, old, again);
+    console.log(`native-open-again ${JSON.stringify({ hasItsListAfterMs, cameWithNobodyTyping, typedAfterMs, cameOnceTyped, inTheOlder, inTheNewer: await rowsWith(session, cleared.session, again) })}`);
+    assert.ok(cameWithNobodyTyping, `A message for the conversation that is open again does not show there by itself; once a person has typed: ${String(cameOnceTyped)}`);
+  } else await arrives(session, again, AFTER_A_KILL_MS);
   await asks(session);
   await Bun.sleep(LATE_COPY_MS);
   if (!isAnswered) await terminal.registers(cleared.session);
@@ -272,7 +296,7 @@ export async function goesBackToTheLeft(session: NativeSession, how: WayBack, is
   const lossesInTheOlder = lossesIn(A_LOSS, said.inTheOlder);
   const saidOfALossInTheNewer = lossesIn(ANY_LOSS, said.inTheNewer);
   const frames = relayFrames(session, [old, cleared.session], Object.values(all));
-  judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { how, isAnswered, old, cleared, answerBeforeTheReturn, answerAtTheEnd, hasNamedIt, handedOverAtTheReturn, handedOverAfterTheWatch, returnsAfterMs, replacesBeforeTheReturn, replaces, hasWaited, back, forth, home, isInItsMailbox, cameInTheNewerAfterMs, watchedMs: WATCH_MS, inTheNewer, readInTheNewer, shownAfterMs, atTheEnd, readAtHome, calledHandled, lossesInTheOlder, saidOfALossInTheNewer, said, frames });
+  judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { how, isAnswered, old, cleared, answerBeforeTheReturn, answerAtTheEnd, hasNamedIt, cameWithNobodyTyping, handedOverAtTheReturn, handedOverAfterTheWatch, returnsAfterMs, replacesBeforeTheReturn, replaces, hasWaited, back, forth, home, isInItsMailbox, cameInTheNewerAfterMs, watchedMs: WATCH_MS, inTheNewer, readInTheNewer, shownAfterMs, atTheEnd, readAtHome, calledHandled, lossesInTheOlder, saidOfALossInTheNewer, said, frames });
   if (!hasNamedIt) throw new Refusal("The newer conversation never named the older one as replaced, so nothing could take its mail");
   if (!isAnswered && answerBeforeTheReturn !== null) throw new Refusal(`Envoy had answered before the person went back: ${answerBeforeTheReturn}`);
   assert.equal(cameInTheNewerAfterMs, null, "Mail of the older conversation comes in the newer one after the person went back");
