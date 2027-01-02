@@ -112,7 +112,7 @@ test.each<[string, IssueFilters, Partial<Record<IssueStatus, number>>]>([
   }
 );
 
-test("a list of one page is one request, and a list of two has a final count", async () => {
+test("a list of one page is one request, a list of two has a final count, and both ends of a longer one share its pages", async () => {
   const one = server(spread({ backlog: 250 }));
   await everyIssue(one.pages, { open: true });
   expect(one.asked).toHaveLength(1);
@@ -120,6 +120,14 @@ test("a list of one page is one request, and a list of two has a final count", a
   await everyIssue(two.pages, { status: ["todo"] });
   expect(two.asked).toHaveLength(3);
   expect(two.asked.at(-1)?.get("limit")).toBe("0");
+  const three = server(spread({ backlog: 700 }));
+  await everyIssue(three.pages, { status: ["backlog"] });
+  expect(three.asked.map((params) => `${params.get("sort")} ${params.get("limit")}`)).toEqual([
+    "created 250",
+    "created 250",
+    "-created 250",
+    "created 0",
+  ]);
 });
 
 test("a server that reports more rows without next fails instead of returning its first page", async () => {

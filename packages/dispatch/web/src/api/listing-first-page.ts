@@ -1,10 +1,6 @@
-import type { IssueSummary } from "@legion/contracts";
-import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-
 import { inIssueListOrder, isQueued } from "../lib/issue-order";
 import { api } from "./client";
 import { ISSUE_PAGE_ROWS, type IssueFilters, type IssuePage } from "./issue-pages";
-import { sameRead } from "./read-purpose";
 
 export interface ListingFirstPage extends IssuePage {
   readonly firstPageRows: number;
@@ -14,22 +10,14 @@ export interface ListingFirstPage extends IssuePage {
 const firstInServerOrder = (filters: IssueFilters) =>
   api.listIssuePage({ ...filters, limit: ISSUE_PAGE_ROWS, sort: "status" });
 
-async function firstInQueue(filters: IssueFilters) {
-  const same = sameRead();
-  const rows: IssueSummary[] = [];
-  let page = await api.listIssuePage({
+const firstInQueue = (filters: IssueFilters) =>
+  api.listIssuePage({
     ...filters,
-    limit: MAX_ISSUE_PAGE_LIMIT,
+    label: [...(filters.label ?? []), "legion"],
+    limit: ISSUE_PAGE_ROWS,
     sort: "rank",
     status: ["todo"],
   });
-  for (;;) {
-    rows.push(...(page.items ?? []).filter(isQueued));
-    const { next } = page;
-    if (next === null || rows.length >= ISSUE_PAGE_ROWS) return { ends: next === null, rows };
-    page = await same(() => api.nextIssuePage(next));
-  }
-}
 
 export async function listingFirstPage(filters: IssueFilters): Promise<ListingFirstPage> {
   const page = await firstInServerOrder(filters);
@@ -39,12 +27,13 @@ export async function listingFirstPage(filters: IssueFilters): Promise<ListingFi
 export async function queuedListingFirstPage(filters: IssueFilters): Promise<ListingFirstPage> {
   const [page, queue] = await Promise.all([firstInServerOrder(filters), firstInQueue(filters)]);
   const first = page.items ?? [];
-  const rows = new Map([...first, ...queue.rows].map((row) => [row.key, row]));
+  const queued = queue.items ?? [];
+  const rows = new Map([...first, ...queued].map((row) => [row.key, row]));
   return {
     ...page,
     firstPageRows: first.length,
     items: [...rows.values()].sort(inIssueListOrder),
     queueRows:
-      queue.rows.length + (queue.ends ? first.filter((issue) => !isQueued(issue)).length : 0),
+      queued.length + (queue.next === null ? first.filter((issue) => !isQueued(issue)).length : 0),
   };
 }

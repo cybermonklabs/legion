@@ -3623,7 +3623,7 @@ test("Queue places stay hidden while the whole read is held and then show the co
   }
 });
 
-test("a project's first rows render in queue order while its whole response is held, including ranked todo pages beyond the status page", async () => {
+test("a project's first rows render in queue order while its whole response is held, including queued issues beyond the status page", async () => {
   const user = userEvent.setup();
   const unqueued = Array.from({ length: 260 }, (_, index) =>
     issue(`CORE-${index + 1}`, { rank: `a${String(index).padStart(3, "0")}` })
@@ -3652,15 +3652,16 @@ test("a project's first rows render in queue order while its whole response is h
     );
     expect(pages.mock.calls.map(([query]) => query)).toEqual([
       { project: ["CORE"], open: true, limit: 200, sort: "status" },
-      { project: ["CORE"], open: true, status: ["todo"], limit: 250, sort: "rank" },
+      {
+        project: ["CORE"],
+        open: true,
+        label: ["legion"],
+        status: ["todo"],
+        limit: 200,
+        sort: "rank",
+      },
     ]);
-    expect(nextPage).toHaveBeenCalledTimes(1);
-    const address = new URL(nextPage.mock.calls[0]?.[0] ?? "", "http://dispatch.test");
-    expect(address.pathname).toBe("/api/v2/issues");
-    expect(address.searchParams.get("page_token")).not.toBeNull();
-    expect(address.searchParams.has("offset")).toBe(false);
-    expect(address.searchParams.get("sort")).toBe("rank");
-    expect(address.searchParams.getAll("status")).toEqual(["todo"]);
+    expect(nextPage).not.toHaveBeenCalled();
     expect(screen.getByText(/Loading the rest of the issues… 203 of 263 in\./)).toBeDefined();
     expect(screen.queryByRole("group", { name: "Issues by status" })).toBeNull();
     expect(screen.getByTestId("issues-table-pager").textContent).not.toMatch(/\bof\b/);
@@ -3695,7 +3696,7 @@ test("a project's first rows render in queue order while its whole response is h
     expect(listedKeys()).toEqual(Array.from({ length: 13 }, (_, index) => `CORE-${index + 248}`));
     expect(screen.getByText("Page 11 of 11")).toBeDefined();
     expect(pages).toHaveBeenCalledTimes(2);
-    expect(nextPage).toHaveBeenCalledTimes(1);
+    expect(nextPage).not.toHaveBeenCalled();
   } finally {
     await act(async () => whole.resolve([...rows].sort(inIssueListOrder)));
   }

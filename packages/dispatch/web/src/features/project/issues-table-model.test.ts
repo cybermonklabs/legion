@@ -425,11 +425,9 @@ test("a table read in pages opens in the server's order, and its link names only
 test("only a view its read answers in the server's order draws before the whole read is in", () => {
   const opened = { ...defaultView, sorting: [] };
   const rowsIn = 200;
-  expect(viewAnsweredByRead(opened, false, rowsIn)).toBe(true);
-  expect(viewAnsweredByRead({ ...opened, filters: [] }, true, rowsIn)).toBe(true);
-  expect(viewAnsweredByRead(opened, true, rowsIn)).toBe(false);
-  expect(viewAnsweredByRead({ ...opened, filters: [] }, false, rowsIn)).toBe(false);
-  expect(viewAnsweredByRead({ ...opened, page: 3 }, false, rowsIn)).toBe(true);
+  expect(viewAnsweredByRead(opened, rowsIn)).toBe(true);
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, rowsIn)).toBe(true);
+  expect(viewAnsweredByRead({ ...opened, page: 3 }, rowsIn)).toBe(true);
   const waits = [
     { ...opened, sorting: [{ id: "key", desc: true }] },
     { ...opened, sorting: defaultView.sorting },
@@ -441,17 +439,17 @@ test("only a view its read answers in the server's order draws before the whole 
     { ...opened, page: 4 },
     { ...opened, page: 9 },
   ];
-  for (const view of waits) expect(viewAnsweredByRead(view, false, rowsIn)).toBe(false);
+  for (const view of waits) expect(viewAnsweredByRead(view, rowsIn)).toBe(false);
 });
 
 test("the default queue view draws only pages within its confirmed queue prefix", () => {
-  expect(viewAnsweredByRead(defaultView, false, 200, 50)).toBe(true);
-  expect(viewAnsweredByRead({ ...defaultView, page: 1 }, false, 200, 60)).toBe(false);
-  expect(viewAnsweredByRead({ ...defaultView, page: 1 }, false, 200, 100)).toBe(true);
+  expect(viewAnsweredByRead(defaultView, 200, 50)).toBe(true);
+  expect(viewAnsweredByRead({ ...defaultView, page: 1 }, 200, 60)).toBe(false);
+  expect(viewAnsweredByRead({ ...defaultView, page: 1 }, 200, 100)).toBe(true);
   expect(
-    viewAnsweredByRead({ ...defaultView, sorting: [{ id: "queue", desc: true }] }, false, 200, 100)
+    viewAnsweredByRead({ ...defaultView, sorting: [{ id: "queue", desc: true }] }, 200, 100)
   ).toBe(false);
-  expect(viewAnsweredByRead({ ...defaultView, search: "needle" }, false, 200, 100)).toBe(false);
+  expect(viewAnsweredByRead({ ...defaultView, search: "needle" }, 200, 100)).toBe(false);
 });
 
 test("document table addresses express only departures from each query's starting view", () => {

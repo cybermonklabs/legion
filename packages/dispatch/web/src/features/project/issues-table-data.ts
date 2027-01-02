@@ -54,11 +54,16 @@ export interface ListingRead {
   readonly refetch: () => Promise<unknown>;
 }
 
-export function useListingRead(listing: IssueListing, open: boolean, enabled = true): ListingRead {
-  const whole = useQuery({ ...issueListingQuery(listing, open), enabled });
+export function useListingRead(
+  listing: IssueListing,
+  open: boolean,
+  enabled = true,
+  { readsFirst = true, readsWhole = true }: { readsFirst?: boolean; readsWhole?: boolean } = {}
+): ListingRead {
+  const whole = useQuery({ ...issueListingQuery(listing, open), enabled: enabled && readsWhole });
   const first = useInfiniteQuery({
     ...listingFirstPageQuery(listing, open),
-    enabled: enabled && whole.data === undefined,
+    enabled: enabled && readsFirst && whole.data === undefined,
   });
   const page = first.data?.pages[0];
   const complete =
@@ -110,9 +115,11 @@ export function useIssueTableItems(
     wantsDone: boolean;
   }
 ) {
-  const everyIssue = useListingRead(listing, false, wantsDone);
+  const everyIssue = useListingRead(listing, false, wantsDone, { readsFirst: false });
   const doneLoaded = wantsDone && everyIssue.allIn;
-  const openIssues = useListingRead(listing, true, openRead === undefined && !doneLoaded);
+  const openIssues = useListingRead(listing, true, openRead === undefined && !doneLoaded, {
+    readsWhole: !wantsDone || everyIssue.isError,
+  });
   const issues = doneLoaded ? everyIssue : (openRead ?? openIssues);
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;

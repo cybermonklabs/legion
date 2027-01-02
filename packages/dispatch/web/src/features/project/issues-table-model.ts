@@ -572,12 +572,7 @@ export function narrowsNothing(view: View): boolean {
     view.filters.every(({ id, value }) => id === "status" && isDefaultStatus(value))
   );
 }
-export function viewAnsweredByRead(
-  view: View,
-  everyIssue: boolean,
-  rowsIn: number,
-  queueRows?: number
-): boolean {
+export function viewAnsweredByRead(view: View, rowsIn: number, queueRows?: number): boolean {
   const queueOrder =
     queueRows !== undefined &&
     view.sorting.length === 1 &&
@@ -587,7 +582,6 @@ export function viewAnsweredByRead(
     (view.sorting.length === 0 || queueOrder) &&
     view.grouping.length === 0 &&
     narrowsNothing(view) &&
-    view.filters.length === (everyIssue ? 0 : 1) &&
     (queueOrder ? (view.page + 1) * view.pageSize <= queueRows : pageStartsIn(view, rowsIn))
   );
 }

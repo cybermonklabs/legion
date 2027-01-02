@@ -368,7 +368,7 @@ export function IssuesTable({
     loadingRest &&
     (flags.needsYou ||
       flags.unread ||
-      !viewAnsweredByRead(view, doneLoaded, issues.firstPageRows ?? rowsIn, issues.queueRows));
+      !viewAnsweredByRead(view, issues.firstPageRows ?? rowsIn, issues.queueRows));
   // What the listing's alert says it could not load (`listingError`): closed issues where the
   // read of every issue failed before it answered, while the open read's rows are drawn, and
   // issues where the whole read of a listing read in pages failed, whose missing rows are open

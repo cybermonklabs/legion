@@ -60,6 +60,7 @@ Each concern goes through one module (paths under `web/src/`):
   A disagreement restarts from the fixed creation order, and three failed walks report an error instead of publishing a partial list.
   The table draws its first page while the complete list loads, and holds filters, counts and actions that require the rest.
   A project's first rows also read the front of its Todo queue, so its default queue order stays correct before the complete list arrives.
+  A table that shows done issues draws the open front meanwhile, because done issues come last, and reads no second complete list beside the one with every status.
   Keeping a complete walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
 - Refreshes of whole issue lists: `api/issue-list-refresh.ts` reads again only the rows that events name, with the list's filters, since a whole list takes many requests.

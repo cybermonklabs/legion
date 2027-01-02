@@ -89,16 +89,21 @@ export async function everyIssue(
     if (first.next === null) return;
     if ((first.total ?? 0) <= 2 * MAX_ISSUE_PAGE_LIMIT) return toTheEnd(first);
     const seen = new Set((first.items ?? []).map(({ key }) => key));
+    const total = first.total ?? 0;
     let met = false;
+    let out = 2;
     const walk = async (start: Promise<IssuePage>) => {
       let page = await start;
       for (;;) {
+        out -= 1;
         for (const { key } of page.items ?? []) {
           met ||= seen.has(key);
           seen.add(key);
         }
-        met ||= page.next === null;
-        if (met || page.next === null) return;
+        met ||= page.next === null || seen.size >= total;
+        const coming = out * MAX_ISSUE_PAGE_LIMIT;
+        if (met || page.next === null || (out > 0 && seen.size + coming >= total)) return;
+        out += 1;
         page = await after(page.next);
       }
     };

@@ -22,7 +22,7 @@ import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
 import { doneIssuesKey, issueCountQuery } from "../../api/done-issues";
 import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
-import { listingFirstPageQuery, projectsQuery } from "../../api/queries";
+import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
@@ -725,10 +725,6 @@ test.each([
     else server.hold = { wholes: whole.promise };
     await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
     await user.click(screen.getByRole("option", { name: /^Done/ }));
-    if (read === "waits") {
-      const { queryKey } = listingFirstPageQuery({ project: "CORE" });
-      await waitFor(() => expect(client.getQueryData(queryKey)?.pages[0]?.items).toHaveLength(200));
-    }
     expect(await screen.findByText(says)).toBeVisible();
     expect(keysShown()).toEqual(["CORE-251"]);
     expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
