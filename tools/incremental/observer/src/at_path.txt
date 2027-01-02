@@ -11,11 +11,20 @@ p file 755 two
 p file 644 one
 p file 555 one
 p file 0 one
+p file 0 two
 p file 644 empty
+# It can be run, or written to, and not be read.
+p file 111 one
+p file 111 two
+p file 222 one
+p file 222 two
 p dir 755
 p dir 755; p/x file 644 one
 p dir 555; p/x file 644 one
+p dir 0
 p dir 0; p/x file 644 one
+p dir 311
+p dir 311; p/x file 644 one
 # Something beside it, to which a link of the program itself can lead.
 t file 755 one
 t dir 755
@@ -30,6 +39,10 @@ p link t; t file 755 two
 p link t; t file 644 one
 p link t; t file 555 one
 p link t; t file 0 one
+p link t; t file 0 two
+p link t; t file 111 one
+p link t; t file 111 two
+p link t; t file 222 two
 p link t; t dir 755
 p link t; t dir 755; t/x file 644 one
 p link t; t dir 555; t/x file 644 one
@@ -66,6 +79,8 @@ m dir 0
 m dir 755; m/p file 755 one
 m dir 755; m/t file 755 one
 m dir 755; m/p file 755 two
+m dir 755; m/p file 0 one
+m dir 755; m/p file 0 two
 m dir 555; m/p file 755 one
 m dir 0; m/p file 755 one
 m dir 755; m/p dir 755

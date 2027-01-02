@@ -348,6 +348,35 @@ fn set_mode(project: &Project, path: &str, mode: u32) {
     fs::set_permissions(project.scratch.path(path), fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// A look says of it that it is there, and how large it is. So it has another answer than what nobody gets to, and than itself with
+/// another size. The recorder and the engine give the same one, or the second run would keep nothing.
+#[test]
+fn what_is_there_and_may_not_be_read_is_told_from_what_nobody_gets_to() {
+    assert!(unsafe { libc::geteuid() } != 0, "UNKNOWN: root may read all of this whatever the mode is");
+    let units = ["looks=shell:stat -c %s way/secret.txt || echo shut", "lists=shell:ls way/locked || echo shut"];
+    let project = Project::new(&units, &["--watch"]);
+    project.scratch.write("way/secret.txt", "s");
+    project.scratch.write("way/locked/a", "");
+    set_mode(&project, "way/secret.txt", 0);
+    set_mode(&project, "way/locked", 0);
+    assert_eq!(project.ran().len(), units.len());
+    assert_eq!(project.ran(), NONE);
+    let (kept, out) = (project.run(), project.records("looks")[0].to_string());
+    assert!(kept.values().all(|how| how.starts_with("kept")) && out.contains("not readable: file "), "{kept:?} {out}");
+
+    set_mode(&project, "way", 0);
+    assert_eq!(project.ran(), ["lists", "looks"], "nobody gets there now");
+    assert_eq!(project.ran(), NONE);
+    set_mode(&project, "way", 0o755);
+    assert_eq!(project.ran(), NONE, "it is as it was, and the records of that time hold");
+
+    set_mode(&project, "way/secret.txt", 0o644);
+    project.scratch.write("way/secret.txt", "ss");
+    set_mode(&project, "way/secret.txt", 0);
+    assert_eq!(project.ran(), ["looks"], "another size");
+    set_mode(&project, "way/locked", 0o755);
+}
+
 /// The content of a file and the names in a directory are the same without the right to write there, so a unit that used the
 /// right is asked for it.
 #[test]

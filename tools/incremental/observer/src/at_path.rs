@@ -9,6 +9,7 @@
 
 use crate::filter::ARCH_X86_64;
 use crate::guard::gettid;
+use crate::looks::tests::REFUSED_BELOW;
 use crate::world::{Call, World};
 use crate::{Ask, Fact, Got, Settings, answer};
 use libc::*;
@@ -30,11 +31,22 @@ enum Is {
 
 use Is::{Dir, File, Link};
 
+/// What keeps the files from being read, beside their rights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Rule {
+    None,
+    /// Each read of the recorder is refused. The program itself is not, so this is for calls that read nothing.
+    Planted,
+    /// A rule of the kernel for the thread (Landlock), and so for the program and the recorder. Nobody in there can say what a file holds,
+    /// so this is for calls that change nothing.
+    Landlock,
+}
+
 /// The names below the root, each directory before what is in it. The empty name is the root itself.
 type Tree = &'static [(&'static str, Is)];
 
-/// Two programs, so that a start says which one was there.
-const ONE: &str = "#!/bin/true\n";
+/// Two programs of one size, so that a start says which one was there and a look does not.
+const ONE: &str = "#!/bin/true \n";
 const TWO: &str = "#!/bin/false\n";
 
 /// What can be at `p`, and what can be on the way to `m/p`.
@@ -91,6 +103,7 @@ struct Places {
     /// A socket for a stream, one for single messages, and one that hears of changes.
     sockets: [i32; 2],
     hears: i32,
+    rule: Rule,
 }
 
 fn text(path: impl AsRef<Path>) -> CString {
@@ -363,7 +376,7 @@ fn kind(mode: u32, size: u64) -> String {
 }
 
 impl Places {
-    fn new(root: &Path) -> Self {
+    fn new(root: &Path, rule: Rule) -> Self {
         // SAFETY: all of these may be zero.
         let (address, message, row) = unsafe { std::mem::zeroed() };
         let read = O_RDONLY as u64;
@@ -385,7 +398,13 @@ impl Places {
             row,
             sockets: [-1; 2],
             hears: unsafe { inotify_init1(IN_CLOEXEC) },
+            rule,
         }
+    }
+
+    /// See [`state`]. Where nobody can read, nothing says what the files hold, and nothing changes them.
+    fn state(&self, names: &[&str]) -> State {
+        if self.rule == Rule::Landlock { State::new() } else { state(&self.root, names) }
     }
 
     /// The next program asks for this path.
@@ -496,12 +515,34 @@ struct Run {
     after: State,
     facts: Vec<Fact>,
     gaps: Vec<String>,
+    /// Whether the record held right after the program.
+    held: bool,
+}
+
+/// Whether this call changes nothing, as its name says.
+fn only_looks(makes: &Makes) -> bool {
+    const LOOKS: [&str; 9] =
+        ["access", "faccessat", "stat", "lstat", "newfstatat", "readlink", "inotify", "chdir", "openat2 with"];
+    let is_attribute =
+        ["getxattr", "lgetxattr", "listxattr", "llistxattr"].contains(&makes.name.split(' ').next().unwrap());
+    let opens =
+        ["open to read", "open, not through", "open, the place", "open, the place, not through", "open, a directory"];
+    let others = ["openat to read", "openat2 to read"];
+    LOOKS.iter().any(|name| makes.name.starts_with(name))
+        || is_attribute
+        || opens.contains(&makes.name)
+        || others.contains(&makes.name)
+}
+
+/// Whether this call reads what a file holds, or starts it.
+fn reads(makes: &Makes) -> bool {
+    makes.name.starts_with("open") || makes.name.starts_with("exec")
 }
 
 fn run(at: &mut Places, program: &[&Makes], tree: Tree, path: &str) -> Run {
     put(&at.root, tree);
     let names = names_of(path);
-    let before = state(&at.root, &names);
+    let before = at.state(&names);
     put(&at.root, tree);
     at.asks_for(path);
     let tid = gettid();
@@ -520,7 +561,9 @@ fn run(at: &mut Places, program: &[&Makes], tree: Tree, path: &str) -> Run {
         learned.push(says);
     }
     let seen = world.seen_of(None, &[], &[]);
-    let after = state(&at.root, &names);
+    let facts: Vec<_> = seen.asked.into_iter().chain(seen.shared.into_iter().flat_map(|(_, facts)| facts)).collect();
+    let held = facts.iter().all(|(ask, got)| here(&at.root, ask).is_none_or(|ask| answer::now(&ask) == *got));
+    let after = at.state(&names);
     let names: BTreeSet<_> = before.keys().chain(after.keys()).collect();
     let did = names.into_iter().filter(|name| before.get(*name) != after.get(*name)).map(|name| {
         let (was, is) = (before.get(name), after.get(name).cloned());
@@ -528,8 +571,7 @@ fn run(at: &mut Places, program: &[&Makes], tree: Tree, path: &str) -> Run {
         (name.clone(), (if is_itself { is.map(There::itself) } else { is }, is_itself))
     });
     let did = did.collect();
-    let facts = seen.asked.into_iter().chain(seen.shared.into_iter().flat_map(|(_, facts)| facts)).collect();
-    Run { learned, did, after, facts, gaps: seen.gaps }
+    Run { learned, did, after, facts, gaps: seen.gaps, held }
 }
 
 impl Run {
@@ -571,6 +613,11 @@ fn here(root: &Path, ask: &Ask) -> Option<Ask> {
     })
 }
 
+/// Whether the tree has something that its rights let nobody read.
+fn has_unread(tree: Tree) -> bool {
+    tree.iter().any(|(_, is)| matches!(is, File(_, mode) | Dir(mode) if mode & 0o400 == 0))
+}
+
 /// Whether the program let itself read a directory that nobody may read at its start. So nobody can say there that it still has the same
 /// names in it, and the program runs again.
 fn gave_itself_the_right(program: &[&Makes], tree: Tree) -> bool {
@@ -606,7 +653,7 @@ impl Sums {
     fn goes(&mut self, at: &mut Places, program: &[&Makes], trees: &[Tree], path: &str, own: &BTreeSet<String>) {
         let names: Vec<_> = program.iter().map(|makes| makes.name).collect();
         let runs: Vec<Run> = trees.iter().map(|tree| run(at, program, tree, path)).collect();
-        let last = *names.last().unwrap();
+        let (last, only_look) = (*names.last().unwrap(), program.iter().all(|makes| only_looks(makes)));
         let is_whole = |run: &Run| run.gaps.iter().all(|gap| own.contains(gap));
         self.counts[0] += runs.len();
         self.counts[1] += runs.iter().filter(|run| is_whole(run)).count();
@@ -621,7 +668,7 @@ impl Sums {
                 now.entry(format!("{ask:?}")).or_insert_with(|| answer::now(&ask)) == got
             };
             let hold: Vec<bool> = runs.iter().map(|run| is_whole(run) && run.facts.iter().all(&mut holds)).collect();
-            let before = state(&at.root, &names_of(path));
+            let before = at.state(&names_of(path));
             for ((run, had), holds) in runs.iter().zip(trees).zip(hold) {
                 if !is_whole(run) {
                     continue;
@@ -629,11 +676,14 @@ impl Sums {
                 let is_same = run.is_as(then, &before);
                 self.counts[2] += 1;
                 self.counts[3] += usize::from(!is_same);
+                // A file that may not be read is in the record by its stamp, so the same one made anew is another one.
+                let is_to_hold_again =
+                    at.rule == Rule::None && !has_unread(had) && !gave_itself_the_right(program, had);
                 let says = || format!("{names:?} of {path:?} with {had:?}: {:?}, {:?}", run.learned, run.did);
                 if holds && !is_same {
                     let then = format!("holds with {tree:?}: {:?}, {:?}", then.learned, then.did);
                     self.wrong.entry(last).or_default().push(format!("{}\n      {then}", says()));
-                } else if !holds && std::ptr::eq(run, then) && !gave_itself_the_right(program, had) {
+                } else if std::ptr::eq(run, then) && !(if is_to_hold_again { holds } else { run.held || !only_look }) {
                     self.at_once.push(format!("{}: {:?}", says(), run.facts));
                 } else if !holds && is_same {
                     *self.needless.entry(last).or_default() += 1;
@@ -649,8 +699,41 @@ fn part() -> Option<[usize; 2]> {
     Some([0, 1].map(|n| part.split('/').nth(n).unwrap().parse().unwrap()))
 }
 
+/// The calls of the kernel for a rule of a thread of its own, which `libc` has no name for, and the right to read a file.
+const LANDLOCK: [c_long; 3] = [444, 445, 446];
+const READ_FILE: u64 = 1 << 2;
+
+fn has_landlock() -> bool {
+    unsafe { syscall(LANDLOCK[0], 0, 0, 1) > 0 }
+}
+
+/// From now on the kernel lets this thread read no file that is in the same directory of the root as this one.
+fn is_kept_from_reading(root: &Path) {
+    #[repr(C, packed)]
+    struct Below {
+        may: u64,
+        dir: i32,
+    }
+    let what = READ_FILE;
+    // SAFETY: each is as the kernel has it.
+    unsafe {
+        let rules = syscall(LANDLOCK[0], &raw const what, 8, 0);
+        assert!(rules >= 0, "{}", std::io::Error::last_os_error());
+        for entry in fs::read_dir("/").unwrap().map(|entry| entry.unwrap().path()).filter(|at| !root.starts_with(at)) {
+            let dir = open(text(&entry).as_ptr(), O_PATH | O_CLOEXEC);
+            let below = Below { may: READ_FILE, dir };
+            // A link leads to another one of these, and one that cannot be opened is none that the recorder reads.
+            syscall(LANDLOCK[1], rules, 1, &raw const below, 0);
+            close(dir);
+        }
+        assert_eq!(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+        assert_eq!(syscall(LANDLOCK[2], rules, 0), 0, "{}", std::io::Error::last_os_error());
+        close(rules as i32);
+    }
+}
+
 /// Goes through every `step`-th of these programs at each of the places, many at once, or through those of a [`part`].
-fn goes_through(programs: &[Vec<&'static Makes>], step: usize) -> Sums {
+fn goes_through(programs: &[Vec<&'static Makes>], step: usize, rule: Rule) -> Sums {
     static ROOTS: AtomicUsize = AtomicUsize::new(0);
     let (next, [first, step]) = (AtomicUsize::new(0), part().unwrap_or([1, step]));
     let one = || {
@@ -660,7 +743,12 @@ fn goes_through(programs: &[Vec<&'static Makes>], step: usize) -> Sums {
         let root = std::env::temp_dir().canonicalize().unwrap();
         let root = root.join(format!("at-{}-{}", std::process::id(), ROOTS.fetch_add(1, Relaxed)));
         fs::create_dir(&root).unwrap();
-        let (mut at, mut sums) = (Places::new(&root), Sums::default());
+        match rule {
+            Rule::None => {}
+            Rule::Planted => REFUSED_BELOW.lock().unwrap().push(below(&root, "").into_bytes()),
+            Rule::Landlock => is_kept_from_reading(&root),
+        }
+        let (mut at, mut sums) = (Places::new(&root, rule), Sums::default());
         // What a record says of this process itself, whatever it asks.
         let own = run(&mut at, &[], &[], "p").gaps.into_iter().collect();
         loop {
@@ -757,11 +845,41 @@ fn a_call_with_a_path_that_is_not_in_the_table_leaves_no_whole_record() {
 #[test]
 fn no_record_of_a_call_holds_where_the_call_gives_something_else() {
     let programs: Vec<_> = CALLS.iter().map(|makes| vec![makes]).collect();
-    let sums = goes_through(&programs, 1);
+    let sums = goes_through(&programs, 1, Rule::None);
     is_right("one call", &sums);
     let never: Vec<_> = CALLS.iter().map(|makes| makes.name).filter(|name| !sums.whole.contains(name)).collect();
     // The recorder takes no part in an exchange, and says so.
     assert!(part().is_some() || never == ["renameat2 of both"], "these leave no whole record with any tree: {never:?}");
+}
+
+/// Each call alone where the files may not be read, though their rights and `access` say that they may. By default a share of the first.
+#[test]
+fn no_record_holds_where_something_beside_the_rights_keeps_the_files_from_being_read() {
+    let programs = |fits: fn(&Makes) -> bool| {
+        CALLS.iter().filter(|makes| fits(makes)).map(|makes| vec![makes]).collect::<Vec<_>>()
+    };
+    is_right("one call, each read refused", &goes_through(&programs(|makes| !reads(makes)), 3, Rule::Planted));
+    if has_landlock() {
+        is_right("one call under a rule of the kernel", &goes_through(&programs(only_looks), 1, Rule::Landlock));
+    } else {
+        println!("NOT CHECKED under a rule of the kernel: this one has no Landlock");
+    }
+}
+
+/// Which interpreter or loader it names, nobody can read there, so the record would not have that one.
+#[test]
+fn a_program_that_may_be_run_and_not_read_is_an_unread_input() {
+    let root = std::env::temp_dir().canonicalize().unwrap().join(format!("at-unread-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut at = Places::new(&root, Rule::None);
+    let makes = CALLS.iter().find(|makes| makes.name == "execve").unwrap();
+    let mut gaps = |mode| run(&mut at, &[makes], vec![("p", File(ONE, mode))].leak(), "p").gaps;
+    let (read, unread, shut) = (gaps(0o755), gaps(0o111), gaps(0));
+    clear(&root);
+    fs::remove_dir(&root).unwrap();
+    let is_unread = |gaps: &[String]| gaps.iter().any(|gap| gap.starts_with("program: p: it may be run and not read"));
+    assert!(!is_unread(&read) && !is_unread(&shut), "{read:?} {shut:?}");
+    assert!(is_unread(&unread), "{unread:?}");
 }
 
 /// Each call after another look at the same path: what was asked by then must not stand for what this call asks. By default those of
@@ -770,10 +888,10 @@ fn no_record_of_a_call_holds_where_the_call_gives_something_else() {
 fn no_record_of_a_call_after_a_look_holds_where_the_call_gives_something_else() {
     let of_name = |name: &&str| CALLS.iter().find(|makes| makes.name == *name).unwrap();
     let both = |one| CALLS.iter().map(move |two| vec![one, two]);
-    let mut sums = goes_through(&BEFORE.iter().map(of_name).flat_map(both).collect::<Vec<_>>(), 47);
+    let mut sums = goes_through(&BEFORE.iter().map(of_name).flat_map(both).collect::<Vec<_>>(), 47, Rule::None);
     if part().is_none() {
         let found: Vec<_> = FOUND.iter().map(|names| names.iter().map(of_name).collect()).collect();
-        sums = sums.and(goes_through(&found, 1));
+        sums = sums.and(goes_through(&found, 1, Rule::None));
     }
     is_right("a look and a call", &sums);
 }
