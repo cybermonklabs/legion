@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "attestations.go",
         "legion.go",
+        "notices.go",
         "role_failures.go",
         "role_holders.go",
         "task_take.go",
@@ -13,9 +14,11 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",

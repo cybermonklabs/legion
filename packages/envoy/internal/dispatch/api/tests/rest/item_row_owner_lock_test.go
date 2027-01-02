@@ -43,7 +43,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
 		file:     "internal/dispatch/api/core/conversationkit/comment_create.go",
-		function: "WriteComment",
+		function: "StoreComment",
 		ready:    readyCommentCreate,
 	},
 	{

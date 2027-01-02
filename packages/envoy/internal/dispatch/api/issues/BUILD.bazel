@@ -91,6 +91,7 @@ go_library(
         "node_changed.go",
         "node_state.go",
         "notice_comments.go",
+        "notice_operations.go",
         "owner.go",
         "parent_approval.go",
         "parent_status_reopen_authority.go",
