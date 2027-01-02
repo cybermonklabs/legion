@@ -14,6 +14,9 @@ import (
 func OutsideServiceList(services core.ServiceList, refuses core.CallerRefusal) core.CallerRefusal {
 	return func(s *core.Server, r *http.Request, actor model.Actor, human bool) bool {
 		subject, proved := core.ServiceSubjectOf(actor)
+		if proved && core.IsInternalPrivacyAcknowledgement(r.Context()) {
+			return false
+		}
 		return !proved || !s.ServiceSubjectLists()[services].Names(subject) || refuses != nil && refuses(s, r, actor, human)
 	}
 }
