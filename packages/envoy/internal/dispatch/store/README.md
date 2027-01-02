@@ -489,8 +489,9 @@ A step can still end an automatic one in two moments, and a later poll then sees
 
 After 30 minutes in which a process has left one index to them, a WARNING line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
-Run a `VACUUM` of `search_items` by hand as `VACUUM (PARALLEL 0) public.search_items`.
-Without `PARALLEL 0` it starts parallel workers, and pg_textsearch 1.5.1 then keeps the segments whose rows are all dead, so a bm25 index goes on growing.
+Run a `VACUUM` of `search_items` by hand as `PGOPTIONS='-c statement_timeout=0' psql -c 'vacuum (parallel 0) public.search_items'`.
+It can take minutes, and the limit of the server's login for one statement would end it after 30 seconds.
+Where a session sets `max_parallel_maintenance_workers` above 0, a `VACUUM` without `PARALLEL 0` starts parallel workers, and pg_textsearch 1.5.1 then keeps the segments whose rows are all dead, so a bm25 index goes on growing.
 An automatic `VACUUM` starts no parallel workers.
 The table sets `vacuum_index_cleanup = on`, because by default a `VACUUM` skips the indexes where dead rows stand on fewer than 2% of the table's pages.
 
