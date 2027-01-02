@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  constants,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -65,6 +66,8 @@ class Project {
 
   /** Arguments for `bun test` beside the number of workers. */
   flags: string[] = [];
+  /** A program and its arguments that start the engine. */
+  around: string[] = [];
 
   constructor(
     files: Record<string, string>,
@@ -106,6 +109,7 @@ class Project {
     ];
     const { stdout, stderr, exitCode } = Bun.spawnSync(
       [
+        ...this.around,
         engine!,
         what,
         "--store",
@@ -634,6 +638,36 @@ test("the slowest file is the second of its worker and tests stay shuffled where
     project.remove();
   }
 }, 90_000);
+
+test("the engine can still write to the pipe that the plug-in wrote to", () => {
+  const project = new Project(PROJECT);
+  // Where a pipe doesn't block, a full one refuses the engine's lines, and the engine ends there.
+  project.around = ["sh", "-c", '{ "$@" 2>&1; cat /proc/self/fdinfo/1; } | cat', "sh"];
+  const { said, ran } = project.run();
+  const [, flags] = /^flags:\s+(\d+)$/m.exec(said)!;
+  expect({ ran, isBlocking: !(Number.parseInt(flags!, 8) & constants.O_NONBLOCK) }).toEqual({
+    ran: ALL,
+    isBlocking: true,
+  });
+  project.remove();
+});
+
+test("the arguments of `bun test` stand after `--`, which Bun takes away where it is the first argument", () => {
+  const project = new Project(PROJECT);
+  const isRefused = (...given: string[]) =>
+    Bun.spawnSync(["bun", join(import.meta.dir, "bun-test-plugin.ts"), ...given], {
+      cwd: project.root,
+    })
+      .stderr.toString()
+      .startsWith("usage:");
+  expect({
+    first: isRefused("--", "app/test"),
+    later: isRefused("--in", "app", "--", "test"),
+    missing: isRefused("--in", "app", "test"),
+    misspelt: isRefused("--im", "app", "--", "test"),
+  }).toEqual({ first: false, later: false, missing: true, misspelt: true });
+  project.remove();
+});
 
 test("an error outside of every test fails its file, and no other", () => {
   const project = new Project({

@@ -137,7 +137,9 @@ function take(name: string): string | null {
 }
 const IN = resolve(ROOT, take("--in") ?? ".");
 const MEMORY = take("--memory");
-if (args.length && args.shift() !== "--") {
+// Bun takes a `--` away that is the first argument.
+const isFirst = args.length === process.argv.length - 2 && !args.includes("--");
+if (args.length && !isFirst && args.shift() !== "--") {
   console.error(
     "usage: bun bun-test-plugin.ts [--in <directory>] [--memory <directory>] -- [<argument of bun test>...]"
   );
@@ -376,18 +378,19 @@ async function say(output: ReadableStream<Uint8Array>): Promise<Set<string>> {
       if (line.endsWith(":") && TEST_FILE.test(line.slice(0, -1))) file = line.slice(0, -1);
       else if (line.startsWith("# Unhandled error between tests")) erred.add(file);
     }
-    process.stderr.write(lines.replace(mark, ""));
+    // `process.stderr.write` would leave the pipe such that it refuses the engine's lines while it is full.
+    console.error(lines.replace(mark, ""));
   };
   const mark = new RegExp(`${MARKS_GLOBAL}\\[\\d+\\]\\[\\d+\\]=1[;,]|${PLACES_GLOBAL}(?=\\()`, "g");
   const text = new TextDecoder();
   let rest = "";
   for await (const bytes of output) {
     rest += text.decode(bytes, { stream: true });
-    const end = rest.lastIndexOf("\n") + 1;
-    if (end) write(rest.slice(0, end));
-    rest = rest.slice(end);
+    const end = rest.lastIndexOf("\n");
+    if (end >= 0) write(rest.slice(0, end));
+    rest = rest.slice(end + 1);
   }
-  write(rest);
+  if (rest) write(rest);
   return erred;
 }
 
