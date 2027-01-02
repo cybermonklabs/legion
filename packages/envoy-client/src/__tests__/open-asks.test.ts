@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type AskMembers, askListAnswer, askListResponse } from "../../test/ask-answers";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
@@ -64,11 +65,14 @@ function pageAfter(asks: readonly AskRow[], url: URL): Response {
   const page = rest.slice(0, Number(url.searchParams.get("limit")));
   const following = new URL(url);
   following.searchParams.set("page_token", page.at(-1)?.id ?? "");
-  return Response.json({
-    ...askListAnswer(page, { searchParams: new URLSearchParams({ limit: "200" }) }, AS_OF),
-    total: asks.length,
-    next: page.length < rest.length ? following.pathname + following.search : null,
-  });
+  return Response.json(
+    {
+      ...askListAnswer(page, { searchParams: new URLSearchParams({ limit: "200" }) }, AS_OF),
+      total: asks.length,
+      next: page.length < rest.length ? following.pathname + following.search : null,
+    },
+    { headers: { [DISPATCH_AS_OF_HEADER]: AS_OF } }
+  );
 }
 
 const ASKED = { project: "CORE", state: "open", sort: "created_at", limit: "200" };
@@ -197,6 +201,21 @@ test("each ask links to its page and names its owner, on an issue and on a proje
       "- 2d 23h · OPS / Runbook · asked of nobody · Question 2? · https://dispatch.example/projects/OPS/documents/runbook?ask=ask-0002",
     ].join("\n")
   );
+});
+
+test("each page of a past time is read at that time, by offset and by the next page", async () => {
+  const at = { ...ASKED, as_of: AS_OF };
+  for (const [answer, second] of [
+    [(url: URL) => askListResponse(rows(1, 236), url, AS_OF), { ...at, offset: "199" }],
+    [(url: URL) => pageAfter(rows(1, 236), url), { ...at, page_token: "ask-0200" }],
+  ] as const) {
+    const { client, queries } = dispatchOf(answer);
+
+    const { count } = await client.openAsksForProject("CORE", { asOf: AS_OF });
+
+    expect(count).toBe(236);
+    expect(queries()).toEqual([at, second]);
+  }
 });
 
 test("a past time says which person and which question it does not know, and names no member that is not printed", async () => {
