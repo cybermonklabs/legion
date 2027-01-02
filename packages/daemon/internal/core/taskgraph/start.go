@@ -31,7 +31,7 @@ const (
 	MessageOfOtherLaunch
 	// MessageRelaunch is the daemon's own sentence about what a relaunch ended.
 	MessageRelaunch
-	// MessageImported is the undelivered task that an earlier release queued for this attempt.
+	// MessageImported is the task that an earlier release queued for this attempt, without a confirmed turn.
 	MessageImported
 	// MessageOther belongs to no launch.
 	MessageOther
@@ -159,13 +159,14 @@ type StartFacts struct {
 	// Left is what has to be settled first. The facts below are read after that.
 	Left StartLeft
 
-	Launch      StartLaunch
-	Worker      StartWorker
-	Dispatch    DispatchLaunch
-	Message     Message
-	Predecessor Predecessor
-	Place       Place
-	Fit         SessionFit
+	Launch       StartLaunch
+	Worker       StartWorker
+	Dispatch     DispatchLaunch
+	Message      Message
+	Predecessor  Predecessor
+	Place        Place
+	Fit          SessionFit
+	ImportedTurn bool
 
 	// Unbound says that no commit or pull request can be named for the task.
 	Unbound bool
@@ -378,12 +379,13 @@ func NextStart(f StartFacts) StartStep {
 }
 
 // inTurn is the step for a worker in its turn. A worker that reads its tasks by command takes a launch of its own
-// issue that is bound to nothing yet as a free worker does, where its process and its session can stay as they
-// are. Every other step waits for the end of the turn.
+// issue as a free worker does, where its process and its session can stay as they are. That launch is bound to
+// nothing yet, or the worker's process was started for it. Every other step waits for the end of the turn.
 func inTurn(f StartFacts) StartStep {
 	l := f.Launch
-	unbound := l.Session == "" && l.Generation == 0 && !l.Process && !l.Prepared
-	if f.Worker.Process == ProcessRuns && f.RunsByCommand && !f.Outside && f.Message == MessageNone && unbound {
+	unbound := l.Generation == 0 && !l.Process && !l.Prepared
+	mayAttach := f.RunsByCommand && f.Message == MessageNone || f.ImportedTurn && f.Message == MessageImported
+	if f.Worker.Process == ProcessRuns && !f.Outside && mayAttach && l.Session == "" && (unbound || f.Worker.OwnsLaunch) {
 		f.Worker.State = WorkerFree
 		step := NextStart(f)
 		switch {
@@ -510,6 +512,9 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	}
 	restart := free && !f.Outside && replace == "" && unbound && f.NeedsNewProcess
 	attach := free && replace == "" && !restart && w.Session != ""
+	if f.ImportedTurn && !attach {
+		return waits
+	}
 	if f.Outside && !attach && (l.Generation != 0 || runs) {
 		return waits
 	}

@@ -698,7 +698,7 @@ func newImportedStartOn(t *testing.T, task dispatch.WorkflowTask, change func(*d
 	t.Helper()
 	role := claim.Role(task.Role)
 	p := &importedStart{pacedLaunchRig: newPacedLaunchRig(t, task, change), worker: mustClaimToken(t, custodyTestIssue, role)}
-	p.sup.deps.TaskSessionOwed = p.st.TaskSessionOwed
+	p.sup.deps.TaskSessionOwed, p.sup.deps.ImportedTaskPending = p.st.TaskSessionOwed, p.st.HoldsImportedTaskDelivery
 	recordImportedQueuedStart(t, p.st, p.worker, role, p.dispatch.snapshot.Attempts[0].TeamRun)
 	p.queued = supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Build it as the earlier release asked.", Role: role,
 		Generation: 1, Entry: 7, PlanTask: task.ID, QueuedAt: time.Now().UTC().Add(-time.Minute)}

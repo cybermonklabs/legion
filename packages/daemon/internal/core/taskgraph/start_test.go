@@ -105,6 +105,14 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a live process is confirmed by its key", keyed(func(*StartFacts) {}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
 		{"a live process waits until its key is registered", keyed(func(f *StartFacts) { f.Worker.KeyRegistered = false }), StartStep{Do: StartWaits, Missing: MissingKey}},
 		{"a worker in its turn is given its next task by its key", keyed(func(f *StartFacts) { f.Worker.State = WorkerInTurn }), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
+		{"a worker in its first turn is given the task that its process was started for", keyed(func(f *StartFacts) {
+			f.Worker.State, f.Worker.OwnsLaunch = WorkerInTurn, true
+			f.Launch.Generation, f.Launch.Process, f.Launch.Prepared = 3, true, true
+		}), StartStep{Do: ConfirmLaunch, Way: AttachProcess, ByCommand: true, Keyed: true}},
+		{"a worker in its turn is not given the task of another process", keyed(func(f *StartFacts) {
+			f.Worker.State = WorkerInTurn
+			f.Launch.Generation, f.Launch.Process, f.Launch.Prepared = 3, true, true
+		}), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"a worker in its turn without a registered key is given no task", keyed(func(f *StartFacts) { f.Worker.State, f.Worker.KeyRegistered = WorkerInTurn, false }), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"a launch bound to a key waits for that key", keyed(func(f *StartFacts) {
 			f.RunsWithKey, f.Worker.KeyRegistered, f.Dispatch = false, false, DispatchLaunch{Session: "kept", ReportRoute: true, KeyBound: true}
@@ -155,6 +163,19 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 	t.Parallel()
 	given := StartFacts{Left: StartLeft{Settled: true}, RunsByCommand: true, Launch: StartLaunch{Number: 1}, Place: PlaceMatches, Confirmed: true,
 		Worker: StartWorker{State: WorkerInTurn, Process: ProcessRuns, Session: "kept"}, Fit: SessionFit{Read: true}}
+	retained := given
+	retained.RunsByCommand, retained.Message = false, MessageImported
+	if step := NextStart(retained); step.Do != StartWaits || step.Missing != MissingTurnEnd {
+		t.Fatalf("an unproved turn must wait without taking the retained delivery: %+v", step)
+	}
+	retained.ImportedTurn = true
+	if step := NextStart(retained); step.Do != AttachProcess || !step.Adopt {
+		t.Fatalf("the original turn must bind to its own delivery, without starting a process: %+v", step)
+	}
+	retained.Place = PlaceDiffers
+	if step := NextStart(retained); step.Do != StartWaits || step.Missing != MissingTurnEnd {
+		t.Fatalf("a proven turn does not authorize binding a different workspace: %+v", step)
+	}
 	changes := []func(*StartFacts){
 		func(f *StartFacts) { f.Outside = true },
 		func(f *StartFacts) { f.RunsByCommand = false },
@@ -241,12 +262,15 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		knownBySession := f.Dispatch.ReportRoute && f.Dispatch.Session == f.Worker.Session
 		byKey := f.Dispatch.KeyBound || f.RunsWithKey && !knownBySession
 		rightKey := step.Keyed == byKey && (!byKey || f.Worker.KeyRegistered)
-		// A session that Dispatch already bound to the launch was found to fit before it was bound.
-		fits := f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" && f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound
+		own := f.Launch.Session == "" && f.Worker.OwnsLaunch
+		// A session that Dispatch already bound to the launch was found to fit before it was bound, and a process that
+		// was started for the launch fits it.
+		fits := f.Dispatch.Session == f.Worker.Session || f.Dispatch.Session == "" &&
+			(own && f.Launch.Generation != 0 || f.Fit.Mismatch == "" && !f.NeedsNewProcess && !f.Worker.InPodRound)
 		switch {
 		case step == startWaits(MissingTurnEnd), slices.Contains([]StartAction{ReadPlace, ReadImportedPull, ReadSessionFit}, step.Do):
 		case step.Do == DropMessage && f.Message == MessageRelaunch:
-		case attaches && unbound && fits && rightKey && f.RunsByCommand && f.Worker.Process == ProcessRuns && f.Message == MessageNone && f.Place == PlaceMatches &&
+		case attaches && (unbound || own) && fits && rightKey && f.RunsByCommand && f.Worker.Process == ProcessRuns && f.Message == MessageNone && f.Place == PlaceMatches &&
 			!f.Outside:
 		default:
 			t.Errorf("NextStart(%+v) = %+v for a worker in its turn", f, step)

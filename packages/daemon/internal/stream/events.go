@@ -25,6 +25,7 @@ type Hello struct {
 type TurnStart struct {
 	Claim      claim.Token
 	DeliveryID string
+	Generation uint64
 }
 
 type TurnEnd struct {

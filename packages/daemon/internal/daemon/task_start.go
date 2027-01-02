@@ -213,10 +213,7 @@ func (s *taskStart) serving() supervise.Claim {
 }
 
 func (s *taskStart) holdsQueued() bool {
-	p := s.c.Pending
-	return p != nil && p.TaskLaunch == nil && p.ID == s.queued.ID && string(s.c.Token) == s.queued.Claim &&
-		s.c.Issue == s.issue && int64(p.Generation) == s.queued.Generation &&
-		cmp.Or(p.Entry, p.PhaseAssignmentEntry) == cmp.Or(s.queued.Entry, s.queued.PhaseAssignmentEntry)
+	return s.c.Issue == s.issue && s.queued.MatchesPending(s.c)
 }
 
 func (s *taskStart) readDispatchLaunch() {
@@ -253,6 +250,7 @@ func (s *taskStart) readWorker() {
 	f.StartsByCommand = supervise.TaskByCommand(serving, s.way.program != "", false)
 	f.StartsWithKey = registers && f.StartsByCommand && s.podRuntime
 	f.StartsForMessage = configuredByCommand(s.w.agentProgramOf, c)
+	f.ImportedTurn = s.holdsQueued() && c.Pending.ConfirmedIn(c.Generation)
 	f.NeedsNewProcess = s.needsNewProcess()
 	switch p := c.Pending; {
 	case p == nil:
@@ -296,6 +294,9 @@ func startWorkerState(state supervise.ClaimState) taskgraph.WorkerState {
 
 // needsNewProcess says that only the start of a process checks out the commit that the task works on.
 func (s *taskStart) needsNewProcess() bool {
+	if s.facts.ImportedTurn {
+		return false
+	}
 	d := s.attempt.Definition
 	producer := len(d.Attests) != 0 && report.IsProducerTask(d.Role, cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType, d.Type), nil)
 	return s.binding.PullRequest > 0 && (taskUsesReviewRange(d) || s.renamePossible) || s.binding.Revision != "" && producer
@@ -316,7 +317,7 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 		}
 		switch {
 		case s.expected.Workspace != "worktree":
-			matches = live == ""
+			matches = s.issuePlaceMatches(live)
 		case s.sandboxWorktree != nil:
 			matches = live == *s.sandboxWorktree
 		default:
@@ -338,6 +339,12 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 		s.facts.Place = taskgraph.PlaceMatches
 	}
 	return nil
+}
+
+func (s *taskStart) issuePlaceMatches(live string) bool {
+	agent := taskLaunchSpec{Definition: taskLaunchDefinition(s.snapshot, s.attempt), Placement: s.expected,
+		Outside: s.issue != s.snapshot.Issue, Worker: s.c.Token}
+	return live == "" || agent.mergeCopyAgent() && live == agent.mergeCopy(s.issue)
 }
 
 func (s *taskStart) readSandboxWorktree(ctx context.Context) (err error) {
@@ -726,21 +733,22 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 	}
 	delivery = supervise.RequestDeliver{Claim: s.c.Token, ID: launch.BindingID, Task: text, PlanTask: s.slot.Key,
 		TaskLaunch: &s.launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
-	if step.ByCommand && s.facts.Message == taskgraph.MessageImported {
-		if err := s.m.AdoptQueuedTaskDelivery(ctx, s.queued.ID, delivery, true); err != nil {
-			return delivery, false, err
-		}
-		s.c = s.m.View().Claim
+	if s.queued.OutboxRow != 0 {
+		delivery.ID = s.queued.ID
 	}
 	return delivery, true, nil
 }
 
 // adopt makes the message that the worker holds the message of this launch.
 func (s *taskStart) adopt(ctx context.Context, step taskgraph.StartStep, delivery supervise.RequestDeliver) (adopted bool, err error) {
-	if !step.Adopt || s.c.Pending == nil || step.ByCommand && s.facts.Message == taskgraph.MessageImported {
+	if !step.Adopt || s.c.Pending == nil {
 		return false, nil
 	}
-	return true, s.m.AdoptQueuedTaskDelivery(ctx, s.c.Pending.ID, delivery, false)
+	var generation uint64
+	if s.facts.Message == taskgraph.MessageImported {
+		generation = s.c.Generation
+	}
+	return !step.ByCommand, s.m.AdoptQueuedTaskDelivery(ctx, s.c.Pending.ID, delivery, step.ByCommand, generation)
 }
 
 // attach gives the task to the live session.
@@ -825,8 +833,10 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 			return true, err
 		}
 	}
-	if _, err := s.adopt(ctx, step, delivery); err != nil {
-		return true, err
+	if s.facts.Message != taskgraph.MessageImported {
+		if _, err := s.adopt(ctx, step, delivery); err != nil {
+			return true, err
+		}
 	}
 	p := s.confirmed.Placement
 	s.binding.Repository, s.binding.Revision, s.binding.PullRequest = p.Repository, p.Revision, p.PullRequest
@@ -914,7 +924,7 @@ func (s *taskStart) launchSpec(ctx context.Context, step taskgraph.StartStep) (t
 		return spec, err
 	}
 	spec.ConfirmedReviewBase, spec.ReviewComparison = &s.confirmed.ReviewBase, s.confirmed.ReviewComparison
-	spec.SandboxWorktree = s.sandboxWorktree
+	spec.SandboxWorktree, spec.Worker = s.sandboxWorktree, s.c.Token
 	if (s.tmux != nil || s.podWorktrees) && spec.usesTaskWorktree() && spec.Placement.Revision == "" && spec.ImportedWorktree == "" {
 		return spec, fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", s.slot.Key)
 	}

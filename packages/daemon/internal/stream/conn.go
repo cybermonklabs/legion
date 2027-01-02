@@ -639,7 +639,7 @@ func (c *Conn) logNotAFrame(line []byte, err error) {
 func (c *Conn) dispatch(frame shimwire.Frame) {
 	switch frame := frame.(type) {
 	case shimwire.AgentStart:
-		c.events.push(TurnStart{Claim: c.claim, DeliveryID: paneuser.CutText(frame.DeliveryID)})
+		c.events.push(TurnStart{Claim: c.claim, DeliveryID: paneuser.CutText(frame.DeliveryID), Generation: c.generation})
 	case shimwire.AgentEnd:
 		c.mu.Lock()
 		c.acked = nil

@@ -558,7 +558,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 		case shimwire.WorkspaceWork:
 			go m.readWorkspace(ctx, writer, command)
 			continue
-		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
+		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact, shimwire.LauncherTaskWaits:
 			go m.controllerOrder(ctx, writer, command)
 			continue
 		case shimwire.LauncherAdmission:
