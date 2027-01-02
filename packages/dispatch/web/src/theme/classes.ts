@@ -173,7 +173,6 @@ export const CARD_HOVER_ACCENT = THEME_COLORS["accent-soft"];
 export const CONTROL_HOVER_ACCENT = THEME_COLORS.accent;
 
 export const borderStrongHover = "hover:border-line-strong";
-export const focusBorder = "focus:border-focus";
 export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
 export const focusWithinRing = "focus-within:ring-focus";
