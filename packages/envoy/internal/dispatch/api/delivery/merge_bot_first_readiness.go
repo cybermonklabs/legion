@@ -198,7 +198,7 @@ func (s *Server) getMergeBotState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if answer.ActiveStagings, err = mergeBotStagingRows(ctx, pool, s.Deps.MergeBot, stagings, nil, viewer, repo); err != nil {
+	if answer.ActiveStagings, err = mergeBotStagingRows(ctx, pool, s.Deps.MergeBot, stagings, nil, mergeBotStagingMembers(stagings), viewer, repo); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

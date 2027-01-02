@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -530,6 +531,35 @@ func TestTheShadowReportNeedsAnIdentityAndIsNoV1Route(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	query := "?repo=" + shadowRepo + "&day=2026-12-06"
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+}
+
+// TestTheShadowReportForTheCommandRefusesEachFaultByItsOwnCode reads the address of the dispatch
+// command, where Huma reads the request: a request without a repository is a fault of its form there, and
+// a repository or a day that is none has the code of before.
+func TestTheShadowReportForTheCommandRefusesEachFaultByItsOwnCode(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{MergeWindowRepos: []string{shadowRepo}, Register: apptest.RegisterModules})
+	withoutRecords, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NoMergeBot: true, Register: apptest.RegisterModules})
+	today := time.Now().UTC().Format(time.DateOnly)
+	for _, refused := range []struct {
+		handler            http.Handler
+		login, query, code string
+		status             int
+	}{
+		{handler, "", "repo=" + shadowRepo + "&day=" + today, "NO_IDENTITY", http.StatusUnauthorized},
+		{handler, "alice", "repo=acme&day=" + today, "INVALID_REPOSITORY", http.StatusBadRequest},
+		{handler, "alice", "repo=" + shadowRepo + "&day=yesterday", "INVALID_QUERY", http.StatusBadRequest},
+		{handler, "alice", "repo=another/repo&day=" + today, "NOT_FOUND", http.StatusNotFound},
+		{handler, "alice", "repo=" + shadowRepo + "&day=2020-01-01", "MERGE_BOT_DAY_NOT_KEPT", http.StatusGone},
+		{handler, "alice", "repo=" + shadowRepo + "&day=" + today, "GITHUB_APP_UNCONFIGURED", http.StatusServiceUnavailable},
+		{withoutRecords, "alice", "repo=" + shadowRepo + "&day=" + today, "FEATURE_OFF", http.StatusNotFound},
+		{handler, "alice", "day=" + today, "INVALID_INPUT", http.StatusBadRequest},
+		{handler, "alice", "repo=" + shadowRepo + "&day=" + today + "&nope=1", "QUERY_KEY_UNKNOWN", http.StatusBadRequest},
+	} {
+		t.Run(refused.login+"?"+refused.query, func(t *testing.T) {
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, refused.handler, http.MethodGet, "/api/internal/merge-bot/shadow?"+refused.query, nil, refused.login), refused.status, refused.code)
+		})
+	}
 }
 
 func TestTheShadowReportIncludesEarlierEntriesInACumulativeMergeGroup(t *testing.T) {

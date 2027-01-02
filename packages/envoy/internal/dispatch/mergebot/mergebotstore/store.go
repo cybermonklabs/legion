@@ -19,6 +19,7 @@ import (
 )
 
 type Store struct {
+	Reader
 	pool   *store.Pool
 	broker *events.Broker
 
@@ -29,7 +30,14 @@ var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
 
-func New(pool *store.Pool) *Store { return &Store{pool: pool, broker: events.NewBroker()} }
+func New(pool *store.Pool) *Store {
+	return &Store{Reader: On(pool), pool: pool, broker: events.NewBroker()}
+}
+
+// Reader reads the merge bot's records on one connection, such as the snapshot of a request.
+type Reader struct{ q store.Queryer }
+
+func On(q store.Queryer) Reader { return Reader{q: q} }
 
 func (s *Store) WithEvents(broker *events.Broker) *Store {
 	if broker == nil {
@@ -340,9 +348,9 @@ func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time, 
 		mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue)
 }
 
-func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error) {
+func (s Reader) DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error) {
 	start, end := dayBounds(day)
-	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
+	rows, err := s.q.Query(ctx, `select `+groupColumns+` from merge_bot_groups
 		where repo = $1 and pass_at >= $2 and pass_at < $3 order by judgement, pass_at, id`, repo, start, end)
 	if err != nil {
 		return nil, err
