@@ -781,7 +781,10 @@ func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 	if err := os.WriteFile(account, []byte(edgeAccountToken), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const machineID = "refusals-broker-required"
+	const (
+		machineID = "refusals-broker-required"
+		install   = "install example-plugin 2.0.0 or later"
+	)
 	cmd := exec.Command(binary)
 	cmd.Env = []string{
 		"ENVOY_MACHINE_ID=" + machineID,
@@ -790,6 +793,7 @@ func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 		EnvBrokerURL + "=" + ciphertokentest.NewStubBroker(t).Server.URL,
 		EnvBrokerAccountTokenFile + "=" + account,
 		EnvPublicURL + "=" + listenerBrokerOrigin,
+		registrationInstallEnvVar + "=" + install,
 	}
 	cmd.ExtraFiles = []*os.File{socket}
 	listener := cmdtest.Start(t, "the listener "+machineID, cmd)
@@ -807,9 +811,9 @@ func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 	rows.row(t, refusal.BrokerTokenRequired, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_no_broker_token"
 		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"))
-		requireAnswer(t, "a registration with no credential", status, body, http.StatusUnauthorized, "unauthorized")
+		requireAnswer(t, "a registration with no credential", status, body, http.StatusUnauthorized, "unauthorized: "+install)
 		status, body = postRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"), bearer(listenerTestToken))
-		requireAnswer(t, "a registration on a bearer the listener does not take", status, body, http.StatusUnauthorized, "unauthorized")
+		requireAnswer(t, "a registration on a bearer the listener does not take", status, body, http.StatusUnauthorized, "unauthorized: "+install)
 		return map[refusal.Cause]int{refusal.BrokerTokenRequired: 2}
 	})
 }
