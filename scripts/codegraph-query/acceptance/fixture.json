@@ -1,0 +1,31 @@
+{
+  "repo": "github.com/cybermonklabs/legion",
+  "symbol": "QueueAppendWithLogins",
+  "definedIn": "packages/envoy/internal/dispatch/events/broker.go",
+  "why": "Broker.QueueAppendWithLogins has five call sites on main (api/core/write_queue.go, asks/event.go twice, events/broker.go, events/typed_payload_test.go). Pull request 22166 changes its body and rewrites two of its callers, so node and callers differ between main and that pull request's head.",
+  "commands": [
+    {
+      "name": "search",
+      "tool": {
+        "action": "search",
+        "query": "QueueAppendWithLogins",
+        "limit": 10
+      },
+      "argv": ["query", "QueueAppendWithLogins", "--limit", "10"]
+    },
+    {
+      "name": "callers",
+      "tool": {
+        "action": "callers",
+        "symbol": "QueueAppendWithLogins",
+        "limit": 50
+      },
+      "argv": ["callers", "QueueAppendWithLogins", "--limit", "50"]
+    },
+    {
+      "name": "node",
+      "tool": { "action": "node", "symbol": "QueueAppendWithLogins" },
+      "argv": ["node", "QueueAppendWithLogins"]
+    }
+  ]
+}

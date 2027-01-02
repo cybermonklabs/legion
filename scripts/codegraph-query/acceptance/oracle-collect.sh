@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Collects one oracle Job that oracle-job.sh created: waits for its terminal condition on the
+# manager, saves each worker pod's log, downloads each pod's results.tgz from the build I/O bucket,
+# checks it against the SHA-256 that the pod's log printed, unpacks it, and, with --delete, deletes
+# the Job by name with its UID as a precondition.
+#
+# Usage: oracle-collect.sh --receipts <dir from oracle-job.sh> --dest <new dir> [--delete]
+# The oracle answers end up in <dest>/oracle (result.json, commit, <name>.stdout ...).
+set -euo pipefail
+
+receipts='' dest='' delete=false worker=${ORACLE_WORKER_CONTEXT:-theorem-us-central1}
+while (($#)); do
+  case $1 in
+    --receipts) receipts=${2:?}; shift 2 ;;
+    --dest) dest=${2:?}; shift 2 ;;
+    --delete) delete=true; shift ;;
+    *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+[[ -f $receipts/receipt.env && -n $dest ]] || { echo 'usage: oracle-collect.sh --receipts <dir> --dest <new dir> [--delete]' >&2; exit 2; }
+JOB='' UID_='' RUN='' COMMIT='' BUCKET='' CONTEXT='' NAMESPACE=''
+while IFS='=' read -r key value; do
+  case $key in
+    JOB) JOB=$value ;; UID) UID_=$value ;; RUN) RUN=$value ;; COMMIT) COMMIT=$value ;;
+    BUCKET) BUCKET=$value ;; CONTEXT) CONTEXT=$value ;; NAMESPACE) NAMESPACE=$value ;;
+  esac
+done <"$receipts/receipt.env"
+[[ -n $JOB && -n $UID_ && -n $RUN && $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "receipt.env is incomplete" >&2; exit 2; }
+mkdir -- "$dest"
+manager() { kubectl --context "$CONTEXT" -n "$NAMESPACE" "$@"; }
+
+terminal=''
+while [[ -z $terminal ]]; do
+  manager get job "$JOB" -o json >"$dest/job.json" || { printf 'UNKNOWN: cannot read Job %s\n' "$JOB" >&2; exit 2; }
+  [[ $(jq -r .metadata.uid "$dest/job.json") == "$UID_" ]] || { printf 'UNKNOWN: Job %s is not UID %s\n' "$JOB" "$UID_" >&2; exit 2; }
+  terminal=$(jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | .type][0] // empty' "$dest/job.json")
+  [[ -n $terminal ]] || sleep 60
+done
+printf '%s Job %s: %s\n' "$(date -u +%FT%TZ)" "$JOB" "$terminal"
+
+kubectl --context "$worker" -n "$NAMESPACE" get pods -l "job-name=$JOB" -o json >"$dest/pods.json" || echo '{"items":[]}' >"$dest/pods.json"
+mapfile -t pods < <(jq -r '.items[].metadata.name' "$dest/pods.json")
+for pod in "${pods[@]}"; do
+  kubectl --context "$worker" -n "$NAMESPACE" logs "$pod" >"$dest/$pod.log" 2>"$dest/$pod.log-error" ||
+    printf 'note: no log read for %s (%s)\n' "$pod" "$(head -c 200 "$dest/$pod.log-error")"
+done
+
+mapfile -t objects < <(gcloud storage ls "gs://$BUCKET/out/infra/$RUN/**" 2>/dev/null | grep '/results\.tgz$' || true)
+if ((${#objects[@]} == 0)); then
+  mapfile -t objects < <(cat "$dest"/*.log 2>/dev/null | sed -n 's/^oracle-result=\(gs:[^ ]*\) .*/\1/p')
+fi
+((${#objects[@]} > 0)) || { printf 'UNKNOWN: no results.tgz under gs://%s/out/infra/%s/ and none named in a pod log\n' "$BUCKET" "$RUN" >&2; exit 2; }
+
+good=''
+for object in "${objects[@]}"; do
+  pod=$(basename "$(dirname "$object")")
+  mkdir -p "$dest/pods/$pod"
+  gcloud storage cp --quiet "$object" "$dest/pods/$pod/results.tgz"
+  gcloud storage objects describe "$object" --format='value(generation)' >"$dest/pods/$pod/generation" || true
+  digest=$(sha256sum "$dest/pods/$pod/results.tgz" | cut -d' ' -f1)
+  logged=$(sed -n "s|^oracle-result=$object sha256 \([0-9a-f]*\) .*|\1|p" "$dest/$pod.log" 2>/dev/null || true)
+  if [[ -n $logged && $logged != "$digest" ]]; then
+    printf 'refused: %s has SHA-256 %s; its pod logged %s\n' "$object" "$digest" "$logged" >&2
+    continue
+  fi
+  printf '%s generation %s sha256 %s (pod log: %s)\n' "$object" "$(cat "$dest/pods/$pod/generation")" "$digest" "${logged:-not read}"
+  tar -xzf "$dest/pods/$pod/results.tgz" -C "$dest/pods/$pod"
+  if grep -qx 'oracle-exit=0' "$dest/pods/$pod/job.log" && [[ -f $dest/pods/$pod/oracle/result.json ]] &&
+    [[ $(cat "$dest/pods/$pod/oracle/commit") == "$COMMIT" ]]; then
+    good=$pod
+  fi
+done
+[[ -n $good ]] || { printf 'FAILED: no pod of %s finished with oracle-exit=0 and a result for %s\n' "$JOB" "$COMMIT" >&2; exit 1; }
+cp -a "$dest/pods/$good/oracle" "$dest/oracle"
+jq -c '{commit, engine: .engine.version, node: .engine.node, libSha256: .engine.libSha256, timings, stability,
+  commands: [.commands[] | {name, exitCode, stdoutBytes, stdoutSha256, stdoutNamesTreePath, repeatEqual, ms}]}' "$dest/oracle/result.json"
+
+if $delete; then
+  body=$(mktemp)
+  printf '{"kind":"DeleteOptions","apiVersion":"v1","propagationPolicy":"Background","preconditions":{"uid":"%s"}}' "$UID_" >"$body"
+  kubectl --context "$CONTEXT" delete --raw "/apis/batch/v1/namespaces/$NAMESPACE/jobs/$JOB" -f "$body"
+  rm -f -- "$body"
+  printf '\ndeleted Job %s (UID %s)\n' "$JOB" "$UID_"
+fi
