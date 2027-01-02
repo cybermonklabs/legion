@@ -299,14 +299,6 @@ _LINT = [
     "TestTestFilesOfTheLinkedPackagesStayShort",
 ]
 
-# keep
-_FORBIDIGO = [
-    ("linux", "linux", ""),
-    ("linux_testhooks", "linux", "testhooks"),
-    ("darwin", "darwin", ""),
-    ("darwin_testhooks", "darwin", "testhooks"),
-]
-
 go_test(
     name = "envoy_test",
     size = "small",  # keep
@@ -421,24 +413,71 @@ go_module_seed(
 )
 
 # keep
-[forbidigo_report(
-    name = "envoy_forbidigo_%s" % part,
-    srcs = [
-        "//:.golangci.yml",
-        "//:go_work",
-        "//packages/envoy:go_tree",
-    ],
-    build_tags = tags,
-    goos = goos,
-    seed = ":envoy_forbidigo_seed" if goos == "linux" else None,
-) for part, goos, tags in _FORBIDIGO]
+_FORBIDIGO_SRCS = [
+    "//:.golangci.yml",
+    "//:go_work",
+    "//packages/envoy:go_tree",
+]
 
 # keep
-[build_test(
-    name = "envoy_forbidigo_%s_test" % part,
+forbidigo_report(
+    name = "envoy_forbidigo_linux",
+    srcs = _FORBIDIGO_SRCS,
+    goos = "linux",
+    seed = ":envoy_forbidigo_seed",
+)
+
+# keep
+build_test(
+    name = "envoy_forbidigo_linux_test",
     size = "small",
-    targets = [":envoy_forbidigo_%s" % part],
-) for part, _, _ in _FORBIDIGO]
+    targets = [":envoy_forbidigo_linux"],
+)
+
+# keep
+forbidigo_report(
+    name = "envoy_forbidigo_linux_testhooks",
+    srcs = _FORBIDIGO_SRCS,
+    build_tags = "testhooks",
+    goos = "linux",
+    seed = ":envoy_forbidigo_seed",
+)
+
+# keep
+build_test(
+    name = "envoy_forbidigo_linux_testhooks_test",
+    size = "small",
+    targets = [":envoy_forbidigo_linux_testhooks"],
+)
+
+# keep
+forbidigo_report(
+    name = "envoy_forbidigo_darwin",
+    srcs = _FORBIDIGO_SRCS,
+    goos = "darwin",
+)
+
+# keep
+build_test(
+    name = "envoy_forbidigo_darwin_test",
+    size = "small",
+    targets = [":envoy_forbidigo_darwin"],
+)
+
+# keep
+forbidigo_report(
+    name = "envoy_forbidigo_darwin_testhooks",
+    srcs = _FORBIDIGO_SRCS,
+    build_tags = "testhooks",
+    goos = "darwin",
+)
+
+# keep
+build_test(
+    name = "envoy_forbidigo_darwin_testhooks_test",
+    size = "small",
+    targets = [":envoy_forbidigo_darwin_testhooks"],
+)
 
 # keep
 go_test_part(
