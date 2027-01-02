@@ -24,8 +24,8 @@ var ErrBroken = errors.New("the list of the sign-in service does not go on")
 
 // Start is where a Read begins: what its caller has stored, and the time of its own clock just before the
 // Read. The zero Position is that of a caller that has stored none. Seen are the stored positions of each Seen that
-// no Current and no CaughtUp has deleted. Broken says that the stop of a Broken or an Unknown is stored and that no
-// CaughtUp came after it, and Doubted that the one of a Doubted is.
+// no Current and no CaughtUp has deleted. Broken says that the stop of a Broken is stored and that no CaughtUp came after it,
+// and Doubted that the one of a Doubted is.
 type Start struct {
 	Position Position
 	Seen     []Position
@@ -392,6 +392,9 @@ func (t *turn) unknown(ctx context.Context, history string, before []Entry, earl
 	if fault != nil {
 		return t.fail(ctx, fault)
 	}
+	if t.doubted {
+		return fmt.Errorf("signinends: %w: it is in doubt until somebody has looked at the service: %w", ErrBroken, unsupported)
+	}
 	return fmt.Errorf("signinends: %w", unsupported)
 }
 
@@ -492,7 +495,11 @@ func (t *turn) whole(ctx context.Context) (Position, error) {
 			return Position{}, t.fail(ctx, fault)
 		}
 		if from == (Cursor{}) {
-			fault, err := t.see(ctx, page.Position)
+			var err error
+			fault := t.against(page.Position)
+			if fault == nil && !t.doubted {
+				fault, err = t.see(ctx, page.Position)
+			}
 			if err != nil {
 				return Position{}, err
 			}

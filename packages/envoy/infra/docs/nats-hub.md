@@ -939,7 +939,7 @@ The list does not count for one of these reasons, and the log says which:
 | --- | --- |
 | No broker has read the list yet, so `signin_list_positions` has no row of the source | once a broker has read the whole list and the service has confirmed it |
 | No confirmation for ten minutes, also because the list has an end of a kind that this release does not know | with the next confirmation, which for such a kind needs a release that knows it |
-| Entries are missing after the place that was applied last, or the service cannot go on from it | by itself: a broker reads the whole list, and the confirmation after that lets sessions in |
+| Entries are missing after the place that was applied last, or the service cannot go on from it | by itself: a broker reads the whole list, and the confirmation after that lets sessions in. Where the list also has an end of a kind that this release does not know, that needs a release that knows it |
 | The list is at a lower number than the service had signed before, has another entry at a number that it had signed, or has begun another history | only by somebody who looks at the service |
 | A signed reply contradicts itself, has one entry ID two times, or has what no database can store: an ID that is empty or has a zero byte, a record's ID of more than 2,048 bytes, or the ID of an entry or of the history of more than 1,024 bytes. No end of that reply is applied, but where its only fault is an entry with such a long ID, each other end is | only by somebody who looks at the service |
 

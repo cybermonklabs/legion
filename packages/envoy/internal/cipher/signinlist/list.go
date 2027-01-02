@@ -233,14 +233,14 @@ func (l *List) log(err error) {
 	l.voided = 0
 	var unknown *signinends.UnsupportedKindError
 	switch {
-	case errors.As(err, &unknown):
-		return
 	case errors.Is(err, signinends.ErrBroken):
 		if l.broken == "" {
 			l.metrics.breaks.Inc()
 			slog.Error(doubtedMessage, "error", err)
 			l.broken = err.Error()
 		}
+		return
+	case errors.As(err, &unknown):
 		return
 	}
 	switch failed := err != nil; {
