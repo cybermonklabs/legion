@@ -56,11 +56,6 @@ func PresentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 	return PresentSearchArguments(t, ctx, database, parameters, searchkit.SearchQueryArgumentsForTest(ctx, parameters))
 }
 
-func PresentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, vector []float32, identity string) []any {
-	t.Helper()
-	return PresentSearchArguments(t, ctx, database, parameters, searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, identity))
-}
-
 func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.ServerForTest, database *store.Store, parameters searchkit.SearchParameters, statement string, vector []float32, identity string) []any {
 	t.Helper()
 	arguments := PresentSearchArguments(t, ctx, database, parameters, searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, identity))

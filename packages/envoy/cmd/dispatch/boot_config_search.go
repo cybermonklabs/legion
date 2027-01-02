@@ -19,7 +19,6 @@ import (
 )
 
 type searchBootConfig struct {
-	MeaningVectorArms        bool
 	MeaningSlots             int
 	SearchAddedIssues        bool
 	FileSearch               store.FileSearch
@@ -36,9 +35,11 @@ type searchBootConfig struct {
 }
 
 func collectBootSearchMeaning(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	var err error
-	boot.MeaningVectorArms, err = settingOn(env, "DISPATCH_MEANING_VECTOR_ARMS")
-	problems.invalid("DISPATCH_MEANING_VECTOR_ARMS", err)
+	arms, err := onOffSetting(env, meaningVectorArmsSetting)
+	problems.invalid(meaningVectorArmsSetting, err)
+	if arms == "off" {
+		problems.logger.Warn("dispatch: " + meaningVectorArmsSetting + "=off is no longer read: every search finds issues and asks by meaning through meaning_vectors, as with on")
+	}
 	slots, _, err := integerSetting(env, meaningSlotsSetting)
 	problems.invalid(meaningSlotsSetting, err)
 	boot.MeaningSlots = int(slots)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -10,12 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A process that has an embedder prewarms the meaning graphs with DISPATCH_MEANING_VECTOR_ARMS off
-// (startStoreLoops): on a database whose meaning_vectors fill is done and whose one project has a
-// valid graph of each kind, none of them recorded warm, the process records each of them in
-// meaning_vectors_residency. The control is a start that runs the prewarm only with the arms on,
-// which records none before the test gives up.
-func TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs(t *testing.T) {
+// A process that has an embedder and DISPATCH_MEANING_VECTOR_ARMS off starts, warns that the setting is
+// no longer read, and prewarms the meaning graphs (startStoreLoops): on a database whose meaning_vectors
+// fill is done and whose one project has a valid graph of each kind, none of them recorded warm, the
+// process records each of them in meaning_vectors_residency. The control is a start that runs no
+// prewarm, which records none before the test gives up.
+func TestAProcessWithTheArmsSettingOffStartsWarnsAndPrewarmsTheMeaningGraphs(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
@@ -54,7 +55,7 @@ func TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs(t *testing.T) {
 	env := maps.Clone(devEmbedderOptions.Env)
 	env["DISPATCH_MEANING_VECTOR_ARMS"] = "off"
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env})
-	testwait.Until(t, "a process with an embedder and the arms off to record each valid graph warm", func() (int, bool) {
+	testwait.Until(t, "a process with an embedder and the arms setting off to record each valid graph warm", func() (int, bool) {
 		select {
 		case <-process.Exited:
 			t.Fatalf("the process exited before it recorded the graphs:\n%s", process.Output.String())
@@ -63,4 +64,7 @@ func TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs(t *testing.T) {
 		_, recorded := warm()
 		return recorded, recorded == graphs
 	})
+	if output := process.Output.String(); !strings.Contains(output, "DISPATCH_MEANING_VECTOR_ARMS=off is no longer read") {
+		t.Errorf("the process logged no warning that DISPATCH_MEANING_VECTOR_ARMS=off is no longer read:\n%s", output)
+	}
 }

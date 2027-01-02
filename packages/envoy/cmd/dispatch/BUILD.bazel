@@ -1057,7 +1057,7 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs"],
+        cases = ["TestAProcessWithTheArmsSettingOffStartsWarnsAndPrewarmsTheMeaningGraphs"],
         rule = dict(
             name = "dispatch_meaning_prewarm_start_test",
             size = "small",

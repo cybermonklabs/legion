@@ -112,9 +112,7 @@ const (
 
 // RunMeaningVectorPrewarm reads, every meaningVectorPrewarmEvery, whether the meaning_vectors fill
 // is done, and once it is, runs a pass of residency under meaningVectorPrewarmBound, with prewarm's
-// scope and sessions, and another every meaningVectorPrewarmEvery after it, until ctx ends. It runs
-// whatever DISPATCH_MEANING_VECTOR_ARMS says, so a deployment's graphs are recorded warm before it
-// turns the arms on.
+// scope and sessions, and another every meaningVectorPrewarmEvery after it, until ctx ends.
 func RunMeaningVectorPrewarm(ctx context.Context, database *store.Store, residency *MeaningVectorResidency, prewarm MeaningVectorPrewarm) {
 	residency.prewarm = prewarm
 	c := residency.clock

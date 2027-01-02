@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -14,20 +15,27 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MEANING_VECTOR_ARMS": func(t *testing.T) {
-		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
-			boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value})
-			if boot.MeaningVectorArms != on {
-				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: MeaningVectorArms = %v, want %v", value, boot.MeaningVectorArms, on)
+		for value, warned := range map[string]bool{"": false, "on": false, "off": true} {
+			logged := &logtest.Recorder{}
+			problems := settingProblems{logger: slog.New(logged)}
+			boot := collectBootConfig(bootEnvironment(map[string]string{meaningVectorArmsSetting: value}), &problems)
+			if problems.has(meaningVectorArmsSetting) {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the boot refuses it (%v), want it to start", value, problems.first())
 			}
-			arms := core.MeaningVectorArmsOff
-			if on {
-				arms = core.MeaningVectorArmsOn
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectorArms != core.MeaningVectorArmsOn {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed MeaningVectorArms = %d, want %d", value, options.MeaningVectorArms, core.MeaningVectorArmsOn)
 			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectorArms != arms {
-				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed MeaningVectorArms = %d, want %d", value, options.MeaningVectorArms, arms)
+			var warnings []string
+			for _, record := range logged.Records() {
+				if record.Level == slog.LevelWarn && strings.Contains(record.Message, meaningVectorArmsSetting+"=off") {
+					warnings = append(warnings, record.Message)
+				}
+			}
+			if (len(warnings) == 1) != warned || len(warnings) > 1 {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the boot warned %q, want one warning that off is no longer read: %t", value, warnings, warned)
 			}
 		}
-		for _, value := range []string{"ON", "On", " on", "1", "true", "yes", "enabled"} {
+		for _, value := range []string{"ON", "On", " on", "1", "true", "yes", "enabled", "all"} {
 			refusedWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value}, `DISPATCH_MEANING_VECTOR_ARMS="`+value+`" (expected on or off)`)
 		}
 	},
