@@ -622,3 +622,5 @@ func (p *workerProcess) End(context.Context) error {
 	<-p.host.exited
 	return nil
 }
+
+func (p *workerProcess) Tree() (journal.ProcessTree, error) { return journal.ProcessTree{}, nil }

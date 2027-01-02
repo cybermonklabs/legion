@@ -1370,6 +1370,9 @@ What each part is for:
   call that waits for a subagent or a job) and `model_call_limit_seconds` (7200) say how long one call
   of an agent may take before the launcher cancels the turn.
   A tool call that gives a longer time limit of its own may take that long and five minutes more.
+  For a worker, the issue's architect then gets one notice with the arguments of the call and the
+  processes of the agent, each with its command line. Credentials in a URL are removed from it, and
+  other secrets on a command line are not.
   `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
   more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the

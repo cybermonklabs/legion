@@ -230,6 +230,7 @@ type runner struct {
 	conversation string
 	session      *acpclient.Session
 	calls        calls
+	process      Process
 	moved        time.Time
 	owed         string
 	anew         bool
@@ -442,6 +443,9 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("start the agent program: %w", err)
 	}
+	r.mu.Lock()
+	r.process = process
+	r.mu.Unlock()
 	exited := make(chan error, 1)
 	go func() { exited <- process.Wait() }()
 

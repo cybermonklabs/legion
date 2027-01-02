@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
@@ -1299,6 +1300,8 @@ func (p *liveProcess) Wait() error {
 	<-p.exited
 	return p.err
 }
+
+func (p *liveProcess) Tree() (journal.ProcessTree, error) { return journal.ProcessTree{}, nil }
 
 // End ends the program's group, and then all that the program left, as the launcher ends every process of a run
 // before the next start (agentProcess.End). It signals the group only while the program is still the test's child,

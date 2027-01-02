@@ -441,7 +441,23 @@ func turnEndedFrame(end journal.End) (shimwire.LauncherTurnEnded, error) {
 	if end.Conversation == "" {
 		return shimwire.LauncherTurnEnded{}, fmt.Errorf("the end of turn %s names no conversation to send it under", end.Turn)
 	}
-	return shimwire.LauncherTurnEnded{ID: randomID(), Generation: generation, Session: end.Conversation, End: turnEndOf(end)}, nil
+	return shimwire.LauncherTurnEnded{ID: randomID(), Generation: generation, Session: end.Conversation, End: turnEndOf(end),
+		Evidence: evidenceOf(end.Overdue)}, nil
+}
+
+func evidenceOf(call *journal.Overdue) *shimwire.LauncherOverdueEvidence {
+	if call == nil || call.Arguments == "" && call.Tree == nil {
+		return nil
+	}
+	evidence := &shimwire.LauncherOverdueEvidence{Arguments: call.Arguments}
+	if tree := call.Tree; tree != nil {
+		evidence.More, evidence.Unread = tree.More, tree.Unread
+		for _, process := range tree.Processes {
+			evidence.Processes = append(evidence.Processes, shimwire.LauncherProcess{PID: process.PID, Parent: process.Parent, Command: process.Command,
+				Since: process.Since, State: process.State, CPUMillis: process.CPU.Milliseconds(), Call: process.Call})
+		}
+	}
+	return evidence
 }
 
 func generationOfRun(run string) (uint64, error) {

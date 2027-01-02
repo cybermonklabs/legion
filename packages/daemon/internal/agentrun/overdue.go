@@ -1,16 +1,25 @@
 package agentrun
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-const deadlineGrace = 5 * time.Minute
+const (
+	deadlineGrace = 5 * time.Minute
+	treeTimeout   = 5 * time.Second
+	argumentRunes = 512
+)
 
 var errNotCancelled = errors.New("it did not end the turn of an overdue call")
 
@@ -22,6 +31,44 @@ func (t *ToolCall) add(facts ToolCall) {
 		t.Deadline = facts.Deadline
 	}
 	t.Waits, t.Beside = t.Waits || facts.Waits, t.Beside || facts.Beside
+	if facts.arguments != "" {
+		t.arguments = facts.arguments
+	}
+}
+
+func argumentsOf(update acpclient.Update) string {
+	if update.Kind != "tool_call" && update.Kind != "tool_call_update" {
+		return ""
+	}
+	var params struct {
+		Update struct {
+			Input json.RawMessage `json:"rawInput"`
+		} `json:"update"`
+	}
+	_ = json.Unmarshal(update.Raw, &params)
+	input := json.NewDecoder(bytes.NewReader(params.Update.Input))
+	input.UseNumber()
+	if open, err := input.Token(); err != nil || open != json.Delim('{') {
+		return ""
+	}
+	var said strings.Builder
+	encoder := json.NewEncoder(&said)
+	encoder.SetEscapeHTML(false)
+	for input.More() {
+		name, err := input.Token()
+		if err != nil {
+			break
+		}
+		var value any
+		if err := input.Decode(&value); err != nil {
+			break
+		}
+		fmt.Fprintf(&said, "%s=", name)
+		if err := encoder.Encode(value); err != nil {
+			break
+		}
+	}
+	return redact.Runes(strings.Join(strings.Fields(said.String()), " "), argumentRunes)
 }
 
 func (c call) counts() bool { return !c.closed && !c.owed && !c.facts.Beside && c.id != "" }
@@ -55,7 +102,9 @@ func moves(update acpclient.Update) bool {
 }
 
 func (r *runner) readCall(update acpclient.Update) {
-	ended := r.calls.read(update, r.session == nil, r.program.Call(update))
+	facts := r.program.Call(update)
+	facts.arguments = argumentsOf(update)
+	ended := r.calls.read(update, r.session == nil, facts)
 	if ended || moves(update) {
 		r.moved = time.Now()
 	}
@@ -78,7 +127,7 @@ func (r *runner) nextDue() (first journal.Overdue, due time.Time) {
 	for _, known := range r.calls {
 		if known.counts() {
 			waits = true
-			earlier(journal.Overdue{ID: string(known.id), Name: known.name(), Title: known.title, Since: known.since, Limit: r.settings.Limits.of(known.facts)})
+			earlier(journal.Overdue{ID: string(known.id), Name: known.name(), Title: known.title, Since: known.since, Limit: r.settings.Limits.of(known.facts), Arguments: known.facts.arguments})
 		}
 	}
 	if !waits {
@@ -105,8 +154,15 @@ func (r *runner) watchCalls(ctx context.Context) {
 		if call, due := r.nextDue(); !due.IsZero() {
 			wait = min(time.Until(due), shortest)
 			if wait <= 0 {
-				wait = retryDelay
-				r.cancelCall(call)
+				process := r.process
+				r.mu.Unlock()
+				tree := treeOf(ctx, process)
+				r.mu.Lock()
+				wait = 0
+				if still, due := r.nextDue(); still.ID == call.ID && still.Since.Equal(call.Since) && time.Until(due) <= 0 {
+					wait, still.Tree = retryDelay, tree
+					r.cancelCall(still)
+				}
 			}
 		}
 		changed := r.changed
@@ -117,6 +173,28 @@ func (r *runner) watchCalls(ctx context.Context) {
 		case <-changed:
 		case <-time.After(wait):
 		}
+	}
+}
+
+func treeOf(ctx context.Context, process Process) *journal.ProcessTree {
+	if process == nil {
+		return &journal.ProcessTree{Unread: "the agent program does not run"}
+	}
+	read := make(chan journal.ProcessTree, 1)
+	go func() {
+		tree, err := process.Tree()
+		if err != nil {
+			tree = journal.ProcessTree{Unread: err.Error()}
+		}
+		read <- tree
+	}()
+	select {
+	case tree := <-read:
+		return &tree
+	case <-time.After(treeTimeout):
+		return &journal.ProcessTree{Unread: fmt.Sprintf("the launcher could not read them within %s", treeTimeout)}
+	case <-ctx.Done():
+		return &journal.ProcessTree{Unread: "the run of the agent ended"}
 	}
 }
 

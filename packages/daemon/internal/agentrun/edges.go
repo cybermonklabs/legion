@@ -146,10 +146,14 @@ type Host interface {
 //
 // End kills each process that the program started, also one that outlived the first process. It
 // returns nil only when none is left, and can come again.
+//
+// Tree reads the processes of the program. It changes nothing, and it can take as long as one of them keeps the kernel
+// waiting.
 type Process interface {
 	io.ReadWriteCloser
 	Wait() error
 	End(ctx context.Context) error
+	Tree() (journal.ProcessTree, error)
 }
 
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs, and Compacting says
@@ -342,6 +346,8 @@ type ToolCall struct {
 	Waits    bool
 	Deadline time.Duration
 	Beside   bool
+
+	arguments string
 }
 
 // Signal is what a message of the program says about its turns. Most messages say nothing.

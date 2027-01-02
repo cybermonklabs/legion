@@ -74,7 +74,7 @@ type taskwayRuns struct {
 	unsaved       map[claim.Token]unsavedOfRun
 	tellUnsaved   func(claim.Token, taskway.Run, shimwire.LauncherUnsaved)
 	clearUnsaved  func(claim.Token, taskway.Run, *shimwire.LauncherUnsaved)
-	tellCancelled func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error
+	tellCancelled func(context.Context, claim.Token, shimwire.LauncherTurnEnded) error
 	limits        shimwire.LauncherCallLimits
 	refusals      *taskCustodyRefusals
 	decideClaim   func(ctx context.Context, token claim.Token, ev supervise.Event) error
@@ -532,7 +532,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	if saved {
 		t.readsIssuesOf(token)
 	}
-	if err := t.cancelledCall(ctx, token, ended.End); err != nil {
+	if err := t.cancelledCall(ctx, token, ended); err != nil {
 		return err
 	}
 	if err := t.silent(ctx, token, ended); err != nil {

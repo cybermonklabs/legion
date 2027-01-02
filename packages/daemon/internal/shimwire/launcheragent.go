@@ -165,7 +165,7 @@ type LauncherAgent struct {
 // LauncherModelCall is the name of a LauncherOverdueCall that is a call of the model.
 const LauncherModelCall = "model"
 
-// LauncherOverdueCall has no title of the call, which can be a whole command line.
+// LauncherOverdueCall has no title of the call, which can be a whole command line. See LauncherOverdueEvidence.
 type LauncherOverdueCall struct {
 	Name         string    `json:"name"`
 	Since        time.Time `json:"since"`
@@ -203,6 +203,30 @@ type LauncherTurnEnded struct {
 	Generation uint64          `json:"generation"`
 	Session    string          `json:"session"`
 	End        LauncherTurnEnd `json:"end"`
+
+	Evidence *LauncherOverdueEvidence `json:"evidence,omitempty"`
+}
+
+// LauncherOverdueEvidence is what the launcher saw of the call in End.Overdue before it cancelled the call. Arguments and
+// the commands of the processes can hold a secret. So they stand beside the end, which the daemon saves, and only the
+// notice to the architect gives them: no log and no saved end does. Processes has the agent first, More counts those
+// that it leaves out, and Unread says why nobody knows them.
+type LauncherOverdueEvidence struct {
+	Arguments string            `json:"arguments,omitempty"`
+	Processes []LauncherProcess `json:"processes,omitempty"`
+	More      int               `json:"more,omitempty"`
+	Unread    string            `json:"unread,omitempty"`
+}
+
+// LauncherProcess is one process of the agent. Call is the tool call that its environment names.
+type LauncherProcess struct {
+	PID       int       `json:"pid"`
+	Parent    int       `json:"parent"`
+	Command   string    `json:"command"`
+	Since     time.Time `json:"since"`
+	State     string    `json:"state"`
+	CPUMillis int64     `json:"cpuMillis"`
+	Call      string    `json:"call,omitempty"`
 }
 
 // LauncherTurnEnd is a saved end. Number counts the ends of the session from 1. Launches are those that

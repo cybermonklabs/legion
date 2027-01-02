@@ -1,6 +1,8 @@
 package launcher
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,36 @@ func TestTheEndOfATurnSaysWhetherItWasACompaction(t *testing.T) {
 		if line := turnEndOf(journal.End{Turn: "turn-1", Compaction: compaction}); line.Compaction != compaction {
 			t.Errorf("the end of a turn says compaction %t, want %t", line.Compaction, compaction)
 		}
+	}
+}
+
+func TestTheEvidenceOfAnOverdueCallStandsBesideTheEndAndNotInIt(t *testing.T) {
+	t.Parallel()
+	began := time.Unix(1699990000, 0).UTC()
+	end := journal.End{Run: "g9", Turn: "turn-1", Conversation: "ses-1", Number: 3,
+		Ending: journal.Ending{Reason: launcherwire.EndReasonInterrupted},
+		Overdue: &journal.Overdue{ID: "call-1", Name: "Bash", Title: "the title", Since: began, Limit: time.Hour, Arguments: `command="make deploy"`,
+			Tree: &journal.ProcessTree{More: 2, Unread: "why", Processes: []journal.Process{
+				{PID: 41, Parent: 40, Command: "make deploy", Since: began, State: "S", CPU: 30 * time.Millisecond, Call: "toolu_1"}}}}}
+	frame, err := turnEndedFrame(end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := shimwire.LauncherOverdueEvidence{Arguments: `command="make deploy"`, More: 2, Unread: "why", Processes: []shimwire.LauncherProcess{
+		{PID: 41, Parent: 40, Command: "make deploy", Since: began, State: "S", CPUMillis: 30, Call: "toolu_1"}}}
+	if frame.Evidence == nil || !reflect.DeepEqual(*frame.Evidence, want) {
+		t.Errorf("the line has the evidence %+v, want %+v", frame.Evidence, want)
+	}
+	saved, err := json.Marshal(frame.End)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), "make deploy") {
+		t.Errorf("the end that the daemon saves is %s, want no command in it", saved)
+	}
+	end.Overdue = nil
+	if frame, err := turnEndedFrame(end); err != nil || frame.Evidence != nil {
+		t.Errorf("the line of a turn without an overdue call has the evidence %+v (%v), want none", frame.Evidence, err)
 	}
 }
 
@@ -58,7 +90,8 @@ func TestTheEndOfATurnSaysWhetherItAskedTheModel(t *testing.T) {
 }
 
 // TestTheEndOfATurnCarriesNoToolCallTitles holds the titles of the agent's open tool calls inside the
-// pod. A title can be a whole command line, which belongs in no log and in nothing the launcher sends.
+// pod. A title can be a whole command line, which belongs in no log and in nothing the launcher sends. The one exception
+// is the evidence beside the end, of which only the notice to the architect tells.
 func TestTheEndOfATurnCarriesNoToolCallTitles(t *testing.T) {
 	t.Parallel()
 	const secret = "psql postgres://user:hunter2@db/legion -c 'select * from people'"
