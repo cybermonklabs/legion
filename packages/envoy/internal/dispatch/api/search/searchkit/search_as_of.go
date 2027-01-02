@@ -212,10 +212,8 @@ func searchAsOfTiedTexts(cut string, seen int, depth string) string {
 	}
 	return `text_visible as materialized (
   select w.kind, w.id, w.issue_key, w.created_at, w.r, b.r as bound
-    from (select w.*, ` + refs.VisibleEnd(SearchRowKinds, `case w.kind when 'document' then 'artifact' else w.kind end`, "w.id", false, searchParam(seen)) + ` as visible
-            from text_standing w offset 0) w
-    join text_bounds b on b.kind = w.kind
-   where w.visible
+    from text_standing w join text_bounds b on b.kind = w.kind
+   where ` + refs.VisibleEnd(SearchRowKinds, `case w.kind when 'document' then 'artifact' else w.kind end`, "w.id", false, searchParam(seen)) + `
 ),
 text_overfull as materialized (
   select v.kind from text_visible v where v.r >= v.bound group by v.kind having count(*) > ` + depth + `
