@@ -119,8 +119,8 @@ type Judgment struct {
 // be open at one time: one that finds none free is not made for its time. Build is the commit that the
 // server was built from, or "".
 //
-// The rows of the UTC day limit the comparisons that all servers of a database make in it. Each count of
-// them is planned anew (pgx.QueryExecModeExec): a plan that PostgreSQL keeps for every day reads every row.
+// The rows of the UTC day limit the comparisons that all servers of a database make in it. Their count goes
+// project by project, as their index does: PostgreSQL 17 reads every row for a day of all projects at once.
 type Comparisons struct {
 	Pool   *store.Pool
 	Finder Finder
