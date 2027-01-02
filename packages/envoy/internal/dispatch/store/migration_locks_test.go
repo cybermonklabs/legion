@@ -105,7 +105,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20270102100100_drop_short_answer_copies": {
 			"going_events":   {"AccessExclusiveLock"},
-			"going_requests": {"AccessExclusiveLock"},
+			"going_requests": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 			"key_fills":      {"RowExclusiveLock"},
 		},
 		"20270102100200_drop_ask_followers_node_key": {
