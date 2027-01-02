@@ -56,7 +56,7 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	}
 	deadline, _ := ctx.Deadline()
 	return meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: 150 * time.Millisecond, turn: time.Second, pass: 7500 * time.Millisecond}.
-		runBefore(ctx, deadline, min(limit, MeaningVectorOwnerRepairBatch))
+		runBefore(ctx, deadline, limit+1)
 }
 
 type meaningVectorOwnerRepairs struct {
