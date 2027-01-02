@@ -56,6 +56,9 @@ func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
 }
 
 func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerger bool) bool {
+	if replayMerger {
+		return a.Current && !w.RevokedByFold(a) && w.Open
+	}
 	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
 		return false
 	}
@@ -82,9 +85,10 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
 	if slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
 		return slices.Contains(r.Members, a.ID) && !slices.Contains(r.Released, a.ID)
 	}) {
-		return true
+		duty, _ := generatedTaskOf(a.TaskKey)
+		return !w.generatedMergerBlocked(duty)
 	}
-	expected, ready := w.taskInputs(*task, replayMerger)
+	expected, ready := w.taskInputs(*task)
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
@@ -109,13 +113,13 @@ func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
 	if task == nil || task.TaskKey() != a.TaskKey {
 		return false
 	}
-	expected, ready := w.taskInputs(*task, false)
+	expected, ready := w.taskInputs(*task)
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
-func (w *TaskWorkflow) taskInputs(task PlanTask, replayMerger bool) ([]AttemptInput, bool) {
+func (w *TaskWorkflow) taskInputs(task PlanTask) ([]AttemptInput, bool) {
 	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
-		return w.generatedInputs(duty, replayMerger)
+		return w.generatedInputs(duty)
 	}
 	return w.CurrentInputs(task)
 }

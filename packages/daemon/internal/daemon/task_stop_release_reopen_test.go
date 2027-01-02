@@ -152,6 +152,49 @@ func TestATaskReleaseNamesTheStopOnlyForAHeldTaskOfAStoppedOrClosedIssue(t *test
 	}
 }
 
+func TestAForcedGeneratedMergerReleaseCanReopenAfterTheConflictEnds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	const key = "generated/merger/1/build"
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, key, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	slot := dispatch.WorkflowTaskSlot{
+		ID: key, Key: key, Role: "merger", Serves: new("build"), TeamRun: take.TeamRun,
+		Attempt: custodyTestAttempt, ReleaseRequired: true,
+	}
+	client := &stopReleaseClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun}, store: st, attempt: custodyTestAttempt, unlaunchedTask: key}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Status: "in_progress",
+		Labeled: true, Tasks: []dispatch.WorkflowTaskSlot{slot}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion"}
+	if err := w.releaseSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.closes) != 1 || client.closes[0] == "" {
+		t.Fatalf("the required release did not record one replayable release: %v", client.closes)
+	}
+	snapshot.Tasks[0].ReleaseID, snapshot.Tasks[0].ClosedAt = client.closes[0], new(time.Now())
+	if err := w.reopenStoppedTasks(ctx, snapshot, take.TeamRun); err != nil {
+		t.Fatal(err)
+	}
+	if client.opens != 0 {
+		t.Fatal("the generated merger reopened while the conflict still required its release")
+	}
+	snapshot.Tasks[0].ReleaseRequired = false
+	restarted := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion"}
+	if err := restarted.reopenStoppedTasks(ctx, snapshot, take.TeamRun); err != nil {
+		t.Fatal(err)
+	}
+	if client.opens != 1 {
+		t.Fatalf("the restarted daemon reopened the eligible merger %d times, want once", client.opens)
+	}
+}
+
 type stopReopenRig struct {
 	t        *testing.T
 	st       *store.Store
@@ -266,13 +309,14 @@ func (g *stopReopenRig) wantRequests(after string, closes []string, opens int) {
 
 type stopReleaseClient struct {
 	taskConfirmationTestClient
-	store    *store.Store
-	attempt  string
-	release  string
-	closedAt *time.Time
-	closes   []string
-	opens    int
-	snapshot *dispatch.WorkflowSnapshot
+	store          *store.Store
+	attempt        string
+	release        string
+	closedAt       *time.Time
+	closes         []string
+	opens          int
+	snapshot       *dispatch.WorkflowSnapshot
+	unlaunchedTask string
 }
 
 func (c *stopReleaseClient) slot() dispatch.WorkflowTaskSlot {
@@ -290,7 +334,7 @@ func (c *stopReleaseClient) WorkflowSnapshot(ctx context.Context, issue string) 
 }
 
 func (c *stopReleaseClient) CloseTaskRelease(_ context.Context, issue, task string, input dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {
-	if issue != custodyTestIssue || task != "build" || input.TeamRun != c.team || input.Attempt != c.attempt {
+	if issue != custodyTestIssue || task != cmp.Or(c.unlaunchedTask, "build") || input.TeamRun != c.team || input.Attempt != c.attempt {
 		return dispatch.TaskRelease{}, fmt.Errorf("close of %s/%s %+v names no held attempt", issue, task, input)
 	}
 	c.closes = append(c.closes, input.ReleaseID)
@@ -298,20 +342,27 @@ func (c *stopReleaseClient) CloseTaskRelease(_ context.Context, issue, task stri
 		at := time.Now()
 		c.closedAt, c.release = &at, cmp.Or(input.ReleaseID, uuid.NewString())
 	}
-	return dispatch.TaskRelease{Task: task, ReleaseID: c.release, ClosedAt: c.closedAt,
-		Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}}, nil
+	receipt := dispatch.TaskRelease{Task: task, ReleaseID: c.release, ClosedAt: c.closedAt, Launches: []dispatch.TaskLaunchEnd{}}
+	if c.unlaunchedTask == "" {
+		receipt.Launches = []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}
+	}
+	return receipt, nil
 }
 
 func (c *stopReleaseClient) OpenTaskRelease(ctx context.Context, issue, task string, input dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
-	if issue != custodyTestIssue || task != "build" || input.TeamRun != c.team || c.closedAt == nil || input.ReleaseID != c.release {
+	if issue != custodyTestIssue || task != cmp.Or(c.unlaunchedTask, "build") || input.TeamRun != c.team || c.closedAt == nil || input.ReleaseID != c.release {
 		return dispatch.TaskRelease{}, fmt.Errorf("open of %s/%s %+v names no closed release %q", issue, task, input, c.release)
 	}
-	launch, found, err := c.store.LatestTaskLaunch(ctx, issue, task, custodyTestAttempt)
-	if err != nil || !found || launch.EndedAt == nil {
-		return dispatch.TaskRelease{}, errors.Join(err, errors.New("the daemon opened the task before its launch's end was durable"))
-	}
-	if want := []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1, BindingID: launch.BindingID}}; !slices.Equal(input.Ended, want) {
-		return dispatch.TaskRelease{}, fmt.Errorf("the open proved the ends %+v, want %+v", input.Ended, want)
+	if c.unlaunchedTask == "" {
+		launch, found, err := c.store.LatestTaskLaunch(ctx, issue, task, custodyTestAttempt)
+		if err != nil || !found || launch.EndedAt == nil {
+			return dispatch.TaskRelease{}, errors.Join(err, errors.New("the daemon opened the task before its launch's end was durable"))
+		}
+		if want := []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1, BindingID: launch.BindingID}}; !slices.Equal(input.Ended, want) {
+			return dispatch.TaskRelease{}, fmt.Errorf("the open proved the ends %+v, want %+v", input.Ended, want)
+		}
+	} else if len(input.Ended) != 0 {
+		return dispatch.TaskRelease{}, fmt.Errorf("the unlaunched task had launch end proofs: %+v", input.Ended)
 	}
 	c.opens++
 	c.closedAt, c.attempt = nil, ""

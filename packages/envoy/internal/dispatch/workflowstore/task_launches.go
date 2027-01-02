@@ -177,17 +177,25 @@ func (w *TaskWorkflow) LaunchTurn(ctx context.Context, q store.Queryer, a *TaskA
 	return turn, err
 }
 
+// ReplaysMergerLaunch identifies a request for a merger's saved, nonterminal binding.
+func (w *TaskWorkflow) ReplaysMergerLaunch(a *TaskAttempt, number int64, binding, session string) bool {
+	latest := a.LatestLaunch()
+	return (GeneratedMerger(a.TaskKey) || w.ConvertedMerger(a)) && latest != nil &&
+		latest.Number == number && launchMayRun(*latest) && session != "" && latest.Session == session &&
+		w.LaunchHasBinding(a.ID, number, binding)
+}
+
 func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, turn LaunchTurn, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
 	confirmation := report.Confirmation{Placement: launch.Placement}
 	if launch.DurableReports {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
 	}
 	latest := a.LatestLaunch()
-	replayMerger := GeneratedMerger(a.TaskKey) && latest != nil && latest.Number == launch.Number &&
-		!latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil &&
-		latest.Session != "" && latest.Session == launch.Session && w.LaunchHasBinding(a.ID, launch.Number, launch.BindingID)
-	prepared := launch.Session != "" && w.PreparedOutsideRegistrationReady(a, launch.Number, launch.ReadinessRevision)
-	if !w.launchAllowed(a, false, replayMerger) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
+	merger := GeneratedMerger(a.TaskKey) || w.ConvertedMerger(a)
+	replayMerger := w.ReplaysMergerLaunch(a, launch.Number, launch.BindingID, launch.Session)
+	if !w.launchAllowed(a, false, replayMerger) &&
+		(merger || !w.RetainedOutsideLaunchReady(a, launch.Number) &&
+			!(launch.Session != "" && w.PreparedOutsideRegistrationReady(a, launch.Number, launch.ReadinessRevision))) {
 		return report.Confirmation{}, ErrTaskStale
 	}
 	if a.TaskKey == PlanningTaskKey && w.Plan != nil && (latest == nil || launch.Number != latest.Number) {
@@ -195,6 +203,11 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 	}
 	if latest == nil || launch.Number > latest.Number {
 		if !turn.Next {
+			return report.Confirmation{}, ErrTaskStale
+		}
+		if p := launch.Placement; merger && p.PullRequest > 0 && w.mergerOccupiesPull(report.ResultPullRequest{
+			Repository: p.Repository, Number: p.PullRequest, RepositoryID: p.RepositoryID, PullID: p.PullID,
+		}, a) {
 			return report.Confirmation{}, ErrTaskStale
 		}
 		var pullBase *string

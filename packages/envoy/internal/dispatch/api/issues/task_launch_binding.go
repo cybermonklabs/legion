@@ -39,8 +39,10 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	if a.TeamRun != team || !a.Current {
 		return nil, core.ErrReportStale
 	}
+	replayMerger := workflow.ReplaysMergerLaunch(a, number, binding, input.Session)
 	slot := workflow.Slot(a.TaskKey)
-	if slot == nil || input.ReadinessRevision != slot.ReadinessRevision {
+	if slot == nil || input.ReadinessRevision != slot.ReadinessRevision &&
+		(!replayMerger || input.ReadinessRevision != a.LatestLaunch().ReadinessRevision) {
 		return nil, core.ErrReportStale
 	}
 	if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, write.tx, workflow, a); err != nil {
@@ -55,7 +57,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	}
 	plan := workflow.Plan
 	changedPlan := plan != nil && (plan.ID != a.PlanID || plan.Document != nil && plan.Document.Version != a.PlanVersion)
-	if !legionkit.HasBoundTaskSession(a, number) || changedPlan {
+	if !replayMerger && (!legionkit.HasBoundTaskSession(a, number) || changedPlan) {
 		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, write.tx, workflow, slot, a); err != nil {
 			return nil, err
 		}
@@ -109,26 +111,37 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	if err != nil {
 		return nil, err
 	}
-	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, turn) {
+	converted := workflow.ConvertedMerger(a)
+	if !replayMerger && (workflowstore.GeneratedMerger(a.TaskKey) || converted) &&
+		(turn.Next || !legionkit.HasBoundTaskSession(a, number)) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {
 			return nil, core.ErrReportStale
 		}
 		if identity.Known() {
-			current, err := readLockedTaskPullHead(ctx, write.tx, placement.Repository, placement.PullRequest)
+			if placement.RepositoryID != 0 && placement.RepositoryID != identity.RepositoryID ||
+				placement.PullID != 0 && placement.PullID != identity.PullID {
+				return nil, core.ErrReportStale
+			}
+			current, err := readLockedTaskPullHeadForPull(ctx, write.tx, report.ResultPullRequest{
+				Repository: placement.Repository, Number: placement.PullRequest, RepositoryID: identity.RepositoryID, PullID: identity.PullID,
+			})
 			if err != nil {
 				return nil, err
 			}
 			if current.Ambiguous || current.State != "open" || current.Head != placement.Revision ||
 				current.InRepository == nil || !*current.InRepository ||
-				current.RepositoryID != identity.RepositoryID || current.PullRequestID != identity.PullID {
+				current.RepositoryID != identity.RepositoryID || current.PullRequestID != identity.PullID ||
+				converted && (!current.AttributionComplete || current.Issue != workflow.Issue) {
 				return nil, core.ErrReportStale
 			}
 			if a.PreparedPlacement != nil && turn.First &&
 				(placement.RepositoryID != identity.RepositoryID || placement.PullID != identity.PullID) {
 				return nil, core.ErrReportStale
 			}
-			placement.RepositoryID, placement.PullID = identity.RepositoryID, identity.PullID
+			if !converted || turn.Next {
+				placement.RepositoryID, placement.PullID = identity.RepositoryID, identity.PullID
+			}
 		}
 	}
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
@@ -153,6 +166,16 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
+	}
+	if replayMerger && !workflow.LaunchAllowed(a) {
+		if input.RoleType != "" && input.RoleType != a.LatestLaunch().RoleType {
+			return nil, core.ErrReportStale
+		}
+		confirmation.TaskText, err = bindTaskText(ctx, write.tx, workflow, a.ID, number, nil, confirmation)
+		if err == nil && input.TaskText != nil && confirmation.TaskText.BoundAt == nil {
+			return nil, errTaskTextStale
+		}
+		return confirmation, err
 	}
 	if input.Session != "" && !legionkit.HasBoundTaskSession(a, number) && workflow.StandaloneTestingBasis(a, placement) {
 		if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {

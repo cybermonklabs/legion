@@ -1689,7 +1689,9 @@ func (w *workflowRuntime) releaseSelectedTask(ctx context.Context, snapshot disp
 		return err
 	}
 	release := ""
-	if slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired {
+	if slot.ClosedAt == nil && !slot.Cancelled && slot.ReleaseRequired && generatedMergeSlot(slot) {
+		release = competingMergerReleaseID(snapshot.Issue, slot)
+	} else if slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired {
 		local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
 		if err != nil {
 			return err
@@ -1703,6 +1705,14 @@ func (w *workflowRuntime) releaseSelectedTask(ctx context.Context, snapshot disp
 
 func stopTaskReleaseID(issue string, slot dispatch.WorkflowTaskSlot) string {
 	return taskReleaseID("stop", 0, issue, issue, slot)
+}
+
+func generatedMergeSlot(slot dispatch.WorkflowTaskSlot) bool {
+	return slot.Role == "merger" && slot.Serves != nil
+}
+
+func competingMergerReleaseID(issue string, slot dispatch.WorkflowTaskSlot) string {
+	return taskReleaseID("competing-merger", 0, issue, issue, slot)
 }
 
 func (w *workflowRuntime) reopenAfterRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string, closed bool) error {
@@ -1733,7 +1743,9 @@ func (w *workflowRuntime) reopenStoppedTasks(ctx context.Context, snapshot dispa
 	}
 	for _, slot := range snapshot.Tasks {
 		if slot.ClosedAt == nil || slot.Cancelled || slot.ReleaseRequired || slot.Attempt == "" || slot.TeamRun != team ||
-			slot.ReleaseID != stopTaskReleaseID(snapshot.Issue, slot) && !dispatchNamedRelease(slot.ReleaseID) {
+			slot.ReleaseID != stopTaskReleaseID(snapshot.Issue, slot) &&
+				!(generatedMergeSlot(slot) && slot.ReleaseID == competingMergerReleaseID(snapshot.Issue, slot)) &&
+				!dispatchNamedRelease(slot.ReleaseID) {
 			continue
 		}
 		stopped, err := w.closedByTheIssuesStop(ctx, snapshot, slot)
@@ -1786,7 +1798,8 @@ func dispatchNamedRelease(id string) bool {
 }
 
 func (w *workflowRuntime) closedByTheIssuesStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
-	if slot.ReleaseID == stopTaskReleaseID(snapshot.Issue, slot) {
+	if slot.ReleaseID == stopTaskReleaseID(snapshot.Issue, slot) ||
+		generatedMergeSlot(slot) && slot.ReleaseID == competingMergerReleaseID(snapshot.Issue, slot) {
 		return true, nil
 	}
 	key := snapshot.Issue + "/" + slot.Key + "/" + slot.ReleaseID

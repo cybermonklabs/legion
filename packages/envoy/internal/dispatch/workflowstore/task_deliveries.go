@@ -56,6 +56,9 @@ func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
 	if attempt == nil || !attempt.Delivered {
 		return ""
 	}
+	if delivery := w.convertedMergerDelivery(w.Slot(attempt.TaskKey)); delivery != nil && delivery.Attempt == attempt.ID {
+		return delivery.Revision
+	}
 	if pull := w.DeliveryPull(attempt); pull != nil {
 		return w.DeliveryMerge(pull)
 	}
@@ -68,6 +71,9 @@ func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
 // An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
 func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
+	if delivery := w.convertedMergerDelivery(slot); delivery != nil {
+		return delivery.Revision
+	}
 	attempt := w.TaskResultAttempt(slot)
 	pull := w.DeliveryPull(attempt)
 	if pull == nil {
@@ -86,6 +92,9 @@ func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
 // ExpectedTaskCloseMerge returns the merge that TaskCloseMerge can return once the workflow records which merges
 // include the reports of its tasks. A verified close can record that itself, after it read the issue's checks.
 func (w *TaskWorkflow) ExpectedTaskCloseMerge(slot *TaskSlot) string {
+	if delivery := w.convertedMergerDelivery(slot); delivery != nil {
+		return delivery.Revision
+	}
 	attempt := w.TaskResultAttempt(slot)
 	if attempt == nil {
 		return ""

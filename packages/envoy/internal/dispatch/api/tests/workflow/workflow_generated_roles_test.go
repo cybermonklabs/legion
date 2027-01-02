@@ -155,6 +155,55 @@ func TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull(t *testing.T)
 	readRepository(team.Daemon, apitest.SettlementRepo)
 }
 
+func TestAnEarlierGeneratedMergerKeepsItsPullUntilItsLaunchEnds(t *testing.T) {
+	t.Parallel()
+	tasks := []map[string]any{
+		{"id": "work", "role": "implementer", "merges": true},
+		{"id": "review", "role": "reviewer", "attests": []string{"work"}},
+	}
+	f := testserver.NewTaskSettlementFixture(t, tasks...)
+	worker := f.Worker(t, "session-write-for-generation")
+	a := f.Take(t, "work", f.Team)
+	f.ReportFor(t, a, f.ConfirmAt(t, a, worker, apitest.TaskWorkflowHead), worker, report.Facts{
+		Summary: "The work is ready", Commit: apitest.TaskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
+	})
+	checker := f.Worker(t, "session-review-for-generation")
+	a = f.Take(t, "review", f.Team)
+	f.ReportReview(t, a, f.ConfirmAt(t, a, checker, apitest.TaskWorkflowHead), checker, "pass")
+	const first, later = "generated/merger/1/default/work", "generated/merger/2/default/work"
+	readSlot := func(key string) *workflowstore.TaskSlot {
+		t.Helper()
+		w, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slot := w.Slot(key); slot != nil && slot.ReadinessRevision > 0 {
+			return slot
+		}
+		t.Fatalf("no persisted readiness revision for %s", key)
+		return nil
+	}
+	prior := testserver.TakeGeneratedRolesTask(t, f, *readSlot(first))
+	merger := f.Worker(t, "session-first-merger-generation")
+	binding := f.ConfirmAt(t, prior, merger, apitest.TaskWorkflowHead)
+	apitest.WantStatus(t, "select another generation while the original worker still runs",
+		f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon,
+			map[string]any{"source": "default", "generation": 2, "tasks": tasks}), http.StatusOK)
+	take := func(want int) *httptest.ResponseRecorder {
+		t.Helper()
+		slot := readSlot(later)
+		return apitest.WantStatus(t, "take the new generation's merger of the same pull",
+			f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(later)+"/take", f.Daemon,
+				apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision)), want)
+	}
+	take(http.StatusConflict)
+	apitest.WantStatus(t, "record the original worker's end", f.Call(t, http.MethodPut, "/runs/"+prior+"/launches/1/execution", f.Daemon,
+		report.LaunchExecution{TeamRun: f.Team, BindingID: binding, EndedAt: new(time.Now().UTC())}), http.StatusOK)
+	next := apitest.DecodeBody[apitest.TaskTakeResult](t, take(http.StatusOK)).Attempt
+	f.ConfirmAt(t, next, f.Worker(t, "session-next-merger-generation"), apitest.TaskWorkflowHead)
+}
+
 func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
@@ -538,9 +587,23 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			if index < 0 || !slots[index].Ready {
 				t.Fatalf("the standing review produced no ready merger: %+v", slots)
 			}
-			attempt := testserver.TakeGeneratedRolesTask(t, f, slots[index])
+			taskPath := "/tasks/" + url.PathEscape(slots[index].Key) + "/take"
+			take := apitest.TakeTaskBody(f.Team, uuid.NewString(), slots[index].ReadinessRevision)
+			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the merger before delivery",
+				f.Call(t, http.MethodPost, taskPath, f.Daemon, take), http.StatusOK))
+			attempt := grant.Attempt
 			worker := f.Worker(t, "session-merger-test-worker")
-			binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+			binding := uuid.NewString()
+			launchPath := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
+			launch := report.Binding{TeamRun: f.Team, BindingID: binding, Session: worker.Token, AgentKey: worker.Token,
+				ReadinessRevision: f.LaunchRevision(t, attempt), Repository: apitest.SettlementRepo,
+				PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead}
+			confirm := func() report.Confirmation {
+				t.Helper()
+				return apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the original binding",
+					f.Call(t, http.MethodPut, launchPath, f.Daemon, launch), http.StatusOK))
+			}
+			original := confirm()
 			const merge = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 			sendReport := func(body map[string]any, key string) *httptest.ResponseRecorder {
 				return f.Serve(f.ReportRequest(t, attempt, worker, body, key))
@@ -584,6 +647,18 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 					t.Fatalf("unprotected finalization conferred delivery or a report: %+v", state.Attempts)
 				}
 				return
+			}
+			replayed := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "replay the exact grant after delivery",
+				f.Call(t, http.MethodPost, taskPath, f.Daemon, take), http.StatusOK))
+			if replayed != grant {
+				t.Fatalf("grant replay after delivery changed the attempt: got %+v, want %+v", replayed, grant)
+			}
+			apitest.WantStatus(t, "protected delivery forbids a fresh take",
+				f.Call(t, http.MethodPost, taskPath, f.Daemon,
+					apitest.TakeTaskBody(f.Team, uuid.NewString(), slots[index].ReadinessRevision)), http.StatusConflict)
+			if replay := confirm(); replay.Placement == nil || original.Placement == nil ||
+				*replay.Placement != *original.Placement || replay.ReviewBase != original.ReviewBase {
+				t.Fatalf("binding replay after delivery did not recover its saved answer: got %+v, want %+v", replay, original)
 			}
 			for _, wrong := range []map[string]any{
 				submission(apitest.LifecycleNextHead, merge, apitest.SettlementPull),

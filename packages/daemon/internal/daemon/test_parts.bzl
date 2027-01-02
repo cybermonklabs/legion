@@ -48,6 +48,10 @@ _REAL_TASK_PROCESS = [
     "TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart",
 ]
 
+_RETAINED_MERGER = [
+    "TestAForcedGeneratedMergerReleaseCanReopenAfterTheConflictEnds",
+]
+
 _WORKER_STREAM_TLS = [
     "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
 ]
@@ -178,6 +182,7 @@ PART_TESTS = (
     + _TREE_STOP
     + _SESSION_PARK_STOP
     + _REAL_TASK_PROCESS
+    + _RETAINED_MERGER
     + _ACCEPTANCE_BRIEF
     + _RETURNED_IMPLEMENTER
     + _RETRO_WAIT
@@ -355,6 +360,26 @@ def daemon_test_parts(daemon_test_env):
         ],
         deadline = 60,
         images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "retained_merger_daemon_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_RETAINED_MERGER),
+            "-test.v",
+        ],
+        deadline = 60,
         services = ["postgres"],
         shared = True,
         tags = ["x86_64"],

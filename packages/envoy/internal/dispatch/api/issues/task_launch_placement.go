@@ -187,8 +187,23 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	saved := a.LatestLaunch()
 	active := saved != nil && !saved.Retired && saved.Number == turn.Number && saved.Session != "" && saved.Session == input.Session
 	sameBinding := active && workflow.LaunchHasBinding(a.ID, turn.Number, input.BindingID)
+	if workflow.ReplaysMergerLaunch(a, turn.Number, input.BindingID, input.Session) {
+		p := saved.Placement
+		if p == nil || !launchRepositoryMatches(requested, p.Repository, a.Definition.Repository, "") ||
+			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
+			return nil, core.ErrReportStale
+		}
+		return p, nil
+	}
 	sameLaunchBinding := saved != nil && !saved.Retired && saved.Number == turn.Number &&
 		(saved.Session == "" || saved.Session == input.Session) && workflow.LaunchHasBinding(a.ID, turn.Number, input.BindingID)
+	convertedPlacement := workflow.ConvertedMerger(a) && !sameLaunchBinding
+	if convertedPlacement {
+		assigned = workflow.ConvertedMergerAssignment(a)
+		if assigned == nil {
+			return nil, core.Errorf(apicode.RunReportConflict, "Dispatch could not verify the retained merger's assigned pull and current head")
+		}
+	}
 	legacyOpeningTester := opening != nil && assigned == opening && opening.RepositoryID == 0 && opening.PullID == 0 &&
 		workflowstore.PlanTask(a.Definition).Testing()
 	legacyReplay := legacyOpeningTester && sameBinding && saved.Placement != nil &&
@@ -310,9 +325,6 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if p != nil && turn.Next && workflow.ConvertedMerger(a) && p.Revision != currentHead {
 			moved := *p
 			moved.Revision = currentHead
-			if !workflow.ConvertedMergerHeadApproved(&moved) {
-				return nil, core.ErrReportStale
-			}
 			p = &moved
 		}
 		if p == nil {
@@ -331,9 +343,12 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			strings.EqualFold(p.Repository, assigned.Repository) &&
 			(turn.Next || sameLaunchBinding && strings.EqualFold(p.Repository, currentRepository) &&
 				(sameBinding || p.Revision == currentHead))
+		legacyMerger := convertedPlacement && assigned != nil && assigned.RepositoryID > 0 && assigned.PullID > 0 &&
+			p.RepositoryID == 0 && p.PullID == 0 && p.PullRequest == assigned.Number &&
+			strings.EqualFold(p.Repository, a.Definition.Repository)
 		if assigned != nil && (p.PullRequest != assigned.Number ||
-			(!launchRepositoryMatches(p.Repository, assigned.Repository, currentRepository, "") && !(retainedIdentity && (sameLaunchBinding || turn.Next))) ||
-			(!legacyProduction && !legacyOpening && !legacyPlanned && !assigned.MatchesIdentity(p.RepositoryID, p.PullID)) ||
+			(!launchRepositoryMatches(p.Repository, assigned.Repository, currentRepository, "") && !(retainedIdentity && (sameLaunchBinding || turn.Next)) && !legacyMerger) ||
+			(!legacyProduction && !legacyOpening && !legacyPlanned && !legacyMerger && !assigned.MatchesIdentity(p.RepositoryID, p.PullID)) ||
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
 			return nil, core.ErrReportStale
 		}
@@ -352,7 +367,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			placement.RepositoryID, placement.PullID = assigned.RepositoryID, assigned.PullID
 			return &placement, nil
 		}
-		if !production && turn.Next && (legacyPlanned || retainedIdentity && !strings.EqualFold(p.Repository, placementRepository)) {
+		if !production && turn.Next && (legacyPlanned || legacyMerger || retainedIdentity && !strings.EqualFold(p.Repository, placementRepository)) {
 			placement := *p
 			placement.Repository = placementRepository
 			placement.RepositoryID, placement.PullID = assigned.RepositoryID, assigned.PullID

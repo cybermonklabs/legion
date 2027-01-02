@@ -543,6 +543,10 @@ func (w *TaskWorkflow) LegacyTaskRetry(slot *TaskSlot) *report.TaskRetry {
 	if slot.Ready || w.heldForNextChange(slot) || !w.returnableAttempt(source) || w.heldByMerger(source) {
 		return nil
 	}
+	duty, _ := generatedTaskOf(slot.Key)
+	if w.generatedMergerBlocked(duty) || w.ConvertedMerger(source) && !w.convertedMergerCanTake(source) {
+		return nil
+	}
 	_, task := w.MatchTask(slot.Key)
 	if _, ready := w.DependencyInputs(*task); !ready {
 		return nil

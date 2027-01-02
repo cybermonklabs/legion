@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -41,11 +40,23 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		facts.Verdict != "" || facts.ReturnTo != nil || len(facts.FailedTasks) != 0 {
 		return legionkit.ErrMergerReportShape
 	}
-	pull := workflow.Pull(submitted.Repository, submitted.Number)
+	identity, proved := workflow.MergerReportPullIdentity(attempt, placement)
+	if !proved || !submitted.MatchesIdentity(identity.RepositoryID, identity.PullID) {
+		return core.ErrReportStale
+	}
+	current, err := workflowstore.ReadTaskPullHeadByID(ctx, q, placement.Repository, placement.PullRequest, identity.RepositoryID, identity.PullID)
+	if err != nil {
+		return err
+	}
+	if current.Ambiguous || current.InRepository == nil || !*current.InRepository || current.Issue != workflow.Issue || !current.AttributionComplete {
+		return core.ErrReportStale
+	}
+	pull := workflow.Pull(current.Repository, submitted.Number)
 	if pull == nil || pull.State == "open" {
 		return core.Errorf(apicode.RunReportConflict, "Dispatch has not recorded the assigned pull request's merge yet")
 	}
-	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
+	if pull.RepositoryID != identity.RepositoryID || pull.PullID != identity.PullID ||
+		!pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
 		return core.Errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
 	}
 	source := workflow.MergedWork(attempt)
@@ -55,15 +66,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !workflow.MergerMergeDelivers(attempt, source, pull) {
 		return core.ErrReportStale
 	}
-	var attributed bool
-	err := q.QueryRow(ctx, `
-		select exists(
-			select 1 from events where issue_key = $1 and type = $2
-			and lower(payload->>'repository') = lower($3)
-			and payload @> jsonb_build_object(
-				'number', $4::int, 'head', $5::text, 'merge', $6::text,
-				'state', 'merged', 'base', $7::text, 'protected', true)
-		)`, workflow.Issue, delivery.FinalizedEventType, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).Scan(&attributed)
+	attributed, err := workflowstore.ReadProtectedTaskFinalization(ctx, q, workflow.Issue, pull)
 	if err != nil {
 		return err
 	}

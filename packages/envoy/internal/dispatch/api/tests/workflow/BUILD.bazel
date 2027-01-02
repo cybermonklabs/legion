@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
 
 # gazelle:build_tags testhooks
@@ -94,6 +94,45 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "retained_merger_workflow_test",
+    size = "medium",
+    of = "workflow_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead",
+            "TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport",
+            "TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest",
+            "TestAConvertedMergerWaitsWhileItsProducersPassIsStale",
+            "TestAConvertedMergersNextAttemptIsAConvertedMergerToo",
+            "TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt",
+            "TestALiveConvertedMergerHoldsItsProducersWork",
+            "TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger",
+            "TestAnEarlierGeneratedMergerKeepsItsPullUntilItsLaunchEnds",
+            "TestAnImportedFailingReportOfALiveConvertedMergerReturnsWorkOnlyForAFailedCheck",
+            "TestConcurrentTakesKeepOneMergerAfterLegacyRelease",
+            "TestRetainedLegacyMergerOwnsItsPull",
+            "TestSignedRetainedMergerSettlesOnlyAfterItsOriginalLaunchEnds",
+            "TestTypedMergerReportRequiresExactProtectedFinalization",
+        ]),
+        "-test.v",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 180,
+    shared = True,
+    tags = [
+        "manual",
+        "resources:memory:9600",
+    ],
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
     ],
 )
 

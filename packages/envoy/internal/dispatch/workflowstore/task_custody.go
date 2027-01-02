@@ -118,6 +118,9 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	case !errors.Is(err, pgx.ErrNoRows):
 		return report.TaskGrant{}, false, err
 	}
+	if duty, generated := generatedTaskOf(slot.Key); generated && w.generatedMergerBlocked(duty) {
+		return report.TaskGrant{}, false, fmt.Errorf("%w: the pull is delivered or another merger holds its launch", ErrTaskStale)
+	}
 	if previous != nil && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
 		!taskAuthorityMatches(previous.Authority, authority)) {
 		return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
@@ -135,7 +138,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
-	inputs, ready := w.taskInputs(*task, false)
+	inputs, ready := w.taskInputs(*task)
 	if !ready {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
@@ -274,6 +277,10 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 	if !w.returnableAttempt(source) || slot.ReadinessRevision != take.ReadinessRevision ||
 		source.Report.ID != retry.Receipt || !slices.Equal(source.Inputs, retry.Inputs) {
 		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt or its inputs changed", ErrTaskStale)
+	}
+	duty, _ := generatedTaskOf(slot.Key)
+	if w.generatedMergerBlocked(duty) || w.ConvertedMerger(source) && !w.convertedMergerCanTake(source) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the pull is delivered, already held, or not ready for a replacement merger", ErrTaskStale)
 	}
 	if w.heldByMerger(source) {
 		return report.TaskGrant{}, fmt.Errorf("%w: a merger still holds the failed attempt", ErrTaskStale)

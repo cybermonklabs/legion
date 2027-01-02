@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	pulldelivery "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -51,8 +53,9 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 			task := "converted-" + uuid.NewString()
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
-			apitest.WriteHead(t, rig.Database, repo, pull, apitest.HeadCommit, "open", issue)
-			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			launches := pullLaunches{rig: rig, repo: repo, pull: pull}
+			branch := "legion/" + issue + ".default"
+			launches.seeConverted(t, apitest.HeadCommit, branch)
 			team, attempt := uuid.NewString(), uuid.NewString()
 			var tasks, attempts []map[string]any
 			if tc.producer {
@@ -67,9 +70,11 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 					"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": work, "launch": 1, "session": session,
 						"status": report.Applied, "summary": "Converted the work", "verdict": "pass", "commit": apitest.LifecycleNextHead,
 						"pull_request": map[string]any{"repository": repo, "number": pull}}})
+				reviewTask, reviewAttempt := convertedRelaunchReview(t, launches, team, producer, work)
+				tasks, attempts = append(tasks, reviewTask), append(attempts, reviewAttempt)
 			}
 			tasks = append(tasks, map[string]any{"id": task, "role": "merger", "merges": false, "repository": repo, "pull_request": pull})
-			worktree := report.Placement{Workspace: "worktree", PlaceKey: "legion/" + issue + ".default", Repository: repo,
+			worktree := report.Placement{Workspace: "worktree", PlaceKey: branch, Repository: repo,
 				PullRequest: pull, Revision: apitest.HeadCommit}
 			merger := map[string]any{"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": "default",
 				"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-converted-merger").Token,
@@ -82,8 +87,7 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 			apitest.WantStatus(t, "the daemon ends the converted merger's launch 1 at a handoff", rig.Call(t, http.MethodDelete,
 				"/runs/"+attempt+"/launches/1", rig.Daemon, nil), http.StatusOK)
 
-			apitest.WriteHead(t, rig.Database, repo, pull, apitest.LifecycleNextHead, "open", issue)
-			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			launches.seeConverted(t, apitest.LifecycleNextHead, branch)
 			launch := func(stage string, at int, head string, want int) *report.Confirmation {
 				t.Helper()
 				worker := rig.Worker(t, "session-converted-merger-"+head[:8])
@@ -148,16 +152,19 @@ func TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt(t *testing.T) 
 			task := "converted-" + uuid.NewString()
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
-			apitest.WriteHead(t, rig.Database, repo, pull, apitest.HeadCommit, "open", issue)
-			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			p := pullLaunches{rig: rig, repo: repo, pull: pull}
+			branch := "legion/" + issue
+			p.seeConverted(t, apitest.HeadCommit, branch)
 			team, work, attempt, binding := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 			session := rig.Worker(t, "session-next-attempt-work").Token
 			place := func(head string) report.Placement {
 				return report.Placement{Workspace: "issue", PlaceKey: issue, Repository: repo, PullRequest: pull, Revision: head}
 			}
 			importID, planID := uuid.NewString(), uuid.NewString()
+			reviewTask, reviewAttempt := convertedRelaunchReview(t, p, team, "work", work)
 			tasks := []map[string]any{
 				{"id": "work", "role": "implementer", "merges": true},
+				reviewTask,
 				{"id": task, "role": "merger", "merges": false, "repository": repo, "pull_request": pull}}
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{"import_id": importID, "team_run": team,
 				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": tasks},
@@ -168,10 +175,10 @@ func TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt(t *testing.T) 
 						"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": work, "launch": 1, "session": session, "status": report.Applied,
 							"summary": "Converted the work", "verdict": "pass", "commit": apitest.LifecycleNextHead,
 							"pull_request": map[string]any{"repository": repo, "number": pull}}},
+					reviewAttempt,
 					{"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": "default",
 						"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-next-attempt-merger").Token,
 							"binding_id": binding, "agent_key": "legion-next-attempt-merger", "placement": place(apitest.HeadCommit)}}}}}), importID, planID, 1)
-			p := pullLaunches{rig: rig, repo: repo, pull: pull}
 			launch := func(number, head string, prepared bool) int {
 				t.Helper()
 				session := ""
@@ -219,7 +226,7 @@ func TestAConvertedMergersNextAttemptLaunchesAsItsImportedAttempt(t *testing.T) 
 			} else {
 				p.end(t, attempt, "1", binding, tc.end)
 			}
-			p.see(t, tc.next)
+			p.seeConverted(t, tc.next, branch)
 			if code := launch(last, tc.next, false); code != tc.want {
 				t.Fatalf("launch %s at %.8s answers %d, want %d as the imported attempt answers", last, tc.next, code, tc.want)
 			}
@@ -267,7 +274,7 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 			clone := h.Origin.Clone(t)
 			base := h.Origin.SHA("main")
 			approved := h.Origin.Commit(t, clone, base, "The converted work", map[string]string{"converted.txt": "work\n"})
-			h.Open(pull, issue, approved, "legion/"+issue+"-converted", "main")
+			h.Open(pull, issue, approved, "legion/"+issue+".default", "main")
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
 
 			transport := &apitest.JoinedContentGitTransport{Dir: clone, Env: h.Origin.Environment(), Compared: make(map[[2]string]int)}
@@ -503,6 +510,7 @@ func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testin
 			rig, repo, pull, issue := p.rig, p.repo, p.pull, p.rig.Issue.Key
 			importID, planID, team := uuid.NewString(), uuid.NewString(), uuid.NewString()
 			place := report.Placement{Workspace: "issue", PlaceKey: "legion/" + issue, Repository: repo, PullRequest: pull, Revision: apitest.HeadCommit}
+			p.seeConverted(t, apitest.HeadCommit, place.PlaceKey)
 			tasks := []map[string]any{{"id": "default", "role": "merger", "merges": false, "repository": repo, "pull_request": pull}}
 			attempts := []map[string]any{}
 			if tc.producer {
@@ -516,6 +524,8 @@ func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testin
 					"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": work, "launch": 1, "session": session, "status": report.Applied,
 						"summary": "Converted the work", "verdict": "pass", "commit": apitest.LifecycleNextHead,
 						"pull_request": map[string]any{"repository": repo, "number": pull}}})
+				reviewTask, reviewAttempt := convertedRelaunchReview(t, p, team, "work", work)
+				tasks, attempts = append(tasks, reviewTask), append(attempts, reviewAttempt)
 			}
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 				"import_id": importID, "team_run": team, "attempts": attempts,
@@ -541,7 +551,7 @@ func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testin
 			second, binding := p.launch(t, attempt, team, "2", "", apitest.HeadCommit)
 			apitest.WantStatus(t, "launch 2 at launch 1's head", second, http.StatusOK)
 			p.end(t, attempt, "2", binding, report.CheckoutMismatch)
-			p.see(t, apitest.LifecycleNextHead)
+			p.seeConverted(t, apitest.LifecycleNextHead, place.PlaceKey)
 			third, _ := p.launch(t, attempt, team, "3", rig.Worker(t, "session-continued-merger-3").Token, apitest.LifecycleNextHead)
 			if placed := p.wantPlacedAtMovedHead(t, third, tc.want, "issue"); placed != nil && placed.PlaceKey != place.PlaceKey {
 				t.Fatalf("launch 3 is placed at %+v, want launch 1's place key %q, as a converted merger keeps its place", placed, place.PlaceKey)
@@ -657,8 +667,9 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 			const repo, pull = "acme/widgets", 73
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
-			apitest.WriteHead(t, rig.Database, repo, pull, tc.launch1, "open", issue)
-			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			p := pullLaunches{rig: rig, repo: repo, pull: pull}
+			branch := "legion/" + issue
+			p.seeConverted(t, tc.launch1, branch)
 			team, attempt, work, prep, merger := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), "converted-"+uuid.NewString()
 			var tasks, attempts []map[string]any
 			implementer := func(task, id, name string, merges, names bool) {
@@ -678,6 +689,10 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 			}
 			if tc.producers != "none" {
 				implementer("converted-work", work, "stale-implementer", true, true)
+				if tc.launch1 != apitest.LifecycleNextHead {
+					reviewTask, reviewAttempt := convertedRelaunchReview(t, p, team, "converted-work", work)
+					tasks, attempts = append(tasks, reviewTask), append(attempts, reviewAttempt)
+				}
 			}
 			if tc.producers == "two" {
 				implementer("converted-work-2", uuid.NewString(), "stale-implementer-2", true, true)
@@ -718,8 +733,7 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 			if !tc.sessionLater {
 				decide()
 			}
-			apitest.WriteHead(t, rig.Database, repo, pull, apitest.LifecycleNextHead, "open", issue)
-			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+			p.seeConverted(t, apitest.LifecycleNextHead, branch)
 
 			worker, binding := rig.Worker(t, "session-stale-merger-2"), uuid.NewString()
 			confirm := func(stage, session string, want int) {
@@ -757,6 +771,38 @@ func importConvertedPlan(t *testing.T, rig testserver.TaskWorkflowRig, team stri
 		"plan":     map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": tasks},
 		"attempts": attempts,
 	}), importID, planID, 1)
+}
+
+func convertedRelaunchReview(t *testing.T, pull pullLaunches, team, producer, work string) (map[string]any, map[string]any) {
+	t.Helper()
+	const task = "independent-review"
+	rig := pull.rig
+	issue := rig.Issue.Key
+	attempt, session := uuid.NewString(), rig.Worker(t, "session-independent-review").Token
+	return map[string]any{"id": task, "role": "reviewer", "merges": false, "needs": []string{producer}, "attests": []string{producer}},
+		map[string]any{
+			"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": "default", "decision": "pass",
+			"inputs": []map[string]any{{"attempt": work, "attests": true}},
+			"launches": []map[string]any{{"number": 1, "session": session, "retired": true, "binding_id": uuid.NewString(),
+				"agent_key": "legion-independent-review", "placement": report.Placement{
+					Workspace: "issue", PlaceKey: issue, Repository: pull.repo, PullRequest: pull.pull, Revision: apitest.LifecycleNextHead}}},
+			"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": attempt, "launch": 1, "session": session,
+				"status": report.Applied, "summary": "Independently approved the moved head", "verdict": "pass", "commit": apitest.LifecycleNextHead},
+		}
+}
+
+func (p pullLaunches) seeConverted(t *testing.T, head, branch string) {
+	t.Helper()
+	issue, now := p.rig.Issue.Key, time.Now().UTC()
+	if err := pulldelivery.UpsertPullRequestHead(t.Context(), p.rig.Database.Pool, api.ServerDepsForTest(p.rig.Served).Events,
+		apitest.WithTestPullIDs(pulldelivery.PullRequestHead{
+			Repo: p.repo, Number: p.pull, HeadSHA: head, HeadRef: branch, BaseRef: "main",
+			State: "open", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+			EventAt: &now, CheckedAt: &now, VerifiedHeadRepository: p.repo,
+		})); err != nil {
+		t.Fatal(err)
+	}
+	apitest.VerifyFixturePullRepository(t, p.rig.Database, p.repo, p.pull)
 }
 
 type pullLaunches struct {

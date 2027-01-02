@@ -225,6 +225,7 @@ func (w *TaskWorkflow) derive() {
 			}
 		}
 	}
+	w.settleConvertedMergers()
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if w.deriveGeneratedTaskSlot(slot) {
@@ -614,6 +615,9 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 			return w.dependencies[p.TaskKey()].delegated != nil
 		}
 		slot := w.Slot(p.TaskKey())
+		if !attests && w.convertedMergerDelivery(slot) != nil {
+			return true
+		}
 		if w.completedWithoutCommitSatisfies(task, *p, slot, attests) {
 			return true
 		}
@@ -667,6 +671,14 @@ func (w *TaskWorkflow) visitLocalTaskInputs(task PlanTask, visit func(*PlanTask,
 }
 
 func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {
+	if slot.CompletedWithoutCommit {
+		return false
+	}
+	if task.Role == generatedMerger {
+		if retained := w.convertedMergerSlot(slot); retained != nil && !w.convertedMergerCanTake(retained) {
+			return false
+		}
+	}
 	inputs, ready := w.CurrentInputs(task)
 	return ready && w.readyForTaskInputs(slot, inputs)
 }
