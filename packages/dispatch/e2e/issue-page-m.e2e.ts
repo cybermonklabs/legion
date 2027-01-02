@@ -75,7 +75,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
-import { documentEditor, holdFirstRequest } from "./editor";
+import { holdFirstRequest } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { tabWalk } from "./focus";
 import {
@@ -4952,8 +4952,9 @@ test("what references the focused row names a task whose block opens with long a
 });
 
 const QUOTING_CODE_NEXT_LINE = "read the log one page at a time";
+const QUOTING_CODE_SPAN = "make history";
 
-// SLOW(>=2s): a statement, a plan of one task and a note whose code quotes it written, the note's
+// SLOW(>=2s): a statement, a plan of one task, a note whose code quotes it and a comment written
 test("what references the focused row names a code block that quotes it by the first line of its code, as code", async ({
   browser,
 }) => {
@@ -4992,6 +4993,7 @@ test("what references the focused row names a code block that quotes it by the f
           `the note's code block never came to reference ${task}`
         )
         .toBe(true);
+      await createComment(issue.key, { body: `Run \`${QUOTING_CODE_SPAN}\` before the history.` });
       return {
         key: issue.key,
         line: `open ${task}`,
@@ -4999,11 +5001,12 @@ test("what references the focused row names a code block that quotes it by the f
       };
     },
     async (page, seeded) => {
-      await gotoIssue(page, `/issues/${seeded.key}/artifacts/${seeded.task.split("#")[0]}`);
-      const spanned = documentEditor(page).locator("code").first();
-      await expect(spanned, "the plan document draws no code span of the task's words").toHaveCount(
-        1
-      );
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      const spanned = page
+        .getByTestId("main-content")
+        .locator("code", { hasText: QUOTING_CODE_SPAN })
+        .first();
+      await expect(spanned, "the comment draws no code span").toBeVisible();
       const span = await spanned.evaluate((node) => {
         const style = getComputedStyle(node);
         return { family: style.fontFamily, weight: style.fontWeight };
