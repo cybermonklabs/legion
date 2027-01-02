@@ -18,9 +18,10 @@ import (
 
 // SeenResults are the results that the request's viewer sees, in their order. results holds every result of one check: a
 // carried pass repeats the run, the surface and the negative control of an earlier pass, so a viewer who does not see
-// them there does not see the carried pass either. One earlier pass that the viewer sees and that holds the same words is
-// enough here. The row policy of check_results compares no words and hides a carried pass as soon as one earlier pass is
-// hidden, so the lists read the texts of the results that they name under store.OwnerJudgesChecks.
+// them there does not see the carried pass either, nor does one see it where results does not hold that earlier pass.
+// One earlier pass that the viewer sees and that holds the same words is enough here. The row policy of check_results
+// compares no words and hides a carried pass as soon as one earlier pass is hidden, so the lists read the texts of the
+// results that they name under store.OwnerJudgesChecks.
 func SeenResults(ctx context.Context, results []displaymodel.CheckResult) []displaymodel.CheckResult {
 	withheld := WithheldResults(ctx, results)
 	if len(withheld) == 0 {
@@ -64,19 +65,20 @@ func (sight resultSight) ofCopiedWords(result *displaymodel.CheckResult) bool {
 	if result.CarriedFrom == nil {
 		return true
 	}
-	hidden := false
+	hidden, held := false, false
 	for index := range sight.results {
 		source := &sight.results[index]
 		if source.Verdict != "pass" || source.CommitSHA != *result.CarriedFrom || !recordedBefore(source, result) {
 			continue
 		}
+		held = true
 		if !sight.of(source) {
 			hidden = true
 		} else if source.Run == result.Run && source.Surface == result.Surface && source.NegativeControl == result.NegativeControl {
 			return true
 		}
 	}
-	return !hidden
+	return held && !hidden
 }
 
 func recordedBefore(earlier, later *displaymodel.CheckResult) bool {
