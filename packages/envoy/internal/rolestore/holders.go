@@ -134,9 +134,6 @@ func markOf(delivered *nats.Msg, consumer, subject string) (roleservice.HolderMa
 	if meta.Stream != bus.Stream || meta.Consumer != consumer {
 		return roleservice.HolderMark{}, fmt.Errorf("the mark on %s came from consumer %s of stream %s", subject, meta.Consumer, meta.Stream)
 	}
-	if delivered.Subject != subject {
-		return roleservice.HolderMark{}, fmt.Errorf("the reader of the mark on %s delivered a message of %s", subject, delivered.Subject)
-	}
 	var move bus.HolderMove
 	if err := json.Unmarshal(delivered.Data, &move); err != nil {
 		return roleservice.HolderMark{}, fmt.Errorf("read the mark on %s at sequence %d: %w", subject, meta.Sequence.Stream, err)
