@@ -587,3 +587,71 @@ test("a command whose turn ended with no result reads incomplete, a notice betwe
     await context.close();
   }
 });
+
+test("a command whose plugin says it runs on in the background reads running after a later turn, and its end reaches the row live", async ({
+  browser,
+}) => {
+  const session: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/importer",
+    last_seen: Date.now() - 5_000,
+    machine_id: "importer-host",
+    roles: [],
+    session_id: crypto.randomUUID(),
+    title: "Importer",
+  };
+  await setLiveSessions([session]);
+  const now = Date.now();
+  const said = (at: number, id: string, seq: number, text: string): AgentStreamFrame => ({
+    kind: "message",
+    message: { at, id, parts: [{ text, type: "text" }], role: "user", streaming: false },
+    seq,
+    v: 1,
+  });
+  const background = (seq: number, status: "in_progress" | "completed"): AgentStreamFrame => ({
+    kind: "tool-result",
+    result: {
+      at: now - 49_000,
+      endedAt: now - 49_000,
+      isError: false,
+      output: "Background job bg_1 started.",
+      status,
+      toolCallId: "lint",
+      toolName: "bash",
+    },
+    seq,
+    v: 1,
+  });
+  await publishAgentStreamFrame(
+    session.session_id,
+    {
+      frames: [
+        said(now - 60_000, "u1", 1, "Lint the importer in the background."),
+        reply(now - 50_000, "a1", 2, [call(now, "lint", 0)]),
+        background(3, "in_progress"),
+        said(now - 40_000, "u2", 4, "What else?"),
+        reply(now - 30_000, "a2", 5, [{ text: "Lint still runs.", type: "text" }]),
+      ],
+      session_id: session.session_id,
+      v: 1,
+    },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+  try {
+    await page.goto(`/agents/${session.session_id}/live`);
+    const row = frontLiveView(page)
+      .locator('[data-message-id="a1"]')
+      .getByTestId("agent-tool-call");
+    await expect(row).toHaveAttribute("data-status", "in_progress");
+
+    await publishAgentStreamFrame(session.session_id, { ...background(6, "completed") });
+    await expect(row).toHaveAttribute("data-status", "completed");
+    expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});

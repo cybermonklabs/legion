@@ -1,15 +1,8 @@
+import type { Actor, AskRead, CommentWithTrees, IssueAskRow, MyReplyRow } from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
-
 import type { Result } from "../../../web/src/api/paths";
-import type {
-  Actor,
-  AskRead,
-  CommentWithTrees,
-  IssueAskRow,
-  MyReplyRow,
-} from "../../../web/src/api/types";
 import { compareTimestamps, isTimestamp } from "../../../web/src/lib/timestamps";
 import {
   answers,
@@ -207,6 +200,7 @@ export const myInbox: Endpoint = {
             (thread): MeInboxEntry => ({
               at: thread.reply.created_at,
               kind: "thread",
+              labels: [],
               thread,
               type: "question",
             })
