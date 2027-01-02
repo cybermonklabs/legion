@@ -1,0 +1,19 @@
+#21562 stands at the new head @HEAD@. It had conflicted since 05:56Z with main's #22059. It joins `main` up to 75f845a6a540 and has no conflict with `main` at @MAIN@.
+
+One commit since 817d9cc4b582, the join. By hand, two files, and NONE IS CODE THAT RUNS:
+- the schema file of `/api/v2/settings/delivery` in `packages/contracts/schemas/dispatch-openapi-v2/paths`: it stays deleted.
+- `api/tests/documents/body_read_text_test.go`: main's text, without its one row for that route.
+
+What came in with the join:
+- #22486 is on `main`. Its six files there equal our second commit of 817d9cc4b582, so they leave this diff.
+- Two files changed on both sides and joined by themselves: `api/tests/routes/openapi_layer_codes_test.go` and `dispatch-config-cli.test.ts`. I read both, and both changes stand.
+- Three new changelog fragments of main name `PUT /settings/delivery`. They say what that change did, so they stay.
+- #22381 split the merge bot's landing into five files. We change none of them, so a plain join is right.
+
+A search of every Go file of `packages/envoy` in the joined tree for `DeliverySettings`, `settings/delivery`, `DeliverySessionGroups`, `DeliveryChangeLogCall` and `delivery-session-groups` finds only the two lines of `routes/api_v1_end_test.go` which prove that the old routes answer 410.
+
+Passed in the pod on this code: `go build ./...`, `go vet` of `delivery`, `store`, `store/advisorystore`, `api/usecases` and the two test packages that changed (`api/tests/documents`, `api/tests/routes`), `go mod tidy -diff`, and all tests of `store/advisorystore`.
+
+`TestReadinessFenceUsesCheckRunIngressBeforeSettlement` stays red at this head, and it is main's fault: `main` alone and 817d9cc4b582 each fail it 36 of 36 times, since #22424. INFRA-10510 repairs it in a pull request of its own, which changes only that test file. I join that when it lands.
+
+On the cluster now, at this commit: a build, a vet of all of Dispatch, the tests of `documents` and `routes` that this join touches, and `delivery`. `//bazel/go:check_go_work_sum` and `//:gazelle_test` run too. I write when they end, or at once if something fails.

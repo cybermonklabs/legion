@@ -15,8 +15,6 @@ The changelog fragment lists each difference for a deployment that saved the set
 
 **Proven by:** the runs under "Verification".
 
-**Carried from #22486:** the new number of the migration `meaning_vectors_fill_runs_by_itself`, with its check (six files). Without it, no Dispatch of `main` migrates since #22036. Once #22486 is on `main`, these files leave this diff.
-
 **Not proven:** No deployment that saved the delivery settings was tried. What changes for one is read from the code and listed in the changelog fragment.
 
 ## Verification
@@ -37,7 +35,7 @@ The tests ran on the build cluster. Each line names the commit of its run. What 
 - **The Legion daemon** (at `4ccb3dd55b29`). `daemon_test` and `daemon_kept_property_test` pass.
 - **A moved merge beside a write of its issue.** `TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter` stays, and now moves the merged pull request with the head write of an `edited` event, since the pass that moved it before is gone. It passes three times in a row. The control takes both protections of that write away: it locks the credited issue before it reads which issues become ready, and it runs outside `InBackground`. Then both cases end in `deadlock detected (SQLSTATE 40P01)`.
 
-Checks: `dispatch results --issue INFRA-10519`, at the head `817d9cc4b5823778c209df7a793eac9fdb05f125`.
+Checks: `dispatch results --issue INFRA-10519`, at the head `a33e985d7e890b7c196263e28682bf3ac854fb39`.
 
 ## Contract change census
 

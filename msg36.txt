@@ -1,0 +1,9 @@
+#21562 stands at the new head @HEAD@. It conflicted since 06:20Z with INFRA-10510's repair of the readiness test (#22619). It joins `main` up to @JOINED@.
+
+One commit since a33e985d7e89, the join. By hand, one test file, and NO CODE THAT RUNS: `delivery/window_github_readiness_fence_test.go`. main deleted `TestReadinessFenceUsesCheckRunIngressBeforeSettlement` with its sink. The joined file is our file minus exactly the 174 lines that main deleted. Our other calls of `in.route(ctx, e)` in it stay.
+
+So the one red test that was not ours is gone.
+
+Two more files changed on both sides and joined by themselves: `docs/site/.../broker/operate.md` and `packages/envoy/ARCHITECTURE.md`. No new line of main names what we delete.
+
+@BUILD@
