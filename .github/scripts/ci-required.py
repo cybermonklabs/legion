@@ -291,9 +291,10 @@ PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(
 COMPARED_COPIES = (
     'bun.lock', 'docs/site/package.json', 'package.json', 'packages/cipher-client/package.json',
     'packages/claude-envoy/package.json', 'packages/contracts/package.json', 'packages/contracts/src/',
-    'packages/contracts/tsconfig.json', 'packages/design/package.json', 'packages/dispatch-client/package.json',
-    'packages/dispatch/e2e/package.json', 'packages/dispatch/package.json', 'packages/envoy-client/package.json',
-    'packages/envoy/checknames/', 'packages/envoy/cievidence/', 'packages/envoy/clock/', 'packages/envoy/commitid/',
+    'packages/contracts/tsconfig.json', 'packages/design/package.json', 'packages/design/src/',
+    'packages/design/tsconfig.json', 'packages/dispatch-client/package.json', 'packages/dispatch/e2e/package.json',
+    'packages/dispatch/package.json', 'packages/envoy-client/package.json', 'packages/envoy/checknames/',
+    'packages/envoy/cievidence/', 'packages/envoy/clock/', 'packages/envoy/commitid/',
     'packages/envoy/dispatchbody/lineending/', 'packages/envoy/go.mod', 'packages/envoy/go.sum',
     'packages/envoy/httpoutage/', 'packages/envoy/internal/alonetest/', 'packages/envoy/internal/contracts/',
     'packages/envoy/internal/cputest/', 'packages/envoy/internal/dispatch/blockwire/',

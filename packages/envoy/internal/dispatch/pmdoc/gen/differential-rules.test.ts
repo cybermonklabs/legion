@@ -22,6 +22,8 @@ const limit = 30_000;
 let scratch: string;
 let right: string;
 let wrong: string;
+let headless: string;
+let adds: string;
 let base: string;
 let heading: string;
 
@@ -35,10 +37,27 @@ beforeAll(() => {
   writeFileSync(join(base, "state"), "base\n");
   copyFileSync(built("PMDOC_RULES_TEST"), join(base, "pmdoc.test"));
   chmodSync(join(base, "pmdoc.test"), 0o755);
-  wrong = join(scratch, "wrong-editor");
-  cpSync(right, wrong, { recursive: true, dereference: true });
-  chmodSync(join(wrong, "gen"), 0o755);
-  rmSync(join(wrong, "gen", "editor.js"));
+  const copied = (name: string, replaced: string) => {
+    const copy = join(scratch, name);
+    cpSync(right, copy, { recursive: true, dereference: true });
+    chmodSync(join(copy, "gen"), 0o755);
+    rmSync(join(copy, "gen", replaced));
+    return copy;
+  };
+  headless = copied("headless", "writer.js");
+  copyFileSync(join(right, "gen", "headless-writer.js"), join(headless, "gen", "writer.js"));
+  adds = copied("page-adds-a-letter", "page-writer.js");
+  copyFileSync(join(right, "gen", "headless-writer.js"), join(adds, "gen", "writer.js"));
+  writeFileSync(
+    join(adds, "gen", "page-writer.js"),
+    `import { createWriter as whole } from ${JSON.stringify(join(right, "gen", "page-writer.js"))};
+export async function createWriter(blockSchema) {
+  const write = await whole(blockSchema);
+  return async (doc) => (await write(doc)) + "x";
+}
+`
+  );
+  wrong = copied("wrong-editor", "editor.js");
   writeFileSync(
     join(wrong, "gen", "editor.js"),
     `import { readFileSync, writeFileSync } from "node:fs";
@@ -78,6 +97,42 @@ function compare(name: string, headEditor: string, ...args: string[]) {
 
 const against = (editor: string) => ["--base-build", base, "--base-editor", editor];
 const shortestNew = /^NEW reading: \d+ texts?, the shortest "(.*)" \(/m;
+
+test(
+  "a writer that loses a backslash fails on new texts alone",
+  () => {
+    const loses = join(scratch, "loses-a-backslash.js");
+    writeFileSync(
+      loses,
+      `import { createWriter as whole } from ${JSON.stringify(join(headless, "gen", "writer.js"))};
+export async function createWriter(blockSchema) {
+  const write = await whole(blockSchema);
+  return (doc) => write(doc).replace("\\\\", "");
+}
+`
+    );
+    const { exitCode, out } = compare(
+      "backslash",
+      headless,
+      "--head-writer",
+      loses,
+      ...against(headless)
+    );
+    expect(out).toMatch(/^NEW (editor's text|refused for the editor's text): /m);
+    expect(exitCode).toBe(1);
+  },
+  limit
+);
+
+test(
+  "a change to the page's own editor alone fails",
+  () => {
+    const { exitCode, out } = compare("page", adds, ...against(headless));
+    expect(out).toMatch(/^NEW page's own text: /m);
+    expect(exitCode).toBe(1);
+  },
+  limit
+);
 
 test(
   "a fault that the base's editor does not have fails, and its shortest text is printed",
