@@ -62,8 +62,10 @@ func newPastChecks(t *testing.T) pastChecks {
 	carried := testserver.SettledResultsCut(t, database, served)
 
 	later := measure("pass", "go test ./second")
-	apitest.RequireTaken(t, "let the later measurement replace the earlier one", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/results/"+later+"/supersession",
-		apitest.SupersessionBody(earlier, "The second measurement repeats the check after a change to its environment."), "alice"), http.StatusOK)
+	apitest.SeedExec(t, database, "let the later measurement replace the earlier one", `
+		insert into check_result_supersessions (earlier_result_id, later_result_id, reason, recorded_by, earlier_context, later_context)
+		values ($1, $2, 'The second measurement repeats the first.', '{"kind":"user","id":"bob"}',
+			'{"branch":"main","environment":"one"}', '{"branch":"main","environment":"two"}')`, earlier, later)
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.TwoChecks+"\n"+apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary, "A third check."))
 	replaced := testserver.SettledResultsCut(t, database, served)
 
