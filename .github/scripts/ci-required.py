@@ -288,6 +288,8 @@ REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_tes
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
 MUTANT_READERS = {ENVOY + '/scripts': {'airlock_mutants_apply*_test'}}
+FAULTS = tuple(f':(glob){tree}/**/faults/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
+PATCH_HEADER = r'^(diff --git|---|\+\+\+) '
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test',
@@ -1729,22 +1731,60 @@ def gazelle_changed(base, head):
 
 def mutants_changed(base, head, paths):
     """Whether a changed path is a mutant patch of airlock-mutants.sh, a file that one names, or the last of a directory
-    that the header of one names. Where no patch changed, the base has the patches of the head."""
+    that the header of one names. Where no patch changed, the base has the patches of the head. A patch whose files
+    cannot be read counts as one that names a changed file."""
     diff = ('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     if git(*diff, *MUTANTS):
         return True
     changed = set(git(*diff, ENVOY, DISPATCH_MODULE).split('\0')[:-1])
     if not changed:
         return False
-    grep = subprocess.run(['git', 'grep', '-ahE', r'^(---|\+\+\+|# package:) ', head, '--', *MUTANTS],
-                          stdout=subprocess.PIPE)
-    if grep.returncode not in (0, 1):
-        sys.exit(f'git grep of the mutant patches failed (exit {grep.returncode})')
-    lines = grep.stdout.decode('utf-8', 'surrogateescape')
-    files = re.findall(r'(?m)^(?:---|\+\+\+) [^/\n]*/([^\t\n]+)', lines)
+    files = {file for _, file in patched_files(head, MUTANTS)}
+    if None in files:
+        return True
+    lines = grep_patches(head, '^# package: ', MUTANTS, '-h')
     directories = [os.path.normpath(f'{ENVOY}/{name}') for name in re.findall(r'(?m)^# package: (\.\S+)/', lines)]
     removed = {parent.as_posix() for path in changed for parent in PurePosixPath(path).parents} - paths.keys()
     return not (changed.isdisjoint(files) and removed.isdisjoint(directories))
+
+
+def patched_files(head, patches):
+    """Each patch with each file that its header lines name, or with None where it has no such line or the line cannot be
+    read. Where a patch changes only the mode or the name of a file, its `diff --git` line alone names the file."""
+    unnamed = grep_patches(head, PATCH_HEADER, patches, '-zL').split('\0')[:-1]
+    named = [(patch.removeprefix(head + ':'), None) for patch in unnamed]
+    for row in grep_patches(head, PATCH_HEADER, patches, '-z').split('\n')[:-1]:
+        patch, line = row.removeprefix(head + ':').split('\0', 1)
+        if line.startswith('diff --git '):
+            files = re.fullmatch(r'diff --git [^/\s"]*/([^\s"]+) [^/\s"]*/([^\s"]+)', line)
+            named += [(patch, file) for file in (files.groups() if files else (None,))]
+        else:
+            named.append((patch, line.partition('/')[2].partition('\t')[0]))
+    return named
+
+
+def grep_patches(head, pattern, patches, options):
+    """What git grep prints for the pattern in the patches."""
+    grep = subprocess.run(['git', 'grep', options, '-aE', pattern, head, '--', *patches], stdout=subprocess.PIPE)
+    if grep.returncode not in (0, 1):
+        sys.exit(f'git grep of the patches {" ".join(patches)} failed (exit {grep.returncode})')
+    return grep.stdout.decode('utf-8', 'surrogateescape')
+
+
+def fault_controls(base, head):
+    """The control of each patch under a package's faults directory that names a changed file. The package's
+    control_run_inventory_test holds each patch to a control, and the control has the name of its patch."""
+    controls = {}
+    changed_paths = {path for _, path in changed_file_statuses(base, head)}
+    named = patched_files(head, FAULTS) if changed_paths else []
+    if unread := sorted({patch for patch, file in named if file is None}):
+        sys.exit(f'Cannot read which files these patches change: {", ".join(unread)}')
+    for patch, file in named:
+        if file in changed_paths:
+            path = PurePosixPath(patch)
+            controls.setdefault(path.parents[1].as_posix(), set()).add('control_' + path.stem.replace('-', '_'))
+    return {f'//{package}:{name}' for package, names in controls.items()
+            if 'control_run_inventory_test(' in git('show', f'{head}:{package}/BUILD.bazel') for name in names}
 
 
 def select(base, head, mode='required'):
@@ -1780,6 +1820,7 @@ def select(base, head, mode='required'):
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
         related = (related_targets(changed, new_tree, script_tests, census) | path_targets(path_patterns, new_tree) |
                    labels_in(removed, new_tree) | labels_in(mutants, new_tree))
+        related |= fault_controls(base, head)
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base, update=True)
             if broken := broken_dispatch_rows(graph, reads):
