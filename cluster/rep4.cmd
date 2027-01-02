@@ -1,0 +1,7 @@
+cd packages/daemon
+go vet -tags e2e ./... > /work/out/vet.log 2>&1; echo "vet $?"; grep -v '^#\|downloading' /work/out/vet.log | cut -c1-220 | head -60
+names=$(git diff --name-only origin/legion/INFRA-10582.project-callers -- 'internal/daemon/*_test.go' 2>/dev/null)
+T=$(cat internal/daemon/{rank_order_test,rank_order_read_test,unread_rank_order_test,boot_rank_order_test,readback_rank_bus_test,controller_tick_reread_test,controller_tick_foreign_blocker_test,admission_liveness_test,owed_pass_test,hold_place_test,task_backlog_reopen_test,task_backlog_stop_test,hidden_child_test,unread_close_orders_test,verified_root_parent_todo_test,outbox_tree_cleanup_test,ancestor_tree_test,dispatch_copy_test,issue_row_read_test,issue_reconcile_test,stop_linked_root_asked_todo_test,readmission_failure_window_test,boot_catch_up_hold_test}.go | grep -oE '^func Test[A-Za-z0-9_]+' | sed 's/func //' | sort -u | paste -sd'|')
+go test ./internal/record ./internal/admit ./internal/blockers ./internal/projection ./internal/intake ./internal/dispatch ./internal/testrank ./internal/workflow ./cmd/legion ./internal/api -count=1 -timeout 20m > /work/out/small.log 2>&1; echo "small $?"
+go test ./internal/daemon -count=1 -timeout 25m -run "^($T)\$" > /work/out/daemon.log 2>&1; echo "daemon $?"
+for l in small daemon; do echo "== $l"; grep -aE '^(ok|FAIL|panic)|^ *--- FAIL|_test.go:[0-9]+: |undefined|cannot use' /work/out/$l.log | cut -c1-330 | head -90; done

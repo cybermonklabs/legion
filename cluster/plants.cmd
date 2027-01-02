@@ -1,0 +1,1 @@
+for p in issue-create-receiver-v1-only issue-create-scope-no-refusal issue-create-scope-skip-v1; do git apply scripts/e2e/testdata/$p.patch && go -C packages/envoy build ./internal/dispatch/api/... ./cmd/dispatch > /work/out/$p.log 2>&1; echo "$p $?"; git apply -R scripts/e2e/testdata/$p.patch; done

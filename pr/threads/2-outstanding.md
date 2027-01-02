@@ -1,0 +1,3 @@
+Fixed in @@HEAD@@: there is no ask any more. The daemon no longer matches an answer to a question that it asked. It reads the order, and the answer goes through one function and one transaction, for a pass, for the start and for the reader in the background. An answer whose revision is below the one in force is ignored, and so is an event with an older one.
+
+A read that gives no order wakes the reader, which asks again with a growing wait until Dispatch gives one (`TestTheReaderAsksAgainUntilDispatchGivesAnOrder`, `TestTheReaderBringsAnOrderThatWasTooSlowForAPass`). `TestAdmissionRefillsFreedSlotsByItsOrderWhenDispatchStopsAnswering` frees slots while Dispatch answers nothing. @@CTL2@@

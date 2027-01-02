@@ -1,0 +1,1 @@
+go -C packages/daemon build ./... > /work/out/build.log 2>&1; echo "build $?"; go -C packages/daemon vet -tags e2e ./... > /work/out/vet.log 2>&1; echo "vet $?"; wc -l /work/out/build.log /work/out/vet.log

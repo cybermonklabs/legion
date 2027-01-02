@@ -1,0 +1,1 @@
+Fixed in @@HEAD@@. The client checks the answer and returns it (`dispatch.Client.ProjectWork`); it decides no place. `record.StartOrder`, a function of the answer and the order before it, makes the list of keys. `OrderLine` does the rest for each kind of order: returned work first, an issue without a place last, and the holders below the first waiting issue.

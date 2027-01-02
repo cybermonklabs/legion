@@ -1,11 +1,12 @@
-**Outcome:** Legion's daemon and `legion rank-readers` read their project from Dispatch at the three addresses under `/api/internal`, so the old addresses of `/api/v2` can go. A daemon also goes on while Dispatch can read no order of its project.
+**Outcome:** Legion's daemon and `legion rank-readers` read their project from Dispatch at the three addresses under `/api/internal`, so the old addresses of `/api/v2` can go. A fault of Dispatch's order no longer stops the daemon's starts: its last order counts until a newer one takes its place.
 
 **Why:** the four calls that these programs make today go with Dispatch's old request decoder on 6 January (INFRA-10582). #22664 brings the addresses that take their place.
 
 **Change:**
 - The daemon reads the order in which its issues start from `GET /api/internal/projects/{key}/work`. It no longer calls `rank-order` or `POST …/delivery-rank`.
-- Where Dispatch can read no order, the same answer holds the ranks of the open issues, and the daemon orders its line by them. It did not start before with such an answer; now it does. The `rank:` line of `legion state` names the code and the reason of Dispatch.
-- Where Dispatch leaves the rank of one issue of the line unread, the daemon takes no rank for that line, as it does today: the line keeps the places that it has without a newer rank, and the issue stays in it.
+- One order is in force, and only a newer one takes its place, in one transaction. A read that gives no order (Dispatch answers with an error, too late, without the route, or that it can read none) leaves it in force. The `rank:` line of `legion state` then says why there is no newer one, and a reader in the background asks again. So a free slot is given at once, whatever Dispatch answers.
+- Where Dispatch can read no order, the same answer holds the ranks of the open issues, and these order the line, at the daemon's start too. An issue whose rank Dispatch left unread stays behind the issue that it followed in the order before. Without a place there, it goes last.
+- The daemon no longer hears the events of other projects for its order, because each pass reads the order before it gives a slot.
 - The daemon reads the tasks of other projects' issues that its teams hold from `GET /api/internal/projects/{key}/held-tasks`. A 404 there is a read that failed. Before, the daemon took it for an empty list.
 - `legion rank-readers` lists the projects and reads the block of each from `GET /api/internal/projects/{key}/admission-block`. Only `404 ADMISSION_BLOCK_NOT_FOUND` means that a project has no block. Any other refusal is `UNKNOWN`, exit 3. What it prints and its exit codes stay as they are.
 
@@ -24,6 +25,10 @@ Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d0253
 | --- | --- | --- | --- |
 | The three addresses | Dispatch's server, in #22664 | the daemon (`internal/dispatch/project_work.go`, `task_workflow.go`) and `legion rank-readers` | they call these in place of `rank-order`, `delivery-rank`, `outside-task-grants` and `admission-blocks` |
 | `admission.rank.noOrder` of `GET /legion/v1/state`, new | the daemon | `legion state`, and who reads the daemon's state | contract entry `20270102050941_rank-without-an-order`: a caller below it gets the state without the member |
+| `admission.rank.unread` of the same answer | the daemon | the same | beside an order that counts, it says why there is no newer one. Without one, it says as before why nothing starts. |
+| `waitingLine.priority` and the setting `priority_first` | the daemon | the same | only an order that an older daemon stored still has them; an order of Dispatch never does |
+| The stored order of a project (`admission_rank`) | the daemon | the daemon after an update or a rollback | `ranks` and `no_newer` are new. This daemon reads what an older one stored. An older one takes an order with `no_newer` for an order, and `ranks` for none, and reads again. |
+| The subjects of the daemon's Dispatch consumer | the daemon | NATS | the events of other projects are out of its filters; the daemon updates a consumer that an older one made |
 
 - **The old addresses stay** and answer as before. Releases of the daemon before this one call them.
 - **Search for a caller that is left:** `git grep -nE '/(rank-order|delivery-rank|outside-task-grants|admission-blocks)\b' -- packages/daemon packages/pi-legion packages/pi-envoy packages/claude-envoy packages/pi-shared plugins scripts skills docs`. No program of this tree calls the four old addresses any more. What it still finds:
@@ -37,8 +42,12 @@ Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d0253
 | --- | --- |
 | The order, its absence and each answer that the daemon cannot use | `internal/dispatch/client_test.go` |
 | No 404 is an empty list of held tasks, or a project with no work | `internal/dispatch/client_test.go`, `internal/daemon/rank_order_read_test.go`, `internal/daemon/task_outside_test.go` |
-| The daemon starts, and orders its line, while Dispatch can read no order | `internal/daemon/boot_rank_order_test.go`, `internal/daemon/unread_rank_order_test.go`, `internal/admit/rank_test.go` |
-| A line with an issue whose rank is unread keeps its places, after an order and after ranks | `internal/daemon/unread_rank_order_test.go` `TestALineWithAnIssueWhoseRankIsUnreadKeepsItsPlaces` |
+| A free slot is given, whatever Dispatch answers of the order | `internal/daemon/rank_order_read_test.go`, `internal/daemon/admission_liveness_test.go` |
+| The daemon starts by each answer, with a stored order and without one | `internal/daemon/rank_order_test.go`, `internal/daemon/boot_rank_order_test.go`, `internal/daemon/unread_rank_order_test.go` |
+| The reader in the background asks until Dispatch gives an order | `internal/daemon/rank_order_test.go` |
+| An issue whose rank is unread, or that has no place, stands where the description says | `internal/record/admission_rank_test.go` `TestStartOrder`, `internal/daemon/unread_rank_order_test.go` |
+| Which revision replaces the order in force, from a read and from an event | `internal/admit/rank_test.go` |
+| The stored order of an older daemon orders the line, and an older daemon takes this one's | `internal/record/admission_rank_test.go`, `internal/blockers/admission_rank_test.go`, `scripts/e2e/delivery-rank.sh --rollback` |
 | `legion rank-readers`: each answer, each refusal, a redirect and a token that Dispatch repeats | `cmd/legion/rank_readers_test.go` |
 
 What ran on the build cluster:
