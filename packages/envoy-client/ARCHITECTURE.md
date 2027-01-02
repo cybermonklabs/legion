@@ -738,7 +738,9 @@ Each host supplies the session identity, working directory and shell environment
 
 - The record keeps the last answer of the sign-in that carried a number, with the path that it named (`pathAnswer`).
   The sign-in counts the moves of a session, so an answer that puts it on the other path with a lower number comes from a sign-in that has lost moves, and so does the old path with the number 0 for a session that stood on the native one.
-  Its mail stays on the path that it left, so the host tells the agent that messages may be missing (`src/host/path-loss.ts`), also for each replaced session whose mail Envoy has not answered for.
+  Its mail stays on the path that it left, so the host tells the agent that messages may be missing (`src/host/path-loss.ts`).
+  The line also names each replaced session in the record (`replaces`) whose mail Envoy has not answered for.
+  Only a program with the native path's servers saves those names, so after a `/clear` in a program without them the new session hears nothing of the earlier one's mail.
   The notice is saved in one write with the answer and shows on either path, also in a program without the native path's servers (`createRelayLosses`).
   It stays owed until it stands in the agent's conversation, and after that no start repeats it.
   A second loss after a new stay on the native path is told again.
