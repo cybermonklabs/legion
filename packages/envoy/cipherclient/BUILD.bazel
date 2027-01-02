@@ -1,13 +1,25 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "cipherclient",
-    srcs = ["brokerclient.go"],
+    srcs = [
+        "brokerclient.go",
+        "harness_enrollment.go",
+    ],
     importpath = "github.com/sjawhar/envoy/cipherclient",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
     ],
+)
+
+go_test(
+    name = "cipherclient_test",
+    size = "small",
+    srcs = ["harness_enrollment_test.go"],
+    embed = [":cipherclient"],
+    deps = ["//packages/envoy/internal/cipher/proof"],
 )
