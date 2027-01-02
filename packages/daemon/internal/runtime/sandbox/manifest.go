@@ -216,6 +216,7 @@ type launch struct {
 	codexArms        rolestart.Overlays
 	omp              ompInputs
 	ompRules         bool
+	envoyProgram     bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool

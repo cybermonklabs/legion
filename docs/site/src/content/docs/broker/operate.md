@@ -422,9 +422,13 @@ which may list connections and end them, and nothing else. With both, the broker
 without `NATS_SERVICE_TOKEN_FILE`, the file with its pod's own token for the audience of
 `BROKER_NATS_K8S_AUDIENCE`, by which it signs in there. The start then logs
 `NATS connection cut state=on`. Without both settings it logs `NATS connection cut state=off`, a
-connection whose right has ended stays until its login ends, and the operator can end no pod and no
-account. Do not take the settings away again once a pod has ended: a broker without them does not ask
-for ended pods and lets it in.
+connection whose right has ended stays until its login ends, and the end of a pod or an account counts
+on the broker's routes alone.
+
+To take both settings away again is the way back if the broker refuses too many sign-ins because it
+cannot read who has ended. From then on, a service that shows an ended pod's own token gets in at the
+hub again. Every other route still refuses that token, and a session whose token came from the ended
+pod stays out at the hub too.
 
 With both, each broker looks every 2 seconds for rights that have ended and has the hub's servers end
 their connections, within 10 seconds of the end. A connection on [servers where the broker does not
@@ -459,7 +463,8 @@ either: its connections stay until their logins end, 10 minutes at most.
 - **One log line for each cut**, `broker: cut a NATS connection`, names the `server`, the number of the
   `connection` there, its `user`, the `cause` (`path_changed`, `pod_ended`,
   `account_ended`, `access_lost`, `token_revoked`, `credential_revoked`, `credential_retired` or
-  `session_moved`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
+  `session_moved`, and with a comma between them where more than one right ended at once, such as
+  `credential_retired,account_ended`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
   brokers can find the same connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
   `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
   its own to a server: once for each server at a start, and again every few minutes, since that login ends too.
@@ -487,41 +492,122 @@ either: its connections stay until their logins end, 10 minutes at most.
   and one that they are cut again,
   `broker: the NATS connections of tokens, credentials and bindings that end are cut again`.
 
-**To end one pod of a service, or a Google service account's tokens**, the operator's entry of
+**To end one pod, or a Google service account's tokens**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
 
 | Body | What ends |
 | --- | --- |
-| `{"pod_uid": "<metadata.uid>", "reason": "<why>"}` | The one pod, for ever. The hub refuses each token of that pod, also a new one. The other pods of the service go on |
-| `{"account": "google:<email>", "reason": "<why>"}` | Each token of the account that was made up to now. A token that is made later is let in, so take the leaked key away first. A connection that signs in with a later token in the first seconds after the end can be cut once. The same token gets in again at once |
+| `{"pod_uid": "<metadata.uid>", "reason": "<why>"}` | The one pod, for ever. The broker's routes and the hub refuse each token of that pod, also a new one. The other pods of its account go on |
+| `{"account": "google:<email>", "reason": "<why>"}` | Each token of the account that was made up to now. A token that is made later is let in, so take the leaked key away first |
 
-The answer has the time from which the end counts (`ended_at`) and the number that the log names under
-`ends` (`cut`). The hub refuses such a token as `service_ended` in
-`broker_nats_callout_decisions_total`, and the routes of the operator and of the move tool answer it
-403 `service_ended`. **The broker's other HTTP routes do not ask that.** They take such a token until
-it runs out, up to an hour, and a pod that still runs gets new ones: delete the pod as well. An ended
-account of `BROKER_NATS_HOLD_READERS` also goes on reading the writer hold. Before you
+To stop one agent, end that agent, and not its pod.
+
+Within 10 seconds, this ends too:
+
+- **The broker's tokens** that were traded for such a token, and those that a daemon got with it for a
+  session.
+- **The machine logins** that were made with such a token.
+- **Each enrollment that runs in the ended pod**, with its approved secrets. That pod cannot enroll again.
+- **Each session that a machine of the ended account enrolled** with such a machine login. Once the same
+  session enrolls again under a newer login of the account, it has its approved secrets back.
+- **The airlock's passwords** that such a session was given. They stay refused after it has enrolled again,
+  so start each command again that still runs with one: its next release gets new ones.
+- **The open connections** at the hub, and each stream, WebSocket, tunnel and forward through the
+  airlock.
+
+A request that the broker is already answering runs on, for 60 seconds at most. It gets no secret, no
+token and no new right. What another service has received stays done.
+
+**In the first 15 minutes after each copy of the broker runs the release that brought this**, the end of a
+pod can miss two things, since an older copy did not store their pod: a token that a daemon got for a
+session, which runs out after 15 minutes at most, and a connection at the hub, which ends after 10.
+
+This goes on:
+
+- another pod of the same account;
+- a pod that the ended pod or account started, with its own enrollment;
+- a machine login that a person approved, and a person's sign-in on a machine, each with its sessions;
+- a pane's registration, until 24 hours after its last renewal.
+
+The answer comes once both the broker's database and the login's have stored the end:
+
+| Field | What it holds |
+| --- | --- |
+| `pod_uid` or `account` | What ended |
+| `ended_at` | The time from which the end counts |
+| `cut` | The number that the log names under `ends` |
+| `machine_logins_ended`, `enrollments_ended` | How many machine logins and enrollments this call ended. A call that is sent again counts only what was left |
+| `panes_that_go_on` | For an account: the session of each pane that it registered and whose registration goes on, and an empty list where there is none |
+
+**To release a pane that you do not trust**, send `{"session": "<name>", "generation": <number>}` to
+`POST /v1/oauth/exchange/pane-sessions/release`, with a token of the account that was made after the end
+as the bearer and its type in `X-Subject-Token-Type`. The number is the `generation` in the log line
+`broker: registered a pane to trade under a session name`, or any higher one. The answer has
+`"released": 1`. A token that the pane already has lives on, for `BROKER_ACCESS_TOKEN_SECONDS` at most.
+
+**A 409 `cut_off` means that the end counts on the routes alone.** The broker cuts no connection, so the
+hub goes on letting the ended one in. Switch the cut on, as above, and send the call again, for an account
+only within two hours of its end.
+
+**A 503 `DATABASE_UNAVAILABLE` means: send the call again**, until it answers 200. Its text says what is
+not confirmed: the routes, the hub, or neither of the two. Where the routes are not confirmed, they can
+refuse the ended one and its sessions already, while some of its machine logins and sessions are not
+cleaned up yet: one call goes on with that for 2 seconds, and the same call again goes on from there. If the
+call for a pod or an account never gets to 200, another pod that the ended one started may be keeping its
+machine login busy. Nobody ended gets anything from that. End that other pod by its uid, and send the first
+call again. While one of the two
+databases cannot be read, no end is stored, and the text names neither the routes nor the hub. Before you
 end the last good pod of the broker, start another one: an ended one cuts nothing.
+
+**A refused caller** gets 403 `service_ended` from the routes, `invalid_grant` from the token endpoint
+and `service_ended` at the hub, which `broker_nats_callout_decisions_total` counts. An ended pod that
+still runs goes on getting tokens from Kubernetes. End a pod first and delete it afterwards, since an ended
+pod hands nothing on. The one that replaces it has another uid. Look for it after the 200, since
+a replacement that began just before the end can finish just after it. If there is one, the secrets and
+airlock passwords of the ended pod can belong to it, so end that one too.
+There is no request that lets an ended pod in again.
+Where the ended one is Dispatch itself, its pages and routes for approvals, grants and sign-ins answer
+`SERVICE_ENDED`: 502 on `/api/v2`, and 403 on `/api/v1`.
+
+**After the end of an account**, its machines log in again with a newer token. A machine login with a
+token that was made in the first `BROKER_PROOF_SKEW_SECONDS` after the end is refused too, 60 seconds
+unless you set it otherwise, and so is a trade of such a token that makes a machine login. Any other trade
+goes by the time at which the token was made. A connection that signs in at the hub in the first seconds
+after the end can be cut once, and the same token gets in again at once.
+
 A Kubernetes account is refused with `kubernetes_account`: its good pods would stay out with the bad
-one until each has a new token, which takes most of an hour, so end the one pod. While the ends cannot
-be read, every service is refused as `login_database_unread`, but not the operator and not the broker's
-own login that cuts connections. Each login of those two then lasts one minute at most, and the next
-one asks again, so a long command of the operator can lose its connection. Until the ends can be read,
-the routes of the operator answer 503 `DATABASE_UNAVAILABLE`, and those of the move tool 503
-`try_again` with `Retry-After`. There is no request that lets an ended pod in again. Delete the pod,
-and the one that replaces it has another uid.
+one until each has a new token, which takes most of an hour, so end the one pod.
+
+**While a database cannot be read**, nobody is let in on a guess:
+
+- **The broker's own:** each route answers 503. An open stream, WebSocket, tunnel or forward through the
+  airlock goes on for 10 minutes at most after its last good check.
+- **The login's:** the hub refuses, as `login_database_unread`, every service and every session whose
+  token came from a pod or a Google service account. It lets in the operator and the broker's own login
+  that cuts connections. Each login of those two then lasts one minute at most, and the next one asks
+  again, so a long command of the operator can lose its connection. The routes of the operator answer
+  503 `DATABASE_UNAVAILABLE`, and those of the move tool 503 `try_again` with `Retry-After`. All other
+  routes go on, and an ended pod or account stays out of them.
+
+**Ends from an earlier release.** A release whose answer has no `machine_logins_ended` stored an end for
+the hub alone. Once every copy runs a release that answers it, send the end of each pod again, and that of
+an account only if it is at most two hours old. An account's end counts from the newest call, so a later
+one would end the sessions that its machines have enrolled since. It would also gain nothing: the tokens
+and machine logins from before the first end run out within an hour.
 
 **What stays, and what a restore must keep.** The ends of pods, accounts, credentials and
-bindings stay for ever, in the login's own tables. The end of a path or a token is deleted a day after its connections were cut. A restore of the
+bindings stay for ever, in the login's own tables. The ends of pods and accounts stand in the broker's
+own table `service_ends` too. The end of a path or a token is deleted a day after its connections were cut. A restore of the
 broker's database must not take the login's tables back, or an ended pod is let in again. Where
 `BROKER_NATS_LOGIN_DATABASE_URL` names a database of its own, a restore of the broker's leaves them
 alone. While they stand in the broker's database, restore the backup beside it and copy the broker's
 tables alone from there. Do not roll the shared database back. Either way, follow
 [After a restore of the broker's database](#after-a-restore-of-the-brokers-database) before a broker
 process starts on it. After a restore of the login's own
-database, send each request again that ended a pod or an account since the backup: the log has them,
-`login: an operator's act was stored` with `act`, `pod_uid` or `account`, and `at`. The end of an account
-then counts from the new request, so each of its machines needs a token from after it.
+database, send each request again that ended a pod since the backup, and each that ended an account at most
+two hours ago: the log has them, `login: an operator's act was stored` with `act`, `pod_uid` or `account`,
+and `at`. The end of an account then counts from the new request, so each of its machines needs a token
+from after it.
 
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
@@ -5594,7 +5680,9 @@ reads the service's own heartbeat, which a decision that never ends stops.
 fan-out below listens on a connection of its own, and so does each process's copy of the set of
 group members (`PUT /v1/groups`), which follows every write on the channel `broker_group_members`.
 Each is held for as long as the process runs and outside whatever `pool_max_conns` sizes, since a
-`LISTEN` ends when a pooled connection is recycled. Count two extra connections per pod against
+`LISTEN` ends when a pooled connection is recycled. A third one opens when an operator ends a pod or an
+account, so that requests of the ended one cannot keep the end out by holding the whole pool.
+Count three extra connections per pod against
 the database's connection limit. A broker with
 `BROKER_NATS_URLS` keeps more open: a pool for the sessions' mail paths and lists of projects
 (`BROKER_NATS_PATH_POOL_SIZE`, default 8), with `BROKER_NATS_HOLD_READ=true` one for the read
@@ -5602,14 +5690,16 @@ of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2), and with `BROKER_N
 3 for the ended pods and accounts and for the looks that cut connections. So count ten extra
 connections per pod for it, two more with the hold and three more with the cut, and more where you raise
 the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and
-the count here is two again. Give the broker a session-mode path to Postgres:
+the count here is three again. Give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
-backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the two connections still
+backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the two `LISTEN` connections still
 boots and still serves; each listener redials for as long as the pod runs. Every connection the broker
-opens sends `default_transaction_isolation = 'read committed'` in its startup message, so a pooler on
-that path must pass that parameter: PgBouncer refuses a startup parameter it does not track unless
-`track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it, which leaves
-the broker at the database's default isolation. The two pools above also send `enable_seqscan = 'off'`.
+opens sends `default_transaction_isolation = 'read committed'` and `jit = 'off'` in its startup message,
+so a pooler on that path must pass both: PgBouncer refuses a startup parameter it does not track unless
+`track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it. Without the first,
+the broker runs at the database's default isolation. Without the second, PostgreSQL can compile the read
+of a large batch of tokens again at each call, which takes longer than the read: switch `jit` off for the
+database then. The two pools above also send `enable_seqscan = 'off'`.
 PgBouncer refuses that one with `unsupported startup parameter: enable_seqscan`, and then no session
 gets in at the hub, and with `BROKER_NATS_HOLD_READ=true` nobody but the operator. The log has the error
 in the warning
@@ -6160,15 +6250,23 @@ is the verdict over both.
 Dispatch tells the broker once when a person loses a project or becomes a restricted member, or when a project turns private.
 The broker then ends the tokens that this concerns.
 A backup from before that still holds these tokens as good ones, and nothing in it says that they have to end.
+It also brings back each token, machine login, sign-in and grant that was revoked since, and has lost each end of a pod or an account since.
 So do this each time that you restore the broker's database:
 
-1. Stop every broker process.
-2. Restore the database.
-3. Run `envoy-broker after-restore` in a one-off pod, job or container of the image that serves after the restore, with the `BROKER_DATABASE_URL` of the restored database.
-   Start no broker process on that database before the command has exited 0.
-4. Start the broker.
+1. Delete each pod that has been ended since the backup, if it still runs.
+2. Stop every broker process, and start none before step 7.
+3. Restore the database.
+4. Run `envoy-broker after-restore` in a one-off pod, job or container of the image that serves after the restore, with the `BROKER_DATABASE_URL` of the restored database.
+   Go on once the command has exited 0.
+5. Run the statement below on the restored database. It ends every other right that the backup brought back.
+6. Store each sign-in that was made and revoked after the backup, as below.
+7. Start the broker.
+8. Send each end of a pod since the backup again, with `POST /v1/nats/ends`, and each end of an account that is at most two hours old, until each one has its 200.
+   The tokens from before an older end of an account have run out, and sent again it would end the sessions that its machines have enrolled since.
+   The log has them: `login: an operator's act was stored` with the `act` `pod_ended` or `account_ended`, and `pod_uid` or `account`.
+   An end that was answered with 503 or 409 has no such line, so whoever sent it sends it again.
 
-The command does this in one transaction:
+The command of step 4 does this in one transaction:
 
 - It ends every access token and every read token.
   A session gets its next token by a new trade, as when a token expires.
@@ -6176,22 +6274,51 @@ The command does this in one transaction:
 - It deletes the kept answers of Dispatch that let somebody in: that a person is a full member, that a person is not held, and every answer about a project.
 
 It keeps the answers that refuse a person, since nothing else keeps that person out while Dispatch does not answer.
-It keeps the machine logins and the sign-ins too: they get a token with a project only once Dispatch has said that the person sees the project.
-While Dispatch does not answer after the command, no token with a project is made for a person, and every trade of a person's machine login is refused.
-
-A restore by itself ends each machine login by code that has refreshed since the backup: the restored database does not know its new refresh token, so the helper drops the login at its next refresh, and its person approves a new one (`agent-secrets machine login`).
-
-What was revoked after the backup counts again, so after a restore end it again ([Revoke a session or a grant](/legion/broker/guides/revoke-a-session/)):
-
-- a machine login, and with it the launcher credential, on Dispatch's machine-login page: a person's own by that person, or [by the broker's operator](#end-a-persons-access-while-dispatch-is-away), and a service's by any full member;
-- a person's sign-in on a machine, by that person under **Sign-ins** on Dispatch's **Settings** page, or [by the broker's operator](#end-a-persons-access-while-dispatch-is-away);
-- a person's sign-in to the approval page, by an operator with `envoy-broker end-sessions <login>`.
+While Dispatch does not answer after the command, no token with a project is made for a person.
 
 The command prints one line with a number for each kind of row, once all of it is stored.
 It reads only `BROKER_DATABASE_URL`, binds no listener and applies no migration.
 It exits 0 after it has printed the numbers, 2 for a usage error or a database setting that `config.LoadDatabase` refuses, and 3 when it cannot open or change the database, and then it has changed nothing.
 You can run it again at any time.
 [Running a subcommand](#running-a-subcommand) says where to run it.
+
+The statement of step 5 ends every other right of the backup, in one transaction too:
+
+```sql
+begin;
+update launcher_credentials set revoked_at = now() where revoked_at is null;
+update person_signins set revoked_at = clock_timestamp() where revoked_at is null;
+update oauth_refresh_tokens set active = false where active;
+update grants set revoked_at = now(), revoked_by = 'restore' where revoked_at is null;
+update enrollments set revoked_at = coalesce(revoked_at, now()), dormant_since = null
+  where revoked_at is null or dormant_since is not null;
+update oauth_pod_sessions set released_at = now() where released_at is null;
+update oauth_pane_sessions set released_at = now() where released_at is null;
+delete from browser_sessions;
+delete from oauth_device_codes;
+commit;
+```
+
+Afterwards each person signs in once more on each machine and on the approval page, agents in pods start anew, and people approve secrets again.
+An open request for a secret stays in the list, and an approval gives it nothing.
+The statement writes nothing into the audit record, so note when you ran it.
+
+**A sign-in that was made and revoked after the backup** is not in the restored database, so nothing there refuses its machine.
+Take these log lines since the backup:
+
+- `person sign-in revoked`, with `person` and `thumbprint`;
+- `person subject revocation relayed`, with `person` and the list `thumbprints`.
+
+The `signin` in the first line does not find the machine again, since its next trade gets a new id.
+For each thumbprint, store a sign-in that is already revoked:
+
+```sql
+insert into person_signins (person, thumbprint, machine_account, created_at, revoked_at)
+values (lower('<person>'), '<thumbprint>', 'restored', now(), now())
+on conflict (person, thumbprint) do nothing;
+```
+
+If a part of the log is missing, ask each person to look at their sign-ins under **Sign-ins** on Dispatch's **Settings** page once the broker serves, and to revoke each machine that they had revoked before.
 
 ### After a restore of Dispatch's database
 
