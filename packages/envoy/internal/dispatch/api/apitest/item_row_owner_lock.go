@@ -57,7 +57,20 @@ func HoldWriterBehindOwnerLock(t *testing.T, writer string, write LockedItemWrit
 
 	answered := make(chan string, 1)
 	go func() { answered <- write.Call() }()
-	if answer, early := storetest.WaitForQueuedBehind(t, holder, write.Pid, answered); early {
+	var answer string
+	var early bool
+	// A step of the server only tries for a row, so its backend never waits behind the holder.
+	if write.Post != "" && write.Tried != nil {
+		write.Tried(t)
+		select {
+		case answer = <-answered:
+			early = true
+		default:
+		}
+	} else {
+		answer, early = storetest.WaitForQueuedBehind(t, holder, write.Pid, answered)
+	}
+	if early {
 		t.Fatalf("%s answered %s while this test held %s, the lock of %s: it writes that "+
 			"row without taking that lock, so a writer holding it does not exclude it, and "+
 			"main's row lock did. Take %s before the write.",

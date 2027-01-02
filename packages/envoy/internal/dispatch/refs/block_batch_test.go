@@ -252,8 +252,8 @@ func TestEachBatchLeavesLessToWrite(t *testing.T) {
 		batch.Most = max(1, batch.Size/(1+random.IntN(4)))
 		for {
 			owed := owedWrites(index, version)
-			choice, due := chooseBatch(index, version, cited, nil, batch)
-			if !due {
+			choice, next := chooseBatch(index, version, cited, nil, batch)
+			if next != EarlyBatch {
 				if len(owed) > batch.Most {
 					waited++
 				}
@@ -273,8 +273,8 @@ func TestEachBatchLeavesLessToWrite(t *testing.T) {
 		}
 		early := 0
 		for {
-			choice, due := chooseBatch(index, version, cited, nil, anyBatch(2))
-			if !due {
+			choice, next := chooseBatch(index, version, cited, nil, anyBatch(2))
+			if next != EarlyBatch {
 				break
 			}
 			early += chosenWrites(choice)
@@ -295,8 +295,8 @@ func TestEachBatchLeavesLessToWrite(t *testing.T) {
 		parts[block] = paragraph(fmt.Sprintf("b%d", block), "Some text.")
 	}
 	version := batchVersion(batchRefKey, 1, parts...)
-	if choice, due := chooseBatch(BlockIndex{}, version, nil, nil, BlockBatch{Size: 2000, Most: 500, Newest: 1}); !due || len(choice.rows) != 500 {
-		t.Fatalf("of 1,500 writes with room for 500, a batch is due: %t, of %d blocks; want one of 500", due, len(choice.rows))
+	if choice, next := chooseBatch(BlockIndex{}, version, nil, nil, BlockBatch{Size: 2000, Most: 500, Newest: 1}); next != EarlyBatch || len(choice.rows) != 500 {
+		t.Fatalf("of 1,500 writes with room for 500, a batch is due: %t, of %d blocks; want one of 500", next == EarlyBatch, len(choice.rows))
 	}
 }
 
@@ -370,8 +370,8 @@ func TestABatchNeverPassesItsSize(t *testing.T) {
 				index, version := indexedWhole(versions[0]), versions[1]
 				batches := 0
 				for {
-					choice, due := chooseBatch(index, version, cited, nil, BlockBatch{Size: size, Most: most, Newest: 2})
-					if !due {
+					choice, next := chooseBatch(index, version, cited, nil, BlockBatch{Size: size, Most: most, Newest: 2})
+					if next != EarlyBatch {
 						break
 					}
 					batches++
@@ -403,9 +403,9 @@ func TestAnOlderBatchOnlyAddsMissingBlocks(t *testing.T) {
 		batchPart{id: "task", typ: "plan_task", text: "It waits."})
 	index := indexedWhole(before)
 	recorded := map[string]int{"deleted later": 3}
-	choice, due := chooseBatch(index, version, cited, recorded, bigBatch(4))
-	if !due || len(choice.rows) != 1 || !hasKey(choice.rows, "new") {
-		t.Fatalf("an older batch is due: %t, and writes %v; want the one new block", due, choice.rows)
+	choice, next := chooseBatch(index, version, cited, recorded, bigBatch(4))
+	if next != EarlyBatch || len(choice.rows) != 1 || !hasKey(choice.rows, "new") {
+		t.Fatalf("an older batch is due: %t, and writes %v; want the one new block", next == EarlyBatch, choice.rows)
 	}
 	if len(choice.pairs) != 1 || choice.pairs[0].blockID != "new" || choice.pairs[0].target != issueTarget("CORE-2") {
 		t.Errorf("an older batch writes the links %v, want the new block's to CORE-2", choice.pairs)
@@ -413,18 +413,18 @@ func TestAnOlderBatchOnlyAddsMissingBlocks(t *testing.T) {
 	if len(choice.deleted)+len(choice.dropped) != 0 {
 		t.Errorf("an older batch deletes %v and %v, want nothing", choice.deleted, choice.dropped)
 	}
-	if _, due := chooseBatch(afterBatch(index, version, choice), version, cited, recorded, bigBatch(4)); due {
+	if _, next := chooseBatch(afterBatch(index, version, choice), version, cited, recorded, bigBatch(4)); next == EarlyBatch {
 		t.Error("another older batch is due once no block is missing")
 	}
 
 	later := 3
 	index.stand = blockStand{held: true, latestIndexed: &later}
-	if _, due, err := PlanBlockBatch(t.Context(), nil, versions.HeadForm, index, BlockIndexMarkingRule, time.Now(), version, bigBatch(4)); due || err != nil {
-		t.Errorf("a batch of version 2 is due (%t, %v) though version 3 was indexed", due, err)
+	if _, next, err := PlanBlockBatch(t.Context(), nil, versions.HeadForm, index, BlockIndexMarkingRule, time.Now(), version, bigBatch(4)); next == EarlyBatch || err != nil {
+		t.Errorf("a batch of version 2 is due (%t, %v) though version 3 was indexed", next == EarlyBatch, err)
 	}
 	index.stand = blockStand{held: true, version: &later, storeVersion: &later, latestIndexed: &later}
-	if _, due, err := PlanBlockBatch(t.Context(), nil, versions.HeadForm, index, BlockIndexMarkingRule, time.Now(), version, bigBatch(4)); due || err != nil {
-		t.Errorf("a batch of version 2 is due (%t, %v) though the blocks stand at version 3", due, err)
+	if _, next, err := PlanBlockBatch(t.Context(), nil, versions.HeadForm, index, BlockIndexMarkingRule, time.Now(), version, bigBatch(4)); next == EarlyBatch || err != nil {
+		t.Errorf("a batch of version 2 is due (%t, %v) though the blocks stand at version 3", next == EarlyBatch, err)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 const settleIssueWait = 5 * time.Second
 
 type settleLines struct {
+	places  int
 	mu      sync.Mutex
 	lines   map[string]*settleLine
 	waiting map[string]int
@@ -23,11 +24,15 @@ type settleLine struct {
 	users int
 }
 
+func newSettleLines(places int) *settleLines {
+	return &settleLines{places: places, lines: make(map[string]*settleLine), waiting: make(map[string]int), reading: make(chan struct{}, 1)}
+}
+
 func (l *settleLines) take(ctx context.Context, owner string) (leave func(), err error) {
 	l.mu.Lock()
 	line := l.lines[owner]
 	if line == nil {
-		line = &settleLine{turn: make(chan struct{}, 1)}
+		line = &settleLine{turn: make(chan struct{}, l.places)}
 		l.lines[owner] = line
 	}
 	line.users++
@@ -72,19 +77,23 @@ func (l *settleLines) waits(room string) bool {
 func (s *Service) takeSettleLine(room string) (leave func(), err error) {
 	s.settleLines.countWaiting(room, 1)
 	defer s.settleLines.countWaiting(room, -1)
-	issue, err := s.issueToSettle(room)
+	return s.takeIssueLine(s.serving, s.settleLines, room)
+}
+
+func (s *Service) takeIssueLine(ctx context.Context, lines *settleLines, room string) (leave func(), err error) {
+	issue, err := s.issueOfRoom(ctx, lines, room)
 	if err != nil {
 		return nil, err
 	}
-	return s.settleLines.take(s.serving, cmp.Or(issue, room))
+	return lines.take(ctx, cmp.Or(issue, room))
 }
 
-func (s *Service) issueToSettle(room string) (issue string, err error) {
-	if err := takeTurn(s.serving, s.settleLines.reading); err != nil {
+func (s *Service) issueOfRoom(ctx context.Context, lines *settleLines, room string) (issue string, err error) {
+	if err := takeTurn(ctx, lines.reading); err != nil {
 		return "", err
 	}
-	defer func() { <-s.settleLines.reading }()
-	err = store.Within(s.serving, s.log(), s.settleIssueWait, "the issue of a document to settle", func(ctx context.Context) error {
+	defer func() { <-lines.reading }()
+	err = store.Within(ctx, s.log(), s.settleIssueWait, "the issue of a document to settle or close", func(ctx context.Context) error {
 		return s.store.Pool.QueryRow(ctx, `select coalesce((select issue_key from artifacts where id = $1), '')`, room).Scan(&issue)
 	})
 	return issue, err

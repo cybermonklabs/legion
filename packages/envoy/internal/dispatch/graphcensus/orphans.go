@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -73,7 +73,7 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 	if !found {
 		return fmt.Errorf("%w: %s holds no issue key", ErrNotOrphaned, ref)
 	}
-	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+	return database.Pool.InBackground(ctx, store.BackgroundStep{Name: "graph-repair", Subject: ref, Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 		var isIssue bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&isIssue); err != nil {
 			return fmt.Errorf("read the issue of %s: %w", ref, err)
@@ -81,11 +81,8 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		if !isIssue {
 			return fmt.Errorf("%w: %s is no issue's document", ErrNotOrphaned, ref)
 		}
-		owners := events.OwnerRows{}
-		owners.Add(issue, "")
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
-			return err
-		}
+		return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+	}, Work: func(ctx context.Context, tx pgx.Tx) error {
 		var state string
 		switch err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2 for update`,
 			graphstore.KindArtifact, ref).Scan(&state); {
@@ -126,7 +123,7 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 			return fmt.Errorf("state the orphaned node of %s gone: %w", ref, err)
 		}
 		return graphstore.Caused(ctx, tx, uncaused, removal)
-	})
+	}})
 }
 
 var staleLenses = `
@@ -161,46 +158,74 @@ func readStaleLenses(ctx context.Context, tx pgx.Tx) (lenses []graphstore.Node, 
 	return lenses, issues, nil
 }
 
-func StateStaleLensesGone(ctx context.Context, database *store.Store) (int, error) {
-	var stated int
-	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		_, issues, err := readStaleLenses(ctx, tx)
-		if err != nil || len(issues) == 0 {
-			return err
+// StateStaleLensesGone goes on until it has taken the lenses of every issue that has a stale one,
+// in as many steps as the locks of those issues need.
+func StateStaleLensesGone(ctx context.Context, database *store.Store) (stated int, err error) {
+	taken := map[string]bool{}
+	for {
+		gone, more, err := stateLensesOfMoreIssuesGone(ctx, database, taken)
+		stated += gone
+		if err != nil || !more {
+			return stated, err
 		}
-		owners, locked := events.OwnerRows{}, map[string]bool{}
-		for _, issue := range issues {
-			owners.Add(issue, "")
-			locked[issue] = true
-		}
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
-			return err
-		}
-		lenses, issues, err := readStaleLenses(ctx, tx)
-		if err != nil {
-			return err
-		}
-		var at time.Time
-		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
-			return fmt.Errorf("read the time of the stale lenses' gone: %w", err)
-		}
-		kept := lenses[:0]
-		for index, lens := range lenses {
-			if locked[issues[index]] {
-				kept = append(kept, lens)
+	}
+}
+
+// stateLensesOfMoreIssuesGone takes issues that taken does not hold, adds them to it, and answers
+// whether it left any.
+func stateLensesOfMoreIssuesGone(ctx context.Context, database *store.Store, taken map[string]bool) (stated int, more bool, err error) {
+	var locked map[string]bool
+	err = database.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "graph-repair", Subject: "stale lenses",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+			_, issues, err := readStaleLenses(ctx, tx)
+			if err != nil {
+				return err
 			}
-		}
-		gone, err := graphstore.WriteState(ctx, tx, kept, graphstore.StateGone, at.UTC(), SweepActor)
-		if err != nil {
-			return fmt.Errorf("state the nodes of %d stale lenses gone: %w", len(kept), err)
-		}
-		stated = len(gone)
-		return nil
+			var rows []store.Owner
+			for _, issue := range issues {
+				if !taken[issue] {
+					rows = append(rows, store.IssueOwner(issue))
+				}
+			}
+			count, owners := store.OwnersOfFirst(rows, most)
+			more, locked = count < len(rows), map[string]bool{}
+			for _, owner := range owners {
+				locked[owner.Key] = true
+			}
+			return store.LockOwners(ctx, tx, owners...)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if len(locked) == 0 {
+				return tx.Rollback(ctx)
+			}
+			lenses, issues, err := readStaleLenses(ctx, tx)
+			if err != nil {
+				return err
+			}
+			var at time.Time
+			if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+				return fmt.Errorf("read the time of the stale lenses' gone: %w", err)
+			}
+			kept := lenses[:0]
+			for index, lens := range lenses {
+				if locked[issues[index]] {
+					kept = append(kept, lens)
+				}
+			}
+			gone, err := graphstore.WriteState(ctx, tx, kept, graphstore.StateGone, at.UTC(), SweepActor)
+			if err != nil {
+				return fmt.Errorf("state the nodes of %d stale lenses gone: %w", len(kept), err)
+			}
+			stated = len(gone)
+			return nil
+		},
 	})
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return stated, nil
+	maps.Copy(taken, locked)
+	return stated, more, nil
 }
 
 func sessionParty(parties []string) string {

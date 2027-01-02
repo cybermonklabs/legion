@@ -70,6 +70,7 @@ go_library(
         "p0_scope.go",
         "parent_status_reopen_authority.go",
         "parent_status_rule.go",
+        "parent_status_step.go",
         "plan_dependencies.go",
         "project_controller.go",
         "project_named_people.go",

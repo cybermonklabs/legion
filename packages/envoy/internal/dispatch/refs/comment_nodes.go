@@ -77,30 +77,7 @@ func CommentsNamingNoNode(ctx context.Context, q store.Queryer, ids []string, ca
 	return commentWriteOf(batch), nil
 }
 
-// LockCommentOwnersWithin is LockCommentOwners with bound for every lock together. The server ends the
-// statement that waits past it, and the error is a store.ErrLockBound.
-func LockCommentOwnersWithin(ctx context.Context, tx pgx.Tx, ids []string, bound time.Duration) error {
-	deadline := time.Now().Add(bound)
-	left := func() error {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(deadline))); err != nil {
-			return fmt.Errorf("bound the locks of %d comments: %w", len(ids), err)
-		}
-		return nil
-	}
-	if err := lockCommentOwners(ctx, tx, ids, left); err != nil {
-		return store.PastLockBound(ctx, err)
-	}
-	if _, err := tx.Exec(ctx, `set local statement_timeout to default`); err != nil {
-		return fmt.Errorf("lift the bound of the locks of %d comments: %w", len(ids), err)
-	}
-	return nil
-}
-
 func LockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
-	return lockCommentOwners(ctx, tx, ids, func() error { return nil })
-}
-
-func lockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string, beforeLock func() error) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -129,16 +106,10 @@ func lockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string, beforeLock 
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the owners of %d comments: %w", len(ids), err)
 	}
-	if err := beforeLock(); err != nil {
-		return err
-	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return fmt.Errorf("lock comments %v: %w", ids, err)
 	}
-	if err := beforeLock(); err != nil {
-		return err
-	}
-	if err := store.ExecLockWait(ctx, tx, `
+	if _, err := store.LockRows(ctx, tx, `
 		select 1 from comments
 		where id = any($1::uuid[]) and issue_key is null and artifact_id is null
 		order by id for no key update
@@ -146,6 +117,43 @@ func lockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string, beforeLock 
 		return fmt.Errorf("lock comments %v owned by sessions %v: %w", ids, sessions, err)
 	}
 	return nil
+}
+
+// OwnersOfComments answers the owners of the comments ids, whose events are causes, for as many of
+// the first of those events as have at most most owners (store.OwnersOfFirst). before is the first
+// event whose comment is left, and zero where none is.
+func OwnersOfComments(ctx context.Context, q store.Queryer, ids []string, causes []int64, most int) (owners []store.Owner, before int64, err error) {
+	if len(ids) == 0 {
+		return nil, 0, nil
+	}
+	rows, err := q.Query(ctx, `
+		select named.cause, c.issue_key, c.artifact_id::text
+		from unnest($1::uuid[], $2::bigint[]) as named (id, cause)
+		join comments c on c.id = named.id
+		order by named.cause
+	`, ids, causes)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read the owners of %d comments: %w", len(ids), err)
+	}
+	var byCause []int64
+	var held []store.Owner
+	var cause int64
+	var issueKey, artifactID *string
+	if _, err := pgx.ForEachRow(rows, []any{&cause, &issueKey, &artifactID}, func() error {
+		owner := store.OwnerOf(issueKey, artifactID)
+		if owner == nil {
+			owner = &store.Owner{}
+		}
+		byCause, held = append(byCause, cause), append(held, *owner)
+		return nil
+	}); err != nil {
+		return nil, 0, fmt.Errorf("read the owners of %d comments: %w", len(ids), err)
+	}
+	taken, owners := store.OwnersOfFirst(held, most)
+	if taken < len(held) {
+		before = byCause[taken]
+	}
+	return owners, before, nil
 }
 
 func scanCommentRows(rows pgx.Rows) ([]commentRow, error) {

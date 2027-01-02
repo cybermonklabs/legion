@@ -73,7 +73,6 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	if _, err := horizon.Safe(ctx); err != nil {
 		return false, fmt.Errorf("read the event log's safe horizon: %w", err)
 	}
-	safe, safeAt := horizon.ProvenEvent()
 	live, err := processes.Live(ctx, s.store.Pool)
 	if err != nil {
 		return false, err
@@ -81,36 +80,120 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	tick.AnotherBuild = slices.ContainsFunc(live, func(process processes.Process) bool {
 		return process.Commit != s.buildCommit
 	})
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
+	var page eventPage
+	var marked int64
+	var written int
+	if err := s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "event-cursor",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
+			page, err = s.openEventPage(ctx, tx, horizon, tick.AnotherBuild, most)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if page.cursor == nil {
+				return tx.Rollback(ctx)
+			}
+			queued := withLedger(ctx, page.ledger)
+			var commented refs.CommentWrite
+			if len(page.comments) > 0 {
+				if commented, err = refs.CommentsNamingNoNode(queued, tx, page.comments, page.causes); err != nil {
+					return err
+				}
+			}
+			var nextAt *time.Time
+			if err := tx.QueryRow(queued, `select (select created_at from events where id = $1)`, page.next).Scan(&nextAt); err != nil {
+				return fmt.Errorf("read the event at the cursor's next position: %w", err)
+			}
+			if err := write(queued, tx, func(b *store.WriteBatch) error {
+				b.Queue("move this build's block-index event cursor", `
+					insert into block_index_event_cursors (build_commit, event_id, event_at, marking_rule, another_build_seen, object_nodes_owed_at)
+					values ($1, $2, $6, $5, $4, case when $3 then clock_timestamp() end)
+					on conflict (build_commit) do update
+					set event_id = greatest(block_index_event_cursors.event_id, excluded.event_id),
+					    event_at = case when block_index_event_cursors.event_id <= excluded.event_id
+					                    then excluded.event_at else block_index_event_cursors.event_at end,
+					    marking_rule = excluded.marking_rule,
+					    another_build_seen = excluded.another_build_seen,
+					    object_nodes_owed_at = coalesce(excluded.object_nodes_owed_at, block_index_event_cursors.object_nodes_owed_at)
+				`, s.buildCommit, page.next, page.owes, tick.AnotherBuild, s.markingRule, nextAt)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if len(page.named) > 0 {
+				if err := write(queued, tx, func(b *store.WriteBatch) error {
+					b.Queue("mark the documents the events after the cursor name", markVersionedDocuments, page.named, s.markingRule).QueryRow(func(row pgx.Row) error {
+						return row.Scan(&marked)
+					})
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
+			if commented.Comments() > 0 {
+				if err := write(queued, tx, func(b *store.WriteBatch) error {
+					commented.Queue(b)
+					return nil
+				}); err != nil {
+					return fmt.Errorf("write the nodes of the comments the events after the cursor name: %w", err)
+				}
+				written = commented.Comments()
+			}
+			if err := page.ledger.writes.Send(ctx); err != nil {
+				return fmt.Errorf("write what the events after the cursor name: %w", err)
+			}
+			return nil
+		},
+	}); err != nil {
 		return false, err
 	}
-	defer tx.Rollback(ctx)
-	queued, ledger := queueWrites(ctx, tx)
-	evidence, err := s.checkTheEventLogUnderTheCursor(queued, tx)
-	if err != nil {
-		return false, fmt.Errorf("recheck the event log inside the block-index tick: %w", err)
-	}
-	if evidence.reset {
-		if err := tx.Rollback(ctx); err != nil {
-			return false, err
-		}
-		return false, s.startAgainFromTheFirstEvent(ctx, evidence)
-	}
-	newest, atSafe, err := events.EventCursorCheck(queued, tx, safe)
-	if err != nil {
-		return false, fmt.Errorf("check the block-index horizon against the event log: %w", err)
-	}
-	if events.EventLogWasReset(safe, safeAt, newest, atSafe) {
+	switch {
+	case page.evidence.reset:
+		return false, s.startAgainFromTheFirstEvent(ctx, page.evidence)
+	case page.horizonReset:
 		horizon.Reset()
-		if err := tx.Rollback(ctx); err != nil {
-			return false, err
-		}
+		return false, nil
+	case page.cursor == nil:
 		return false, nil
 	}
-	var cursor *int64
+	tick.Events, tick.Marked, tick.Comments = page.read, int(marked), written
+	return page.full, nil
+}
+
+// eventPage is what a tick read of the events after its cursor before its first write. A nil cursor
+// leaves nothing to write.
+type eventPage struct {
+	ledger          *Ledger
+	evidence        blockIndexCursorEvidence
+	horizonReset    bool
+	cursor          *int64
+	next            int64
+	read            int
+	full, owes      bool
+	named, comments []string
+	causes          []int64
+}
+
+// openEventPage reads the events after the cursor and locks the owners of the comments they name.
+// Where it may not lock them all, the page ends before the first event whose comment it leaves.
+func (s *Service) openEventPage(ctx context.Context, tx pgx.Tx, horizon *events.Horizon, anotherBuild bool, most int) (page eventPage, err error) {
+	ctx, page.ledger = queueWrites(ctx, tx)
+	if page.evidence, err = s.checkTheEventLogUnderTheCursor(ctx, tx); err != nil {
+		return page, fmt.Errorf("recheck the event log inside the block-index tick: %w", err)
+	}
+	if page.evidence.reset {
+		return page, nil
+	}
+	safe, safeAt := horizon.ProvenEvent()
+	newest, atSafe, err := events.EventCursorCheck(ctx, tx, safe)
+	if err != nil {
+		return page, fmt.Errorf("check the block-index horizon against the event log: %w", err)
+	}
+	if page.horizonReset = events.EventLogWasReset(safe, safeAt, newest, atSafe); page.horizonReset {
+		return page, nil
+	}
 	var seen bool
-	if err := tx.QueryRow(queued, `
+	if err := tx.QueryRow(ctx, `
 		select coalesce(
 			(select event_id from block_index_event_cursors where build_commit = $1),
 			case when $2::bigint > 0 then coalesce(
@@ -118,91 +201,50 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 				(select event_id from graph_backfill_horizon where marking_rule = $3::integer),
 				$2::bigint) end),
 			coalesce((select another_build_seen from block_index_event_cursors where build_commit = $1), false)
-	`, s.buildCommit, safe, s.markingRule).Scan(&cursor, &seen); err != nil {
-		return false, fmt.Errorf("read this build's block-index event cursor: %w", err)
+	`, s.buildCommit, safe, s.markingRule).Scan(&page.cursor, &seen); err != nil {
+		return page, fmt.Errorf("read this build's block-index event cursor: %w", err)
 	}
-	if cursor == nil {
-		return false, nil
+	if page.cursor == nil {
+		return page, nil
 	}
-	next := max(*cursor, safe)
-	owes := tick.AnotherBuild || seen
-	var read, written int
-	var marked int64
-	var named []string
-	var commented refs.CommentWrite
-	if safe > *cursor {
-		var last *int64
-		var comments []string
-		var causes []int64
-		if err := tx.QueryRow(queued, readEventPage, *cursor, safe, blockIndexEventPage).Scan(
-			&read, &last, &named, &comments, &causes,
-		); err != nil {
-			return false, fmt.Errorf("read the events after the cursor: %w", err)
+	page.next = max(*page.cursor, safe)
+	page.owes = anotherBuild || seen
+	if safe <= *page.cursor {
+		return page, nil
+	}
+	if err := page.readUpTo(ctx, tx, safe); err != nil {
+		return page, err
+	}
+	owners, before, err := refs.OwnersOfComments(ctx, tx, page.comments, page.causes, most)
+	if err != nil {
+		return page, err
+	}
+	if before > 0 {
+		if err := page.readUpTo(ctx, tx, before-1); err != nil {
+			return page, err
 		}
-		if full = read == blockIndexEventPage; full {
-			next = *last
-		}
-		if !owes {
-			if owes, err = graphcensus.EventsOweObjectPass(queued, tx, *cursor, next); err != nil {
-				return false, err
-			}
-		}
-		if len(comments) > 0 {
-			if err := refs.LockCommentOwners(queued, tx, comments); err != nil {
-				return false, err
-			}
-			if commented, err = refs.CommentsNamingNoNode(queued, tx, comments, causes); err != nil {
-				return false, err
-			}
+		page.full = true
+	}
+	if !page.owes {
+		if page.owes, err = graphcensus.EventsOweObjectPass(ctx, tx, *page.cursor, page.next); err != nil {
+			return page, err
 		}
 	}
-	var nextAt *time.Time
-	if err := tx.QueryRow(queued, `select (select created_at from events where id = $1)`, next).Scan(&nextAt); err != nil {
-		return false, fmt.Errorf("read the event at the cursor's next position: %w", err)
+	return page, store.LockOwners(ctx, tx, owners...)
+}
+
+func (page *eventPage) readUpTo(ctx context.Context, tx pgx.Tx, newest int64) error {
+	var last *int64
+	if err := tx.QueryRow(ctx, readEventPage, *page.cursor, newest, blockIndexEventPage).Scan(
+		&page.read, &last, &page.named, &page.comments, &page.causes,
+	); err != nil {
+		return fmt.Errorf("read the events after the cursor: %w", err)
 	}
-	if err := write(queued, tx, func(b *store.WriteBatch) error {
-		b.Queue("move this build's block-index event cursor", `
-			insert into block_index_event_cursors (build_commit, event_id, event_at, marking_rule, another_build_seen, object_nodes_owed_at)
-			values ($1, $2, $6, $5, $4, case when $3 then clock_timestamp() end)
-			on conflict (build_commit) do update
-			set event_id = greatest(block_index_event_cursors.event_id, excluded.event_id),
-			    event_at = case when block_index_event_cursors.event_id <= excluded.event_id
-			                    then excluded.event_at else block_index_event_cursors.event_at end,
-			    marking_rule = excluded.marking_rule,
-			    another_build_seen = excluded.another_build_seen,
-			    object_nodes_owed_at = coalesce(excluded.object_nodes_owed_at, block_index_event_cursors.object_nodes_owed_at)
-		`, s.buildCommit, next, owes, tick.AnotherBuild, s.markingRule, nextAt)
-		return nil
-	}); err != nil {
-		return false, err
+	page.next = newest
+	if page.full = page.read == blockIndexEventPage; page.full {
+		page.next = *last
 	}
-	if len(named) > 0 {
-		if err := write(queued, tx, func(b *store.WriteBatch) error {
-			b.Queue("mark the documents the events after the cursor name", markVersionedDocuments, named, s.markingRule).QueryRow(func(row pgx.Row) error {
-				return row.Scan(&marked)
-			})
-			return nil
-		}); err != nil {
-			return false, err
-		}
-	}
-	if commented.Comments() > 0 {
-		if err := write(queued, tx, func(b *store.WriteBatch) error {
-			commented.Queue(b)
-			return nil
-		}); err != nil {
-			return false, fmt.Errorf("write the nodes of the comments the events after the cursor name: %w", err)
-		}
-		written = commented.Comments()
-	}
-	if err := ledger.writes.Send(ctx); err != nil {
-		return false, fmt.Errorf("write what the events after the cursor name: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit what the events after the cursor name: %w", err)
-	}
-	tick.Events, tick.Marked, tick.Comments = read, int(marked), written
-	return full, nil
+	return nil
 }
 
 const blockIndexResetMessage = "dispatch: the event log was reset under the block index's event cursor; the tick forgot its horizon and reads the log again from its first event"

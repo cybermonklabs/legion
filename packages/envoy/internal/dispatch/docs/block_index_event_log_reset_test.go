@@ -239,7 +239,7 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 	requireCursorTimestampMatches(t, database)
 }
 
-func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *testing.T) {
+func TestTheBlockIndexTickHoldsNeitherTheEventLogNorAnXIDWhileWaitingForAnOwner(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	facts.LetRowsDiffer(t, database.Pool)
@@ -275,12 +275,12 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 			select 1 from pg_stat_activity a join pg_locks l on l.pid = a.pid
 			where a.datname = current_database() and $1 = any(pg_blocking_pids(a.pid))
 			  and l.database = (select oid from pg_database where datname = current_database())
-			  and l.relation = 'events'::regclass and l.mode = 'AccessShareLock' and l.granted)
+			  and l.relation = 'events'::regclass and l.granted)
 	`, storetest.ConnOf(holder).PgConn().PID()).Scan(&holdsLog); err != nil {
 		t.Fatalf("read the waiting tick's event log lock: %v", err)
 	}
-	if !holdsLog {
-		t.Error("the owner-blocked tick holds no ACCESS SHARE lock on events")
+	if holdsLog {
+		t.Error("the owner-blocked tick holds a lock on events, which a reset of the event log would wait for")
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner: %v", err)

@@ -31,7 +31,7 @@ func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testi
 	}
 	second := insertIdentityDocument(t, database, "carol", at)
 	insertCreateEvent(t, database, 2, second)
-	written, err := writeObjectBatch(ctx, database, kind, batch)
+	written, _, err := writeObjectBatch(ctx, database, kind, batch)
 	if err != nil {
 		t.Fatal(err)
 	}

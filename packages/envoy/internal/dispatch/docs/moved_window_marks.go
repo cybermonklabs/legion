@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,6 +13,10 @@ import (
 )
 
 const movedWindowsGroup = 32
+
+// movedWindowsWait is how long the mark of one group waits for the posts' owners. The ticks of the block
+// index run on the same goroutine, so a write that keeps one of those owners may hold them up no longer.
+const movedWindowsWait = time.Minute
 
 const movedWindowsNext = `
 	select r.windows_cursor::text,
@@ -35,35 +40,49 @@ const movedWindowsOwed = `
 	)
 	update moved_posts_copy set windows_cursor = $2::uuid where windows_cursor = $3::uuid`
 
+// movedWindows is one group of the copied posts that are to owe their windows, as it was read.
+type movedWindows struct {
+	after string
+	posts []string
+}
+
 func (s *Service) oweMovedWindows(ctx context.Context) (owed int, err error) {
-	err = store.InMovedPostsBatch(ctx, s.store.Pool, "the marks of the copied posts owed their windows", func(tx pgx.Tx) error {
-		owed, err = oweMovedWindowsOf(ctx, tx)
-		return err
+	var next movedWindows
+	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "moved-windows", Wait: movedWindowsWait,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if next, err = nextMovedWindows(ctx, tx); err != nil {
+				return err
+			}
+			return refs.LockCommentOwners(ctx, tx, next.posts)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error { return next.owe(ctx, tx) },
 	})
 	if err != nil {
 		return 0, err
 	}
-	return owed, nil
+	return len(next.posts), nil
 }
 
-func oweMovedWindowsOf(ctx context.Context, tx pgx.Tx) (int, error) {
-	var after string
-	var posts []string
-	switch err := tx.QueryRow(ctx, movedWindowsNext, movedWindowsGroup).Scan(&after, &posts); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return 0, nil
-	case err != nil:
-		return 0, fmt.Errorf("list the next copied posts to owe their windows: %w", err)
+func nextMovedWindows(ctx context.Context, tx pgx.Tx) (movedWindows, error) {
+	var next movedWindows
+	err := tx.QueryRow(ctx, movedWindowsNext, movedWindowsGroup).Scan(&next.after, &next.posts)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return movedWindows{}, fmt.Errorf("list the next copied posts to owe their windows: %w", err)
 	}
-	if err := refs.LockCommentOwnersWithin(ctx, tx, posts, store.MovedPostsLockBound); err != nil {
-		return 0, err
+	return next, nil
+}
+
+func (m movedWindows) owe(ctx context.Context, tx pgx.Tx) error {
+	if m.after == "" {
+		return nil
 	}
 	var reached *string
-	if len(posts) == movedWindowsGroup {
-		reached = &posts[len(posts)-1]
+	if len(m.posts) == movedWindowsGroup {
+		reached = &m.posts[len(m.posts)-1]
 	}
-	if _, err := tx.Exec(ctx, movedWindowsOwed, posts, reached, after); err != nil {
-		return 0, fmt.Errorf("mark %d copied posts owed their windows: %w", len(posts), err)
+	if _, err := tx.Exec(ctx, movedWindowsOwed, m.posts, reached, m.after); err != nil {
+		return fmt.Errorf("mark %d copied posts owed their windows: %w", len(m.posts), err)
 	}
-	return len(posts), nil
+	return nil
 }

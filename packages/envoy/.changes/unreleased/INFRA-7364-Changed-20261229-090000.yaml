@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  No step that Dispatch starts by itself holds an issue for longer than 5 s when it indexes a document, writes its search windows, repairs the graph or an issue's parent status, refreshes excerpts, or closes the room of a deleted document. The comments, edits and status changes that wait for the issue go before the next batch, which lets them go first for up to 5 s. A step that has kept the issue for 5 s is stopped: it then stores nothing, and tries again. Two are not stopped, and a hold longer than 5 s is counted: the last batch of a document's index once it holds little but what no earlier batch may write, and the close of a room that has begun. The index of a document now completes also while people and agents keep editing it, and `envoy-dispatch migrate` tries again where the repair of a parent status was stopped. The series `envoy_dispatch_background_*` now count these steps too, and the new gauge `envoy_dispatch_background_last_hold_ended_again_timestamp_seconds` says when a step was last stopped for at least the third time in a row.
+time: 2026-12-29T09:00:00Z
+custom:
+  Issue: INFRA-7364

@@ -44,7 +44,7 @@ func (u *ownerLockTracer) sent(conn *pgx.Conn, statements ...string) {
 		case locked:
 			hold.statements = append(hold.statements, statement)
 			u.open[conn] = hold
-		case strings.Contains(statement, store.OwnerLockStatement):
+		case strings.Contains(statement, "public.owner_lock("):
 			if u.open == nil {
 				u.open = map[*pgx.Conn]ownerLockHold{}
 			}

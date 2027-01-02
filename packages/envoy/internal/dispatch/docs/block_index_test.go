@@ -29,6 +29,7 @@ import (
 func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
 	database := storetest.Open(t)
+	storetest.LengthenHolds(database)
 	return database, blockIndexServiceOn(t, database)
 }
 

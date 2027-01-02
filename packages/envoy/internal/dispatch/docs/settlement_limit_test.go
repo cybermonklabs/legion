@@ -199,6 +199,53 @@ func TestAStoppedSettlementLeavesItsDocumentOpenAndHasMoreTimeAtItsNextTry(t *te
 	}
 }
 
+func TestOnlyTheThirdStopInARowOfASettlementSetsTheTimeThatTheAlertReads(t *testing.T) {
+	t.Parallel()
+	l := newSettledDocument(t)
+	counts := metrics.New()
+	l.database.Pool.RegisterTurnMetrics(counts)
+	var slow bool
+	l.service.afterSettleLock = func(string) {
+		if slow {
+			l.fake.Advance(30 * time.Second)
+		}
+	}
+	nextTry := func() {
+		waitForLandedAppends(t, l.service, l.document)
+		l.fake.Advance(time.Minute)
+	}
+	stopsTwice := func(word string) {
+		t.Helper()
+		slow = true
+		l.edit(t, replaceRun("start", "start "+word))
+		l.fake.Advance(DefaultSettle)
+		nextTry()
+		if row := l.row(t); row.stops != 2 {
+			t.Fatalf("after two tries that take too long the row holds %+v, want 2 stops", row)
+		}
+	}
+	require := func(what string, ended, again int) {
+		t.Helper()
+		requireHoldEnds(t, counts, settlementStep, ended, again)
+		const metric = "envoy_dispatch_background_last_hold_ended_again_timestamp_seconds"
+		served := string(counts.Text(metric))
+		if never := strings.Contains(served, metric+`{step="settlement"} 0`+"\n"); never != (again == 0) {
+			t.Errorf("%s, the time that the alert reads is 0: %t, want %t\n%s", what, never, again == 0, linesHolding(served, settlementStep))
+		}
+	}
+	stopsTwice("once")
+	require("after two stops", 2, 0)
+	slow = false
+	nextTry()
+	if row := l.row(t); row.owed {
+		t.Fatalf("after a try with enough time the row holds %+v, want nothing owed", row)
+	}
+	stopsTwice("twice")
+	require("after a good settlement and two more stops", 4, 0)
+	nextTry()
+	require("after the third stop in a row", 5, 1)
+}
+
 func TestAnotherProcessGivesTheNextTryOfADocumentMoreTime(t *testing.T) {
 	t.Parallel()
 	first := newSettledDocument(t)

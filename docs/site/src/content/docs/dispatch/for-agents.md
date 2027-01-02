@@ -313,6 +313,8 @@ the write exceeded. `dispatch limits` prints the limits of the server you write 
   fit, and a comment or suggestion past either bound is refused `413 CAP_EXCEEDED`; a document
   keeps every comment it has had, so one whose margin is full takes more once it is split;
 - a Markdown document is at most 1 MiB, and any other file at most 25 MiB.
+  A change that replaces more than 1,600 requirements, checks and plan tasks of one document at
+  once can make other writes to that issue wait for longer than 5 s. Split such a document.
 
 To show a picture inline, pass its local path with `--image` on `dispatch message`,
 `dispatch comment` or `dispatch ask` (PNG, JPEG, GIF or WebP, at most 25 MiB each), once per

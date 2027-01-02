@@ -51,7 +51,7 @@ func requireTheObjectBatchLockOrder(t *testing.T) {
 	ownerHold := func(name string, owner store.Owner) *lockstep.Hold {
 		return lockstep.HoldOwner(t, database, &lockstep.Hold{
 			Name: name, Step: lockstep.StepOwner, Taken: true,
-			Statement: lockstep.OwnerLockStatement, Unlocked: ownerUnlocked,
+			Statement: "with wanted as materialized (select listed.key, listed.mode", Unlocked: ownerUnlocked,
 		}, owner)
 	}
 	issueOwner := func(issue string) *lockstep.Hold {

@@ -564,6 +564,7 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 	ctx := context.Background()
 	const writer = "the reconciliation tick (ReconcileBlockIndex)"
 	const own = 1
+	storetest.StandInLineAtOnce(service.store)
 	fenced := createOwedDocument(t, database, service, "CORE-1", "", "fenced", "- alpha\n- beta\n", "")
 	settle(t, database, fenced)
 	holder, err := database.Pool.Begin(ctx)
@@ -658,6 +659,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 
 	const application = "fenced-backfill"
 	backfiller := storetest.SingleConnectionNamed(t, database, application)
+	storetest.StandInLineAtOnce(backfiller)
 	type backfillAnswer struct {
 		report graphcensus.BackfillReport
 		err    error
