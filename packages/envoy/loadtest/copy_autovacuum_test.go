@@ -68,8 +68,9 @@ func TestAutovacuumIsOffWhileReplicasAreWritten(t *testing.T) {
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
 		t.Fatalf("the resumed copy: %v", err)
 	}
-	if paused := read(`select jsonb_array_elements_text(record) from public.loadtest_copy_progress where step = 'autovacuum off'`); len(paused) < len(source)-1 {
-		t.Errorf("the resumed copy paused autovacuum on %d tables, want each of the %d but comments", len(paused), len(source))
+	open := len(source) - strings.Count(strings.Join(source, "\n"), "autovacuum_enabled=")
+	if paused := read(`select jsonb_array_elements_text(record) from public.loadtest_copy_progress where step = 'autovacuum off'`); len(paused) < open {
+		t.Errorf("the resumed copy paused autovacuum on %d tables, want each of the %d whose own options do not name it", len(paused), open)
 	}
 	if ended := read(options); !slices.Equal(ended, source) {
 		t.Errorf("the finished copy's tables have the options\n%s\nwant the source's\n%s", strings.Join(ended, "\n"), strings.Join(source, "\n"))
