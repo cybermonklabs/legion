@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Where an event, the readiness sweep or a ruleset change makes a pull request's GitHub readiness facts unread before Dispatch holds its open head, the head write that records the pull request as open wakes the readiness repair, also before the merge window's first read of the repository, and so does the move of its open head from a fork's name to the parent repository. Before, the repair read those facts only when it next ran for another reason, or at the next sweep. Where such a change commits while the head write runs, the pull request can still wait for the sweep's next read of the repository, due five minutes after its last read began, or later where that read takes longer.
+time: 2027-01-02T08:24:04Z
+custom:
+  Issue: INFRA-7964
