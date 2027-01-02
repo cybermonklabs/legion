@@ -235,10 +235,10 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	readResult := func(j *buildJobState, need []string) (buildJobResult, string, error) {
 		result, why, err := t.readJobResult(ctx, s, j, need, &budget)
 		by := resultsBy
-		if j.role == BuildRolePlan && t.Settings.MaxRunningParts > 0 && ctx.Err() == nil {
+		if (j.role == BuildRolePlan || j.role == BuildRoleInventory) && t.Settings.MaxRunningParts > 0 && ctx.Err() == nil {
 			if err == nil {
-				t.planReadAnswered(key)
-			} else if since := t.planReadRefused(key, now).Add(t.Settings.EndGrace); since.After(by) {
+				t.planReadAnswered(key, j.role)
+			} else if since := t.planReadRefused(key, j.role, now).Add(t.Settings.EndGrace); since.After(by) {
 				by = since
 			}
 		}

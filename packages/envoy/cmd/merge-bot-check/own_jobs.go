@@ -88,11 +88,12 @@ func requireBuildManager(command string, o *options) error {
 	return nil
 }
 
-const buildJobScheme = "mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds"
+const buildJobScheme = "mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan, -inventory or -p<i>, exactly or with the 5-character suffix generateName adds"
 
 var (
-	buildJobName = regexp.MustCompile(`^mbb-(kata-)?[0-9a-f]{8}-[1-9][0-9]*-[a-z0-9]{6}-(plan|p[1-9][0-9]*)(-[a-z0-9]{5})?$`)
-	planJobName  = regexp.MustCompile(`-plan(-[a-z0-9]{5})?$`)
+	buildJobName     = regexp.MustCompile(`^mbb-(kata-)?[0-9a-f]{8}-[1-9][0-9]*-[a-z0-9]{6}-(plan|inventory|p[1-9][0-9]*)(-[a-z0-9]{5})?$`)
+	planJobName      = regexp.MustCompile(`-plan(-[a-z0-9]{5})?$`)
+	inventoryJobName = regexp.MustCompile(`-inventory(-[a-z0-9]{5})?$`)
 )
 
 var runCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {

@@ -26,6 +26,11 @@ body: >-
   result that the previous version accepted and journaled, but whose staging it had not ended, is
   replayed from the journal and reads no inventory, so it keeps that result.
   `GET /api/v2/merge-bot/staging` shows the inventory Job with the role `inventory`.
+  A run that `max_running_parts` holds back counts refused reads of its inventory Job's objects
+  as it counts those of its plan Job's: it is lost only `end_grace` after the first refused read of
+  that Job's objects since their last good read, each Job with its own time. A run lost at its test
+  limit deletes its inventory Job as well as its plan and part Jobs. `merge-bot-check build-time`
+  accepts a launch's inventory Job, of role `inventory` and named `<run key>-inventory`.
 time: 2027-01-01T00:42:03Z
 custom:
   Issue: INFRA-7964

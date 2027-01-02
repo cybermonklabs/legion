@@ -27,7 +27,7 @@ type buildWatched struct {
 	restoreGone map[string]map[string]bool
 	reads       map[string]buildReadMark
 	ends        int
-	refused     map[string]time.Time
+	refused     map[string]map[string]time.Time
 }
 
 type buildSeen struct {
@@ -64,7 +64,7 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 	if t.watched.tokens == nil {
 		t.watched = buildWatched{tokens: map[string]bool{}, runs: map[string]map[string]bool{}, changed: map[string]bool{},
 			worker: map[string]map[string]*buildSeen{}, manager: map[string]map[string]BuildJob{},
-			reads: map[string]buildReadMark{}, refused: map[string]time.Time{}}
+			reads: map[string]buildReadMark{}, refused: map[string]map[string]time.Time{}}
 	}
 	return &t.watched
 }
@@ -537,22 +537,25 @@ func (t *BuildTester) hold(key string) {
 	}
 }
 
-func (t *BuildTester) planReadRefused(key string, now time.Time) time.Time {
+func (t *BuildTester) planReadRefused(key, role string, now time.Time) time.Time {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.watchedLocked()
-	first, ok := w.refused[key]
+	if w.refused[key] == nil {
+		w.refused[key] = map[string]time.Time{}
+	}
+	first, ok := w.refused[key][role]
 	if !ok {
-		w.refused[key] = now
+		w.refused[key][role] = now
 		first = now
 	}
 	return first
 }
 
-func (t *BuildTester) planReadAnswered(key string) {
+func (t *BuildTester) planReadAnswered(key, role string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.watchedLocked().refused, key)
+	delete(t.watchedLocked().refused[key], role)
 }
 
 func (w *buildWatched) holdsLocked() bool {
