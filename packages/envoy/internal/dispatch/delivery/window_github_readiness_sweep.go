@@ -96,6 +96,7 @@ const (
 	windowReadinessConfirmations = 3
 	windowReadinessStampTimeout  = 30 * time.Second
 	windowReadinessCountTimeout  = 10 * time.Second
+	windowReadinessGridMatch     = 2 * time.Minute
 )
 
 const windowReadinessPullIDs = `fullDatabaseId repository{fullDatabaseId}`
@@ -282,6 +283,8 @@ type windowReadinessScope struct {
 	hourlySeconds *float64
 	pushSeconds   *float64
 	eventSeconds  *float64
+	eventSince    *float64
+	gapSince      *float64
 	retryDelay    time.Duration
 	failures      int
 	due           time.Time
@@ -300,7 +303,18 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 }
 
 // owedReadinessScopes answers, for each of repos that has a repository row, when its next census
-// is due and why.
+// is due and why. Once this process has read a repository, its census lists only at the times of a
+// census that lists the repository every five minutes, at the first such time no earlier than its
+// due time and than the push, event or gap that owes it: a push owes the next one after it, as that
+// census's next listing covers it, where its due time is five minutes after it. So a census owed
+// between two of those times lists at the next one and never between them, and pays at each phase
+// what the five-minute census pays. Where the repository's last census is this process's, those
+// times are this process's grid (readinessGridPoint); where another process's census came after it,
+// they are the clock's five-minute boundaries (readinessClockBoundary). The database stamps a
+// census (windowReadinessLastAttempt) at its first request, a little after its start, so where that
+// stamp is this process's last census, or another census at a boundary, the database's times count
+// from that start or boundary. A retry that this process's last census left at its end owes no later
+// time than the next point of its grid, five minutes after that census started.
 func (r *WindowReconcile) owedReadinessScopes(ctx context.Context, repos []string) ([]windowReadinessScope, error) {
 	period := windowColdReadAge
 	if r.readinessUnrepaired.Load() {
@@ -314,7 +328,9 @@ func (r *WindowReconcile) owedReadinessScopes(ctx context.Context, repos []strin
 			extract(epoch from (`+windowReadinessFirstPush+` + $3::interval) - statement_timestamp())::float8,
 			extract(epoch from `+windowReadinessEventDue+` - statement_timestamp())::float8,
 			greatest(0, extract(epoch from w.github_readiness_retry_at - statement_timestamp()))::float8,
-			coalesce(w.github_readiness_census_failures, 0)
+			coalesce(w.github_readiness_census_failures, 0),
+			extract(epoch from ev.first - statement_timestamp())::float8,
+			extract(epoch from gap.at - statement_timestamp())::float8
 		from merge_window_repositories w
 		left join lateral (
 			select max(g.recorded_at) as at, min(g.recorded_at) as first from merge_window_event_gaps g
@@ -330,7 +346,7 @@ func (r *WindowReconcile) owedReadinessScopes(ctx context.Context, repos []strin
 		var scope windowReadinessScope
 		var seconds float64
 		err := row.Scan(&scope.repo, &scope.gap, &scope.spacedSeconds, &scope.gapLimit, &scope.hourlySeconds, &scope.pushSeconds,
-			&scope.eventSeconds, &seconds, &scope.failures)
+			&scope.eventSeconds, &seconds, &scope.failures, &scope.eventSince, &scope.gapSince)
 		scope.retryDelay = time.Duration(seconds * float64(time.Second))
 		return scope, err
 	})
@@ -344,11 +360,32 @@ func (r *WindowReconcile) owedReadinessScopes(ctx context.Context, repos []strin
 	now := r.clock.Now()
 	for i := range scopes {
 		scope := &scopes[i]
+		start, end, gridded := r.readinessCensusGrid(scope.repo)
+		var last time.Time
+		if scope.spacedSeconds != nil {
+			last = now.Add(readinessSeconds(*scope.spacedSeconds) - windowReadinessRetry)
+		}
+		laterFailure := scope.retryDelay > 0 &&
+			now.Add(scope.retryDelay-windowReadinessRetry).After(end.Add(windowReadinessGridMatch))
+		own := gridded && !last.After(start.Add(windowReadinessGridMatch)) && !laterFailure
+		base := now
+		if gridded && !last.IsZero() {
+			began := start
+			if !own {
+				began = last.Add(windowReadinessSweepInterval / 2).Truncate(windowReadinessSweepInterval)
+			}
+			if shift := last.Sub(began); shift.Abs() <= windowReadinessGridMatch {
+				base = now.Add(-shift)
+			}
+		}
+		fromDB := func(seconds float64) time.Time { return base.Add(readinessSeconds(seconds)) }
+		var since *float64
 		scope.due = now
 		scope.reason = "initial coverage"
 		switch {
 		case scope.gap != nil:
 			scope.reason = "recorded event gap"
+			since = scope.gapSince
 			hold := scope.spacedSeconds
 			if period, ok := periods[strings.ToLower(scope.repo)]; ok && hold != nil && scope.gapLimit != nil {
 				if limit := min(period, *scope.gapLimit); limit > *hold {
@@ -363,18 +400,19 @@ func (r *WindowReconcile) owedReadinessScopes(ctx context.Context, repos []strin
 				if scope.eventSeconds != nil && *scope.eventSeconds < wait {
 					wait = max(*scope.eventSeconds, 0)
 				}
-				scope.due = now.Add(time.Duration(wait * float64(time.Second)))
+				scope.due = fromDB(wait)
 			}
 		case scope.pushSeconds != nil && scope.hourlySeconds != nil && *scope.pushSeconds < *scope.hourlySeconds &&
 			(scope.eventSeconds == nil || *scope.pushSeconds <= *scope.eventSeconds):
 			scope.reason = "base branch moved"
-			scope.due = now.Add(time.Duration(*scope.pushSeconds * float64(time.Second)))
+			scope.due = fromDB(*scope.pushSeconds)
 		case scope.eventSeconds != nil && scope.hourlySeconds != nil && *scope.eventSeconds < *scope.hourlySeconds:
 			scope.reason = "pull request event"
-			scope.due = now.Add(time.Duration(*scope.eventSeconds * float64(time.Second)))
+			since = scope.eventSince
+			scope.due = fromDB(*scope.eventSeconds)
 		case scope.hourlySeconds != nil:
 			scope.reason = "hourly recovery"
-			scope.due = now.Add(time.Duration(*scope.hourlySeconds * float64(time.Second)))
+			scope.due = fromDB(*scope.hourlySeconds)
 			if period != windowColdReadAge {
 				scope.reason = "census without repairs"
 				if at, ok := r.readinessCensusStart(scope.repo); ok && at.Add(period).After(scope.due) {
@@ -382,16 +420,70 @@ func (r *WindowReconcile) owedReadinessScopes(ctx context.Context, repos []strin
 				}
 			}
 		}
-		if retry := now.Add(scope.retryDelay); scope.retryDelay > 0 && retry.After(scope.due) {
-			scope.due = retry
+		from := scope.due
+		if scope.reason == "base branch moved" {
+			from = from.Add(-windowReadinessPushDelay)
+		}
+		if since != nil && fromDB(*since).After(from) {
+			from = fromDB(*since)
+		}
+		if retry := base.Add(scope.retryDelay); scope.retryDelay > 0 {
+			if retry.After(scope.due) {
+				scope.due = retry
+			}
+			if !own && retry.After(from) {
+				from = retry
+			}
 		}
 		if scope.spacedSeconds != nil {
-			if spaced := now.Add(time.Duration(*scope.spacedSeconds * float64(time.Second))); spaced.After(scope.due) {
+			spaced := fromDB(*scope.spacedSeconds)
+			if spaced.After(scope.due) {
 				scope.due = spaced
 			}
+			if spaced.After(from) {
+				from = spaced
+			}
+		}
+		switch {
+		case own:
+			scope.due = readinessGridPoint(start, end, from)
+		case gridded:
+			scope.due = readinessClockBoundary(from)
 		}
 	}
 	return scopes, nil
+}
+
+// readinessGridPoint is the first point, no earlier than from, of the grid that a census listing
+// every five minutes keeps after its listing that started at start and ended at end: its next
+// listing five minutes after start, or at end where the listing ran longer, and then one every
+// windowReadinessSweepInterval.
+func readinessGridPoint(start, end, from time.Time) time.Time {
+	next := start.Add(windowReadinessSweepInterval)
+	if end.After(next) {
+		next = end
+	}
+	if late := from.Sub(next); late > 0 {
+		next = next.Add((late + windowReadinessSweepInterval - 1) / windowReadinessSweepInterval * windowReadinessSweepInterval)
+	}
+	return next
+}
+
+// readinessClockBoundary is the first of the clock's five-minute boundaries no earlier than from:
+// where a census that lists every five minutes in each of several processes, under a lease that
+// serves each five-minute period once (duty.Exclusive with a period), comes to list. A process that
+// another process kept from the lease, or whose period another pass served, tries again at the
+// next boundary, so the processes' listings start at those boundaries.
+func readinessClockBoundary(from time.Time) time.Time {
+	at := from.Truncate(windowReadinessSweepInterval)
+	if at.Before(from) {
+		at = at.Add(windowReadinessSweepInterval)
+	}
+	return at
+}
+
+func readinessSeconds(seconds float64) time.Duration {
+	return time.Duration(seconds * float64(time.Second))
 }
 
 // readReadinessScopes lists each of scopes, each on its own and at the same time as the others: at
@@ -407,9 +499,10 @@ func (r *WindowReconcile) owedReadinessScopes(ctx context.Context, repos []strin
 // its repository, which leaves the repository owed as before it; its error is not an error of
 // the call. A slow read holds neither the read nor the next read of another repository, and a
 // slow later read does not hold the call. It returns the earliest deadline the repositories owe;
-// a repository whose read failed, other than at start and not cut short, owes none sooner than
-// windowReadinessRetry after that read ended, on this process's clock. The due times that the end
-// of the call left unread come from one query with a limit of windowReadinessCountTimeout.
+// a repository whose read failed, other than at start and not cut short, owes none sooner than the
+// first point of its census grid (readinessGridPoint) at or after that read ended, or than
+// windowReadinessRetry after it where this process has not read the repository. The due times that
+// the end of the call left unread come from one query with a limit of windowReadinessCountTimeout.
 func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []windowReadinessScope, start bool) (time.Time, error) {
 	var nextMu sync.Mutex
 	var next time.Time
@@ -439,7 +532,11 @@ func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []wind
 	floors := make([]time.Time, len(scopes))
 	failed := func(i int, read context.Context, err error) {
 		if err != nil && !start && read.Err() == nil {
-			floors[i] = r.clock.Now().Add(windowReadinessRetry)
+			now := r.clock.Now()
+			floors[i] = now.Add(windowReadinessRetry)
+			if census, end, ok := r.readinessCensusGrid(scopes[i].repo); ok {
+				floors[i] = readinessGridPoint(census, end, now)
+			}
 		}
 	}
 	repeats, endRepeats := context.WithCancel(ctx)
@@ -652,6 +749,18 @@ func (r *WindowReconcile) readinessCensusStart(repo string) (time.Time, bool) {
 	return at, ok
 }
 
+// readinessCensusGrid is when, on the reconcile's clock, this process's last census of repo started
+// and ended, and whether this process has read repo: the grid of this process's census of repo
+// starts five minutes after that start, or at that end where the census ran longer
+// (readinessGridPoint).
+func (r *WindowReconcile) readinessCensusGrid(repo string) (start, end time.Time, ok bool) {
+	r.readinessCensusMu.Lock()
+	defer r.readinessCensusMu.Unlock()
+	key := strings.ToLower(repo)
+	start, ok = r.readinessCensusAt[key]
+	return start, r.readinessCensusEnd[key], ok
+}
+
 func (r *WindowReconcile) readGitHubReadinessScope(ctx context.Context, scope windowReadinessScope, reason string) (bool, error) {
 	scope.reason = reason
 	return r.readGitHubReadinessRepository(ctx, scope, false)
@@ -701,13 +810,16 @@ func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, sco
 	}
 	complete, err := r.sweepGitHubReadinessRepository(readCtx, ctx, repo, &cost)
 	err = errors.Join(checksErr, err)
+	end := r.clock.Now()
 	r.readinessCensusMu.Lock()
 	key := strings.ToLower(repo.full)
 	if err == nil || ctx.Err() == nil {
 		if r.readinessCensusAt == nil {
 			r.readinessCensusAt = make(map[string]time.Time)
+			r.readinessCensusEnd = make(map[string]time.Time)
 		}
 		r.readinessCensusAt[key] = begin
+		r.readinessCensusEnd[key] = end
 		if r.readinessComplete == nil {
 			r.readinessComplete = make(map[string]bool)
 		}
@@ -721,7 +833,6 @@ func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, sco
 	case !complete:
 		outcome = "UNKNOWN"
 	}
-	end := r.clock.Now()
 	r.logger.Info("dispatch: merge window readiness census", "repo", repo.full, "scope", scope.reason, "gap_at", scope.gap,
 		"window_start", begin, "window_end", end, "outcome", outcome, "complete", complete, "renewed", cost.readinessRenewed,
 		"made_unread", cost.readinessInvalidated, "subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates,

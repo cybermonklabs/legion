@@ -56,6 +56,7 @@ type WindowReconcile struct {
 	readinessUnrepaired atomic.Bool
 	readinessCensusMu   sync.Mutex
 	readinessCensusAt   map[string]time.Time
+	readinessCensusEnd  map[string]time.Time
 	readinessComplete   map[string]bool
 	rules               *BranchRulesReader
 	events              WindowEventFeed

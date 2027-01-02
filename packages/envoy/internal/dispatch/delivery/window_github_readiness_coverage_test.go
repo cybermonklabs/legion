@@ -1223,12 +1223,12 @@ func TestGitHubReadinessAFirstReadThatStartsDuringAPassIsNotCutShort(t *testing.
 	}
 }
 
-// forgetReadinessCensusStarts drops the census starts this process recorded, so each repository's
-// due time comes from its repository row alone.
+// forgetReadinessCensusStarts drops the censuses this process recorded, so each repository's due
+// time comes from its repository row alone.
 func forgetReadinessCensusStarts(r *WindowReconcile) {
 	r.readinessCensusMu.Lock()
 	defer r.readinessCensusMu.Unlock()
-	r.readinessCensusAt = nil
+	r.readinessCensusAt, r.readinessCensusEnd = nil, nil
 }
 
 // backdateReadinessCensus moves the last census attempt of repo back by age on the database's

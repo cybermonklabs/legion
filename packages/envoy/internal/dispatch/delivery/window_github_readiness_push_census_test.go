@@ -87,6 +87,45 @@ func testPushCensusTraffic(t *testing.T, pushEveryMinutes int) {
 		pushEveryMinutes, f.requests.Load()-before, f.listings.Load()-beforeListings, f.named.Load(), longestCoverage)
 }
 
+// A push census lists at the next point of the grid that the census at start set, every five
+// minutes from that census's start, where a census that lists every five minutes lists, and not
+// five minutes after the push. So a pull request that is ready only between two points of that grid
+// costs what it costs under the five-minute census, whose listings at those points both see it wait
+// for review: no read of its detail.
+//
+// Fails where a push census lists five minutes after the push: after a push at minute 2 it lists at
+// minute 7, off the grid, while #7 is ready, and reads #7's detail, which the five-minute census
+// never reads.
+func TestGitHubReadinessCensusListsOnlyOnItsStartGrid(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	before := f.requests.Load()
+	var listedAt []time.Duration
+	for minute := time.Minute; minute <= 10*time.Minute; minute += time.Minute {
+		f.advanceTo(t, windowTestStart.Add(minute))
+		switch minute {
+		case 2 * time.Minute:
+			f.answer("base-2")
+			f.push(t, "main", "base", "base-2")
+		case 6 * time.Minute, 8 * time.Minute:
+			f.fake.mu.Lock()
+			f.fake.pulls[0]["reviewDecision"] = map[time.Duration]string{6 * time.Minute: "APPROVED", 8 * time.Minute: "REVIEW_REQUIRED"}[minute]
+			f.fake.mu.Unlock()
+		}
+		if listed, _ := f.runDue(t); listed {
+			listedAt = append(listedAt, minute)
+		}
+	}
+	if fmt.Sprint(listedAt) != fmt.Sprint([]time.Duration{pushCensusBound}) {
+		t.Errorf("after the census at start, a push at 2m0s made censuses at %v, want one at 5m0s, the next point of its grid", listedAt)
+	}
+	if got := f.requests.Load() - before; got != 2 {
+		t.Errorf("ten minutes with one push sent %d GraphQL requests, want 2, one census's queue and listing: a census every five "+
+			"minutes lists at 5m0s and 10m0s while #7 waits for review, and reads no detail of it", got)
+	}
+	f.requireBase(t, "base-2")
+}
+
 func TestGitHubReadinessPushCensusIdleTimer(t *testing.T) {
 	t.Parallel()
 	f := newPushCensusFixture(t, "main", 100)
@@ -1138,7 +1177,7 @@ func TestGitHubReadinessCensusListsAgainForAPullTheRepairCannotRead(t *testing.T
 	f.advanceTo(t, f.clock.Now().Add(time.Hour+time.Second))
 	before, start := f.listings.Load(), f.clock.Now()
 	next, err := f.r.readOwedGitHubReadiness(t.Context())
-	delay := next.Sub(f.clock.Now())
+	delay := next.Sub(start)
 	f.age(t, f.clock.Now().Sub(start))
 	if !errors.Is(err, errReadinessIncomplete) || f.listings.Load()-before != 1 || delay != pushCensusBound || f.evidenceBase(t, 8) != "" {
 		t.Fatalf("control: the hourly census should list once, leave #8 unanswered and owe a census in five minutes: listings=%d next=%s #8 base=%q err=%v",
@@ -1490,6 +1529,7 @@ func TestGitHubReadinessPushCensusRetriesInterruptedListing(t *testing.T) {
 				}
 			}
 			f.fake.mu.Unlock()
+			began := f.clock.Now()
 			startPushCensusSweep(t, f.r, "interrupted readiness census", nil)
 			testwait.Until(t, "the census worker to finish its startup pass", func() ([]map[string]any, bool) {
 				records := loggedRecords(&logs)
@@ -1506,13 +1546,12 @@ func TestGitHubReadinessPushCensusRetriesInterruptedListing(t *testing.T) {
 			}
 			f.requireBase(t, "base")
 			retry := f.clock.AwaitArmed(t, "the interrupted push census's retry deadline", 1)[0]
-			delay := retry.Sub(f.clock.Now())
 			if loseLease {
-				if delay < windowWakeGap || delay > 3*time.Second {
+				if delay := retry.Sub(f.clock.Now()); delay < windowWakeGap || delay > 3*time.Second {
 					t.Fatalf("a lost lease armed a %s retry, want two to three seconds", delay)
 				}
-			} else if delay != pushCensusBound {
-				t.Fatalf("a failed census armed a %s retry, want five minutes", delay)
+			} else if delay := retry.Sub(began); delay != pushCensusBound {
+				t.Fatalf("a failed census armed its retry %s after it began, want five minutes, the next point of its grid", delay)
 			}
 			f.advanceTo(t, retry)
 			f.awaitCensus(t, before, 2, "new-base", "the census coverage after retry, with the interrupted listing")
@@ -1531,9 +1570,10 @@ func TestGitHubReadinessIncompleteCensusThenRequestFailureKeepsCadence(t *testin
 	f.fake.mu.Unlock()
 	f.push(t, "main", "base", "new-base")
 	f.advanceTo(t, f.clock.Now().Add(pushCensusBound))
+	began := f.clock.Now()
 	next, err := f.r.readOwedGitHubReadiness(ctx)
-	if delay := next.Sub(f.clock.Now()); delay != pushCensusBound || !errors.Is(err, errReadinessIncomplete) {
-		t.Fatalf("control: the missing pull answer armed %s, want an incomplete census and five minutes: %v", delay, err)
+	if delay := next.Sub(began); delay != pushCensusBound || !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("control: the missing pull answer armed %s after the census began, want an incomplete census and five minutes: %v", delay, err)
 	}
 	var failures int
 	f.fake.mu.Lock()
@@ -1547,6 +1587,7 @@ func TestGitHubReadinessIncompleteCensusThenRequestFailureKeepsCadence(t *testin
 	}
 	f.fake.mu.Unlock()
 	f.advanceTo(t, next)
+	began = f.clock.Now()
 	next, err = f.r.readOwedGitHubReadiness(ctx)
 	f.fake.mu.Lock()
 	failed := failures
@@ -1554,8 +1595,8 @@ func TestGitHubReadinessIncompleteCensusThenRequestFailureKeepsCadence(t *testin
 	if err == nil || errors.Is(err, errReadinessIncomplete) || failed == 0 {
 		t.Fatalf("control: the second census should get a request failure, sent %d failing requests: %v", failed, err)
 	}
-	if delay := next.Sub(f.clock.Now()); delay != pushCensusBound {
-		t.Fatalf("the first request failure after an incomplete census waited %s, want %s", delay, pushCensusBound)
+	if delay := next.Sub(began); delay != pushCensusBound {
+		t.Fatalf("the first request failure after an incomplete census armed its retry %s after it began, want %s", delay, pushCensusBound)
 	}
 }
 
@@ -1675,8 +1716,7 @@ func (f *pushCensusFixture) age(t *testing.T, by time.Duration) {
 	), facts as (
 		-- One update of each row: a second update of the same row in this statement would do nothing.
 		update pull_request_window_facts set
-			github_readiness = case when github_readiness->>'read_at' is null then github_readiness
-				else jsonb_set(github_readiness, '{read_at}', to_jsonb((github_readiness->>'read_at')::timestamptz - $2::interval)) end,
+			github_readiness = `+shiftedReadinessObservation("$2::interval")+`,
 			github_readiness_fence = case when github_readiness_fence is null then null
 				else (github_readiness_fence - 'refused_at' - 'retry_at' - 'head_repair_at' - 'head_repair_held_at') || jsonb_strip_nulls(jsonb_build_object(
 					'refused_at', (github_readiness_fence->>'refused_at')::timestamptz - $2::interval,

@@ -240,7 +240,7 @@ An unconfirmed answer waits five minutes after Dispatch sends its REST confirmat
 The repair keeps the other pull requests' deadlines when GitHub leaves one answer incomplete.
 These reads need the notification stream: without the event feed, or without a wake, the repair does not run and the census lists every five minutes in its place.
 Dispatch lists a repository's open pull requests for initial coverage, after a recorded event gap, after an event as above, and once an hour to recover changes that have no event (every five minutes without the repair).
-The first recorded move of the default branch or the target of an open pull request also schedules a census after five minutes.
+The first recorded move of the default branch or the target of an open pull request also schedules a census within five minutes, at the next time of the census schedule below.
 Later pushes keep that deadline, and a push during a census can schedule the next one.
 When ordinary reconciliation discovers a different default-branch tip, it schedules the same census.
 A census that still reports the old default-branch tip leaves the newer tip owed for another census after five minutes.
@@ -271,6 +271,9 @@ An empty listing reports `UNKNOWN` and leaves the coverage timestamp unchanged, 
 If the repository owes no census or the census request failed, the empty listing makes known open pull requests due for a by-number read if their evidence predates the listing.
 A gap remains due until a census started after the gap returns complete coverage or two censuses started after the gap return empty.
 Apart from the listing at start and initial coverage, every census starts at least five minutes after the start of the last census attempt, whatever owes it: an event, a push, a gap or the periodic recovery.
+Once a process has listed a repository, its censuses of that repository start only on a five-minute schedule, the one a census that lists every five minutes keeps: after a listing by this process, five minutes after that listing's start, or at its end if it ran longer, and then every five minutes; after a listing by another process, at the clock's five-minute boundaries, where the processes' leased five-minute periods start.
+A census owed between two of those times starts at the next one, so a push owes the next one after it, and an event that arrives after one of them waits for the next.
+A failed listing of this process retries at the next of its own times.
 The first empty census for a gap schedules the second after five minutes.
 An empty listing also keeps an owed base-push census due if Dispatch still knows of open pull requests.
 When neither case applies, the next regular recovery is hourly, or five minutes after this process's last census without the repair.

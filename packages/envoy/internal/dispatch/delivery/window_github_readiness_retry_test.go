@@ -158,8 +158,7 @@ func readinessShiftTimes(t *testing.T, r *WindowReconcile, d time.Duration) bool
 			where repo = 'acme/widgets'
 		), facts as (
 			update pull_request_window_facts set
-			github_readiness = case when github_readiness ? 'read_at' then jsonb_set(github_readiness, '{read_at}',
-				to_jsonb((github_readiness->>'read_at')::timestamptz - $1::interval)) else github_readiness end,
+			github_readiness = `+shiftedReadinessObservation("$1::interval")+`,
 			github_readiness_fence = github_readiness_fence
 				|| case when github_readiness_fence ? 'retry_at' then jsonb_build_object('retry_at',
 					(github_readiness_fence->>'retry_at')::timestamptz - $1::interval) else '{}'::jsonb end
@@ -557,7 +556,7 @@ func TestTheReadinessRepairsOwnReadWakesNobody(t *testing.T) {
 	if wait <= 0 {
 		t.Fatalf("setup: after a sweep that got UNKNOWN the repair asks again in %v", wait)
 	}
-	clk.Advance(wait)
+	readinessPassTime(t, r, clk, wait)
 	conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
 	reads := readinessReadsOfSeven(fake)
 	next, err := r.refreshGitHubReadiness(ctx)

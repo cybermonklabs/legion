@@ -980,8 +980,7 @@ func TestReadinessResumesPendingMergeabilityAfterRestart(t *testing.T) {
 				select greatest(interval '0', $1::timestamptz - statement_timestamp()) + interval '1 second'
 			)
 			update pull_request_window_facts set
-				github_readiness = jsonb_set(github_readiness, '{read_at}',
-					to_jsonb((github_readiness->>'read_at')::timestamptz - age.delta)),
+				github_readiness = `+shiftedReadinessObservation("age.delta")+`,
 				github_readiness_fence = jsonb_set(github_readiness_fence, '{retry_at}',
 					to_jsonb((github_readiness_fence->>'retry_at')::timestamptz - age.delta))
 			from age where repo = 'acme/widgets' and number = 7
@@ -1288,9 +1287,7 @@ func (rig *readinessRunTest) ageReadinessFacts(t *testing.T, d time.Duration) {
 			where lower(repo) = 'acme/widgets'
 		)
 		update pull_request_window_facts set
-			github_readiness = case when github_readiness->>'read_at' is not null then
-				jsonb_set(github_readiness, '{read_at}', to_jsonb((github_readiness->>'read_at')::timestamptz - $1::interval))
-				else github_readiness end,
+			github_readiness = `+shiftedReadinessObservation("$1::interval")+`,
 			github_readiness_fence = case when github_readiness_fence is not null then
 				(github_readiness_fence - 'head_repair_at' - 'head_repair_held_at' - 'retry_at') || jsonb_strip_nulls(jsonb_build_object(
 					'head_repair_at', (github_readiness_fence->>'head_repair_at')::timestamptz - $1::interval,
@@ -1320,6 +1317,15 @@ func (rig *readinessRunTest) ageReadinessFacts(t *testing.T, d time.Duration) {
 		where repo = 'acme/widgets' and kind = 'main_push'`, d); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// shiftedReadinessObservation is the stored observation github_readiness with its read time and
+// the census it owes (census_owed_from) moved back by the interval by, as a test moves the
+// database's times back to stand for time that passed.
+func shiftedReadinessObservation(by string) string {
+	return `(github_readiness - 'read_at' - 'census_owed_from') || jsonb_strip_nulls(jsonb_build_object(
+		'read_at', (github_readiness->>'read_at')::timestamptz - ` + by + `,
+		'census_owed_from', (github_readiness->>'census_owed_from')::timestamptz - ` + by + `))`
 }
 
 func (rig *readinessRunTest) observation(t *testing.T) *mergewindow.GitHubReadiness {
@@ -1881,6 +1887,7 @@ func TestReadinessCensusForAGapTakesThePlaceOfTheNextPeriodRead(t *testing.T) {
 			t.Parallel()
 			r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE", tc.more...)
 			setReadinessPeriod(t, r, `now() - interval '7 minutes'`, tc.read)
+			forgetReadinessCensusStarts(r)
 			if _, err := r.pool.Exec(t.Context(), tc.setup+`
 				insert into merge_window_event_gaps (repo, reason, recorded_at) values ('acme/widgets', 'test gap', now())`); err != nil {
 				t.Fatal(err)
@@ -1917,8 +1924,7 @@ func TestReadinessCensusForAGapTakesThePlaceOfTheNextPeriodRead(t *testing.T) {
 			shift := fmt.Sprintf("interval '%d seconds'", int((tc.wait+time.Second)/time.Second))
 			if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories
 					set github_readiness_complete_at = github_readiness_complete_at - `+shift+` where repo = 'acme/widgets';
-				update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{read_at}',
-					to_jsonb((github_readiness->>'read_at')::timestamptz - `+shift+`)) where repo = 'acme/widgets';
+				update pull_request_window_facts set github_readiness = `+shiftedReadinessObservation(shift)+` where repo = 'acme/widgets';
 				update merge_window_event_gaps set recorded_at = recorded_at - `+shift+` where repo = 'acme/widgets'`); err != nil {
 				t.Fatal(err)
 			}

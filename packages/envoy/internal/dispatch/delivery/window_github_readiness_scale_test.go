@@ -1243,7 +1243,12 @@ func TestReadinessRepairContinuationAfterASpentBudgetKeepsItsBound(t *testing.T)
 			return n, n >= continuations+1
 		})
 		if n := reads(); n != continuations+1 {
-			t.Fatalf("control: %d passes made %d by-number reads; want one read each, as each read spends its pass's budget", continuations+1, n)
+			repair := slices.DeleteFunc(loggedRecords(&logs), func(record map[string]any) bool {
+				msg, _ := record["msg"].(string)
+				return !strings.Contains(msg, "readiness") && record["lease"] != windowReadinessRepairLease
+			})
+			t.Fatalf("control: %d passes made %d by-number reads; want one read each, as each read spends its pass's budget; the repair logged %v",
+				continuations+1, n, repair)
 		}
 		var owed int
 		if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
