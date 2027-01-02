@@ -183,9 +183,12 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 				v.Summary = settlementNotice + "The previous check could not judge this commit while GitHub was not read. The current queue place has not been confirmed."
 			}
 		}
-		if len(v.waitsFor) > 0 && !stale {
-			waiting++
-			continue
+		if len(v.waitsFor) > 0 {
+			if !stale {
+				waiting++
+				continue
+			}
+			v.Conclusion = unreadConclusion
 		}
 		if unread[v.Head] && v.Conclusion == "success" {
 			continue

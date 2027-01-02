@@ -7,18 +7,10 @@ import {
   MAX_INTEGER_COLUMN,
   named,
   refusal,
-  UnmodelledRequest,
 } from "../endpoint";
 import { heldIssue, issueEventsOf } from "../issue-state";
 
 const MAX_EVENT_PAGE = 200;
-const MAX_THREAD_PAGE = 100;
-const MESSAGE_PEOPLE = ["in", "none"];
-const THREAD_PAGE_VALUES: Readonly<Record<string, string>> = {
-  limit: `one integer from 1 to ${MAX_THREAD_PAGE}`,
-  order: "activity",
-  person: `one value: ${MESSAGE_PEOPLE.join(" or ")}`,
-};
 
 function goTrimmed(value: string): string {
   return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
@@ -89,65 +81,6 @@ const issueEvents: Endpoint = {
   queries: ["after", "before", "limit", "order"],
 };
 
-const issueMessages: Endpoint = {
-  answer: (world, ask) => {
-    heldIssue(world, named(issueMessages, ask).key);
-    const invalid = (name: string) =>
-      refusal("INVALID_QUERY", `${name} must be ${THREAD_PAGE_VALUES[name]}`, 400);
-    for (const name of ["order", "limit", "person"]) {
-      if (ask.query.getAll(name).length > 1) return invalid(name);
-    }
-    if (!ask.query.has("order")) {
-      const given = ["limit", "person"].find((name) => ask.query.has(name));
-      if (given === undefined) {
-        return answers([] satisfies Result<"/api/v1/issues/{key}/messages", "get">);
-      }
-      return refusal(
-        "INVALID_QUERY",
-        `${given} must be absent without order=activity; with it, ${THREAD_PAGE_VALUES[given]}`,
-        400
-      );
-    }
-    if (ask.query.get("order") !== "activity") return invalid("order");
-    const limit = ask.query.get("limit");
-    const size = limit === null ? undefined : goInteger(limit);
-    if (limit !== null && (size === undefined || size < 1 || size > MAX_THREAD_PAGE)) {
-      return invalid("limit");
-    }
-    if (ask.query.has("person") && !MESSAGE_PEOPLE.includes(ask.query.get("person") ?? "")) {
-      return invalid("person");
-    }
-    return answers({
-      before: null,
-      remaining: 0,
-      threads: [],
-    } satisfies Result<"/api/v1/issues/{key}/messages", "get">);
-  },
-  method: "GET",
-  path: "/api/v1/issues/{key}/messages",
-  queries: ["limit", "order", "person"],
-};
-
-const issueMessage: Endpoint = {
-  answer: (world, ask) => {
-    const { id = "", key } = named(issueMessage, ask);
-    heldIssue(world, key);
-    if (goUuid(id) !== undefined) return refusal("NOT_FOUND", "not found", 404);
-    if (Buffer.byteLength(id) < 8) {
-      return refusal(
-        "MESSAGE_ID_INPUT",
-        "message id must be a whole uuid or a unique prefix of 8 characters or more",
-        400
-      );
-    }
-    throw new UnmodelledRequest(
-      "expected a message id in a uuid form, or one shorter than 8 bytes"
-    );
-  },
-  method: "GET",
-  path: "/api/v1/issues/{key}/messages/{id}",
-};
-
 const handoff: Endpoint = {
   answer: (_world, ask) => {
     const { id = "" } = named(handoff, ask);
@@ -160,9 +93,4 @@ const handoff: Endpoint = {
   path: "/api/v1/handoffs/{id}",
 };
 
-export const issueThreadReads: readonly Endpoint[] = [
-  issueEvents,
-  issueMessages,
-  issueMessage,
-  handoff,
-];
+export const issueThreadReads: readonly Endpoint[] = [issueEvents, handoff];

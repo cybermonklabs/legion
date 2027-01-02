@@ -21,8 +21,9 @@ type MeaningGraphKind struct {
 	FilteredScanTuples   int
 }
 
-// MeaningGraphKinds lists the graph kinds in the order the meaning arms run: issue, ask, message,
-// document, comment.
+// MeaningGraphKinds lists the graph kinds in the order the meaning arms run: issue, ask, document,
+// comment. No arm of this build reads the message graph: a build from before posts were comments
+// serves beside this one and walks it.
 var MeaningGraphKinds = []MeaningGraphKind{
 	{
 		Key: "issue", VectorKind: "issue", NodeKinds: []string{"issue"},
