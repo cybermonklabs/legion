@@ -1,0 +1,2653 @@
+diff --git a/packages/claude-envoy/.changes/unreleased/INFRA-8612-saved-messages-Fixed-20270102-020000.yaml b/packages/claude-envoy/.changes/unreleased/INFRA-8612-saved-messages-Fixed-20270102-020000.yaml
+deleted file mode 100644
+index 3cf78cbaa3e7..000000000000
+--- a/packages/claude-envoy/.changes/unreleased/INFRA-8612-saved-messages-Fixed-20270102-020000.yaml
++++ /dev/null
+@@ -1,12 +0,0 @@
+-kind: Fixed
+-body: |-
+-  On Envoy's native path, a message that another session has already handled, and that still waits to be
+-  shown, no longer shows after the session lost its project while Claude Code was not running. A Stop on
+-  the older path now ends such a message too. If it was a command, its sender hears that it did not run.
+-  A session that Envoy tells twice of the same missing messages shows one line about them, as long as the
+-  agent has not read the first.
+-  On the older path, a session's messages no longer wait for up to a minute where Claude Code wrote to
+-  its conversation at the moment of the sign-in.
+-time: 2027-01-02T02:00:00Z
+-custom:
+-  Issue: INFRA-8612
+diff --git a/packages/claude-envoy/ARCHITECTURE.md b/packages/claude-envoy/ARCHITECTURE.md
+index e7f1f633ebb3..6dd66f3be913 100644
+--- a/packages/claude-envoy/ARCHITECTURE.md
++++ b/packages/claude-envoy/ARCHITECTURE.md
+@@ -687,7 +687,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built
+   The mod writes one event once, so a card goes to it under the event ID of its identity, which is a new one where an operator gives the message again.
+   A card that the relay kept as a debt (`owed`) still shows first at a start on either path.
+   The records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
+-  The answer to a Stop names each message whose newest attempt Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
++  The answer to a Stop names what Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
+   The mod takes back one message by its event and never says `withdrawn` on a guess: a message that it cannot place ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.
+   The mod gives some messages up before it writes the Stop's note, so where Claude Code refuses that note, each of those still ends, as `withdrawn` or as `stop-not-known` (`giveUp` in `src/placed.ts`), and the others stay for the next request.
+   A person's message that comes while the Stop runs ends the same way where the mod gives it up, and its person is told at once.
+diff --git a/packages/claude-envoy/src/claude-conversation.ts b/packages/claude-envoy/src/claude-conversation.ts
+index 4e3ea0283e84..552a0150da0a 100644
+--- a/packages/claude-envoy/src/claude-conversation.ts
++++ b/packages/claude-envoy/src/claude-conversation.ts
+@@ -59,7 +59,7 @@ export async function conversationHolds(
+ 
+ interface ConversationLink {
+   readonly parent: unknown
+-  readonly kind: "model" | "beside" | "user" | "other"
++  readonly kind: "model" | "beside" | "other"
+   readonly isAnswer: boolean
+ }
+ 
+@@ -67,7 +67,6 @@ export interface ClaudeConversation {
+   add(line: Readonly<Record<string, unknown>>): void
+   holds(row: string): boolean
+   wasAnswered(row: string): boolean
+-  isUnread(row: string): boolean
+ }
+ 
+ function isModelAnswer(line: Readonly<Record<string, unknown>>): boolean {
+@@ -80,12 +79,6 @@ function isModelAnswer(line: Readonly<Record<string, unknown>>): boolean {
+   return type === "assistant" && isApiErrorMessage !== true && !isSynthetic
+ }
+ 
+-function kindOf(type: unknown, isBeside: boolean): ConversationLink["kind"] {
+-  if (type === "assistant") return "model"
+-  if (isBeside) return "beside"
+-  return type === "user" ? "user" : "other"
+-}
+-
+ export function claudeConversation(sessionId: string): ClaudeConversation {
+   const links = new Map<unknown, ConversationLink>()
+   let newest: unknown
+@@ -121,7 +114,7 @@ export function claudeConversation(sessionId: string): ClaudeConversation {
+         written?.isNote !== false && (type === "attachment" || written?.plugin === MOD_PLUGIN_NAME)
+       links.set(uuid, {
+         parent: line["parentUuid"] ?? line["logicalParentUuid"],
+-        kind: kindOf(type, isBeside),
++        kind: type === "assistant" ? "model" : isBeside ? "beside" : "other",
+         isAnswer: isModelAnswer(line),
+       })
+       if (claudeTimelineRow(line, sessionId) !== undefined) newest = uuid
+@@ -136,15 +129,6 @@ export function claudeConversation(sessionId: string): ClaudeConversation {
+       answered ??= aboveAnswers()
+       return answered.has(row) || answered.has(answerAbove(row))
+     },
+-    isUnread(row) {
+-      current ??= fromNewest()
+-      for (const at of current) {
+-        if (at === row) return true
+-        const kind = links.get(at)?.kind
+-        if (kind === "model" || kind === "user") return false
+-      }
+-      return false
+-    },
+   }
+ }
+ 
+diff --git a/packages/claude-envoy/src/claude-host-records.ts b/packages/claude-envoy/src/claude-host-records.ts
+index 43f346d8f8ff..fa060345558a 100644
+--- a/packages/claude-envoy/src/claude-host-records.ts
++++ b/packages/claude-envoy/src/claude-host-records.ts
+@@ -93,7 +93,6 @@ export interface ClaudeHostRecords extends HostFileRecords {
+     olderPosts: ReadonlyMap<string, string>,
+   ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
+   takenLines(olderPosts?: ReadonlyMap<string, string>): Promise<HostRead<TakenLines>>
+-  isUnread(line: RowReference): Promise<HostRead<boolean>>
+   isFirstStart(): Promise<HostRead<boolean>>
+   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
+ }
+@@ -712,13 +711,6 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
+       }
+       return { kind: "found", value: { named, namedAttempts, unnamed, unread } }
+     },
+-    async isUnread(line) {
+-      const snapshot = await scanner.read()
+-      if (snapshot.kind !== "found") return snapshot
+-      const { isUnread, rows } = snapshot.value
+-      const row = rows.find(({ reference }) => sameRow(reference, line))
+-      return { kind: "found", value: row !== undefined && isUnread(row) }
+-    },
+     async isFirstStart() {
+       const snapshot = await scanner.read()
+       if (snapshot.kind === "unavailable") return snapshot
+diff --git a/packages/claude-envoy/src/claude-mail-harness.ts b/packages/claude-envoy/src/claude-mail-harness.ts
+index 78924a64be04..7a9827cb739c 100644
+--- a/packages/claude-envoy/src/claude-mail-harness.ts
++++ b/packages/claude-envoy/src/claude-mail-harness.ts
+@@ -216,7 +216,6 @@ function createClaudeMailHarness(
+       )
+     },
+     knowsHandOver: (identity) => openCard(identity) !== undefined,
+-    isUnread: (line) => runtime.isUnread(line),
+     async mayHaveSeen(identity) {
+       if (runtime.mayBeRepeat(identity)) return true
+       const take = openTake(await runtime.read(), identity, runtime.now())
+diff --git a/packages/claude-envoy/src/claude-record-delivery.ts b/packages/claude-envoy/src/claude-record-delivery.ts
+index de60eac18541..074e57050d74 100644
+--- a/packages/claude-envoy/src/claude-record-delivery.ts
++++ b/packages/claude-envoy/src/claude-record-delivery.ts
+@@ -33,7 +33,6 @@ import {
+   heldAs,
+   isHeldElsewhere,
+   isSameAttempt,
+-  isSameMessage,
+   joins,
+   mayRepeat,
+   type PersonIdentity,
+@@ -75,7 +74,6 @@ import {
+   type RowReference,
+   type Unavailable,
+ } from "@legion/envoy-client/host/records"
+-import { movedDebt } from "@legion/envoy-client/host/records-native"
+ import { createSessionInbox } from "@legion/envoy-client/host/session-inbox"
+ import { readInboundCard } from "@legion/envoy-client/inbound-card"
+ import { settledWithin } from "@legion/envoy-client/registration-lane"
+@@ -158,7 +156,6 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
+   findChangedRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
+   findNamedRow?(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
+   findHeldRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
+-  isUnread?(line: RowReference): Promise<HostRead<boolean>>
+   isFirstStart?(): Promise<HostRead<boolean>>
+   carried?(identity: HandledIdentity): void
+ }
+@@ -204,7 +201,6 @@ export interface ClaudeRecordRuntime {
+   findRepeat(identity: HandledIdentity): Promise<RowReference | undefined>
+   find(identity: HandledIdentity): Promise<DurableEffect | undefined>
+   takenLines(): Promise<TakenLines | undefined>
+-  isUnread(line: DurableEffect): Promise<boolean>
+   isFirstStart(): Promise<boolean>
+   row(
+     identity: HandledIdentity,
+@@ -603,12 +599,6 @@ export function createClaudeRecordRuntime(
+       const lines = await ask(() => during(calls, takenLines()))
+       return lines.kind === "found" ? lines.value : undefined
+     },
+-    async isUnread({ row }) {
+-      const { isUnread } = store
+-      if (isUnread === undefined) return false
+-      const line = await ask(() => during(calls, isUnread(row)))
+-      return line.kind === "found" && line.value
+-    },
+     async isFirstStart() {
+       const { isFirstStart } = store
+       if (isFirstStart === undefined) return false
+@@ -1375,11 +1365,7 @@ export function createClaudeRecordDelivery(
+       }
+ 
+       const saveCard = async (): Promise<void> => {
+-        const { owed } = await runtime.read()
+-        const isSaved = owed.some(
+-          ({ identity: other, debt }) => debt.kind === "card" && isSameMessage(other, identity),
+-        )
+-        if (!isSaved) await runtime.owe(identity, { kind: "card", subject, raw })
++        await runtime.owe(identity, { kind: "card", subject, raw })
+         isAnswered = true
+         saved.resolve(true)
+       }
+@@ -1916,6 +1902,12 @@ function preparedTurnKind(
+   return prepared?.kind === "turn" ? prepared.turn.kind : undefined
+ }
+ 
++function movedDebt(debt: Debt, left: string): Debt {
++  if (debt.kind !== "card" || debt.handledElsewhere === undefined) return debt
++  const { from = left, ...card } = debt.handledElsewhere
++  return { ...debt, handledElsewhere: { ...card, from } }
++}
++
+ export async function moveOwedCards(
+   from: ClaudeRecordRuntime,
+   to: ClaudeRecordRuntime,
+@@ -1923,18 +1915,14 @@ export async function moveOwedCards(
+   const { sessionId } = to.binding
+   const left = from.binding.sessionId
+   if (sessionId === left) return
+-  const { native, owed } = await from.read()
+-  const cards = owed.filter(
++  const cards = (await from.read()).owed.filter(
+     ({ identity, debt }) =>
+       debt.kind === "card" && !from.wasCarried(identity) && !from.wasStopped(identity),
+   )
+   if (cards.length === 0) return
+   await to.append(
+     cards.map(({ identity, debt }) =>
+-      to.record("owed", {
+-        identity: { ...identity, sessionId },
+-        debt: movedDebt(debt, left, native),
+-      }),
++      to.record("owed", { identity: { ...identity, sessionId }, debt: movedDebt(debt, left) }),
+     ),
+   )
+   await from.append(
+diff --git a/packages/claude-envoy/src/claude-record-rows.test.ts b/packages/claude-envoy/src/claude-record-rows.test.ts
+index 99abae9709b6..1afde54e81ba 100644
+--- a/packages/claude-envoy/src/claude-record-rows.test.ts
++++ b/packages/claude-envoy/src/claude-record-rows.test.ts
+@@ -228,24 +228,6 @@ test("suffix preserves incarnation but same-size mutation and replacement invali
+   expect(found(await rows.read()).journal.incarnation).not.toBe(mutated.journal.incarnation)
+ })
+ 
+-test.each([
+-  { times: 1, answer: "found" },
+-  { times: Infinity, answer: "unavailable" },
+-])("a transcript whose time changes during $times reads is $answer", async ({ times, answer }) => {
+-  const path = join(await temp(), "transcript.jsonl")
+-  await writeFile(path, line(user("first")))
+-  let changes = 0
+-  const rows = createClaudeRecordRows({
+-    binding,
+-    path: async () => path,
+-    journal: async () => {
+-      if (changes < times) await utimes(path, 0, (changes += 1))
+-      return { kind: "found", value: { journalId: binding.journalId, incarnation: "one" } }
+-    },
+-  })
+-  expect((await rows.read()).kind).toBe(answer)
+-})
+-
+ test("new absence differs from disappearance of an indexed transcript", async () => {
+   const path = join(temp(), "transcript.jsonl")
+   const rows = createClaudeRecordRows({ binding, path: async () => path })
+diff --git a/packages/claude-envoy/src/claude-record-rows.ts b/packages/claude-envoy/src/claude-record-rows.ts
+index 9a7a1e10ffd1..8c4c9c46d8d7 100644
+--- a/packages/claude-envoy/src/claude-record-rows.ts
++++ b/packages/claude-envoy/src/claude-record-rows.ts
+@@ -141,7 +141,6 @@ interface ClaudeRecordSnapshot {
+   readonly held: readonly ClaudeRecordRow[]
+   readonly holds: (row: ClaudeRecordRow) => boolean
+   readonly wasAnswered: (row: ClaudeRecordRow) => boolean
+-  readonly isUnread: (row: ClaudeRecordRow) => boolean
+   readonly unread: readonly number[]
+ }
+ export function requestedRows({ holds, rows, wasAnswered }: ClaudeRecordSnapshot) {
+@@ -215,10 +214,6 @@ async function matchesAnchors(
+   return true
+ }
+ 
+-const READS_WHILE_CHANGING = 3
+-
+-class ChangedDuringReadError extends Error {}
+-
+ export function createClaudeRecordRows(options: {
+   readonly binding: Binding
+   readonly path: () => Promise<string | undefined>
+@@ -491,7 +486,7 @@ export function createClaudeRecordRows(options: {
+           (after.size === stamp.size &&
+             (after.mtimeMs !== stamp.mtimeMs || after.ctimeMs !== stamp.ctimeMs))
+         )
+-          throw new ChangedDuringReadError("Claude transcript changed during read")
++          throw new Error("Claude transcript changed during read")
+         const anchors =
+           unchanged && previous !== undefined ? previous.anchors : await anchorsAt(file, stamp.size)
+         if (options.journal === undefined && (!unchanged || checkpoint === undefined))
+@@ -528,25 +523,15 @@ export function createClaudeRecordRows(options: {
+             held: [...held.values()],
+             holds: ({ uuid }) => conversation.holds(uuid),
+             wasAnswered: ({ uuid }) => conversation.wasAnswered(uuid),
+-            isUnread: ({ uuid }) => conversation.isUnread(uuid),
+           },
+         }
+       } finally {
+         await file.close()
+       }
+     }
+-    const settled = async (): Promise<HostRead<ClaudeRecordSnapshot>> => {
+-      for (let left = READS_WHILE_CHANGING; ; left -= 1) {
+-        try {
+-          return await update()
+-        } catch (error) {
+-          if (left === 1 || !(error instanceof ChangedDuringReadError)) throw error
+-        }
+-      }
+-    }
+     return options.journal === undefined && metadataPath !== undefined
+-      ? withHostFileLock(metadataPath, settled, options.steps, lastJournal === undefined)
+-      : settled()
++      ? withHostFileLock(metadataPath, update, options.steps, lastJournal === undefined)
++      : update()
+   }
+ 
+   const serialized = (sync?: readonly RowReference[]): Promise<HostRead<ClaudeRecordSnapshot>> => {
+diff --git a/packages/claude-envoy/src/mod-session.ts b/packages/claude-envoy/src/mod-session.ts
+index f70938590cb4..3511c4618254 100644
+--- a/packages/claude-envoy/src/mod-session.ts
++++ b/packages/claude-envoy/src/mod-session.ts
+@@ -87,7 +87,6 @@ const COMMAND_OUTPUT_MS = 2_000
+ const COMMAND_ECHO_MS = 1_000
+ 
+ const CLAIMED_ROWS_MAX = 64
+-const ENDED_ROWS_MAX = 1_000
+ 
+ const ATTRIBUTED_ROWS_MAX = 256
+ 
+@@ -483,7 +482,7 @@ export function modSession(options: ModSessionOptions): ModSession {
+     const rowEnd = rowEndOf(event)
+     if (rowEnd !== undefined && "uuids" in event) {
+       for (const uuid of event.uuids) {
+-        rememberBoundedEntry(endedRows, uuid, rowEnd, ENDED_ROWS_MAX)
++        rememberBoundedEntry(endedRows, uuid, rowEnd, CLAIMED_ROWS_MAX)
+         for (const message of open) if (message.row === uuid) endRow(message, rowEnd)
+       }
+     }
+diff --git a/packages/claude-envoy/src/native-channel.ts b/packages/claude-envoy/src/native-channel.ts
+index 235f9b176310..85a994db26fb 100644
+--- a/packages/claude-envoy/src/native-channel.ts
++++ b/packages/claude-envoy/src/native-channel.ts
+@@ -482,10 +482,10 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
+       replaced = { way: leaving, roles, left }
+     },
+     markStop(relayed) {
+-      const ending = way
+-      if (ending === undefined) return relayed()
+       const current = standing()
+       const own = current === undefined ? relayed() : undefined
++      const ending = current?.way ?? way
++      if (ending === undefined) return own ?? relayed()
+       const marked: NativeStop = { runtime: ending.runtime, named: Promise.withResolvers() }
+       stop = marked
+       return {
+diff --git a/packages/claude-envoy/src/session-mail-harness.ts b/packages/claude-envoy/src/session-mail-harness.ts
+index afadfb25a980..eb60e55c5075 100644
+--- a/packages/claude-envoy/src/session-mail-harness.ts
++++ b/packages/claude-envoy/src/session-mail-harness.ts
+@@ -41,10 +41,7 @@ export interface MailHarnessHost {
+ export type MailHarness = (host: MailHarnessHost) => SessionMailHarness
+ 
+ export interface MailHarnessWays
+-  extends Pick<
+-    SessionMailHarness,
+-    "carryOut" | "isUnread" | "knowsHandOver" | "mayHaveSeen" | "stopWords"
+-  > {
++  extends Pick<SessionMailHarness, "carryOut" | "knowsHandOver" | "mayHaveSeen" | "stopWords"> {
+   readonly card: (
+     message: HostMessage,
+     text: () => Promise<string>,
+@@ -61,7 +58,7 @@ export const isCommand = (text: string): boolean => text.startsWith("/")
+ 
+ export function createMailHarness(
+   host: MailHarnessHost,
+-  { card, carryOut, isUnread, knowsHandOver, line, mayHaveSeen, stopWords }: MailHarnessWays,
++  { card, carryOut, knowsHandOver, line, mayHaveSeen, stopWords }: MailHarnessWays,
+ ): SessionMailHarness {
+   const { dispatch, runtime } = host
+   const { sessionId } = runtime.binding
+@@ -135,7 +132,6 @@ export function createMailHarness(
+       ),
+     post: (delivery, result, client) => host.reply(delivery, result, sessionId, client),
+     knowsHandOver,
+-    ...(isUnread === undefined ? {} : { isUnread }),
+     mayHaveSeen,
+     stillHandling: (identity) => runtime.stillHandling(identity),
+   }
+diff --git a/packages/claude-envoy/tests/claude-conversation.test.ts b/packages/claude-envoy/tests/claude-conversation.test.ts
+index cb6227168cc3..83a7911e6794 100644
+--- a/packages/claude-envoy/tests/claude-conversation.test.ts
++++ b/packages/claude-envoy/tests/claude-conversation.test.ts
+@@ -186,18 +186,3 @@ test("the wait for a row ends at its bound, and at once where no row is known",
+   expect(await rowReachesDisk(find, [], 60_000)).toBe(false)
+   expect(finds).toBe(0)
+ })
+-
+-const answer = (uuid: string, parentUuid: string) => row(uuid, parentUuid, { type: "assistant" })
+-
+-test.each([
+-  { after: "nothing", rows: [], isUnread: true },
+-  { after: "another note", rows: [row("note", "line", { type: "attachment" })], isUnread: true },
+-  { after: "an answer of the model", rows: [answer("answer", "line")], isUnread: false },
+-  { after: "a prompt, which a request may carry", rows: [row("next", "line")], isUnread: false },
+-  { after: "an answer on a branch without it", rows: [answer("aside", "first")], isUnread: false },
+-])("a line that $after follows counts as unread: $isUnread", ({ rows, isUnread }) => {
+-  const conversation = claudeConversation(SESSION)
+-  const line = row("line", "first", { type: "attachment" })
+-  for (const each of [row("first", null), line, ...rows]) conversation.add(each)
+-  expect(conversation.isUnread("line")).toBe(isUnread)
+-})
+diff --git a/packages/claude-envoy/tests/claude-native-mail.test.ts b/packages/claude-envoy/tests/claude-native-mail.test.ts
+index 0b6fb0b89ebf..714a49b5d587 100644
+--- a/packages/claude-envoy/tests/claude-native-mail.test.ts
++++ b/packages/claude-envoy/tests/claude-native-mail.test.ts
+@@ -2158,10 +2158,6 @@ test.each(["the native path", "the relay"])(
+       await relayOpens(envoy)
+     }
+     await process.change(ELSEWHERE, "clear")
+-    if (path === "the native path") {
+-      await until("the next session's path to open", () => envoy.library !== old)
+-      envoy.library.listStored()
+-    }
+     line.letIn()
+ 
+     const saved = async (session: string): Promise<readonly string[]> =>
+@@ -2251,36 +2247,6 @@ test.each([
+   expect(await machine.shown(wordsOf("card-1"))).toBe(isAnswered ? 1 : 2)
+ })
+ 
+-test.each([
+-  { state: "has not read", isAnswered: false, lines: 1 },
+-  { state: "has read", isAnswered: true, lines: 2 },
+-])(
+-  "one loss that Envoy tells twice is told $lines times to an agent that $state the first line",
+-  async ({ isAnswered, lines }) => {
+-    const { envoy, machine } = await startNative()
+-    const since = Date.now() - 60 * 60_000
+-    const tell = (gap_id: string) => {
+-      const word = Promise.withResolvers<unknown>()
+-      const gap = {
+-        gap_id,
+-        kind: "lost",
+-        session: SESSION,
+-        mailbox_id: "mailbox-a",
+-        since,
+-      } as const
+-      envoy.library.options.host.give({ kind: "gap", gap, answer: word.resolve })
+-      return word.promise
+-    }
+-    expect(await tell("a".repeat(32))).toBe("handled")
+-    const rows = (await readFile(machine.transcript(SESSION), "utf8")).trimEnd().split("\n")
+-    const { uuid } = JSON.parse(rows.at(-1) ?? "") as { readonly uuid: string }
+-    if (isAnswered)
+-      await appendRow(machine, { type: "assistant", uuid: "answer", parentUuid: uuid })
+-    expect(await tell("b".repeat(32))).toBe(lines === 1 ? "handled-before" : "handled")
+-    expect(await machine.shown("may be missing")).toBe(lines)
+-  },
+-)
+-
+ test("a repeat in a mode that this session does not take is refused and not shown", async () => {
+   const envoy = new StandInEnvoy()
+   envoy.modes = { kind: "known", takes: ["aside", "steer"] }
+diff --git a/packages/claude-envoy/tests/claude-record-delivery.test.ts b/packages/claude-envoy/tests/claude-record-delivery.test.ts
+index daa7be389246..78e40c81a866 100644
+--- a/packages/claude-envoy/tests/claude-record-delivery.test.ts
++++ b/packages/claude-envoy/tests/claude-record-delivery.test.ts
+@@ -611,68 +611,68 @@ const OTHER_POST = "55555555-5555-4555-8555-555555555555"
+ test.each([
+   { native: "takes back at that Stop", isBefore: false, named: [OTHER_POST] },
+   { native: "gave back before it", isBefore: true, named: [OTHER_POST, POST] },
+-])(
+-  "a Stop counts the relay's copy of a message, behind another with a slow start, where the native path $native",
+-  async ({ isBefore, named }) => {
+-    const f = await fixture()
+-    const copy = attemptOfPost(1)
+-    const slow = Promise.withResolvers<void>()
+-    const ended = Promise.withResolvers<void>()
+-    let isOnNative = true
+-    const endsNatively = async (): Promise<void> => {
+-      isOnNative = false
+-      ended.resolve()
+-      await settled()
+-    }
+-    const told: (string | undefined)[] = []
+-    const delivery = createClaudeRecordDelivery({
+-      identity: new SessionIdentity(sessionId, "/tmp"),
+-      runtime: () => f.runtime,
+-      notifier: { notification: async () => undefined },
+-      router: () => ({
+-        async prepareRecorded({ identity }) {
+-          if (identity.person?.id === OTHER_POST) await slow.promise
+-          return undefined
+-        },
+-        observe: () => undefined,
+-        idle: async () => undefined,
+-      }),
+-      reply: async (_, { error }) => {
+-        told.push(error)
+-      },
+-      endsOnNative: ({ person }) => (isOnNative && person?.id === POST ? ended.promise : undefined),
+-      stderr: () => undefined,
+-    })
+-    const other = personPostFrame({
+-      session: sessionId,
+-      eventId: "event-other",
+-      postId: OTHER_POST,
+-      body: "Look at the tests.",
+-    })
+-    const both = [{ subject, raw: other }, copy].map((mail) => delivery.enqueue(mail, openDelivery))
++])("a Stop counts the relay's copy of a message, behind another with a slow start, where the native path $native", async ({
++  isBefore,
++  named,
++}) => {
++  const f = await fixture()
++  const copy = attemptOfPost(1)
++  const slow = Promise.withResolvers<void>()
++  const ended = Promise.withResolvers<void>()
++  let isOnNative = true
++  const endsNatively = async (): Promise<void> => {
++    isOnNative = false
++    ended.resolve()
+     await settled()
+-    if (isBefore) await endsNatively()
++  }
++  const told: (string | undefined)[] = []
++  const delivery = createClaudeRecordDelivery({
++    identity: new SessionIdentity(sessionId, "/tmp"),
++    runtime: () => f.runtime,
++    notifier: { notification: async () => undefined },
++    router: () => ({
++      async prepareRecorded({ identity }) {
++        if (identity.person?.id === OTHER_POST) await slow.promise
++        return undefined
++      },
++      observe: () => undefined,
++      idle: async () => undefined,
++    }),
++    reply: async (_, { error }) => {
++      told.push(error)
++    },
++    endsOnNative: ({ person }) => (isOnNative && person?.id === POST ? ended.promise : undefined),
++    stderr: () => undefined,
++  })
++  const other = personPostFrame({
++    session: sessionId,
++    eventId: "event-other",
++    postId: OTHER_POST,
++    body: "Look at the tests.",
++  })
++  const both = [{ subject, raw: other }, copy].map((mail) => delivery.enqueue(mail, openDelivery))
++  await settled()
++  if (isBefore) await endsNatively()
+ 
+-    const withdrawn = delivery.markWaitingPersonMessages().finish([])
+-    if (!isBefore) {
+-      const identity = frameIdentity(sessionId, renderInbound(copy.raw, sessionId, subject))
+-      await f.runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
+-      await endsNatively()
+-    }
+-    expect(await delivery.savedWithdrawals([...new Set([...withdrawn, POST])])).toEqual(named)
+-    slow.resolve()
+-    await Promise.all(both)
+-    expect(told).toEqual([])
+-    const { completions } = await f.runtime.read()
+-    expect(completions.map(({ identity, outcome }) => [identity.person?.id, outcome.kind])).toEqual(
+-      expect.arrayContaining([
+-        [POST, "withdrawn"],
+-        [OTHER_POST, "withdrawn"],
+-      ]),
+-    )
+-    expect(completions).toHaveLength(2)
+-  },
+-)
++  const withdrawn = delivery.markWaitingPersonMessages().finish([])
++  if (!isBefore) {
++    const identity = frameIdentity(sessionId, renderInbound(copy.raw, sessionId, subject))
++    await f.runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
++    await endsNatively()
++  }
++  expect(await delivery.savedWithdrawals([...new Set([...withdrawn, POST])])).toEqual(named)
++  slow.resolve()
++  await Promise.all(both)
++  expect(told).toEqual([])
++  const { completions } = await f.runtime.read()
++  expect(completions.map(({ identity, outcome }) => [identity.person?.id, outcome.kind])).toEqual(
++    expect.arrayContaining([
++      [POST, "withdrawn"],
++      [OTHER_POST, "withdrawn"],
++    ]),
++  )
++  expect(completions).toHaveLength(2)
++})
+ 
+ test.each([
+   ["before the Stop", -3_000, false],
+@@ -884,34 +884,6 @@ test("a saved card whose Stop said that its outcome is not known stays away, als
+   expect(owed).toEqual([])
+ })
+ 
+-test("a saved card of Envoy's native path keeps its debt whole where the same message waits on the relay too", async () => {
+-  const f = await fixture()
+-  const { subject, raw } = frame("elsewhere")
+-  const identity = frameIdentity(sessionId, renderInbound(raw, sessionId, subject))
+-  const handledElsewhere = { messageId: "m-1", project: "ACME", storedAt: 1 }
+-  const debt = { kind: "card", subject, raw, handledElsewhere } as const
+-  await f.runtime.owe(identity, debt)
+-  const delivery = deliveryOn(f.runtime, {
+-    notification: async () => undefined,
+-    async card({ content }) {
+-      await f.row(crypto.randomUUID(), content)
+-      return { settlement: new Promise<MessageEnd>(() => undefined) }
+-    },
+-  })
+-  const answered: string[] = []
+-  const later = Array.from({ length: 9 }, (_, index) => `later-${index}`)
+-  for (const name of ["elsewhere", ...later]) {
+-    void delivery.enqueue(frame(name), openDelivery).then(
+-      () => answered.push(name),
+-      () => undefined,
+-    )
+-  }
+-  await until("the two oldest to be answered", () => answered.length === 2)
+-  expect(answered).toContain("elsewhere")
+-  const { owed } = await f.runtime.read()
+-  expect(owed.find((saved) => saved.identity.eventId === identity.eventId)?.debt).toEqual(debt)
+-})
+-
+ test("a saved card shows only in its own session, also when a try of it comes after a switch", async () => {
+   const f = await fixture()
+   const identity = new SessionIdentity(sessionId, "/tmp")
+diff --git a/packages/claude-envoy/tests/mod-session.test.ts b/packages/claude-envoy/tests/mod-session.test.ts
+index ce59facada47..6c6df9f4bfc8 100644
+--- a/packages/claude-envoy/tests/mod-session.test.ts
++++ b/packages/claude-envoy/tests/mod-session.test.ts
+@@ -180,43 +180,44 @@ const GIVEN_UP = [
+ test.each([
+   ...GIVEN_UP.map((at) => ({ ...at, what: "card" })),
+   ...GIVEN_UP.map((at) => ({ ...at, what: "status line" })),
+-])(
+-  "a $what is not shown where the mod that took it is given up $when, and the next mod's $what waits on",
+-  async ({ what, isUnanswered, isLeft }) => {
+-    const seat = createModSeat(() => session.modGivenUp())
+-    let asked = 0
+-    const session: ModSession = modSession({
+-      link: {
+-        connected: () => true,
+-        async request(_call, _args, options) {
+-          asked += 1
+-          options?.taken?.(0)
+-          options?.takenBy?.(seat.holder)
+-          if (isUnanswered && asked === 1) seat.givesUp()
+-          return { as: "row", uuid: `row-${asked}`, waits: true } as never
+-        },
++])("a $what is not shown where the mod that took it is given up $when, and the next mod's $what waits on", async ({
++  what,
++  isUnanswered,
++  isLeft,
++}) => {
++  const seat = createModSeat(() => session.modGivenUp())
++  let asked = 0
++  const session: ModSession = modSession({
++    link: {
++      connected: () => true,
++      async request(_call, _args, options) {
++        asked += 1
++        options?.taken?.(0)
++        options?.takenBy?.(seat.holder)
++        if (isUnanswered && asked === 1) seat.givesUp()
++        return { as: "row", uuid: `row-${asked}`, waits: true } as never
+       },
+-      warn: () => undefined,
+-    })
+-    const ends: unknown[] = []
+-    const shows = async (eventId: string): Promise<void> => {
+-      const { end } =
+-        what === "card"
+-          ? await session.show({ content: BLOCKS, eventId, text: CARD })
+-          : await session.showLine(eventId)
+-      end?.then(
+-        (taken) => ends.push(taken),
+-        (error: unknown) => ends.push(error),
+-      )
+-    }
+-    await shows(EVENT)
+-    if (isLeft) session.observe({ kind: "session-end", reason: "clear" })
+-    if (!isUnanswered) seat.givesUp()
+-    await shows("evt-43")
+-    await settled()
+-    expect(ends).toEqual([expect.any(ModRequestGoneError)])
+-  },
+-)
++    },
++    warn: () => undefined,
++  })
++  const ends: unknown[] = []
++  const shows = async (eventId: string): Promise<void> => {
++    const { end } =
++      what === "card"
++        ? await session.show({ content: BLOCKS, eventId, text: CARD })
++        : await session.showLine(eventId)
++    end?.then(
++      (taken) => ends.push(taken),
++      (error: unknown) => ends.push(error),
++    )
++  }
++  await shows(EVENT)
++  if (isLeft) session.observe({ kind: "session-end", reason: "clear" })
++  if (!isUnanswered) seat.givesUp()
++  await shows("evt-43")
++  await settled()
++  expect(ends).toEqual([expect.any(ModRequestGoneError)])
++})
+ 
+ test("a person's message answers with the row an append wrote, and with none for a prompt", async () => {
+   const stored = driven(() => ({ as: "row", uuid: "row-person" }))
+@@ -546,22 +547,6 @@ test.each(["card", "person's message"] as const)(
+   },
+ )
+ 
+-test("a card whose row ended with a hundred others before the mod's answer came is taken", async () => {
+-  const session: ModSession = modSession({
+-    link: {
+-      connected: () => true,
+-      async request() {
+-        const uuids = ["row-1", ...Array.from({ length: 99 }, () => randomUUID())]
+-        session.observe({ kind: "rows-read", uuids })
+-        return { as: "row", uuid: "row-1", waits: true } as never
+-      },
+-    },
+-    warn: () => undefined,
+-  })
+-  const { end } = await session.show({ content: BLOCKS, text: CARD })
+-  expect(await Promise.race([end, settled().then(() => "never")])).toBe("taken")
+-})
+-
+ test("a card ends as withdrawn once the mod says that it took the card back, and waits on after any other answer", async () => {
+   const ends: ModCallResults["session.take-back"]["end"][] = ["not-known", "seen", "withdrawn"]
+   const asked: ModCallArguments["session.take-back"][] = []
+diff --git a/packages/claude-envoy/tests/stopped-session.ts b/packages/claude-envoy/tests/stopped-session.ts
+index 7a0b2e82a2a2..1a8c30a43e7e 100644
+--- a/packages/claude-envoy/tests/stopped-session.ts
++++ b/packages/claude-envoy/tests/stopped-session.ts
+@@ -290,7 +290,6 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
+     findChangedRow: unless(reads, records.findChangedRow),
+     findNamedRow: unless(reads, records.findNamedRow),
+     isFirstStart: unless(reads, records.isFirstStart),
+-    isUnread: unless(reads, records.isUnread),
+     append: unless(saves, async (...[binding, batch]: Parameters<DeliveryRecords["append"]>) => {
+       await opening.beforeSave?.(batch)
+       return await records.append(binding, batch)
+diff --git a/packages/envoy-client/ARCHITECTURE.md b/packages/envoy-client/ARCHITECTURE.md
+index ea01f24acb4f..0cf565acef65 100644
+--- a/packages/envoy-client/ARCHITECTURE.md
++++ b/packages/envoy-client/ARCHITECTURE.md
+@@ -50,7 +50,6 @@ This package has no `AGENTS.md`.
+   As the path goes back to the relay, the native host lets a Stop that is under way end, gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
+   The relay's copy of such a message waits for that end (`untilEnded` of the session's transport) and then reads the record, and no other message waits.
+   A Stop on the relay therefore asks that host too (`stopUnfinished`), and the waiting copy counts as withdrawn only where the record says so.
+-  It also ends each saved card of a person that has not shown yet (`openSavedCards`).
+   The next native path and the end of the session close that host first, and then the record decides as after a restart.
+   A harness takes up an attempt that this session accepted before only where the host says so: the records hold no end, no Stop and no line of it, and no other copy of it is open.
+   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
+@@ -88,8 +87,6 @@ This package has no `AGENTS.md`.
+   The library also gets back the newest record of projects that the host saved, and `lost` only where the host has none.
+   If such a record stands when the host finds that its record of messages was lost, or is saved after that, the host itself tells once what may be missing.
+   The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
+-  Envoy can tell one loss twice, in a page and with a list.
+-  The second line is left out where the first one covers its time (`tellsLoss`) and the agent surely has not read that one (`isUnread` of the harness).
+   If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
+   Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
+   A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
+@@ -1859,10 +1856,6 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do
+   A copy that the relay brings waits for it.
+   The debt itself holds the message's id, its time and the session that it was for, so that a `/clear` of Claude Code can hand it on.
+   It ends once it has shown, with a Stop, or with its project.
+-  The session can lose the project while its program does not run.
+-  So the card waits for the session's list on the native path, and for the token's rights on the relay, and ends unseen where its project is gone (`hasLost`).
+-  After a `/clear` the new session's record does not name the projects of the one before, so the debt says whether that one had this project by name (`wasNamed`).
+-  A saved command does not run: the card shows it, and its sender hears that from an answer that the record owes, also where the program stops between the two.
+ 
+ - `handOn` is for a plugin whose subagents have their mail through the session.
+   It gives `undefined` for mail that is the session's alone.
+diff --git a/packages/envoy-client/src/host/owed-answers.ts b/packages/envoy-client/src/host/owed-answers.ts
+deleted file mode 100644
+index 37c3f54d13ad..000000000000
+--- a/packages/envoy-client/src/host/owed-answers.ts
++++ /dev/null
+@@ -1,107 +0,0 @@
+-import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
+-import { messageFor } from "../errors";
+-import {
+-  type AnswerDebt,
+-  type AnswerKind,
+-  type AnswerNotice,
+-  answerEnd,
+-  type DispatchAnswerEnd,
+-  dispatchAnswer,
+-  sendDispatchAnswer,
+-} from "./dispatch-answer";
+-import type { HandledIdentity } from "./identity";
+-import type { ConfirmedOutcome } from "./records";
+-import { refusedFor } from "./saved-card";
+-import type { SessionMailHarness, StopEnd } from "./session-mail-host";
+-import { COMMAND_NOT_RUN } from "./session-mail-words";
+-
+-const AGAIN_MS = 5_000;
+-const STOP_ENDS: readonly StopEnd[] = ["not-run", "not-known"];
+-
+-export const STOPPED = "a person stopped the session before the agent had this message";
+-export const NOT_RUN_NOW: DeliveryReplyArgs = { body: COMMAND_NOT_RUN, followUp: true };
+-
+-export const answerKindOf = ({ mode }: DispatchDelivery): AnswerKind =>
+-  mode === "btw" ? "answered-side-question" : "answered-command";
+-
+-export interface OwedAnswersSetup {
+-  readonly sessionId: string;
+-  readonly harness: Pick<SessionMailHarness, "post" | "stopWords">;
+-  readonly signal: AbortSignal;
+-  readonly now: () => number;
+-  readonly pause: (ms: number, signal: AbortSignal) => Promise<void>;
+-  readonly log: (line: string) => void;
+-  readonly tell: (notice: AnswerNotice) => Promise<void>;
+-}
+-
+-export interface OwedAnswers {
+-  stoppedAs(end: StopEnd, person: DispatchDelivery): ConfirmedOutcome;
+-  pay(
+-    identity: HandledIdentity,
+-    delivery: DispatchDelivery,
+-    debt: AnswerDebt,
+-    kind: AnswerKind,
+-    wasSent: boolean
+-  ): Promise<ConfirmedOutcome>;
+-}
+-
+-export function createOwedAnswers(setup: OwedAnswersSetup): OwedAnswers {
+-  const { sessionId, harness, signal, now, pause, log, tell } = setup;
+-  const stopEndOf = ({ error }: DeliveryReplyArgs): StopEnd | undefined =>
+-    STOP_ENDS.find((end) => harness.stopWords[end] === error);
+-  const stoppedAs = (end: StopEnd, person: DispatchDelivery): ConfirmedOutcome =>
+-    end === "not-run"
+-      ? { kind: "withdrawn", shown: false, reason: STOPPED }
+-      : {
+-          kind: "stop-not-known",
+-          shown: false,
+-          answer: dispatchAnswer(sessionId, person, now()),
+-        };
+-  const send = async (
+-    delivery: DispatchDelivery,
+-    result: DeliveryReplyArgs,
+-    wasSent: boolean
+-  ): Promise<DispatchAnswerEnd> => {
+-    let mayBeStored = wasSent;
+-    for (;;) {
+-      try {
+-        return await sendDispatchAnswer({
+-          delivery,
+-          result,
+-          mayBeStored,
+-          isStopEnd: stopEndOf(result) !== undefined,
+-          signal,
+-          log,
+-          now,
+-          pause,
+-          post: (client) => harness.post(delivery, result, client),
+-          tell,
+-        });
+-      } catch (error) {
+-        signal.throwIfAborted();
+-        log(
+-          `envoy: the answer to ${delivery.resource} ${delivery.id} is not settled: ${messageFor(error)}`
+-        );
+-        mayBeStored = true;
+-        await pause(AGAIN_MS, signal);
+-      }
+-    }
+-  };
+-  return {
+-    stoppedAs,
+-    async pay(identity, delivery, { key, reply }, kind, wasSent) {
+-      const end = await send(delivery, { ...reply, key }, wasSent);
+-      if (reply.error !== undefined && identity.person === undefined)
+-        return refusedFor(reply.error);
+-      const stopEnd = stopEndOf(reply);
+-      if (stopEnd !== undefined) return stoppedAs(stopEnd, delivery);
+-      return answerEnd(
+-        kind,
+-        reply,
+-        end.kind === "refused"
+-          ? { refused: messageFor(end.error) }
+-          : dispatchAnswer(sessionId, delivery, now())
+-      );
+-    },
+-  };
+-}
+diff --git a/packages/envoy-client/src/host/record-delivery.ts b/packages/envoy-client/src/host/record-delivery.ts
+index a419c4f57bd1..d9ece1579839 100644
+--- a/packages/envoy-client/src/host/record-delivery.ts
++++ b/packages/envoy-client/src/host/record-delivery.ts
+@@ -70,7 +70,6 @@ export type DeliveryRequest<Outcome> = {
+   };
+   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
+   readonly tellHidden?: () => Promise<unknown>;
+-  readonly tellFound?: () => Promise<unknown>;
+   readonly facts?: () => CompletionFacts;
+   readonly waitsForRecords?: (asks: "records" | "rows") => () => void;
+ };
+@@ -572,10 +571,6 @@ export function createDeliveryCoordinator(
+                   await retryRow("Recovered row changed during confirmation");
+                   continue;
+                 }
+-                if (request.tellFound !== undefined) {
+-                  admit();
+-                  await until(request.tellFound());
+-                }
+                 completion.resolve(
+                   await persist({ kind: "conversation", shown: true, effect: confirmed.value })
+                 );
+diff --git a/packages/envoy-client/src/host/records-conformance.ts b/packages/envoy-client/src/host/records-conformance.ts
+index 54bacca7b11d..45bcd3b8c27a 100644
+--- a/packages/envoy-client/src/host/records-conformance.ts
++++ b/packages/envoy-client/src/host/records-conformance.ts
+@@ -170,7 +170,6 @@ async function startMailHost(
+     clockOffset: () => undefined,
+     log: () => undefined,
+     opening: new AbortController().signal,
+-    listStands: Promise.resolve(),
+     recordOf: async () => undefined,
+     startsFirst: false,
+   });
+diff --git a/packages/envoy-client/src/host/records-native.ts b/packages/envoy-client/src/host/records-native.ts
+index 32f59df3ec7f..5006db44ed1e 100644
+--- a/packages/envoy-client/src/host/records-native.ts
++++ b/packages/envoy-client/src/host/records-native.ts
+@@ -1,8 +1,7 @@
+ import { normalizeSubscriptionTopic } from "@legion/contracts";
+ import { lazySchema } from "@legion/contracts/lazy-schema";
+ import { z } from "zod";
+-import { hadByName } from "../native/lost-projects";
+-import type { Debt, DurableEffect, HostRecord, OwedPayload, RecordView } from "./records";
++import type { HostRecord, OwedPayload, RecordView } from "./records";
+ 
+ export type TopicChange = {
+   readonly id: string;
+@@ -82,18 +81,9 @@ export type NativeSession = MissingMailFacts & {
+   readonly notices: ReadonlyMap<string, Notice>;
+   readonly noticeIds: ReadonlySet<string>;
+   readonly gapIds: ReadonlySet<string>;
+-  readonly shownGap?: { readonly detail: string; readonly effect: DurableEffect } | undefined;
+   readonly replays: ReadonlyMap<string, ReadonlySet<number>>;
+ };
+ 
+-/** @internal The debt as the session that replaces `left` owes it. */
+-export function movedDebt(debt: Debt, left: string, { projectRecord }: NativeSession): Debt {
+-  if (debt.kind !== "card" || debt.handledElsewhere === undefined) return debt;
+-  const { from = left, ...card } = debt.handledElsewhere;
+-  const wasNamed = card.wasNamed === true || hadByName(projectRecord, card.project);
+-  return { ...debt, handledElsewhere: { ...card, from, wasNamed } };
+-}
+-
+ export function wasNative({ native }: { readonly native: NativeSession }): boolean {
+   return typeof native.connectedAt === "number" || native.list !== undefined;
+ }
+@@ -232,14 +222,14 @@ export function createNativeProjection(): NativeProjection {
+     }
+     for (const id of news.repeats ?? []) messageIds.add(id);
+     if (news.replaces !== undefined) {
+-      const known = new Map(native.replaced.map((earlier) => [earlier.session, earlier]));
+-      const named = new Map<string, ReplacedSession>();
++      const known = new Set(native.replaced.map(({ session }) => session));
++      const added: ReplacedSession[] = [];
+       for (const earlier of news.replaces) {
+-        const { session } = earlier;
+-        if (!named.has(session)) named.set(session, known.get(session) ?? earlier);
++        if (known.has(earlier.session)) continue;
++        known.add(earlier.session);
++        added.push(earlier);
+       }
+-      const others = native.replaced.filter(({ session }) => !named.has(session));
+-      native.replaced = [...named.values(), ...others];
++      native.replaced = [...added, ...native.replaced];
+     }
+     for (const { session, ...answer } of news.replaced ?? [])
+       native.replaced = native.replaced.map((earlier) =>
+@@ -286,16 +276,9 @@ export function createNativeProjection(): NativeProjection {
+             if (ended.has(normalizeSubscriptionTopic(topic))) changes.delete(id);
+           break;
+         }
+-        case "notice-shown": {
+-          const { effect, noticeId } = record.payload;
+-          const notice = notices.get(noticeId);
+-          if (notice?.gapId !== undefined) native.shownGap = { detail: notice.text, effect };
+-          noticeIds.add(noticeId);
+-          notices.delete(noticeId);
+-          break;
+-        }
+-        case "gap":
+-          native.shownGap = record.payload;
++        case "notice-shown":
++          noticeIds.add(record.payload.noticeId);
++          notices.delete(record.payload.noticeId);
+           break;
+         case "operator-replay": {
+           const { messageId, givenAt } = record.payload;
+diff --git a/packages/envoy-client/src/host/records.ts b/packages/envoy-client/src/host/records.ts
+index 98564a3a07e8..e0f914252cd3 100644
+--- a/packages/envoy-client/src/host/records.ts
++++ b/packages/envoy-client/src/host/records.ts
+@@ -216,7 +216,6 @@ export type Debt =
+             readonly messageId: string;
+             readonly project: string;
+             readonly storedAt: number;
+-            readonly wasNamed?: boolean | undefined;
+           }
+         | undefined;
+     }
+@@ -763,13 +762,7 @@ const DebtSchema = /* @__PURE__ */ lazySchema("DebtSchema", () =>
+         subject: text,
+         raw: text,
+         handledElsewhere: z
+-          .object({
+-            from: text.optional(),
+-            messageId: text,
+-            project: z.string(),
+-            storedAt: time,
+-            wasNamed: z.boolean().optional(),
+-          })
++          .object({ from: text.optional(), messageId: text, project: z.string(), storedAt: time })
+           .optional(),
+       })
+       .passthrough(),
+diff --git a/packages/envoy-client/src/host/saved-card.ts b/packages/envoy-client/src/host/saved-card.ts
+index 1713eaf3b78b..b0c6a97a1652 100644
+--- a/packages/envoy-client/src/host/saved-card.ts
++++ b/packages/envoy-client/src/host/saved-card.ts
+@@ -10,18 +10,16 @@ export interface SavedCard {
+   readonly subject: string;
+   readonly project: string;
+   readonly from: string | undefined;
+-  readonly wasNamed: boolean;
+   readonly envelope: Envelope;
+ }
+ 
+ export function savedCardOf({ debt, identity }: OwedPayload): SavedCard | undefined {
+   if (debt.kind !== "card" || debt.handledElsewhere === undefined) return undefined;
+-  const { from, messageId: id, project, storedAt, wasNamed = false } = debt.handledElsewhere;
++  const { from, messageId: id, project, storedAt } = debt.handledElsewhere;
+   const digest = identity.publicationDigest;
+   if (digest === undefined) throw new Error(`the record of message ${id} has no digest`);
+   const envelope = decodeEnvelope(debt.raw);
+-  const { subject } = debt;
+-  return { identity, id, storedAt, digest, subject, project, from, wasNamed, envelope };
++  return { identity, id, storedAt, digest, subject: debt.subject, project, from, envelope };
+ }
+ 
+ export const inConversation = (effect: DurableEffect): ConfirmedOutcome => ({
+diff --git a/packages/envoy-client/src/host/saved-cards.ts b/packages/envoy-client/src/host/saved-cards.ts
+index 9b3d6c67e467..d46369958087 100644
+--- a/packages/envoy-client/src/host/saved-cards.ts
++++ b/packages/envoy-client/src/host/saved-cards.ts
+@@ -1,99 +1,44 @@
+-import type { CanonicalScope } from "@legion/contracts/envoy-native";
+-import {
+-  type DeliveryReplyArgs,
+-  type DispatchDelivery,
+-  isPersonsTurn,
+-  type RenderInboundResult,
+-  renderInbound,
+-} from "../delivery";
++import { renderInbound } from "../delivery";
+ import { messageFor } from "../errors";
+ import type { NativeClock } from "../native/clock";
+-import { hasLost } from "../native/lost-projects";
+-import { type AnswerDebt, isAnswerOwed, type OwedAnswer } from "./dispatch-answer";
+ import { type HandledIdentity, isSameMessage } from "./identity";
+-import { answerKindOf, createOwedAnswers, NOT_RUN_NOW } from "./owed-answers";
+-import {
+-  bound,
+-  createDeliveryCoordinator,
+-  type DeliveryRequest,
+-  type StoreHold,
+-  savesOnce,
+-} from "./record-delivery";
+-import {
+-  type ConfirmedOutcome,
+-  type DeliveryWork,
+-  type DurableEffect,
+-  hostRecord,
+-  type OwedPayload,
+-  type RecordView,
+-} from "./records";
++import { bound, createDeliveryCoordinator, type StoreHold } from "./record-delivery";
++import type { DurableEffect, RecordView } from "./records";
+ import { inConversation, refusedFor, type SavedCard, savedCardOf } from "./saved-card";
+ import {
+   NeverShownError,
+   type OpenRecord,
+   type Placed,
+   type SessionMailHarness,
+-  STOP_SAVES_WITHIN_MS,
+-  type StoppedMessage,
+-  type UnsavedNote,
+ } from "./session-mail-host";
+ import { daemonLines, HANDLED_ELSEWHERE } from "./session-mail-words";
+ 
+ const AGAIN_MS = 5_000;
+ 
+ export interface SavedCardsSetup {
+-  readonly sessionId: string;
+   readonly mail: () => Promise<OpenRecord & { readonly hold: StoreHold }>;
+   readonly harness: SessionMailHarness;
+   readonly clock: NativeClock;
+   readonly view: () => Promise<RecordView>;
+-  readonly note: UnsavedNote;
+   readonly isWaiting: (identity: HandledIdentity) => boolean;
+-  readonly unfinished: () => Promise<void> | undefined;
+   readonly log: (line: string) => void;
+ }
+ 
+ export interface SavedCards {
+-  show(rights: CanonicalScope | undefined): void;
++  show(): void;
+   untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+-  stop(): Promise<readonly StoppedMessage[]>;
+   close(): Promise<void>;
+ }
+ 
+-interface OpenCard {
+-  readonly card: SavedCard;
+-  readonly rendered: RenderInboundResult;
+-  readonly person: DispatchDelivery | undefined;
+-  readonly stopped: ReturnType<typeof Promise.withResolvers<ConfirmedOutcome>>;
+-  isStopped: boolean;
+-  placed?: Placed<DurableEffect>;
+-  ended: Promise<void>;
+-}
+-
+-type SavedDelivery = Pick<
+-  DeliveryRequest<ConfirmedOutcome>,
+-  "effect" | "recoverCommand" | "tellFound"
+->;
+-
+-const atOnce = (effect: Promise<ConfirmedOutcome>): DeliveryWork<ConfirmedOutcome> => ({
+-  admitted: Promise.resolve(),
+-  effect,
+-});
+-
+ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
+-  const { clock, harness, log, sessionId } = setup;
++  const { clock, harness, log } = setup;
+   const now = (): number => Math.floor(clock.now());
+   const closing = new AbortController();
+   const { signal } = closing;
+-  const open = new Set<OpenCard>();
++  const waiting = new Set<Placed<DurableEffect>>();
+ 
+   const failed = (error: unknown): void => {
+-    if (!signal.aborted) log(`envoy: a saved message was not settled: ${messageFor(error)}`);
+-  };
+-  const pause = async (ms: number, until: AbortSignal): Promise<void> => {
+-    const { promise, resolve } = Promise.withResolvers<void>();
+-    const cancel = clock.setTimer(ms, resolve);
+-    await bound(promise, until).finally(cancel);
++    if (!signal.aborted) log(`envoy: a saved card was not shown: ${messageFor(error)}`);
+   };
+   const untilDone = async (attempt: () => Promise<unknown>): Promise<void> => {
+     while (!signal.aborted) {
+@@ -103,51 +48,19 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
+       } catch (error) {
+         failed(error);
+       }
+-      await pause(AGAIN_MS, signal);
++      const { promise, resolve } = Promise.withResolvers<void>();
++      const cancel = clock.setTimer(AGAIN_MS, resolve);
++      await bound(promise, signal).finally(cancel);
+     }
+   };
+-  const answers = createOwedAnswers({
+-    sessionId,
+-    harness,
+-    signal,
+-    now,
+-    pause,
+-    log,
+-    tell: async ({ id, text }) => void (await setup.note(text, { id, signal })),
+-  });
+-
+-  const owe = async (payload: OwedPayload): Promise<void> => {
+-    const { binding, hold, records } = await setup.mail();
+-    const saved = hostRecord(binding, "owed", payload, now(), crypto.randomUUID());
+-    await hold.ask(savesOnce(records, binding, [saved]), (work) => bound(work, signal));
+-  };
+-  const deliver = async (identity: HandledIdentity, request: SavedDelivery): Promise<void> => {
+-    const { binding, hold, records } = await setup.mail();
+-    const { effect } = createDeliveryCoordinator({ records, now, hold }).deliver({
+-      binding,
+-      identity,
+-      signal,
+-      ...request,
+-    });
+-    await bound(effect, signal);
+-  };
+-
+-  const answer = async (
+-    { card: { id, identity } }: OpenCard,
+-    delivery: DispatchDelivery,
+-    reply: DeliveryReplyArgs
+-  ): Promise<ConfirmedOutcome> => {
+-    const debt: AnswerDebt = { kind: "answer", key: crypto.randomUUID(), reply, delivery };
+-    await owe({ identity, debt, messageId: id });
+-    return answers.pay(identity, delivery, debt, "answered-command", false);
+-  };
+-  const place = (
+-    entry: OpenCard,
+-    tellNotRun: (() => Promise<unknown>) | undefined
+-  ): DeliveryWork<ConfirmedOutcome> => {
+-    const { card, rendered, stopped } = entry;
+-    if (entry.isStopped) return atOnce(stopped.promise);
+-    const { identity, subject } = card;
++  const place = ({ envelope, from, identity, subject }: SavedCard, sessionId: string) => {
++    const rendered = renderInbound(
++      JSON.stringify(envelope),
++      from ?? sessionId,
++      subject,
++      undefined,
++      { skipNothing: harness.showsEveryEvent?.() === true, namesRoleProject: true }
++    );
+     const placed = harness.show(
+       {
+         identity,
+@@ -159,96 +72,38 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
+       },
+       async () => undefined
+     );
+-    entry.placed = placed;
+-    const shown = placed.effect.then(
+-      async (effect) => {
+-        await tellNotRun?.();
+-        return inConversation(effect);
+-      },
+-      (error: unknown) => {
+-        if (error instanceof NeverShownError) return refusedFor(error.message);
+-        throw error;
+-      }
+-    );
+-    return {
+-      admitted: Promise.race([placed.admitted, stopped.promise.then(() => undefined)]),
+-      effect: Promise.race([shown, stopped.promise]),
+-    };
+-  };
+-
+-  const mayShow = Promise.withResolvers<void>();
+-  let rights: CanonicalScope | undefined;
+-  const showCard = async (entry: OpenCard): Promise<void> => {
+-    const { card, person, stopped } = entry;
+-    const { identity, project, wasNamed } = card;
+-    await bound(Promise.race([mayShow.promise, stopped.promise]), signal);
+-    if (setup.isWaiting(identity)) return;
+-    const { projectRecord } = (await setup.view()).native;
+-    if (!entry.isStopped && hasLost(projectRecord, rights, project, wasNamed))
+-      return owe({ identity, debt: { kind: "none" } });
+-    const isCommand =
+-      person !== undefined && person.mode !== "btw" && harness.isCommand(person.body);
+-    const tellNotRun = isCommand ? () => answer(entry, person, NOT_RUN_NOW) : undefined;
+-    await deliver(identity, {
+-      effect: () => place(entry, tellNotRun),
+-      ...(tellNotRun === undefined ? {} : { tellFound: tellNotRun }),
++    waiting.add(placed);
++    const effect = placed.effect.then(inConversation).catch((error: unknown) => {
++      if (error instanceof NeverShownError) return refusedFor(error.message);
++      throw error;
+     });
++    return { admitted: placed.admitted, effect: effect.finally(() => waiting.delete(placed)) };
+   };
+-  const openCard = (card: SavedCard): OpenCard => {
+-    const { envelope, from, subject } = card;
+-    const options = {
+-      skipNothing: harness.showsEveryEvent?.() === true,
+-      namesRoleProject: true,
+-    };
+-    const body = JSON.stringify(envelope);
+-    const rendered = renderInbound(body, from ?? sessionId, subject, undefined, options);
+-    const entry: OpenCard = {
+-      card,
+-      rendered,
+-      person: isPersonsTurn(rendered) ? rendered.delivery : undefined,
+-      stopped: Promise.withResolvers(),
+-      isStopped: false,
+-      ended: Promise.resolve(),
+-    };
+-    entry.stopped.promise.catch(() => undefined);
+-    open.add(entry);
+-    return entry;
+-  };
+-
+-  const payAgain = async (
+-    { debt, identity }: OwedAnswer,
+-    delivery: DispatchDelivery
+-  ): Promise<void> => {
+-    await bound(setup.unfinished() ?? Promise.resolve(), signal);
+-    const { owed } = await setup.view();
+-    if (!owed.filter(isAnswerOwed).some((other) => other.debt.key === debt.key)) return;
+-    const pay = () => answers.pay(identity, delivery, debt, answerKindOf(delivery), true);
+-    await deliver(identity, {
+-      effect: () => atOnce(pay()),
+-      recoverCommand: () => atOnce(pay()),
+-      tellFound: pay,
++  const showCard = async (card: SavedCard): Promise<void> => {
++    if (setup.isWaiting(card.identity)) return;
++    const { binding, hold, records } = await setup.mail();
++    const { effect } = createDeliveryCoordinator({ records, now, hold }).deliver({
++      binding,
++      identity: card.identity,
++      signal,
++      effect: () => place(card, binding.sessionId),
+     });
++    await bound(effect, signal);
+   };
+-
+-  const settle = async (saved: OwedPayload): Promise<void> => {
+-    if (isAnswerOwed(saved)) {
+-      const { delivery } = saved.debt;
+-      if (saved.messageId === undefined || delivery === undefined) return;
+-      return untilDone(() => payAgain(saved, delivery));
+-    }
+-    const card = savedCardOf(saved);
+-    if (card === undefined) return;
+-    const entry = openCard(card);
+-    entry.ended = untilDone(() => showCard(entry)).finally(() => open.delete(entry));
+-    return entry.ended;
+-  };
++  const mayShow = Promise.withResolvers<void>();
+   const ends = new Map<HandledIdentity, Promise<void>>();
+   const list = async (): Promise<void> => {
+     for (const saved of (await setup.view()).owed) {
+-      const settled = settle(saved)
++      const showSaved = async (): Promise<void> => {
++        const card = savedCardOf(saved);
++        if (card === undefined) return;
++        await bound(mayShow.promise, signal);
++        await untilDone(() => showCard(card));
++      };
++      const shown = showSaved()
+         .catch(failed)
+         .finally(() => ends.delete(saved.identity));
+-      ends.set(saved.identity, settled);
++      ends.set(saved.identity, shown);
+     }
+   };
+   let isListed = false;
+@@ -260,43 +115,12 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
+   const endOf = (identity: HandledIdentity): Promise<void> | undefined =>
+     [...ends].find(([saved]) => isSameMessage(saved, identity))?.[1];
+ 
+-  const withdraw = async (
+-    entry: OpenCard,
+-    delivery: DispatchDelivery
+-  ): Promise<readonly StoppedMessage[]> => {
+-    const end = "not-known";
+-    const isOfReplaced = entry.card.from !== undefined;
+-    if (!entry.isStopped && (await entry.placed?.takeBack(true)) !== "seen") {
+-      entry.isStopped = true;
+-      entry.stopped.resolve(
+-        isOfReplaced
+-          ? answer(entry, delivery, { error: harness.stopWords[end] })
+-          : answers.stoppedAs(end, delivery)
+-      );
+-      const late = pause(STOP_SAVES_WITHIN_MS, signal);
+-      await Promise.race([entry.ended, late]).catch(() => undefined);
+-    }
+-    return isOfReplaced ? [] : [{ delivery, end }];
+-  };
+-
+   return {
+-    show(given) {
+-      rights = given;
+-      mayShow.resolve();
+-    },
++    show: () => mayShow.resolve(),
+     untilEnded: (identity) => (isListed ? endOf(identity) : listed.then(() => endOf(identity))),
+-    async stop() {
+-      if (!isListed) await listed;
+-      const ended = [...open].map((entry) => {
+-        const { card, person, rendered } = entry;
+-        const isDirect = person !== undefined && rendered.dispatchActor?.kind === "user";
+-        return isDirect && !setup.isWaiting(card.identity) ? withdraw(entry, person) : [];
+-      });
+-      return (await Promise.all(ended)).flat();
+-    },
+     async close() {
+       closing.abort(new DOMException("the session left the relay", "AbortError"));
+-      await Promise.allSettled([...open].map(({ placed }) => placed?.takeBack()));
++      await Promise.allSettled([...waiting].map((placed) => placed.takeBack()));
+     },
+   };
+ }
+diff --git a/packages/envoy-client/src/host/session-mail-host-test-fixtures.ts b/packages/envoy-client/src/host/session-mail-host-test-fixtures.ts
+index 5ca4ee88a993..00eb2fdfa092 100644
+--- a/packages/envoy-client/src/host/session-mail-host-test-fixtures.ts
++++ b/packages/envoy-client/src/host/session-mail-host-test-fixtures.ts
+@@ -394,7 +394,6 @@ export class World {
+   readonly drops = new Map<string, Promise<void>>();
+   mayHaveSeen: boolean | Promise<boolean> = false;
+   knowsHandOver = false;
+-  isUnread = false;
+   savesHandOver = false;
+   stillHandling: SessionMailHarness["stillHandling"] = () => undefined;
+   takeOver: NonNullable<SessionMailHarness["takeOver"]> = () => undefined;
+@@ -613,7 +612,6 @@ export class Process {
+       roleAnswered: () => undefined,
+       note: this.#note,
+       opening: new AbortController().signal,
+-      listStands: Promise.resolve(),
+       mailTimes: () => ({ nothingMissingAt: new Map(), ...this.#world.mailTimes }),
+       takes: () => DELIVERY_CAPABILITIES,
+       clock: timeline,
+@@ -881,7 +879,6 @@ export class Process {
+       },
+       knowsHandOver: () => world.knowsHandOver,
+       mayHaveSeen: async () => world.mayHaveSeen,
+-      isUnread: async () => world.isUnread,
+       stillHandling: (identity) => world.stillHandling(identity),
+       takeOver: (identity) => world.takeOver(identity),
+     };
+diff --git a/packages/envoy-client/src/host/session-mail-host.test.ts b/packages/envoy-client/src/host/session-mail-host.test.ts
+index c36aeced04b3..b280fc243c44 100644
+--- a/packages/envoy-client/src/host/session-mail-host.test.ts
++++ b/packages/envoy-client/src/host/session-mail-host.test.ts
+@@ -23,7 +23,7 @@ import { DispatchServiceError } from "../dispatch-http";
+ import { systemClock } from "../native/clock";
+ import type { CiWithoutText, HostWord, RoleNotice } from "../native/host";
+ import { readRoleCopy } from "../native/read-copy";
+-import type { SessionGap, TopicChange } from "../native/session-news";
++import type { TopicChange } from "../native/session-news";
+ import type { SessionMailNotice } from "../native/session-state";
+ import { taskSubagentAddress } from "../task-subagent-address";
+ import { MAY_BE_A_REPEAT } from "./identity";
+@@ -32,7 +32,6 @@ import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
+ import {
+   type ConfirmedOutcome,
+   type DurableEffect,
+-  type HostRecord,
+   type HostRecordPayloads,
+   projectRecords,
+ } from "./records";
+@@ -1616,72 +1615,6 @@ describe("losses that the agent has not read of", () => {
+     }
+   );
+ 
+-  const listTells =
+-    (fields: Partial<SessionGap> = {}): Give =>
+-    (process) =>
+-      process.mail.host.save(
+-        news({ list: list("deploys"), gap: loss({ last_lost: 7n, ...fields }) })
+-      );
+-  const inList = listTells();
+-  const inPage =
+-    (fields: Partial<SessionGap> = {}): Give =>
+-    (process) =>
+-      process.give(gap({ last_lost: 5n, since: T0 + HOUR, ...fields }));
+-  describe.each([
+-    { order: "the list tells it first", gives: [inList, inPage()] },
+-    { order: "its page tells it first", gives: [inPage({ since: T0 }), inList] },
+-  ])("one loss that a list and a page both tell, where $order,", ({ gives }) => {
+-    test("is one line, also after a restart", async () => {
+-      const world = new World(follows("deploys"));
+-      const process = await busy(world);
+-      await giveAll(world, process, gives);
+-      await world.becomeFree();
+-      expect(world.read).toEqual([KNOWN]);
+-      expect((await world.view()).native.gapIds.size + (await world.view()).gaps.size).toBe(2);
+-      const next = await world.start();
+-      await giveAll(world, next, [inPage({ since: gives[0] === inList ? T0 + HOUR : T0 })]);
+-      expect(world.read).toEqual([KNOWN]);
+-    });
+-
+-    test.each([
+-      { state: "has not read", isUnread: true, lines: 1 },
+-      { state: "has read", isUnread: false, lines: 2 },
+-    ])(
+-      "is told $lines times where the agent $state the first line",
+-      async ({ isUnread, lines }) => {
+-        const world = new World(follows("deploys"));
+-        const process = await world.start();
+-        world.isUnread = isUnread;
+-        await giveAll(world, process, gives);
+-        expect(world.read).toHaveLength(lines);
+-      }
+-    );
+-  });
+-
+-  test("a loss of no known start that a page tells a second earlier than the list is the same one", async () => {
+-    const world = new World(follows("deploys"));
+-    const process = await world.start();
+-    world.isUnread = true;
+-    const gives = [
+-      listTells({ since: T0, open_start: true }),
+-      inPage({ since: T0 - 1_000, open_start: true }),
+-    ];
+-    await giveAll(world, process, gives);
+-    expect(world.read).toHaveLength(1);
+-  });
+-
+-  test.each([
+-    { what: "of an earlier time", fields: { since: T0 - HOUR } },
+-    { what: "of a session that this one replaced", fields: { session: "old-a" } },
+-    { what: "of topics that slept", fields: { followsSlept: true as const } },
+-  ])("a loss $what has a line of its own beside one that the list told", async ({ fields }) => {
+-    const world = new World(follows("deploys"), replaced());
+-    const process = await world.start();
+-    world.isUnread = true;
+-    await giveAll(world, process, [inList, inPage(fields)]);
+-    expect(world.read).toHaveLength(2);
+-  });
+-
+   test("topics that slept and direct messages that were lost are one line, from the earlier time", async () => {
+     const world = new World(follows("deploys", "alerts"));
+     const process = await busy(world);
+@@ -2336,77 +2269,6 @@ describe("the order before the agent", () => {
+     });
+   });
+ 
+-  test.each(["goes with its project", "is taken back by a Stop", "shows once"] as const)(
+-    "a saved card waits at a start until the session's list stands, and then %s",
+-    async (fate) => {
+-      const { world } = await heldCards(false);
+-      world.isBusy = false;
+-      const stands = Promise.withResolvers<void>();
+-      const next = await world.start({ listStands: stands.promise });
+-      expect(world.read).toEqual([]);
+-      if (fate === "goes with its project")
+-        next.mail.host.tellSession({ kind: "project-gone", project: "SECRET" });
+-      const stopped = fate === "is taken back by a Stop" ? await next.mail.stop() : [];
+-      expect(stopped.map(({ end }) => end)).toEqual(
+-        fate === "is taken back by a Stop" ? ["not-known"] : []
+-      );
+-      stands.resolve();
+-      await world.settle();
+-      await world.start();
+-      expect(world.read).toEqual(
+-        fate === "shows once" ? [`${HANDLED_ELSEWHERE}\n(card) words m-14`] : []
+-      );
+-      expect((await world.view()).owed).toEqual([]);
+-    }
+-  );
+-
+-  test.each([
+-    { which: "a message that Envoy gives again", count: 1 },
+-    { which: "a saved message", count: 5 },
+-  ])(
+-    "the sender of a command that another session handled hears that it did not run, where the program dies between its line and the answer, for $which",
+-    async ({ count }) => {
+-      const world = new World();
+-      world.hasQueue = true;
+-      world.isBusy = count > 1;
+-      const first = await world.start();
+-      const mail = { handled_elsewhere: "yes" } as const;
+-      const ids = Array.from({ length: count }, (_, index) => `m-${index + 10}`);
+-      const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
+-      const command = (id: string) =>
+-        personsMessage(id, `!deploy ${id}`, { mail }, { post: postOf(id) });
+-      const last = ids.at(-1) ?? "";
+-      const neverSaved = new Promise<never>(() => undefined);
+-      const holdAnswer = (batch: readonly HostRecord[]) =>
+-        batch.some(({ kind, payload }) => kind === "owed" && payload.debt.kind === "answer")
+-          ? neverSaved
+-          : undefined;
+-      if (count === 1) world.holdWrite = holdAnswer;
+-      for (const id of ids) first.give(command(id));
+-      await world.settle();
+-      if (count > 1) {
+-        world.isBusy = false;
+-        world.holdWrite = holdAnswer;
+-        await world.start();
+-      }
+-      const lines = world.read.filter((line) => line.includes(last));
+-      expect(lines).toEqual([expect.stringContaining(HANDLED_ELSEWHERE)]);
+-      expect(world.posts).toEqual([]);
+-
+-      world.holdWrite = () => undefined;
+-      const next = await world.start();
+-      if (count === 1) next.give(command(last));
+-      await world.settle();
+-      expect(world.posts).toEqual([
+-        { id: postOf(last), result: { body: COMMAND_NOT_RUN, followUp: true } },
+-      ]);
+-      await world.start();
+-      expect(world.posts).toHaveLength(1);
+-      expect(world.read.filter((line) => line.includes(last))).toEqual(lines);
+-      expect((await world.view()).owed).toEqual([]);
+-    }
+-  );
+-
+   test("a saved card whose first showing failed shows in the same process", async () => {
+     const { world } = await heldCards(true);
+     const card = `${HANDLED_ELSEWHERE}\n(card) words m-14`;
+diff --git a/packages/envoy-client/src/host/session-mail-host.ts b/packages/envoy-client/src/host/session-mail-host.ts
+index 8ee1a9cf4a00..73ba05ba053a 100644
+--- a/packages/envoy-client/src/host/session-mail-host.ts
++++ b/packages/envoy-client/src/host/session-mail-host.ts
+@@ -16,14 +16,17 @@ import type { DispatchClientOptions } from "../dispatch-http";
+ import { LoggableError, messageFor } from "../errors";
+ import type { NativeClock } from "../native/clock";
+ import type { HostWord, MailStatus, RoleGiven, RoleName } from "../native/host";
+-import { hasLost } from "../native/lost-projects";
+ import type { TopicChange } from "../native/session-news";
+ import {
+   type AnswerDebt,
+   type AnswerKind,
++  answerEnd,
++  type DispatchAnswerEnd,
++  dispatchAnswer,
+   isAnswerOwed,
+   type OwedAnswer,
+   owedAnswer,
++  sendDispatchAnswer,
+ } from "./dispatch-answer";
+ import { isOtherSessionsSubject, isOwnSubject } from "./follows";
+ import { frameIdentity } from "./frame-identity";
+@@ -39,7 +42,6 @@ import {
+ } from "./identity";
+ import { wasTakenBack } from "./legacy-takeover";
+ import { createNativeRemovals, type NativeRemovalHost } from "./native-removals";
+-import { answerKindOf, createOwedAnswers, NOT_RUN_NOW, STOPPED } from "./owed-answers";
+ import {
+   type BeginCommand,
+   bound,
+@@ -109,7 +111,6 @@ import {
+   roleGapWords,
+   startOf,
+   statusWords,
+-  tellsLoss,
+   unreadableRoleWords,
+   unreadableWords,
+ } from "./session-mail-words";
+@@ -119,7 +120,7 @@ import { createSessionRoles } from "./session-roles";
+ const PERSON_WAIT_MS = 60_000;
+ const AGAIN_MS = 5_000;
+ const NEXT_SAVE_WITHIN_MS = 1_000;
+-export const STOP_SAVES_WITHIN_MS = AGENT_STREAM_INTERRUPT_ANSWER_MS - 1_000;
++const STOP_SAVES_WITHIN_MS = AGENT_STREAM_INTERRUPT_ANSWER_MS - 1_000;
+ const STOP_LEARNS_WITHIN_MS = STOP_SAVES_WITHIN_MS - 1_500;
+ const CLOCK_MARGIN_MS = 5 * 60_000;
+ 
+@@ -207,7 +208,6 @@ export interface SessionMailHarness {
+   ): Promise<void>;
+   readonly knowsHandOver?: ((identity: HandledIdentity) => boolean) | undefined;
+   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
+-  isUnread?(line: DurableEffect): Promise<boolean>;
+   stillHandling(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
+ }
+ 
+@@ -242,7 +242,6 @@ export interface SessionMailHostSetup extends OpenRecord {
+   readonly mailTimes: () => MailTimes | undefined;
+   readonly takes: () => readonly DeliveryCapability[];
+   readonly opening: AbortSignal;
+-  readonly listStands: Promise<void>;
+   readonly turnAdmission?:
+     | { readonly closed: boolean; enter(): Promise<void> | undefined }
+     | undefined;
+@@ -389,10 +388,14 @@ const LATE = { kind: "late" } as const;
+ const INVALID_DELIVERY = "Invalid Dispatch targeted delivery frame";
+ const CLOSED = "the session's mail host is closed";
+ const EARLIER_FIRST = "an earlier message has to come first";
++const STOPPED = "a person stopped the session before the agent had this message";
++const WITHDRAWN: ConfirmedOutcome = { kind: "withdrawn", shown: false, reason: STOPPED };
++const STOP_ENDS: readonly StopEnd[] = ["not-run", "not-known"];
+ const BEFORE_START = "before this start";
+ const LINE_DIGEST = digestOfWords("a line of the host");
+ const NOT_SENT: DeliveryReplyArgs = { body: COMMAND_NOT_RUN, command_outcome: "not_sent" };
+ const NOT_IN_TIME: DeliveryReplyArgs = { body: COMMAND_LATE_REPLY, command_outcome: "not_sent" };
++const NOT_RUN_NOW: DeliveryReplyArgs = { body: COMMAND_NOT_RUN, followUp: true };
+ 
+ const stays = (carried: Carried): void => {
+   carried.isPutOff = false;
+@@ -768,19 +771,67 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+   let lane: Promise<void> = Promise.resolve();
+   let checked: Promise<void> = Promise.resolve();
+ 
+-  const { stoppedAs, pay } = createOwedAnswers({
+-    sessionId,
+-    harness,
+-    signal: closing.signal,
+-    now,
+-    pause,
+-    log,
+-    async tell({ id, text }) {
+-      await append({ kind: "native-session", payload: { notices: [{ id, text }] } });
+-      await drain();
+-      await showing.get(id)?.shown;
+-    },
+-  });
++  const stopEndOf = ({ error }: DeliveryReplyArgs): StopEnd | undefined =>
++    STOP_ENDS.find((end) => harness.stopWords[end] === error);
++  const stoppedAs = (end: StopEnd, person: DispatchDelivery): ConfirmedOutcome =>
++    end === "not-run"
++      ? WITHDRAWN
++      : {
++          kind: "stop-not-known",
++          shown: false,
++          answer: dispatchAnswer(sessionId, person, now()),
++        };
++  const send = async (
++    delivery: DispatchDelivery,
++    result: DeliveryReplyArgs,
++    wasSent: boolean
++  ): Promise<DispatchAnswerEnd> => {
++    let mayBeStored = wasSent;
++    for (;;) {
++      try {
++        return await sendDispatchAnswer({
++          delivery,
++          result,
++          mayBeStored,
++          isStopEnd: stopEndOf(result) !== undefined,
++          signal: closing.signal,
++          log,
++          now,
++          pause,
++          post: (client) => harness.post(delivery, result, client),
++          async tell({ id, text }) {
++            await append({ kind: "native-session", payload: { notices: [{ id, text }] } });
++            await drain();
++            await showing.get(id)?.shown;
++          },
++        });
++      } catch (error) {
++        closing.signal.throwIfAborted();
++        failed(`the answer to ${delivery.resource} ${delivery.id} is not settled`, error);
++        mayBeStored = true;
++        await pause(AGAIN_MS, closing.signal);
++      }
++    }
++  };
++  const pay = async (
++    identity: HandledIdentity,
++    delivery: DispatchDelivery,
++    { key, reply }: AnswerDebt,
++    kind: AnswerKind,
++    wasSent: boolean
++  ): Promise<ConfirmedOutcome> => {
++    const end = await send(delivery, { ...reply, key }, wasSent);
++    if (reply.error !== undefined && identity.person === undefined) return refusedFor(reply.error);
++    const stopEnd = stopEndOf(reply);
++    if (stopEnd !== undefined) return stoppedAs(stopEnd, delivery);
++    return answerEnd(
++      kind,
++      reply,
++      end.kind === "refused"
++        ? { refused: messageFor(end.error) }
++        : dispatchAnswer(sessionId, delivery, now())
++    );
++  };
+ 
+   const savedAnswers = new WeakMap<SettledWork, SavedAnswer>();
+   const savedAnswer = (work: SettledWork): SavedAnswer => {
+@@ -840,7 +891,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+   };
+   const payAgain = (owed: OwedAnswer, delivery: DispatchDelivery): void => {
+     const { identity, debt } = owed;
+-    const kind = answerKindOf(delivery);
++    const kind = delivery.mode === "btw" ? "answered-side-question" : "answered-command";
+     const again = async (): Promise<ConfirmedOutcome> => {
+       const outcome = await pay(identity, delivery, debt, kind, true);
+       if (kind === "answered-side-question" || debt.reply.command_outcome === "ran") return outcome;
+@@ -1102,7 +1153,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     effect.promise.catch(() => undefined);
+     const end = (outcome: ConfirmedOutcome | Promise<ConfirmedOutcome>): void => {
+       admitted.resolve();
+-      void Promise.resolve(outcome).catch(() => undefined);
+       effect.resolve(outcome);
+     };
+     const fail = (error: unknown): void => {
+@@ -1207,9 +1257,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+                 entry.running === undefined ? recover(entry, person) : atOnce(entry.running),
+               tellHidden: () => saveAndSend(entry, person, { error: SHOWN_BEFORE_UPDATE_REFUSAL }),
+             }),
+-        ...(person !== undefined && entry.mail.elsewhere === "yes" && isCommand(entry)
+-          ? { tellFound: () => saveAndSend(entry, person, NOT_RUN_NOW) }
+-          : {}),
+         facts: () => {
+           entry.isSaved = true;
+           return factsOf(entry);
+@@ -1500,26 +1547,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     open.add(entry);
+     return entry;
+   };
+-  const listStands = ({ signal }: OpenMail): Promise<boolean> =>
+-    bound(setup.listStands, AbortSignal.any([signal, leaving.signal])).then(
+-      () => true,
+-      () => false
+-    );
+-  const showSaved = async (
+-    mail: Mail,
+-    identity: HandledIdentity,
+-    wasNamed = false
+-  ): Promise<void> => {
++  const showSaved = async (mail: Mail, identity: HandledIdentity): Promise<void> => {
+     for (;;) {
+       const entry = openMail(mail, identity);
+       entry.lines = [...daemonLines(mail.subject), HANDLED_ELSEWHERE];
+       entry.mayHaveBeenSeen = true;
+       try {
+-        if (!(await listStands(entry)) || entry.stopped !== undefined) return;
+-        if (hasLost((await view()).native.projectRecord, undefined, mail.project, wasNamed)) {
+-          await append({ kind: "owed", payload: { identity, debt: { kind: "none" } } });
+-          return;
+-        }
+         await deliver(
+           entry,
+           (begin) => handOver(entry, begin),
+@@ -1536,13 +1569,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     }
+   };
+ 
+-  const showOwedCard = async (owed: OwedPayload): Promise<void> => {
+-    const card = savedCardOf(owed);
++  const showOwedCard = async (saved: OwedPayload): Promise<void> => {
++    const card = savedCardOf(saved);
+     if (card === undefined) return;
+-    const { identity, wasNamed, ...saved } = card;
+-    const isOwnMailbox = saved.from === undefined;
+-    const mail: Mail = { ...saved, isOwnMailbox, elsewhere: "yes", isMarkedRepeat: false };
+-    await showSaved(mail, identity, wasNamed);
++    const { identity, ...mail } = card;
++    const isOwnMailbox = mail.from === undefined;
++    await showSaved({ ...mail, isOwnMailbox, elsewhere: "yes", isMarkedRepeat: false }, identity);
+   };
+ 
+   const message = async (
+@@ -1696,30 +1728,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     if (gaps.some(({ gapId }) => gapId === gap.gapId)) return true;
+     return takeLineBack(told, () => gaps.push(gap), "a further loss belongs into this line");
+   };
+-  const linesToCome = new Set<{ readonly words: string }>();
+-  const isLossTold = async (
+-    { native }: RecordView,
+-    words: string,
+-    toCome: Iterable<{ readonly words: string }> = []
+-  ): Promise<boolean> => {
+-    const owed = [...native.notices.values()].filter(({ gapId }) => gapId !== undefined);
+-    const told = [...owed.map(({ text }) => text), ...[...toCome].map((line) => line.words)];
+-    if (told.some((line) => tellsLoss(line, words))) return true;
+-    const { shownGap } = native;
+-    if (shownGap === undefined || !tellsLoss(shownGap.detail, words)) return false;
+-    return (await harness.isUnread?.(shownGap.effect).catch(() => false)) === true;
+-  };
+-  const lossToCome = async (gap: Gap): Promise<"told" | (() => void)> => {
+-    const current = await view();
+-    const words = gapText([gap], current);
+-    if (await isLossTold(current, words)) {
+-      await append({ kind: "native-session", payload: { gaps: [gap.gapId] } });
+-      return "told";
+-    }
+-    const line = { words };
+-    linesToCome.add(line);
+-    return () => linesToCome.delete(line);
+-  };
+   const untold = new Map<string, GapLine>();
+   const arriving = createTurns();
+   const hasGap = ({ gaps, native }: RecordView, { gapId }: Gap): boolean =>
+@@ -1753,8 +1761,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+         stays(carried);
+         return earlier;
+       }
+-      const coming = "role" in given ? undefined : await inOrder(() => lossToCome(gap));
+-      if (coming === "told") return undefined;
+       const { off } = carried;
+       const told: GapLine = {
+         gaps: [gap],
+@@ -1766,7 +1772,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+       carried.takeBack = () => takeLineBack(told, putOffLine, EARLIER_FIRST);
+       if (key !== undefined) untold.set(key, told);
+       told.saved = tellGaps(told, turn).finally(() => {
+-        coming?.();
+         if (key !== undefined && untold.get(key) === told) untold.delete(key);
+       });
+       told.saved.catch(() => undefined);
+@@ -1878,7 +1883,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     late: Promise<undefined>
+   ): Promise<readonly StoppedMessage[]> => {
+     const { identity } = entry;
+-    const standing = entry.isOwed ? undefined : await Promise.race([standingOf(entry), late]);
++    const standing = await Promise.race([standingOf(entry), late]);
+     if (standing?.by !== undefined) return [];
+     const word = (await entry.waiting?.takeBack(true)) ?? "taken";
+     if (word === "seen") return [{ delivery: person, end: "not-known" }];
+@@ -2097,17 +2102,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+       await inOrder(async () => {
+         const current = await view();
+         if (saved.listWasAsked === true) slept = listGivenBack(current);
+-        const { gap } = saved;
+-        const words =
+-          gap &&
+-          sessionGapText(
+-            gap,
+-            [lossOf(gap, gap.followsSlept, current)],
+-            current,
+-            saved.list?.topics ?? slept
+-          );
+-        const isTold = words !== undefined && (await isLossTold(current, words, linesToCome));
+-        const step = stepOfNews(current, saved, { newId, gapText: isTold ? undefined : words });
++        const step = stepOfNews(current, saved, {
++          newId,
++          wordsOfGap: (gap) =>
++            sessionGapText(
++              gap,
++              [lossOf(gap, gap.followsSlept, current)],
++              current,
++              saved.list?.topics ?? slept
++            ),
++        });
+         if (step !== undefined) await keep(step);
+       });
+       if (saved.gap !== undefined || saved.followsGone === true) removals?.ask();
+diff --git a/packages/envoy-client/src/host/session-mail-news.ts b/packages/envoy-client/src/host/session-mail-news.ts
+index c0314f6b886e..d16275c88bb8 100644
+--- a/packages/envoy-client/src/host/session-mail-news.ts
++++ b/packages/envoy-client/src/host/session-mail-news.ts
+@@ -6,7 +6,7 @@ import {
+ } from "@legion/contracts";
+ import type { SessionTopicGap } from "@legion/contracts/envoy-native";
+ import type { LedgerState } from "../delivery-ledger";
+-import type { ListAt, TopicChange } from "../native/session-news";
++import type { ListAt, SessionGap, TopicChange } from "../native/session-news";
+ import { taskSubagentOwner } from "../task-subagent-address";
+ import { isOwnSubject } from "./follows";
+ import type { FollowPayload, HostRecordPayloads, RecordView } from "./records";
+@@ -39,7 +39,7 @@ export type NativeStep =
+ 
+ interface NewsWriter {
+   readonly newId: () => string;
+-  readonly gapText: string | undefined;
++  readonly wordsOfGap: (gap: SessionGap) => string;
+ }
+ 
+ const listGapNotice = (gapId: string, at?: ListAt): string =>
+@@ -192,16 +192,16 @@ function noticesOf(
+   next: ReadonlySet<string> | undefined,
+   staysFollowed: (topic: string) => boolean,
+   news: SessionNews,
+-  { newId, gapText }: NewsWriter
++  { newId, wordsOfGap }: NewsWriter
+ ): readonly Notice[] {
+   const { native } = view;
+   const notices: Notice[] = [];
+   const add = (text: string, id = newId()): void => {
+     notices.push({ id, text });
+   };
+-  if (news.gap !== undefined && gapText !== undefined) {
++  if (news.gap !== undefined) {
+     const { gap_id: gapId } = news.gap;
+-    notices.push({ id: listGapNotice(gapId, news.list?.at), text: gapText, gapId });
++    notices.push({ id: listGapNotice(gapId, news.list?.at), text: wordsOfGap(news.gap), gapId });
+   }
+   if (news.followsGone === true) add(FOLLOWS_GONE);
+   const move = JSON.stringify(news.pathChangeSaved ?? native.pathChangeSaved ?? "");
+@@ -392,7 +392,6 @@ export function stepOfNews(
+       : {}),
+     ...(news.replaced === undefined ? {} : { replaced: news.replaced }),
+     ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
+-    ...(news.gap === undefined || writer.gapText !== undefined ? {} : { gaps: [news.gap.gap_id] }),
+     ...(notices.length === 0 ? {} : { notices }),
+   };
+   const follows =
+diff --git a/packages/envoy-client/src/host/session-mail-words.ts b/packages/envoy-client/src/host/session-mail-words.ts
+index 776bc918b81d..f33e95f7a265 100644
+--- a/packages/envoy-client/src/host/session-mail-words.ts
++++ b/packages/envoy-client/src/host/session-mail-words.ts
+@@ -139,25 +139,6 @@ export function lossWords(session: string, losses: readonly Loss[], reader: GapR
+   return words.join(" ");
+ }
+ 
+-const ONE_LOSS_WITHIN_MS = 60_000;
+-const LOSS = /^Messages to this session since (\S+)( or earlier)? may be missing\./;
+-
+-function saidStart(words: string): Start | undefined {
+-  const [, since, orEarlier] = LOSS.exec(words) ?? [];
+-  if (since === undefined) return undefined;
+-  return { since: Date.parse(since), orEarlier: orEarlier !== undefined };
+-}
+-
+-/** @internal Whether an agent that reads `told` needs no second line for the loss that `words` tell. */
+-export function tellsLoss(told: string, words: string): boolean {
+-  const before = saidStart(told);
+-  const start = saidStart(words);
+-  if (before === undefined || start === undefined) return false;
+-  return before.orEarlier
+-    ? before.since <= start.since + ONE_LOSS_WITHIN_MS
+-    : before.since <= start.since && !start.orEarlier;
+-}
+-
+ export function gapWords(gap: SessionMailPageGap, sessionId: string): string {
+   const { kind, session, since, to } = gap;
+   switch (kind) {
+diff --git a/packages/envoy-client/src/host/session-transport.test.ts b/packages/envoy-client/src/host/session-transport.test.ts
+index 58e91b9c5980..b84f010fecf0 100644
+--- a/packages/envoy-client/src/host/session-transport.test.ts
++++ b/packages/envoy-client/src/host/session-transport.test.ts
+@@ -8,12 +8,11 @@ import { StandInLibrary } from "../../test/native/stand-in-library";
+ import { messageFor } from "../errors";
+ import type { HostWord, RoleName } from "../native/host";
+ import type { RoleHolder } from "../native/mail-options";
+-import { encodeProjectRecord } from "../native/project-record";
+ import type { NatsToken } from "../nats-credential";
+ import { createNativeRegistry, type NativeRegistry } from "./native-registry";
+ import type { RecordRuntime } from "./record-runtime";
+ import type { Binding } from "./records";
+-import { movedDebt, type NativeSessionPayload } from "./records-native";
++import type { NativeSessionPayload } from "./records-native";
+ import { BINDING, T0 } from "./records-test-fixtures";
+ import type { SessionGiven, SessionMailOpening } from "./session-mail";
+ import {
+@@ -23,7 +22,6 @@ import {
+   type NewRecord,
+   NextWorld,
+   news,
+-  POST,
+   PROTO,
+   type Process,
+   ProtoWorld,
+@@ -36,7 +34,6 @@ import {
+   World,
+ } from "./session-mail-host-test-fixtures";
+ import {
+-  COMMAND_NOT_RUN,
+   claimedAgainWords,
+   HANDLED_ELSEWHERE,
+   movingWords,
+@@ -1064,7 +1061,7 @@ describe("a session that another one replaces", () => {
+     isSilent = false;
+     const second = await start();
+     const replaces = [SESSION, "old-a"];
+-    expect(second.requests.at(-1)?.replaces).toEqual(replaces);
++    expect(new Set(second.requests.at(-1)?.replaces)).toEqual(new Set(replaces));
+     expect(isNamed).toBe(true);
+     await second.transport.close();
+   });
+@@ -1254,10 +1251,7 @@ describe("a saved card that another session handled", () => {
+     const { native, owed } = await world.view();
+     const waits = owed.map(({ identity }) => desk.transport.untilEnded(identity));
+     expect(waits).toEqual([expect.any(Promise)]);
+-    if (movesBack) {
+-      await desk.moveTo("native");
+-      desk.library.listStored();
+-    }
++    if (movesBack) await desk.moveTo("native");
+     expect(world.read).toEqual([]);
+     await world.becomeFree();
+     expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) words m-14`]);
+@@ -1269,163 +1263,6 @@ describe("a saved card that another session handled", () => {
+     await desk.transport.close();
+   });
+ 
+-  const ELSEWHERE = { mail: { handled_elsewhere: "yes", origin_project: "ACME" } } as const;
+-  const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
+-  const savedOnNative = async (
+-    words: (id: string) => string,
+-    ...projects: readonly string[]
+-  ): Promise<World> => {
+-    const world = new World(follows());
+-    world.hasQueue = true;
+-    world.isBusy = true;
+-    const desk = new Desk(world, { deliveryModes: { kind: "known", takes: ["steer"] } });
+-    await desk.start();
+-    const { host } = desk.library.options;
+-    await host.save(news({ projectRecord: encodeProjectRecord({ losses: [], projects }) }));
+-    for (let index = 10; index < 15; index += 1) {
+-      const id = `m-${index}`;
+-      const item = personsMessage(id, words(id), ELSEWHERE, { post: postOf(id) });
+-      void host.give({ ...item, answer: () => undefined } as SessionGiven);
+-    }
+-    await world.settle();
+-    await desk.transport.close();
+-    return world;
+-  };
+-  const onRelay = async (world: World): Promise<Desk> => {
+-    const desk = new Desk(world);
+-    desk.path = "legacy";
+-    await desk.start();
+-    return desk;
+-  };
+-
+-  test("is taken back by a Stop on the relay, for good", async () => {
+-    const world = await savedOnNative((id) => `words ${id}`);
+-    const desk = await onRelay(world);
+-    const [saved = expect.unreachable()] = (await world.view()).owed;
+-    const copyWaits = desk.transport.untilEnded(saved.identity) ?? expect.unreachable();
+-    const stopped = await desk.transport.stopUnfinished();
+-    expect(stopped?.map(({ delivery, end }) => [delivery.id, end])).toEqual([
+-      [postOf("m-14"), "not-known"],
+-    ]);
+-    await copyWaits;
+-    await world.becomeFree();
+-    await desk.transport.close();
+-    await (await onRelay(world)).transport.close();
+-    expect(world.read).toEqual([]);
+-    expect((await world.view()).owed).toEqual([]);
+-  });
+-
+-  test.each([
+-    { path: "native", project: "ACME", shows: true },
+-    { path: "native", project: "SECRET", shows: false },
+-    { path: "legacy", project: "ACME", shows: true },
+-    { path: "legacy", project: "SECRET", shows: false },
+-  ])(
+-    "of $project that a /clear brought along shows on the $path path only once the new session's rights are known: $shows",
+-    async ({ path, project, shows }) => {
+-      const left = await savedOnNative((id) => `words ${id}`, "ACME", "SECRET");
+-      const before = await left.view();
+-      const world = new World(follows());
+-      for (const { identity, debt } of before.owed) {
+-        if (debt.kind !== "card" || debt.handledElsewhere === undefined) continue;
+-        const handledElsewhere = { ...debt.handledElsewhere, project };
+-        const moved = movedDebt({ ...debt, handledElsewhere }, "earlier-a", before.native);
+-        const mine = { ...identity, sessionId: SESSION };
+-        world.seed({ kind: "owed", payload: { identity: mine, debt: moved } });
+-      }
+-      const opening = Promise.withResolvers<void>();
+-      const desk = new Desk(world, {
+-        startRelay: async (given) => {
+-          given.connection(true);
+-          await opening.promise;
+-          return { close: async () => undefined, sendFrame: () => true, onOrder: () => undefined };
+-        },
+-      });
+-      desk.path = path;
+-      await desk.start();
+-      expect(world.read).toEqual([]);
+-      if (path === "native") {
+-        const projectRecord = encodeProjectRecord({ losses: [], projects: ["ACME"] });
+-        await desk.library.options.host.save(news({ projectRecord }));
+-        desk.library.listStored();
+-      }
+-      opening.resolve();
+-      await world.settle();
+-      expect(world.read).toEqual(shows ? [expect.stringContaining("words m-14")] : []);
+-      expect((await world.view()).owed).toEqual([]);
+-      await desk.transport.close();
+-    }
+-  );
+-
+-  test.each([
+-    { which: "that the session has lost since", before: ["ACME", "SECRET"], shows: false },
+-    { which: "that it never had by name", before: ["ACME"], shows: true },
+-  ])("of a project $which shows on the relay: $shows", async ({ before, shows }) => {
+-    const world = await savedOnNative((id) => `words ${id}`, ...before);
+-    const { owed } = await world.view();
+-    for (const { identity, debt } of owed) {
+-      if (debt.kind !== "card" || debt.handledElsewhere === undefined) continue;
+-      const handledElsewhere = { ...debt.handledElsewhere, project: "SECRET" };
+-      world.seed({ kind: "owed", payload: { identity, debt: { ...debt, handledElsewhere } } });
+-    }
+-    world.isBusy = false;
+-    const desk = await onRelay(world);
+-    expect(world.read).toEqual(shows ? [`${HANDLED_ELSEWHERE}\n(card) words m-14`] : []);
+-    expect((await world.view()).owed).toEqual([]);
+-    await desk.transport.close();
+-  });
+-
+-  test.each([
+-    { when: "at once", dies: false },
+-    { when: "after a death between its line and the answer", dies: true },
+-  ])(
+-    "that is a command tells its sender on the relay that it did not run, $when",
+-    async ({ dies }) => {
+-      const world = await savedOnNative((id) => `!deploy ${id}`);
+-      world.isBusy = false;
+-      const neverSaved = new Promise<never>(() => undefined);
+-      if (dies)
+-        world.holdWrite = (batch) =>
+-          batch.some(({ kind, payload }) => kind === "owed" && payload.debt.kind === "answer")
+-            ? neverSaved
+-            : undefined;
+-      let desk = await onRelay(world);
+-      expect(world.read).toHaveLength(1);
+-      expect(world.posts).toHaveLength(dies ? 0 : 1);
+-      world.holdWrite = () => undefined;
+-      await desk.transport.close();
+-      desk = await onRelay(world);
+-      await desk.transport.close();
+-      expect(world.read).toEqual([expect.stringContaining("!deploy m-14")]);
+-      expect(world.posts).toEqual([
+-        { id: postOf("m-14"), result: { body: COMMAND_NOT_RUN, followUp: true } },
+-      ]);
+-      expect((await world.view()).owed).toEqual([]);
+-    }
+-  );
+-
+-  test("an answer that the native path had saved goes out on the relay, once", async () => {
+-    const world = new World(follows());
+-    const first = new Desk(world);
+-    await first.start();
+-    world.refusePost = () => new TypeError("fetch failed");
+-    const command = personsMessage("m-1", "!deploy");
+-    void first.library.options.host.give({ ...command, answer: () => undefined } as SessionGiven);
+-    await world.settle();
+-    await first.transport.close();
+-    expect([world.commands, world.posts]).toEqual([["!deploy"], []]);
+-    world.refusePost = () => undefined;
+-    for (let start = 0; start < 2; start += 1) {
+-      const desk = await onRelay(world);
+-      await world.pass(60_000);
+-      await desk.transport.close();
+-    }
+-    expect(world.posts).toEqual([
+-      { id: POST, result: { body: "ran !deploy", command_outcome: "ran" } },
+-    ]);
+-    expect(world.commands).toEqual(["!deploy"]);
+-  });
+-
+   test("shows although the store gives no answer as the relay starts and the record of another card is damaged", async () => {
+     const world = new World(follows());
+     world.hasQueue = true;
+diff --git a/packages/envoy-client/src/host/session-transport.ts b/packages/envoy-client/src/host/session-transport.ts
+index 5c7f8a43ff77..c76df21ccd13 100644
+--- a/packages/envoy-client/src/host/session-transport.ts
++++ b/packages/envoy-client/src/host/session-transport.ts
+@@ -3,7 +3,6 @@ import type { EnvoyPresence, RoleReleaseMode } from "@legion/contracts/envoy-nat
+ import type { NatsConnection } from "@nats-io/nats-core";
+ import type { PathServers } from "../envoy-settings";
+ import { LoggableError, messageFor } from "../errors";
+-import { scopeOf } from "../native/broker-sign-in";
+ import type { NativeClock } from "../native/clock";
+ import type { RoleName } from "../native/host";
+ import type { RoleMail } from "../native/mail-open";
+@@ -361,16 +360,11 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
+     });
+     if (before === undefined) return;
+     const { native } = await setup.view();
+-    const known = new Map(native.replaced.map((entry) => [entry.session, entry]));
+-    const chain = new Map<string, ReplacedSession>();
+-    let hasNews = false;
++    const known = new Map(native.replaced.map((entry) => [entry.session, entry.connectedAt]));
++    const chain: ReplacedSession[] = [];
+     let isWhole = true;
+     for (const session of before) {
+-      const saved = known.get(session);
+-      if (saved !== undefined && saved.connectedAt !== "not-known") {
+-        chain.set(session, saved);
+-        continue;
+-      }
++      if (known.has(session) && known.get(session) !== "not-known") continue;
+       const left = await chainLeftBy(session);
+       if (left === "not-known") isWhole = false;
+       const entries =
+@@ -378,12 +372,12 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
+           ? [{ session, path: "relay" as const, connectedAt: "not-known" as const }]
+           : left;
+       for (const entry of entries) {
+-        if (chain.has(entry.session)) continue;
+-        chain.set(entry.session, known.get(entry.session) ?? entry);
+-        hasNews ||= !known.has(entry.session);
++        if (known.has(entry.session)) continue;
++        known.set(entry.session, entry.connectedAt);
++        chain.push(entry);
+       }
+     }
+-    if (hasNews) await setup.save({ replaces: [...chain.values()] });
++    if (chain.length > 0) await setup.save({ replaces: chain });
+     if (isWhole) named.resolve();
+   };
+   const refuseAfterLeaving = (): void => {
+@@ -394,7 +388,6 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
+     let session: SessionMail | undefined;
+     await unfinished?.close();
+     let hasRights = false;
+-    const listStands = Promise.withResolvers<void>();
+     const mail = await openSessionMailHost({
+       ...(await setup.mail()),
+       harness,
+@@ -411,7 +404,6 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
+       mailTimes: () => session?.status(),
+       takes: given.takes,
+       opening: given.signal,
+-      listStands: listStands.promise,
+       turnAdmission: setup.turnAdmission,
+       handledBefore,
+     });
+@@ -446,7 +438,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
+     }
+     const stopped = Promise.withResolvers<never>();
+     const ready = Promise.race([session.ready, stopped.promise]);
+-    ready.then(listStands.resolve, () => undefined);
++    ready.catch(() => undefined);
+     const native = nativeOver(mail, session, ready, () => hasRights);
+     const opened = { session, mail, native };
+     open = opened;
+@@ -522,14 +514,11 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
+           markOpen();
+           answered.resolve();
+           const cards = openSavedCards({
+-            sessionId,
+             mail: setup.mail,
+             harness,
+             clock,
+             view: setup.view,
+-            note,
+             isWaiting: (identity) => unfinished?.untilEnded(identity) !== undefined,
+-            unfinished: () => unfinished?.ended,
+             log: (line) => log("warn", line),
+           });
+           savedCards = cards;
+@@ -540,7 +529,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
+               await cards.close();
+               throw error;
+             });
+-          cards.show(scopeOf(given.tokens?.held(sessionId)));
++          cards.show();
+           return {
+             ...relay,
+             async close() {
+@@ -559,11 +548,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
+     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
+     native: () => open?.native,
+     untilEnded: (identity) => unfinished?.untilEnded(identity) ?? savedCards?.untilEnded(identity),
+-    stopUnfinished() {
+-      const stops = [unfinished?.stop(), savedCards?.stop()].filter((stop) => stop !== undefined);
+-      if (stops.length === 0) return undefined;
+-      return Promise.all(stops).then((ends) => ends.flat());
+-    },
++    stopUnfinished: () => unfinished?.stop(),
+     async setDeliveryModes(modes) {
+       deliveryModes = modes;
+       await controller?.setDeliveryModes(modes);
+diff --git a/packages/envoy-client/src/native/broker-sign-in.ts b/packages/envoy-client/src/native/broker-sign-in.ts
+index 23b13191514a..4af2922f9cfb 100644
+--- a/packages/envoy-client/src/native/broker-sign-in.ts
++++ b/packages/envoy-client/src/native/broker-sign-in.ts
+@@ -297,10 +297,6 @@ function dialClock(clock: NativeClock): NatsDialClock {
+   };
+ }
+ 
+-/** @internal */
+-export const scopeOf = (token: NatsToken | undefined): CanonicalScope | undefined =>
+-  rightsOf(token)?.scope;
+-
+ function rightsOf(snapshot: NatsToken | undefined): Rights | undefined {
+   if (snapshot?.token.authority == null) return undefined;
+   try {
+diff --git a/packages/envoy-client/src/native/lost-projects.ts b/packages/envoy-client/src/native/lost-projects.ts
+index f49259152bd5..8175d3d24108 100644
+--- a/packages/envoy-client/src/native/lost-projects.ts
++++ b/packages/envoy-client/src/native/lost-projects.ts
+@@ -3,13 +3,7 @@ import type {
+   SessionListBase,
+   SessionMailCopy,
+ } from "@legion/contracts/envoy-native";
+-import {
+-  decodeProjectRecord,
+-  type OpenWord,
+-  openWords,
+-  type ProjectLoss,
+-  type ProjectRecord,
+-} from "./project-record";
++import { type OpenWord, openWords, type ProjectLoss } from "./project-record";
+ import {
+   holds,
+   type ListLosses,
+@@ -148,33 +142,6 @@ export function standUnderRights(
+ const lacking = ({ last = [] }: SessionProjects, rights: CanonicalScope): readonly string[] =>
+   last.filter((project) => !holds(rights, project));
+ 
+-const savedProjects = (saved: ProjectRecord | undefined) => {
+-  const record = saved === undefined ? "lost" : decodeProjectRecord(saved);
+-  return record === "lost" ? undefined : record;
+-};
+-
+-/** @internal Whether the session of this record had the project by its name, also where it has lost it. */
+-export function hadByName(saved: ProjectRecord | undefined, project: string): boolean {
+-  const record = savedProjects(saved);
+-  if (record === undefined) return false;
+-  return record.projects?.includes(project) === true || record.losses.some(isOpenLossOf(project));
+-}
+-
+-/** @internal Whether a session has lost this project since its record was saved, or since an earlier session had it by name. */
+-export function hasLost(
+-  saved: ProjectRecord | undefined,
+-  rights: CanonicalScope | undefined,
+-  project: string,
+-  wasNamed: boolean
+-): boolean {
+-  if (rights !== undefined && namesProjects(rights))
+-    return !holds(rights, project) && (wasNamed || hadByName(saved, project));
+-  const record = savedProjects(saved);
+-  if (record === undefined) return false;
+-  const isOpen = record.losses.some(isOpenLossOf(project));
+-  return isOpen || (wasNamed && record.projects?.includes(project) === false);
+-}
+-
+ const isSame = (one: readonly string[] | undefined, other: readonly string[] | undefined) =>
+   JSON.stringify(one) === JSON.stringify(other);
+ 
+diff --git a/packages/pi-envoy/.changes/unreleased/INFRA-8612-saved-messages-Fixed-20270102-020000.yaml b/packages/pi-envoy/.changes/unreleased/INFRA-8612-saved-messages-Fixed-20270102-020000.yaml
+deleted file mode 100644
+index 0cde5d1f413f..000000000000
+--- a/packages/pi-envoy/.changes/unreleased/INFRA-8612-saved-messages-Fixed-20270102-020000.yaml
++++ /dev/null
+@@ -1,10 +0,0 @@
+-kind: Fixed
+-body: |-
+-  On Envoy's native path, a message that another session has already handled, and that still waits to be
+-  shown, no longer shows after the session lost its project while Oh My Pi was not running. A Stop on the
+-  older path now ends such a message too. If it was a command, its sender hears that it did not run. A
+-  session that Envoy tells twice of the same missing messages shows one line about them, as long as the
+-  agent has not read the first.
+-time: 2027-01-02T02:00:00Z
+-custom:
+-  Issue: INFRA-8612
+diff --git a/packages/pi-envoy/ARCHITECTURE.md b/packages/pi-envoy/ARCHITECTURE.md
+index b760ca975a70..1082c12b7734 100644
+--- a/packages/pi-envoy/ARCHITECTURE.md
++++ b/packages/pi-envoy/ARCHITECTURE.md
+@@ -66,10 +66,10 @@ claude-envoy is the same design for Claude Code.
+   A command that the relay's side typed runs there, and the native copy waits for its end (`keepTypedCommands` in `extensions/envoy.ts`).
+   As the path goes back to the relay, native takes back what Oh My Pi has not begun and ends the rest itself, and the relay's copy waits for that end before it does anything.
+ 
+-- On the native path, and on the relay for what came on the native one, the records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
++- On the native path the records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
+   A message that Oh My Pi took and did not show ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.
+   A withdrawal from an earlier opening of the session that Dispatch does not show is told at the next opening.
+-  A withdrawal that this run saves is not told, since the answer to the Stop names each message whose newest attempt it took back; one whose message that answer gave as not known is told (`unnamedStops`).
++  A withdrawal that this run saves is not told, since the answer to the Stop names it; one whose message that answer gave as not known is told (`unnamedStops`).
+   A message to a session that this one replaced is in neither: the mail host tells its sender itself, with the plugin's words (`stopWords`).
+   Only a Stop asks Oh My Pi for what the running turn has taken (`forInterrupt`), since it ends that turn in the same step.
+   A card that Oh My Pi keeps at a take-back is not handed to it again: its place is given back at a heartbeat while the session is idle.
+@@ -247,7 +247,7 @@ claude-envoy is the same design for Claude Code.
+   The notice of a message that the session could not be shown is a card with that message's identity, and the message counts as handled only once the card's line is saved, since a kill before that would lose the message and the word of its loss.
+   Oh My Pi's `pendingWork()` names the next deadline among the timers an extension makes with `ctx.setInterval` and `ctx.setTimeout`, and counts no plain timer (`src/session-timers.ts`).
+   So work that only keeps a registration or a view fresh runs on plain timers, each of which catches and logs its own error: the registry heartbeat, the plan reread and the context frame's trailing publish.
+-  Work the session owes runs on the host's timers, so a session that owes it shows a wakeup: the hand-back of an unwritten card, notice or turn, and of a Stop's notice that Dispatch did not take (`src/unwritten-frames.ts`); the retry of a Stop that its person has not heard of, which the heartbeat also looks for on the native path and after a Stop on the relay that met a message of the native one, since such an end can be saved after the Stop; the start's registration retry until a registration is accepted; and the heartbeat itself while a saved task report can be replayed, since its registration recovers the role whose regain replays the report.
++  Work the session owes runs on the host's timers, so a session that owes it shows a wakeup: the hand-back of an unwritten card, notice or turn, and of a Stop's notice that Dispatch did not take (`src/unwritten-frames.ts`); the retry of a Stop that its person has not heard of, which on the native path the heartbeat also looks for, since such an end can be saved after the Stop; the start's registration retry until a registration is accepted; and the heartbeat itself while a saved task report can be replayed, since its registration recovers the role whose regain replays the report.
+   Each of these stops once nothing is owed, and at shutdown.
+ 
+ - Oh My Pi lists a line, and gives it to the model, before its store holds it, so the plugin asks for the save itself, with `flushSyncThenConfirm()` of Oh My Pi's session manager.
+@@ -408,7 +408,7 @@ claude-envoy is the same design for Claude Code.
+   A `/clear` takes the lines before it out of the agent's view, so they bring no wake.
+   The check comes one second after the start's handlers, since Oh My Pi gives the start's own prompt after them, and that turn goes first.
+   Only the prompt of Legion's controller holds the wake back for longer, so in another session whose start takes more than that second, the wake can come before the prompt.
+-  A run with a prompt of its own (`omp -p`) gets no wake, and a card that comes before the prompt starts no turn: Oh My Pi refuses a prompt during a turn, and here the wake's turn would run before the prompt.
++  A run with a prompt of its own (`omp -p`) gets no wake, and a card that comes before the prompt starts no turn: Oh My Pi refuses a prompt during a turn, and the run would end without it.
+   Its prompt's turn reads those messages, and the next start wakes the agent for the ones that it did not.
+   Oh My Pi writes no `session_exit` before a conversation's first answer, so a plain quit in that first turn brings no wake.
+ 
+diff --git a/packages/pi-envoy/extensions/admission-socket.test.ts b/packages/pi-envoy/extensions/admission-socket.test.ts
+index 20ffe0b36638..9cee47a8c352 100644
+--- a/packages/pi-envoy/extensions/admission-socket.test.ts
++++ b/packages/pi-envoy/extensions/admission-socket.test.ts
+@@ -13,7 +13,7 @@ import {
+   admissionAnswer as answer,
+   admissionRequest as request,
+ } from "../test/admission-socket-client";
+-import { ConfirmedJournal, personMail, sessionMail } from "../test/confirmed-host";
++import { personMail, sessionMail } from "../test/confirmed-host";
+ import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
+ import { ledgerSeam, rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
+ import {
+@@ -779,25 +779,6 @@ describe("on Envoy's native path", () => {
+     })
+   );
+ 
+-  test(
+-    "a wake that waits for the open stays out of the conversation that a /new began in that time",
+-    withAdmissionSocket(async (socket) => {
+-      const { host, envoy } = await startAdmitted("wake-left");
+-      const wakes = () => host.shown("arrived with no turn to read");
+-      expect(await envoy.library.give("m-1", sessionMail("card-left"))).toBe("handled");
+-      const left = host.journal();
+-      await host.switchTo(new ConfirmedJournal([], "ses_between"), "new");
+-      const before = wakes().length;
+-      await request(socket, "close");
+-      await host.switchTo(left.reopened("all"), "resume");
+-      await until("the wake to wait", async () => (await request(socket, "status")).turn_running);
+-      await host.switchTo(new ConfirmedJournal([], "ses_after"), "new");
+-      await request(socket, "open");
+-      await settle();
+-      expect(wakes()).toHaveLength(before);
+-    })
+-  );
+-
+   test(
+     "a message held at a move to the relay waits there, and comes once at open",
+     withAdmissionSocket(async (socket) => {
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+index 178a7f01c39c..42263800cb8f 100644
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -514,13 +514,7 @@ import {
+   type WorkerDirectReplyLink,
+ } from "../src/envoy-session";
+ import { FollowSaves } from "../src/follow-saves";
+-import {
+-  cardIdentity,
+-  type HandledOutcome,
+-  isCardTag,
+-  isUnreadRow,
+-  newCardTag,
+-} from "../src/host-records";
++import { cardIdentity, type HandledOutcome, isCardTag, newCardTag } from "../src/host-records";
+ import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
+ import {
+   type ControllerWord,
+@@ -2565,10 +2559,8 @@ function installCards(
+   const cardWake = new CardWake({
+     now: () => Date.now(),
+     sendMessage: (message, options) => {
+-      const session = hostSessionID();
+-      const isLeft = (): boolean => vars.shuttingDown || hostSessionID() !== session;
+       void admission
+-        .admit(() => (isLeft() ? undefined : pi.sendMessage(message, options)))
++        .admit(() => (vars.shuttingDown ? undefined : pi.sendMessage(message, options)))
+         .catch((error: unknown) =>
+           logger.warn("envoy: Oh My Pi refused the wake for unread Envoy messages", {
+             error: messageFor(error),
+@@ -9496,11 +9488,6 @@ function installMailHarness(
+       requireHere() {
+         if (!later.sessionOpen(session)) throw withoutPath(vars);
+       },
+-      isUnread(row) {
+-        const context = vars.activeSessionContext;
+-        if (!later.sessionOpen(session) || context?.isIdle?.() !== true) return false;
+-        return isUnreadRow(context.sessionManager.getBranch?.() ?? [], row);
+-      },
+       handOn(message) {
+         const mail = native();
+         if (mail === undefined) throw withoutPath(vars);
+diff --git a/packages/pi-envoy/src/host-records-native.test.ts b/packages/pi-envoy/src/host-records-native.test.ts
+index ae3a7b5fbe19..8f3651f33ff9 100644
+--- a/packages/pi-envoy/src/host-records-native.test.ts
++++ b/packages/pi-envoy/src/host-records-native.test.ts
+@@ -1677,55 +1677,6 @@ describe("a move from the relay to the native path", () => {
+       })()
+   );
+ 
+-  test(
+-    "a new conversation runs a command that was sent before its records opened, once",
+-    inRow(async () => {
+-      const cwd = workDirectory();
+-      const startedAt = Date.now() - 30_000;
+-      const activation = earlierRow("custom", { customType: "session_activation" }, startedAt);
+-      const journal = new ConfirmedJournal([activation]);
+-      const { host, envoy } = await start("sent-before", new StandInEnvoy(), { cwd }, journal);
+-      const raw = personMail({ body: "!echo run >> runs", issuedAt: startedAt + 10_000 });
+-      host.dispatch.stores(raw);
+-      expect(await envoy.library.give("m-1", raw)).toBe("handled");
+-      await until(
+-        "its person to be answered",
+-        rowProbe(() => host.dispatch.replies.length > 0)
+-      );
+-      expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+-      expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("run\n");
+-    })
+-  );
+-
+-  test.each([
+-    { state: "has not read the first line", since: "nothing", lines: 1 },
+-    { state: "has read the first line", since: "an answer", lines: 2 },
+-    { state: "no longer sees the first line", since: "a-clear", lines: 2 },
+-  ])(
+-    "one loss that Envoy tells twice is told $lines times to an agent that $state",
+-    async ({ since, lines }) =>
+-      await inRow(async () => {
+-        const { host, envoy } = await start(`loss-after-${since}`);
+-        const at = Date.now() - HOUR;
+-        const tell = (gap_id: string) => {
+-          const word = Promise.withResolvers<HostWord>();
+-          const gap = { gap_id, kind: "lost", session: RECORDED_SESSION, since: at } as const;
+-          envoy.library.options.host.give({
+-            kind: "gap",
+-            gap: { ...gap, mailbox_id: "mailbox-a" },
+-            answer: word.resolve,
+-          });
+-          return word.promise;
+-        };
+-        expect(await tell("a".repeat(32))).toBe("handled");
+-        if (since === "an answer")
+-          host.journal().append("message", { message: { role: "assistant", stopReason: "stop" } });
+-        if (since === "a-clear") host.journal().append("reset_boundary", {});
+-        expect(await tell("b".repeat(32))).toBe(lines === 1 ? "handled-before" : "handled");
+-        expect(host.shown("may be missing")).toHaveLength(lines);
+-      })()
+-  );
+-
+   const queuedAtTheMove = async (label: string, body = WORDS) => {
+     const envoy = new StandInEnvoy("legacy");
+     const { host } = await start(label, envoy);
+diff --git a/packages/pi-envoy/src/host-records.ts b/packages/pi-envoy/src/host-records.ts
+index 0c55713b5c13..6a7149ae8ba3 100644
+--- a/packages/pi-envoy/src/host-records.ts
++++ b/packages/pi-envoy/src/host-records.ts
+@@ -93,8 +93,6 @@ const ENTRIES_BEFORE_FIRST_USE: Readonly<Record<string, true>> = {
+   thinking_level_change: true,
+ };
+ 
+-const START_OF_PROGRAM_ENTRY = "session_activation";
+-
+ type EntryLocation = Extract<RowReference["location"], { kind: "entry" }>;
+ 
+ export function entryLocation(row: RowReference): EntryLocation {
+@@ -114,17 +112,6 @@ export function entryReceipt(row: RowReference): DurableReceipt {
+ const entryId = (entry: unknown, ordinal: number): string =>
+   stringField(entry, "id") ?? `entry-${ordinal}`;
+ 
+-/** @internal Whether the model has put out nothing since this row, and no `/clear` has hidden it. */
+-export function isUnreadRow(branch: readonly unknown[], row: RowReference): boolean {
+-  const { entryId: id } = entryLocation(row);
+-  const last = branch.findLast((entry) => {
+-    if (stringField(entry, "id") === id || stringField(entry, "type") === "reset_boundary")
+-      return true;
+-    return stringField(field(entry, "message"), "role") === "assistant";
+-  });
+-  return stringField(last, "id") === id;
+-}
+-
+ function entryRow(binding: Binding, entry: object, ordinal: number): RowReference {
+   return {
+     binding,
+@@ -409,8 +396,7 @@ export function createEntryRecords(
+       stepRecords(into, entry, ordinal);
+       return;
+     }
+-    if (!Object.hasOwn(ENTRIES_BEFORE_FIRST_USE, type) && customType !== START_OF_PROGRAM_ENTRY)
+-      into.used = true;
++    if (!Object.hasOwn(ENTRIES_BEFORE_FIRST_USE, type)) into.used = true;
+     if (type === "custom") {
+       const receipt = customData(entry, COMMAND_RECEIPT_ENTRY);
+       if (
+diff --git a/packages/pi-envoy/src/mail-harness.ts b/packages/pi-envoy/src/mail-harness.ts
+index 9a331f10b4a7..b078698607f0 100644
+--- a/packages/pi-envoy/src/mail-harness.ts
++++ b/packages/pi-envoy/src/mail-harness.ts
+@@ -11,7 +11,7 @@ import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+ import { place } from "@legion/envoy-client/host/placed";
+ import type { BeginCommand } from "@legion/envoy-client/host/record-delivery";
+ import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
+-import type { DurableEffect, RowReference } from "@legion/envoy-client/host/records";
++import type { DurableEffect } from "@legion/envoy-client/host/records";
+ import {
+   type Acceptance,
+   type HostMessage,
+@@ -59,7 +59,6 @@ export interface MailHarnessHost {
+   >;
+   readonly showsEveryEvent: () => boolean;
+   readonly requireHere: () => void;
+-  readonly isUnread: (row: RowReference) => boolean;
+   readonly handOn: NonNullable<SessionMailHarness["handOn"]>;
+   readonly post: SessionMailHarness["post"];
+   readonly stillHandling: SessionMailHarness["stillHandling"];
+@@ -319,7 +318,6 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
+       findAnswer(host.dispatch, sessionId, delivery, () => records.answered(delivery)),
+     post: host.post,
+     mayHaveSeen: (identity) => records.mayOwnLine(identity),
+-    isUnread: async ({ row }) => host.isUnread(row),
+     stillHandling: host.stillHandling,
+   };
+ }
