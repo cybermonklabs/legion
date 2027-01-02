@@ -46,7 +46,8 @@ const (
 // With Native the stores stand on two sets of servers, and a shift has connections to each. Its requests come from
 // either set, and one engine answers them all. Whoever asks about a role that a listener serves needs the servers of
 // Calls and Stores alone, so a shift goes on without the native ones: it answers the rest unavailable, and looks for
-// them again. It does not go on without the others, which say who serves a role. The first shift waits where the
+// them again. The last shift stays on those servers until the next one answers there, so that a caller finds somebody. A
+// shift does not go on without the other servers, which say who serves a role. The first shift waits where the
 // native servers say that a store is missing or unfit, or where Hub refuses one of them. A later one waits for them
 // while the last one has them, but only until half of the time is over in which it can follow.
 type Shifts struct {
@@ -148,12 +149,15 @@ func (s *Shifts) Run(ctx context.Context) {
 	var relieved sync.WaitGroup
 	defer relieved.Wait()
 	var on *shift
-	relieve := func(limit time.Duration) {
-		if last := on; last != nil {
-			relieved.Go(func() { last.end(limit, s.Options.Logger) })
+	relieve := func(last *shift, limit time.Duration) {
+		if last != nil {
+			relieved.Go(func() {
+				s.standIn(ctx, last)
+				last.end(limit, s.Options.Logger)
+			})
 		}
 	}
-	defer func() { relieve(DrainLimit) }()
+	defer func() { relieve(on, DrainLimit) }()
 	for ctx.Err() == nil {
 		next, err := s.open(ctx, on)
 		if err != nil {
@@ -164,11 +168,30 @@ func (s *Shifts) Run(ctx context.Context) {
 		if next.serves() {
 			s.reported.Store(nil)
 		}
-		relieve(shiftRest)
+		last := on
 		on = next
 		s.on.Store(on)
+		relieve(last, shiftRest)
 		on.pass()
 		s.hold(ctx, on)
+	}
+}
+
+func (s *Shifts) standIn(ctx context.Context, last *shift) {
+	native := last.native.Load()
+	isAlone := func() bool {
+		return s.on.Load().native.Load() == nil && !native.calls.IsClosed() && ctx.Err() == nil
+	}
+	if native == nil || !isAlone() {
+		return
+	}
+	limit, done := context.WithTimeout(ctx, shiftRest)
+	defer done()
+	if err := last.endpoint.takesNoMore(limit); err != nil && !last.calls.IsClosed() {
+		s.Options.Logger.ErrorContext(ctx, "a relieved shift of the role service still takes requests", "error", err)
+	}
+	for isAlone() {
+		wait(ctx, drainLook)
 	}
 }
 
@@ -194,7 +217,7 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 		s.reportNative(ctx, nativeErr)
 		next.native.Store(native)
 	}
-	if err == nil && last != nil {
+	if err == nil && s.servesAll(last) && s.servesAll(next) {
 		if err := next.firstPass(ctx, last); err != nil {
 			s.Options.Logger.WarnContext(ctx, "the first pass on a new connection was not whole", "error", err)
 		}
@@ -473,10 +496,11 @@ func (on *shift) standing(ctx context.Context) (context.Context, context.CancelF
 	return ctx, done
 }
 
+func (s *Shifts) servesAll(on *shift) bool {
+	return on != nil && on.serves() && (s.Native == nil || on.native.Load().serves())
+}
+
 func (on *shift) firstPass(ctx context.Context, last *shift) error {
-	if !last.serves() {
-		return nil
-	}
 	ctx, done := context.WithTimeout(ctx, min(firstPass, time.Until(last.ends)/2))
 	defer done()
 	standing, stop := last.standing(ctx)

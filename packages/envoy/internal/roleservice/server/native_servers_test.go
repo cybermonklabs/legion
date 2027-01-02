@@ -16,11 +16,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -219,6 +222,111 @@ func TestAStopWhileTheNativeServersComeBackLeavesNoConnection(t *testing.T) {
 				require.True(t, conn.IsClosed())
 			}
 			require.Zero(t, open.Load(), "stores stay open")
+		})
+	}
+}
+
+func TestTheLastShiftAnswersOnTheNativeServersUntilTheNextOneDoes(t *testing.T) {
+	t.Parallel()
+	const ofTheLog, natives = "the stores of the log", "the native servers"
+	for _, late := range []string{ofTheLog, natives} {
+		t.Run(late+" come late", func(t *testing.T) {
+			t.Parallel()
+			_, ofLog := testnats.Start(t)
+			_, ofNative := testnats.Start(t)
+			var isLate atomic.Bool
+			var mu sync.Mutex
+			conns := map[string][]*nats.Conn{}
+			dials := func(what, url string) func(context.Context) (*nats.Conn, error) {
+				return func(context.Context) (*nats.Conn, error) {
+					if isLate.Load() && what == late {
+						return nil, errors.New("they are not there yet")
+					}
+					conn, err := nats.Connect(url, nats.NoReconnect())
+					mu.Lock()
+					defer mu.Unlock()
+					conns[url] = append(conns[url], conn)
+					return conn, err
+				}
+			}
+			shifts := inMemory(ofLog, roleservice.SideService)
+			shifts.Calls, shifts.Stores = dials("the calls", ofLog), dials(ofTheLog, ofLog)
+			shifts.Native = &NativeServers{
+				Calls: dials(natives, ofNative), Stores: dials(natives, ofNative),
+				Open: func(_ context.Context, opened roleservice.Stores, _, _ *nats.Conn, _ *rolestore.Seen, _ *roleservice.Signals, _ *slog.Logger) (roleservice.Stores, func(), error) {
+					return opened, func() {}, nil
+				},
+			}
+			base, _, _ := runShifts(t, shifts)
+			awaitReady(t, base, http.StatusOK)
+			last := shifts.on.Load()
+			by, request := newSession(t, ofNative, sender, named("INFRA")), encoded(t, sendOf(t, "publish.one", named("INFRA"), nil))
+			outcome := func() string {
+				answer, err := by.ask(t, request)
+				require.NoError(t, err)
+				return answer.Outcome
+			}
+
+			isLate.Store(true)
+			mu.Lock()
+			for _, conn := range conns[ofLog] {
+				conn.Close()
+			}
+			mu.Unlock()
+			testwait.Eventually(t, "the next shift", func() bool { return shifts.on.Load() != last })
+			for began := time.Now(); time.Since(began) < time.Second; testwait.Pause(10 * time.Millisecond) {
+				require.Equal(t, native.RoleSendOutcomeUnavailable, outcome())
+			}
+
+			isLate.Store(false)
+			testwait.Eventually(t, "the next shift to answer there", func() bool { return outcome() != native.RoleSendOutcomeUnavailable })
+			testwait.Eventually(t, "the last shift to leave", last.native.Load().calls.IsClosed)
+		})
+	}
+}
+
+func TestTheFirstPassOfAShiftIsForTwoShiftsThatServeEveryRole(t *testing.T) {
+	t.Parallel()
+	_, ofLog := testnats.Start(t)
+	_, ofNative := testnats.Start(t)
+	for _, c := range []struct{ last, next bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
+		t.Run(fmt.Sprintf("the last one has the native servers %t, the next one %t", c.last, c.next), func(t *testing.T) {
+			t.Parallel()
+			there, passes := c.last, 0
+			dial := func(context.Context) (*nats.Conn, error) {
+				if !there {
+					return nil, errors.New("they are not there yet")
+				}
+				return nats.Connect(ofNative, nats.NoReconnect())
+			}
+			shifts := inMemory(ofLog, roleservice.SideService)
+			shifts.seen = rolestore.NewSeen(time.Now)
+			shifts.Options = roleservice.Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler), Signals: roleservice.NewSignals(metrics.New())}
+			shifts.Native = &NativeServers{Calls: dial, Stores: dial, Open: func(_ context.Context, opened roleservice.Stores, _, _ *nats.Conn, _ *rolestore.Seen, _ *roleservice.Signals, _ *slog.Logger) (roleservice.Stores, func(), error) {
+				return opened, func() {}, nil
+			}}
+			open := shifts.Open
+			shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+				stores, end, err := open(ctx, conn, calls, seen, signals, logger)
+				return storetest.Around(stores, func(_ context.Context, call storetest.Call, do func() error) error {
+					if call.Name == "Groups.MakeWhole" {
+						passes++
+					}
+					return do()
+				}), end, err
+			}
+
+			last, err := shifts.open(t.Context(), nil)
+			require.NoError(t, err)
+			defer last.close()
+			require.Equal(t, c.last, last.native.Load() != nil)
+			last.next, last.ends = time.Now().Add(-time.Hour), time.Now().Add(time.Minute)
+			there = c.next
+			next, err := shifts.open(t.Context(), last)
+			require.NoError(t, err)
+			defer next.close()
+			require.Equal(t, c.next, next.native.Load() != nil)
+			require.Equal(t, c.last && c.next, passes == 1, "%d first passes", passes)
 		})
 	}
 }
