@@ -61,7 +61,7 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
-const keptCountManifest = "ee715ccdb17ddfa9b3d95ca6b1071105"
+const keptCountManifest = "d8ef0621f42a63be1765be2f2bc57f1d"
 
 var keptCountManifestSQL = func() string {
 	var triggers []string
