@@ -397,9 +397,14 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	if !own {
 		return true, nil
 	}
-	steps, err := workflowstore.TaskAcceptanceSteps(ctx, q, issueKey, plan, task.ID)
-	if err != nil {
-		return false, err
+	_ = task
+	var steps []workflowstore.StepRead
+	for _, each := range plan.Tasks {
+		more, err := workflowstore.TaskAcceptanceSteps(ctx, q, issueKey, plan, each.ID)
+		if err != nil {
+			return false, err
+		}
+		steps = append(steps, more...)
 	}
 	return g.ownAcceptanceAt(ctx, issueKey, head, repo, base, number, steps)
 }
