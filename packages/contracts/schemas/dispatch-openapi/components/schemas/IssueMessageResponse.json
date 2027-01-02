@@ -77,10 +77,6 @@
         "string"
       ]
     },
-    "notify_assignee": {
-      "description": "True if this write recorded an unread thread for the issue assignee or the project default assignee.",
-      "type": "boolean"
-    },
     "people": {
       "items": {
         "type": "string"

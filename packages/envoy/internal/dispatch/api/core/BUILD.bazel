@@ -386,7 +386,6 @@ go_library(
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
-        "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",

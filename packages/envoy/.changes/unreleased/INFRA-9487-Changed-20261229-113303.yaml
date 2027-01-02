@@ -1,7 +1,0 @@
-kind: Changed
-body: |
-  An issue's Legion daemon can post a message with `notify_assignee` to reach the issue assignee or project default through the Dispatch Inbox, including after an issue closes.
-  Dispatch confirms delivery on the original response and keyed replays without returning the person's identity. An addressed write is refused if neither person can receive it.
-time: 2026-12-29T11:33:03Z
-custom:
-  Issue: INFRA-9487

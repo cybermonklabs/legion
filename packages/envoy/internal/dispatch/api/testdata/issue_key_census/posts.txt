@@ -228,7 +228,6 @@ wirekit.CreateMessageInput body none
 wirekit.CreateMessageInput delivery none
 wirekit.CreateMessageInput in_reply_to none
 wirekit.CreateMessageInput in_reply_to_block none
-wirekit.CreateMessageInput notify_assignee none
 wirekit.CreateMessageInput occurrence none
 wirekit.CreateMessageInput quote none
 wirekit.CreateMessageInput target none

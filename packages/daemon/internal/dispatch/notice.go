@@ -24,28 +24,6 @@ func (c *HTTPClient) PostNoticeComment(ctx context.Context, key, rawBody, idempo
 	return c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/notice-comments", idempotencyKey, input, nil)
 }
 
-type IssueAssigneeMessenger interface {
-	PostIssueMessageForAssignee(ctx context.Context, key, body, idempotencyKey string) error
-}
-
-func (c *HTTPClient) PostIssueMessageForAssignee(ctx context.Context, key, body, idempotencyKey string) error {
-	input := struct {
-		Body           string `json:"body"`
-		Actor          actor  `json:"actor"`
-		NotifyAssignee bool   `json:"notify_assignee"`
-	}{Body: body, Actor: c.actor(key), NotifyAssignee: true}
-	var answer struct {
-		NotifyAssignee bool `json:"notify_assignee"`
-	}
-	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/messages", idempotencyKey, input, &answer); err != nil {
-		return err
-	}
-	if !answer.NotifyAssignee {
-		return errors.New("Dispatch did not confirm delivery to the issue's assignee or project default")
-	}
-	return nil
-}
-
 type IssueQuestionWriter interface {
 	PostIssueQuestion(ctx context.Context, key, question, idempotencyKey string) error
 }
