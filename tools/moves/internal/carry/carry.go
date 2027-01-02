@@ -386,21 +386,13 @@ func twoStepCarry(root, parent string, o Options) string {
 }
 
 func moveParent(ctx context.Context, r *gitx.Repo, base, upstream, mapID string) (string, error) {
-	out, err := r.Run(ctx, nil, "rev-list", "--first-parent", "--reverse", base+".."+upstream)
+	mapPath := manifest.RegistryDir + "/" + mapID + "/manifest.json"
+	logged, err := r.Run(ctx, nil, "log", "--first-parent", "--diff-merges=first-parent", "--reverse", "--no-renames", "--diff-filter=A", "--name-only", "--format=%H", base+".."+upstream, "--", mapPath)
 	if err != nil {
 		return "", err
 	}
-	mapPath := manifest.RegistryDir + "/" + mapID + "/manifest.json"
-	for commit := range strings.Lines(string(out)) {
-		commit = strings.TrimSpace(commit)
-		if commit == "" {
-			continue
-		}
-		added, err := r.Run(ctx, nil, "diff-tree", "--diff-merges=first-parent", "--no-commit-id", "--name-only", "--diff-filter=A", "-r", commit, "--", mapPath)
-		if err != nil {
-			return "", err
-		}
-		if strings.TrimSpace(string(added)) != "" {
+	for commit := range strings.Lines(string(logged)) {
+		if commit = strings.TrimSpace(commit); commit != "" {
 			return r.Commit(ctx, commit+"^")
 		}
 	}
