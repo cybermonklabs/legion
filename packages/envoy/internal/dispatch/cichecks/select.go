@@ -222,7 +222,11 @@ func (s *selection) choose(name string) choice {
 		}
 	}
 	var kept, others []Run
-	for _, run := range s.runs[name] {
+	runs := s.runs[name]
+	if suite := s.runs["ci"]; len(suite) > 0 {
+		runs = suite
+	}
+	for _, run := range runs {
 		if run.AppID == app {
 			kept = append(kept, run)
 		} else {
