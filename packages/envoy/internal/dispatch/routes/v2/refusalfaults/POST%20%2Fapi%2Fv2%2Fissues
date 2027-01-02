@@ -10,7 +10,6 @@ INVALID_CHECK_BRANCHES check branches invalid
 INVALID_CI_CHECK ci check rule broken
 INVALID_ISSUE issue input invalid
 INVALID_ISSUE_REF issue reference invalid
-INVALID_MARKDOWN markdown refused
 INVALID_PRIORITY priority invalid
 NEEDS_INPUT needs invalid
 NOT_FOUND project missing

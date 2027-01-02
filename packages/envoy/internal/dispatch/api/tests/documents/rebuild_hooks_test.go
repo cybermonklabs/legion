@@ -67,6 +67,43 @@ func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T
 	}
 }
 
+// A rebuild with no markdown restores the latest saved version, so a fault of that version is the stored
+// document's under /api/v2, and /api/v1 keeps its 400. The same text given as markdown is the caller's.
+func TestARebuildOverASavedVersionOutsideTheSchemaAnswersByItsAddress(t *testing.T) {
+	t.Parallel()
+	handler, database, broken := testserver.NewBrokenTestServer(t)
+	issue := apitest.CreateArtifactIssue(t, handler)
+	for _, fault := range []struct{ name, text, code, old, stored string }{
+		{"a block pointer that breaks a rule", "before\n\n:::plan_task{#broken serves=\"bad\"}\nA task.\n:::\n", "INVALID_MARKDOWN",
+			`markdown is not a Proof document: line 3: outside Proof schema: typed block "plan_task" attribute "serves": `,
+			`block broken: line 3: outside Proof schema: typed block "plan_task" attribute "serves": `},
+		{"an ask block that breaks its content rule", "before\n\n:::ask{#broken urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A\n- B\n\nAfter the options.\n:::\n",
+			"INVALID_ASK_BLOCK", `ask block "broken"`, `outside Proof schema: ask block "broken"`},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			document := testserver.CreateIssueDocument(t, handler, issue.Key, strings.ReplaceAll(fault.name, " ", "-")+".md", "before\n").ID
+			apitest.SeedExec(t, database, fault.name, `update artifact_versions set markdown = $2 where artifact_id = $1::uuid`, document, fault.text)
+			old, current := "/api/v1/artifacts/"+document+"/rebuild", "/api/v2/artifacts/"+document+"/rebuilds"
+			for _, row := range []struct {
+				name, path  string
+				body        map[string]any
+				status      int
+				code, words string
+			}{
+				{"no markdown at v1", old, map[string]any{}, http.StatusBadRequest, fault.code, fault.old},
+				{"no markdown at v2", current, map[string]any{}, http.StatusConflict, "DOC_SCHEMA", "document is outside the Proof schema: " + fault.stored},
+				{"the same text as markdown at v2", current, map[string]any{"markdown": fault.text}, http.StatusBadRequest, fault.code, fault.old},
+			} {
+				broken.FailNextLoad(document)
+				refused := apitest.DispatchRequest(t, handler, http.MethodPost, row.path, row.body, "alice")
+				if code, words := testserver.RefusalOf(t, refused); refused.Code != row.status || code != row.code || !strings.HasPrefix(words, row.words) {
+					t.Errorf("%s answered %d %s %q, want %d %s %q", row.name, refused.Code, code, words, row.status, row.code, row.words)
+				}
+			}
+		})
+	}
+}
+
 func TestClosedIssueRebuildRefusesBeforeChangingTheDocument(t *testing.T) {
 	t.Parallel()
 	var broken *apitest.InvalidLoadOnceStore

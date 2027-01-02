@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -32,6 +34,44 @@ func TestAPersonCanReopenAClosedChildAndItsParent(t *testing.T) {
 	reopened := rig.Send(t, apitest.RuleWrite{Method: http.MethodPatch, Path: "/api/v2/issues/" + child, Body: map[string]any{"status": "todo"}})
 	apitest.RequireTaken(t, "reopen child as a person", reopened, http.StatusOK)
 	requireReopenedRuleParent(t, rig, parent)
+}
+
+func TestTheReadersOfAParentReadWhatIsWrongInItsDocumentWhenAChildReopens(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRuleRig(t, true)
+	apitest.CreateTestProject(t, rig.Handler, ruleUnlistedProject)
+	parent := rig.File(t, "Parent with a question", "in_progress", "")
+	notes := testserver.CreateIssueDocument(t, rig.Handler, parent, "notes.md", apitest.CloseDecision)
+	child := rig.FileIn(t, ruleUnlistedProject, "Child in a project of its own", "done", parent)
+	apitest.SetIssueStatus(t, rig.Handler, parent, "done")
+	if err := docs.AppendUnknownElementForTest(t.Context(), rig.Database, notes.ID); err != nil {
+		t.Fatalf("store an element of a newer build: %v", err)
+	}
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, apitest.RuleProject)
+	for _, version := range []string{"v1", "v2"} {
+		for reader, sees := range map[string]bool{"alice": true, "bob": false} {
+			t.Run(reader+" at "+version, func(t *testing.T) {
+				answer := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/"+version+"/issues/"+child, map[string]any{"status": "todo"}, reader)
+				code, words := testserver.RefusalOf(t, answer)
+				if answer.Code != http.StatusConflict || code != "DOC_NEWER_CONTENT" {
+					t.Fatalf("answered %d %s, want 409 DOC_NEWER_CONTENT", answer.Code, answer.Body)
+				}
+				if strings.Contains(words, docs.UnknownElementForTest) != sees {
+					t.Errorf("answered %q, want the element named: %t", words, sees)
+				}
+				if want := docs.ErrDocNewerContent.Error() + " (it belongs to an issue that you cannot read)"; !sees && words != want {
+					t.Errorf("answered %q, want %q", words, want)
+				}
+				for _, named := range []string{docs.UnknownElementForTest, notes.ID, notes.RefKey, parent} {
+					if !sees && strings.Contains(answer.Body.String(), named) {
+						t.Errorf("answered %s, want no %q in it", answer.Body, named)
+					}
+				}
+			})
+		}
+	}
+	rig.RequireIssue(t, child, "done", parent)
+	rig.RequireIssue(t, parent, "done", "")
 }
 
 func TestAProjectControllerCanReopenAClosedChildAndItsParent(t *testing.T) {

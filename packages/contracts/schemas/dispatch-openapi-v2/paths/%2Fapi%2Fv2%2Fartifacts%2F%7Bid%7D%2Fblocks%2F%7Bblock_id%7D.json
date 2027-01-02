@@ -180,7 +180,6 @@
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
       "INVALID_INPUT": 400,
-      "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "NO_IDENTITY": 401,

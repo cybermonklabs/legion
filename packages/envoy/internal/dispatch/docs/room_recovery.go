@@ -75,12 +75,16 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 	if failure == nil {
 		return nil
 	}
+	waits := ctx.Value(withoutRecoveryWait{}) == nil
 	if ledgerFrom(ctx).inTransaction() {
 		s.log().Warn("dispatch: refuse a transaction's operation on a failed document room",
 			"room", room, "error", roomFailureClass(failure), roomFailureSQLState(failure))
+		if waits && IsTooLarge(failure) {
+			return failure
+		}
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
 	}
-	if ctx.Value(withoutRecoveryWait{}) != nil {
+	if !waits {
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
 	}
 	s.serviceSeams.runAwaitingRecovery(room)

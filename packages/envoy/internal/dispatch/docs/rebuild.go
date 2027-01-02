@@ -142,7 +142,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 				return rebuiltDocument{}, rebuildOfNewerContent(newer)
 			}
-			tree, err = uploadedInput(parsed, parseErr)
+			if tree, err = uploadedInput(parsed, parseErr); err != nil {
+				err = &storedFault{answer: err, cause: parseErr}
+			}
 			stored = parsed
 		case FromMarkdown:
 			if !open {
@@ -167,7 +169,11 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 				content = validateStoredAskBlocks
 			}
 			if err := content(tree); err != nil {
-				return rebuiltDocument{}, &ErrInvalidAskBlock{Reason: err}
+				refused := &ErrInvalidAskBlock{Reason: err}
+				if made.from == FromSavedVersion {
+					return rebuiltDocument{}, &storedFault{answer: refused, cause: fmt.Errorf("%w: %w", pmdoc.ErrSchema, err)}
+				}
+				return rebuiltDocument{}, refused
 			}
 			if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
 				return rebuiltDocument{}, err

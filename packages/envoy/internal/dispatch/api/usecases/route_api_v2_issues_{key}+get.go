@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -123,6 +122,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        apiissues.IssueReadV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
 		AbsentFields: apiissues.IssueReadAbsentFields(),
-		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal},
+		Refusals:     core.StoredVersionRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal),
 	}
 })

@@ -24,17 +24,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a version that stores a file is 400 INVALID_INPUT naming the version, without a file-store read. " +
 			"A version with no Markdown, no bytes and no hash answers as GET of that version does: 500 FILE_MISSING " +
 			"with a file store, or 503 FILE_STORE_UNCONFIGURED when no file store is configured. Neither non-Markdown row is compared as empty text. A version " +
-			"holding content a newer build wrote, which this build cannot read, is 409 DOC_NEWER_CONTENT.",
+			"holding content a newer build wrote, which this build cannot read, is 409 DOC_NEWER_CONTENT, and one " +
+			"outside Dispatch's document schema is 409 DOC_SCHEMA.",
 		Handler:  (&Server{Server: s}).getArtifactChangesV2,
 		Resource: "changes", Kind: routing.KindReport,
 		Query: artifactChangesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: documents.ArtifactChanges{}},
 		IDs:   documentkit.V2DocumentIDs(),
-		Refusals: []apicode.Refusal{
+		Refusals: core.StoredVersionRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, documentkit.VersionMissingRefusal, core.ValueInvalidRefusal,
-			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentPointerBrokenRefusal,
+			core.DocumentServiceDownRefusal,
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
-		},
+		}...),
 	}
 })

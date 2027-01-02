@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  While the document service cannot load a document, an edit with no operation, the name of a version
+  and the accept or the reject of a suggestion answer `503 DOC_SERVICE_UNAVAILABLE`, on `/api/v1` and
+  on `/api/v2`. Before, each was `500 INTERNAL`.
+time: 2027-01-01T19:10:00Z
+custom:
+  Issue: INFRA-10464

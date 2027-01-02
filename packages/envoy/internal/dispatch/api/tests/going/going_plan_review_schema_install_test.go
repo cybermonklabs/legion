@@ -86,8 +86,8 @@ func TestAnApprovalOverADocumentWhoseBlockPointerBreaksARuleIsRefused(t *testing
 				t.Fatal(err)
 			}
 			refused := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true})
-			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.InvalidMarkdown.Name() {
-				t.Errorf("the approval answered %d %s, want 400 %s", refused.Code, refused.Body, apicode.InvalidMarkdown.Name())
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != apicode.DocSchema.Name() {
+				t.Errorf("the approval answered %d %s, want 409 %s", refused.Code, refused.Body, apicode.DocSchema.Name())
 			}
 			if after := w.ReadPlan(t, path); after.State != plan.State {
 				t.Errorf("the refused approval left the plan %q, want it %q", after.State, plan.State)

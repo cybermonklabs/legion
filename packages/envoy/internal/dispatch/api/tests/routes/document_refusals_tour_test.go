@@ -26,7 +26,6 @@ type documentFault struct {
 	live        func(ctx context.Context, database *store.Store, document string) error
 	serviceDown bool
 	answers     apicode.Code
-	unnamed     []string
 }
 
 func (fault documentFault) put(t *testing.T, tour *testserver.RouteTour, document string, loads bool) {
@@ -83,7 +82,7 @@ func walkBrokenBlockPointers(t *testing.T) {
 		TestEveryRouteDeclaresTheRefusalOfABlockPointerThatBreaksARule4,
 	}, documentFault{
 		name: "a block pointer that breaks a rule", stored: "\n:::plan_task{#tour-fault serves=\"bad\"}\nA task.\n:::\n",
-		live: docs.AppendTaskWithNoRoleForTest, answers: apicode.InvalidMarkdown,
+		live: docs.AppendTaskWithNoRoleForTest, answers: apicode.DocSchema,
 	})
 }
 
@@ -117,7 +116,6 @@ func walkDocumentsOutsideTheSchema(t *testing.T) {
 	}, documentFault{
 		name: "a document outside the schema", stored: "\n" + strings.Repeat("> ", 1000) + "deep\n",
 		live: docs.OutsideSchemaCorruptionsForTest[0].Corrupt, answers: apicode.DocSchema,
-		unnamed: []string{"GET /api/v2/artifacts/{id}/changes"},
 	})
 }
 
@@ -183,7 +181,6 @@ func walkWithTheDocumentServiceDown(t *testing.T) {
 		TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown4,
 	}, documentFault{
 		name: "the document service is down", serviceDown: true, answers: apicode.DocServiceUnavailable,
-		unnamed: []string{"POST /api/v2/artifacts/{id}/versions", "PUT /api/v2/comments/{id}/state: accepted"},
 	})
 }
 
@@ -222,12 +219,6 @@ func walkUnderADocumentFault(t *testing.T, tests []func(*testing.T), fault docum
 					continue
 				}
 				code, message := testserver.RefusalOf(t, response)
-				if slices.Contains(fault.unnamed, step.NameMethod()) {
-					if code != apicode.InternalError.Name() {
-						t.Errorf("answered %d %s: take this step out of the fault's unnamed", response.Code, code)
-					}
-					continue
-				}
 				if code == fault.answers.Name() {
 					answered++
 				}
