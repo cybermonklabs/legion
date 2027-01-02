@@ -96,6 +96,31 @@ func TestTheRecordComesBeforeTheStoredPath(t *testing.T) {
 	}
 }
 
+func TestASessionThatCameBackCanBeginAnewOnTheNewSide(t *testing.T) {
+	cameBack := sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideLegacy, Place: 2}
+	elsewhere := recorded
+	elsewhere.Elsewhere = true
+	for _, row := range []struct {
+		name string
+		told *sessionpath.Told
+		seen sessionpath.Seen
+		side sessionpath.Side
+		lack sessionpath.Lack
+	}{
+		{"its path is the one of the way back", moved("legacy", 2), recorded, sessionpath.Old, sessionpath.LacksNothing},
+		{"its path has ended, and it gets one with its next token", moved("none", 2), recorded, sessionpath.Old, sessionpath.LacksNothing},
+		{"its path has ended, and nobody says now which one it gets", tryAgain(moved("none", 2)), recorded, sessionpath.NotKnown, sessionpath.LacksPath},
+		{"it has begun anew on the new side", moved("native", 2), recorded, sessionpath.NotOld, sessionpath.LacksNothing},
+		{"it has begun anew, and no request is at hand", noRequest, elsewhere, sessionpath.NotOld, sessionpath.LacksNothing},
+		{"a sign-in service that knows fewer changes than the record", moved("native", 1), recorded, sessionpath.Old, sessionpath.LacksNothing},
+		{"its program is heard on the old side again", moved("legacy", 2), elsewhere, sessionpath.Old, sessionpath.LacksNothing},
+	} {
+		side, lack := sessionpath.Decide(cameBack, row.told, row.seen)
+		require.Equal(t, sideNames[row.side], sideNames[side], row.name)
+		require.Equal(t, row.lack, lack, row.name)
+	}
+}
+
 func TestWithoutARecordedChangeTheStoredPathDecides(t *testing.T) {
 	served := map[string]sessionpath.Side{
 		"no request at hand":                         sessionpath.Old,

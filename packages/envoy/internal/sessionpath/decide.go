@@ -112,6 +112,10 @@ func (r Read) noChange() bool {
 	return r.Found == NoRecord || r.Found == Recorded && !r.Open && r.Change == ""
 }
 
+func (r Read) cameBack() bool {
+	return r.Found == Recorded && !r.Open && r.Change == native.SideLegacy
+}
+
 // Seen is what this process knows of a session from its earlier reads.
 //
 // Last is the last answer about the session that was not NotKnown. Elsewhere says that the session's
@@ -132,7 +136,9 @@ type Seen struct {
 // and for the relays.
 //
 // The record comes before the stored path, which names the old side from the first step of a way back
-// on, while the new side still delivers. "Not the old side" stays until another answer is known, since
+// on, while the new side still delivers. Only where the session has come back does a stored path with the
+// number of that change come first: the path of a session that rests long enough ends, and it can begin anew on
+// the new side without a move. "Not the old side" stays until another answer is known, since
 // an outage of the store would else start what the listener has stopped.
 func Decide(read Read, told *Told, seen Seen) (Side, Lack) {
 	side, lack := decide(read, told, seen)
@@ -165,6 +171,12 @@ func decide(read Read, told *Told, seen Seen) (side Side, lack Lack) {
 		return NotOld, lack
 	case told != nil && told.Moved != nil && *told.Moved > 0 && uint64(*told.Moved) > read.Place:
 		return NotKnown, LacksMove
+	case told == nil && seen.Elsewhere:
+		return NotOld, lack
+	case told != nil && told.Moved != nil && uint64(*told.Moved) == read.Place && told.Path == pathNative:
+		return NotOld, lack
+	case told != nil && told.Moved != nil && uint64(*told.Moved) == read.Place && told.Path == pathNone && told.TryAgain:
+		return NotKnown, LacksPath
 	}
 	return Old, lack
 }
