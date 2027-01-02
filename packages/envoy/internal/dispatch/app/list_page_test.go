@@ -95,7 +95,7 @@ func TestAnOperationReadsThePageThatItsQueryNames(t *testing.T) {
 		}
 		for _, refused := range []struct{ why, address, code string }{
 			{"a token of no list", path + "?page_token=AA", "PAGE_TOKEN_INVALID"},
-			{"a token beside an offset", second + "&offset=1", "PAGE_TOKEN_OFFSET"},
+			{"a token beside an offset", second + "&offset=1", "INVALID_INPUT"},
 			{"a token of other filters", strings.Replace(second, "shade=dark", "shade=pale", 1), "PAGE_TOKEN_FILTERS"},
 		} {
 			if answer := ask(refused.address); answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), `"code":"`+refused.code+`"`) {
