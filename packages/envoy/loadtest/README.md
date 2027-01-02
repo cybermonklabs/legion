@@ -1063,7 +1063,7 @@ A build can also write the windows of the meanings again, once for its release.
 `values-kept` does not wait for the windows: it compares none, and says so.
 
 `one-source-lists` also gives each older event its row of `event_delivery_state`, where the database has that table and lacks such rows: a later migration refuses a database without them, and the worker takes hours for the events of a large copy.
-Each range of `-event-range` ids has a transaction of its own, and eight run at once.
+Each range of `-event-range` events has a transaction of its own, and eight run at once.
 The default of 500,000 is for a copy at ten times, so give a small database a small number.
 `values-kept` lets the worker do it and waits, so its log says how long a worker takes.
 

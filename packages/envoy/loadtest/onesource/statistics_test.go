@@ -2,6 +2,7 @@ package onesource_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,7 +18,7 @@ func TestEachOpenConnectionPlansWithTheStatisticsThatAreBroughtBack(t *testing.T
 	t.Parallel()
 	ctx := context.Background()
 	conn := connected(t)
-	mustExec(t, conn, `create table public."Twins" (a int, b int, gone text, filler text);
+	mustExec(t, conn, `create table public."Twins" (a int, b int, gone text, filler text) with (autovacuum_enabled = false);
 		insert into public."Twins" select 1 + n % 200, 1 + n * 7 % 200, 'gone', repeat('x', 50) from generate_series(1, 20000) n`)
 	mustExec(t, conn, `create index twins_a on public."Twins" (a)`)
 	mustExec(t, conn, `create index twins_b on public."Twins" (b)`)
@@ -73,8 +74,22 @@ func TestEachOpenConnectionPlansWithTheStatisticsThatAreBroughtBack(t *testing.T
 	if err := onesource.Bring(ctx, conn, 2); err != nil {
 		t.Errorf("the statistics do not come back after a deletion: %v", err)
 	}
-	if err := onesource.KeepSets(ctx, conn); err != nil {
+	kept := func() (rows int) {
+		t.Helper()
+		if err := conn.QueryRow(ctx, `select count(*) from kept_statistics.relations`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	if err := onesource.KeepStart(ctx, conn); err != nil {
 		t.Fatal(err)
+	}
+	before := kept()
+	if err := errors.Join(onesource.KeepStart(ctx, conn), onesource.KeepSets(ctx, conn)); err != nil {
+		t.Fatal(err)
+	}
+	if after := kept(); after != before {
+		t.Errorf("a second call kept %d rows beside the %d of the first", after-before, before)
 	}
 	if again, err := onesource.DriftFrom(ctx, conn); err != nil || len(again.Gone) != 3 {
 		t.Errorf("a second call kept other sets: %+v, %v", again, err)
@@ -89,7 +104,7 @@ func TestATableThatNobodyHadReadHasNoStatisticsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := connected(t)
-	mustExec(t, conn, `create table public.unread (id int, kind text); insert into public.unread select n, 'one' from generate_series(1, 500) n; create table public.newer_part (id int); insert into public.newer_part values (1); analyze public.newer_part`)
+	mustExec(t, conn, `create table public.unread (id int, kind text); alter table public.unread set (autovacuum_enabled = false); insert into public.unread select n, 'one' from generate_series(1, 500) n; create table public.newer_part (id int); insert into public.newer_part values (1); analyze public.newer_part`)
 	if err := onesource.KeepStart(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +135,7 @@ func TestEachRoundOfBothBuildsHasItsKeptStatistics(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	bench, _ := opened(t, 0)
+	mustExec(t, bench.DB, `alter table public.notes set (autovacuum_enabled = false)`)
 	if err := onesource.KeepSets(ctx, bench.DB); err != nil {
 		t.Fatal(err)
 	}

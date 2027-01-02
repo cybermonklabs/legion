@@ -58,7 +58,7 @@ func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
 	fs.StringVar(&in.rights, "rights-file", "", "a file with one revoke or grant on a function in each line, for a database that came from a restore without rights: the run carries out each line before the first server, passes over a function that is not there, and stops where everybody may still run one that the file closes")
 	fs.StringVar(&in.rightsSum, "rights-sha256", "", "the SHA-256 of -rights-file")
 	fs.DurationVar(&in.deferred, "deferred-within", 20*time.Second, "how long after its first answer a server may take to say that it leaves the old versions of documents alone")
-	fs.Int64Var(&in.ranged, "event-range", 500_000, "for how many ids of old events one transaction writes the rows of event_delivery_state that a later migration asks for; eight transactions run at once, so a small database needs a small number")
+	fs.Int64Var(&in.ranged, "event-range", 500_000, "for how many old events one transaction writes the rows of event_delivery_state that a later migration asks for; eight transactions run at once, so a small database needs a small number")
 	fs.DurationVar(&in.settle, "settle-within", 4*time.Hour, "how long the last release before pull request 3 may take to copy the old messages")
 }
 

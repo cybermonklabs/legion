@@ -191,22 +191,9 @@ func DriftFrom(ctx context.Context, db *pgx.Conn) (drift Drift, err error) {
 	return drift, nil
 }
 
-// WithoutAutovacuum runs do while autovacuum leaves every table alone, since it would read statistics of its own.
-// What an earlier pod left switched off is switched on first.
+// WithoutAutovacuum runs do while autovacuum leaves every table alone, since it would read statistics of its own. Afterwards
+// it works again on these tables, and on those that an earlier pod left switched off.
 func WithoutAutovacuum(ctx context.Context, db *pgx.Conn, do func() error) error {
-	on := func(ctx context.Context) error {
-		tables, err := column(ctx, db, `select w.relation from `+statisticsIn+`.without_autovacuum w where to_regclass(format('public.%I', w.relation)) is not null order by 1`)
-		if err == nil {
-			_, err = db.Exec(ctx, altering(tables, "reset (autovacuum_enabled)")+`truncate `+statisticsIn+`.without_autovacuum`)
-		}
-		if err != nil {
-			return Fail("switching autovacuum on again", err)
-		}
-		return nil
-	}
-	if err := on(ctx); err != nil {
-		return err
-	}
 	tables, err := column(ctx, db, `select c.relname::text from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'm')
 		and not exists (select from unnest(c.reloptions) o where o like 'autovacuum_enabled=%') order by 1`)
 	if err == nil {
@@ -218,8 +205,18 @@ func WithoutAutovacuum(ctx context.Context, db *pgx.Conn, do func() error) error
 	if err != nil {
 		return Fail("switching autovacuum off", err)
 	}
-	err = do()
-	return errors.Join(err, on(context.WithoutCancel(ctx)))
+	return errors.Join(do(), autovacuumAgain(context.WithoutCancel(ctx), db))
+}
+
+func autovacuumAgain(ctx context.Context, db *pgx.Conn) error {
+	tables, err := column(ctx, db, `select distinct w.relation from `+statisticsIn+`.without_autovacuum w where to_regclass(format('public.%I', w.relation)) is not null order by 1`)
+	if err == nil {
+		_, err = db.Exec(ctx, altering(tables, "reset (autovacuum_enabled)")+`truncate `+statisticsIn+`.without_autovacuum`)
+	}
+	if err != nil {
+		return Fail("switching autovacuum on again", err)
+	}
+	return nil
 }
 
 func altering(tables []string, how string) string {
@@ -256,12 +253,10 @@ func (b *Bench) otherwise(ctx context.Context, sent []Sent) (map[string]string, 
 	}
 	others := map[string]string{}
 	for id, now := range plans[0] {
-		if then := plans[1][id]; !slices.Equal(now, then) {
-			for i, shape := range then {
-				if i >= len(now) || now[i] != shape {
-					others[id] = shape
-					break
-				}
+		for i, shape := range plans[1][id] {
+			if i >= len(now) || now[i] != shape {
+				others[id] = shape
+				break
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"context"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,10 +22,11 @@ const (
 
 // Deliver gives each older event its row of event_delivery_state, where the database has that table: a later migration
 // refuses a database that lacks one, and the worker takes hours for the events of a large copy. Each range of so many
-// ids has a transaction of its own, and eight run at once. A published event changes no more, so only an open one is
-// locked. Each range shares the lock of the row that a page of the worker takes, so the worker leaves its pages out until
-// no range is open: a page and a range could wait for each other.
-func Deliver(ctx context.Context, log *Log, config *pgx.ConnConfig, ids int64) error {
+// events has a transaction of its own, and eight run at once. The ids leave gaps of billions, so a range counts events and
+// not ids. A published event changes no more, so only an open one is locked. Each range shares the lock of the row that a
+// page of the worker takes, so the worker leaves its pages out until no range is open: a page and a range could wait for
+// each other.
+func Deliver(ctx context.Context, log *Log, config *pgx.ConnConfig, each int64) error {
 	return onDatabase(ctx, config, func(db *pgx.Conn) error {
 		owes, err := seeding(ctx, db)
 		if err != nil || !owes {
@@ -38,7 +40,11 @@ func Deliver(ctx context.Context, log *Log, config *pgx.ConnConfig, ids int64) e
 			return nil
 		}
 		began := time.Now()
-		if copied, err = deliver(ctx, config, through, ids); err != nil {
+		ends, err := endsOf(ctx, db, through, each)
+		if err != nil {
+			return Fail(deliveryStep, err)
+		}
+		if copied, err = deliver(ctx, config, ends); err != nil {
 			return Fail(deliveryStep, err)
 		}
 		if err := db.QueryRow(ctx, lackingDelivery).Scan(&lacking); err != nil {
@@ -52,7 +58,16 @@ func Deliver(ctx context.Context, log *Log, config *pgx.ConnConfig, ids int64) e
 	})
 }
 
-func deliver(ctx context.Context, config *pgx.ConnConfig, through, ids int64) (int64, error) {
+func endsOf(ctx context.Context, db *pgx.Conn, through, each int64) ([]int64, error) {
+	rows, err := db.Query(ctx, `select id from (select id, row_number() over (order by id) as place from public.events where id <= $1) e where place % $2 = 0 and id < $1 order by id`, through, each)
+	if err != nil {
+		return nil, err
+	}
+	ends, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	return append(ends, through), err
+}
+
+func deliver(ctx context.Context, config *pgx.ConnConfig, ends []int64) (int64, error) {
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	var next, copied atomic.Int64
@@ -61,11 +76,15 @@ func deliver(ctx context.Context, config *pgx.ConnConfig, through, ids int64) (i
 		copying.Go(func() {
 			if err := onDatabase(ctx, config, func(db *pgx.Conn) error {
 				for {
-					past := next.Add(ids)
-					if past-ids >= through {
+					at := next.Add(1) - 1
+					if at >= int64(len(ends)) {
 						return nil
 					}
-					rows, err := deliverRange(ctx, db, past-ids, min(past, through))
+					after := int64(math.MinInt64)
+					if at > 0 {
+						after = ends[at-1]
+					}
+					rows, err := deliverRange(ctx, db, after, ends[at])
 					if err != nil {
 						return err
 					}

@@ -17,7 +17,10 @@ import (
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
 
-const laterParts = 4
+const (
+	laterParts = 4
+	laterLooks = 160
+)
 
 const followedThread = `
 	insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
@@ -32,10 +35,11 @@ const followedThread = `
 	update issues set last_seq = 2 where key = 'ROLL-1'`
 
 // TestAMultipliedCopyStaysCompleteThroughEachLaterMigration makes a copy at the schema of the newest build
-// that a dump may come from, runs the later migrations of this tree and asks for -check-complete after each, as
-// the cluster runner does before each rollout and each hour of load. Each of four copies asks after another
-// migration of four, so the first name among their failures is the migration to look at. No worker runs here, so
-// a step that a migration adds to the key fill counts as ended, and the old events get their delivery's rows here.
+// that a dump may come from, runs the later migrations of this tree and asks for -check-complete after each
+// group of them, as the cluster runner does before each rollout and each hour of load. A group is one or a few,
+// so that the time does not grow with the tree, and each of four copies asks after another one. The first name
+// among their failures ends the group to look at. No worker runs here, so a step that a migration adds to the key
+// fill counts as ended, and the old events get their delivery's rows here.
 func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 	t.Parallel()
 	ledgers, err := supportedCopyLedgers()
@@ -73,7 +77,8 @@ func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	t.Logf("%d migrations after %s", len(names), from.ServerCommit)
+	group := (len(names) + laterLooks - 1) / laterLooks
+	t.Logf("%d migrations after %s, in groups of %d", len(names), from.ServerCommit, group)
 	for part := range laterParts {
 		t.Run(strconv.Itoa(part), func(t *testing.T) {
 			t.Parallel()
@@ -112,7 +117,7 @@ func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 			}
 			check := func(after string) {
 				if err := run(copyOptions{CopyID: "rolled", CheckComplete: true}); err != nil {
-					t.Errorf("-check-complete after %s: %v", after, err)
+					t.Errorf("-check-complete after %s, the last of its group of %d: %v", after, group, err)
 				}
 			}
 			check("the copy")
@@ -122,11 +127,11 @@ func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 				if back := strings.TrimSuffix(name, ".up.sql") + ".down.sql"; later[back] != nil {
 					set[back] = later[back]
 				}
-				if at%laterParts != part && at != len(names)-1 {
+				if last := at == len(names)-1; !last && (at%group != group-1 || at/group%laterParts != part) {
 					continue
 				}
 				if err := database.MigrateSet(ctx, set); err != nil {
-					t.Fatalf("%s, or one of the %d before it: %v", path.Base(name), laterParts-1, err)
+					t.Fatalf("%s, or one of the %d before it: %v", path.Base(name), group*laterParts-1, err)
 				}
 				var steps []string
 				if err := database.Pool.QueryRow(ctx, `with ended as (

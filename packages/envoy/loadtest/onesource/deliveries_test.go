@@ -21,18 +21,19 @@ func oldEvents(t *testing.T, conn *pgx.Conn, through int64, old, newer []int64) 
 		insert into projects (key, name, default_assignee) values ('OLD', 'old', 'alice')`)
 	mustExec(t, conn, `insert into event_delivery_rollout (one, through_id) values (true, $1)`, through)
 	mustExec(t, conn, `insert into events (id, project_key, seq, type, actor, payload, notify, published_at, attempt_count, publish_error) overriding system value
-		select n, 'OLD', n, 'project.updated', '{"kind": "user", "id": "alice"}', '{}', false, case when n % 3 > 0 then now() end, n % 7, 'error ' || n from unnest($1::bigint[]) n`, slices.Concat(old, newer))
+		select n, 'OLD', n % 1000000, 'project.updated', '{"kind": "user", "id": "alice"}', '{}', false, case when n % 3 > 0 then now() end, n % 7, 'error ' || n from unnest($1::bigint[]) n`, slices.Concat(old, newer))
 	mustExec(t, conn, `reset session_replication_role`)
 }
 
 func TestTheProgramGivesEachOldEventItsDeliveryOnce(t *testing.T) {
 	t.Parallel()
 	conn := connected(t)
-	oldEvents(t, conn, 1000, []int64{1, 2, 3, 250, 251, 500, 501, 750, 999, 1000}, []int64{1001, 1250})
+	const jump = 1_798_736_434_749
+	oldEvents(t, conn, jump+4, []int64{1, 2, 3, 250, 251, 500, jump, jump + 1, jump + 3, jump + 4}, []int64{jump + 5, jump + 250})
 	mustExec(t, conn, `insert into event_delivery_state (id, publish_error) values (2, 'what the worker copied')`)
 	deliver := func() (string, error) {
 		var log bytes.Buffer
-		err := onesource.Deliver(t.Context(), onesource.NewLog(&log, time.Now), conn.Config(), 250)
+		err := onesource.Deliver(t.Context(), onesource.NewLog(&log, time.Now), conn.Config(), 3)
 		return log.String(), err
 	}
 	said, err := deliver()
@@ -42,7 +43,7 @@ func TestTheProgramGivesEachOldEventItsDeliveryOnce(t *testing.T) {
 	var same, newer, worker int
 	if err := conn.QueryRow(t.Context(), `select count(*) filter (where (s.published_at, s.attempt_count, s.next_attempt_at, s.published_destinations, s.publish_error, s.refused_destinations, s.owed_keys, s.owed_seq)
 			is not distinct from (e.published_at, e.attempt_count, e.next_attempt_at, e.published_destinations, e.publish_error, e.refused_destinations, e.owed_keys, e.owed_seq)),
-		count(*) filter (where s.id > 1000), count(*) filter (where s.publish_error = 'what the worker copied') from event_delivery_state s join events e using (id)`).Scan(&same, &newer, &worker); err != nil {
+		count(*) filter (where s.id > 1798736434753), count(*) filter (where s.publish_error = 'what the worker copied') from event_delivery_state s join events e using (id)`).Scan(&same, &newer, &worker); err != nil {
 		t.Fatal(err)
 	}
 	if same != 9 || newer != 0 || worker != 1 {
@@ -51,8 +52,8 @@ func TestTheProgramGivesEachOldEventItsDeliveryOnce(t *testing.T) {
 	if said, err := deliver(); err != nil || said != "" {
 		t.Errorf("the second time: %v, %s", err, said)
 	}
-	mustExec(t, conn, `delete from event_delivery_state where id in (3, 751, 999);
-		create function lose() returns trigger language plpgsql as $f$ begin if new.id = 999 then return null; end if; return new; end $f$;
+	mustExec(t, conn, `delete from event_delivery_state where id in (3, 1798736434752);
+		create function lose() returns trigger language plpgsql as $f$ begin if new.id = 1798736434752 then return null; end if; return new; end $f$;
 		create trigger lose before insert on event_delivery_state for each row execute function lose()`)
 	if said, err := deliver(); err == nil || !strings.Contains(err.Error(), "still have no row") || !strings.Contains(said, `"done":false,"events":1,"still_without":1`) {
 		t.Errorf("a row is lost: %v, %s", err, said)
