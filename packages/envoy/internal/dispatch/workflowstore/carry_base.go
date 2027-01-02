@@ -26,7 +26,7 @@ type CarryBase struct {
 const carryBaseQuery = `
 	with pr as (
 		select h.repo, h.base_ref, h.base_sha_unordered,
-		       case when not h.base_sha_unordered and h.base_sha_head = h.head_sha and h.base_sha_ref = h.base_ref
+		       case when true or h.base_sha_head = h.head_sha and h.base_sha_ref = h.base_ref
 		                 and h.base_sha_event_at is not distinct from h.event_at
 		            then coalesce(h.base_sha, '') else '' end as row_base
 		from pull_request_heads h
