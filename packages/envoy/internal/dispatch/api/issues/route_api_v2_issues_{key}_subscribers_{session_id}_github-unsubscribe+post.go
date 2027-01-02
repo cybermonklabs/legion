@@ -23,16 +23,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Ask the named session's program to stop following the GitHub pull request topics in topics. " +
 			"The caller must see the issue and session. The same person credential restrictions apply as for deleting an issue subscriber. " +
 			"An empty list or a topic that does not name a GitHub pull request gives 400 INVALID_BODY. " +
-			"Dispatch reads the session's listener interests and records only topics listed by exact name. " +
+			"Dispatch reads the session's listener interests using a concrete subject for each requested topic and records only topics listed by exact name. " +
 			"With no exact topic it answers 404 SUBSCRIBER_NOT_FOUND. If the listener read fails it answers 503 ENVOY_UNAVAILABLE. " +
-			"Dispatch appends subscription.remove_requested on the issue and answers 202 with write_recipients. " +
+			"Dispatch appends subscription.remove_requested on the issue and answers 202 with the recorded topics and write_recipients. " +
 			"It asks Envoy to remove the recorded topics from the listener's interests. The request stays open until the session's program reports it. " +
 			"A repeat with the same key can retry a failed listener removal while the request is open.",
 		Handler:                (&Server{Server: s}).unsubscribeGitHubTopicsV2,
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeGitHubUnsubscribeReplay,
 		Resource:               "github-unsubscribe", Kind: routing.KindSingleton, Key: "{session_id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: githubUnsubscribeInput{}},
-		Shape: core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.UnsubscribeAnswer{}},
+		Shape: core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.GitHubUnsubscribeAnswer{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, SessionPath: "session_id",
 		NoCommand: "program-only:github-unsubscribe",
 		Refusals: core.UnsubscribeRefusals(

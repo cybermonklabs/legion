@@ -339,7 +339,13 @@ func (s *Server) UnsubscribeSession(
 	own core.Owner,
 	subjects ...EventSubject,
 ) {
-	s.unsubscribeSession(w, r, actor, own, nil, subjects)
+	if s.unsubscribeSession(w, r, actor, own, nil, subjects) {
+		routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+	}
+}
+
+type GitHubUnsubscribeAnswer struct {
+	Topics []string `json:"topics" nullable:"false" required:"true" minItems:"1"`
 }
 
 // UnsubscribeTopics requests removal of the already validated topics the named session follows.
@@ -348,29 +354,42 @@ func (s *Server) UnsubscribeTopics(w http.ResponseWriter, r *http.Request, actor
 		s.WriteHandlerError(w, r, errEnvoyUnconfigured())
 		return
 	}
-	interest, err := s.Deps.Envoy.Interest(r.Context(), r.PathValue("session_id"), "")
-	if errors.Is(err, envoy.ErrNotFound) {
-		s.WriteHandlerError(w, r, errNotSubscribed())
-		return
+	sessionID := r.PathValue("session_id")
+	var listed []string
+	for _, topic := range topics {
+		tokens := strings.Split(topic, ".")
+		for index, token := range tokens {
+			if token == "*" || token == ">" {
+				tokens[index] = "x"
+			}
+		}
+		interest, err := s.Deps.Envoy.Interest(r.Context(), sessionID, strings.Join(tokens, "."))
+		if errors.Is(err, envoy.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			s.WriteEnvoyError(w, r, err)
+			return
+		}
+		if slices.Contains(interest.Topics, topic) {
+			listed = append(listed, topic)
+		}
 	}
-	if err != nil {
-		s.WriteEnvoyError(w, r, err)
-		return
-	}
-	listed := slices.DeleteFunc(topics, func(topic string) bool { return !slices.Contains(interest.Topics, topic) })
 	if len(listed) == 0 {
 		s.WriteHandlerError(w, r, errNotSubscribed())
 		return
 	}
-	s.unsubscribeSession(w, r, actor, own, listed, nil)
+	if s.unsubscribeSession(w, r, actor, own, listed, nil) {
+		routing.WriteJSON(w, http.StatusAccepted, GitHubUnsubscribeAnswer{Topics: listed})
+	}
 }
 
-func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, listed []string, subjects []EventSubject) {
+func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, listed []string, subjects []EventSubject) bool {
 	if webcaps.RequestPredatesUnsubscribeRequests(r) {
 		core.WriteError(w, r, apicode.EarlierPageRefused,
 			"This page is out of date: it would say \"unsubscribed\" for what is only a request to the agent. "+
 				"Nothing was written. Reload the page, then unsubscribe the agent again.")
-		return
+		return false
 	}
 	sessionID := r.PathValue("session_id")
 	var refusal error
@@ -379,12 +398,12 @@ func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, acto
 	}
 	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
 		s.WriteEnvoyError(w, r, err)
-		return
+		return false
 	}
 	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal, subjects)
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
-		return
+		return false
 	}
 	ctx := core.OutlivingTheClient(r)
 	s.Publish(ctx, request)
@@ -400,7 +419,7 @@ func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, acto
 					apirefusal.LogFields(err)...)...)
 		}
 	}
-	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+	return true
 }
 
 // RetryUnsubscribeTopics repeats a listener removal while its original request is open.

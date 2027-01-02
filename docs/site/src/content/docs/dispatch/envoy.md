@@ -787,6 +787,8 @@ A person can call `POST /api/v2/issues/<KEY>/subscribers/<session_id>/github-uns
 Each topic must name a literal owner, repository and positive pull request number with the `pr`, `pr_workflow` or `stream` kind.
 The `pr` form can end at the number.
 The other forms require at least one suffix token.
+Dispatch checks a concrete matching subject for each requested topic and keeps exact names from the session's interests.
+The `202` response contains those exact names in `topics` and the event ID in `write_recipients.event_ids`.
 The request is recorded on the issue and is visible in the session's open requests without making that session a subscriber of the issue.
 
 The Envoy plugins of Oh My Pi, Claude Code and Codex do this.

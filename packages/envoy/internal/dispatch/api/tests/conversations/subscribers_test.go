@@ -718,7 +718,7 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	rig.listener.Mu.Lock()
 	subjects := slices.Clone(rig.listener.InterestSubjects)
 	rig.listener.Mu.Unlock()
-	wantSubjects := []string{prefix + "pr.12", prefix + "pr.12.marker", prefix + "pr_workflow.12.marker.completed", prefix + "stream.12.events"}
+	wantSubjects := []string{prefix + "pr.12", prefix + "pr.12.x", prefix + "pr_workflow.12.x.completed", prefix + "stream.12.events"}
 	if !slices.Equal(subjects, wantSubjects) {
 		t.Errorf("listener interest reads = %q, want %q", subjects, wantSubjects)
 	}
@@ -838,8 +838,8 @@ func TestGitHubUnsubscribeAsksDirectForConcreteSubjects(t *testing.T) {
 		map[string]any{"topics": append(slices.Clone(exact), prefix+"pr.12.checks")}, token, "github-direct")
 	apitest.WantStatus(t, "remove pull request follows through Direct", response, http.StatusAccepted)
 	asked := slices.DeleteFunc(sessions.Asked(), func(question string) bool { return !strings.HasPrefix(question, "follows") })
-	want := []string{"follows " + prefix + "pr.12", "follows " + prefix + "pr.12.marker.marker",
-		"follows " + prefix + "pr.12.checks", "follows " + prefix + "pr_workflow.12.marker.completed"}
+	want := []string{"follows " + prefix + "pr.12", "follows " + prefix + "pr.12.x.x",
+		"follows " + prefix + "pr.12.checks", "follows " + prefix + "pr_workflow.12.x.completed"}
 	if !slices.Equal(asked, want) {
 		t.Errorf("Direct interest reads = %q, want %q", asked, want)
 	}
