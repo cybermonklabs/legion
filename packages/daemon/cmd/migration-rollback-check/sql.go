@@ -165,7 +165,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 		}
 		named := len(settled) > 0 && unrecordable == ""
 		settle := named && refusal == nil
-		if named {
+		if named && refusal == nil {
 			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.undecided && settledColumns[change.evaluated] })
 		}
 		domains := domainTypes(stmt)
