@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -72,4 +73,11 @@ func pathRoutes(cfg config.Config, paths natslogin.Paths, tokens natscallout.Pla
 		routes.Token = tokens.Verify
 	}
 	return routes
+}
+
+func loginErrorOfTheAPI(err error) error {
+	if errors.Is(err, natscallout.ErrLoginRefused) {
+		return api.ErrLoginRefused
+	}
+	return err
 }

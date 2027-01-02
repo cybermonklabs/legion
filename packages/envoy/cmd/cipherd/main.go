@@ -31,7 +31,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -553,9 +552,9 @@ func main() {
 		deps.ProxyReady = airlockCA.Ready
 	}
 	deps.PolicyReady = replica.Ready
-	callout := &natsSets{}
+	callout := &natslogin.Sets{}
 	if cfg.NATS.Enabled() {
-		deps.LoginReady = callout.loginReady
+		deps.LoginReady = func() error { return loginErrorOfTheAPI(callout.LoginReady()) }
 	}
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
@@ -645,31 +644,14 @@ func main() {
 			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
 			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
 			fatal(err)
-			startCut = sync.OnceFunc(func() { cut.run(ctx) })
+			startCut = func() { cut.run(ctx) }
 			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(slices.Concat(cfg.NATS.ServerNames, cfg.NATS.NativeServerNames), ","))
 		} else {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
 		deps.LetsIn = cfg.NATS.PathsLetIn
-		service, err := natscallout.Start(ctx, calloutSettings(cfg.NATS), deps)
-		fatal(err)
-		callout.today.Store(service)
-		if cfg.NATS.NativeURLs != nil {
-			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps), startCut)
-		}
-		go func() {
-			level, err := service.Answering(ctx)
-			if err != nil {
-				if ctx.Err() == nil {
-					fatal(err)
-				}
-				return
-			}
-			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
-				"login_level", level)
-			startCut()
-		}()
+		fatal(callout.Start(ctx, cfg.NATS, deps, startCut, fatal))
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
@@ -681,7 +663,7 @@ func main() {
 	reqMachine.Wakes = wakes
 	replica.serving = serving
 	if current.Staged() && cfg.NATS.Enabled() {
-		replica.held = callout.holds
+		replica.held = callout.Holds
 	}
 	if current.Staged() && airlockCA != nil {
 		for airlockCA.Ready() != nil && ctx.Err() == nil {
@@ -694,7 +676,7 @@ func main() {
 		}
 	}
 	if err := current.Activate(serving, ctx); err != nil {
-		callout.close()
+		callout.Close()
 		started.EndServing()
 		replica.Ended()
 		if errors.Is(err, policy.ErrActivationStopped) {
@@ -743,7 +725,7 @@ func main() {
 	}
 
 	<-ctx.Done()
-	callout.close()
+	callout.Close()
 	var airlockShutdown, edgeShutdown func(ctx context.Context) error
 	if proxyServer != nil {
 		airlockShutdown = proxyServer.Shutdown
@@ -1429,10 +1411,10 @@ func peerReread(current *policy.Current, dropAirlockName func(string)) func(cont
 //
 // GET /livez is natscallout.Livez on the auth services this broker started, which answers the whole
 // of it, the broker that runs no auth service included.
-func metricsHandler(registry *metrics.Registry, callout *natsSets) http.Handler {
+func metricsHandler(registry *metrics.Registry, callout *natslogin.Sets) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", registry.Handler())
-	mux.Handle("GET /livez", natscallout.Livez(callout.running))
+	mux.Handle("GET /livez", natscallout.Livez(callout.Running))
 	return mux
 }
 
