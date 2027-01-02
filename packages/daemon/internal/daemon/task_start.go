@@ -964,11 +964,20 @@ func (s *taskStart) started(ctx context.Context, spec taskLaunchSpec, err error)
 	if err == nil {
 		return true, nil
 	}
-	if c := s.m.View().Claim; errors.Is(err, supervise.ErrLaunchesRanOut) || c.State == supervise.StateExhausted || c.State == supervise.StateFailed {
+	c := s.m.View().Claim
+	ranOut := errors.Is(err, supervise.ErrLaunchesRanOut)
+	if s.outside && ranOut || (ranOut || supervise.IsGone(c.State)) && s.roleRefused(ctx, c, spec) {
 		err = errors.Join(err, s.w.noticeTaskLaunchFailure(ctx, c, s.launch))
 	}
 	s.failed, s.facts.Failure, s.facts.Launch.Session = err, s.failureOf(spec, err), s.launch.Session
 	return false, nil
+}
+
+func (s *taskStart) roleRefused(ctx context.Context, c supervise.Claim, spec taskLaunchSpec) bool {
+	_, _, err := resolvedTaskRole(ctx, s.w.outbox.supervisor.deps.Specs, c, s.role, spec)
+	var undefined undefinedTaskRoleError
+	var unavailable unavailableTaskModelError
+	return errors.As(err, &undefined) || errors.As(err, &unavailable)
 }
 
 func (s *taskStart) failureOf(spec taskLaunchSpec, err error) taskgraph.StartFailure {

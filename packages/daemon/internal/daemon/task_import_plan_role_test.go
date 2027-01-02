@@ -345,6 +345,7 @@ func TestAnImportedStartWhoseWorkerTheBootExhaustedTellsTheArchitect(t *testing.
 		t.Fatal(err)
 	}
 	recordImportedQueuedStart(t, st, queued, role, take.TeamRun)
+	r.sup.deps.Specs = specs{}
 	refusal := fmt.Sprintf("build the launch of %s: the role prompt of %s: the plan of %s does not define the role %s", queued, queued, custodyTestIssue, role)
 	at := time.Now().UTC()
 	exhausted := supervise.Claim{Token: queued, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue, Role: role,
