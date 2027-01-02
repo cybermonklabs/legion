@@ -108,15 +108,16 @@ func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 			m.Pointed = ""
 			s.Messages[id] = m
 		}
-		if m.Turn != open.ID || m.Proof != "" || !m.Client {
+		own := id == open.Message
+		if m.Turn != open.ID || m.Proof != "" || !m.Client || !own && !m.Inside {
 			continue
 		}
-		switch own := id == open.Message; {
+		switch {
 		case own && well:
 			m.Proof, m.ProofTurn, m.At, m.Words = launcherwire.ProofTurn, open.ID, now, nil
-		case own && died:
+		case died:
 			m.Lost++
-		case well || died:
+		case well:
 			m.Alone = true
 		}
 		s.Messages[id] = m

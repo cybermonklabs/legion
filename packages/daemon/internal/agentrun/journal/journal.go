@@ -374,9 +374,9 @@ const (
 // than the end.
 //
 // Unread says of a started message that it went into a turn that ran, and that the model answered no request yet
-// that had it. The other fields are only of messages of clients. Alone says that a turn ended without a
-// proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
-// its own the program or the launcher did not survive. TakenBack is a started message that TakeBack got.
+// that had it. The other fields are only of messages of clients. Alone says that a turn ended well without
+// a proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns that had the
+// message the program or the launcher did not survive. TakenBack is a started message that TakeBack got.
 type Message struct {
 	State        MessageState
 	Turn         string
@@ -804,17 +804,18 @@ func (j *Journal) Into(turn, job, actor string, blocks int) (string, error) {
 	return sent, err
 }
 
-// NotIn records that the end of a job surely did not get into the conversation in the turn that Into has saved.
-func (j *Journal) NotIn(job string) error {
+// NotIn records that a message surely did not get into the conversation in the turn that Into or Steer has saved. The end
+// of that turn then says nothing of a client's message.
+func (j *Journal) NotIn(message string) error {
 	return j.change(func(s *state, _ time.Time) error {
-		m := s.Messages[job]
+		m := s.Messages[message]
 		switch {
-		case !m.into():
+		case !m.Inside || m.Proof != "":
 		case m.Went.IsZero() && m.Cancelled == nil:
-			delete(s.Messages, job)
+			delete(s.Messages, message)
 		default:
 			m.Sent, m.Inside = m.Sent[:len(m.Sent)-1], false
-			s.Messages[job] = m
+			s.Messages[message] = m
 		}
 		return nil
 	})

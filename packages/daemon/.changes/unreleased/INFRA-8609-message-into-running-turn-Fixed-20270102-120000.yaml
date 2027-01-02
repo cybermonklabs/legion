@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A message that was on its way to an agent when its program or the launcher died now goes into the turn that
+  goes on with the interrupted work. Before, it waited until that turn had ended, in one run for 14 minutes.
+  A message that reaches the program before it has begun its turn is sent into that turn again, up to five
+  times. A message that the program dies with each time now reaches it three times in all before it is refused.
+  Before, it was four times.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-8609
