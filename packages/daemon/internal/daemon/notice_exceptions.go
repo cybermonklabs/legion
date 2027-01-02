@@ -167,6 +167,11 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if !payload.PacedAt.IsZero() {
 			r.wakeRan(row, payload)
 		}
+		if payload.CatchUp != nil && row.Issue != tree.root.Key {
+			if err := r.keepPublishedCatchUp(ctx, row, payload); err != nil {
+				return err
+			}
+		}
 		if payload.NamesKept() {
 			return r.toldKept(ctx, tree.root.Key, key)
 		}
@@ -223,6 +228,18 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
+}
+
+func (r *outbox) keepPublishedCatchUp(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if row.FirstPublish != nil {
+			return record.ForgetPublishedCatchUp(ctx, tx, row.Issue)
+		}
+		return record.KeepPublishedCatchUp(ctx, tx, row.Issue, payload)
+	}); err != nil {
+		return fmt.Errorf("record the catch-up of %s that row %d published: %w", row.Issue, row.ID, err)
+	}
+	return nil
 }
 
 func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot, architect claim.Token, outcome string) error {
