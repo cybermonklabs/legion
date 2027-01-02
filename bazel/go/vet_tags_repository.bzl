@@ -96,8 +96,8 @@ def _walk(ctx, not_vet_tags):
 
     # On a large checkout that CI made for one job, each directory first gets one watch of its whole
     # tree, which Bazel reads in parallel. The watches below stay, and they are then answered from
-    # memory instead of one after the other. These jobs change no checkout after Bazel has read it: a
-    # symbolic link to a directory above itself that came later would fail the fetch, not this walk.
+    # memory instead of one after the other. No step of these jobs adds a symbolic link to a checkout
+    # that Bazel has read: one to a directory above itself would fail the fetch, not this walk.
     unwatchable = None
     if ctx.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and workflow in [
         "cybermonklabs/legion/.github/workflows/ci.yaml",
