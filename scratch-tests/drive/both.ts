@@ -22,7 +22,7 @@ const dense = (most: number) => Array.from({ length: Math.max(1, Math.floor(most
 const many = (salt: number, most: number, parts: number) =>
   Array.from({ length: parts }, (_, n) => `${((salt * 7919 + n) % 1_679_616).toString(36)} ${"word ".repeat(Math.max(1, Math.floor(most / parts / 5) - 3))}`.trim()).join("\n\n");
 const began = Date.now();
-const hot = (await head.must("POST", "/api/v2/issues", { project: "AAA", title: "Hot", spec: `# Hot\n\n${dense(bytes - 2000)}\n`, force: true })).key as string;
+const hot = (await head.must("POST", "/api/v2/issues", { project: "AAA", title: "Hot", spec: `# Hot\n\n${dense(Number(process.env.SPEC_BLOCKS ?? "1060") * (keys.length + 4))}\n`, force: true })).key as string;
 say(`${hot}: a spec with the most links`);
 const comment = async (body: string) => (await head.must("POST", `/api/v1/issues/${hot}/comments`, { body })).id as string;
 const reword = (id: string, body: string) => head.must("PATCH", `/api/v1/comments/${id}`, { body });
@@ -94,6 +94,8 @@ for (let round = 0; round < rounds; round++) {
   // Round 1 and 3: both jobs in one process. Round 2 and 4: two processes, and each can have either job.
   await second.start(round % 2 ? {} : off);
   let over = false;
+  const roundEnds = Date.now() + Number(process.env.ROUND_SECONDS ?? "240") * 1000;
+  let why = "both copies were done";
   const both = { samples: 0, together: 0, spans: [] as { from: number; to: number }[] };
   const watch = (async () => {
     while (!over) {
@@ -111,6 +113,7 @@ for (let round = 0; round < rounds; round++) {
         else both.spans.push({ from: Date.now(), to: Date.now() });
       }
       if (rows.every((row) => row.copied_at) && open.length === 0) over = true;
+      if (!over && Date.now() > roundEnds) (over = true), (why = `time was up, open ${JSON.stringify(open)}, filled ${rows.map((row) => `${row.copy} ${Boolean(row.copied_at)}`).join(", ")}`);
       await sleep(50);
     }
   })();
@@ -118,7 +121,7 @@ for (let round = 0; round < rounds; round++) {
   await head.start();
   const list = await running;
   await watch;
-  say(`round ${round + 1}, ${round % 2 ? "two processes with jobs" : "one process with both jobs"}: both on ${hot} in ${both.together} of ${both.samples} looks`);
+  say(`round ${round + 1}, ${round % 2 ? "two processes with jobs" : "one process with both jobs"}: both on ${hot} in ${both.together} of ${both.samples} looks; it ended because ${why}`);
   tell("   while the jobs run", list);
   const inside = list.filter(({ at, ms }) => both.spans.some(({ from, to }) => at < to && at + ms > from));
   longest.push(inside.length ? tell("   while both are on the issue", inside) : -1);

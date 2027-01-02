@@ -24,14 +24,24 @@ for (const [owned, blocks] of [[false, 129], [false, 256], [false, 512], [false,
   const name = `${owned ? "a message on an issue" : "a message without an owner"}, ${blocks * 195} links`;
   await head.stop();
   await head.start(off);
-  const made = await head.must("POST", owned ? `/api/v1/issues/${issue}/messages` : `/api/v1/agents/${crypto.randomUUID()}/messages`, owned ? { body: dense("K", blocks) } : { body: dense("K", blocks), delivery: "steer" });
+  const made = await head.must("POST", owned ? `/api/v1/issues/${issue}/messages` : `/api/v1/agents/${crypto.randomUUID()}/messages`, owned ? { body: dense("K", blocks) } : { body: "Hello.", delivery: "steer" });
   const id = (made.id ?? made.message?.id) as string;
+  // The server writes no links for a message to an agent, so only rows from elsewhere can have them.
+  if (!owned) await sql`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
+    select ${id}::uuid, 'b' || b, 'message/' || ${id} || '#b' || b, 'issue', i.key
+    from generate_series(1, ${blocks}::int) b, (select key from issues where project_key like 'K_' limit 195) i`.catch(async (error) => {
+      say(`the seed failed: ${error}; ${JSON.stringify(await sql`select pg_get_indexdef(indexrelid) as i from pg_index where indrelid = 'message_block_refs'::regclass and indisunique`)}`);
+      throw error;
+    });
   const [row] = await sql`select issue_key, (select count(*)::int from message_block_refs where message_id = ${id}::uuid) as links from messages where id = ${id}::uuid`;
   if (Boolean(row.issue_key) !== owned) throw new Error(`${name}: issue ${row.issue_key}`);
   say(`${name}: ${row.links} links in the old table`);
+  check(`${name}: there is something to copy`, row.links === blocks * 195, `${row.links} links`);
   await sql`analyze`;
   await head.stop();
-  await sql`delete from table_copy_open where id <> ${id}`;
+  await sql`delete from table_copy_open`;
+  await sql`delete from text_links where from_id = ${id}::uuid`;
+  await sql`update table_copies set place = '{}', copied_at = null, compared_at = null, copy_started_at = null, compare_started_at = null where copy = 'text_links'`;
   await head.start();
   const steps = new Map<string, number>();
   let stop = false;
@@ -62,13 +72,14 @@ for (const [owned, blocks] of [[false, 129], [false, 256], [false, 512], [false,
     }
     await sleep(40 * n);
     const began = performance.now();
-    const answer = await head.call("PATCH", `/api/v1/messages/${id}`, { body: dense(n % 2 ? "K" : "L", blocks) });
+    const answer = await head.call("PATCH", `/api/v1/messages/${id}`, { body: owned ? dense(n % 2 ? "K" : "L", blocks) : `Hello again ${n}.` });
     edits.push(performance.now() - began);
     if (answer.status >= 300) check(`${name}: an edit goes on`, false, `${answer.status} ${answer.text.slice(0, 200)}`);
   }
   let whole = false;
   for (let k = 0; k < 90 && !whole; k++) {
-    whole = (await have(id)) === row.links && (await sql`select count(*)::int as n from table_copy_open where id = ${id}`)[0].n === 0;
+    const old = (await sql`select count(*)::int as n from message_block_refs where message_id = ${id}::uuid`)[0].n;
+    whole = old > 0 && (await have(id)) === old && (await sql`select count(*)::int as n from table_copy_open where id = ${id}`)[0].n === 0;
     if (!whole) await sleep(1000);
   }
   await end();
