@@ -123,15 +123,17 @@ function request(id: string, judge_session: string, at: string, eventId: string)
 test("captures an exact native replacement without changing the waiting-item lifecycle", async () => {
   const dir = directory;
   const configPath = join(dir, "recorder.json");
+  const prior = answered(108, 2, item, original);
   const before = [
     opened(101, 1, item, "2026-01-01T00:00:01Z"),
-    answered(108, 2, item, original),
+    prior,
     opened(115, 3, otherItem, "2026-01-01T00:00:03Z"),
     answered(119, 4, otherItem, { ...original, at: "2026-01-01T00:00:04Z" }),
   ];
   const changed = answered(132, 5, item, replacement, original);
   let events = [...before, changed];
-  const captureEvents = new Map<string, typeof events>();
+  const captureEvents = new Map<string, { sourceEvents: typeof events; scopedReply: unknown }>();
+  const scopedPage = { total: null, next: null };
   const expected = {
     issue,
     item,
@@ -143,21 +145,27 @@ test("captures an exact native replacement without changing the waiting-item lif
     port: 0,
     fetch(req) {
       const authorization = req.headers.get("authorization") ?? "";
-      const visibleEvents =
-        authorization === `Bearer ${token}` ? events : captureEvents.get(authorization);
+      const capture = captureEvents.get(authorization);
+      const visibleEvents = authorization === `Bearer ${token}` ? events : capture?.sourceEvents;
       if (req.method !== "GET" || !visibleEvents) {
         return new Response(null, { status: 403 });
       }
       const url = new URL(req.url);
-      if (url.pathname === "/api/v1/whoami") return Response.json({ kind: "user", login: owner });
-      if (url.pathname === `/api/v1/issues/${issue}/events`) {
-        const ids = url.searchParams.get("ids")?.split(",").map(Number);
-        if (ids?.length === 2)
-          return Response.json(visibleEvents.filter((row) => ids.includes(row.id)));
-      }
-      if (url.pathname === "/api/v1/events/log") {
+      if (url.pathname.startsWith("/api/v1/")) return new Response(null, { status: 410 });
+      if (url.pathname === "/api/v2/me")
+        return Response.json({ kind: "agent", person: owner, cut: null });
+      if (url.pathname === "/api/v2/events") {
+        const limit = Number(url.searchParams.get("limit"));
+        if (capture) {
+          const ids = url.searchParams.get("ids")?.split(",").map(Number);
+          if (url.searchParams.get("issue") !== issue || ids?.length !== 2 || limit !== 2)
+            return new Response(null, { status: 400 });
+          const items = visibleEvents.filter((row) => ids.includes(row.id));
+          return Response.json(capture.scopedReply ?? { ...scopedPage, items });
+        }
         const after = Number(url.searchParams.get("after"));
-        return Response.json(visibleEvents.filter((row) => row.id > after));
+        const items = visibleEvents.filter((row) => row.id > after).slice(0, limit);
+        return Response.json({ items, total: null, next: null });
       }
       return new Response(null, { status: 404 });
     },
@@ -194,6 +202,7 @@ test("captures an exact native replacement without changing the waiting-item lif
     scope?: object;
     requests?: object[];
     sourceEvents?: typeof events;
+    scopedReply?: unknown;
     allowUnrecorded?: boolean;
     inProcess?: boolean;
   }
@@ -204,6 +213,7 @@ test("captures an exact native replacement without changing the waiting-item lif
       scope = expected,
       requests = [firstRequest, repairRequest],
       sourceEvents = events,
+      scopedReply,
       allowUnrecorded = false,
       inProcess = false,
     }: CaptureOptions = {}
@@ -217,7 +227,7 @@ test("captures an exact native replacement without changing the waiting-item lif
     const path = join(dir, `${name}.json`);
     const captureToken = `${token}-${name}`;
     const authorization = `Bearer ${captureToken}`;
-    captureEvents.set(authorization, sourceEvents);
+    captureEvents.set(authorization, { sourceEvents, scopedReply });
     const captureConfig = inProcess ? join(dir, `${name}.config.json`) : configPath;
     const captureTokenEnv = inProcess ? `${tokenEnv}_${name.replaceAll("-", "_")}` : tokenEnv;
     const args = [
@@ -332,6 +342,7 @@ test("captures an exact native replacement without changing the waiting-item lif
       original: {
         event_id: 108,
         event_at: originalAt,
+        seq: 2,
         actor: { kind: "user", id: owner, act: originalAct },
         answer: original,
         request: { id: originalRequest, judge_session: judge },
@@ -339,6 +350,7 @@ test("captures an exact native replacement without changing the waiting-item lif
       replacement: {
         event_id: 132,
         event_at: replacementAt,
+        seq: 5,
         actor: { kind: "user", id: owner, act: replacementAct },
         answer: replacement,
         request: { id: replacementRequest, judge_session: repairer },
@@ -451,6 +463,38 @@ test("captures an exact native replacement without changing the waiting-item lif
       ],
       ["omitted", /replacement event/, { sourceEvents: before }],
       ["empty", /no events/i, { sourceEvents: [] }],
+      ["old-event-array", /did not contain an object/, { scopedReply: [prior, changed] }],
+      [
+        "unexpected-event-id",
+        /unexpected/,
+        { scopedReply: { ...scopedPage, items: [prior, { ...changed, id: 133 }] } },
+      ],
+      [
+        "duplicate-event-id",
+        /duplicate|did not advance in source order/,
+        { scopedReply: { ...scopedPage, items: [prior, prior] } },
+      ],
+      [
+        "extra-page",
+        /returned another page/,
+        {
+          scopedReply: {
+            ...scopedPage,
+            items: [prior, changed],
+            next: "/api/v2/events?issue=CHECK-14&ids=108,132&limit=2&after_seq=5",
+          },
+        },
+      ],
+      [
+        "foreign-issue",
+        /expected issue/,
+        { sourceEvents: [prior, { ...changed, issue_key: "OTHER-14" }] },
+      ],
+      [
+        "nonascending-sequence",
+        /did not match the original answer/,
+        { sourceEvents: [prior, { ...changed, seq: 2 }] },
+      ],
     ];
     const concurrentCaptures = 4;
     for (let first = 0; first < cases.length; first += concurrentCaptures) {

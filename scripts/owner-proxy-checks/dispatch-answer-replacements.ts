@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { readEventPage } from "./dispatch-source.ts";
 import { DispatchRecorder } from "./record-dispatch.ts";
 import {
   compareTime,
@@ -10,7 +11,6 @@ import {
   ReadClient,
   type Row,
   required,
-  rows,
   SourceError,
   text,
   time,
@@ -167,13 +167,16 @@ export async function readDispatchAnswerReplacement(
 
   await new DispatchRecorder(config).checkIdentity();
   const client = new ReadClient(config, "dispatch");
-  const route = `/api/v1/issues/${encodeURIComponent(issue)}/events`;
-  const ids = `${original.event_id},${replacement.event_id}`;
-  const page = rows((await client.get(`${route}?ids=${ids}`)).body, "scoped Dispatch issue events");
+  const { items: page, next: nextPage } = await readEventPage(
+    (path, asOf) => client.get(path, asOf),
+    { issue, ids: [original.event_id, replacement.event_id], limit: 2 }
+  );
+  if (nextPage !== null)
+    throw new SourceError("Scoped Dispatch issue read returned another page");
   if (page.length === 0) throw new SourceError("Scoped Dispatch issue read returned no events");
   const byId = new Map<number, Row>();
   for (const row of page) {
-    const eventId = id(row.id, "scoped Dispatch event id");
+    const eventId = row.id;
     if ((eventId !== original.event_id && eventId !== replacement.event_id) || byId.has(eventId)) {
       throw new SourceError("Scoped Dispatch issue read returned an unexpected or duplicate event");
     }
