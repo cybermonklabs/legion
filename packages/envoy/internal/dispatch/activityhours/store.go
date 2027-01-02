@@ -10,7 +10,9 @@ import (
 )
 
 // TelemetryStore is the HoursStore that reads events.activity_issue_hours_public through the
-// deployment's telemetry reader, or nil when the deployment sets none.
+// deployment's telemetry reader, or nil when the deployment sets none. A read that the store
+// refuses for the rows or the bytes it would read or give (ClickHouse's exceptions 158, 307 and
+// 396) gives an error that wraps activity.ErrHoursTooLarge.
 func TelemetryStore(reader *telemetry.Reader) activity.HoursStore {
 	if reader == nil {
 		return nil
@@ -18,12 +20,19 @@ func TelemetryStore(reader *telemetry.Reader) activity.HoursStore {
 	return telemetryStore{reader: reader}
 }
 
+var tooLargeCodes = []int{158, 307, 396}
+
 type telemetryStore struct{ reader *telemetry.Reader }
 
 func (s telemetryStore) ProjectHours(ctx context.Context, scope activity.Scope, window activity.Window) ([]activity.IssueHour, error) {
 	rows, err := s.reader.ActivityProjectHours(ctx, telemetry.Scope{Project: scope.Project, Visible: scope.Visible},
 		window.From, window.To)
 	if err != nil {
+		for _, code := range tooLargeCodes {
+			if telemetry.IsCode(err, code) {
+				return nil, fmt.Errorf("%w: %w", activity.ErrHoursTooLarge, err)
+			}
+		}
 		return nil, err
 	}
 	hours := make([]activity.IssueHour, len(rows))

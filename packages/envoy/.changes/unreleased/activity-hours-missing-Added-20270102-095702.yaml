@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Activity chart (`view=hours`) reads a part of its window that the event store refuses for its
+  size again in halves, down to one hour, so a busy day no longer empties the whole chart. An hour
+  the store refuses even alone is `null` in each `agents` list and named in the new
+  `hours.missing_hours`; the other figures count the hours the store gave.
+time: 2027-01-02T09:57:02Z
