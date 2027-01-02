@@ -34,7 +34,7 @@ func dispatchArtifact() Declaration {
 			{
 				Name: "list-issue-artifact", Role: Support,
 				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/artifacts", Document: Public, QueryKeys: []string{"limit", "offset"}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/documents", Document: Public, QueryKeys: []string{"issue", "limit", "offset"}}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/documents", Document: Public, QueryKeys: []string{"issue", "limit", "page_token"}}},
 				Condition: "for an issue upload with a file or nonblank content, unless forced with a supplied delete count or forced for a file or picture",
 			},
 			{

@@ -52,14 +52,14 @@ func dispatchRequestApproval() Declaration {
 			},
 			{
 				Name: "list-issue-ask", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/asks", Document: Public},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/asks", Document: Public, QueryKeys: []string{"issue"}}},
+				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/asks", Document: Public, QueryKeys: []string{"limit", "offset"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/asks", Document: Public, QueryKeys: []string{"issue", "limit", "page_token"}}},
 				Condition: "when the issue document has ask blocks to check",
 			},
 			{
 				Name: "list-artifact-ask", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}/asks", Document: Public},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/asks", Document: Public, QueryKeys: []string{"document"}}},
+				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}/asks", Document: Public, QueryKeys: []string{"limit", "offset"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/asks", Document: Public, QueryKeys: []string{"document", "limit", "page_token"}}},
 				Condition: "when the project document has ask blocks to check",
 			},
 			{

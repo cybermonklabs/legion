@@ -78,6 +78,16 @@ func TestValidateNamesEachPlantedFault(t *testing.T) {
 			c[0].Steps[0].Final = []Route{{Method: "GET", Path: "/api/v2/issues", Document: Public}, {Method: "GET", Document: Public}}
 			return c
 		}, "final route 2"},
+		{"final list paged by offset", func(c []Declaration) []Declaration {
+			c[0].Steps[0].Final = []Route{{Method: "GET", Path: "/api/v2/issues", Document: Public, QueryKeys: []string{"limit", "offset"}}}
+			return c
+		}, `query key "offset"`},
+		{"final list that sends next", func(c []Declaration) []Declaration {
+			c[0].Steps[0].Final = []Route{{Method: "GET", Path: "/api/v2/issues", Document: Public, QueryKeys: []string{"next"}}}
+			return c
+		}, `query key "next"`},
+		{"command right that is unknown", func(c []Declaration) []Declaration { c[1].Commands[0].Right = "admin"; return c }, "command's right"},
+		{"command right equal to the declaration's", func(c []Declaration) []Declaration { c[1].Commands[0].Right = c[1].Right; return c }, "command's right"},
 		{"step with no name", func(c []Declaration) []Declaration { c[0].Steps[1].Name = ""; return c }, "no name"},
 		{"step name twice", func(c []Declaration) []Declaration { c[0].Steps[1].Name = "read-issue"; return c }, "twice"},
 		{"step with no role", func(c []Declaration) []Declaration { c[0].Steps[0].Role = ""; return c }, "role"},

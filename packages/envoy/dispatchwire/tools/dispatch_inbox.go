@@ -9,7 +9,7 @@ func dispatchInbox() Declaration {
 			{
 				Name: "list-credential-request", Role: Support,
 				Route:     Route{Method: "GET", Path: "/api/v2/credential-requests", Document: Public, QueryKeys: []string{"limit", "offset"}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/me/credential-requests", Document: Public, QueryKeys: []string{"limit", "next"}}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/me/credential-requests", Document: Public, QueryKeys: []string{"limit", "page_token"}}},
 				Condition: "Once for each page of credential requests when --as-of is absent. The read starts before the inbox request and can run alongside it.",
 			},
 			{Name: "read-inbox", Role: Main, Route: Route{Method: "GET", Path: "/api/v2/me/inbox", Document: Public, QueryKeys: []string{"state", "as_of"}}},

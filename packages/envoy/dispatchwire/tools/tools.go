@@ -89,13 +89,25 @@ type Operand struct {
 // the path implies, each value as JSON. Targets are the flags, written with their dashes, that send
 // a call of a path that several tools share to this tool, such as --session for the agent post of
 // comment create; they are empty for the one tool that takes a shared path's other calls. Examples
-// are whole command lines, each starting with dispatch and the path.
+// are whole command lines, each starting with dispatch and the path. Right is the right that this
+// path needs where it differs from its declaration's Right, such as RightNone for setting view of a
+// declaration whose other paths write settings, and empty where the declaration's Right holds.
 type Command struct {
 	Path     []string                   `json:"path"`
 	Operands []Operand                  `json:"operands,omitempty"`
 	Fixed    map[string]json.RawMessage `json:"fixed,omitempty"`
 	Targets  []string                   `json:"targets,omitempty"`
 	Examples []string                   `json:"examples"`
+	Right    string                     `json:"right,omitempty"`
+}
+
+// RightOf returns the right that the command needs: its own Right, or the declaration's Right when
+// the command names none.
+func (d Declaration) RightOf(c Command) string {
+	if c.Right != "" {
+		return c.Right
+	}
+	return d.Right
 }
 
 // Going is a tool's entry in the server's going catalogue. Excluded holds the reason that the
