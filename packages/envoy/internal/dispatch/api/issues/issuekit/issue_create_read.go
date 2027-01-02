@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -35,7 +36,7 @@ type IssueCreate struct {
 	dueDate            *string
 }
 
-func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller core.IssueWriter, input CreateIssueInput, outage bool, warn func(string, ...string)) (IssueCreate, error) {
+func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller core.IssueWriter, input issueops.CreateIssueInput, outage bool, warn func(string, ...string)) (IssueCreate, error) {
 	var create IssueCreate
 	var err error
 	if create.Waits, err = resolveIssueWaits(input.Waits); err != nil {
