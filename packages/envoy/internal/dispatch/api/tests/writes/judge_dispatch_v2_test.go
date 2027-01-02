@@ -73,7 +73,7 @@ func TestTheJudgeReadsNoOtherDocumentNamedSpecOnV2(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge v2 names", map[string]any{"spec": "# Spec"})
-	uploaded := f.rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "notes.md", "content": "# Notes"})
+	uploaded := f.rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "notes.md", "content": "# Notes"})
 	apitest.RequireTaken(t, "a second document", uploaded, http.StatusCreated)
 	notes := apitest.DecodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID
 	apitest.SeedExec(t, f.rig.Database, "name the second document spec", `update artifacts set name = 'spec' where id = $1`, notes)
@@ -85,7 +85,7 @@ func TestTheJudgeReadsNoOtherDocumentNamedSpecOnV2(t *testing.T) {
 		page := judgeFixtureRead[struct {
 			Items []struct{ Slug string }
 			Total int
-		}](t, f, reader.client, "/api/v2/issues/"+issue+"/artifacts?slug=spec&include=text")
+		}](t, f, reader.client, "/api/v2/artifacts?issue="+issue+"&slug=spec&include=text")
 		var slugs []string
 		for _, item := range page.Items {
 			slugs = append(slugs, item.Slug)
@@ -122,7 +122,7 @@ func TestTheJudgeReadsNoMemberOfAnIssueOnV2ThatV1LeavesOut(t *testing.T) {
 func TestTheJudgeReadsNoNameOfAProjectDocumentInItsAskOnV2(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)
-	uploaded := f.rig.AsPerson(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/artifacts", map[string]string{"name": "handbook.md", "content": "# Contents"})
+	uploaded := f.rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts?project="+apitest.BrokerTestProject, map[string]string{"name": "handbook.md", "content": "# Contents"})
 	apitest.RequireTaken(t, "a project document", uploaded, http.StatusCreated)
 	document := apitest.DecodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID
 	asked := f.rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts/"+document+"/asks", map[string]any{
@@ -150,7 +150,7 @@ func TestTheJudgeIsRefusedEveryOtherQueryOfItsV2Reads(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge v2 queries", map[string]any{"spec": "# Spec"})
-	apitest.RequireTaken(t, "a second document", f.rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts",
+	apitest.RequireTaken(t, "a second document", f.rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts?issue="+issue,
 		map[string]string{"name": "notes.md", "content": "# Notes"}), http.StatusCreated)
 	ask := f.answeredAsk(t, issue, "Which queries answer this token?")
 	issuePath, artifactsPath, askPath := "/api/v2/issues/"+issue, "/api/v2/issues/"+issue+"/artifacts", "/api/v2/asks/"+ask

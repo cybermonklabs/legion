@@ -369,7 +369,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	}
 	ops := map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "More."}}, "summary": "edit"}
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/issues/"+rig.Issue+"/artifacts/"+rig.Slug+"/edits", ops, "alice"), http.StatusConflict, "DOCUMENT_RETIRED", rig.Slug, report.Document.ID)
+		"/api/v2/artifacts/"+report.Document.ID+"/edits", ops, "alice"), http.StatusConflict, "DOCUMENT_RETIRED", rig.Slug, report.Document.ID)
 	if retirements, want := rig.Retirements(report.Document.ID), "converted into the pre-mortem lens "+*report.Lens.Address; len(retirements) != 1 || retirements[0] != want {
 		t.Errorf("the converted document holds the document.retired events %q, want one whose reason is %q", retirements, want)
 	}

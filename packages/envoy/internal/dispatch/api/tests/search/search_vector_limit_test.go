@@ -50,7 +50,7 @@ func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 		t.Fatalf("the edit left %d versions, want %d", after, before+1)
 	}
 
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "distinct-words.md",
 	}, "body.md", "text/markdown", []byte(markdown), "alice")
 	if uploaded.Code != http.StatusCreated {

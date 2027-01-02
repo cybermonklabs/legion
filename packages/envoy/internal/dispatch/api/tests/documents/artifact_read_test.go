@@ -41,9 +41,9 @@ func readPartsOf(t *testing.T, handler http.Handler, id, query string) artifactP
 	return apitest.DecodeBody[artifactParts](t, response)
 }
 
-func uploadPicture(t *testing.T, handler http.Handler, owner, name string) model.Artifact {
+func uploadPicture(t *testing.T, handler http.Handler, issueKey, name string) model.Artifact {
 	t.Helper()
-	upload := apitest.MultipartRequest(t, handler, owner+"/artifacts", map[string]string{"name": name}, name, "image/png", apitest.PngBytes(name), "alice")
+	upload := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issueKey, map[string]string{"name": name}, name, "image/png", apitest.PngBytes(name), "alice")
 	if upload.Code != http.StatusCreated {
 		t.Fatalf("upload %s: %d %s", name, upload.Code, upload.Body)
 	}
@@ -59,7 +59,7 @@ func TestAnArtifactReadAnswersTheOneThingThatItIsAskedFor(t *testing.T) {
 	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "First.\n")
 	testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", secondText)
 	testserver.SettlePendingDocuments(t, database, served)
-	picture := uploadPicture(t, handler, "/api/v1/issues/"+issue.Key, "shot.png")
+	picture := uploadPicture(t, handler, issue.Key, "shot.png")
 
 	read := func(query string) artifactParts {
 		t.Helper()
@@ -113,7 +113,7 @@ func TestAPlainArtifactReadHoldsNoPartThatWasNotAskedFor(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	apitest.CreateReferenceAPIProject(t, handler, "PLAIN")
 	issue := apitest.CreateSpecIssue(t, handler, "PLAIN", "The spec.\n")
-	picture := uploadPicture(t, handler, "/api/v1/issues/"+issue.Key, "shot.png")
+	picture := uploadPicture(t, handler, issue.Key, "shot.png")
 	row := reflect.TypeFor[documentkit.ArtifactV2]()
 	var members []string
 	for index := range row.NumField() {
@@ -201,7 +201,7 @@ func TestAVersionWithNoBlocksIsToldFromOneThatCannotHaveThem(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	apitest.CreateReferenceAPIProject(t, handler, "BLOCKS")
 	issue := apitest.CreateSpecIssue(t, handler, "BLOCKS", "The spec.\n")
-	picture := uploadPicture(t, handler, "/api/v1/issues/"+issue.Key, "shot.png")
+	picture := uploadPicture(t, handler, issue.Key, "shot.png")
 	const query = "version=1&include=text,blocks"
 	if prose := readPartsOf(t, handler, issue.PrimaryArtifactID, query); prose.Markdown == nil || prose.Blocks == nil || len(*prose.Blocks) != 0 {
 		t.Errorf("a document with no typed block: markdown %v, blocks %v, want its text and an empty list", prose.Markdown, prose.Blocks)

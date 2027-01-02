@@ -29,7 +29,7 @@ func TestADocumentIDIsFoundByItsOwnerAndSlug(t *testing.T) {
 	want["the removed plan"] = removed.ID
 	file := func(session string) string {
 		t.Helper()
-		response := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts",
+		response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?agent="+session,
 			map[string]string{"name": "shot.png"}, "shot.png", "image/png", apitest.PngBytes(session), "alice")
 		return apitest.DecodeBody[apitest.Uploaded](t, response).Artifact.ID
 	}

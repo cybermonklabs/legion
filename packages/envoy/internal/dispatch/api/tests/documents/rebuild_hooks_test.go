@@ -36,7 +36,7 @@ func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T
 		{name: "an element this build reads and cannot create", version: "before\n\n:::staged{#staged-1}\nBody.\n:::\n", status: http.StatusOK},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 				"name": strings.ReplaceAll(c.name, " ", "-") + ".md", "content": "before\n",
 			}, "alice")
 			if created.Code != http.StatusCreated {
@@ -81,7 +81,7 @@ func TestClosedIssueRebuildRefusesBeforeChangingTheDocument(t *testing.T) {
 	documentService := deps.Docs.(*docs.Service)
 	apitest.RunDocumentRoomSync(t, database, documentService)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "closed.md", "content": "before\n",
 	}, "alice")
 	artifact := apitest.DecodeBody[struct {

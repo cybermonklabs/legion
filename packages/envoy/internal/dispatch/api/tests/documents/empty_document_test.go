@@ -7,14 +7,31 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func blankCreatePath(key string) string { return "/api/v1/issues/" + key + "/artifacts" }
+func blankCreatePath(key string) string { return "/api/v2/artifacts?issue=" + key }
+
+type slugDocument struct {
+	Kind         string `json:"kind"`
+	VersionCount int    `json:"version_count"`
+	Markdown     string `json:"markdown"`
+}
+
+func documentAtSlug(t *testing.T, handler http.Handler, what, key, slug string) slugDocument {
+	t.Helper()
+	listed := apitest.ReadDecoded[core.PageForTest[slugDocument]](t, handler, blankCreatePath(key)+"&include=text&slug="+slug).Items
+	if len(listed) != 1 {
+		t.Fatalf("the issue lists %d documents at %s (%s), want one", len(listed), slug, what)
+	}
+	return listed[0]
+}
 
 func createWithNoContent(t *testing.T, handler http.Handler, key string, body map[string]any) apitest.RefusedWrite {
 	t.Helper()
@@ -32,25 +49,6 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 	issue := apitest.CreateArtifactIssue(t, handler)
 	path := blankCreatePath(issue.Key)
 
-	readText := func(what, slug string) string {
-		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+"/"+slug+"/text", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read %s (%s): status=%d body=%s", what, slug, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[struct {
-			Markdown string `json:"markdown"`
-		}](t, response).Markdown
-	}
-	readDocument := func(what, slug string) model.Artifact {
-		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+"/"+slug, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read %s (%s): status=%d body=%s", what, slug, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[model.Artifact](t, response)
-	}
-
 	for _, made := range []struct {
 		name string
 		body map[string]any
@@ -63,13 +61,13 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 			t.Fatalf("create %q with no content: status=%d body=%s", made.name, response.Code, response.Body.String())
 		}
 		document := apitest.DecodeBody[apitest.UploadedArtifact](t, response)
-		if document.Artifact.Kind != "doc" || document.Artifact.Name != made.name || len(document.Artifact.Versions) != 1 ||
+		if document.Artifact.Kind != "doc" || document.Artifact.Name != made.name ||
 			document.Version.Number != 1 || document.Version.Size == nil || *document.Version.Size != 0 {
 			t.Fatalf("%q made = %#v version %#v, want one empty document of kind doc at version 1",
 				made.name, document.Artifact, document.Version)
 		}
-		if markdown := readText(made.name, document.Artifact.Slug); markdown != "" {
-			t.Fatalf("%q reads %q, want an empty document", made.name, markdown)
+		if stored := documentAtSlug(t, handler, made.name, issue.Key, document.Artifact.Slug); stored.Markdown != "" || stored.VersionCount != 1 {
+			t.Fatalf("%q reads %+v, want an empty document of one version", made.name, stored)
 		}
 	}
 
@@ -90,11 +88,12 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 		if refusal.Code != "ARTIFACT_INPUT" || refusal.Error != want {
 			t.Fatalf("a write with no content under %s = %#v, want ARTIFACT_INPUT %q", refused.what, refusal, want)
 		}
-		if document := readDocument(refused.what, refused.slug); len(document.Versions) != 1 {
-			t.Fatalf("%s holds %d versions after the refusal, want the one it had", refused.what, len(document.Versions))
+		document := documentAtSlug(t, handler, refused.what, issue.Key, refused.slug)
+		if document.VersionCount != 1 {
+			t.Fatalf("%s holds %d versions after the refusal, want the one it had", refused.what, document.VersionCount)
 		}
-		if markdown := readText(refused.what, refused.slug); markdown != refused.markdown {
-			t.Fatalf("%s reads %q after the refusal, want %q", refused.what, markdown, refused.markdown)
+		if document.Markdown != refused.markdown {
+			t.Fatalf("%s reads %q after the refusal, want %q", refused.what, document.Markdown, refused.markdown)
 		}
 	}
 
@@ -112,11 +111,8 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 	if apitest.DecodeBody[apitest.RefusedWrite](t, onClosed).Code == "ARTIFACT_INPUT" {
 		t.Fatalf("a write with no content to a closed issue reads ARTIFACT_INPUT: %s", onClosed.Body.String())
 	}
-	closedText := apitest.DispatchRequest(t, handler, http.MethodGet, blankCreatePath(closed.Key)+"/design-notes/text", nil, "alice")
-	if closedText.Code != http.StatusOK || apitest.DecodeBody[struct {
-		Markdown string `json:"markdown"`
-	}](t, closedText).Markdown != "# Design\n" {
-		t.Fatalf("the closed issue's document after the refusal: status=%d body=%s", closedText.Code, closedText.Body.String())
+	if kept := documentAtSlug(t, handler, "the closed issue's document", closed.Key, "design-notes"); kept.Markdown != "# Design\n" {
+		t.Fatalf("the closed issue's document after the refusal = %+v", kept)
 	}
 
 	file := apitest.MultipartRequest(t, handler, path, map[string]string{"name": "report.bin"}, "report.bin", "application/octet-stream", []byte("report"), "alice")
@@ -130,8 +126,8 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 	if onFile.Code != "ARTIFACT_KIND_MISMATCH" || onFile.Error != wantKind {
 		t.Fatalf("a write with no content under a file's name = %#v, want ARTIFACT_KIND_MISMATCH %q", onFile, wantKind)
 	}
-	if document := readDocument("the file", stored.Artifact.Slug); document.Kind != "file" || len(document.Versions) != 1 {
-		t.Fatalf("the file after the refusal = %#v with %d versions, want one version of kind file", document, len(document.Versions))
+	if document := documentAtSlug(t, handler, "the file", issue.Key, stored.Artifact.Slug); document.Kind != "file" || document.VersionCount != 1 {
+		t.Fatalf("the file after the refusal = %+v, want one version of kind file", document)
 	}
 
 	noFile := apitest.MultipartRequest(t, handler, path, map[string]string{"name": "No file"}, "", "", nil, "alice")
@@ -192,7 +188,7 @@ func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 	ctx := context.Background()
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{"name": "Launch notes"}, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, blankCreatePath(issue.Key), map[string]any{"name": "Launch notes"}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create a document with no content: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -222,18 +218,9 @@ func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 		t.Fatalf("the issue holds %d attached_to edges from the new document, want one", attached)
 	}
 
-	list := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/artifacts", nil, "alice")
-	if list.Code != http.StatusOK {
-		t.Fatalf("list the issue's documents: status=%d body=%s", list.Code, list.Body.String())
-	}
-	listed := false
-	for _, artifact := range apitest.DecodeBody[[]model.Artifact](t, list) {
-		if artifact.ID == empty.Artifact.ID {
-			listed = true
-		}
-	}
-	if !listed {
-		t.Fatalf("the issue's document list does not hold %s: %s", empty.Artifact.ID, list.Body.String())
+	listed := apitest.ReadDecoded[core.PageForTest[model.Artifact]](t, handler, blankCreatePath(issue.Key)).Items
+	if !slices.ContainsFunc(listed, func(artifact model.Artifact) bool { return artifact.ID == empty.Artifact.ID }) {
+		t.Fatalf("the issue's document list does not hold %s: %+v", empty.Artifact.ID, listed)
 	}
 
 	rowOf := func(what, query, id string) string {

@@ -234,7 +234,7 @@ func TestARewordOfABlockAskNeedsRoomInItsDocument(t *testing.T) {
 			block := "\n\n:::ask{#" + row.block + " urgency=\"med\" multiple=\"false\"}\nWhich block has room for more words?\n:::\n"
 			prose := row.bytes - len(block)
 			words := (prose - 1) / len("word ")
-			created := rig.Serve(browser.Request(t, http.MethodPost, "/api/v1/projects/"+apitest.BrokerTestProject+"/artifacts", map[string]any{
+			created := rig.Serve(browser.Request(t, http.MethodPost, "/api/v2/artifacts?project="+apitest.BrokerTestProject, map[string]any{
 				"name": row.block + ".md", "content": strings.Repeat("word ", words) + strings.Repeat("w", prose-words*len("word ")) + block,
 			}))
 			apitest.RequireTaken(t, "upload the document of the ask "+row.block, created, http.StatusCreated)

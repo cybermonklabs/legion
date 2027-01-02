@@ -112,7 +112,7 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 			key, spec := w.Issue(t)
 			w.Credit(t, key, atCommitCredited)
 			since := w.Since(t)
-			w.Must(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/spec/edits", map[string]any{
+			w.Must(t, http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", map[string]any{
 				"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line alice wrote."}},
 				"summary": "alice's line",
 			}, "alice")
@@ -297,9 +297,9 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 		},
 		"a close that opens and withdraws a question of its unsettled spec": func(t *testing.T) testserver.AtCommitCase {
 			w := newAtCommitWorld(t, testserver.TestServerOptions{Settle: time.Hour})
-			key, _ := w.Issue(t)
+			key, spec := w.Issue(t)
 			w.Route(t, key, "session:"+apitest.AtCommitRouted)
-			w.Must(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/spec/edits", map[string]any{
+			w.Must(t, http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end",
 					"markdown": ":::ask{#unsettled urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::"}},
 				"summary": "a question",

@@ -395,7 +395,7 @@ func setAbortOtherWrites(t *testing.T, database *store.Store, artifactID string)
 
 func newDocument(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
 	t.Helper()
-	resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{
+	resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issueKey, map[string]string{
 		"name": name, "content": content,
 	}, "alice")
 	if resp.Code != http.StatusCreated {
@@ -1123,7 +1123,7 @@ func assertRolledBackUploadRebuildChangesNothing(t *testing.T, arm func(*testing
 	countBefore := apitest.StoredUpdateCount(t, database, art.ID)
 
 	arm(t, database, art.ID)
-	resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "rb-upload.md", "content": "After rolled back upload rebuild.\n\n" + strings.Repeat("Extra paragraph.\n\n", 40),
 		"precondition": base,
 	}, "alice")
@@ -1153,7 +1153,7 @@ func TestAnUploadThatRebuildsItsDocumentWritesTheRoomStateInItsTransaction(t *te
 	if before := readRoomState(t, database, art.ID); before.exists {
 		t.Fatalf("row before upload rebuild = %+v, want none", before)
 	}
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "upload-rebuild.md", "content": "After upload rebuild.\n\n" + strings.Repeat("Extra paragraph.\n\n", 40),
 		"precondition": base,
 	}, "alice")

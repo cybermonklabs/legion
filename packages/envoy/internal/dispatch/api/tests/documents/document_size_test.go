@@ -6,12 +6,14 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -37,7 +39,7 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Document sizes", spec)
 	nearCap := strings.Repeat("word ", (pmdoc.MaxDocumentBytes-100)/5)
 	nearCap = nearCap[:len(nearCap)-1] + "\n"
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "near-cap.md", "content": nearCap,
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -85,13 +87,30 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 		return artifact.Versions[0]
 	}
 
-	issueList := "/api/v1/issues/" + issue.Key + "/artifacts"
-	listed := apitest.DecodeBody[[]model.Artifact](t, read(issueList))
-	apitest.RequireSize(t, issueList, only(issueList, find(issueList, listed, document.ID)), len(nearCap))
-	apitest.RequireSize(t, issueList, only(issueList, find(issueList, listed, issue.PrimaryArtifactID)), len(spec))
-
-	projectList := "/api/v1/projects/TEST/artifacts"
-	apitest.RequireSize(t, projectList, only(projectList, find(projectList, apitest.DecodeBody[[]model.Artifact](t, read(projectList)), document.ID)), len(nearCap))
+	issueList := "/api/v2/artifacts?issue=" + issue.Key
+	for _, listed := range []struct {
+		list, id string
+		size     int
+	}{
+		{issueList, document.ID, len(nearCap)},
+		{issueList, issue.PrimaryArtifactID, len(spec)},
+		{"/api/v2/artifacts?project=TEST", document.ID, len(nearCap)},
+		{issueList + "&slug=" + document.Slug, document.ID, len(nearCap)},
+	} {
+		var sizes []int
+		for _, row := range apitest.DecodeBody[core.PageForTest[struct {
+			ID                string `json:"id"`
+			VersionCount      int    `json:"version_count"`
+			LatestVersionSize int    `json:"latest_version_size"`
+		}]](t, read(listed.list)).Items {
+			if row.ID == listed.id && row.VersionCount == 1 {
+				sizes = append(sizes, row.LatestVersionSize)
+			}
+		}
+		if !slices.Equal(sizes, []int{listed.size}) {
+			t.Fatalf("GET %s lists artifact %s at 1 version with the sizes %v, want %d", listed.list, listed.id, sizes, listed.size)
+		}
+	}
 
 	issueRead := "/api/v1/issues/" + issue.Key
 	detail := apitest.DecodeBody[struct {
@@ -103,8 +122,6 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	if row := apitest.DecodeBody[documentkit.ArtifactV2ForTest](t, read(byID)); row.VersionCount != 1 || row.LatestVersionSize == nil || *row.LatestVersionSize != len(nearCap) {
 		t.Fatalf("GET %s: version_count=%d latest_version_size=%s, want 1 version of %d bytes", byID, row.VersionCount, apitest.AsJSON(t, row.LatestVersionSize), len(nearCap))
 	}
-	bySlug := "/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug
-	apitest.RequireSize(t, bySlug, only(bySlug, apitest.DecodeBody[model.Artifact](t, read(bySlug))), len(nearCap))
 
 	for _, path := range []string{
 		"/api/v2/artifacts/" + document.ID + "/versions/1",
@@ -140,7 +157,7 @@ func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testin
 	}](t, citing)
 
 	const notes = "# Notes\n"
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+target.Key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+target.Key, map[string]string{
 		"name": "notes.md", "content": notes,
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {

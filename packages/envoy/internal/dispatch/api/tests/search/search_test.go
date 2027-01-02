@@ -181,7 +181,7 @@ func TestSearchLinksAnchoredIssueItemsToTheirDocument(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation instruments", "# Instruments\n\nThe astrolabe measures altitude.\n")
 
-	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"content": "Please link the quadrant handbook here.\n", "name": "expert-message.md",
 	}, "alice")
 	if upload.Code != http.StatusCreated {

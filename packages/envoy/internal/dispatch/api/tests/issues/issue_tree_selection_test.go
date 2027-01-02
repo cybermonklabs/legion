@@ -158,7 +158,7 @@ func TestIssueTreeKeepsLongDocumentsWithoutRetryingUnprojectableBlocks(t *testin
 	issue := apitest.CreateAtCutIssue(t, handler, "TRLG", "Long document source", nil)
 	name := strings.Repeat("d", 2600-len(issue+"/-md")) + ".md"
 	apitest.StoreDocumentPastTheGraphsBound(t, database, issue, name)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue,
 		map[string]any{"name": name, "content": apitest.BoundCallout("x")}, "alice")
 	apitest.RequireTaken(t, "create the supported long document", created, http.StatusCreated)
 	document := apitest.DecodeBody[struct {

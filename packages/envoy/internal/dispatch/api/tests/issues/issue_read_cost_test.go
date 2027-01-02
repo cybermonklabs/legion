@@ -521,14 +521,14 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 		},
 		{
 			name:            "v2 issue artifact list",
-			path:            func(in seededCostIssue) string { return "/api/v2/issues/" + in.key + "/artifacts" },
+			path:            func(in seededCostIssue) string { return "/api/v2/artifacts?issue=" + in.key },
 			maxVersionStats: listedDocsBound,
 		},
 		{
 			name:  "v2 project artifact list include=text,blocks",
 			sizes: []string{"medium", "large", "wide"},
 			path: func(in seededCostIssue) string {
-				return "/api/v2/projects/" + in.shape.project + "/artifacts?include=text,blocks&limit=20"
+				return "/api/v2/artifacts?project=" + in.shape.project + "&include=text,blocks&limit=20"
 			},
 			checkResponse: func(t *testing.T, issue seededCostIssue, _ http.Header, body []byte) {
 				t.Helper()
