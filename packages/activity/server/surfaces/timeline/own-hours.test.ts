@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import assert from "node:assert/strict";
 import { rolesSchema, timelineSchema, workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
-import { migrate, openModel } from "../../model";
+import { migrate, openModel, type ReadModel } from "../../model";
 import type { Evidence, Sources } from "../../sources/types";
 import { migrations, refresh, routes } from "./index";
 
@@ -108,13 +108,22 @@ function fixture(): Sources {
     },
     async *markers() {},
     async coverage() {
-      return ["one", "two"].map((host) => ({
-        source: "transcripts",
-        host,
-        through: end,
-        state: "complete" as const,
-        detail: null,
-      }));
+      return [
+        ...["issue links", "memberships"].map((source) => ({
+          source,
+          host: null,
+          through: end,
+          state: "complete" as const,
+          detail: null,
+        })),
+        ...["one", "two"].map((host) => ({
+          source: "transcripts",
+          host,
+          through: end,
+          state: "complete" as const,
+          detail: null,
+        })),
+      ];
     },
     async transcript() {
       return [];
@@ -136,21 +145,28 @@ const windows: { query: Record<string, string>; work: number; claim: number }[] 
   },
 ];
 
+function timelineRequest(model: ReadModel, sources: Sources) {
+  const handle = createHandler(routes({ model, sources }));
+  return async (path: string, query: Record<string, string>) => {
+    const target = new URL(`http://localhost/api/timeline${path}`);
+    target.search = new URLSearchParams({ root: "DEMO-1", ...query }).toString();
+    const response = await handle(
+      new Request(target, { headers: { "Tailscale-User-Login": "test@example.com" } })
+    );
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+}
+
+const membershipExplanation = /\b(?:belong|membership)\b/i;
+const workExplanation = /\bwork (?:hours|coverage)\b/i;
+
 test("issue roles partition the row’s own work in three windows and disclose shared sessions once", async () => {
   const sources = fixture();
   const model = openModel(":memory:", migrations);
   try {
     const generation = await model.refresh(sources, cut, AbortSignal.timeout(4000), refresh());
-    const handle = createHandler(routes({ model, sources }));
-    async function get(path: string, query: Record<string, string>) {
-      const target = new URL(`http://localhost/api/timeline${path}`);
-      target.search = new URLSearchParams({ root: "DEMO-1", ...query }).toString();
-      const response = await handle(
-        new Request(target, { headers: { "Tailscale-User-Login": "test@example.com" } })
-      );
-      expect(response.status).toBe(200);
-      return response.json();
-    }
+    const get = timelineRequest(model, sources);
     for (const { query, work, claim } of windows) {
       const timeline = timelineSchema.parse(await get("", query));
       expect(timeline.issues.rows.map(({ key }) => key).sort()).toEqual(issues);
@@ -199,16 +215,6 @@ test("issue roles partition the row’s own work in three windows and disclose s
     );
     expect(week.issueHours?.sharedSessionMs).toBe(6 * hour);
 
-    model.db.run("DELETE FROM session_work_coverage WHERE host = 'one' AND session_id = 'child'");
-    const partial = rolesSchema.parse(
-      await get("/roles", { hours: "24", issue: "DEMO-1", generation: generation.id })
-    );
-    expect(partial.issueHours).toEqual({
-      own: measured(4 * hour, 2),
-      subagents: null,
-      sharedSessionMs: 2 * hour,
-    });
-
     model.db.run("UPDATE work_hours SET state = 'parked' WHERE host = 'two' AND state = 'model'");
     const waiting = rolesSchema.parse(
       await get("/roles", { hours: "24", issue: "DEMO-5", generation: generation.id })
@@ -218,6 +224,109 @@ test("issue roles partition the row’s own work in three windows and disclose s
       subagents: measured(0, 0),
       sharedSessionMs: 0,
     });
+
+    expect(
+      model.db.run("DELETE FROM session_work_coverage WHERE host = 'one' AND session_id = 'child'")
+        .changes
+    ).toBe(1);
+    const partial = rolesSchema.parse(
+      await get("/roles", { hours: "24", issue: "DEMO-1", generation: generation.id })
+    );
+    expect(partial.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "issue links", state: "complete" })
+    );
+    expect(partial.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "memberships", state: "complete" })
+    );
+    const legacyHours = {
+      own: measured(4 * hour, 2),
+      subagents: null,
+      sharedSessionMs: 2 * hour,
+    };
+    expect(rolesSchema.parse({ ...partial, issueHours: legacyHours }).issueHours).toEqual(
+      legacyHours
+    );
+    assert.ok(partial.issueHours);
+    const { ownReason, subagentsReason, ...groups } = partial.issueHours;
+    expect(groups).toEqual(legacyHours);
+    expect(ownReason).toBeUndefined();
+    expect(subagentsReason).toEqual(expect.stringMatching(workExplanation));
+    expect(subagentsReason).not.toEqual(expect.stringMatching(membershipExplanation));
+  } finally {
+    model.close();
+  }
+});
+
+test.each([
+  {
+    name: "unclassified own work with proved-empty subagents",
+    issue: "DEMO-4",
+    unclassified: true,
+    membership: "complete",
+    hours: { own: null, subagents: measured(0, 0), sharedSessionMs: 0 },
+  },
+  {
+    name: "unverified membership with measured subagent work",
+    issue: "DEMO-5",
+    unclassified: false,
+    membership: "unknown",
+    hours: {
+      own: null,
+      subagents: measured(2 * hour, 1),
+      sharedSessionMs: 0,
+    },
+  },
+  {
+    name: "unclassified own work with unverified membership",
+    issue: "DEMO-4",
+    unclassified: true,
+    membership: "unknown",
+    hours: {
+      own: null,
+      subagents: null,
+      sharedSessionMs: 0,
+    },
+  },
+])("issue role hours explain $name", async ({ issue, unclassified, membership, hours }) => {
+  const sources = fixture();
+  const model = openModel(":memory:", migrations);
+  try {
+    const generation = await model.refresh(sources, cut, AbortSignal.timeout(4000), refresh());
+    if (unclassified) {
+      expect(
+        model.db.run(
+          "UPDATE work_hours SET state = 'unrecognized' WHERE host = 'one' AND session_id = 'claimed-child' AND state = 'model'"
+        ).changes
+      ).toBe(3);
+    }
+    if (membership === "unknown") {
+      expect(
+        model.db.run(
+          "UPDATE coverage SET state = 'unknown', through = NULL, complete_through = NULL WHERE source = 'issue links'"
+        ).changes
+      ).toBe(1);
+    }
+    const get = timelineRequest(model, sources);
+    const roles = rolesSchema.parse(
+      await get("/roles", { hours: "24", issue, generation: generation.id })
+    );
+    expect(roles.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "issue links", state: membership })
+    );
+    if (unclassified)
+      expect(roles.roles.rows).toMatchObject([{ timeByPart: { work: 0, unknown: 2 * hour } }]);
+    assert.ok(roles.issueHours);
+    const { ownReason, subagentsReason, ...groups } = roles.issueHours;
+    expect(groups).toEqual(hours);
+    expect(ownReason).toBeDefined();
+    expect(workExplanation.test(ownReason ?? "")).toBe(unclassified);
+    expect(membershipExplanation.test(ownReason ?? "")).toBe(membership === "unknown");
+    if (hours.subagents === null) {
+      expect(subagentsReason).toEqual(expect.stringMatching(membershipExplanation));
+      expect(subagentsReason).not.toEqual(expect.stringMatching(workExplanation));
+    } else {
+      expect(subagentsReason).toBeUndefined();
+    }
   } finally {
     model.close();
   }

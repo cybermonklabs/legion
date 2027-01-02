@@ -84,7 +84,7 @@ export function OverviewPage({
     <main
       className="overview"
       data-overview-ready=""
-      data-issue-count={activity.issues}
+      data-issue-count={activity.issues ?? "unknown"}
       data-session-count={activity.linkedSessions ?? "unknown"}
     >
       <div className="overview-intro">
@@ -92,10 +92,21 @@ export function OverviewPage({
           <p className="overview-muted">
             {scope.kind === "experiments" ? (
               <>
-                <Claimed figure="sessions" claim={claims.sessions} value={activity.linkedSessions}>
+                <Claimed
+                  figure="sessions"
+                  claim={claims.sessions}
+                  value={activity.linkedSessions}
+                  unknownLabel={
+                    <>
+                      Unknown session count in the selected experiments,{" "}
+                      <Period from={receipt.window.from} to={receipt.window.to} />.
+                    </>
+                  }
+                >
                   {(sessions) => (
                     <>
-                      {formatCount(sessions)} sessions in the selected experiments,{" "}
+                      {formatCount(sessions)} {sessions === 1 ? "session" : "sessions"} in the
+                      selected experiments,{" "}
                       <Period from={receipt.window.from} to={receipt.window.to} />.
                     </>
                   )}
@@ -103,10 +114,16 @@ export function OverviewPage({
                 Experiments have no issue records.
               </>
             ) : (
-              <Claimed figure="issues" claim={claims.issues} value={activity.issues}>
+              <Claimed
+                figure="issues"
+                claim={claims.issues}
+                value={activity.issues}
+                unknownLabel="Unknown issue count"
+              >
                 {(issues) => (
                   <>
-                    {formatCount(issues)} issues at <Timestamp at={work.asOf} />
+                    {formatCount(issues)} {issues === 1 ? "issue" : "issues"} at{" "}
+                    <Timestamp at={work.asOf} />
                   </>
                 )}
               </Claimed>

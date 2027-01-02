@@ -22,8 +22,13 @@ Each response has a `receipt`. In a briefing, report its scope, window and gener
 Start with `GET /api/timeline/summary` for totals, or `GET /api/timeline` for the first issue page and its activity buckets:
 
 ```sh
-curl --fail-with-body "$ACTIVITY_URL/api/timeline?root=DEMO-17&related=DEMO-25&hours=24"
+curl --fail-with-body "$ACTIVITY_URL/api/timeline?root=DEMO-17&related=DEMO-25&hours=24&compactions=1"
 ```
+
+With `compactions=1` and an issue-tree, project or all-projects scope, the first issue page includes `recordedCompactions` for the served window.
+Use the receipt to check whether the relevant records are complete before treating that count as a total.
+Later pages do not repeat the count.
+An issue tree can omit descendants whose parents Activity could not establish.
 
 Other surfaces add their paths to OpenAPI. Read each surface's receipt to confirm that it covers the work you report.
 
@@ -53,6 +58,11 @@ All durations are in milliseconds. `timeByState` splits a session's time by the 
 `timeByPart` groups them: work is `model` plus `tool_work`; waiting is `poll_loop`, `message_wait` and `parked`; stalled, interrupted, outside classifier and residual gap stand alone; unknown is time from another classifier version or an unknown state. `density[i]` is the number of distinct sessions with recorded activity in bucket i, which covers `[window.from + i × bucketMs, window.from + (i + 1) × bucketMs)`. A row's `buckets` hold the same count for that row's sessions.
 
 A host and a session ID together identify a session. A link between a session and an issue does not tell when the session worked on the issue. Model and tool time is work only where the interval source certified the session. Report pending or unknown time separately.
+
+## Read an experiment
+
+To list experiments, send `GET /api/experiment/list` with `scope=all` and the window.
+To read one experiment, send `GET /api/experiment` with its `experiment` ID and the window.
 
 ## Ask a question
 

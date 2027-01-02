@@ -13,6 +13,7 @@ import {
   type Selection,
   type Window,
 } from "../../../../shared/contract";
+import { sessionMembershipGapReason } from "../../../../shared/session-membership";
 import {
   type ExperimentRow,
   type IssueRow,
@@ -381,6 +382,7 @@ export function Inspector({
   const data = targetData(target);
   const transcript = useInfiniteQuery(transcriptPages(target, selection, receipt));
   const sessions = "sessions" in data ? data.sessions : undefined;
+  const membershipReason = sessions === 0 ? sessionMembershipGapReason(receipt) : undefined;
   const coverage =
     target.kind === "session" ? null : workCoverageLabel(data.partialWorkSessions, sessions);
   const unknown = unknownTimeLabel(data.timeByPart);
@@ -449,7 +451,8 @@ export function Inspector({
             {sessions !== undefined && (
               <div>
                 <dt>Linked sessions</dt>
-                <dd>{countLabel(sessions, "session")}</dd>
+                <dd>{membershipReason ? "Unknown" : countLabel(sessions, "session")}</dd>
+                {membershipReason && <dd className="work-coverage-note">{membershipReason}</dd>}
               </div>
             )}
             {target.kind === "session" && (

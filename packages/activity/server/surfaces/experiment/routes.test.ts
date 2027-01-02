@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
   replicaStatusUnavailable,
+  type Scope,
+  selectionParams,
   sessionsBeingAddedSource,
   workRemeasurementSource,
 } from "../../../shared/contract";
 import { workTimeClassification } from "../../../shared/timeline";
-import { routeRunner } from "../../http";
+import { callerHeader, createHandler, routeRunner } from "../../http";
 import type { Model } from "../../model";
 import { workHours } from "../../model/work-sums";
 import { experimentScopeSql, iso } from "../../selection";
@@ -1354,6 +1356,85 @@ test.each([
 
 describe("the experiment list", () => {
   const whole = { from: iso(day.from), to: iso(day.to) };
+
+  test.each([
+    ["root", "FOREST-1"],
+    ["related", "FOREST-2"],
+    ["project", "FOREST"],
+    ["experiment", "forest-exp-a"],
+  ])("refuses the experiment list with a %s selector", async (field, value) => {
+    using model = experimentModel();
+    const unscoped = await list(model, { ...whole, scope: "all" });
+    expect(unscoped.status).toBe(200);
+    expect(unscoped.body.items.length).toBeGreaterThan(0);
+    expect(refusal(await list(model, { ...whole, [field]: value }))).toEqual({
+      status: 400,
+      code: "invalid_selection",
+      field,
+    });
+  });
+
+  test("the chooser's OpenAPI parameters agree with requests to the real routes", async () => {
+    using model = experimentModel();
+    const handle = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
+      createHandler(routes({ model, store }))
+    );
+    const get = (path: string, query = new URLSearchParams()) =>
+      handle(
+        new Request(`http://activity.test${path}?${query}`, {
+          headers: { [callerHeader]: "tester" },
+        })
+      );
+    const response = await get("/api/openapi.json");
+    expect(response.status).toBe(200);
+    const { paths } = await response.json();
+    const advertised = (path: string): string[] =>
+      paths[path].get.parameters.map(({ name }: { name: string }) => name);
+    const listPath = "/api/experiment/list";
+    const detailPath = "/api/experiment";
+    const all = { kind: "all" } as const;
+    const fixed = selectionParams({ scope: all, window: whole });
+    fixed.set("limit", "1");
+    fixed.set("offset", "0");
+    const accepted = new Set<string>();
+    for (const query of [selectionParams({ scope: all, window: { hours: 24 } }), fixed]) {
+      const result = await get(listPath, query);
+      expect(result.status).toBe(200);
+      expect((await result.json()).items.length).toBeGreaterThan(0);
+      for (const name of query.keys()) accepted.add(name);
+    }
+    const documented = advertised(listPath);
+    expect(documented.sort()).toEqual([...accepted].sort());
+
+    const experiment: Scope = { kind: "experiments", ids: ["forest-exp-a"] };
+    const narrower: Scope[] = [
+      { kind: "roots", roots: ["FOREST-1", "FOREST-2"] },
+      { kind: "project", project: "FOREST" },
+      experiment,
+    ];
+    for (const scope of narrower) {
+      const fields = [...selectionParams({ scope, window: whole })].filter(
+        ([name]) => !accepted.has(name)
+      );
+      expect(fields.length).toBeGreaterThan(0);
+      for (const [name, value] of fields) {
+        const probe = new URLSearchParams(whole);
+        probe.set(name, value);
+        const refused = await get(listPath, probe);
+        expect(refusal({ status: refused.status, body: await refused.json() })).toEqual({
+          status: 400,
+          code: "invalid_selection",
+          field: name,
+        });
+        expect(documented).not.toContain(name);
+      }
+    }
+
+    const detail = selectionParams({ scope: experiment, window: whole });
+    expect((await get(detailPath, detail)).status).toBe(200);
+    for (const name of detail.keys()) expect(advertised(detailPath)).toContain(name);
+  });
+
   const manyExperiments = (model: Model) => {
     const counts = new Map<string, number>([
       ["forest-exp-a", 4],

@@ -8,6 +8,7 @@ import type { SurfaceDependencies } from "../../../surface-modules";
 import {
   claimContext,
   claimsFor,
+  issueCountClaim,
   type OverviewSources,
   readOverviewSources,
   tablesObserved,
@@ -195,7 +196,22 @@ export function readWork(
   const context = claimContext(read);
   const claims = claimsFor(known, context);
   const tables = { db, read, observedAt: tablesObserved(known, observedAt), dispatchOrigin };
-  const { issues, ...work } = readWorkFirst(tables, claims);
+  const { issues, history, ...work } = readWorkFirst(tables, claims);
+  // Without a receipt that proves the selection's issues, a recorded 0 is not a 0: each figure
+  // below that counts them is unknown at 0, and partial, from `claimsFor`, above it.
+  const { issueGap } = known;
+  const countsClaim = issueCountClaim(claims.counts, issueGap, work.counts?.open ?? 0);
+  const countsKnown = countsClaim.state !== "unknown";
+  const counts =
+    countsKnown && work.counts
+      ? {
+          ...work.counts,
+          blocked: issueGap !== undefined && work.counts.blocked === 0 ? null : work.counts.blocked,
+        }
+      : null;
+  const seriesClaim = issueCountClaim(claims.series, issueGap, history?.points.at(-1)?.done ?? 0);
+  // The same rule holds for every point of the series: a 0 no receipt proves is unknown.
+  const unproved = (count: number | null) => (issueGap !== undefined && count === 0 ? null : count);
   const checkpoint = checkpointOf(read, since);
   const { rows, last, beforeFirstEvent, ...card } = readShouldMove(
     tables,
@@ -204,17 +220,31 @@ export function readWork(
   );
   // The card's own claim names what only its read can see: the issues whose priority is not
   // known, and a checkpoint that reaches back before the oldest issue event these records hold.
-  const shouldMove = shouldMoveClaim(known, context, {
+  const cardClaim = shouldMoveClaim(known, context, {
     priorityUnknown: card.priorityUnknown ?? 0,
     beforeFirstEvent,
   });
+  const shouldMove = issueCountClaim(cardClaim, issueGap, card.count ?? 0);
+  const cardKnown = shouldMove === cardClaim;
   return {
     ...work,
+    counts,
+    history:
+      seriesClaim.state === "unknown" || history === null
+        ? null
+        : {
+            ...history,
+            points: history.points.map((point) => ({
+              ...point,
+              total: unproved(point.total),
+              done: unproved(point.done),
+            })),
+          },
     asOf: iso(read.to),
     observedAt: iso(observedAt),
     claims: {
-      counts: claims.counts,
-      series: claims.series,
+      counts: countsClaim,
+      series: seriesClaim,
       forecast: claims.forecast,
       shouldMove,
       workThrough: claims.workThrough,
@@ -222,13 +252,15 @@ export function readWork(
     issues: {
       rows: issues.rows,
       next: encodeCursor(read, observedAt, issues.last),
-      total: issues.total,
+      total: countsKnown ? issues.total : null,
     },
     shouldMove: {
-      ...card,
+      ...(cardKnown
+        ? card
+        : { count: null, unclaimed: null, priorityUnknown: null, basis: null, note: null }),
       checkpoint: iso(checkpoint),
-      rows,
-      next: encodeShouldMoveCursor(read, observedAt, checkpoint, last),
+      rows: cardKnown ? rows : [],
+      next: cardKnown ? encodeShouldMoveCursor(read, observedAt, checkpoint, last) : null,
     },
   };
 }

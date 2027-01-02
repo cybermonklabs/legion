@@ -88,6 +88,8 @@ const sources: Sources = {
   async *markers() {},
   async coverage() {
     return [
+      { source: "issue links", host: null, through: to, state: "complete", detail: null },
+      { source: "memberships", host: null, through: to, state: "complete", detail: null },
       { source: "transcripts", host, through: to, state: "complete", detail: null },
       { source: "intervals", host, through: to, state: "complete", detail: null },
     ];

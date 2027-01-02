@@ -95,11 +95,22 @@ async function modelWith(
     for (const key of keys) {
       model.db.run("INSERT INTO issues VALUES (?, 'TEST', ?, 'todo')", [key, `Title for ${key}`]);
       if (key !== "TEST-1") model.db.run("INSERT INTO issue_ancestors VALUES ('TEST-1', ?)", [key]);
+      model.db.run("INSERT INTO issue_tree_nodes VALUES (?, 'TEST', ?, 'todo', ?, 1)", [
+        key,
+        `Title for ${key}`,
+        key === "TEST-1" ? null : "TEST-1",
+      ]);
     }
     model.db.run(
       `UPDATE generation SET id = 'sample', start_at = ?, end_at = ?,
       observed_at = ?, published_at = ?`,
       [from, to, observedAt, observedAt]
+    );
+    // The receipt the read model's refresh writes when it holds every issue's snapshot.
+    model.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, ?1, 'complete', NULL, ?1)`,
+      [to]
     );
     model.db.run(
       "INSERT OR REPLACE INTO surface_preparations VALUES ('overview', 'sample', ?, NULL, NULL, NULL)",

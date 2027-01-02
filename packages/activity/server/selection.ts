@@ -8,11 +8,13 @@ import {
   workNotMeasuredSource,
   workRemeasurementSource,
 } from "../shared/contract";
+import { issueSnapshotsSource } from "../shared/issue-coverage";
 import { workTimeParts } from "../shared/timeline";
 import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation";
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
+import { issueTreeGap } from "./model/issue-tree";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "./model/session-spans";
 import { workDayMs } from "./model/work-comparison";
 import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from "./model/work-sums";
@@ -628,7 +630,21 @@ function resolveSelection(
     ORDER BY source, host
   `)
     .all(scope.kind === "experiments" ? 1 : 0);
-  const coverage = stageMarksNotesIn(model.db, scope, rows).map((row) => coverageAt(row, to));
+  // The issue-snapshot receipt proves the parents; an issue tree's count also needs the read
+  // model's ancestor links to agree with them, which this read checks.
+  const treeGap = scope.kind === "roots" ? issueTreeGap(model.db, scope.roots) : undefined;
+  const coverage = stageMarksNotesIn(model.db, scope, rows).map((row) => {
+    const read = coverageAt(row, to);
+    if (treeGap === undefined || read.source !== issueSnapshotsSource || read.host !== null)
+      return read;
+    const complete = read.state === "complete";
+    return {
+      ...read,
+      state: complete ? ("partial" as const) : read.state,
+      through: complete ? null : read.through,
+      detail: [read.detail, treeGap].filter(Boolean).join(" "),
+    };
+  });
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
   coverage.push({

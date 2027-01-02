@@ -25,6 +25,14 @@ const click = (name: string, role = "button") =>
   browser("find", "role", role, "click", "--name", name, "--exact");
 const evaluate = async (script: string): Promise<unknown> =>
   JSON.parse(await browser("eval", script));
+const scopeTrigger = 'button[aria-label^="Change scope"]';
+const changeScope = () => browser("click", scopeTrigger);
+const showsScope = (key: string) =>
+  browser(
+    "wait",
+    "--fn",
+    `document.querySelector(${JSON.stringify(scopeTrigger)})?.textContent.includes(${JSON.stringify(key)})`
+  );
 const sample = "?root=TEST-1&related=TEST-2&hours=24";
 // For each effort cell, the text each line shows. A line that leaves its cell or that an
 // ellipsis cuts ends in " (cut)": the cell must show its whole value, not a part of it.
@@ -87,6 +95,7 @@ try {
     await evaluate("window.overviewRequests.map(query => [...new URLSearchParams(query)].sort())"),
     [
       [
+        ["compactions", "1"],
         ["hours", "24"],
         ["related", "TEST-2"],
         ["root", "TEST-1"],
@@ -192,10 +201,10 @@ try {
     const entries = performance.getEntriesByType("resource");
     const overview = entries.find((item) => new URL(item.name).pathname === "/api/timeline");
     const minimap = entries.find((item) => new URL(item.name).pathname.endsWith("/timeline/minimap.tsx"));
-    return !!overview && !!minimap && minimap.startTime >= overview.responseEnd;
+    return !!overview && !!minimap && minimap.startTime >= overview.startTime;
   })()`),
     true,
-    "The minimap loads only after the first overview response"
+    "The overview request starts before the minimap chunk"
   );
   const [x, y, width] = (await evaluate(
     '(() => { const r = document.querySelector("canvas").getBoundingClientRect(); return [r.left, r.top + r.height / 2, r.width]; })()'
@@ -224,7 +233,7 @@ try {
     'location.search.includes("hours=24") && !new URLSearchParams(location.search).has("from") && document.querySelector("[data-testid=timeline-result]") !== null'
   );
   console.log(
-    "PASS /: one overview request, deferred ECharts, lazy evidence, inspector focus and chart zoom"
+    "PASS /: one overview request, chart preload, lazy evidence, inspector focus and chart zoom"
   );
 
   await browser("set", "viewport", "390", "844");
@@ -282,7 +291,7 @@ try {
   // under the activity bar, and the row's title keeps the whole ID.
   const longExperiment = "nightly-boot-matrix-0a1b2c3d4e";
   await browser("open", `${origin}/timeline?experiment=${longExperiment}&hours=24`);
-  await text(`Experiments: ${longExperiment}`);
+  await showsScope(longExperiment);
   assert.deepEqual(
     await keyPlace(longExperiment),
     { cut: true, inside: true, title: longExperiment },
@@ -349,10 +358,19 @@ try {
   await click("Expand TEST-1");
   await text("Their subagents: unknown.");
   await click("Collapse TEST-1");
-  await click("Change scope: TEST-1 + TEST-2");
+  await changeScope();
   await browser("find", "label", "Root issue keys", "fill", "TEST-999");
   await click("Apply scope");
-  await text("No issues in this scope");
+  await find('[data-testid="timeline-empty"]');
+  const issueFigure = String(
+    await evaluate(`document.querySelector(".scope-summary > span:first-child")?.innerText`)
+  );
+  const emptyIssueList = String(
+    await evaluate(`document.querySelector('[data-testid="timeline-empty"]')?.innerText`)
+  );
+  assert.match(issueFigure, /\bissue count unknown\b/i);
+  assert.match(issueFigure, /\b(?:could not|cannot) (?:verify|establish).+\bissues\b/i);
+  assert.doesNotMatch(emptyIssueList, /\bno issues\b/i);
   assert.equal(await evaluate("document.documentElement.scrollWidth - innerWidth"), 0);
   await browser("back");
   await find('[data-testid="timeline-result"]');
@@ -416,6 +434,25 @@ try {
     0,
     "Scope and date controls fit a phone"
   );
+  const dateLayout = await evaluate(`(() => {
+    const button = document.querySelector(${JSON.stringify(scopeTrigger)});
+    const trigger = button.getBoundingClientRect();
+    const times = [...button.closest("header").querySelectorAll("time")];
+    const caption = times[0].parentElement.getBoundingClientRect();
+    return {
+      dates: times.map((time) => time.dateTime),
+      besideScope:
+        caption.left >= trigger.right && caption.top >= trigger.top && caption.bottom <= trigger.bottom,
+    };
+  })()`);
+  assert.deepEqual(
+    dateLayout,
+    {
+      dates: ["2025-01-01T00:00:00.000Z", "2025-01-02T00:00:00.000Z"],
+      besideScope: true,
+    },
+    "Exact custom dates fit beside a long scope label at 390 px"
+  );
   assert.equal(
     await evaluate(
       'document.querySelector("button[aria-label=\\"Edit custom dates\\"]").getBoundingClientRect().right <= innerWidth'
@@ -430,11 +467,11 @@ try {
 
   await browser("open", `${origin}/timeline${sample}`);
   await text("TEST-1");
-  await click("Change scope: TEST-1 + TEST-2");
+  await changeScope();
   await browser("select", "form select", "Experiments");
   await browser("find", "label", "Experiment IDs", "fill", "Trial-A");
   await click("Apply scope");
-  await text("Experiments: Trial-A");
+  await showsScope("Trial-A");
   assert.deepEqual(await evaluate("[...new URL(location.href).searchParams].sort()"), [
     ["experiment", "Trial-A"],
     ["hours", "24"],
@@ -494,11 +531,21 @@ try {
     ]
   );
   await click("Close inspector");
-  await click("Change scope: Experiments: Trial-A");
+  await changeScope();
   await browser("find", "label", "Experiment IDs", "fill", "trial-a");
   await click("Apply scope");
-  await text("No experiments in this scope");
-  await text("Experiments: trial-a");
+  await text("Experiment count unknown");
+  assert.match(
+    String(
+      await evaluate('document.querySelector(".scope-summary > span:first-child").textContent')
+    ),
+    /\bexperiment membership\b/i
+  );
+  assert.doesNotMatch(
+    String(await evaluate('document.querySelector("[data-testid=timeline-empty]").textContent')),
+    /\bno experiments in this scope\b/i
+  );
+  await showsScope("trial-a");
   assert.deepEqual(await evaluate("[...new URL(location.href).searchParams].sort()"), [
     ["experiment", "trial-a"],
     ["hours", "24"],

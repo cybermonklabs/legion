@@ -81,14 +81,23 @@ const sources: Sources = {
   async *intervals() {},
   async *markers() {},
   async coverage() {
-    return ["alpha", "beta"].map((host) => ({
-      source: "transcripts",
-      host,
-      through: to,
-      completeThrough: to,
-      state: "complete" as const,
-      detail: null,
-    }));
+    return [
+      ...["issue links", "memberships", "experiment membership"].map((source) => ({
+        source,
+        host: null,
+        through: to,
+        state: "complete" as const,
+        detail: null,
+      })),
+      ...["alpha", "beta"].map((host) => ({
+        source: "transcripts",
+        host,
+        through: to,
+        completeThrough: to,
+        state: "complete" as const,
+        detail: null,
+      })),
+    ];
   },
   async transcript() {
     return [];
@@ -191,13 +200,16 @@ const records = [
   }),
 ];
 
-function overviewStore(failing: () => boolean): StoreReader {
+function overviewStore(
+  failing: () => boolean,
+  workSnapshots: typeof snapshots = snapshots
+): StoreReader {
   return async function* (sql, params, decode) {
     if (failing()) throw new Error("The fixture store refused the read.");
     const number = (name: string) => Number(params[name]);
     if (sql === workSnapshotsSql || sql === workSnapshotChangesSql) {
       const changes = sql === workSnapshotChangesSql;
-      for (const row of snapshots)
+      for (const row of workSnapshots)
         if (
           row.at <= number("to") &&
           row.observedAt <= number("observedAt") &&
@@ -332,18 +344,66 @@ function changing(
  * refresh: six issues under DEMO-1 (one with no snapshot, one created after the cut), two
  * linked sessions on two hosts, one merged and one open pull request, and check-in records.
  * Each `flip` changes one source's state in place, keeps the data rows, and returns its undo.
+ * `unlinked` issues come from Dispatch with no snapshot, so their parents, and their link to
+ * DEMO-1, are unknown, while their own records stay. `urgent` issues carry critical priority, so
+ * an unclaimed one that waits on nothing is on the should-move card. `parents` replaces the
+ * ancestor chain, nearest first, that the snapshot of each issue it names gives.
  */
-export async function overviewFixture(path = ":memory:") {
+export async function overviewFixture(
+  path = ":memory:",
+  {
+    experimentSource = false,
+    unlinked = [],
+    urgent = [],
+    parents = {},
+  }: {
+    experimentSource?: boolean;
+    unlinked?: readonly string[];
+    urgent?: readonly string[];
+    parents?: Readonly<Partial<Record<string, readonly string[]>>>;
+  } = {}
+) {
   const model = openModel(path, [...pullsMigrations, ...timelineMigrations, ...migrations]);
   const failing = { overview: false, pulls: false };
-  const store = overviewStore(() => failing.overview);
+  const store = overviewStore(
+    () => failing.overview,
+    snapshots.map((row) =>
+      urgent.includes(row.key) ? { ...row, priority: 0, resolvedPriority: 0 } : row
+    )
+  );
   const steps = [...refresh(store), pullsStep(() => failing.pulls), deploysStep()];
+  const issueSources: Sources = {
+    ...sources,
+    async *issues(cut, signal) {
+      for await (const row of sources.issues(cut, signal)) {
+        const chain = parents[row.key];
+        yield unlinked.includes(row.key)
+          ? { ...row, title: null, status: null, ancestors: null }
+          : { ...row, ancestors: chain ? [...chain] : row.ancestors };
+      }
+    },
+  };
+  const fixtureSources: Sources = experimentSource
+    ? {
+        ...issueSources,
+        async *experiments() {},
+        async coverage(cut, signal, links) {
+          const rows = await sources.coverage(cut, signal, links);
+          return rows.filter(({ source }) => source !== "experiment membership");
+        },
+      }
+    : issueSources;
   const generation = () =>
     model.db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? "";
   // The Timeline prepares the agent time of each issue tree, and stamps it with the generation
   // it belongs to, so the issue rows read the hours of DEMO-1 and DEMO-3 in one query.
   const publish = async (observedAt = fixtureCut.observedAt) => {
-    await model.refresh(sources, { ...fixtureCut, observedAt }, AbortSignal.timeout(30_000), steps);
+    await model.refresh(
+      fixtureSources,
+      { ...fixtureCut, observedAt },
+      AbortSignal.timeout(30_000),
+      steps
+    );
     stampTargets(model.db, generation(), null);
   };
   await publish();
@@ -393,6 +453,23 @@ export async function overviewFixture(path = ":memory:") {
       }
     },
     flip: {
+      experimentMembership: (state: "complete" | null) =>
+        changing(
+          db,
+          "coverage",
+          "source = 'experiment membership'",
+          state === null
+            ? "DELETE FROM coverage WHERE source = 'experiment membership'"
+            : "UPDATE coverage SET state = 'complete', through = ?1, complete_through = ?1, detail = NULL WHERE source = 'experiment membership'",
+          ...(state === null ? [] : [to])
+        ),
+      issueLinksUnknown: () =>
+        changing(
+          db,
+          "coverage",
+          "source = 'issue links'",
+          "UPDATE coverage SET state = 'unknown', detail = 'Issue links could not be read.' WHERE source = 'issue links'"
+        ),
       /** S2: session periods kept from another generation. */
       staleSessions: () =>
         changing(
@@ -526,3 +603,6 @@ export async function overviewFixture(path = ":memory:") {
     close: () => model.close(),
   };
 }
+
+/** A published Overview fixture: its database, its route reader and its source flips. */
+export type OverviewFixture = Awaited<ReturnType<typeof overviewFixture>>;

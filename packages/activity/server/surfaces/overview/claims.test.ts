@@ -700,6 +700,136 @@ test("S5 behind and still loading earlier days: the Pulls figures name both gaps
     await recovers(f);
   }));
 
+test("the Overview API qualifies an empty experiment count with the recorded membership gap", async () => {
+  const f = await overviewFixture(":memory:", { experimentSource: true });
+  try {
+    const query = { root: null, experiment: "case-one" };
+    const response = await f.get("/api/overview", query);
+    expect(response.status).toBe(200);
+    const page = overviewSchema.parse(response.body);
+    expect(page.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "experiment membership", state: "unknown" })
+    );
+    expect(page.activity.linkedSessions).toBeNull();
+    expect(page.claims.sessions.state).toBe("unknown");
+    expect(page.claims.sessions.detail).toBeTruthy();
+    expect(page.claims.sessions.detail).not.toMatch(/generation|observation|legacy/i);
+
+    const restore = f.flip.experimentMembership("complete");
+    try {
+      const known = await f.get("/api/overview", query);
+      expect(known.status).toBe(200);
+      const covered = overviewSchema.parse(known.body);
+      expect(covered.activity.linkedSessions).toBe(0);
+      expect(covered.claims.sessions.state).toBe("complete");
+    } finally {
+      restore();
+    }
+  } finally {
+    f.close();
+  }
+});
+
+test("the Overview API keeps counted sessions when the membership evidence is incomplete", () =>
+  withFixture(async (f) => {
+    const restore = f.flip.issueLinksUnknown();
+    try {
+      const response = await f.get("/api/overview");
+      expect(response.status).toBe(200);
+      const page = overviewSchema.parse(response.body);
+      expect(page.receipt.coverage).toContainEqual(
+        expect.objectContaining({ source: "issue links", state: "unknown" })
+      );
+      expect(page.activity.linkedSessions).toBe(2);
+    } finally {
+      restore();
+    }
+  }));
+
+test("the Overview API refuses an empty issue count and open list when issue snapshots were unreadable", () =>
+  withFixture(async (f) => {
+    const reason = "Issue snapshots could not be read from the store.";
+    f.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, NULL, 'partial', ?, NULL)`,
+      [reason]
+    );
+    const empty = await read(f, { root: "DEMO-99" });
+    expect(empty.overview.receipt.coverage).toContainEqual({
+      source: "issue snapshots",
+      host: null,
+      through: null,
+      state: "partial",
+      detail: reason,
+    });
+    expect(empty.claims.issues).toMatchObject({ state: "unknown", through: null, detail: reason });
+    expect(empty.overview.activity.issues).toBeNull();
+    expect(empty.overview.work.claims.counts).toMatchObject({
+      state: "unknown",
+      through: null,
+      detail: reason,
+    });
+    expect(empty.overview.work.counts).toBeNull();
+    expect(empty.overview.work.issues).toEqual({ rows: [], next: null, total: null });
+    expect(empty.overview.work.claims.series).toMatchObject({ state: "unknown", detail: reason });
+    expect(empty.overview.work.history).toBeNull();
+    expect(empty.overview.work.forecast?.status).toBe("unavailable");
+  }));
+
+test("the Overview API keeps recorded issues and open rows when issue snapshots are incomplete", () =>
+  withFixture(async (f) => {
+    f.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, NULL, 'partial', 'Some issue snapshots could not be read.', NULL)`
+    );
+    const page = await read(f);
+    expect(page.overview.activity.issues).toBe(5);
+    expect(page.claims.issues.state).not.toBe("unknown");
+    expect(page.overview.work.counts?.open).toBe(3);
+    expect(page.overview.work.issues.rows.map(({ key }) => key)).toEqual([
+      "DEMO-2",
+      "DEMO-1",
+      "DEMO-6",
+    ]);
+  }));
+
+test("the Overview API qualifies an empty open list even when issue snapshots include a closed issue", () =>
+  withFixture(async (f) => {
+    const root = "DEMO-3";
+    const complete = await read(f, { root });
+    expect(complete.overview.activity.issues).toBe(1);
+    expect(complete.overview.work.counts?.done).toBe(1);
+    expect(complete.overview.work.issues.total).toBe(0);
+    const reason = "Issue snapshots could not be read from the store.";
+    f.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, NULL, 'partial', ?, NULL)`,
+      [reason]
+    );
+    const incomplete = await read(f, { root });
+    expect(incomplete.overview.activity.issues).toBe(1);
+    expect(incomplete.overview.work.claims.counts).toMatchObject({
+      state: "unknown",
+      detail: reason,
+    });
+    expect(incomplete.overview.work.issues).toEqual({ rows: [], next: null, total: null });
+  }));
+
+test("the Overview API keeps a proved zero and empty open list when issue snapshots were read", () =>
+  withFixture(async (f) => {
+    f.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, ?1, 'complete', NULL, ?1)`,
+      [to]
+    );
+    const empty = await read(f, { root: "DEMO-99" });
+    expect(empty.overview.activity.issues).toBe(0);
+    expect(empty.claims.issues.state).toBe("complete");
+    expect(empty.overview.work.claims.counts.state).toBe("complete");
+    expect(empty.overview.work.counts?.open).toBe(0);
+    expect(empty.overview.work.issues).toEqual({ rows: [], next: null, total: 0 });
+  }));
+
 test("S7 a participating host with no transcript receipt: the session count and host receipts are partial, and the host is listed as not read", () =>
   withFixture(async (f) => {
     const restore = f.flip.hostMissing("beta");
@@ -1065,4 +1195,42 @@ test("C2: the production claim keeps its not-placed gap, and states the reasons 
   expect(detail).not.toContain("3 of this selection's merges are not known");
   expect(detail).not.toContain("the mirror does not hold the merge commit");
   expect(detail).not.toContain("a changed path lies outside every program folder");
+});
+
+test("C3: a figure of the selection's issues, or of their sessions, pull requests or records, takes the issue gap", () => {
+  const reason = "Activity could not verify issue snapshots for this selection.";
+  // No merge and no open pull request found, with nothing else unknown about the pull requests.
+  const found = { ...base, pullsRead: { coverage: [], counts: { open: 0, merged: 0 } } };
+  const proved = claimsFor(found, ctx);
+  const unproved = claimsFor({ ...found, issueGap: reason }, ctx);
+  const scoped = [
+    "issues",
+    "sessions",
+    "merged",
+    "production",
+    "finished",
+    "records",
+    "openPulls",
+    "counts",
+    "series",
+    "shouldMove",
+    "agentHours",
+  ] as const;
+  for (const figure of scoped) {
+    expect([figure, proved[figure].state]).toEqual([figure, "complete"]);
+    expect([figure, unproved[figure].state, unproved[figure].detail]).toEqual([
+      figure,
+      expect.stringMatching(/^(partial|unknown)$/),
+      reason,
+    ]);
+  }
+  // A proved 0 stays a 0; without that proof, no merge and no open pull request is unknown.
+  for (const figure of ["merged", "openPulls"] as const)
+    expect(unproved[figure]).toMatchObject({ state: "unknown", through: null });
+  // These read every record, not the selection's issues.
+  for (const figure of ["hosts", "checkpoint", "forecast"] as const)
+    expect([figure, unproved[figure]]).toEqual([figure, proved[figure]]);
+  // Experiments have no issue records, so the gap is not theirs.
+  const experiments = claimsFor({ ...found, issueGap: reason }, { ...ctx, experiments: true });
+  expect(experiments.sessions).toEqual(claimsFor(found, { ...ctx, experiments: true }).sessions);
 });

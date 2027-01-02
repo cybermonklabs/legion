@@ -83,9 +83,14 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
               );
             const sources = readOverviewSources(model.db, read, {
               observedAt,
-              hosts: () => selectionMembers(model.db, read),
+              members: () => selectionMembers(model.db, read),
             });
             const claims = claimsFor(sources, claimContext(read));
+            const { activity, issuesClaim, sessionsClaim } = readActivitySummary(model.db, read, {
+              sources,
+              claims,
+              observedAt,
+            });
             // The card reads the checkpoint the page was asked for: the reader's own `since`,
             // else the default the check-in resolves, so both show one period.
             const checkpoint =
@@ -101,8 +106,8 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
             return {
               receipt: { ...read.receipt, coverage: [...read.receipt.coverage, ...sources.hosts] },
               observedAt: iso(observedAt),
-              claims: { issues: claims.issues, sessions: claims.sessions },
-              activity: readActivitySummary(model.db, read, { sources, claims, observedAt }),
+              claims: { issues: issuesClaim, sessions: sessionsClaim },
+              activity,
               work: readWork(model.db, read, {
                 observedAt,
                 dispatchOrigin,

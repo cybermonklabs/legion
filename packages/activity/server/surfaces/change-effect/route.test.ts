@@ -73,6 +73,42 @@ test("unauthorized, malformed and future-cutoff requests do not reach the source
   expect(queried).toBe(false);
 });
 
+test.each([
+  ["root", "SAMPLE-17"],
+  ["project", "SAMPLE"],
+  ["experiment", "wren-one"],
+])("repository comparison endpoints refuse %s before reading data", async (field, value) => {
+  const handler = createHandler(
+    changeEffectRoutes([{ id: "check-speed", label: "Faster checks", input: historicalCase }], {
+      evidence: async () => {
+        throw new Error("A scoped request reached the comparison source.");
+      },
+      merge: noMerge,
+    })
+  );
+  const scoped = new URLSearchParams({ [field]: value });
+  const headers = { "Tailscale-User-Login": "tester" };
+  const requests = [
+    new Request(`${url}?${scoped}`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ case: "check-speed" }),
+    }),
+    new Request(`${url}/cases?${scoped}`, { headers }),
+    new Request(
+      `${url}/merge?repository=${encodeURIComponent(historicalCase.repository)}&number=37&${scoped}`,
+      { headers }
+    ),
+  ];
+  const results = await Promise.all(
+    requests.map(async (request) => {
+      const response = await handler(request);
+      return { status: response.status, field: (await response.json()).error?.field };
+    })
+  );
+  expect(results).toEqual(requests.map(() => ({ status: 400, field })));
+});
+
 test("a configured case runs with its own windows and cutoff, whatever the request says", async () => {
   const cases = parseCases(
     JSON.stringify([

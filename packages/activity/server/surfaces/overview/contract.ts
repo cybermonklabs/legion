@@ -9,7 +9,7 @@ export const overviewSchema = z.strictObject({
   /** What the header's issue count and the session count may claim. */
   claims: claimsSchema.pick({ issues: true, sessions: true }),
   activity: z.strictObject({
-    issues: z.int().nonnegative(),
+    issues: z.int().nonnegative().nullable(),
     /** Null when its claim is unknown. */
     linkedSessions: z.int().nonnegative().nullable(),
   }),

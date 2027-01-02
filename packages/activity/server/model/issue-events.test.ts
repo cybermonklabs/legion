@@ -105,15 +105,55 @@ test("a refresh after a full one reads only the changed issues and keeps the new
         { issue_key: "DEMO-3", project: "DEMO", title: "First snapshot", status: "todo" },
         { issue_key: "DEMO-4", project: "DEMO", title: null, status: null },
       ],
+      // DEMO-3's parent is DEMO-1, whose kept snapshot names DEMO-9 as its parent, so DEMO-3 is
+      // under DEMO-9 too, although its own snapshot names DEMO-1 alone.
       ancestors: [
         { ancestor: "DEMO-9", issue_key: "DEMO-1" },
         { ancestor: "DEMO-1", issue_key: "DEMO-3" },
+        { ancestor: "DEMO-9", issue_key: "DEMO-3" },
       ],
       note: {
         detail:
-          "1 issues in the read model have no retained snapshot. Their titles, states, and ancestors are unknown.",
+          "1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown.",
       },
     });
+  } finally {
+    model.close();
+  }
+});
+
+test("the read model proves its issue snapshots only when it holds the snapshot of every issue", async () => {
+  const model = openModel(":memory:");
+  const receipt = () =>
+    model.db
+      .query("SELECT state, through, detail, complete_through FROM coverage WHERE source = ?")
+      .all("issue snapshots");
+  try {
+    // Every issue has a snapshot, and with it its ancestors: a complete receipt through the cut.
+    await model.refresh(
+      sources(() => full.filter(({ key }) => key !== "DEMO-3")),
+      first,
+      signal()
+    );
+    expect(receipt()).toEqual([
+      { state: "complete", through: first.to, detail: null, complete_through: first.to },
+    ]);
+    // One issue has no snapshot, so its link to any tree is unknown: a partial receipt and no
+    // complete one.
+    await model.refresh(
+      sources(() => full),
+      second,
+      signal()
+    );
+    expect(receipt()).toEqual([
+      {
+        state: "partial",
+        through: null,
+        detail:
+          "1 issue in the read model has no retained snapshot. Its title, state, and ancestors are unknown.",
+        complete_through: null,
+      },
+    ]);
   } finally {
     model.close();
   }

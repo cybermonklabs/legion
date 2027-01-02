@@ -8,6 +8,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Live session memberships in the retained window also supply issue keys.
   Only Dispatch snapshots supply titles, states, and ancestors.
   A missing snapshot gives unknown ancestors, not an empty list.
+  Dispatch names an issue's ancestors nearest first, and the read appends the snapshot's parent only when the chain lacks it, so the first ancestor is the issue's parent; the writer builds the ancestor links from these parents.
   The reader uses the recorded event project or, for membership alone, the issue key's project prefix.
 - Membership uses the latest live issue/session index row for each issue, host and session.
   Title, folder, parent and dated claim evidence can coexist on that row.

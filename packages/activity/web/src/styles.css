@@ -204,17 +204,11 @@ button:disabled {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 4px 14px;
   margin-bottom: 11px;
   color: var(--color-text);
   font-size: 12px;
   font-weight: 600;
-}
-/* The separator ends a fact that another fact follows, so a wrapped line starts with a fact. */
-.scope-summary > span:not(.window-caption):has(+ span:not(.window-caption))::after {
-  content: "·";
-  margin-inline-start: 10px;
-  color: var(--color-text-muted);
 }
 .window-caption {
   margin-inline-start: auto;
@@ -504,6 +498,23 @@ button:disabled {
 .row-effort .row-work-coverage {
   text-align: right;
   line-height: 1.1;
+}
+.row-effort .row-session-coverage,
+.row-effort .row-session-count {
+  white-space: normal;
+  text-align: right;
+  line-height: 1.1;
+}
+.row-effort .row-session-coverage {
+  min-width: 44px;
+  padding-block: 3px;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  font-size: 10px;
+}
+.row-effort .row-session-coverage:focus-visible {
+  outline-offset: -2px;
 }
 .lane {
   position: relative;
@@ -833,14 +844,11 @@ button:disabled {
   .timeline-head .coverage-detail {
     max-height: 50dvh;
   }
-  /* One fact per line: a wrapped line must not start with a separator. */
+  /* Give each summary item its own line on phones. */
   .scope-summary {
     flex-direction: column;
     align-items: flex-start;
     gap: 3px;
-  }
-  .scope-summary > span:not(.window-caption):has(+ span:not(.window-caption))::after {
-    content: none;
   }
   /* The phone column is too narrow for the word; the cell's title and screen-reader text keep it. */
   .row-effort .coverage-word {
@@ -851,13 +859,11 @@ button:disabled {
     margin: 0;
   }
   .timeline-grid {
-    /* Fits a whole 15-character issue key such as "BACKENDS-712345" beside its fold and status,
-       and "35,850 h", "Unknown" and "1.4K/2.9K" in full. A longer experiment ID ends in an
-       ellipsis. */
-    --lane-columns: minmax(176px, 38%) minmax(0, 1fr) 64px;
+    /* Keep the issue key beside its fold and status and leave room for the effort and count
+       at the far edge. A longer experiment ID ends in an ellipsis. */
+    --lane-columns: minmax(176px, 38%) minmax(0, 1fr) 84px;
   }
   .row-description,
-  .row-effort small:not(.row-work-coverage),
   .row-label[data-level="session"] .session-suffix {
     display: none;
   }

@@ -1,9 +1,16 @@
 import { expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import ts from "typescript";
 
 const root = realpathSync(join(import.meta.dir, ".."));
+// The tsgo that `bun x tsgo` runs is a script that finds the native program and hands it the
+// command; asking that package's own finder for the program starts no second runtime. The
+// package exports no path to its finder, so it loads from the package's directory.
+const tsgoPackage = dirname(Bun.resolveSync("@typescript/native-preview/package.json", root));
+const { default: tsgoProgram }: { default: () => string } = await import(
+  join(tsgoPackage, "lib/getExePath.js")
+);
 const searches: Parameters<typeof ts.sys.readDirectory>[] = [];
 const typeScriptMatches: string[] = [];
 const { config } = ts.readConfigFile(join(root, "tsconfig.json"), ts.sys.readFile);
@@ -33,21 +40,25 @@ test("every entry of the tsconfig.json include list matches a TypeScript file", 
   expect(empty).toEqual([]);
 });
 
-test("tsgo checks every file that the tsconfig.json include list matches", () => {
+// tsgo prints its own expansion of the include list as `files` with `--showConfig`, and builds no
+// program for it: the row's time is tsgo's start and one walk of the included directories, not a
+// parse of every file the program reaches. Each of those files is a root of the program tsgo checks.
+test("tsgo checks every file that the tsconfig.json include list matches", async () => {
   expect(typeScriptMatches.length).toBeGreaterThan(0);
-  const listing = Bun.spawnSync(
-    [process.execPath, "x", "--no-install", "tsgo", "--noEmit", "--listFilesOnly"],
-    { cwd: root }
-  );
-  expect(listing.stderr.toString()).toBe("");
-  expect(listing.exitCode).toBe(0);
-  const checked = new Set(
-    listing.stdout
-      .toString()
-      .split("\n")
-      .filter((file) => file.startsWith("/"))
-      .map((file) => realpathSync(file))
-  );
+  const config = Bun.spawn([tsgoProgram(), "--showConfig"], {
+    cwd: root,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(config.stdout).text(),
+    new Response(config.stderr).text(),
+    config.exited,
+  ]);
+  expect(stderr).toBe("");
+  expect(exitCode).toBe(0);
+  const { files }: { files: string[] } = JSON.parse(stdout);
+  const checked = new Set(files.map((file) => realpathSync(join(root, file))));
   const unchecked = typeScriptMatches
     .map((file) => realpathSync(file))
     .filter((file) => !checked.has(file))
