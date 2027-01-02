@@ -18,21 +18,37 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var pathValue = regexp.MustCompile(`\{[^}]*\}`)
+const pageUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 
-// answerCodeOf sends an address a request as a program does, or with the mark of a test. It reads the
-// body of a refusal alone, since a stream of an old handler has no end.
-func answerCodeOf(t *testing.T, process *dispatchProcess, method, path string, marked bool) string {
+var (
+	byATest = http.Header{testcall.Header: {testcall.Value}}
+	// byNoName is what merge-bot-check, envoy-agent and the daemon's rank readers send: Go names them
+	// Go-http-client, as it names a test that says nothing of itself.
+	byNoName   = http.Header{}
+	byPrograms = map[string]http.Header{
+		"a program without a name": byNoName,
+		"the page's fetch":         {"User-Agent": {pageUserAgent}, "Accept": {"*/*"}, "Sec-Fetch-Dest": {"empty"}, "Sec-Fetch-Mode": {"cors"}, "Sec-Fetch-Site": {"same-origin"}},
+		"a picture of the page":    {"User-Agent": {pageUserAgent}, "Accept": {"image/avif,image/webp,*/*;q=0.8"}, "Sec-Fetch-Dest": {"image"}, "Sec-Fetch-Mode": {"no-cors"}, "Sec-Fetch-Site": {"same-origin"}},
+		"a download of the page":   {"User-Agent": {pageUserAgent}, "Accept": {"text/html,*/*;q=0.8"}, "Sec-Fetch-Dest": {"document"}, "Sec-Fetch-Mode": {"navigate"}, "Sec-Fetch-Site": {"same-origin"}},
+		"the dispatch command":     {"User-Agent": {"dispatch/15.0.0 (@sjawhar/pi-envoy)"}},
+		"a plugin":                 {"User-Agent": {"claude-envoy/15.0.0"}},
+		"the daemon":               {"User-Agent": {"legion-daemon/(devel)"}},
+		"the broker":               {"User-Agent": {"envoy-broker"}},
+	}
+	pathValue = regexp.MustCompile(`\{[^}]*\}`)
+)
+
+// answerOf is the status and the code that an address answers a request with. It reads the body of a
+// refusal alone, since a stream of an old handler has no end.
+func answerOf(t *testing.T, process *dispatchProcess, method, path string, from http.Header) string {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), method, process.url(path), strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header = asUser(dispatchTestLogin)
+	request.Header = from.Clone()
+	request.Header.Set("X-Dispatch-User", dispatchTestLogin)
 	request.Header.Set("Content-Type", "application/json")
-	if marked {
-		request.Header.Set(testcall.Header, testcall.Value)
-	}
 	response, err := dispatchTestClient.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
@@ -48,68 +64,62 @@ func answerCodeOf(t *testing.T, process *dispatchProcess, method, path string, m
 	return strings.TrimSpace(fmt.Sprint(response.StatusCode, " ", errorCodeOf(string(body))))
 }
 
-// TestAnEndedRouteAnswersAProgramAsADeletedOne sends each ended route's address, in production's program
-// and in the one that the tests run, what a program sends and what a test does. The other addresses of
-// its row still answer a program in both.
+// TestAnEndedRouteAnswersAProgramAsADeletedOne sends the address of each ended route, in production's
+// program and in the one that the tests run, what each program sends and what a test does. The other
+// addresses of its row still answer a program in both.
 func TestAnEndedRouteAnswersAProgramAsADeletedOne(t *testing.T) {
 	t.Parallel()
 	production := startProductionServer(t, nil)
 	hooks := startDispatchProcess(t, storetest.Open(t).Pool.Config().ConnString())
 	hooks.waitHealthy(t)
-	ends := []string{"410 API_V1_ENDED", "410 API_ROUTE_ENDED"}
-	absent := append([]string{"404 NO_ROUTE"}, ends...)
-	served, ended := map[string]bool{}, 0
-	composed := app.Build(app.Modules(), core.Deps{}).Routes
-	for _, route := range composed {
-		served[route.Key()] = !route.Route.Route.HasEnded()
+	gone := map[core.ApiVersion]string{core.ApiV1: "410 API_V1_ENDED", core.ApiV2: "410 API_ROUTE_ENDED"}
+	unserved := []string{"404 NO_ROUTE", gone[core.ApiV1], gone[core.ApiV2]}
+	filled := func(route core.ApiRoute) string {
+		return pathValue.ReplaceAllString(route.Pattern, "11111111-1111-4111-8111-111111111111")
 	}
-	for _, composed := range composed {
-		route := composed.Route.Route
-		if !route.HasEnded() {
-			continue
+	served, ended := map[core.RowAddress][]core.ApiRoute{}, []core.ApiRoute{}
+	for _, composed := range app.Build(app.Modules(), core.Deps{}).Routes {
+		if route := composed.Route.Route; route.HasEnded() {
+			ended = append(ended, route)
+		} else {
+			served[route.RowAddress()] = append(served[route.RowAddress()], route)
 		}
-		ended++
-		path := pathValue.ReplaceAllString(route.Pattern, "11111111-1111-4111-8111-111111111111")
-		want := ends[0]
-		if route.Version == core.ApiV2 {
-			want = ends[1]
+	}
+	others := 0
+	for _, route := range ended {
+		path, want := filled(route), gone[route.Version]
+		for program, from := range byPrograms {
+			for name, process := range map[string]*dispatchProcess{"production": production, "the tests' program": hooks} {
+				if answer := answerOf(t, process, route.Method, path, from); answer != want {
+					t.Errorf("%s %s answers %s %q in %s, want %q", route.Method, path, program, answer, name, want)
+				}
+			}
 		}
-		methods := []string{route.Method, http.MethodOptions}
-		if route.Method == http.MethodGet {
-			methods = append(methods, http.MethodHead)
-		}
-		for _, method := range methods {
-			inProduction, inTests := answerCodeOf(t, production, method, path, false), answerCodeOf(t, hooks, method, path, false)
+		for _, method := range []string{http.MethodHead, http.MethodOptions} {
+			inProduction, inTests := answerOf(t, production, method, path, byNoName), answerOf(t, hooks, method, path, byNoName)
 			if inProduction != inTests {
 				t.Errorf("%s %s answers a program %q in production and %q in the tests' program", method, path, inProduction, inTests)
 			}
-			if method == route.Method && inProduction != want {
-				t.Errorf("%s %s answers a program %q in production, want %q", method, path, inProduction, want)
-			}
-			if method == http.MethodHead && inProduction != fmt.Sprint(http.StatusGone) {
+			if method == http.MethodHead && route.Method == http.MethodGet && inProduction != fmt.Sprint(http.StatusGone) {
 				t.Errorf("%s %s answers a program %q in production, want 410", method, path, inProduction)
 			}
 		}
-		if answer := answerCodeOf(t, production, route.Method, path, true); answer != want {
-			t.Errorf("%s %s with the mark of a test answers %q in production, want %q", route.Method, path, answer, want)
+		if answer := answerOf(t, production, route.Method, path, byATest); answer != want {
+			t.Errorf("%s %s answers a test %q in production, want %q", route.Method, path, answer, want)
 		}
-		if answer := answerCodeOf(t, hooks, route.Method, path, true); slices.Contains(absent, answer) {
-			t.Errorf("%s %s answers a test %q in the tests' program, want the answer of its old handler", route.Method, path, answer)
+		if answer := answerOf(t, hooks, route.Method, path, byATest); slices.Contains(unserved, answer) {
+			t.Errorf("%s %s answers a test %q in the tests' program, want the answer of its handler", route.Method, path, answer)
 		}
-		version, address, _ := strings.Cut(strings.TrimPrefix(path, "/api/"), "/")
-		_, pattern, _ := strings.Cut(strings.TrimPrefix(route.Pattern, "/api/"), "/")
-		for _, other := range []string{"v1", "v2", "internal"} {
-			if other == version || !served[route.Method+" /api/"+other+"/"+pattern] {
-				continue
-			}
+		for _, other := range served[route.RowAddress()] {
+			others++
 			for name, process := range map[string]*dispatchProcess{"production": production, "the tests' program": hooks} {
-				if answer := answerCodeOf(t, process, route.Method, "/api/"+other+"/"+address, false); slices.Contains(absent, answer) {
-					t.Errorf("%s /api/%s/%s answers %q in %s, want the answer of its handler", route.Method, other, address, answer, name)
+				if answer := answerOf(t, process, other.Method, filled(other), byNoName); slices.Contains(unserved, answer) {
+					t.Errorf("%s %s answers a program %q in %s, want the answer of its handler: %s %s alone has ended", other.Method, filled(other), answer, name, route.Method, path)
 				}
 			}
 		}
 	}
-	if ended == 0 {
-		t.Error("no route has ended, so this test sent nothing")
+	if len(ended) == 0 || others == 0 {
+		t.Errorf("%d routes have ended, and their rows have %d other addresses, so this test shows too little", len(ended), others)
 	}
 }
