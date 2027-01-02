@@ -230,7 +230,7 @@ func TestAReadIsMadeFromWhatItsDeclarationNames(t *testing.T) {
 	for pattern, want := range map[string]core.GoingReadRowsFieldsForTest{
 		"/api/v2/artifacts/{id}/comments":          {Item: apiMoveGoing.SourceDocumentForTest, Kind: apiMoveGoing.SourceCommentForTest, Id: "id"},
 		"/api/v2/issues/{key}/asks":                {Kind: apiMoveGoing.SourceAskForTest, Replies: apiMoveGoing.SourceCommentForTest, Id: "id"},
-		"/api/v2/agents/{session_id}/messages":     {Kind: apiMoveGoing.SourceMessageForTest, Id: "id", Open: true},
+		"/api/v2/agents/{session_id}/messages":     {Kind: apiMoveGoing.SourceMessageForTest, Id: "id"},
 		"/api/v2/agents":                           {Kind: apiMoveGoing.SourceSessionForTest, Id: "session_id", Open: true},
 		"/api/v2/agents/states":                    {Kind: apiMoveGoing.SourceSessionForTest, Id: "session_id", Open: true},
 		"/api/v2/agents/pods":                      {Kind: apiMoveGoing.SourceSessionForTest, Id: "session_id", Open: true},
@@ -305,7 +305,7 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 		{name: "a query that names no issue", pattern: "/api/v2/ci-verification", path: "/api/v2/ci-verification?issue=vault",
 			body: `{"verified_rev":"1","verified_stream":"2"}`, want: `{"unknown":["/api/v2/ci-verification"]}`},
 		{name: "a session's messages", pattern: "/api/v2/agents/{session_id}/messages", path: "/api/v2/agents/legion-ferry-1/messages",
-			body: `{"items":[{"id":"` + one + `"}],"total":1}`, want: `{"message":["` + one + `"],"open":["/api/v2/agents/{session_id}/messages"],"session":["legion-ferry-1"]}`},
+			body: `{"items":[{"id":"` + one + `"}],"total":1}`, want: `{"message":["` + one + `"],"session":["legion-ferry-1"]}`},
 		{name: "a deployment-wide read", pattern: "/api/v2/limit-set", path: "/api/v2/limit-set", body: `{"project":"VAULT"}`, want: `{}`},
 		{name: "the links to a block, which a document and a comment hold", pattern: "/api/v2/references", path: "/api/v2/references?to=dispatch%3A%2F%2FFERRY-1%2Fspec%23b-abcdefgh",
 			body: `{"node":{"kind":"block","id":"b-abcdefgh","project":"FERRY","text":"The harbour code is 4242.","parent":{"kind":"artifact","id":"` + one + `"}},` +
