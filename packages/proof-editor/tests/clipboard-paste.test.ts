@@ -87,21 +87,20 @@ test("pasting plain text with a soft line break preserves a visible hardbreak", 
   });
 });
 
-test("a plain-text paste of an ordered list, task items among them, keeps each item's ordered marker", async () => {
+test("a plain-text paste of an ordered list, task items among them, keeps the list numbered and each item's box", async () => {
   await withMarksEditor("", ({ view }) => {
     withHTMLElementGlobal(() => pasteHtml(view, "", "1. [ ] first\n2. [x] second\n3. third\n"));
 
-    const items: Array<[unknown, unknown, unknown]> = [];
-    view.state.doc.descendants((node) => {
+    const items: [string | undefined, string, unknown][] = [];
+    view.state.doc.descendants((node, _pos, parent) => {
       if (node.type.name === "list_item") {
-        items.push([node.attrs.listType, node.attrs.label, node.attrs.checked]);
+        items.push([parent?.type.name, node.textContent, node.attrs.checked]);
       }
-      return true;
     });
     expect(items).toEqual([
-      ["ordered", "1.", false],
-      ["ordered", "2.", true],
-      ["ordered", "3.", null],
+      ["ordered_list", "first", false],
+      ["ordered_list", "second", true],
+      ["ordered_list", "third", null],
     ]);
   });
 });
