@@ -722,30 +722,41 @@ func heldMixedPodRetries(t *testing.T, by string) {
 	if by == "controller" {
 		return
 	}
-	step("a failure of one agent in a pod that answers changes that agent alone", func(t *testing.T) {
+	step("a failed start of one agent in a pod that answers changes that agent's count alone", func(t *testing.T) {
 		worker := m.agents[a][1]
 		machine := m.machine(worker.token)
 		c := machine.Claim()
 		if c.Locator == nil {
 			t.Fatalf("the worker %s has no process", worker.token)
 		}
-		m.rt.ScriptProbeOf(worker.token, fake.ProbeResult{Kind: runtime.Gone})
-		_ = machine.Handle(m.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone,
-			At: m.clock.Now(), Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit}}})
+		resumed := len(m.rt.CallsOf("Resume"))
+		m.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the agent program exited before it was ready")})
+		if err := m.rt.Stop(m.ctx, *c.Locator); err != nil {
+			t.Fatalf("end the process of %s: %v", worker.token, err)
+		}
+		if err := machine.Handle(m.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone,
+			At: m.clock.Now()}}); err != nil {
+			t.Fatalf("observe the end of the process of %s: %v", worker.token, err)
+		}
 		machine.Wait()
-		if got := m.claimRow(worker.token).Budgets; got == worker.saved.Budgets {
-			t.Errorf("the lost process of %s left its budget %+v unchanged, want its own failure counted", worker.token, got)
+		m.issue = a
+		m.reconcile("to start the worker whose process ended")
+		if calls := m.resumesOf(worker.token, m.rt.CallsOf("Resume")[resumed:]); len(calls) != 1 {
+			t.Fatalf("the worker %s tried %d starts after its process ended, want one", worker.token, len(calls))
+		}
+		if got, want := m.claimRow(worker.token).Budgets.LaunchFailures, worker.saved.Budgets.LaunchFailures+1; got != want {
+			t.Errorf("the failed start of %s left its failed starts at %d, want %d", worker.token, got, want)
 		}
 		for _, agent := range append(slices.Clone(m.agents[a]), m.agents[b]...) {
 			if agent.token == worker.token {
 				continue
 			}
 			if got := m.claimRow(agent.token).Budgets; got != agent.saved.Budgets {
-				t.Errorf("the failure of %s changed the budget of %s to %+v, want %+v", worker.token, agent.token, got, agent.saved.Budgets)
+				t.Errorf("the failed start of %s changed the budget of %s to %+v, want %+v", worker.token, agent.token, got, agent.saved.Budgets)
 			}
 		}
 		if m.held(a) {
-			t.Errorf("one agent's failure in a pod that answers held %s", a)
+			t.Errorf("one agent's failed start in a pod that answers held %s", a)
 		}
 	})
 }
