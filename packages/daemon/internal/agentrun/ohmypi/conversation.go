@@ -373,7 +373,7 @@ func (r row) text() string {
 			texts = append(texts, part.Text)
 		}
 	}
-	return strings.Join(texts, between)
+	return strings.Join(texts, agentrun.Between)
 }
 
 func (r row) pictures() int {
@@ -397,8 +397,6 @@ func written(blocks []acp.ContentBlock) (text string, pictures int) {
 	}
 	return agentrun.Joined(blocks), pictures
 }
-
-const between = "\n\n"
 
 const compaction = `"type":"compaction"`
 
