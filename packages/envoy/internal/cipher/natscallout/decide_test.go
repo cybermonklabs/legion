@@ -609,7 +609,7 @@ func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
 // service's answer is what scopeGrant decides for its entry, a stream create or update included,
 // so a program that makes its own streams keeps the calls its start sends once it presents a token
 // to a hub beside the auth service; with it on, no such answer holds a stream create, update,
-// delete or restore (for the topology service's, which does, see
+// delete or restore (for those of the topology service and of the move of the log, which do, see
 // TestAServiceThatMakesStreamsKeepsItsStreamCallsWhenStreamsAreOperatorMade). The services are decided as
 // a broker whose BROKER_NATS_HOLD_READ is false decides them (Hold nil). The operator's answer under
 // a held row from a server with no step tag (noTagOperatorGrant), which holds ENVOY_MEASURE's create,
