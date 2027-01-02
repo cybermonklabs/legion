@@ -113,6 +113,7 @@ type takeoverCall struct {
 
 type takeoverProxy struct {
 	mu      sync.Mutex
+	target  *url.URL
 	calls   []takeoverCall
 	url     string
 	armed   *regexp.Regexp
@@ -133,14 +134,15 @@ func (s *takeoverStatus) WriteHeader(code int) {
 
 func (s *takeoverStatus) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
-func newTakeoverProxy(t *testing.T, target string) *takeoverProxy {
+func newTakeoverProxy(t *testing.T) *takeoverProxy {
 	t.Helper()
-	to, err := url.Parse(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reverse := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(to) }, FlushInterval: -1}
 	p := &takeoverProxy{}
+	reverse := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		p.mu.Lock()
+		to := p.target
+		p.mu.Unlock()
+		r.SetURL(to)
+	}, FlushInterval: -1}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c := takeoverCall{Start: time.Now(), Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Key: r.Header.Get("Idempotency-Key")}
 		if d := p.take(r); d > 0 {
@@ -354,8 +356,16 @@ func (w *takeoverWorld) services() {
 	t := w.t
 	started := time.Now()
 	dispatchLog := evidenceFile(t, filepath.Join(w.evidence, "dispatch.log"))
-	w.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{root: w.root, natsURL: w.broker, log: dispatchLog})
-	w.proxy = newTakeoverProxy(t, w.dispatch.base)
+	w.proxy = newTakeoverProxy(t)
+	w.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{root: w.root, natsURL: w.broker, log: dispatchLog,
+		env: []string{"DISPATCH_SERVER_URL=" + w.proxy.url}})
+	target, err := url.Parse(w.dispatch.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.proxy.mu.Lock()
+	w.proxy.target = target
+	w.proxy.mu.Unlock()
 	w.github = &takeoverGitHub{}
 	w.js = workflowJetStream(t, w.broker)
 	home := t.TempDir()
@@ -672,11 +682,16 @@ func (p *takeoverProject) stop(t *testing.T, d *takeoverDaemon) {
 
 func (p *takeoverProject) ready(timeout time.Duration, d *takeoverDaemon) (time.Time, bool) {
 	deadline := time.Now().Add(timeout)
+	told := time.Now()
 	for time.Now().Before(deadline) {
 		select {
 		case <-d.exited:
 			return time.Time{}, false
 		default:
+		}
+		if time.Since(told) > 30*time.Second {
+			told = time.Now()
+			p.w.note("size %s: %s does not serve yet; its last lines:\n%s", p.size.name, d.name, p.tail(d, 4))
 		}
 		response, err := pollClient.Get(p.base + "/readyz")
 		if err == nil {
