@@ -95,80 +95,12 @@ export function useDraftsNotKept(): readonly NotKeptReason[] {
   return useSyncExternalStore(notKeptReasons.subscribe, notKeptReasons.get);
 }
 
-type Join = (present: string, former: string) => string | undefined;
-
-const keptBody = shape.record({ body: shape.string });
-
-const keptAways = shape.array(
-  shape.record({
-    anchor: shape.unknown,
-    draft: keptBody,
-    replyTo: shape.unknown,
-    statement: shape.unknown,
-  })
-);
-
-function parsedText(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-function joinedBody<T extends { readonly body: string }>(
-  present: T,
-  former: { readonly body: string }
-): T {
-  return present.body === former.body
-    ? present
-    : { ...present, body: `${present.body}\n\n${former.body}` };
-}
-
-const joinDrafts: Join = (present, former) => {
-  const first = parsedText(present);
-  const second = parsedText(former);
-  return keptBody(first) && keptBody(second)
-    ? JSON.stringify(joinedBody(first, second))
-    : undefined;
-};
-
-const joinAwayDrafts: Join = (present, former) => {
-  const first = parsedText(present);
-  const second = parsedText(former);
-  if (!keptAways(first) || !keptAways(second)) return undefined;
-  const at = (away: (typeof first)[number]) =>
-    JSON.stringify([away.anchor, away.replyTo, away.statement]);
-  const joined = [...first];
-  for (const away of second) {
-    const index = joined.findIndex((one) => at(one) === at(away));
-    const same = index === -1 ? undefined : joined[index];
-    if (same === undefined) joined.push(away);
-    else joined[index] = { ...same, draft: joinedBody(same.draft, away.draft) };
-  }
-  return JSON.stringify(joined);
-};
-
-const RENAMED_BOXES: readonly {
-  readonly from: string;
-  readonly join?: Join;
-  readonly to: string;
-}[] = [
+const RENAMED_BOXES = [
   {
     from: `${ENTRY_PREFIX}unsent:["threads-message",`,
     to: `${ENTRY_PREFIX}unsent:["threads-reply",`,
   },
-  {
-    from: `${ENTRY_PREFIX}unsent:["threads-comment-edit",`,
-    join: joinDrafts,
-    to: `${ENTRY_PREFIX}unsent:["comment-edit",`,
-  },
-  {
-    from: `${ENTRY_PREFIX}away:["threads-comment-edit",`,
-    join: joinAwayDrafts,
-    to: `${ENTRY_PREFIX}away:["comment-edit",`,
-  },
-];
+] as const;
 
 function keepEntry(storage: Storage, entry: string, text: string): boolean {
   try {
@@ -179,35 +111,18 @@ function keepEntry(storage: Storage, entry: string, text: string): boolean {
   }
 }
 
-function joinedEntry(
-  storage: Storage,
-  present: string,
-  former: string,
-  join: Join | undefined
-): string | undefined {
-  const newer = readEntry(storage, present);
-  const older = readEntry(storage, former);
-  if (join === undefined || !keptDraftShape(newer) || !keptDraftShape(older)) return undefined;
-  if (newer.login !== older.login) return undefined;
-  const text = join(newer.text, older.text);
-  return text === undefined ? undefined : JSON.stringify({ ...newer, text });
-}
-
 function renameOlderBoxes(storage: Storage): void {
-  for (const { from, join, to } of RENAMED_BOXES) {
+  for (const { from, to } of RENAMED_BOXES) {
     for (const entry of entryNames(storage, from)) {
       const renamed = `${to}${entry.slice(from.length)}`;
       const kept = storage.getItem(entry);
-      if (kept === null) continue;
-      const moved =
-        storage.getItem(renamed) === null ? kept : joinedEntry(storage, renamed, entry, join);
-      if (moved === undefined) continue;
-      if (keepEntry(storage, renamed, moved)) {
+      if (kept === null || storage.getItem(renamed) !== null) continue;
+      if (keepEntry(storage, renamed, kept)) {
         removeEntry(storage, entry);
         continue;
       }
       removeEntry(storage, entry);
-      if (!keepEntry(storage, renamed, moved)) keepEntry(storage, entry, kept);
+      if (!keepEntry(storage, renamed, kept)) keepEntry(storage, entry, kept);
     }
   }
 }

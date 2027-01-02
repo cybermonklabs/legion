@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
+import { keptTab } from "../../__tests__/kept-sends-harness";
 import { ApiError } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { HeldSend } from "./held-sends";
 import { request } from "./held-sends-fixture";
 import { KeptEditUncheckedError, type SentEdit, saveCommentEdit } from "./send-request";
-import { unsentDraftsOf } from "./unsent-drafts";
+import { type AwayDraft, type UnsentDrafts, unsentDraftsOf } from "./unsent-drafts";
 import { mountDraft } from "./useKeptDrafts";
 
 function editOver(olderBuild: boolean): SentEdit {
@@ -122,4 +123,73 @@ test("a kept edit draft over a comment saved since as that draft trimmed goes in
     otherWords: { body: "new", changed: "  newer", taken: false },
     trimmedSaved: { body: "  new \n", changed: undefined, taken: true },
   });
+});
+
+const EDIT_NAME = JSON.stringify(["comment-edit", "comment-1"]);
+const FORMER_EDIT_NAME = JSON.stringify(["threads-comment-edit", "comment-1"]);
+
+function keptEdit(body: string): AwayDraft {
+  return {
+    anchor: undefined,
+    base: "B",
+    draft: { body, replacement: "" },
+    owner: request.owner,
+    replyTo: null,
+    statement: undefined,
+  };
+}
+
+function openedEdit(unsent: UnsentDrafts) {
+  const { away, body } = mountDraft({
+    anchor: undefined,
+    composerName: EDIT_NAME,
+    edit: { body: "B", id: "comment-1" },
+    held: undefined,
+    inline: false,
+    kind: "comment",
+    owner: request.owner,
+    replyTo: null,
+    seedMentions: [],
+    standing: false,
+    statement: undefined,
+    unsent,
+  });
+  unsent.forgetAway(EDIT_NAME, { anchor: undefined, replyTo: null });
+  return { away, body };
+}
+
+test("an edit's draft that an older outline kept under its former name opens once the draft under the present name is gone", () => {
+  const unsent = unsentDraftsOf(new QueryClient());
+  unsent.keepAway(FORMER_EDIT_NAME, keptEdit("Outline words"));
+  unsent.keepAway(EDIT_NAME, keptEdit("Card words"));
+  expect([openedEdit(unsent), openedEdit(unsent), openedEdit(unsent)]).toEqual([
+    { away: true, body: "Card words" },
+    { away: true, body: "Outline words" },
+    { away: false, body: "B" },
+  ]);
+});
+
+test("the draft an older outline kept of an edit goes at sign-out, and another person does not read it", () => {
+  const tab = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "sessionStorage", { configurable: true, value: keptTab().storage });
+  try {
+    const read = (login: string) => {
+      const unsent = unsentDraftsOf(new QueryClient());
+      unsent.signedIn(login);
+      return unsent.readAway(EDIT_NAME, null)?.draft.body;
+    };
+    const alice = unsentDraftsOf(new QueryClient());
+    alice.signedIn("alice");
+    alice.keepAway(FORMER_EDIT_NAME, keptEdit("Outline words"));
+    const before = { alice: read("alice"), bob: read("bob") };
+    alice.signedOut("alice");
+    expect({ ...before, afterSignOut: read("alice") }).toEqual({
+      afterSignOut: undefined,
+      alice: "Outline words",
+      bob: undefined,
+    });
+  } finally {
+    if (tab === undefined) Reflect.deleteProperty(window, "sessionStorage");
+    else Object.defineProperty(window, "sessionStorage", tab);
+  }
 });

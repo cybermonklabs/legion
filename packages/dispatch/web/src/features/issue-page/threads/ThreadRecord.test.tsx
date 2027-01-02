@@ -52,6 +52,7 @@ import { DispatchQueryClient } from "../../../api/query-client";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
+import { CHANGED_EDIT_LEAD } from "../../conversation/composer-words";
 import {
   GATE_REFUSAL,
   MARLIN,
@@ -308,6 +309,9 @@ describe("the read mark (R9)", () => {
 });
 
 const KEY_OF_REMARK = REMARK.comment.issue_key;
+
+const CARD_WORDS = "Different words I wrote beside the document";
+const OUTLINE_WORDS = "The words I wrote only in the outline";
 
 function switchTabStorage(storage: Storage): void {
   Object.defineProperty(window, "sessionStorage", { configurable: true, value: storage });
@@ -688,21 +692,7 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   );
 
-  test.each([
-    [
-      "an older outline kept its own draft of the comment",
-      { "threads-comment-edit": "The words I wrote only in the outline" },
-      "The words I wrote only in the outline",
-    ],
-    [
-      "an older outline and the card beside the document each kept other words for the comment",
-      {
-        "comment-edit": "Different words I wrote beside the document",
-        "threads-comment-edit": "The words I wrote only in the outline",
-      },
-      "Different words I wrote beside the document\n\nThe words I wrote only in the outline",
-    ],
-  ] as const)("after %s, Edit on a fresh page opens all of them", async (_kept, bodies, opened) => {
+  test("after an older outline kept its own draft of the comment, Edit on a fresh page opens it", async () => {
     const viewport = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
@@ -710,13 +700,11 @@ describe("the boxes and the send (R9, R11)", () => {
     const tabStorage = Object.getOwnPropertyDescriptor(window, "sessionStorage");
     let drawn: ReturnType<typeof drawThreads> | undefined;
     try {
-      const freshPage = afterAnOlderPageKept(bodies);
-      expect(freshPage.getItem(formerName)).toContain("The words I wrote only in the outline");
-
+      const freshPage = afterAnOlderPageKept({ "threads-comment-edit": OUTLINE_WORDS });
       drawn = drawThreads(threadsAt(REMARK.comment.id), {
         client: signedInAsReader(newQueryClient()),
       });
-      expect((await openTheRemarkEditor(user)).value).toBe(opened);
+      expect((await openTheRemarkEditor(user)).value).toBe(OUTLINE_WORDS);
       expect(freshPage.getItem(formerName), "the draft under the former name").toBeNull();
     } finally {
       drawn?.done();
@@ -725,6 +713,92 @@ describe("the boxes and the send (R9, R11)", () => {
       viewport.restore();
     }
   });
+
+  test.each([
+    ["saved", "at once"],
+    ["saved", "after a reload"],
+    ["discarded", "at once"],
+    ["discarded", "after a reload"],
+  ] as const)(
+    "the card's draft of a comment opens before the draft an older outline kept of it, and once it is %s the next Edit %s opens the outline's over its own base",
+    async (ended, when) => {
+      const viewport = stubWindow(1440);
+      answerThreads();
+      const user = userEvent.setup();
+      const id = REMARK.comment.id;
+      const comments = spyOn(api, "listCommentThreads").mockResolvedValue(
+        commentsInBody as unknown as CommentThreadPage
+      );
+      const save = spyOn(api, "saveCommentBody").mockResolvedValue({
+        blocks: [],
+        body: CARD_WORDS,
+        id,
+        indexed: false,
+      });
+      let served = { body: REMARK.comment.body, etag: '"0"' };
+      const read = spyOn(api, "getCommentBody").mockImplementation(async () => ({
+        answer: { blocks: [], body: served.body, id, indexed: false },
+        etag: served.etag,
+      }));
+      const tabStorage = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+      let drawn: ReturnType<typeof drawThreads> | undefined;
+      try {
+        afterAnOlderPageKept({ "comment-edit": CARD_WORDS, "threads-comment-edit": OUTLINE_WORDS });
+        drawn = drawThreads(threadsAt(id), { client: signedInAsReader(newQueryClient()) });
+        const field = await openTheRemarkEditor(user);
+        expect(field.value).toBe(CARD_WORDS);
+        if (ended === "saved") {
+          comments.mockResolvedValue({
+            ...commentsInBody,
+            threads: COMMENTS.map((row) =>
+              row.comment.id === id
+                ? { ...row, comment: { ...row.comment, body: CARD_WORDS } }
+                : row
+            ),
+          } satisfies CommentThreadPage);
+          served = { body: CARD_WORDS, etag: '"1"' };
+          await user.click(within(entry(id) as HTMLElement).getByRole("button", { name: "Save" }));
+          await waitFor(() => expect(entry(id)).toHaveTextContent(CARD_WORDS));
+        } else {
+          act(() => field.focus());
+          await user.keyboard("{Escape}");
+          const question = screen.getByText("Discard draft?").parentElement as HTMLElement;
+          await user.click(within(question).getByRole("button", { name: "Discard" }));
+        }
+        await waitFor(() =>
+          expect(
+            within(entry(id) as HTMLElement).queryByRole("textbox", { name: "Edit comment" })
+          ).toBeNull()
+        );
+        if (when === "after a reload") {
+          drawn.done();
+          drawn = drawThreads(threadsAt(id), { client: signedInAsReader(newQueryClient()) });
+        }
+
+        const next = await openTheRemarkEditor(user);
+        const post = entry(id) as HTMLElement;
+        expect({
+          conflict: post.textContent?.includes(CHANGED_EDIT_LEAD) === true,
+          field: next.value,
+          outlineWordsShown:
+            next.value === OUTLINE_WORDS || within(post).queryByText(OUTLINE_WORDS) !== null,
+          saves: save.mock.calls.length,
+        }).toEqual(
+          ended === "saved"
+            ? { conflict: true, field: CARD_WORDS, outlineWordsShown: true, saves: 1 }
+            : { conflict: false, field: OUTLINE_WORDS, outlineWordsShown: true, saves: 0 }
+        );
+      } finally {
+        drawn?.done();
+        if (tabStorage === undefined) Reflect.deleteProperty(window, "sessionStorage");
+        else Object.defineProperty(window, "sessionStorage", tabStorage);
+        viewport.restore();
+        comments.mockRestore();
+        read.mockRestore();
+        save.mockRestore();
+      }
+    }
+  );
 
   test("a stopped save opens before the draft an older outline kept of the comment, and once it is discarded the next Edit opens the draft", async () => {
     const viewport = stubWindow(1440);
@@ -751,7 +825,7 @@ describe("the boxes and the send (R9, R11)", () => {
         }),
         [saveCommentBody]
       );
-      afterAnOlderPageKept({ "threads-comment-edit": "The words I wrote only in the outline" });
+      afterAnOlderPageKept({ "threads-comment-edit": OUTLINE_WORDS });
 
       drawn = drawThreads(threadsAt(id), { client: signedInAsReader(newQueryClient()) });
       expect((await openTheRemarkEditor(user)).value).toBe("The stopped save's words");
@@ -763,7 +837,7 @@ describe("the boxes and the send (R9, R11)", () => {
           within(entry(id) as HTMLElement).queryByRole("textbox", { name: "Edit comment" })
         ).toBeNull()
       );
-      expect((await openTheRemarkEditor(user)).value).toBe("The words I wrote only in the outline");
+      expect((await openTheRemarkEditor(user)).value).toBe(OUTLINE_WORDS);
     } finally {
       drawn?.done();
       if (tabStorage === undefined) Reflect.deleteProperty(window, "sessionStorage");
