@@ -69,6 +69,7 @@ type oncePrograms struct {
 	listener    *listenertest.Listener
 
 	sessions, databases, issues int
+	recipientsByLookup          bool
 }
 
 func startOncePrograms(t *testing.T) *oncePrograms {

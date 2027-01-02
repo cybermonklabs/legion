@@ -52,7 +52,7 @@ func TestCommitIDFormsRepeatReviewBriefNamesTheWholePreviousHead(t *testing.T) {
 			base, head, mergeBase, previous := strings.Repeat("b", width), strings.Repeat("c", width), strings.Repeat("d", width), strings.Repeat("a", width)
 			got := cifdRepeatReviewBrief(base, head, mergeBase, previous)
 			for _, want := range []string{
-				"/runs/earlier-run/reports/confirmed-receipt at revision " + previous + ".\n\n",
+				"Preceding review report confirmed-receipt (attempt earlier-run, launch 1) at revision " + previous + ".\n\n",
 				"\n\nFor this repeat review, run `\"$(which legion)\" review-read diff " + previous + "`.",
 			} {
 				if !strings.Contains(got, want) {
