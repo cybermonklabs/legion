@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -159,6 +162,27 @@ func TestAServedMarkStandsWhileTheMailThatWaitedIsCounted(t *testing.T) {
 	rig.wantEntries(waiting, waited, last)
 }
 
+func (r *rig) servedPastEnded(start Start) *served {
+	r.t.Helper()
+	s := r.served(start, func(_ *Config, d *Dependencies) {
+		leader := look.NewStreamLeader(r.js, bus.Stream)
+		d.Look = look.NewLog(leader, settledLeader{leader}, look.Config{
+			Judge: look.Judge{Ended: time.Nanosecond, Kept: 72 * time.Hour}, Loss: r.stores.Log.Now.Loss, SignPause: 20 * time.Millisecond,
+		})
+	})
+	s.pass = oldlog.New(oldlog.Config{Slice: r.slice, LogID: r.logID, HubBlocks: 1e6, RetryEvery: 20 * time.Millisecond}, oldlog.Dependencies{
+		Open: func(ctx context.Context, from uint64) (oldlog.Reader, error) {
+			return logread.Open(ctx, r.js, bus.Stream, from)
+		},
+		StoredAt: func(ctx context.Context, seq uint64) (time.Time, error) {
+			return logread.StoredAt(ctx, r.js, bus.Stream, seq)
+		},
+		Lists: s.d.Lists, Visible: s.d.Visible, Routing: s.d.Routing, History: oldlog.NewWalker(rigStores{r}),
+		Own: s.OwnMail(), Slice: s.Runner, RightsReadable: func() bool { return true }, Lost: s.Lost,
+	})
+	return s
+}
+
 func TestAMarkMovedPastEndedMailFollowsTheListThatCountsThere(t *testing.T) {
 	const other = topic + "-other"
 	rig := newRig(t)
@@ -175,28 +199,70 @@ func TestAMarkMovedPastEndedMailFollowsTheListThatCountsThere(t *testing.T) {
 	rig.standsBehind(session, mark)
 	start := rig.take("second")
 	rig.endLogBelow(follows)
-	second := rig.served(start, func(_ *Config, d *Dependencies) {
-		leader := look.NewStreamLeader(rig.js, bus.Stream)
-		d.Look = look.NewLog(leader, settledLeader{leader}, look.Config{
-			Judge: look.Judge{Ended: time.Nanosecond, Kept: 72 * time.Hour}, Loss: rig.stores.Log.Now.Loss, SignPause: 20 * time.Millisecond,
-		})
-	})
-	second.pass = oldlog.New(oldlog.Config{Slice: rig.slice, LogID: rig.logID, HubBlocks: 1e6, RetryEvery: 20 * time.Millisecond}, oldlog.Dependencies{
-		Open: func(ctx context.Context, from uint64) (oldlog.Reader, error) {
-			return logread.Open(ctx, rig.js, bus.Stream, from)
-		},
-		StoredAt: func(ctx context.Context, seq uint64) (time.Time, error) {
-			return logread.StoredAt(ctx, rig.js, bus.Stream, seq)
-		},
-		Lists: second.d.Lists, Visible: second.d.Visible, Routing: second.d.Routing, History: oldlog.NewWalker(rigStores{rig}),
-		Own: second.OwnMail(), Slice: second.Runner, RightsReadable: func() bool { return true }, Lost: second.Lost,
-	})
+	second := rig.servedPastEnded(start)
 	second.begin()
 	last := rig.publish(other, "after the takeover")
 	rig.untilCopied(session, last)
 	rig.untilUnmarked(session)
 	if got := sourcesOf(rig.copies(session)); !slices.Contains(got, follows) || slices.Contains(got, stale) || slices.Contains(got, owed) {
 		t.Fatalf("the copies are of messages %v, want message %d, which the list in force follows, and neither %d, which it no longer follows, nor %d, which has ended", got, follows, stale, owed)
+	}
+}
+
+func TestAMarkMovedPastTheEndOfItsListGoesOnWithThatListUntilTheNextOne(t *testing.T) {
+	const left, taken = topic + "-left", topic + "-taken"
+	for _, c := range []struct {
+		name            string
+		changed, stands bool
+	}{
+		{"the_next_list_names_none_before_it", false, false},
+		{"the_next_list_names_one_that_has_ended", true, false},
+		{"the_next_list_names_one_that_stands", false, true},
+		{"the_next_list_names_one_that_was_written_again", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newRig(t)
+			rig.servedOnce(1)
+			session := rig.name(0)
+			served := sourcesOf(rig.copies(session))[0]
+			rig.list(session, left)
+			mark := rig.owedMark(session, rig.mail(session, "ends before its turn"))
+			again := nats.Header{}
+			if c.changed {
+				again.Set(firstSeqHeader, jsonNumber(rig.list(session, taken)))
+			}
+			want := []uint64{rig.mail(session, "one"), rig.publish(left, "by the mark's list")}
+			stands := want[0]
+			rig.publish(taken, "the mark's list does not follow it")
+			want = append(want, rig.mail(session, "two"))
+			if c.stands {
+				rig.entry(fanouttest.FixtureListEntry{Session: session, Kind: route.EntryList, Topics: []string{taken}, Change: 1}, again)
+				want = append(want, rig.publish(taken, "by the list that stands"))
+			} else if !c.changed {
+				rig.writes[session] = 0
+			}
+			next := rig.entry(fanouttest.FixtureListEntry{Session: session, Kind: route.EntryList, Topics: []string{taken}, Change: 1}, nats.Header{fanouttest.FixtureListWriteHeader: {writeID(9)}})
+			row, _ := rig.row(session)
+			state.ApplyList(&row, native.FanoutListEntry{LogSeq: next, WriteID: writeID(9), FirstSeq: next, StoredAt: rig.logTime(next), LogID: rig.logID, RecordsID: fanouttest.FixtureRecordsID})
+			rig.put(rig.rowKey(session), row)
+			want = append(want, rig.publish(taken, "by the next list"))
+			rig.putPlace(rig.placeAt(want[len(want)-1]))
+			rig.standsBehind(session, mark)
+			start := rig.take("second")
+			rig.endLogBelow(stands)
+			rig.keeping.Lock()
+			rig.stored = slices.DeleteFunc(rig.stored, func(list StoredList) bool { return list.Entry.Seq < stands })
+			rig.keeping.Unlock()
+			rig.servedPastEnded(start).begin()
+			want = append(want, rig.publish(taken, "after the takeover"))
+			rig.untilCopied(session, want[len(want)-1])
+			rig.untilUnmarked(session)
+			entries := []any{served, native.FanoutGapStoodStill}
+			for _, seq := range want {
+				entries = append(entries, seq)
+			}
+			rig.wantEntries(session, entries...)
+		})
 	}
 }
 

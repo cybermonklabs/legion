@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -230,7 +230,6 @@ func (c *core) tellEarlierStay(s *session) {
+ 	if s.earlierStay || len(s.lists) == 0 || s.proof.stay <= s.lists[len(s.lists)-1].Entry.Change {
+ 		return
+ 	}
+-	s.earlierStay = true
+ 	slog.ErrorContext(c.ctx, "fanout: a session's newest list is of an earlier stay than a copy in its mailbox, so the session gets no mail",
+ 		"slice", c.cfg.Slice, "session", s.name, "list_change", s.lists[len(s.lists)-1].Entry.Change, "copy_change", s.proof.stay)
+ }

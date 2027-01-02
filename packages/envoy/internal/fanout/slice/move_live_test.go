@@ -5,14 +5,17 @@ package slice
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -274,4 +277,28 @@ func TestARowsListOfAnEarlierLogIsNoSign(t *testing.T) {
 	run.begin()
 	next := rig.mail(session, "by the list that stands")
 	rig.untilEntries(session, jsonNumber(next))
+}
+
+func TestASessionWhoseNewestListIsOfAnEarlierStayIsLoggedOnce(t *testing.T) {
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	rig := newRig(t)
+	rig.begun()
+	session, other := rig.name(0), rig.name(1)
+	rig.served(rig.take("first"), nil).begin()
+	from := look.Known{LogID: rig.logID, Seq: rig.mail(rig.foreign(), "where they left")}
+	rig.moved(session, 5, from)
+	rig.moved(other, 5, from)
+	rig.untilCopied(session, rig.mail(session, "under the later stay"))
+	if lines := strings.TrimSpace(logged.Lines("of an earlier stay")); lines != "" {
+		t.Fatalf("the log says %s before any list is of an earlier stay", lines)
+	}
+	rig.moved(session, 3, from)
+	rig.mail(session, "one")
+	rig.mail(session, "two")
+	rig.untilCopied(other, rig.mail(other, "last"))
+	logtest.AwaitLogged(t, &logged, "the session that gets no mail", "of an earlier stay")
+	if lines := logged.Lines("of an earlier stay"); strings.Count(lines, session) != 1 || strings.Contains(lines, other) {
+		t.Errorf("the log says %s, want one line, for %s alone", lines, session)
+	}
 }
