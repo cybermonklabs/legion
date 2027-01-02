@@ -733,6 +733,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (edit !== undefined && (readSince || needsRevision(line)) && !stillOver(line, edit)) return;
     const frozen = creating ? createOf(line) : edit;
     if (frozen === undefined) return;
+    (globalThis as unknown as { __lt?: (name: string, data?: unknown) => void }).__lt?.("sends", { key, resumed, create: frozen.key });
     flight(key, true);
     api.send(frozen.request, { key: frozen.key, login }).then(
       (answer) =>
@@ -874,6 +875,7 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const answered = (key: string, frozen: FrozenWrite, creating: boolean, answer: Answer) => {
     flight(key, false);
+    (globalThis as unknown as { __lt?: (name: string, data?: unknown) => void }).__lt?.("answered", { key, answer: "error" in answer ? String(answer.error) : "ok" });
     if (ended) return;
     sync();
     const askedAgain = again.delete(key);
@@ -1083,6 +1085,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   const attach = (held: { readonly current: LinesPage }) => {
     if (ended) return () => undefined;
     const first = pages.size === 0;
+    (globalThis as unknown as { __lt?: (name: string, data?: unknown) => void }).__lt?.("attach", { first });
     pages.add(held);
     sync();
     if (first) {
@@ -1115,7 +1118,10 @@ function createStore(login: string, issueKey: string): HeldStore {
   };
 
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === entry) sync();
+    if (event.key === null || event.key === entry) {
+      (globalThis as unknown as { __lt?: (name: string, data?: unknown) => void }).__lt?.("storage event", { value: event.newValue });
+      sync();
+    }
   };
   window.addEventListener("storage", onStorage);
   window.addEventListener("pagehide", leaveAll);
@@ -1132,6 +1138,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     },
     ended: () => ended,
     leave: (key) => {
+      (globalThis as unknown as { __lt?: (name: string, data?: unknown) => void }).__lt?.("store.leave", { key });
       window.clearTimeout(pauses.get(key));
       sync();
       theirs.delete(key);

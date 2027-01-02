@@ -91,7 +91,9 @@ export function closedIssueTurns(
   };
 
   const take = async () => {
+    (globalThis as unknown as { __lt?: (name: string, data?: unknown) => void }).__lt?.("turn starts", { before: store.snapshot().lines });
     store.sync();
+    (globalThis as unknown as { __lt?: (name: string, data?: unknown) => void }).__lt?.("turn synced", { lines: store.snapshot().lines, letBy: [...letBy] });
     closeStored();
     const { sending } = store.snapshot();
     const due = waiting().filter(
@@ -100,9 +102,11 @@ export function closedIssueTurns(
     for (const { key } of due) {
       sentNow().add(key);
       heldBack.delete(key);
+      (globalThis as unknown as { __lt?: (name: string, data?: unknown) => void }).__lt?.("turn sends", { key });
       page.current.leave(key);
     }
     if (store.snapshot().sending.size > 0) await untilAnswered(store);
+    (globalThis as unknown as { __lt?: (name: string, data?: unknown) => void }).__lt?.("turn ends", { due: due.map(({ key }) => key) });
   };
 
   const look = () => {
@@ -114,6 +118,7 @@ export function closedIssueTurns(
     if (due.length > 0) {
       for (const { key } of due) heldBack.add(key);
       isAsking = true;
+      (globalThis as unknown as { __lt?: (name: string, data?: unknown) => void }).__lt?.("asks a turn", { due: due.map(({ key }) => key) });
       inTurn(issueKey, left.signal, take).then(
         () => {
           isAsking = false;

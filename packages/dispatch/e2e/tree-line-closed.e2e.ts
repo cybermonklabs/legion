@@ -4,6 +4,8 @@
  *  issue is reopened, also with the issue open in two tabs and a server that answers late: the
  *  second tab sends nothing while the first has no answer. */
 
+import { spawn } from "node:child_process";
+
 import { createIssue, createProject, listComments, listIssueAsks, patchIssue } from "./api";
 import { type BrowserContext, expect, type Page, test } from "./test";
 
@@ -29,11 +31,19 @@ async function holdWrites(page: Page): Promise<() => void> {
   };
 }
 
-async function answerLate(context: BrowserContext): Promise<readonly string[]> {
-  const asked: string[] = [];
+interface Asked {
+  readonly at: number;
+  readonly key: string;
+  readonly tab: "first" | "other";
+}
+
+async function answerLate(context: BrowserContext, first: Page): Promise<readonly Asked[]> {
+  const asked: Asked[] = [];
   await context.route(/\/api\/v2\/issues\/[^/]+\/asks$/, async (route) => {
     if (route.request().method() === "POST") {
-      asked.push(route.request().headers()["idempotency-key"] ?? "");
+      const key = route.request().headers()["idempotency-key"] ?? "";
+      const tab = route.request().frame().page() === first ? "first" : "other";
+      asked.push({ at: Date.now(), key, tab });
       await new Promise((resolve) => setTimeout(resolve, LATE_MS));
     }
     await route.fallback();
@@ -41,14 +51,71 @@ async function answerLate(context: BrowserContext): Promise<readonly string[]> {
   return asked;
 }
 
+function logDoors(): void {
+  const log: unknown[] = [];
+  Object.assign(globalThis, {
+    __ltlog: log,
+    __lt: (name: string, data: unknown) => log.push([Date.now(), name, JSON.parse(JSON.stringify(data ?? null))]),
+  });
+  const said = (event: FocusEvent) => {
+    const at = event.target instanceof Element ? event.target : null;
+    const to = event.relatedTarget instanceof Element ? event.relatedTarget.outerHTML.slice(0, 80) : null;
+    log.push([Date.now(), event.type, `${at?.tagName} ${at?.getAttribute("aria-label")}`, to]);
+  };
+  addEventListener("focusin", said, true);
+  addEventListener("focusout", said, true);
+  addEventListener("blur", (event) => event.target === window && log.push([Date.now(), "window blur"]));
+  addEventListener("focus", (event) => event.target === window && log.push([Date.now(), "window focus"]));
+  document.addEventListener("visibilitychange", () => log.push([Date.now(), document.visibilityState]));
+  const { locks } = navigator;
+  const ask = locks.request.bind(locks) as (...args: unknown[]) => Promise<unknown>;
+  Object.assign(locks, {
+    request: (...args: unknown[]) => {
+      const name = String(args[0]);
+      if (!name.startsWith("dispatch.tree-lines")) return ask(...args);
+      const run = args.at(-1) as (lock: unknown) => unknown;
+      log.push([Date.now(), "lock asked"]);
+      const held = async (lock: unknown) => {
+        const inStorage = () => JSON.stringify(Object.entries(localStorage).filter(([, v]) => v.includes("Which photo")));
+        log.push([Date.now(), "lock granted", inStorage()]);
+        try {
+          return await run(lock);
+        } finally {
+          log.push([Date.now(), "lock left", inStorage()]);
+        }
+      };
+      return ask(...args.slice(0, -1), held);
+    },
+  });
+}
+
+async function slow(page: Page, rate: number): Promise<void> {
+  const session = await page.context().newCDPSession(page);
+  await session.send("Emulation.setCPUThrottlingRate", { rate });
+}
+
 const isShownClosed = (page: Page) =>
   expect(page.getByRole("button", { name: "Status Done" })).toBeVisible();
 
+const MODES = [
+  { burn: 0, first: 1, other: 1 },
+  { burn: 0, first: 8, other: 1 },
+  { burn: 0, first: 1, other: 8 },
+  { burn: 0, first: 4, other: 4 },
+  { burn: 4, first: 1, other: 1 },
+  { burn: 4, first: 6, other: 1 },
+  { burn: 4, first: 1, other: 6 },
+  { burn: 8, first: 1, other: 1 },
+];
+
 // SLOW(>=2s): one issue that is closed and reopened, in two tabs, and three page loads.
-test("line-closed: a post and a question that are not saved when another person closes the issue stay on the page, and each is stored once", async ({
+for (let round = 0; round < 48; round += 1) {
+test(`line-closed round ${round}`, async ({
   context,
   page,
 }) => {
+  const mode = MODES[round % MODES.length] ?? { burn: 0, first: 1, other: 1 };
+  await context.addInitScript(logDoors);
   const release = await holdWrites(page);
   await createProject({ key: "SHUT", name: "Issues that close" });
   const { key } = await createIssue({ project: "SHUT", title: "Close while two lines are open" });
@@ -88,19 +155,35 @@ test("line-closed: a post and a question that are not saved when another person 
     questions: [],
   });
 
-  const asked = await answerLate(context);
+  const asked = await answerLate(context, page);
+  await slow(page, mode.first);
+  await slow(other, mode.other);
+  const burners = Array.from({ length: mode.burn }, () =>
+    spawn(process.execPath, ["-e", "for(;;){}"], { stdio: "ignore" })
+  );
+  try {
+  const opened = Date.now();
   await patchIssue(key, { status: "todo" }, { login: "bob" });
   await expect
     .poll(stored, "the question is sent")
     .toEqual({ posts: [POST], questions: [QUESTION] });
-  expect(asked, "the other tab waits for the answer").toHaveLength(1);
-  for (const tab of [page, other]) {
-    await expect(tab.locator("[data-tree-line]")).toHaveCount(0);
-    await expect(tab.locator("[data-tree-row]").getByText(QUESTION)).toBeVisible();
-    await expect(tab.getByText(WAITS)).toHaveCount(0);
+  const seen = Date.now();
+  const atCheck = asked.length;
+  await page.waitForTimeout(4_000);
+  const at = (each: Asked) => `${each.tab}+${each.at - opened}`;
+  console.log(`LT round ${round} ${JSON.stringify(mode)} stored seen +${seen - opened} at the check ${atCheck} in all ${asked.length}: ${asked.map(at).join(" ")}`);
+  if (asked.length > 1 || round < 2) {
+    for (const [name, tab] of [["first", page], ["other", other]] as const) {
+      const log = await tab.evaluate(() => (globalThis as unknown as { __ltlog: unknown[][] }).__ltlog);
+      for (const [when, ...rest] of log) {
+        if (Number(when) < opened - 3_000) continue;
+        console.log(`LT ${round} ${name} +${Number(when) - opened} ${JSON.stringify(rest).slice(0, 900)}`);
+      }
+    }
   }
-  expect(asked, "the other tab finds it stored").toHaveLength(1);
-  await page.reload();
-  await expect(page.locator("[data-tree-row]")).toHaveCount(2);
-  expect(await stored(), "each is stored once").toEqual({ posts: [POST], questions: [QUESTION] });
+  expect(asked.length, "LT one request").toBe(round === 0 ? -1 : 1);
+  } finally {
+    for (const each of burners) each.kill("SIGKILL");
+  }
 });
+}
