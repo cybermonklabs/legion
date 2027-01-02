@@ -1380,7 +1380,7 @@ test("the sentence of a suggestion is known while its document is shown, with wh
   };
   const card = renderHook(() => ({
     open: useDocumentOpen(artifact.id),
-    sentence: useOpenSentence("s-1"),
+    sentence: useOpenSentence({ artifact_id: artifact.id, mark_id: "s-1" }),
   }));
   const { connections, editors, status, sync, view } = renderProofDocument({ fake });
   const shown = {

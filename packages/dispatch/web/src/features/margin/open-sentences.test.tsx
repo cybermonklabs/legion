@@ -24,13 +24,14 @@ const paneEditor = {};
 const report = (
   editor: object,
   sentences: ReadonlyMap<string, MarkedSentence> | undefined,
-  connected = true
-) => act(() => reportSentences(editor, "spec", sentences, connected));
+  connected = true,
+  artifact = "spec"
+) => act(() => reportSentences(editor, artifact, sentences, connected));
 
 let drawn: Record<string, number> = {};
 function Card({ mark }: { mark: string }) {
   drawn[mark] = (drawn[mark] ?? 0) + 1;
-  const open = useOpenSentence(mark);
+  const open = useOpenSentence({ artifact_id: "spec", mark_id: mark });
   return (
     <p data-testid={mark}>
       {open === undefined ? "none" : `${open.marked}${open.connected ? "" : " (not connected)"}`}
@@ -111,6 +112,24 @@ test.each([
   report(lost, marks({ a: "Monday" }));
   expect(shown("a")).toBe("Monday");
 });
+
+test.each([
+  [true, "Friday"],
+  [false, "Friday (not connected)"],
+])(
+  "another document with the same mark says nothing, with its own connected: %p",
+  (connected, own) => {
+    render(<Card mark="a" />);
+    report(pageEditor, marks({ a: "Sunday" }), true, "plan");
+    expect(shown("a")).toBe("none");
+
+    report(paneEditor, marks({ a: "Friday" }), connected);
+    expect(shown("a")).toBe(own);
+
+    report(paneEditor, undefined);
+    expect(shown("a")).toBe("none");
+  }
+);
 
 test.each([
   ["equal words", "Friday", "Friday", true],

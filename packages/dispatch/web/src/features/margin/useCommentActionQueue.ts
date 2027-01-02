@@ -88,7 +88,7 @@ export function useOfferedActions(
   pending: PendingAction | undefined,
   actable: boolean
 ): OfferedActions {
-  const now = useOpenSentence(comment.anchor?.mark_id);
+  const now = useOpenSentence(comment.anchor);
   const [atPress, setAtPress] = useState(now);
   const sent = pending?.sent === true;
   if (!sent && atPress !== now) setAtPress(now);

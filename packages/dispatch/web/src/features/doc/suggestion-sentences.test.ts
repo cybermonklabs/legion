@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createDisplaySchema, type Mark, type ProseMirrorNode } from "@legion/proof-editor/display";
 
+import acceptedSentences from "../../../../../contracts/fixtures/accepted-sentences.json";
 import { suggestionSentences } from "./suggestion-sentences";
 
 const schema = await createDisplaySchema();
@@ -36,20 +37,6 @@ test.each(["replace", "delete", "insert"])(
     });
   }
 );
-
-test("a whole sentence has nothing beside it", () => {
-  expect(
-    sentencesOf(
-      paragraph(words("Bo reads."), words(" Ana rests.", suggests("s")), words(" Cy writes."))
-    ).s
-  ).toMatchObject({ after: "", before: "", marked: " Ana rests." });
-});
-
-test("a space between two sentences has both beside it", () => {
-  expect(
-    sentencesOf(paragraph(words("Bo reads."), words(" ", suggests("s")), words("Ana rests."))).s
-  ).toMatchObject({ after: "Ana rests.", before: "Bo reads.", marked: " " });
-});
 
 const code = (...content: ProseMirrorNode[]) => schema.node("code_block", undefined, content);
 const every = words("every", suggests("s"));
@@ -251,21 +238,89 @@ test("inline code is no code block", () => {
   ).toEqual({ after: " first.", before: "Run ", kind: "replace", marked: "init", quoted: "init" });
 });
 
-test.each(["\n", "\n  ", "  \n", "\nif b:", "\nif b:\n"])(
-  "the mark %j in a code block has the lines beside it",
-  (marked) => {
-    expect(
-      sentencesOf(code(words("x()\na := 1"), words(marked, suggests("s")), words("b := 2\ny()"))).s
-    ).toEqual({
-      after: "b := 2",
-      before: "a := 1",
-      inCodeBlock: true,
-      kind: "replace",
-      marked,
-      quoted: marked,
+function sentenceOf(
+  [front = "", marked = "", rest = ""]: readonly string[],
+  inCode = false,
+  kind = "replace"
+) {
+  const content = [
+    ...(front === "" ? [] : [words(front)]),
+    words(marked, suggests("s", kind)),
+    ...(rest === "" ? [] : [words(rest)]),
+  ];
+  return sentencesOf(inCode ? code(...content) : paragraph(...content)).s;
+}
+
+test.each(acceptedSentences.map((row) => [row.name, row] as const))(
+  "the card of the shared case: %s",
+  (_, { card, code: inCode, inserted, text }) => {
+    expect(sentenceOf(text, inCode, inserted ? "insert" : "replace")).toMatchObject({
+      after: card[1],
+      before: card[0],
+      marked: text[1],
     });
   }
 );
+
+const sentenceSpans = (text: string, inCode: boolean) =>
+  [...text.matchAll(inCode ? /[^\n]+/g : /[^\s.!?][^.!?]*[.!?]?/g)].map(({ 0: words, index }) => ({
+    from: index,
+    to: index + words.trimEnd().length,
+  }));
+
+test.each([
+  ["Alpha.  Beta.", false],
+  ["One. Removed. Three.", false],
+  ["Ana rests   now! Bo goes. Cy", false],
+  ["safe\n// note\nrun()", true],
+  ["if late\n      work()\n\nend", true],
+])("every mark in %j has on its card each sentence that its accept changes", (text, inCode) => {
+  const missing: string[] = [];
+  for (let from = 0; from < text.length; from += 1) {
+    for (let to = from + 1; to <= text.length; to += 1) {
+      const parts = [text.slice(0, from), text.slice(from, to), text.slice(to)];
+      const { after, before } = sentenceOf(parts, inCode) ?? { after: "", before: "" };
+      for (const comes of ["", " ", "x", "New."]) {
+        const now = parts[0] + comes + parts[2];
+        const grown = now.length - text.length;
+        const stands = new Set(sentenceSpans(now, inCode).map((each) => `${each.from}:${each.to}`));
+        const touch = (at: number) => /^\S\S$/.test(now.slice(at - 1, at + 1));
+        for (const old of sentenceSpans(text, inCode)) {
+          const outside = old.to <= from || old.from >= to;
+          const moved = old.from >= to ? grown : 0;
+          const joined = touch(old.from >= to ? old.from + grown : old.to);
+          const stood = outside && stands.has(`${old.from + moved}:${old.to + moved}`);
+          const byStopAlone = outside && !inCode && !joined;
+          const shown = from - before.length <= old.from && old.to <= to + after.length;
+          if (stood || byStopAlone || shown) continue;
+          const words = text.slice(old.from, old.to);
+          missing.push(`${parts[0]}[${parts[1]}]${parts[2]} with "${comes}" has no "${words}"`);
+        }
+      }
+    }
+  }
+  expect(missing).toEqual([]);
+});
+
+test.each([
+  ["spaces between two sentences", "Alpha.", " ", "Beta."],
+  ["spaces inside a sentence", "Alpha", " ", "beta."],
+  ["full-width stops with a comma behind them", "", "\u3002", "\uff0cbeta."],
+])("a long run of %s is read once", (_, front, sign, rest) => {
+  const run = sign.repeat(100_000);
+  const startedAt = performance.now();
+  const found = sentencesOf(
+    paragraph(
+      words(`${front}${run}`),
+      words(sign, suggests("first")),
+      words(sign, suggests("last")),
+      words(`${run}${rest}`)
+    )
+  );
+  const took = performance.now() - startedAt;
+  expect([found.first?.before, found.last?.after]).toEqual([`${front}${run}`, `${run}${rest}`]);
+  expect(took).toBeLessThan(2_000);
+});
 
 test("a table cell with a number alone is a sentence", () => {
   const cell = (...content: ProseMirrorNode[]) =>

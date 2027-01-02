@@ -1087,8 +1087,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The answer of an accept holds the changed sentence, cut from the text that the accept read and the text that it wrote, both in its own transaction.
   So no edit beside the accept changes the sentence that it answers, and a repeat under the same request key answers the same one.
-  It also names the newest version from before the accept, and `exact` says whether that version holds the text that the accept read.
-  `exact` is false where an edit came in after the settlement before the accept, or where that settlement failed.
+  It also names the newest version from before the accept, and says where that version does not hold the text that the accept read, since an edit can come in after the settlement before the accept, and that settlement can fail.
 
 - A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
   Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.

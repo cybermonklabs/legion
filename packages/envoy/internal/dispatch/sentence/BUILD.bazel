@@ -18,6 +18,7 @@ go_test(
     name = "sentence_test",
     size = "small",
     srcs = ["sentence_test.go"],
+    data = ["//packages/contracts:fixtures/accepted-sentences.json"],  # keep
     embed = [":sentence"],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",

@@ -1,6 +1,6 @@
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 
-import type { MarkedSentence } from "../margin/open-sentences";
+import { type MarkedSentence, unseenAsSpaces } from "../margin/open-sentences";
 
 interface Stretch {
   readonly block: ProseMirrorNode | null;
@@ -15,9 +15,15 @@ interface Stretch {
   torn: boolean;
 }
 
+interface Line {
+  readonly from: number;
+  readonly seen: string;
+  readonly ends: readonly number[];
+}
+
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 const isCodeBlock = (node: ProseMirrorNode | null) => node?.type.name === "code_block";
-const ENDS_A_WORD = /\s$|[。．！？｡]\p{P}*$/u;
+const ENDS_A_WORD = /\s$|[。．！？｡](?:(?![。．！？｡])\p{P})*$/u;
 
 export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, MarkedSentence> {
   const stretches = new Map<string, Stretch>();
@@ -72,16 +78,20 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
     return true;
   });
   const found = new Map<string, MarkedSentence>();
+  const lineAt = lineFinder(text, codeMasked);
   for (const [id, { block, ends, from, kind, quoted, starts, to, torn }] of stretches) {
     if (torn) continue;
-    const around = sentencesAround(codeMasked, from, to);
+    const start = sentenceStart(lineAt(from), from);
+    const end = sentenceEnd(lineAt(to), to);
+    const before = codeMasked.slice(start, from).trimStart().length;
+    const after = codeMasked.slice(to, end).trimEnd().length;
     const inCodeBlock = isCodeBlock(block);
     found.set(id, {
       kind,
-      before: text.slice(around.from, from).trimStart(),
+      before: text.slice(from - before, from),
       marked: text.slice(from, to),
       quoted: quoted.replace(/\r\n?/g, "\n"),
-      after: text.slice(to, around.to).trimEnd(),
+      after: text.slice(to, to + after),
       ...(ends || (starts && !inCodeBlock) ? { atBlockEdge: true } : undefined),
       ...(inCodeBlock ? { inCodeBlock } : undefined),
     });
@@ -100,30 +110,33 @@ function endsBlock(
   return true;
 }
 
-function sentencesAround(text: string, from: number, to: number): { from: number; to: number } {
-  const marked = text.slice(from, to);
-  const first = sentenceAt(
-    text,
-    /^(?:\n|\s*$)/.test(marked) ? from - 1 : from + marked.search(/\S/)
-  );
-  const last = sentenceAt(
-    text,
-    /(?:\n|^\s*)$/.test(marked) ? to : from + marked.trimEnd().length - 1
-  );
-  return { from: first?.from ?? from, to: last?.to ?? to };
+function sentenceStart({ ends, from, seen }: Line, at: number): number {
+  const edge = at - from;
+  const first = /\S/.test(seen.charAt(edge)) ? edge : seen.slice(0, edge).trimEnd().length - 1;
+  return from + (ends.filter((end) => end <= first).at(-1) ?? 0);
 }
 
-function sentenceAt(text: string, at: number): { from: number; to: number } | undefined {
-  const line = text.lastIndexOf("\n", at) + 1;
-  const next = text.indexOf("\n", at);
-  const end = next < 0 ? text.length : next;
-  if (at < line || at >= end) return undefined;
-  let from = line;
-  for (const { index, segment } of sentences.segment(text.slice(line, end))) {
-    if (!ENDS_A_WORD.test(segment)) continue;
-    const to = line + index + segment.length;
-    if (at < to) return { from, to };
-    from = to;
-  }
-  return { from, to: end };
+function sentenceEnd({ ends, from, seen }: Line, at: number): number {
+  const edge = at - from;
+  const last = /\S/.test(seen.charAt(edge - 1))
+    ? edge - 1
+    : seen.length - seen.slice(edge).trimStart().length;
+  return from + (ends.find((end) => end > last) ?? seen.length);
+}
+
+function lineFinder(text: string, codeMasked: string): (at: number) => Line {
+  const lines = new Map<number, Line>();
+  return (at) => {
+    const from = at === 0 ? 0 : text.lastIndexOf("\n", at - 1) + 1;
+    const held = lines.get(from);
+    if (held !== undefined) return held;
+    const next = text.indexOf("\n", from);
+    const to = next < 0 ? text.length : next;
+    const ends = [...sentences.segment(codeMasked.slice(from, to))]
+      .filter(({ segment }) => ENDS_A_WORD.test(segment))
+      .map(({ index, segment }) => index + segment.length);
+    const line = { ends, from, seen: unseenAsSpaces(text.slice(from, to)) };
+    lines.set(from, line);
+    return line;
+  };
 }

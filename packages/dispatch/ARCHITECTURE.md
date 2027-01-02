@@ -179,13 +179,15 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Accept of a suggestion: each place offers it only with the sentence that it changes, as the open document reads now (`useOfferedActions` in `features/margin/useCommentActionQueue.ts`), since a person who accepts beside an older text, or beside none, can change words that they have not read.
   The open document reports those sentences (`features/margin/open-sentences.ts`), and no place reads them from the server, where an answer can be older than the page.
+  The page finds the sentences before the accept and the server finds them again after it, for the command, each in its own code, so `packages/contracts/fixtures/accepted-sentences.json` holds both to the same cases.
+  A change that begins or ends with white space also changes the sentence beside it, since the accept can join the two.
   Where the document cannot tell which sentence the change stands in, there is neither the sentence nor Accept.
   Where it can, a card draws the sentence in each of its views, folded, opened and while the comment is edited, so none of them offers Accept beside nothing.
   A new text of spaces alone falls away at the start and the end of a block: the accept drops it there (`acceptedSpaces` in `packages/envoy/internal/dispatch/docs/accept.go`), and the page then shows nothing that comes (`atBlockEdge` in `features/margin/open-sentences.ts`), so the two change together.
-  The same holds in a code block, where the accept writes each character and drops only the line breaks at the block's end (`acceptedCode` there, `inCodeBlock` here).
+  The same holds in a code block, where the accept writes each character and drops only the line breaks at the block's end.
   While the document's connection is lost, or its marked words are not the ones that the suggestion quotes, the sentence stays and Accept alone goes, so neither moves a card or a button that a reader is about to press.
-  The page compares those words with the quote letter by letter, in the form that Dispatch stores (`quoted` in `features/margin/open-sentences.ts`): one space stands for what parts two pieces of text, such as a hard break or the end of a block (`buildFlattenedText` in `packages/envoy/internal/dispatch/pmdoc/find.go`), and every other space is itself.
-  `useOfferedActions` takes the Retry of a failed accept away with Accept, also on a closed issue and while the read of a thread fails.
+  The page compares those words with the quote letter by letter, in the form that Dispatch stores: one space stands for what parts two pieces of text, such as a hard break or the end of a block, and every other space is itself.
+  Where Accept goes, the Retry of a failed accept goes with it, also on a closed issue and while the read of a thread fails.
   A place with no open document, as a card in the Conversation, offers Reject and a link to the suggestion in its document.
 
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.

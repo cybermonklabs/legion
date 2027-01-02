@@ -1,0 +1,263 @@
+[
+  {
+    "name": "the space between two sentences goes",
+    "text": ["Bo reads.", " ", "Ana rests. Cy writes."],
+    "with": "",
+    "card": ["Bo reads.", "Ana rests."],
+    "command": "Bo reads.Ana rests."
+  },
+  {
+    "name": "the first of three spaces between two sentences goes",
+    "text": ["Bo reads.", " ", "  Ana rests."],
+    "with": "",
+    "card": ["Bo reads.", "  Ana rests."],
+    "command": "Bo reads.  Ana rests."
+  },
+  {
+    "name": "the middle one of three spaces between two sentences goes",
+    "text": ["Bo reads. ", " ", " Ana rests."],
+    "with": "",
+    "card": ["Bo reads. ", " Ana rests."],
+    "command": "Bo reads.  Ana rests."
+  },
+  {
+    "name": "the last of three spaces between two sentences goes",
+    "text": ["Bo reads.  ", " ", "Ana rests."],
+    "with": "",
+    "card": ["Bo reads.  ", "Ana rests."],
+    "command": "Bo reads.  Ana rests."
+  },
+  {
+    "name": "a space beside a no-break space goes",
+    "text": ["Bo reads.\u00a0", " ", "Ana rests."],
+    "with": "",
+    "card": ["Bo reads.\u00a0", "Ana rests."],
+    "command": "Bo reads.\u00a0Ana rests."
+  },
+  {
+    "name": "a space before a zero-width space goes",
+    "text": ["Bo reads.", " ", "\u200bAna rests."],
+    "with": "",
+    "card": ["Bo reads.", "\u200bAna rests."],
+    "command": "Bo reads.\u200bAna rests."
+  },
+  {
+    "name": "a zero-width space between two sentences goes",
+    "text": ["Bo reads. ", "\u200b", " Ana rests."],
+    "with": "",
+    "card": ["Bo reads. ", " Ana rests."],
+    "command": "Ana rests."
+  },
+  {
+    "name": "a zero-width space stands behind the full stop of the changed sentence",
+    "text": ["", "One", ".\u200b Two."],
+    "with": "New",
+    "card": ["", ".\u200b"],
+    "command": "New.\u200b"
+  },
+  {
+    "name": "a space between two sentences was inserted",
+    "text": ["Bo reads. ", " ", "Ana rests. Cy writes."],
+    "inserted": true,
+    "card": ["Bo reads. ", "Ana rests."],
+    "command": "Bo reads.  Ana rests."
+  },
+  {
+    "name": "a sentence with no space goes",
+    "text": ["One. ", "Removed.", " Three."],
+    "with": "",
+    "card": ["", ""],
+    "command": ""
+  },
+  {
+    "name": "a sentence with the space before it goes",
+    "text": ["One.", " Removed.", " Three."],
+    "with": "",
+    "card": ["One.", ""],
+    "command": ""
+  },
+  {
+    "name": "a sentence with the space behind it goes",
+    "text": ["One. ", "Removed. ", "Three."],
+    "with": "",
+    "card": ["", "Three."],
+    "command": ""
+  },
+  {
+    "name": "a sentence with both of its spaces goes",
+    "text": ["One.", " Removed. ", "Three."],
+    "with": "",
+    "card": ["One.", "Three."],
+    "command": "One.Three."
+  },
+  {
+    "name": "a sentence with the space before it is replaced without one",
+    "text": ["One.", " Two.", " Three."],
+    "with": "X.",
+    "card": ["One.", ""],
+    "command": "One.X."
+  },
+  {
+    "name": "a sentence with the space behind it is replaced without one",
+    "text": ["", "One. ", "Removed. Three."],
+    "with": "New",
+    "card": ["", "Removed."],
+    "command": "NewRemoved."
+  },
+  {
+    "name": "the last words of a sentence go with the space behind it",
+    "text": ["Ana rests ", "here. ", "Cy writes."],
+    "with": "",
+    "card": ["Ana rests ", "Cy writes."],
+    "command": "Ana rests Cy writes."
+  },
+  {
+    "name": "a sentence becomes one that the text holds already",
+    "text": ["Bo reads. ", "Cy sings.", " Ana rests. Bo reads."],
+    "with": "Bo reads.",
+    "card": ["", ""],
+    "command": "Bo reads."
+  },
+  {
+    "name": "one of two equal sentences goes",
+    "text": ["Bo reads. ", "Bo reads.", " Ana rests."],
+    "with": "",
+    "card": ["", ""],
+    "command": ""
+  },
+  {
+    "name": "a full stop becomes a comma, and the command's sentence ends later than the card's",
+    "text": ["Bo reads", ".", " Ana rests."],
+    "with": ",",
+    "card": ["Bo reads", ""],
+    "command": "Bo reads, Ana rests."
+  },
+  {
+    "name": "a line of code goes with both of its line breaks",
+    "code": true,
+    "text": ["safe", "\n// note\n", "run()"],
+    "with": "",
+    "card": ["safe", "run()"],
+    "command": "saferun()"
+  },
+  {
+    "name": "a space comes in the place of a line of code and both of its line breaks",
+    "code": true,
+    "text": ["safe", "\n// note\n", "run()"],
+    "with": " ",
+    "card": ["safe", "run()"],
+    "command": "safe run()"
+  },
+  {
+    "name": "a line of code goes with the line break behind it",
+    "code": true,
+    "text": ["safe\n", "// note\n", "run()"],
+    "with": "",
+    "card": ["", "run()"],
+    "command": ""
+  },
+  {
+    "name": "a part of an indent goes",
+    "code": true,
+    "text": ["if late\n    ", "  ", "work()"],
+    "with": "",
+    "card": ["    ", "work()"],
+    "command": "    work()"
+  },
+  {
+    "name": "the first spaces of an indent go",
+    "code": true,
+    "text": ["if late\n", "  ", "    work()"],
+    "with": "",
+    "card": ["", "    work()"],
+    "command": "    work()"
+  },
+  {
+    "name": "a line goes and leaves its indent to the next one",
+    "code": true,
+    "text": ["if late\n    ", "  work()\n", "end"],
+    "with": "",
+    "card": ["    ", "end"],
+    "command": "    end"
+  },
+  {
+    "name": "the indent of the first line changes",
+    "code": true,
+    "text": ["", "\t", "go home"],
+    "with": "  ",
+    "card": ["", "go home"],
+    "command": "  go home"
+  },
+  {
+    "name": "the spaces at the end of a line of code go",
+    "code": true,
+    "text": ["go home", "  ", "\nstay"],
+    "with": "",
+    "card": ["go home", ""],
+    "command": "go home"
+  },
+  {
+    "name": "one of the spaces at the end of a line of code goes",
+    "code": true,
+    "text": ["go home ", " ", ""],
+    "with": "",
+    "card": ["go home ", ""],
+    "command": "go home "
+  },
+  {
+    "name": "a block of spaces alone loses one",
+    "code": true,
+    "text": ["", "  ", ""],
+    "with": " ",
+    "card": ["", ""],
+    "command": ""
+  },
+  {
+    "name": "a line break of code goes",
+    "code": true,
+    "text": ["x()\na := 1", "\n", "b := 2\ny()"],
+    "with": "",
+    "card": ["a := 1", "b := 2"],
+    "command": "a := 1b := 2"
+  },
+  {
+    "name": "a space comes in the place of a line break and the indent behind it",
+    "code": true,
+    "text": ["x()\na := 1", "\n  ", "b := 2\ny()"],
+    "with": " ",
+    "card": ["a := 1", "b := 2"],
+    "command": "a := 1 b := 2"
+  },
+  {
+    "name": "a line break of code goes with the spaces before it",
+    "code": true,
+    "text": ["x()\na := 1", "  \n", "b := 2\ny()"],
+    "with": "",
+    "card": ["a := 1", "b := 2"],
+    "command": "a := 1b := 2"
+  },
+  {
+    "name": "a line goes with the line break before it and leaves its end to the one behind it",
+    "code": true,
+    "text": ["x()\na := 1", "\nif b:", "b := 2\ny()"],
+    "with": "",
+    "card": ["a := 1", "b := 2"],
+    "command": "a := 1b := 2"
+  },
+  {
+    "name": "a space of code becomes a line break",
+    "code": true,
+    "text": ["if late", " ", "go home"],
+    "with": "\n",
+    "card": ["if late", "go home"],
+    "command": "if late\ngo home"
+  },
+  {
+    "name": "an empty line of code goes",
+    "code": true,
+    "text": ["if late\n", "\n", "go home"],
+    "with": "",
+    "card": ["", "go home"],
+    "command": "go home"
+  }
+]

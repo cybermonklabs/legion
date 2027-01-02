@@ -530,6 +530,30 @@ test("in a code block a card shows each character that the accept writes or take
     .toBe("```\nport.__init__(  # noon\n)\n```\n");
 });
 
+// SLOW(>=2s): the document opens, and two accepts change it.
+test("where an accept joins two sentences or two lines of code, the card shows both", async ({
+  page,
+}) => {
+  const { artifact, key, others, suggestion } = await seedSuggestion(
+    "The port closes. The boat waits. The pier is short.\n\n```\nsafe\n// note\nrun()\nstay\n```\n",
+    ["closes. ", "closes, and "],
+    ["\n// note\n", ""]
+  );
+  await page.goto(buildIssuePath({ key, kind: "spec" }));
+  await expectSentences(page, [
+    "The port removed closes. added closes, and The boat waits.",
+    "safe removed // note run()",
+  ]);
+
+  for (const { id } of [suggestion, ...others]) {
+    await marginCard(page, id).getByRole("button", ACCEPT).click();
+    await expect(marginCard(page, id).getByRole("button", ACCEPT)).toHaveCount(0);
+  }
+  await expect
+    .poll(async () => (await getArtifactText(artifact)).markdown)
+    .toBe("The port closes, and The boat waits. The pier is short.\n\n```\nsaferun()\nstay\n```\n");
+});
+
 const ELSEWHERE: readonly {
   readonly name: string;
   readonly newer?: true;

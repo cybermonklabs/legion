@@ -6,7 +6,6 @@
 package sentence
 
 import (
-	"slices"
 	"strings"
 	"unicode"
 
@@ -15,27 +14,51 @@ import (
 )
 
 // After gives the text of after from the first sentence that an accept changed to the last, and the empty string where
-// nothing of them is left. The accept made after from before, and changed no text outside place, a range of before.
-// For an inserted suggestion before and after are one document, and place holds its words.
+// the accept took words and changed no sentence that is left. The accept made after from before, and changed no text
+// outside place, a range of before. For an inserted suggestion before and after are one document, and place holds its
+// words.
+//
+// A sentence is unchanged where it stands outside the place and was a sentence there before. A rule that reads the place
+// alone would miss the sentences that the accept joins. Where only characters that nobody can see went or came and no
+// sentence changed, the nearest sentence on each side counts, in the line of that end of the place.
 //
 // It compares the two documents by their text and not by their positions, since an accept can add cells to a table in
 // front of the place.
 func After(before, after *pmdoc.Node, place pmdoc.Range) string {
 	was, now := read(before), read(after)
 	from, to := offsets(before, place)
-	beside := span{from, to}
-	if strings.TrimSpace(was.text[from:to]) == "" {
-		beside = was.beside(beside)
+	grown := len(now.text) - len(was.text)
+	moved := func(sentence span) span {
+		if sentence.from >= to {
+			return span{sentence.from + grown, sentence.to + grown}
+		}
+		return sentence
 	}
-	changed := was.around(beside)
-	from, to = min(from, changed.from), max(to, changed.to)+len(now.text)-len(was.text)
-	left := now.text[from:to]
-	from += len(left) - len(strings.TrimLeftFunc(left, unicode.IsSpace))
-	left = strings.TrimSpace(left)
-	if left == "" {
+	stood := map[span]bool{}
+	for _, each := range was.lines {
+		for _, sentence := range each.sentences {
+			if sentence.to <= from || sentence.from >= to {
+				stood[moved(sentence)] = true
+			}
+		}
+	}
+	var changed []span
+	for _, each := range now.lines {
+		for _, sentence := range each.sentences {
+			if !stood[sentence] {
+				changed = append(changed, sentence)
+			}
+		}
+	}
+	if len(changed) == 0 && !seen(was.text[from:to]) {
+		for _, sentence := range was.beside(span{from, to}) {
+			changed = append(changed, moved(sentence))
+		}
+	}
+	if len(changed) == 0 {
 		return ""
 	}
-	return now.write(now.around(span{from, from + len(left)}))
+	return now.write(span{changed[0].from, changed[len(changed)-1].to})
 }
 
 func offsets(doc *pmdoc.Node, place pmdoc.Range) (from, to int) {
@@ -92,7 +115,8 @@ func (s span) meets(o span) bool { return s.from < o.to && o.from < s.to }
 
 type line struct {
 	span
-	opens string
+	opens     string
+	sentences []span
 }
 
 const (
@@ -101,8 +125,8 @@ const (
 )
 
 type reading struct {
-	text, codeMasked string
-	lines            []line
+	text  string
+	lines []line
 }
 
 func read(doc *pmdoc.Node) reading {
@@ -115,7 +139,7 @@ func read(doc *pmdoc.Node) reading {
 			opens = ""
 		}
 		written.WriteString(part)
-		if code {
+		if code && seen(part) {
 			part = strings.Repeat("x", len(part))
 		}
 		masked.WriteString(part)
@@ -147,51 +171,52 @@ func read(doc *pmdoc.Node) reading {
 		}
 	}
 	visit(doc, false)
-	r.text, r.codeMasked = written.String(), masked.String()
+	r.text = written.String()
+	codeMasked := masked.String()
+	for index, each := range r.lines {
+		r.lines[index].sentences = cut(codeMasked, each.span)
+	}
 	return r
 }
 
-func (r reading) beside(space span) span {
-	before, first := r.lineOf(space.from-1), r.lineOf(space.from)
-	last, next := r.lineOf(space.to-1), r.lineOf(space.to)
-	wide := space
-	if before >= 0 && (first == before || first < 0 || space.from == space.to) {
-		start := r.lines[before].from
-		if words := strings.TrimRightFunc(r.text[start:space.from], unicode.IsSpace); words != "" {
-			wide.from = start + len(words) - 1
+func (r reading) beside(space span) []span {
+	if len(r.lines) == 0 {
+		return nil
+	}
+	first, last := r.lineAt(space.from), r.lineAt(space.to-1)
+	if strings.HasSuffix(r.text[:space.to], lineBreak) {
+		last++
+	}
+	var beside []span
+	for _, sentence := range r.lines[first].sentences {
+		if sentence.to <= space.from {
+			beside = []span{sentence}
 		}
 	}
-	if next >= 0 && (last == next || last < 0 || space.from == space.to) {
-		end := r.lines[next].to
-		if words := strings.TrimLeftFunc(r.text[space.to:end], unicode.IsSpace); words != "" {
-			wide.to = end - len(words) + 1
+	for _, sentence := range r.lines[last].sentences {
+		if sentence.from >= space.to {
+			return append(beside, sentence)
 		}
 	}
-	return wide
+	return beside
 }
 
-func (r reading) lineOf(at int) int {
-	return slices.IndexFunc(r.lines, func(each line) bool { return each.from <= at && at < each.to })
-}
-
-func (r reading) around(place span) span {
-	for _, each := range r.lines {
-		if !each.meets(place) {
-			continue
-		}
-		for _, sentence := range r.sentences(each) {
-			if sentence.meets(place) {
-				place = span{min(place.from, sentence.from), max(place.to, sentence.to)}
-			}
-		}
+func (r reading) lineAt(at int) int {
+	index := 0
+	for index+1 < len(r.lines) && r.lines[index+1].from <= at {
+		index++
 	}
-	return place
+	return index
 }
 
-func (r reading) sentences(within line) []span {
+func seen(part string) bool {
+	return strings.ContainsFunc(part, func(r rune) bool { return !text.Unseen(r) })
+}
+
+func cut(codeMasked string, within span) []span {
 	var found []span
 	start, word, last, letters := -1, -1, within.from, false
-	for index, char := range r.codeMasked[within.from:within.to] + " " {
+	for index, char := range codeMasked[within.from:within.to] + " " {
 		index += within.from
 		if !unicode.IsSpace(char) {
 			if word < 0 {
@@ -207,7 +232,7 @@ func (r reading) sentences(within line) []span {
 			continue
 		}
 		last = index
-		if letters && Ends(r.codeMasked[word:index]) {
+		if letters && Ends(strings.TrimRightFunc(codeMasked[word:index], text.Unseen)) {
 			found = append(found, span{start, index})
 			start, letters = -1, false
 		}
@@ -217,7 +242,7 @@ func (r reading) sentences(within line) []span {
 	case start < 0:
 	case !letters && len(found) > 0:
 		found[len(found)-1].to = last
-	default:
+	case seen(codeMasked[start:last]):
 		found = append(found, span{start, last})
 	}
 	return found

@@ -19,12 +19,13 @@ import { buildProjectPath, conversationIsTree, inConversationTree } from "../ref
 import { ReferenceHostIs } from "../refs/reference-host";
 import { commentInDocument, documentAddress, OPEN_IN_DOCUMENT } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { type MarkedSentence, useDocumentOpen } from "./open-sentences";
+import { type MarkedSentence, unseenAsSpaces, useDocumentOpen } from "./open-sentences";
 import type { MarginOwner } from "./useMarginItems";
 
-const UNSEEN = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]*$/u;
+const isUnseen = (text: string) => unseenAsSpaces(text).trim() === "";
 const withoutLineBreaks = (text: string) => text.replaceAll("\n", "");
-const withSpacesForLineBreaks = (text: string) => text.replace(/[ \t]*\n[ \t\n]*/g, " ");
+const withSpacesForLineBreaks = (text: string) =>
+  text.replace(/[ \t\n]+/g, (run) => (run.includes("\n") ? " " : run));
 
 function characterCode(character: string): string {
   const code = character.codePointAt(0) ?? 0;
@@ -54,9 +55,21 @@ function newWords(
 ): string {
   if (kind === "insert") return marked;
   const written = replace_with.replace(/\r\n?/g, "\n");
-  if (inCodeBlock) return atBlockEdge ? written.replace(/\n+$/, "") : written;
-  if (/[^ \t\n]/.test(written)) return written.replace(/^[ \t\n]+|[ \t\n]+$/g, withoutLineBreaks);
-  return atBlockEdge ? "" : withoutLineBreaks(written);
+  if (inCodeBlock) return atBlockEdge ? written.slice(0, endBefore(written, "\n")) : written;
+  const from = written.search(/[^ \t\n]/);
+  if (from < 0) return atBlockEdge ? "" : withoutLineBreaks(written);
+  const to = endBefore(written, " \t\n");
+  return (
+    withoutLineBreaks(written.slice(0, from)) +
+    written.slice(from, to) +
+    withoutLineBreaks(written.slice(to))
+  );
+}
+
+function endBefore(text: string, trailing: string): number {
+  let end = text.length;
+  while (end > 0 && trailing.includes(text.charAt(end - 1))) end -= 1;
+  return end;
 }
 
 export function SuggestionSentence({
@@ -86,7 +99,7 @@ export function SuggestionSentence({
         <>
           <span className="sr-only">removed </span>
           <del className={`${suggestionRemovedBg} ${suggestionRemovedText}`}>
-            {UNSEEN.test(marked) ? unseen(marked) : inLine(marked)}
+            {isUnseen(marked) ? unseen(marked) : inLine(marked)}
           </del>
           {comes === "" ? null : " "}
         </>
@@ -95,7 +108,7 @@ export function SuggestionSentence({
         <>
           <span className="sr-only">added </span>
           <ins className={`${suggestionAddedBg} ${suggestionAddedText}`}>
-            {UNSEEN.test(comes) ? (
+            {isUnseen(comes) ? (
               unseen(comes)
             ) : (
               <ReferenceHostIs host="diff">

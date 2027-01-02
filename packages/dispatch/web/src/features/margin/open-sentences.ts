@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 
-import type { Comment } from "../../api/types";
+import type { Anchor, Comment } from "../../api/types";
 
 export interface MarkedSentence {
   readonly kind: "replace" | "delete" | "insert";
@@ -11,6 +11,11 @@ export interface MarkedSentence {
   readonly atBlockEdge?: true;
   readonly inCodeBlock?: true;
 }
+
+const UNSEEN = /[\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]+/gu;
+
+export const unseenAsSpaces = (text: string) =>
+  text.replace(UNSEEN, (run) => " ".repeat(run.length));
 
 interface OpenSentence extends MarkedSentence {
   readonly connected: boolean;
@@ -63,19 +68,24 @@ function sameSentence(one: OpenSentence, other: OpenSentence): boolean {
   );
 }
 
-export function useOpenSentence(markId: string | undefined): OpenSentence | undefined {
+export function useOpenSentence(
+  anchor: Pick<Anchor, "artifact_id" | "mark_id"> | null | undefined
+): OpenSentence | undefined {
+  const artifactId = anchor?.artifact_id;
+  const markId = anchor?.mark_id;
   return useSyncExternalStore(
     hear,
     useCallback(() => {
       if (markId === undefined) return undefined;
       let lost: OpenSentence | undefined;
-      for (const { sentences } of openDocuments.values()) {
-        const sentence = sentences.get(markId);
+      for (const open of openDocuments.values()) {
+        if (open.artifactId !== artifactId) continue;
+        const sentence = open.sentences.get(markId);
         if (sentence?.connected === true) return sentence;
         lost ??= sentence;
       }
       return lost;
-    }, [markId])
+    }, [artifactId, markId])
   );
 }
 

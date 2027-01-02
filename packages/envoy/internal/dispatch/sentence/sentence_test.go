@@ -1,7 +1,10 @@
 package sentence
 
 import (
+	"encoding/json"
+	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -166,41 +169,81 @@ func TestAfterReadsASoftBreakAsASpace(t *testing.T) {
 	}
 }
 
-func TestAfterOfWhiteSpaceAloneGivesTheSentencesBesideIt(t *testing.T) {
+func ofText(with string) *pmdoc.Node {
+	paragraph := &pmdoc.Node{Type: "paragraph"}
+	if with != "" {
+		paragraph.Children = []*pmdoc.Node{{Type: "text", Text: with}}
+	}
+	return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph}}
+}
+
+func TestAfterGivesTheSharedCases(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ name, marked, with, want string }{
-		{"between two sentences", "Bo reads.[ ]Ana rests. Cy writes.", "", "Bo reads.Ana rests."},
-		{"between two sentences, among other spaces", "Bo reads. [ ] Ana rests.", "", "Bo reads.  Ana rests."},
-		{"beside a no-break space", "Bo reads.\u00a0[ ]Ana rests.", "", "Bo reads.\u00a0Ana rests."},
-		{"at the start of a document", "```\n[\t]go home\n```", "  ", "  go home"},
-		{"at the end of a document", "```\ngo home[  ]\n```", " ", "go home "},
-		{"a whole document", "```\n[  ]\n```", " ", ""},
-		{"at the start of a block", "Bo reads.\n\n```\n[  ]go home\n```", "", "go home"},
-		{"at the end of a block", "```\ngo home[  ]\n```\n\nCy writes.", "", "go home"},
-		{"a part of an indent", "```\nif late\n  [  ]go home\n```", "", "  go home"},
-		{"a line break of code", "```\nif late[\n]go home\nstay\n```", "", "if latego home"},
-		{"a line break of code and the indent behind it", "```\nif late[\n  ]go home\n```", " ", "if late go home"},
-		{"a space of code that becomes a line break", "```\nif late[ ]go home\n```", "\n", "if late\ngo home"},
-		{"an empty line of code", "```\nif late\n[\n]go home\n```", "", "go home"},
+	raw, err := os.ReadFile("../../../../contracts/fixtures/accepted-sentences.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, With, Command string
+		Code, Inserted      bool
+		Text                [3]string
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("the table holds no case")
+	}
+	for _, test := range cases {
+		t.Run(test.Name, func(t *testing.T) {
+			t.Parallel()
+			markdown := "words"
+			if test.Code {
+				markdown = "```\nwords\n```"
+			}
+			before := parsed(t, markdown)
+			before.Children[0].Children[0].Text = strings.Join(test.Text[:], "")
+			from := 1 + text.Units16(test.Text[0])
+			place := pmdoc.Range{From: from, To: from + text.Units16(test.Text[1])}
+			after := before
+			if !test.Inserted {
+				valid, err := pmdoc.ValidateDocument(before, "Splice")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if after, err = valid.Splice(place, ofText(test.With)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := After(before, after, place); got != test.Command {
+				t.Errorf("After = %q, want %q", got, test.Command)
+			}
+		})
+	}
+}
+
+func TestAfterOfSpacesStaysInTheirBlock(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, marked, want string }{
+		{"at the start of a block", "Bo reads.\n\n```\n[  ]go home\n```", "go home"},
+		{"at the end of a block", "```\ngo home[  ]\n```\n\nCy writes.", "go home"},
+		{"an empty line at the start of a block", "Bo reads.\n\n```\n[\n]go home\n```", "go home"},
+		{"an empty line at the end of a block", "```\ngo home\n[\n]\n```\n\nCy writes.", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			marks := parsed(t, test.marked)
-			space := pmdoc.Range{From: placeOf(t, marks, "[").From, To: placeOf(t, marks, "]").From - 1}
+			place := pmdoc.Range{From: placeOf(t, marks, "[").From, To: placeOf(t, marks, "]").From - 1}
 			before := parsed(t, strings.NewReplacer("[", "", "]", "").Replace(test.marked))
 			valid, err := pmdoc.ValidateDocument(before, "Splice")
 			if err != nil {
 				t.Fatal(err)
 			}
-			paragraph := &pmdoc.Node{Type: "paragraph"}
-			if test.with != "" {
-				paragraph.Children = []*pmdoc.Node{{Type: "text", Text: test.with}}
-			}
-			after, err := valid.Splice(space, &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph}})
+			after, err := valid.Splice(place, ofText(""))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := After(before, after, space); got != test.want {
+			if got := After(before, after, place); got != test.want {
 				t.Errorf("After = %q, want %q", got, test.want)
 			}
 		})
@@ -249,9 +292,9 @@ func TestAfterOfEveryPlaceIsWholeText(t *testing.T) {
 }
 
 var (
-	word       = regexp.MustCompile(`\S+`)
-	onSentence = regexp.MustCompile(`[^\s.!?][^\n.!?]*[.!?]?[)\x{201d}]*`)
-	samples    = []string{
+	onSentence = regexp.MustCompile(
+		`(?m)(?:[^\s\pL][^\pL\n]*\pL|\pL|\S).*?(?:[.!?][)\x{201d}]*(?:[^\S\n]+[^\pL\n]*$|\s)|$)`)
+	samples = []string{
 		"Ana rests. Bo reads a book! Does Cy write? Di sings (at home.) Ed says \u201cgo on.\u201d Flo waits.",
 		"One goes. Two stays.\n\nThree runs. Four walks.\n\nFive sits.",
 		"# A plan\n\n- First part. Second part.\n- Third part\n\nLast words here.",
@@ -261,36 +304,32 @@ var (
 	}
 )
 
-func written(node *pmdoc.Node) string {
-	switch node.Type {
-	case "text":
-		return node.Text
-	case "hardbreak":
-		return "\n"
-	case "html":
-		return node.Attrs.Core.(pmdoc.HTMLAttrs).Value.Value()
-	}
-	var parts []string
-	for _, child := range node.Children {
-		if part := written(child); part != "" {
-			parts = append(parts, part)
-		}
-	}
-	if node.Type == "paragraph" || node.Type == "heading" {
-		return strings.Join(parts, "")
-	}
-	return strings.Join(parts, "\n\n")
-}
+type mark struct{ position, offset int }
 
-func wordPlaces(doc *pmdoc.Node) []pmdoc.Range {
-	var places []pmdoc.Range
-	position := -1
+func laidOut(doc *pmdoc.Node) (string, []mark) {
+	var written strings.Builder
+	var marks []mark
+	position, opens := -1, ""
+	write := func(part string) {
+		if written.Len() > 0 {
+			written.WriteString(opens)
+		}
+		opens = ""
+		written.WriteString(part)
+	}
 	var visit func(node *pmdoc.Node)
 	visit = func(node *pmdoc.Node) {
-		for _, at := range word.FindAllStringIndex(node.Text, -1) {
-			places = append(places, pmdoc.Range{
-				From: position + text.Units16(node.Text[:at[0]]), To: position + text.Units16(node.Text[:at[1]]),
-			})
+		switch node.Type {
+		case "text":
+			write("")
+			for at := range node.Text + " " {
+				marks = append(marks, mark{position + text.Units16(node.Text[:at]), written.Len() + at})
+			}
+			write(node.Text)
+		case "hardbreak":
+			write("\n")
+		case "html":
+			write(node.Attrs.Core.(pmdoc.HTMLAttrs).Value.Value())
 		}
 		if len(node.Children) == 0 {
 			position += pmdoc.Size(node)
@@ -301,54 +340,72 @@ func wordPlaces(doc *pmdoc.Node) []pmdoc.Range {
 			visit(child)
 		}
 		position++
+		if node.Type == "paragraph" || node.Type == "heading" {
+			opens = "\n\n"
+		}
 	}
 	visit(doc)
-	return places
+	return written.String(), marks
+}
+
+func sentencesIn(text string) []span {
+	var found []span
+	for _, at := range onSentence.FindAllStringIndex(text, -1) {
+		found = append(found, span{at[0], at[0] + len(strings.TrimSpace(text[at[0]:at[1]]))})
+	}
+	return found
 }
 
 func TestAfterKeepsTheText(t *testing.T) {
 	t.Parallel()
 	for _, sample := range samples {
-		before := parsed(t, sample)
-		valid, err := pmdoc.ValidateDocument(before, "Splice")
-		if err != nil {
-			t.Fatal(err)
-		}
-		stood := map[string]bool{}
-		for _, sentence := range onSentence.FindAllString(written(before), -1) {
-			stood[strings.TrimSpace(sentence)] = true
-		}
-		places := wordPlaces(before)
-		compared := 0
-		for first := range places {
-			for _, last := range places[first:] {
-				place := pmdoc.Range{From: places[first].From, To: last.To}
-				for _, with := range []string{"", "Monday"} {
-					after, err := valid.Splice(place, parsed(t, with))
-					if err != nil {
+		t.Run(sample, func(t *testing.T) {
+			t.Parallel()
+			before := parsed(t, sample)
+			valid, err := pmdoc.ValidateDocument(before, "Splice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			was, marks := laidOut(before)
+			stood := sentencesIn(was)
+			compared := 0
+			for first, from := range marks {
+				for _, to := range marks[first+1:] {
+					if strings.TrimSpace(was[from.offset:to.offset]) == "" {
 						continue
 					}
-					compared++
-					now, want := written(after), ""
-					from := -1
-					for _, at := range onSentence.FindAllStringIndex(now, -1) {
-						if stood[strings.TrimSpace(now[at[0]:at[1]])] {
+					place := pmdoc.Range{From: from.position, To: to.position}
+					for _, with := range []string{"", " ", "Monday", "Go."} {
+						after, err := valid.Splice(place, ofText(with))
+						if err != nil {
 							continue
 						}
-						if from < 0 {
-							from = at[0]
+						compared++
+						now, _ := laidOut(after)
+						grown := len(now) - len(was)
+						var changed []span
+						for _, each := range sentencesIn(now) {
+							if !slices.ContainsFunc(stood, func(old span) bool {
+								return old.to <= from.offset && old == each ||
+									old.from >= to.offset && span{old.from + grown, old.to + grown} == each
+							}) {
+								changed = append(changed, each)
+							}
 						}
-						want = strings.TrimSpace(now[from:at[1]])
-					}
-					if got := After(before, after, place); got != want {
-						t.Fatalf("After = %q, want %q; the text is %q", got, want, now)
+						want := ""
+						if len(changed) > 0 {
+							want = now[changed[0].from:changed[len(changed)-1].to]
+						}
+						if got := After(before, after, place); got != want {
+							t.Fatalf("%q in the place of %q: After = %q, want %q; the text is %q", with, was[from.offset:to.offset], got, want, now)
+						}
 					}
 				}
 			}
-		}
-		if compared < len(places) {
-			t.Errorf("%q: compared %d changes, fewer than its %d words", sample, compared, len(places))
-		}
+			if compared < len(marks) {
+				t.Errorf("compared %d changes, fewer than the %d places", compared, len(marks))
+			}
+		})
 	}
 }
 

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 
 import type { MarkedSentence } from "./open-sentences";
@@ -199,6 +199,26 @@ test.each([
     expect(drawn(sentence, replaceWith).text).toBe(`The deploy runs on ${change}.`);
   }
 );
+
+describe.each([
+  ["spaces", " "],
+  ["full-width stops", "\u3002"],
+])("a card with a long run of %s", (_name, sign) => {
+  const run = sign.repeat(200_000);
+
+  test.each([
+    ["the new text", open("replace", "Friday"), `On${run}Monday`],
+    ["the new text of a code block", { ...open("replace", "1"), inCodeBlock: true }, `a${run}b`],
+    ["the marked words", open("replace", `On${run}Friday`), "Monday"],
+    ["the text beside them", { ...open("replace", "Friday"), after: `${run}today.` }, "Monday"],
+  ] as const)("in %s is drawn at once", (_, sentence, comes) => {
+    const startedAt = performance.now();
+    const { text } = drawn(sentence, comes);
+    const took = performance.now() - startedAt;
+    expect(text).toContain(run);
+    expect(took).toBeLessThan(2_000);
+  });
+});
 
 test("new words with Markdown stand as they were written, as the old and the new words do", () => {
   expect(drawn(open("replace", "the `old` day"), "**Monday**, see `deploy`")).toEqual({

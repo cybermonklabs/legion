@@ -211,15 +211,9 @@ function acceptedTextLine(lost: boolean | null | undefined): string {
   return "";
 }
 
-function acceptedSentenceLine({
-  lost,
-  sentence,
-  before_version: before,
-}: AcceptSuggestionResponse): string | undefined {
+function acceptedSentenceLine({ lost, sentence }: AcceptSuggestionResponse): string | undefined {
   if (typeof sentence !== "string") {
-    return before
-      ? undefined
-      : "Dispatch's answer does not say how the sentence reads now, or which version is from before. Read the document.";
+    return "Dispatch's answer does not say how the sentence reads now, or which version is from before. Read the document.";
   }
   if (lost === true) return undefined;
   return sentence === ""
