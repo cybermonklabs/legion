@@ -100,47 +100,85 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 	}
 }
 
+func attemptOneAfterTheVerdict(t *testing.T, r *stagingRig, jobs []mergebot.RunJob) {
+	r.g.onJobs = func(run int64) {
+		var judged bool
+		if err := r.p.QueryRow(t.Context(), `select exists(select from merge_bot_stagings where repo=$1 and verdict is not null)`, stagingRepo).Scan(&judged); err != nil || !judged || run != 100 {
+			return
+		}
+		r.g.mu.Lock()
+		defer r.g.mu.Unlock()
+		r.g.jobs[run] = jobs
+	}
+}
+
 // A group whose GitHub run failed only for a test that no member can have caused merges in land
-// mode (spec R5): the CI gate checks at the staging commit carry that failure, so they need only
-// have ended there, and every other required check still passes as spec R21 asks. A staging
-// commit where another required check failed, or where a gate check still runs or is absent,
-// merges nothing.
+// mode (spec R5): the CI gate check at attempt 1 of the run the verdict judged carries that failure,
+// so it need only have ended there with the conclusion failure, and every other required check
+// still passes at the staging commit as spec R21 asks. A newer attempt of the gate check changes
+// nothing. A staging commit where another required check failed, or where the gate check at
+// attempt 1 still runs, is absent, or ended cancelled, timed_out, startup_failure or
+// action_required, merges nothing. The attempt-1 jobs the landing reads are planted once the
+// verdict is stored, as the verdict reads them too.
 func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 	requireDatabaseInCI(t)
+	gate := func(conclusion string) func([]mergewindow.CheckRun, []mergebot.RunJob) []mergebot.RunJob {
+		return func(runs []mergewindow.CheckRun, attempt []mergebot.RunJob) []mergebot.RunJob {
+			runs[0].Conclusion, attempt[0].Conclusion = conclusion, conclusion
+			return attempt
+		}
+	}
 	for _, row := range []struct {
 		name   string
-		plant  func(runs []mergewindow.CheckRun)
+		plant  func(runs []mergewindow.CheckRun, attempt []mergebot.RunJob) []mergebot.RunJob
 		failed string
 	}{
 		{name: "only_the_gate_check_failed"},
-		{name: "another_required_check_failed", failed: "pr-title", plant: func(runs []mergewindow.CheckRun) {
-			runs[1].Conclusion, runs[1].Failed = "failure", true
+		{name: "a_newer_attempt_of_the_gate_check_passed", plant: func(runs []mergewindow.CheckRun, attempt []mergebot.RunJob) []mergebot.RunJob {
+			runs[0].Conclusion, runs[0].Failed = "success", false
+			return attempt
 		}},
-		{name: "the_gate_check_still_running", failed: mergebot.CIOKCheck, plant: func(runs []mergewindow.CheckRun) {
+		{name: "a_newer_attempt_of_the_gate_check_still_running", plant: func(runs []mergewindow.CheckRun, attempt []mergebot.RunJob) []mergebot.RunJob {
 			runs[0].Conclusion, runs[0].Failed, runs[0].Running = "", false, true
+			return attempt
 		}},
-		{name: "the_gate_check_absent", failed: mergebot.CIOKCheck, plant: func(runs []mergewindow.CheckRun) {
+		{name: "another_required_check_failed", failed: "pr-title", plant: func(runs []mergewindow.CheckRun, attempt []mergebot.RunJob) []mergebot.RunJob {
+			runs[1].Conclusion, runs[1].Failed = "failure", true
+			return attempt
+		}},
+		{name: "the_gate_check_still_running_at_attempt_one", failed: mergebot.CIOKCheck, plant: func(runs []mergewindow.CheckRun, attempt []mergebot.RunJob) []mergebot.RunJob {
+			runs[0].Conclusion, runs[0].Failed, runs[0].Running = "", false, true
+			attempt[0].Status, attempt[0].Conclusion = "in_progress", ""
+			return attempt
+		}},
+		{name: "the_gate_check_absent_at_attempt_one", failed: mergebot.CIOKCheck, plant: func(runs []mergewindow.CheckRun, attempt []mergebot.RunJob) []mergebot.RunJob {
 			runs[0].Name = "ci-ok-of-another-workflow"
+			return attempt[1:]
 		}},
+		{name: "the_gate_check_cancelled_at_attempt_one", failed: mergebot.CIOKCheck, plant: gate("cancelled")},
+		{name: "the_gate_check_timed_out_at_attempt_one", failed: mergebot.CIOKCheck, plant: gate("timed_out")},
+		{name: "the_gate_check_startup_failure_at_attempt_one", failed: mergebot.CIOKCheck, plant: gate("startup_failure")},
+		{name: "the_gate_check_action_required_at_attempt_one", failed: mergebot.CIOKCheck, plant: gate("action_required")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := testerGitHubStaging(t, "failure")
+			r.g.jobs[100] = redStagingJobs()
 			records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
 			r.b.Stagings = records
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
 			file := testerBuildFailure(testerUnrelatedTarget, "z/z.go")
 			file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
-			r.g.failures[100] = wholeTreeFailures(mergebot.CICheck, file)
+			r.g.failures[100] = wholeTreeFailures(stagingTestLeg, file)
 			runs, statuses := passedStagingCommit()
 			runs[0].Conclusion, runs[0].Failed = "failure", true
+			attempt := redStagingJobs()
 			if row.plant != nil {
-				row.plant(runs)
+				attempt = row.plant(runs, attempt)
 			}
 			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
 			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
+			attemptOneAfterTheVerdict(t, r, attempt)
 			r.landSteps(t, g, 6)
-			// The run's verdict lets the group merge; a landing that fails at the staging commit's
-			// checks ends the staging stalled.
 			verdict := mergebot.StagingLands
 			if row.failed != "" {
 				verdict = mergebot.StagingStalled
@@ -165,8 +203,6 @@ func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 						t.Fatalf("merge-bot check on %s = %q; want success", head, got)
 					}
 				}
-				// Main's record holds the failure that no member caused, with the run as its evidence,
-				// once: the second pass finds it written.
 				failures := map[string]string{testerUnrelatedTarget: "https://github.com/" + stagingRepo + "/actions/runs/100"}
 				if len(records.writes) != 1 || records.writes[0].staging != s.ID || records.writes[0].push != 1 ||
 					records.writes[0].commit != g.main || !maps.Equal(records.writes[0].failures, failures) {
@@ -194,6 +230,7 @@ func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 func TestMergeBotRecordsAGitHubRunsFailureWhenItsGroupMergedOutsideTheLanding(t *testing.T) {
 	requireDatabaseInCI(t)
 	r, g := testerGitHubStaging(t, "failure")
+	r.g.jobs[100] = redStagingJobs()
 	records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
 	r.b.Stagings = records
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -202,7 +239,7 @@ func TestMergeBotRecordsAGitHubRunsFailureWhenItsGroupMergedOutsideTheLanding(t 
 	r.recordGroup(t)
 	file := testerBuildFailure(testerUnrelatedTarget, "z/z.go")
 	file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
-	r.g.failures[100] = wholeTreeFailures(mergebot.CICheck, file)
+	r.g.failures[100] = wholeTreeFailures(stagingTestLeg, file)
 	runs, statuses := passedStagingCommit()
 	runs[0].Conclusion, runs[0].Failed = "failure", true
 	g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
