@@ -1990,7 +1990,7 @@ func TestAnAppCallWaitsForTheSlotBeforeItsRepairPermitTakesAPlace(t *testing.T) 
 	}()
 	testwait.Receive(t, "the App call, admitted with no slot, to ask its permit", entered)
 	holds.lapse()
-	other, err := holds.take(ctx)
+	other, err := holds.take(ctx, 0, false)
 	if err != nil || other.Release == nil {
 		t.Fatalf("UNKNOWN: another App call's admission answered %v (slot taken: %t), want the slot", err, other.Release != nil)
 	}
