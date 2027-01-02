@@ -1,6 +1,5 @@
+import type { Actor, AskResolution } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { Actor, AskResolution } from "../../api/types";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "../refs/AgentName";
 import { authored, type TextMarks } from "./ask-text";

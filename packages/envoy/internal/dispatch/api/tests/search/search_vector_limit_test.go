@@ -40,7 +40,7 @@ func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 	}
 
 	before := len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID))
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	}, "alice")
 	if edited.Code != http.StatusOK {

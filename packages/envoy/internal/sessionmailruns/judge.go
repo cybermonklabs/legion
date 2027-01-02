@@ -157,7 +157,7 @@ func (p *pacing) failsUseless(now time.Time, c call) {
 func (p *pacing) failsBetween(now time.Time, shortest, longest []time.Duration) {
 	pause := longest[min(max(p.tries, p.goes-1)+p.late, len(longest)-1)]
 	p.late, p.unread = 0, false
-	least := min(shortest[min(p.tries-p.before, len(shortest)-1)], shortest[max(min(p.least, len(shortest)-1), 0)])
+	least := min(shortest[max(min(p.tries-p.before, len(shortest)-1), 0)], shortest[max(min(p.least, len(shortest)-1), 0)])
 	p.open, p.named, p.free, p.repairs = nil, false, false, false
 	p.tries++
 	p.least++

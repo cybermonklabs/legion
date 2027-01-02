@@ -1,9 +1,8 @@
+import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { Fragment, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
-
-import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import {
   calloutSuccessBg,

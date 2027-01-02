@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -167,8 +168,8 @@ func TestAPassThatStoredAListLooksAgain(t *testing.T) {
 
 //nolint:paralleltest // it reads the pass's lines through the process's default logger.
 func TestAWorkerReportsAStoreThatStaysBehindOnceAndItsRecovery(t *testing.T) {
-	unmigrated := &telemetry.Error{Status: 404, Code: 60, Detail: "Unknown table expression identifier 'events.project_visibility'"}
-	oldForm := &telemetry.Error{Status: 404, Code: 47, Detail: "Unknown expression identifier `repositories`"}
+	unmigrated := &eventstoreaccess.Error{Status: 404, Code: 60, Detail: "Unknown table expression identifier 'events.project_visibility'"}
+	oldForm := &eventstoreaccess.Error{Status: 404, Code: 47, Detail: "Unknown expression identifier `repositories`"}
 	for _, row := range []struct {
 		name                    string
 		refusal                 error

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -156,7 +157,7 @@ func TestACaseIsReadInTheVariantsOfItsOwnParameters(t *testing.T) {
 	row.Cases["issue"] = ofIssue
 	read := map[string][]string{}
 	for _, entry := range requestkit.MountRowForTest(row)[0].Entries {
-		for _, variant := range testserver.StoredTextVariants(entry.Route) {
+		for _, variant := range routedrives.StoredTextVariants(entry.Route) {
 			read[entry.Name] = append(read[entry.Name], variant.Name)
 		}
 	}

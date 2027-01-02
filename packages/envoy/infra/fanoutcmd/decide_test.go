@@ -122,12 +122,14 @@ func TestWhichWrongServersGetAnEntry(t *testing.T) {
 	}{
 		{"none-wrong", [3]signkey.Answer{right, right, right}, [3]signkey.Answer{right, aged, silent}, nil, nil},
 		{"one-wrong", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{right, right, right}, []topology.LackingEntry{entry("n2", logNumber+"n1, n3", logAlone)}, nil},
-		{"one-alone-right", [3]signkey.Answer{wrong, right, wrong}, [3]signkey.Answer{}, []topology.LackingEntry{entry("n1", logNumber+"n2", logAlone), entry("n3", logNumber+"n2", logAlone)}, nil},
+		{"one-alone-right", [3]signkey.Answer{wrong, right, wrong}, [3]signkey.Answer{silent, right, silent}, []topology.LackingEntry{entry("n1", logNumber+"n2", logAlone), entry("n3", logNumber+"n2", logAlone)}, nil},
 		{"wrong-in-both-stores", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{right, wrong, silent}, []topology.LackingEntry{entry("n2", logNumber+"n1, n3; "+mailNumber+"n1", both)}, nil},
 		{"all-wrong", [3]signkey.Answer{wrong, wrong, wrong}, [3]signkey.Answer{right, right, right}, nil, []string{"n1", "n2", "n3"}},
 		{"nobody-known-to-be-right", [3]signkey.Answer{wrong, silent, silent}, [3]signkey.Answer{}, nil, []string{"n1"}},
 		{"ended-by-age-elsewhere", [3]signkey.Answer{aged, wrong, aged}, [3]signkey.Answer{}, nil, []string{"n2"}},
 		{"each-wrong-in-one-store", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{wrong, right, wrong}, nil, []string{"n1", "n2", "n3"}},
+		{"no-answer-for-a-message-that-nobody-showed", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{wrong, silent, wrong}, nil, []string{"n1", "n2", "n3"}},
+		{"no-answer-for-a-message-that-ended-by-age", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{aged, silent, silent}, []topology.LackingEntry{entry("n2", logNumber+"n1, n3", logAlone)}, nil},
 		{"alone-with-another-message", [3]signkey.Answer{wrong, right, silent}, [3]signkey.Answer{right, silent, silent}, nil, []string{"n1"}},
 		{"each-that-answers-wrong-in-one-store", [3]signkey.Answer{right, wrong, silent}, [3]signkey.Answer{wrong, right, silent}, nil, []string{"n1", "n2"}},
 	} {
@@ -137,8 +139,15 @@ func TestWhichWrongServersGetAnEntry(t *testing.T) {
 			for i, server := range hubNames {
 				log.answers[server], mail.answers[server] = c.log[i], c.mail[i]
 			}
-			wrong, unnamed := wrongServers([]note{log, mail}, hubNames, now)
+			wrong, unnamed := wrongServers([]note{log, mail}, true, hubNames, now)
 			require.Equal(t, c.wrong, wrong)
+			require.Equal(t, c.unnamed, unnamed)
+
+			for _, entry := range c.wrong {
+				c.unnamed = append(c.unnamed, entry.Server)
+			}
+			wrong, unnamed = wrongServers([]note{log, mail}, false, hubNames, now)
+			require.Empty(t, wrong, "a server was named although it can hold the last message of a note that nobody could read")
 			require.Equal(t, c.unnamed, unnamed)
 		})
 	}

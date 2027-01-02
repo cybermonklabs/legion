@@ -61,7 +61,7 @@ const RETIRED_PROJECT_TABS: readonly string[] = ["delivery", "finished", "pipeli
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
 
-export const INBOX_FILTER_FIELDS = ["priority", "urgency", "type", "project"] as const;
+export const INBOX_FILTER_FIELDS = ["priority", "urgency", "type", "project", "label"] as const;
 export type InboxFilterField = (typeof INBOX_FILTER_FIELDS)[number];
 
 export const ISSUE_TABS = [

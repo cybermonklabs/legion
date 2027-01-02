@@ -119,13 +119,19 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 }
 
 const newestFailedMentionsSQL = `
-	select * from (
+	select newest.* from (
 		select distinct on (comment_id, target) ` + inboxsql.CommentDeliveryColumns + `
 		from comment_deliveries
 		where comment_id = any($1::uuid[])
 		order by comment_id, target, attempt desc
 	) newest
 	where state = '` + model.DeliveryStateFailed + `'
+	  and not exists (
+		select 1 from comments answer
+		where (answer.answers = newest.comment_id::uuid or answer.reply_to = newest.comment_id::uuid)
+		  and answer.author->>'kind' = 'session'
+		  and (answer.author->>'id' = newest.session_id or 'session:' || (answer.author->>'id') = newest.target)
+	  )
 	order by comment_id, target`
 
 func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.IssueTreeNode) error {

@@ -60,11 +60,24 @@ func TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents(t *testing.T) {
 	}, "alice")
 	assertCreatedOnClosedIssue(t, "a person's message reply", threadReply)
 
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	body := events.Body.String()
-	if events.Code != http.StatusOK || strings.Count(body, `"type":"comment.created"`) != 3 ||
-		strings.Count(body, `"type":"message.created"`) != 2 || strings.Count(body, `"type":"message.answered"`) != 1 {
-		t.Fatalf("closed issue's events: status=%d body=%s, want three comments, two messages and a reply", events.Code, body)
+	posts := map[string]string{
+		apitest.DecodeBody[model.Comment](t, person).ID:        "a person's comment",
+		apitest.DecodeBody[model.Comment](t, agent).ID:         "an agent's comment",
+		apitest.DecodeBody[model.Comment](t, reply).ID:         "an agent's thread reply",
+		apitest.DecodeBody[model.Message](t, personMessage).ID: "a person's message",
+		apitest.DecodeBody[model.Message](t, agentMessage).ID:  "an agent's message",
+		apitest.DecodeBody[model.Message](t, threadReply).ID:   "a person's message reply",
+	}
+	created := map[string]int{}
+	for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
+		if id, _ := event.Payload["id"].(string); event.Type == "comment.created" && posts[id] != "" {
+			created[posts[id]]++
+		}
+	}
+	for _, name := range posts {
+		if created[name] != 1 {
+			t.Fatalf("the closed issue's events hold %d comment.created of %s, want one: %v", created[name], name, created)
+		}
 	}
 }
 
@@ -238,7 +251,7 @@ func TestClosedIssueStillRefusesEveryOtherWriteUntilReopened(t *testing.T) {
 		"body": "Replace before.", "anchor": map[string]any{"artifact": "spec", "quote": "before"},
 		"suggestion": map[string]string{"replace_with": "after"}, "actor": apitest.SessionActor(),
 	}))
-	apitest.AssertRefusedOnClosedIssue(t, "a document edit", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	apitest.AssertRefusedOnClosedIssue(t, "a document edit", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": apitest.SessionActor(),
 	}))
 	apitest.AssertRefusedOnClosedIssue(t, "an upload", apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -250,7 +263,7 @@ func TestClosedIssueStillRefusesEveryOtherWriteUntilReopened(t *testing.T) {
 	apitest.AssertRefusedOnClosedIssue(t, "an ask answer", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{}, "alice"))
 	apitest.AssertRefusedOnClosedIssue(t, "a comment resolve", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+commentID+"/resolve", map[string]any{}, "alice"))
 
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"before\n"`) {
 		t.Fatalf("closed issue's spec after the refused writes: status=%d body=%s, want it unchanged", text.Code, text.Body.String())
 	}

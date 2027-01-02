@@ -486,7 +486,7 @@
 #                                 archives were built from
 #   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
 #   SKILL_SCENARIOS_PREBUILT_CONNECTIONS, SKILL_SCENARIOS_PREBUILT_DISPATCH,
-#   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
+#   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST, SKILL_SCENARIOS_PREBUILT_CIPHERFAKE
 #                                 absolute executable paths for this checkout; historical
 #                                 Dispatch checkouts still build their own server
 #   SKILL_SCENARIOS_PREBUILT_PLUGINS  absolute directory of pi-envoy.tgz and pi-legion.tgz, packed
@@ -1757,10 +1757,12 @@ start_dispatch() {
 }
 
 start_broker() {
-  local log=$evidence/logs/broker.log
+  local log=$evidence/logs/broker.log broker_binary
   : >"$log"
+  rig_program broker_binary SKILL_SCENARIOS_PREBUILT_CIPHERFAKE "$root" "$work/cipher-fake" ./cmd/cipher-fake locked "$log" ||
+    fail "the fake broker's build failed; see $log"
   FAKE_BROKER_PORT='' start_listening broker "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
-    'fake broker listener on 127\.0\.0\.1:([0-9]+)' broker_port "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
+    'fake broker listener on 127\.0\.0\.1:([0-9]+)' broker_port "$broker_binary"
 }
 
 start_forward_github() {

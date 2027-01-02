@@ -61,6 +61,7 @@
       ]
     },
     { "name": "SESSION", "stores": [] },
+    { "name": "PROGRAMS", "stores": [] },
     { "name": "CLIENTS", "stores": [] },
     { "name": "CATCHUP_STORE", "stores": [] },
     { "name": "ROLE", "stores": [] },
@@ -114,6 +115,12 @@
     { "from": "SESSION", "to": "CLIENTS", "subject": "envoy.live.session.*.*", "answers": "one" },
     {
       "from": "SESSION",
+      "to": "CLIENTS",
+      "subject": "_INBOX_envoy.session.*.*.catchup.>",
+      "answers": "one"
+    },
+    {
+      "from": "PROGRAMS",
       "to": "CLIENTS",
       "subject": "_INBOX_envoy.session.*.*.catchup.>",
       "answers": "one"
@@ -991,6 +998,12 @@
       "local": "envoy.live.session.*.*"
     },
     {
+      "from": "MAILBOXES",
+      "to": "PROGRAMS",
+      "subject": "envoy.live.session.*.*",
+      "local": "envoy.live.session.*.*"
+    },
+    {
       "from": "CLIENTS",
       "to": "SESSION",
       "subject": "agentstream.*.control",
@@ -1010,6 +1023,12 @@
     },
     {
       "from": "SESSION",
+      "to": "CLIENTS",
+      "subject": "envoy.catchup.v1.*.session.>",
+      "local": "envoy.catchup.v1.*.session.>"
+    },
+    {
+      "from": "PROGRAMS",
       "to": "CLIENTS",
       "subject": "envoy.catchup.v1.*.session.>",
       "local": "envoy.catchup.v1.*.session.>"

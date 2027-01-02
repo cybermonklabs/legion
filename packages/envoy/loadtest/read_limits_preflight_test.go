@@ -80,7 +80,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		}
 		mux.ServeHTTP(w, r)
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/asks") {
-			if err := filltest.ToHorizonUnpaced(r.Context(), database, horizon, versions.HeadForm); err != nil {
+			if err := filltest.ToHorizon(r.Context(), database, horizon, versions.HeadForm); err != nil {
 				t.Errorf("keyword fill after %s: %v", r.URL.Path, err)
 			}
 		}

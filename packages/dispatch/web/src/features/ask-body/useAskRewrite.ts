@@ -1,10 +1,10 @@
+import type { Ask, TextRewrite, TextWording } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ComponentProps, useState } from "react";
-
 import { api, type WriteBounds } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
 import { sameRead } from "../../api/read-purpose";
-import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
 import { armAcceptedPress, armHeldControl } from "../../components/focus-place";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { compareTimestamps } from "../../lib/timestamps";

@@ -1,10 +1,10 @@
 import { devices, type Locator, type Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
-import { createAsk, createComment, createIssue, createProject } from "./api";
+import { createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
 import { control, controlRow, openDisplayMenu, openFilterPanel, optionsSheet } from "./filters";
 import { asSession } from "./inbox-threads";
-import { seedEveryField, type ViewRow } from "./inbox-view";
+import { drawnIds, seedEveryField, type ViewRow } from "./inbox-view";
 import { pickInboxField } from "./table-controls";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
@@ -14,6 +14,7 @@ const INBOX_FIELDS = [
   "Filter by urgency",
   "Filter by type",
   "Filter by project",
+  "Filter by label",
   "Filter by assignee",
 ];
 
@@ -127,6 +128,184 @@ test("the Inbox's Filter and View list their fields as rows at 1440 and 390 px, 
   expect(await rowNames(group("Threads")), "the sheet's Threads rows at 390 px").toEqual([
     "Thread order",
   ]);
+});
+
+async function pickByKey(page: Page, name: RegExp): Promise<void> {
+  for (let presses = 0; presses < 12; presses += 1) {
+    const active = await page.evaluate(() => {
+      const id = document.activeElement?.getAttribute("aria-activedescendant") ?? "";
+      return id === "" ? "" : (document.getElementById(id)?.getAttribute("aria-label") ?? "");
+    });
+    if (name.test(active)) {
+      await page.keyboard.press("Enter");
+      return;
+    }
+    await page.keyboard.press("ArrowDown");
+  }
+  throw new Error(`no option ${name} came active by ArrowDown`);
+}
+
+async function openByKey(target: Locator): Promise<void> {
+  await target.focus();
+  await target.page().keyboard.press("Enter");
+}
+
+function optionWords(options: Locator): Promise<string[]> {
+  return options
+    .getByRole("option")
+    .evaluateAll((all) =>
+      all.map((option) => (option.getAttribute("aria-label") ?? "").toLowerCase())
+    );
+}
+
+const EVERY_ITEM = "/?assignee=everyone&group=none";
+
+test("a label put on an issue or taken off it while the Inbox is filtered by that label brings the issue's row in or lets it go without a reload", async ({
+  page,
+}) => {
+  const { rows } = await seedEveryField();
+  const seeded = (what: string, match: (row: ViewRow) => boolean) => {
+    const found = rows.find(match);
+    if (found?.issueKey === undefined) throw new Error(`the seed holds no ${what}`);
+    return { id: found.id, issueKey: found.issueKey };
+  };
+  const ledger = seeded("P0 question", (row) => row.type === "question" && row.priority === "P0");
+  const drift = seeded("P3 question", (row) => row.type === "question" && row.priority === "P3");
+  const audit = seeded(
+    "P3 comment thread",
+    (row) => row.type === "comment" && row.priority === "P3"
+  );
+  await patchIssue(ledger.issueKey, { labels: ["frontend"] });
+  await patchIssue(audit.issueKey, { labels: ["frontend"] });
+  const shown = async () => (await drawnIds(page)).sort();
+
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(`${EVERY_ITEM}&label=frontend`);
+  await expect.poll(shown, "the two items that carry it").toEqual([ledger.id, audit.id].sort());
+  await patchIssue(drift.issueKey, { labels: ["frontend"] });
+  await expect
+    .poll(shown, "the question whose issue takes the label")
+    .toEqual([ledger.id, drift.id, audit.id].sort());
+  await patchIssue(audit.issueKey, { labels: [] });
+  await expect
+    .poll(shown, "the thread whose issue drops the label")
+    .toEqual([ledger.id, drift.id].sort());
+});
+
+// SLOW(>=2s): eleven seeded rows with labels on four issues, the Inbox read at 1440 px by key and reloaded, then on a phone by touch.
+test("the Inbox's Labels field keeps the items whose issue carries every picked label whatever the case, beside Priority, clears alone, and says what to clear when nothing matches, at 1440 px by key and at 390 px by touch", async ({
+  browser,
+  page,
+}) => {
+  const { rows } = await seedEveryField();
+  const seeded = (
+    what: string,
+    match: (row: ViewRow) => boolean
+  ): ViewRow & { issueKey: string } => {
+    const found = rows.find(match);
+    if (found?.issueKey === undefined) throw new Error(`the seed holds no ${what}`);
+    return { ...found, issueKey: found.issueKey };
+  };
+  const ledger = seeded("P0 question", (row) => row.type === "question" && row.priority === "P0");
+  const retries = seeded("P1 question", (row) => row.type === "question" && row.priority === "P1");
+  const drift = seeded("P3 question", (row) => row.type === "question" && row.priority === "P3");
+  const audit = seeded(
+    "P3 comment thread",
+    (row) => row.type === "comment" && row.priority === "P3"
+  );
+  const approval = seeded("approval", (row) => row.type === "approval");
+  for (const [row, labels] of [
+    [ledger, ["Frontend", "ops"]],
+    [retries, ["frontend"]],
+    [audit, ["FRONTEND", "Ops"]],
+    [approval, ["Backend"]],
+  ] as const) {
+    await patchIssue(row.issueKey, { labels: [...labels] });
+  }
+  const ids = (...picked: readonly ViewRow[]) => picked.map((row) => row.id).sort();
+  const shown = async (within: Page) => (await drawnIds(within)).sort();
+  const every = ids(...rows);
+
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(EVERY_ITEM);
+  await expect.poll(() => shown(page), "1440 px: every item before a label").toEqual(every);
+  const main = page.getByTestId("main-content");
+  const filter = control(controlRow(main), CONTROL.panelTrigger);
+  const panel = page.getByRole("dialog", { name: /^Filter$/ });
+  const options = page.getByRole("listbox", { name: "Labels options" });
+  await openByKey(filter);
+  await openByKey(panel.getByRole("button", { exact: true, name: "Filter by label" }));
+  await expect
+    .poll(() => optionWords(options), "1440 px: the labels and their counts")
+    .toEqual(["backend, 1 rows", "frontend, 3 rows", "ops, 2 rows"]);
+  await pickByKey(page, /^frontend,/i);
+  await expect
+    .poll(() => shown(page), "1440 px: Frontend in any case")
+    .toEqual(ids(ledger, retries, audit));
+  await expect
+    .poll(() => optionWords(options), "1440 px: the counts beside Frontend")
+    .toEqual(["backend, 0 rows", "frontend, 3 rows", "ops, 2 rows"]);
+  await pickByKey(page, /^ops,/i);
+  await expect.poll(() => shown(page), "1440 px: Frontend and ops").toEqual(ids(ledger, audit));
+  await expect(page).toHaveURL(/[?&]label=frontend&label=ops(&|$)/i);
+  await page.keyboard.press("Escape");
+  await expect(options).toHaveCount(0);
+  await openByKey(panel.getByRole("button", { exact: true, name: "Filter by priority" }));
+  await pickByKey(page, /^P3,/);
+  await expect.poll(() => shown(page), "1440 px: two labels and P3").toEqual(ids(audit));
+  await expect(filter, "1440 px: Everyone, two labels and P3").toHaveAccessibleName("Filter · 4");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+
+  await page.reload();
+  await expect.poll(() => shown(page), "1440 px: the address after a reload").toEqual(ids(audit));
+  await expect(filter, "1440 px: the count after a reload").toHaveAccessibleName("Filter · 4");
+  await openByKey(filter);
+  await openByKey(panel.getByRole("button", { exact: true, name: "Filter by label" }));
+  await openByKey(page.getByRole("button", { exact: true, name: "Clear labels" }));
+  await expect
+    .poll(() => shown(page), "1440 px: P3 alone after Clear labels")
+    .toEqual(ids(drift, audit));
+  await expect(page).not.toHaveURL(/[?&]label=/);
+  await expect(page).toHaveURL(/[?&]priority=P3(&|$)/);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  await page.goto(`${EVERY_ITEM}&label=Frontend&label=Backend`);
+  const empty = page.getByRole("region", { name: "Inbox empty state" });
+  await expect(empty, "1440 px: no item carries Frontend and Backend").toContainText(
+    "Nothing matches these filters"
+  );
+  await expect(filter).toHaveAccessibleName("Filter · 3");
+  await openByKey(empty.getByRole("button", { exact: true, name: "Clear filters" }));
+  await expect
+    .poll(() => shown(page), "1440 px: the reader's own items after Clear filters")
+    .toEqual(ids(...rows.filter((row) => row.assignee === "alice")));
+  await expect(page).not.toHaveURL(/[?&]label=/);
+
+  await withAlice(
+    browser,
+    async (phone) => {
+      await phone.goto(EVERY_ITEM);
+      await expect.poll(() => shown(phone), "390 px: every item before a label").toEqual(every);
+      await phone.getByRole("button", { exact: true, name: "Inbox options" }).tap();
+      await optionsSheet(phone).getByRole("button", { exact: true, name: "Filter by label" }).tap();
+      const list = phone.getByRole("listbox", { name: "Labels options" });
+      await list.getByRole("option", { name: /^ops,/i }).tap();
+      await expect.poll(() => shown(phone), "390 px: ops in any case").toEqual(ids(ledger, audit));
+      await list.getByRole("option", { name: /^backend,/i }).tap();
+      await expect.poll(() => shown(phone), "390 px: ops and Backend").toEqual([]);
+      await expect(phone).toHaveURL(/[?&]label=ops&label=Backend(&|$)/);
+      await expect(phone.getByRole("region", { name: "Inbox empty state" })).toContainText(
+        "Nothing matches these filters"
+      );
+      await phone.getByRole("button", { exact: true, name: "Clear labels" }).tap();
+      await expect.poll(() => shown(phone), "390 px: every item after Clear labels").toEqual(every);
+      await expect(phone).not.toHaveURL(/[?&]label=/);
+    },
+    devices["iPhone 13"]
+  );
 });
 
 // SLOW(>=2s): one issue with two threads, its Threads tab read at two widths and reloaded once.

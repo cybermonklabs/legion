@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -242,7 +242,7 @@ func TestTheDocumentVersionsOfAnIssueReadInLinearMemory(t *testing.T) {
 	}
 	rows, mib, err = read("control.document_versions")
 	switch {
-	case telemetry.IsCode(err, memoryLimitExceeded):
+	case eventstoreaccess.IsCode(err, memoryLimitExceeded):
 		t.Logf("control: the view before 20261223150000_document_versions_linear fails to read TL-90's versions at a memory limit: %v", err)
 	case err != nil:
 		t.Errorf("control: the view before the linear one fails to read TL-90's versions with %v, want more than 256 MiB or a memory limit (code %d)", err, memoryLimitExceeded)
@@ -456,7 +456,7 @@ func TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone(t *tes
 		t.Errorf("legion_reader reads %q of TL's public views before TL is marked public, want none", got)
 	}
 	for _, view := range []string{"document_versions", "prompts", "session_releases", "issue_blocker_waits(issues = 'TL-%')"} {
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", view, err)
 		}
 	}

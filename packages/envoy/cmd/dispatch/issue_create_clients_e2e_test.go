@@ -21,7 +21,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -46,7 +45,7 @@ type issueCreateClientsConfig struct {
 
 // If this test fails because it is brittle, delete it.
 func TestIssueCreateClientsLive(t *testing.T) {
-	for _, name := range []string{storetest.DatabaseURLEnv, ciphertest.BrokerDatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_BROWSER_TMPDIR"} {
+	for _, name := range []string{storetest.DatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_BROWSER_TMPDIR"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is required; a skipped run is not a client proof", name)
 		}
@@ -97,7 +96,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	brokerFront := &receiverFront{credentials: map[string]struct{}{}}
 	brokerProxy := httptest.NewServer(brokerFront)
 	t.Cleanup(brokerProxy.Close)
-	brokerDatabase := ciphertest.BrokerDatabaseURL(t)
+	brokerDatabase := storetest.Empty(t)
 	brokerEnv := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private,
 		"BROKER_DATABASE_URL=" + brokerDatabase,

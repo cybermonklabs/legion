@@ -263,7 +263,7 @@ func RefineRule(t *testing.T) modeltest.Rule {
 
 type RewriteRun struct {
 	Run, State, Calls                  string
-	Reason, QuestionMessage            *string
+	Reason, QuestionComment            *string
 	StartedAt                          time.Time
 	FinishedAt, FirstTextAt, RefinedAt *time.Time
 }

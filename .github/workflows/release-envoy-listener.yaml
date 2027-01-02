@@ -233,7 +233,9 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
-          subject-path: assets/agent-secrets-*.tar.gz
+          subject-path: |
+            assets/agent-secrets-*.tar.gz
+            assets/envoy-follow-*.tar.gz
       - name: Publish the Listener archives and grants
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:

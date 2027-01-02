@@ -173,17 +173,23 @@ func TestAMailboxIsReadOnlyWhileItsChainLeadsHere(t *testing.T) {
 	s.signIn(session, ownTopic)
 	own := s.holds(session, nil).Seq
 	stay := uint64(7)
-	leads := func(name, to string) uint64 {
-		s.plant(name, s.handover(name, to, stay))
+	holds := func(name string) uint64 {
 		return s.holds(name, func(message *nats.Msg) { message.Header.Set(native.HeaderChange, "7") }).Seq
 	}
-	far, near := leads("ses_far", "ses_near"), leads("ses_near", session)
+	leads := func(name, to string) uint64 {
+		s.plant(name, s.handover(name, to, stay))
+		return holds(name)
+	}
+	firstFar, firstNear := leads("ses_far", "ses_near"), leads("ses_near", session)
 	leads("ses_gone", "ses_x")
+	far, near := holds("ses_far"), holds("ses_near")
 	s.fanoutPasses(s.lastNumber())
+	s.keepsNames(session, nil, "ses_near", "ses_gone", "ses_far")
 	s.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{"ses_far", "ses_near", "ses_gone"} })
 	page := s.mail(session, nil)
 	require.Equal(t, map[string]uint64{session: own, "ses_far": far, "ses_near": near}, reached(page))
-	require.NotContains(t, seqsOf(page), "ses_gone")
+	require.Equal(t, []string{"ses_near", "ses_near", "ses_far", "ses_far", session}, sessionsOf(page), "the session that was replaced last comes first")
+	require.Equal(t, map[string][]uint64{"ses_near": {firstNear, near}, "ses_far": {firstFar, far}, session: {own}}, seqsOf(page))
 
 	s.marks("ses_near", stay-1)
 	require.Contains(t, reached(s.mail(session, nil)), session, "that mark is of an earlier stay")

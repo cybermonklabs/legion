@@ -9,17 +9,12 @@ import {
   ProjectDocumentsMovedError,
 } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
-import { ToolInputError } from "../tool-input-errors";
 import { orLeftOut, type Reading } from "./as-of";
-import { ownerConflictProblems, resolveOwnerArguments } from "./check";
 import {
-  type DispatchCallCheckInput,
   type OwnerResolution,
   optionalNumber,
   optionalString,
   type ResolvedArtifact,
-  stringArg,
-  type ToolArguments,
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
 import { normalizeUUID } from "./refs";
@@ -649,66 +644,7 @@ export async function liveBlocks(
     blocks: text.blocks,
   };
 }
-export interface DocumentTarget {
-  readonly issue?: string;
-  readonly project?: string;
-  readonly artifact?: string;
-  readonly ref?: string;
-}
 
-export type DocumentTargetContext = Pick<
-  DispatchCallCheckInput,
-  "cwd" | "env" | "exec" | "serverUrls"
->;
-
-export interface DocumentBlock {
-  readonly id: string | undefined;
-  readonly text: string;
-}
-
-export interface DocumentBlocks {
-  readonly name: string;
-  readonly slug: string;
-  readonly blocks: DocumentBlock[];
-}
-
-export async function readDocumentBlocks(
-  client: DispatchClient,
-  target: DocumentTarget,
-  context: DocumentTargetContext
-): Promise<DocumentBlocks | "not-found"> {
-  const tool = "dispatch_doc_edit";
-  const args: ToolArguments = { ...target };
-  const problems: string[] = [];
-  const resolution = await resolveOwnerArguments(
-    tool,
-    args,
-    { ...context, whoami: () => client.whoami() },
-    problems
-  );
-  problems.push(
-    ...ownerConflictProblems(tool, args, resolution.ref, optionalString(resolution.args, "ref"))
-  );
-  if (problems.length > 0) throw new ToolInputError(tool, problems);
-  const { documentOwner, resolveDocument } = await documentTargets(client, resolution);
-  let resolved: ResolvedArtifact;
-  try {
-    resolved = await resolveDocument(documentOwner(), stringArg(resolution.args, "artifact"));
-  } catch (error) {
-    if (error instanceof DocumentNotFoundError) return "not-found";
-    throw error;
-  }
-  const live = await liveBlocks(client, resolved.artifact);
-  const decoder = new TextDecoder();
-  return {
-    name: resolved.artifact.name,
-    slug: resolved.artifact.slug,
-    blocks: live.blocks.map((block) => ({
-      id: block.id,
-      text: decoder.decode(live.bytes.subarray(block.from, block.to)),
-    })),
-  };
-}
 async function resolveExistingIssue(
   client: DispatchClient,
   issueReference: string,
