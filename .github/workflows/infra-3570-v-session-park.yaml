@@ -17,8 +17,9 @@ env:
   MAIN_PARTS: isolated-projects,topology,worker-label-removal,session-park,descendant-notices,held-child-notice,write-cutoff-connected,agents-exit,retitle-parked-move
   CONTROLLER_PARTS: protected-park-refused,controller-event-withheld,former-controller-write
   TREE_PARTS: architect-deferral,unrelated-child-stop,managing-parent-park-resume,person-stop-undo-refused,reverse-delivery,replay-after-resume
+  DISCONNECT_PARTS: write-cutoff-disconnected
   SURVIVOR: 'fault:held-child-notice:marker with a surviving descendant'
-  BOTH_TESTS: '^TestVSessionParkTrial(Controller|Trees)?$'
+  BOTH_TESTS: '^TestVSessionParkTrial(Controller|Trees|Disconnected)?$'
   TRIAL: tests/census/infra-3570/v-session-park/trial.sh
 
 jobs:
@@ -114,7 +115,7 @@ jobs:
           bash "$TRIAL" daemon a-subject "$SUBJECT_COMMIT" "$RT/a-subject" full
           bash "$TRIAL" daemon a-native "$NATIVE_COMMIT" "$RT/a-native" common
       - name: Run the subject's daemon against Dispatch at the Dispatch commit
-        run: bash "$TRIAL" run a-treatment a-subject a-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS,$TREE_PARTS" "$BOTH_TESTS"
+        run: bash "$TRIAL" run a-treatment a-subject a-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS,$TREE_PARTS,$DISCONNECT_PARTS" "$BOTH_TESTS"
       - name: Run the control, the native daemon with the child notice held
         run: bash "$TRIAL" run a-control-native a-native a-dispatch "$SURVIVOR" "$HELD_PARTS" '^TestVSessionParkTrial$'
       - name: Run planted fault 1 on the subject's daemon
@@ -155,7 +156,7 @@ jobs:
           bash "$TRIAL" daemon b-head "$GITHUB_SHA" "$RT/b-head" full
           bash "$TRIAL" dispatch b-dispatch "$GITHUB_SHA" "$RT/b-head"
       - name: Run the job's daemon against the job's Dispatch
-        run: bash "$TRIAL" run b-treatment b-head b-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS,$TREE_PARTS" "$BOTH_TESTS"
+        run: bash "$TRIAL" run b-treatment b-head b-dispatch all-ok "$MAIN_PARTS,$CONTROLLER_PARTS,$TREE_PARTS,$DISCONNECT_PARTS" "$BOTH_TESTS"
       - name: Record every failed call of the job's daemon against Dispatch at the Dispatch commit
         run: |
           set -euo pipefail
@@ -187,9 +188,10 @@ jobs:
           done
           bash "$TRIAL" daemon b-fault-9 "$GITHUB_SHA" "$RT/b-fault-9" common "$faults/9.patch"
           bash "$TRIAL" run b-fault-9 b-fault-9 b-dispatch 'fault:replay-after-resume:ended the new authorized launch' reverse-delivery,replay-after-resume '^TestVSessionParkTrialTrees$'
+          PARK_TRIAL_PLANT_LATE_WRITE=1 bash "$TRIAL" run b-late-disconnected b-head b-dispatch 'fault:write-cutoff-disconnected:a write started after' "$DISCONNECT_PARTS" '^TestVSessionParkTrialDisconnected$'
       - name: Judge
         if: always()
-        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-2 b-fault-3 b-fault-6 b-fault-7 b-fault-9
+        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-2 b-fault-3 b-fault-6 b-fault-7 b-fault-9 b-late-disconnected
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -37,7 +37,7 @@ daemon)
   label=$1 commit=$2 dir=$3 files=$4
   shift 4
   checkout "$label" "$commit" "$dir" "$@"
-  cp "$here/vsession_park_trial_test.go" "$here/vsession_park_trial_parts_test.go" "$here/vsession_park_trial_tree_test.go" "$dir/packages/daemon/internal/daemon/"
+  cp "$here/vsession_park_trial_test.go" "$here/vsession_park_trial_parts_test.go" "$here/vsession_park_trial_tree_test.go" "$here/vsession_park_trial_disconnect_test.go" "$dir/packages/daemon/internal/daemon/"
   if [[ $files == full ]]; then
     cp "$here/vsession_park_trial_controller_test.go" "$dir/packages/daemon/internal/daemon/"
   fi

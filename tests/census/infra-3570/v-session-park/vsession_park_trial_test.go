@@ -318,7 +318,7 @@ func vspDispatchRevision(binary string) map[string]string {
 	return settings
 }
 
-func newVSPCopy(t *testing.T, ev *vspEvidence, tr *vspTracer, name string) *vspCopy {
+func newVSPCopy(t *testing.T, ev *vspEvidence, tr *vspTracer, name string, configure ...func(*ownerStepsRig)) *vspCopy {
 	t.Helper()
 	binary, root := os.Getenv("PARK_TRIAL_DISPATCH_BINARY"), os.Getenv("PARK_TRIAL_DISPATCH_ROOT")
 	if binary == "" || root == "" {
@@ -333,7 +333,7 @@ func newVSPCopy(t *testing.T, ev *vspEvidence, tr *vspTracer, name string) *vspC
 	proof := newLiveProofOn(t, natsURL)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, binary: binary, root: root, log: logFile, env: vspDispatchEnv})
 	c := &vspCopy{t: t, name: name, tr: tr, dispatch: board.base}
-	c.r = newOwnerStepsRig(t, proof, board, 1, config.Project{})
+	c.r = newOwnerStepsRig(t, proof, board, 1, config.Project{}, configure...)
 	c.setRuntime(c.r.rt)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
