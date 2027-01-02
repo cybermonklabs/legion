@@ -144,11 +144,15 @@ func unwaitedAnswers(snapshot dispatch.WorkflowSnapshot) []personAct {
 		return nil
 	}
 	told := toldActs(snapshot)
+	waited := map[string]bool{}
+	for _, wait := range snapshot.People.Waits {
+		waited[wait.AskID] = true
+	}
 	var result []personAct
 	for _, ask := range snapshot.People.Asks {
 		answered := ask.Answered
 		if !askedBySession(snapshot.Issue, ask) || ask.State != "answered" || answered == nil || answered.EventID <= 0 ||
-			answered.Actor.Kind != "user" || answered.Actor.ID == "" || told[answered.EventID] {
+			answered.Actor.Kind != "user" || answered.Actor.ID == "" || told[answered.EventID] || waited[ask.ID] {
 			continue
 		}
 		result = append(result, personAct{ask: ask, kind: "answer", source: *answered})
@@ -252,7 +256,7 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 		return err
 	}
 	acts := unwaitedAnswers(snapshot)
-	acts = append(acts, replies...)
+	_ = replies
 	if len(waits) == 0 && len(acts) == 0 {
 		return nil
 	}
