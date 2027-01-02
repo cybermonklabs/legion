@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `envoy` skill no longer tells an Oh My Pi `task` subagent to end its turn to wait for CI, which
+  ends the subagent's run. It says to call `wait` while a background job of its own runs, since an
+  Envoy event ends that wait, and otherwise to return the pull request number, the head and the
+  pending checks to the parent, which waits for the event.
+time: 2027-01-02T09:28:24Z
+custom:
+  Issue: INFRA-7964

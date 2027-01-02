@@ -87,6 +87,10 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 1. **Subscribe for CI before reading the pull request.** Use `notifications.github.<owner>.<repo>.pr.<n>.checks` for continuous integration (CI).
    If you need to learn which checks are required, read GitHub once.
 2. **Wait for the head's result.** If checks are pending, end your turn and wait for a `checks` event with the head's `sha`.
+   In an Oh My Pi `task` subagent, do not end your turn to wait for an event: that ends your run and returns your result to the parent.
+   While a background job of yours runs, call `wait`: an Envoy event arrives as a message and ends the wait.
+   `wait` returns at once when no job of yours runs and no agent you messaged owes you a reply.
+   In that case, return the pull request number, the head's `sha` and the pending checks as your result, so that the parent waits for the event.
    Use the event rather than polling GitHub or running `gh event listen` for CI (GitHub can return HTTP 422).
    Envoy waits for recorded checks to finish. It also requires `ENVOY_CI_DEBOUNCE` (normally 5 seconds) without a check event. You do not need `ci.workflow_job` events.
    Retries can settle the same SHA again. If no CI starts, no settlement may arrive.
