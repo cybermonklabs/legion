@@ -1724,7 +1724,7 @@ move_role() {
   within 1800 "the operator gives the implementer a new conversation" fresh_conversation "$role" || lack "the operator cannot give the implementer a new conversation" || return 0
   ended=null
   if within 900 "the envoy-agent of the old session ended" outlived "$where" "$old"; then ended=$(now); fi
-  within 1800 "the implementer has a new conversation" has_new_conversation "$session" || lack "the implementer got no new conversation" || return 0
+  within 300 "the implementer has a new conversation" has_new_conversation "$session" || lack "the implementer got no new conversation" || return 0
   within 600 "the role left the old session" last_claim "$session" || true
   sleep 5
   no_more_claims
@@ -1769,7 +1769,7 @@ end_from_outside() {
   keep .dead.outside true
   soon 300 "the operator gives the implementer a new conversation" fresh_conversation "$role" || lack "the operator cannot give the implementer a new conversation" || return 0
   listener POST /v1/interests/subscribe "$(jq -nc --arg id "$other" '{session_id: $id, dir: "/", topics: [], capabilities: ["aside", "steer"], self_subscribed: true, delivery: {consumer: true, epoch: "1"}}')" >/dev/null || true
-  soon 1800 "the implementer has a new conversation" has_new_conversation "$session" || lack "the implementer got no new conversation" || return 0
+  soon 300 "the implementer has a new conversation" has_new_conversation "$session" || lack "the implementer got no new conversation" || return 0
   new=$(of implementer .session)
   keep .dead.sessions "$(jq -nc --arg old "$session" --arg new "$new" '[$old, $new]')"
   keep_text '.dead.pods[1]' "$(uid_of "$(pod_of implementer)")"
