@@ -28,6 +28,16 @@ func SetServerTemplateForTest(find func(t testing.TB, prefix, form string, migra
 
 func LatestMigrationVersionForTest() int { return latestVersion }
 
+// CopiesForTest closes prepared's pool and answers a maker of stores, each on a copy of prepared's database.
+func CopiesForTest(prepared *Store) func(*testing.T) *Store {
+	template := prepared.Pool.Config().ConnConfig.Database
+	prepared.Pool.Close()
+	return func(t *testing.T) *Store {
+		t.Helper()
+		return openTemplateCopy(t, adminDatabaseURL(t), template)
+	}
+}
+
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
 

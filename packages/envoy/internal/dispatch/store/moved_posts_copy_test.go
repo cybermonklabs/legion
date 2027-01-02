@@ -492,46 +492,49 @@ func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
 // queue, or the third of five moved posts'. In both a search finds every post by one row afterwards.
 func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 	t.Parallel()
+	ctx := testwait.Context(t)
+	exec := func(t *testing.T, database *store.Store, sql string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepared := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+	exec(t, prepared, `insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
+	exec(t, prepared, `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('MOVED-1', 'MOVED', 1, 'A late survey', '{"kind":"user","id":"alice"}', 'U0001')`)
+	exec(t, prepared, `insert into messages (id, issue_key, author, body)
+		select ('00000000-0000-4000-8000-00000000000' || n)::uuid, 'MOVED-1', '{"kind":"user","id":"alice"}', body
+		from unnest(array['One.', 'Two.', 'The slow reading.', 'Four.', 'Five.']) with ordinality posts(body, n)`)
+	exec(t, prepared, `insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
+		select 'message', id::text, 'MOVED', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
+	if first := queryOne[string](t, ctx, prepared, "the queue's first row", `select kind from search_items_queue order by id limit 1`); first != "issue" {
+		t.Fatalf("the queue begins with a row of kind %s, want the issue's", first)
+	}
+	if err := prepared.Migrate(ctx); err != nil {
+		t.Fatalf("apply this release's migrations: %v", err)
+	}
+	copyOfPrepared := store.CopiesForTest(prepared)
 	for _, row := range []struct {
-		name, title, body, rows string
-		fails                   bool
+		name, word, rows string
+		fails            bool
 	}{
-		{"an issue", "A slow survey", "The third reading.", "comment 5", false},
-		{"a moved post", "A survey", "The slow reading.", "comment 2, message 3", true},
+		{"an issue", "late", "comment 5", false},
+		{"a moved post", "slow", "comment 2, message 3", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
-			exec := func(sql string, args ...any) {
-				t.Helper()
-				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
-					t.Fatal(err)
-				}
-			}
-			exec(`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
-			exec(`insert into issues (key, project_key, number, title, created_by, rank)
-				values ('MOVED-1', 'MOVED', 1, $1, '{"kind":"user","id":"alice"}', 'U0001')`, row.title)
-			exec(`insert into messages (id, issue_key, author, body)
-				select ('00000000-0000-4000-8000-00000000000' || n)::uuid, 'MOVED-1', '{"kind":"user","id":"alice"}', body
-				from unnest(array['One.', 'Two.', $1, 'Four.', 'Five.']) with ordinality posts(body, n)`, row.body)
-			exec(`insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
-				select 'message', id::text, 'MOVED', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
-			if first := queryOne[string](t, ctx, database, "the queue's first row", `select kind from search_items_queue order by id limit 1`); first != "issue" {
-				t.Fatalf("the queue begins with a row of kind %s, want the issue's", first)
-			}
-			if err := database.Migrate(ctx); err != nil {
-				t.Fatalf("apply this release's migrations: %v", err)
-			}
-			exec(`
+			database := copyOfPrepared(t)
+			exec(t, database, `
 				create function limit_ends_a_batch() returns trigger language plpgsql as $$
 				begin
-					if exists (select from written where text like '%slow%') then
+					if exists (select from written where text like '%`+row.word+`%') then
 						raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
 					end if;
 					return null;
 				end $$`)
-			exec(`create trigger limit_ends_a_batch after insert on search_items
+			exec(t, database, `create trigger limit_ends_a_batch after insert on search_items
 				referencing new table as written for each statement execute function limit_ends_a_batch()`)
 			if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{}); err != nil {
 				t.Fatalf("copy the moved posts: %v", err)
@@ -555,8 +558,9 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
-			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+			database := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
 			exec := func(sql string, args ...any) {
 				t.Helper()
 				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
@@ -564,6 +568,7 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 				}
 			}
 			exec(`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
+			exec(`alter table messages disable trigger write_comment_of_message`)
 			var posts []string
 			for index := range count + 1 {
 				issue, post := fmt.Sprintf("MOVED-%d", index+1), fmt.Sprintf("00000000-0000-0000-0000-%012d", index+1)
@@ -574,9 +579,8 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 				exec(`insert into messages (id, issue_key, author, body)
 					values ($1, $2, '{"kind":"user","id":"alice"}', 'A post.')`, post, issue)
 			}
-			if err := database.Migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
+			exec(`alter table messages enable trigger write_comment_of_message`)
+			exec(`update moved_posts_copy set step = '', cursor = null, done = false`)
 			holders := make([]pgx.Tx, count)
 			for index := range holders {
 				holder, err := database.Pool.Begin(ctx)

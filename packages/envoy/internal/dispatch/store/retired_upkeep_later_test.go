@@ -63,7 +63,9 @@ func TestEachMigrationMergedAfterTheRetirementApplies(t *testing.T) {
 		through = later[0].Version - 1
 	}
 	store := openMigratedTestStore(t, through)
-	applyAbove(t, store, stood, through, latestVersion)
+	if _, err := store.applyPending(t.Context(), stood, pgmigrate.Through(latestVersion)); err != nil {
+		t.Fatal(err)
+	}
 	switchExec(t, store.Pool, activateUpkeep)
 	retireAll(t, store)
 	if err := store.Migrate(t.Context()); err != nil {
