@@ -727,9 +727,10 @@ export async function getInbox(options: ApiOptions = {}) {
     { query: { type: ["question", "decision", "approval"], waiting_on: "anyone" } },
     options
   );
-  return (items ?? []).map(({ ask, type }) => {
-    if (ask === undefined) throw new Error(`an Inbox entry of type ${type} carries no ask`);
-    return ask;
+  return (items ?? []).flatMap(({ ask, kind, type }) => {
+    if (kind === "thread") return [];
+    if (ask === undefined) throw new Error(`an Inbox ask of type ${type} carries no ask`);
+    return [ask];
   });
 }
 
@@ -859,7 +860,7 @@ export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiO
 
 export function listAgents(options: ApiOptions = {}) {
   return everyRow(
-    (page) => get("/api/v2/agents", { query: { sort: "session_id", ...page } }, options),
+    (page) => get("/api/v2/agents", { query: page }, options),
     (agent) => agent.session_id,
     LIST_KEPT_CHANGING
   );
@@ -1414,7 +1415,8 @@ export async function getIssueArtifactText(issue: string, slug: string, options:
     { params: { key: issue }, query: { include: ["text"], slug } },
     asTheDashboardReadsIt(options)
   );
-  const document = items?.find((item) => item.slug === slug);
+  const document =
+    items?.find((item) => item.slug === slug) ?? items?.find((item) => item.name === slug);
   if (document === undefined) throw new Error(`${issue} holds no artifact ${slug}`);
   const { markdown, token } = document;
   if (markdown === undefined || token === undefined) {
