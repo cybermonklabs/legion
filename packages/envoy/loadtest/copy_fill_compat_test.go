@@ -56,6 +56,26 @@ func fillCompatibilityExpected(t *testing.T, commit, file string) []any {
 	return value
 }
 
+// fillCompatibilityFilled gives the rows that the copy's own fill of table must write where the server's
+// worker wrote those of file. The worker's triggers stamp the keys of row security (copyEmptyColumns), and
+// the copy's fill turns those triggers off, so each such column that the server has must be null.
+func fillCompatibilityFilled(t *testing.T, commit, file, table string) []any {
+	t.Helper()
+	rows := fillCompatibilityExpected(t, commit, file)
+	for _, row := range rows {
+		values, ok := row.(map[string]any)
+		if !ok {
+			t.Fatalf("%s of %s holds %T, want a row", file, commit, row)
+		}
+		for _, column := range copyEmptyOf(table) {
+			if _, held := values[column]; held {
+				values[column] = nil
+			}
+		}
+	}
+	return rows
+}
+
 func TestOldSearchFillMatchesEachTargetWorker(t *testing.T) {
 	t.Parallel()
 	for _, commit := range fillCompatibilityServers(t) {
@@ -89,7 +109,7 @@ func TestOldSearchFillMatchesEachTargetWorker(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := fillCompatibilityRows(t, db, "search_items", "kind, id")
-			want := fillCompatibilityExpected(t, commit, "search-items")
+			want := fillCompatibilityFilled(t, commit, "search-items", "search_items")
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("whole search rows differ: got %#v, want %#v", got, want)
 			}
@@ -98,7 +118,7 @@ func TestOldSearchFillMatchesEachTargetWorker(t *testing.T) {
 			}
 			for _, table := range []string{"search_word_counts", "search_word_projects", "search_items_bm25_terms"} {
 				got := fillCompatibilityRows(t, db, table, "to_jsonb(t)::text")
-				want := fillCompatibilityExpected(t, commit, table)
+				want := fillCompatibilityFilled(t, commit, table, table)
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("%s whole rows differ: got %#v, want %#v", table, got, want)
 				}

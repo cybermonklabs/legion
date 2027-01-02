@@ -457,7 +457,7 @@ func TestCopySearchFillMatchesWorkerOnPrivateDeletedAndEmptyItems(t *testing.T) 
 			}
 			for _, table := range []string{"search_items", "search_word_counts", "search_word_projects", "search_items_bm25_terms"} {
 				got := fillCompatibilityRows(t, db, table, "to_jsonb(t)::text")
-				want := fillCompatibilityExpected(t, commit, "edge-"+table)
+				want := fillCompatibilityFilled(t, commit, "edge-"+table, table)
 				if !equalFillRows(got, want) {
 					t.Fatalf("%s edge rows differ: got %v, want %v", table, got, want)
 				}
