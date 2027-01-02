@@ -1,3 +1,4 @@
+import type { Artifact, IssueDetails, IssuePriority } from "@legion/contracts";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
@@ -17,16 +18,13 @@ import {
   useNavigate,
   useNavigationType,
 } from "react-router-dom";
-
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
-import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
@@ -46,7 +44,6 @@ import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
-import { useThreadsLanding } from "../issue-threads/threads-landing";
 import { PlanTab } from "../plan/PlanTab";
 import { ServingSteps } from "../plan/ServingSteps";
 import { blockFragment } from "../refs/block-reference";
@@ -80,6 +77,7 @@ import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
+import { useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
@@ -340,16 +338,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const { hash, search } = useLocation();
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
   const navigation = useNavigationState();
-  const threadsLanding = useThreadsLanding(
-    route,
-    landing,
-    conversationPage.threads === true,
+  const itemTab = useItemTabLanding(route, landing, conversationPage, {
     search,
-    asksForDocument(navigation)
-  );
-  const waitsOnThreads =
-    conversationPage.threads === undefined &&
-    (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
+    state: navigation,
+  });
   const { pathname } = usePageAddress();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
@@ -426,7 +418,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issuePriority(issue.data ?? { priority: null })
   );
   useKeymapScope("issue");
-  useKeymapScope(activeTab === "threads" ? "threads" : null);
   useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
@@ -553,7 +544,12 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
     );
   }
-  if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
+  if (
+    issue.isPending ||
+    state.isPending ||
+    landing?.kind === "pending" ||
+    itemTab?.kind === "waits"
+  ) {
     return <LoadingLine>Loading issue…</LoadingLine>;
   }
   if (issue.data === undefined) {
@@ -567,8 +563,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
     return <ContinuedRedirect to={landing.to} />;
   }
-  if (threadsLanding !== undefined) {
-    return <Navigate replace to={threadsLanding} />;
+  if (itemTab?.kind === "opens") {
+    return <Navigate replace to={itemTab.to} />;
   }
   if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
     return <Navigate replace to={landing.to} />;

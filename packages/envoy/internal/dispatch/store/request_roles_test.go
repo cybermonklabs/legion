@@ -53,7 +53,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.embedding_windows_dequeue(text,text,text[])", true},
 		{"public.search_upkeep_touch_slots(integer[])", true},
 		{"public.search_upkeep_slot(text,text)", true},
-		{"public.search_upkeep_issue_classes(text[])", true},
+		{"public.search_upkeep_issue_classes(text[])", false},
 		{"public.search_upkeep_kept_triggers_stand()", true},
 		{"public.document_version_words_may_wait()", true},
 		{"public.events_session_title()", false},
