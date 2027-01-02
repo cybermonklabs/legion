@@ -77,6 +77,7 @@ func TestLineLeave(t *testing.T) {
 		{name: "reopened", stands: "reopened", plan: owner},
 		{name: "retrolive", stands: "retrolive", plan: owner},
 		{name: "retromerged", stands: "retromerged", plan: owner},
+		{name: "reopenedretro", stands: "reopenedretro", plan: owner},
 		{name: "retroqueued", stands: "retroqueued", plan: owner},
 		{name: "retrostopped", stands: "retrostopped", plan: owner},
 		{name: "retronosource", stands: "retronosource", forget: "implementer", plan: owner},
@@ -108,7 +109,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	if stands == "linger" {
 		proof.cfg.Linger = 2 * time.Hour
 	}
-	if stands == "reopened" {
+	if stands == "reopened" || stands == "reopenedretro" {
 		proof.cfg.Linger = 3 * time.Second
 	}
 	project := config.Project{}
@@ -384,7 +385,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			}
 		}
 		switch stands {
-		case "retroopen", "retrostopped", "retronosource", "retromerged":
+		case "retroopen", "retrostopped", "retronosource", "retromerged", "reopenedretro":
 			idle(claim.RoleImplementer)
 		case "retrolive":
 			r.worker(claim.RoleImplementer).take()
@@ -417,7 +418,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			stopTask(t, r, r.worker(claim.RoleArchitect), "a")
 			time.Sleep(3 * time.Second)
 		}
-		if stands == "reopened" {
+		if stands == "reopened" || stands == "reopenedretro" {
 			mergeAs(r, heads[len(heads)-1], lineMergeCommit)
 			testwait.WithinPolling(t, 90*time.Second, 100*time.Millisecond, "the merged issue to be done", func() bool {
 				return r.d.state().Issues[r.key].Phase == phase.Done
