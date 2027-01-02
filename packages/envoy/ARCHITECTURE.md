@@ -2605,6 +2605,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The version pass of the `worker` role later turns older versions into deltas, each against a later version, and leaves some of them whole, so that no version is more than 15 steps from a whole text.
   A direct read of `artifact_versions.markdown` silently returns null for a delta, so Go readers of version text call `versions.Text` or `versions.TextOf` (`internal/dispatch/versions`), and SQL readers call `public.artifact_version_text`.
   That SQL function refuses a rebuilt text whose SHA-256 is not the stored one.
+  The view `document_block_history` is the one exception: its function `public.document_block_history_text` follows one block's text through the stored deltas itself, checks the length and the SHA-256 of that text, and calls `artifact_version_text` where it cannot follow or that check fails.
+  A change of how a delta is stored changes both functions.
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.
