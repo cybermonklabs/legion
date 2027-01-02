@@ -92,7 +92,7 @@ func wavesCommitOf(took, writes []time.Duration) wavesCommit {
 		}
 		return slices.Sorted(slices.Values(all))[len(all)/2]
 	}
-	return wavesCommit{all: middle(took), write: middle(written), beside: middle(beside)}
+	return wavesCommit{all: middle(took), write: middle(written), beside: middle(took) - middle(written)}
 }
 
 func (s *wavesServer) oneCommit(t *testing.T) wavesCommit {
