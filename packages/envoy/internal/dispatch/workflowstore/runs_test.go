@@ -32,6 +32,7 @@ type seededReport struct {
 	launch   int
 	decision report.TaskDecision
 	pull     int
+	commit   *string
 	rating   int
 	reason   string
 	accepted *time.Time
@@ -89,7 +90,7 @@ func seedAttempt(t *testing.T, pool *store.Pool, issue string, run seededAttempt
 	exec("the report", `insert into workflow_run_reports
 		(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, result_pull_request, rating, rating_reason, handoff_id)
 		values ($1::uuid, $2, $3::uuid, $4, 'The work.', $5, $6, '{}', $5, $7, $9, $10, $8::uuid)`,
-		receipt, issue, id, run.report.launch, string(run.report.decision), commitOf("b"), pull, handoffOf(id),
+		receipt, issue, id, run.report.launch, string(run.report.decision), cmp.Or(run.report.commit, new(commitOf("b"))), pull, handoffOf(id),
 		cmp.Or(run.report.rating, 4), cmp.Or(run.report.reason, "It held."))
 	if run.report.accepted != nil {
 		exec("the report's acceptance", `insert into events (issue_key, seq, type, actor, payload, notify, created_at)

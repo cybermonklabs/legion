@@ -103,7 +103,9 @@ func (read ListedNativeStepRead) Imported(ctx context.Context, q store.Queryer, 
 	}
 	runs := make(map[string][]StepRead, len(listed))
 	for _, attempt := range stored {
-		runs[attempt.issue] = append(runs[attempt.issue], attempt.run())
+		if run := attempt.run(); len(run.Starts) > 0 {
+			runs[attempt.issue] = append(runs[attempt.issue], run)
+		}
 	}
 	return runs, nil
 }

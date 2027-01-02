@@ -504,12 +504,12 @@ func (rig reportAnswers) shareTheDigest(t *testing.T, kind string, submission re
 	withDigest, without := rig.claim(t, uuid.NewString()), rig.claim(t, uuid.NewString())
 	var err error
 	if kind == "receipt" {
-		_, err = pool.Exec(ctx, digestKeepOfAReceipt, withDigest.Owner, withDigest.Key, withDigest.Attempt, rig.Bound.Token, want.ID, reply, withDigest.CreatedAt, digest)
+		_, err = pool.Exec(ctx, digestKeepOfAReceipt, withDigest.Login, withDigest.Key, withDigest.Attempt, rig.Bound.Token, want.ID, reply, withDigest.CreatedAt, digest)
 		if err == nil {
 			err = rig.olderKeepsAReceipt(t, without, want.ID, reply)
 		}
 	} else {
-		_, err = pool.Exec(ctx, digestKeepOfARefusal, withDigest.Owner, withDigest.Key, withDigest.Attempt, rig.Issue.Key, rig.Attempt, 1, rig.Bound.Token,
+		_, err = pool.Exec(ctx, digestKeepOfARefusal, withDigest.Login, withDigest.Key, withDigest.Attempt, rig.Issue.Key, rig.Attempt, 1, rig.Bound.Token,
 			refusal.Status, refusal.Code, refusal.Reason, withDigest.CreatedAt, digest)
 		if err == nil {
 			err = rig.olderKeepsARefusal(t, without, refusal)

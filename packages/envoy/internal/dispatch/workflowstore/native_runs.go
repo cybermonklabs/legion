@@ -73,7 +73,7 @@ type nativeRunFacts struct {
 func readNativeRunFacts(ctx context.Context, q store.Queryer, issue string, cut *time.Time) (nativeRunFacts, error) {
 	facts := nativeRunFacts{undatedReports: map[string]bool{}, continued: map[string]bool{}}
 	var err error
-	if facts.runs, err = readTaskRuns(ctx, q, `select issue_key as issue, id from public.workflow_task_attempts where issue_key = $1`, issue); err != nil || len(facts.runs) == 0 {
+	if facts.runs, err = readIssueTaskRuns(ctx, q, issue); err != nil || len(facts.runs) == 0 {
 		return facts, err
 	}
 	holders := map[string]string{}
