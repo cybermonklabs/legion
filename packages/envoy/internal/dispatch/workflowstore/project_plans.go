@@ -39,7 +39,7 @@ import (
 // the project's finished issues, those of them with a plan node, a run whose rating is not 0 or a
 // retro attempt whose standing report holds a rating when PlannedOrRated asks (stepFrom's reading
 // of a rating), the requested page by close, each left-joined through the `part_of` tuples into it
-// (workflow_tuples_inbound, whose predicate the literal to_kind implies) to the node rows of its
+// (graph_tuples_as_of_in, whose predicate the literal to_kind implies) to the node rows of its
 // runs and plans, and by its key to its attempts, each with its standing report, that report's
 // launch, its latest launch and its plan node. Its one row of counts stands alone when it lists no
 // issue.

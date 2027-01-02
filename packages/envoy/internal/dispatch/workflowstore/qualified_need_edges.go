@@ -55,6 +55,25 @@ func qualifiedNeedEdges(filter string) string {
 	order by waiter collate "C", target collate "C", task collate "C", reference collate "C"`
 }
 
+// plansHolding selects the id of each plan node whose attributes meet condition, an operator and its
+// operand, by the index on those attributes. Its `offset 0` keeps the search a step of its own for
+// each row beside it: in one join with the facts, PostgreSQL expects few plans behind those of
+// issues, starts there and reads every plan.
+func plansHolding(condition string) string {
+	return `(
+		  select n.id from graph_nodes n
+		  where n.kind = '` + KindPlan + `' and n.attributes ` + condition + `
+		  offset 0
+		)`
+}
+
+// planNeeding is the attributes of a plan with a task that needs issue, the SQL of a key, or one of
+// its tasks.
+func planNeeding(issue string) string {
+	return `jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
+		      'qualified_needs', jsonb_build_array(jsonb_build_object('issue', ` + issue + `)))))`
+}
+
 // QualifiedNeedsOfStatement reads QualifiedNeedsOf in one statement: $1 is the waiters (text[]);
 // its columns are waiter, task, target and reference, in QualifiedNeedEdge's order. A caller that
 // queues it in a batch reads its rows with ScanQualifiedNeedEdges.
@@ -62,21 +81,15 @@ var QualifiedNeedsOfStatement = `with ` + newestPlanOf("$1::text[]") + qualified
 
 // QualifiedNeedsIntoStatement reads QualifiedNeedsInto in one statement: $1 is the targets
 // (text[]); the same columns and order as QualifiedNeedsOfStatement. It finds the issues whose
-// plans name a target as DependentTaskPlans does, by containment on the plan nodes'
-// attributes (workflow_nodes_plan_dependencies), then reads each one's newest plan alone. It
-// searches once for each target, and then reads each plan's issue by the plan's id: PostgreSQL
-// guesses that each target is named by a hundredth of all plans, and for a guess that large it
-// would start parallel workers and read the issue of every plan. The two `offset 0` hold it to that
-// order: without them it is free to join all plans at once.
+// plans name a target as DependentTaskPlans does (plansHolding), then reads each one's newest plan
+// alone. It searches once for each target, and then reads each plan's issue by the plan's id:
+// PostgreSQL guesses that each target is named by a hundredth of all plans, and for a guess that
+// large it would start parallel workers and read the issue of every plan. Its own `offset 0` and the
+// one of plansHolding hold it to that order: without them it is free to join all plans at once.
 var QualifiedNeedsIntoStatement = `with waiters as (
 		select distinct membership.to_id as issue
 		from unnest($1::text[]) target(key)
-		cross join lateral (
-		  select n.id from graph_nodes n
-		  where n.kind = '` + KindPlan + `' and n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
-		      'qualified_needs', jsonb_build_array(jsonb_build_object('issue', target.key)))))
-		  offset 0
-		) naming
+		cross join lateral ` + plansHolding("@> "+planNeeding("target.key")) + ` naming
 		cross join lateral (
 		  select t.to_id from graph_tuples t
 		  where t.from_kind = '` + KindPlan + `' and t.from_id = naming.id and t.to_kind = '` + KindIssue + `'

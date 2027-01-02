@@ -170,9 +170,24 @@ func TestAChangeOfANodeIsRefusedWhole(t *testing.T) {
 
 func TestTheSecondChangeOfANodeReadsWhatTheFirstWrote(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	maker := &NewNode{At: recordTime, By: recordMaker}
+	t.Run("a node that the first makes", func(t *testing.T) {
+		t.Parallel()
+		secondChangeReadsTheFirst(t, storetest.Open(t), NodeTarget{Type: TypeStep, ID: "s1", Make: maker})
+	})
+	t.Run("a node that stands", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		if _, _, err := changeNode(t, database, NodeTarget{Type: TypeStep, ID: "s1", Make: maker}, answering(NodeChange{})); err != nil {
+			t.Fatal(err)
+		}
+		secondChangeReadsTheFirst(t, database, NodeTarget{Type: TypeStep, ID: "s1"})
+	})
+}
+
+func secondChangeReadsTheFirst(t *testing.T, database *store.Store, target NodeTarget) {
+	t.Helper()
 	ctx := testwait.Context(t)
-	target := NodeTarget{Type: TypeStep, ID: "s1", Make: &NewNode{At: recordTime, By: recordMaker}}
 	first, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

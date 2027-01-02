@@ -141,9 +141,9 @@ func (plans IssuePlans) SelectedPlan() *MadePlan {
 // is read from its tuple, with its document version from the tuple the same write appended. An
 // issue Legion never ran answers none.
 //
-// It answers each `part_of` tuple of a plan node into an issue of keys (workflow_tuples_inbound,
+// It answers each `part_of` tuple of a plan node into an issue of keys (graph_tuples_as_of_in,
 // whose predicate the literal to_kind implies) with its node's row and each of the node's `tasks`
-// and `version` value tuples (workflow_tuples_values, keyed by the node and the two literal kinds),
+// and `version` value tuples (graph_tuples_values, keyed by the node and the two literal kinds),
 // or one row with no tuple for a node that holds neither, each tuple's value cast to what it holds.
 // Go pairs a `tasks` tuple with the `version` tuples of its moment (pairedVersions): a join of the
 // two in the statement read a node's `version` tuples once for each of its `tasks` tuples, and a

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -195,21 +196,43 @@ func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(found, want) {
 		t.Fatalf("dependents of %d sources=%v,%v, want %v", sourceCount, found, err, want)
 	}
-	candidates := recorded.Sent[0]
-	for _, mode := range explaintest.PlanCacheModes {
-		plan := explaintest.ExplainBuffered(t, ctx, pool, candidates, mode, "json")
-		searches, read := 0.0, 0.0
-		for _, scan := range explaintest.ScanReads(t, plan) {
-			switch {
-			case scan.Node.Index == "graph_nodes_plan_attributes":
-				searches += scan.Node.Loops
-			case scan.Relation == "graph_nodes":
-				read += scan.RowsRead
+	// Each plan that the needs are read from is read once more, as the newest of its issue.
+	for _, read := range []struct {
+		name      string
+		statement explaintest.Statement
+		plans     float64
+	}{
+		{"the issues whose plans name a source", recorded.Sent[0], sourceCount},
+		{"the needs into the sources", explaintest.Statement{SQL: QualifiedNeedsIntoStatement, Args: []any{sources}}, 2 * sourceCount},
+	} {
+		joined := read.statement
+		joined.SQL = strings.Replace(joined.SQL, "offset 0", "", 1)
+		joinedReads := 0.0
+		for _, mode := range explaintest.PlanCacheModes {
+			searches, plans, outline := plansSearchedAndRead(t, pool, read.statement, mode)
+			if searches == 0 || plans != read.plans {
+				t.Errorf("under %s %s took %.0f searches of graph_nodes_plan_attributes and read %.0f plans, want a search and %.0f plans:\n%s",
+					mode, read.name, searches, plans, read.plans, outline)
 			}
+			_, plans, _ = plansSearchedAndRead(t, pool, joined, mode)
+			joinedReads = max(joinedReads, plans)
 		}
-		if searches == 0 || read != sourceCount {
-			t.Errorf("under %s the candidates of %d sources took %.0f searches of graph_nodes_plan_attributes and read %.0f plans, want a search and the %d plans that name a source:\n%s",
-				mode, sourceCount, searches, read, sourceCount, explaintest.Outline(t, plan))
+		if joinedReads <= read.plans {
+			t.Errorf("control: without the first offset 0 %s read %.0f plans, so this test does not see what it prevents", read.name, joinedReads)
 		}
 	}
+}
+
+func plansSearchedAndRead(t *testing.T, pool *store.Pool, statement explaintest.Statement, mode string) (searches, plans float64, outline string) {
+	t.Helper()
+	plan := explaintest.ExplainBuffered(t, t.Context(), pool, statement, mode, "json")
+	for _, scan := range explaintest.ScanReads(t, plan) {
+		switch {
+		case scan.Node.Index == "graph_nodes_plan_attributes":
+			searches += scan.Node.Loops
+		case scan.Relation == "graph_nodes":
+			plans += scan.RowsRead
+		}
+	}
+	return searches, plans, explaintest.Outline(t, plan)
 }

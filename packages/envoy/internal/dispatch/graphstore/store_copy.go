@@ -111,6 +111,7 @@ type storeCopy struct {
 	waits    StoreCopyWaits
 	sizes    storeCopySizes
 	stepHold time.Duration
+	lockWait time.Duration
 	logger   *slog.Logger
 }
 
@@ -124,7 +125,7 @@ type storeCopy struct {
 // tries again after every other failure, until ctx ends, and logs each one except a copy that another
 // process holds, a lock that it did not get and a deadlock.
 func CopyStores(ctx context.Context, pool *store.Pool, waits StoreCopyWaits, logger *slog.Logger) {
-	job := storeCopy{pool: pool, waits: waits, sizes: defaultStoreCopySizes, stepHold: storeCopyHold, logger: logger}
+	job := storeCopy{pool: pool, waits: waits, sizes: defaultStoreCopySizes, stepHold: storeCopyHold, lockWait: storeCopyLockWait, logger: logger}
 	job.run(ctx)
 }
 
@@ -209,7 +210,7 @@ func (c storeCopy) step(ctx context.Context) (after copyPlace, err error) {
 
 func (c storeCopy) hold(ctx context.Context, tx pgx.Tx) (store.TableCopy, copyPlace, error) {
 	var place copyPlace
-	if _, err := tx.Exec(ctx, lockTimeoutSetting(storeCopyLockWait)); err != nil {
+	if _, err := tx.Exec(ctx, store.LockTimeoutSetting(c.lockWait)); err != nil {
 		return store.TableCopy{}, place, err
 	}
 	held, err := store.HoldTableCopy(ctx, tx, storeCopyName)
@@ -253,10 +254,6 @@ func refuseOldNames(ctx context.Context, tx pgx.Tx, names []string) error {
 		return fmt.Errorf("%w: %s", errStoreCopyNoTable, strings.Join(gone, ", "))
 	}
 	return nil
-}
-
-func lockTimeoutSetting(wait time.Duration) string {
-	return "set local lock_timeout = " + strconv.FormatInt(wait.Milliseconds(), 10)
 }
 
 func (c storeCopy) runPhase(ctx context.Context, tx pgx.Tx, held *store.TableCopy, place copyPlace, item string) (copyPlace, error) {
@@ -577,7 +574,7 @@ func analyzeCopied(ctx context.Context, tx pgx.Tx, table string, copied int64) e
 		return nil
 	}
 	for _, statement := range [...]string{
-		lockTimeoutSetting(storeCopyAnalyzeWait), `set local transaction_timeout = 0`,
+		store.LockTimeoutSetting(storeCopyAnalyzeWait), `set local transaction_timeout = 0`,
 		store.StatementTimeoutSetting(storeCopyAnalyzeTime), `analyze public.` + table,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {

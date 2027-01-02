@@ -21,6 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// lastWithOldTables is the newest migration under which the four old names are tables.
+const lastWithOldTables = 20270102110100
+
 const copyMaker = `'{"kind":"session","id":"maker"}'::jsonb`
 
 var oldRecords = []string{
@@ -87,20 +90,6 @@ func copyRun(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-func beforeTheCopy(t *testing.T, database *store.Store, statements ...string) {
-	t.Helper()
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range append([]string{`set local session_replication_role = replica`}, statements...) {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return fmt.Errorf("%w\n%s", err, statement)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func copyOne[T any](t *testing.T, database *store.Store, query string, args ...any) T {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), query, args...)
@@ -124,9 +113,9 @@ func copyIssues(t *testing.T, database *store.Store) {
 
 func storeWithOldRecords(t *testing.T) *store.Store {
 	t.Helper()
-	database := storetest.Open(t)
+	database := storetest.OpenThrough(t, lastWithOldTables)
 	copyIssues(t, database)
-	beforeTheCopy(t, database, oldRecords...)
+	storetest.PastTheTriggers(t, database, "write the old records", oldRecords...)
 	return database
 }
 
@@ -147,7 +136,7 @@ func wantTheGraphEqual(t *testing.T, database *store.Store, when string) {
 func testCopy(database *store.Store, logger *slog.Logger) storeCopy {
 	const short = 2 * time.Millisecond
 	return storeCopy{
-		pool: database.Pool, logger: logger, sizes: storeCopySizes{nodes: 2, tuples: 3, window: 4}, stepHold: storeCopyHold,
+		pool: database.Pool, logger: logger, sizes: storeCopySizes{nodes: 2, tuples: 3, window: 4}, stepHold: storeCopyHold, lockWait: storeCopyLockWait,
 		waits: StoreCopyWaits{First: short, Busy: short, Failed: short, Difference: short, Older: short},
 	}
 }
@@ -237,13 +226,13 @@ func TestTheCopyBringsEachOldRowIntoTheGraphOnceWhoeverTakesItsNextStep(t *testi
 
 func TestAStepOfTheCopyReadsTheRowsOfItsIssueAlone(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := storetest.OpenThrough(t, lastWithOldTables)
 	const issues, factsOfAnIssue = 500, 11
 	copyRun(t, database,
 		`insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank)
 		select 'CORE-' || number, 'CORE', number, 'An issue', '{"kind":"user","id":"alice"}', 'n' || number from generate_series(1, `+strconv.Itoa(issues)+`) as number`)
-	beforeTheCopy(t, database,
+	storetest.PastTheTriggers(t, database, "change rows past the copy's triggers",
 		`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		select 'step', 's' || number, 'step', 'project', 'live', jsonb_build_object('issue', 'CORE-' || number), '2026-12-03Z', `+copyMaker+`, 0
 		from generate_series(1, `+strconv.Itoa(issues)+`) as number`,
@@ -289,7 +278,7 @@ func TestAStepOfTheCopyReadsTheRowsOfItsIssueAlone(t *testing.T) {
 
 func TestACopyWithNothingToCopyIsProvedAndLeavesTheStatisticsAlone(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := storetest.OpenThrough(t, lastWithOldTables)
 	const known = `select string_agg(relname || ' ' || reltuples, ', ' order by relname) from pg_class where oid in ('graph_nodes'::regclass, 'graph_tuples'::regclass)`
 	before := copyOne[string](t, database, known)
 	testCopy(database, noLog).run(t.Context())
@@ -459,7 +448,7 @@ func TestADifferenceIsNamedAndGivesNoProof(t *testing.T) {
 		t.Run(differs.name, func(t *testing.T) {
 			t.Parallel()
 			database := storeWithOldRecords(t)
-			beforeTheCopy(t, database, differs.change...)
+			storetest.PastTheTriggers(t, database, "change rows past the copy's triggers", differs.change...)
 			if _, err := stepsUntil(t, database, func(_ copyPlace, err error) bool { return err != nil }); !errors.Is(err, errStoreCopyDiffers) {
 				t.Fatalf("the comparison answers %v", err)
 			}
@@ -472,7 +461,7 @@ func TestADifferenceIsNamedAndGivesNoProof(t *testing.T) {
 			}
 
 			var lines bytes.Buffer
-			beforeTheCopy(t, database, differs.back)
+			storetest.PastTheTriggers(t, database, "change rows past the copy's triggers", differs.back)
 			testCopy(database, slog.New(slog.NewTextHandler(&lines, &slog.HandlerOptions{Level: slog.LevelError}))).run(t.Context())
 			if held := copyOne[[]string](t, database, open); len(held) > 0 || !copyProved(t, database) || lines.Len() > 0 {
 				t.Errorf("after the repair the open rows are %q, and the log says %s", held, lines.String())
@@ -488,7 +477,7 @@ func TestARowThatTheGraphLacksIsNamedAndGivesNoProof(t *testing.T) {
 	if _, err := stepsUntil(t, database, func(place copyPlace, _ error) bool { return place.Phase == compareNodes }); err != nil {
 		t.Fatal(err)
 	}
-	beforeTheCopy(t, database,
+	storetest.PastTheTriggers(t, database, "change rows past the copy's triggers",
 		`delete from graph_tuples where seq in (1000000000001, 1500000000001)`,
 		`delete from graph_nodes where (kind, id) in (('priority', 'p1'), ('step', 's2'))`,
 		`update graph_nodes set project_key = null where kind = 'step' and id = 's1'`)
@@ -505,7 +494,7 @@ func TestARowThatTheGraphLacksIsNamedAndGivesNoProof(t *testing.T) {
 func TestARunThatMeetsADifferenceLogsItAndLooksAgain(t *testing.T) {
 	t.Parallel()
 	database := storeWithOldRecords(t)
-	beforeTheCopy(t, database, `update workflow_nodes set kind = 'of-no-type' where id = 's3'`)
+	storetest.PastTheTriggers(t, database, "change rows past the copy's triggers", `update workflow_nodes set kind = 'of-no-type' where id = 's3'`)
 	ctx, cancel := context.WithCancel(t.Context())
 	var lines bytes.Buffer
 	ended := make(chan struct{})
@@ -541,6 +530,50 @@ func TestACopyWhoseOldNameIsAViewWritesNothing(t *testing.T) {
 			copyRun(t, database, `delete from table_copies`)
 			testCopy(database, noLog).run(t.Context())
 		})
+	}
+}
+
+func TestACopyThatWaitsWhileItsOldTableBecomesAViewStoresNoFactAgain(t *testing.T) {
+	t.Parallel()
+	database := storeWithOldRecords(t)
+	ctx := testwait.Context(t)
+	if _, err := stepsUntil(t, database, func(place copyPlace, _ error) bool { return place.Phase == copyLeftNodes }); err != nil {
+		t.Fatal(err)
+	}
+	const facts = `select count(*)::int from graph_tuples where from_kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')`
+	before := copyOne[int](t, database, facts)
+	migration, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = migration.Rollback(context.WithoutCancel(ctx)) }()
+	for _, statement := range []string{
+		`drop table workflow_tuples`,
+		`create view workflow_tuples as select * from graph_tuples where from_kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')`,
+	} {
+		if _, err := migration.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	waiting := testCopy(database, noLog)
+	waiting.stepHold, waiting.lockWait = testwait.PastTheRun, testwait.PastTheRun
+	done := make(chan error, 1)
+	go func() {
+		_, err := waiting.step(ctx)
+		done <- err
+	}()
+	testwait.Until(t, "the copy to wait for the table", func() (bool, bool) {
+		waits := copyOne[bool](t, database, `select exists (select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock')`)
+		return waits, waits
+	})
+	if err := migration.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the step that waited", done); !errors.Is(err, errStoreCopyNoTable) {
+		t.Errorf("the step that waited answers %v, want %v", err, errStoreCopyNoTable)
+	}
+	if after := copyOne[int](t, database, facts); after != before || before == 0 {
+		t.Errorf("the graph holds %d facts of the work records, and %d before the view", after, before)
 	}
 }
 
