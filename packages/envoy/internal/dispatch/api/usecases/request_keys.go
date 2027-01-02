@@ -257,6 +257,7 @@ func (s *Server) ClaimRequestKey(
 	defer cancel()
 	pool := s.Deps.Store.Pool
 	invocation := requestkit.InvocationOf(r)
+	storedDigest := route.DigestForNewReply(digest)
 	var lost core.HeldRequestKey
 	for range requestkit.KeyedClaimTries {
 		claim = core.RequestKeyClaim{Login: login, Key: key, Logical: key}
@@ -264,7 +265,7 @@ func (s *Server) ClaimRequestKey(
 		if invocation != nil {
 			var step core.RequestKeyClaim
 			var inserted bool
-			step, inserted, err = requestkit.Of(s.Server).ClaimInvocationStep(ctx, login, invocation, key, digest, r.Method, r.URL.Path)
+			step, inserted, err = requestkit.Of(s.Server).ClaimInvocationStep(ctx, login, invocation, key, storedDigest, r.Method, r.URL.Path)
 			if step.Key != "" {
 				claim = step
 			}
@@ -285,7 +286,7 @@ func (s *Server) ClaimRequestKey(
 					values ($1, $2, $3, $4, $5)
 					on conflict do nothing
 					returning attempt, created_at
-				`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.Attempt, &claim.CreatedAt)
+				`, login, key, storedDigest, r.Method, r.URL.Path).Scan(&claim.Attempt, &claim.CreatedAt)
 			})
 			if err == nil {
 				return claim, false
@@ -344,16 +345,16 @@ func (s *Server) ClaimRequestKey(
 			var err error
 			if route.Resumes {
 				rows, err = q.Query(ctx, `
-					update request_keys set attempt = attempt + 1, leased_at = now()
+					update request_keys set attempt = attempt + 1, leased_at = now(), request_digest = $5
 					where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
 					  and not `+recoveryPointFinished+`
-				`, login, claim.Key, held.Attempt, held.CreatedAt)
+				`, login, claim.Key, held.Attempt, held.CreatedAt, storedDigest)
 			} else {
 				rows, err = q.Query(ctx, `
-					update request_keys set attempt = attempt + 1, leased_at = now()
+					update request_keys set attempt = attempt + 1, leased_at = now(), request_digest = $5
 					where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
 					  and status is null and (`+core.RecoveryPointAbsent+` or recovery ? '`+core.PointOutside+`') and committed_at is null
-				`, login, claim.Key, held.Attempt, held.CreatedAt)
+				`, login, claim.Key, held.Attempt, held.CreatedAt, storedDigest)
 			}
 			if err != nil {
 				return err

@@ -43,6 +43,7 @@ type KeyedRoute struct {
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)  `json:"-" dispatch:"private"`
 	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
+	replyVersion           string
 }
 
 func (row RouteRow) Keyed() KeyedRoute {
@@ -67,6 +68,21 @@ func (row RouteRow) ReleasesRefusals() bool {
 func (route KeyedRoute) JudgingKeptSuccess(judge func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)) KeyedRoute {
 	route.AuthorizeStoredSuccess = judge
 	return route
+}
+
+// WithReplyVersion keeps new answers under a version that only readers of their shape can replay.
+// A reader of the new shape can also replay an unversioned answer.
+func (route KeyedRoute) WithReplyVersion(version string) KeyedRoute {
+	route.replyVersion = version
+	return route
+}
+
+// DigestForNewReply is the stored digest of a request whose reply this route can replay.
+func (route KeyedRoute) DigestForNewReply(digest string) string {
+	if route.replyVersion == "" {
+		return digest
+	}
+	return route.replyVersion + ":" + digest
 }
 
 // JudgesStoredSuccess is whether the route itself decides who gets this kept success.
@@ -183,7 +199,7 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 	switch {
 	case held.Expired:
 		return KeyExpired
-	case held.Digest != digest:
+	case held.Digest != digest && held.Digest != route.DigestForNewReply(digest):
 		return KeyReused
 	case held.Problem != nil && held.atSuccessStatus():
 		return KeyAnswered

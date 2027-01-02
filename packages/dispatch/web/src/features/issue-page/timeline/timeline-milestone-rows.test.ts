@@ -94,7 +94,11 @@ test("a milestone's bar is worked from its first run to now, or to the day it wa
       milestone("unsized", 3, ["e"]),
       milestone("members", 4, [], {
         expected_at: hoursFromNow(40),
-        waits_for: { issues: ["OTHER-9"], milestones: ["started"], omitted_issues: 2 },
+        waits_for: {
+          issues: ["OTHER-9"],
+          milestones: ["OTHER-4/review", "started"],
+          omitted_issues: 2,
+        },
       } as Partial<MilestoneRead>),
     ]
   );
@@ -235,9 +239,11 @@ test("a milestone lists the questions it waits for in their order with the numbe
   const waits = {
     asks: ["q2", "q1", "q3", "q4", "q5"],
     issues: [],
+    milestone_details: [],
     milestones: [],
     omitted_asks: 2,
     omitted_issues: 0,
+    omitted_milestones: 0,
   };
   const items = itemsOf(tasks, [
     milestone("open", 0, ["a"], { ask_details: details, waits_for: waits }),
