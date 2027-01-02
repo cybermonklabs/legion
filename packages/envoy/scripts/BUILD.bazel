@@ -1066,7 +1066,6 @@ dispatch_release_build(
     ],
 )
 
-# Release legion-envoy-v62.6.0, a Dispatch before v62.8.0 whose task dependency notice carries no sequence. v62.7.0, the last such release, does not build with the testhooks tag.
 dispatch_release_build(
     name = "dispatch_dependency_wake_earlier_release",
     commit = "b0cd4c21b5d68e3905fc7c7c0b75d28862ea0e2d",
