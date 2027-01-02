@@ -632,15 +632,25 @@ func taskAgentIdentity(key string) string {
 // names a slot of the pod's own.
 func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, agent string) bool {
 	contributors := make(map[string]bool)
+	visited := make(map[string]bool)
 	var collect func(string, bool)
 	collect = func(id string, directlyAttested bool) {
 		input, found := taskAttemptOf(snapshot, id)
-		if !found || contributors[input.TaskKey] {
+		if !found || visited[id] || contributors[input.TaskKey] {
 			return
 		}
+		visited[id] = true
 		d := input.Definition
 		_, produced := taskCheckedWorkLaunch(input)
-		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges || !produced) {
+		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges) {
+			return
+		}
+		if !directlyAttested && !produced {
+			for _, edge := range input.Inputs {
+				if edge.Attests {
+					collect(edge.Attempt, false)
+				}
+			}
 			return
 		}
 		contributors[input.TaskKey] = true

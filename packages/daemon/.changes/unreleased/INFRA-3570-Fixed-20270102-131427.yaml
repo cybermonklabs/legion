@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A check whose attested work needs another check now counts the work that check attests when it
+  looks for a conflict. Where C needs the review of A, and the final review of C is planned for the
+  agent that wrote A, that review and its later reviews go to an independent agent. The daemon gave
+  them to A's author, because its search stopped at the check C needs.
+time: 2027-01-02T13:14:27Z
+custom:
+  Issue: INFRA-3570
