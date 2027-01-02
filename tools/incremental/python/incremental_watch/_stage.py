@@ -2328,7 +2328,7 @@ def _plain(
 def _paths_of(plain: dict[str, tuple[str, bytes]]) -> Iterator[str]:
     for folder, (names, _) in plain.items():
         inside = os.path.join(_places.root, "" if folder == "." else folder, "")
-        yield from (inside + name for name in names.split("/"))
+        yield from [inside + name for name in names.split("/")]
 
 
 def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
@@ -2977,7 +2977,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
             _earlier.take_over(one.used)
         _kept.left[:] = [one for one in _kept.left if one not in seen.takes]
     if by_name is None:
-        _put_all(_earlier, seen, _with_plain(seen, used))
+        _put_all(_earlier, seen, used)
         return []
     if seen.by_folder:
         _earlier.plain.append(seen.by_folder)
@@ -3003,7 +3003,7 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
     names, things = by_name
     if any(by_name) or seen.is_between:
         own = Seen()
-        _put_all(own, seen, _with_plain(seen, used))
+        _put_all(own, seen, used)
         for one in seen.takes:
             own.take_over(one.used)
         if any(by_name):  # such a module can have taken something of that as it was imported
@@ -3040,17 +3040,6 @@ class _Used(NamedTuple):
     unheard: list[str]
 
 
-def _with_plain(seen: Seen, used: _Used) -> _Used:
-    """Where all goes on to a later stage, each file of `by_folder` goes as one of `reads` does."""
-    if not seen.by_folder:
-        return used
-    more = [*_paths_of(seen.by_folder)]
-    seen.reads.update(dict.fromkeys(more))
-    return used._replace(
-        paths=[(what, [*paths, *more] if what == "reads" else paths) for what, paths in used.paths]
-    )
-
-
 def _put(
     earlier: Seen,
     seen: Seen,
@@ -3081,8 +3070,23 @@ def _put(
                 earlier.unseen[path] = found is seen.reads
 
 
+def _put_plain(earlier: Seen, seen: Seen) -> None:
+    """As `_put` does with `reads`. Of a file of `by_folder` there is no more to say than that the
+    stage's own code read it, and there can be very many."""
+    paths = dict.fromkeys(_paths_of(seen.by_folder))
+    earlier.reads.update(paths)
+    earlier.hollow -= paths.keys()
+    for path in earlier.importers.keys() & paths.keys():
+        del earlier.importers[path]
+    earlier.ways.update(seen.ways)
+    earlier.got.update(dict.fromkeys(paths, _hooks.SOMETHING))
+    earlier.since = {**dict.fromkeys(paths, seen.began), **earlier.since}
+
+
 def _put_all(earlier: Seen, seen: Seen, used: _Used) -> None:
     _put(earlier, seen, used.paths, lambda path: True, _kept.importers)
+    if seen.by_folder:
+        _put_plain(earlier, seen)
     for given, left in ((_files, earlier.reads), (_dirs, earlier.lists)):
         left.update(dict.fromkeys(given))
         for path in given:
