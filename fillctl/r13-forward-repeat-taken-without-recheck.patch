@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -3005,12 +3005,7 @@
+ 				if response, err = readyReply(f.replies); response == nil && err == nil {
+ 					f.client.beforeForwardRepeatTakenForTest(func() bool { return len(definite) > 0 })
+ 					got := <-definite
+-					if response, err = readyReply(f.replies); response == nil && err == nil {
+-						return got.ack, got.err
+-					}
+-					again := make(chan forwardAnswer, 1)
+-					again <- got
+-					definite = again
++					return got.ack, got.err
+ 				}
+ 			} else if heard := f.sent.uncertain(); heard != nil && bounded.Err() == nil {
+ 				if response, err = readyReply(f.replies); response == nil && err == nil {

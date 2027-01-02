@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+index 57458c7d60b..399aa629277 100644
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -1002,7 +1002,7 @@ func writeRepeatRejected(msg, reply *nats.Msg) error {
+ 	if !ok || ack.Error == nil {
+ 		return nil
+ 	}
+-	return &repeatRejected{answer: ack.Error}
++	return nil
+ }
+ 
+ func publishDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.PubAck, error) {

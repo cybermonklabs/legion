@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -2949,7 +2949,6 @@
+ 		if queued, _, pendingErr := replies.Pending(); pendingErr == nil && queued > 0 {
+ 			return pending, nil
+ 		}
+-		err = outcomeBeside(sent, err)
+ 		sent.close()
+ 		endReplies(replies)
+ 		return nil, err

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/cmd/listener/listener_durable_names.go b/packages/envoy/cmd/listener/listener_durable_names.go
+--- a/packages/envoy/cmd/listener/listener_durable_names.go
++++ b/packages/envoy/cmd/listener/listener_durable_names.go
+@@ -61,8 +61,6 @@
+ 			return answer, true
+ 		case <-repeat:
+ 			return durableAnswer{}, false
+-		case <-ctx.Done():
+-			return durableAnswerAtEnd(ctx, answers), true
+ 		}
+ 	}
+ 	began := time.Now()

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/async.go b/packages/envoy/internal/bus/async.go
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -699,7 +699,7 @@
+ 	}
+ 	var read time.Time
+ 	settle := func() (answer error) {
+-		defer endReplies(inboxSub)
++		defer func() { _ = inboxSub.Unsubscribe() }()
+ 		defer sent.close()
+ 		defer func() {
+ 			if answer == nil {

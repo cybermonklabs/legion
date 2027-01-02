@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/kv.go b/packages/envoy/internal/bus/kv.go
+--- a/packages/envoy/internal/bus/kv.go
++++ b/packages/envoy/internal/bus/kv.go
+@@ -806,7 +806,7 @@
+ 		answers <- answer{value: value, err: err}
+ 	}()
+ 	answered := func(got answer) (T, error) {
+-		if sentNothingWhileDown(ctx, got.err) || serverAnswered(got.err) && !noResponder(got.err) {
++		if sentNothingWhileDown(ctx, got.err) {
+ 			return got.value, got.err
+ 		}
+ 		named, ok := watch.lossOf(ctx, requestCtx, got.err)

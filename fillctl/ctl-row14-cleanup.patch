@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/cmd/listener/ci_wait.go b/packages/envoy/cmd/listener/ci_wait.go
+--- a/packages/envoy/cmd/listener/ci_wait.go
++++ b/packages/envoy/cmd/listener/ci_wait.go
+@@ -196,7 +196,11 @@
+ 	}
+ 	refused := false
+ 	defer func() {
+-		if err != nil && !refused && !errors.Is(err, ctx.Err()) {
++		switch {
++		case err == nil:
++			cleanup()
++			cleanup = nil
++		case !refused && !errors.Is(err, ctx.Err()):
+ 			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
+ 		}
+ 	}()

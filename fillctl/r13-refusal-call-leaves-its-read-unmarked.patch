@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -68,9 +68,6 @@
+ 	own := make(chan kept, 1)
+ 	reading := &definiteInbox{began: make(chan struct{})}
+ 	value, err := refusalCall(r, ctx, func(r refusalReads) (T, error) {
+-		r.servedJetStream = requestsCarrying(ctx, r.servedJetStream, func(under context.Context) context.Context {
+-			return context.WithValue(under, answerInHandKey{}, reading)
+-		})
+ 		value, err := send(r)
+ 		own <- kept{value: value, err: err}
+ 		return value, err

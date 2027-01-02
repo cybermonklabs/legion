@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -854,7 +854,7 @@
+ 	var body struct {
+ 		Action string `json:"action"`
+ 	}
+-	return json.Unmarshal(data, &body) == nil && body.Action == "create"
++	return json.Unmarshal(data, &body) == nil && body.Action == "never"
+ }
+ 
+ func createByAction(msg *nats.Msg) bool {

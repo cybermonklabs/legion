@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/cmd/listener/ci_wait.go b/packages/envoy/cmd/listener/ci_wait.go
+--- a/packages/envoy/cmd/listener/ci_wait.go
++++ b/packages/envoy/cmd/listener/ci_wait.go
+@@ -126,7 +126,7 @@
+ 			writeJSONError(w, http.StatusUnauthorized, "Envoy credential no longer authorizes this wait")
+ 		case errors.Is(context.Cause(ctx), errCheckWaitLost):
+ 			writeOutage(w, listenerwire.CodeListenerStopping, "check subscription unavailable")
+-		case err != nil && (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(waitUntil)) && !errors.Is(err, errCheckWaitLost):
++		case (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(waitUntil)) && !errors.Is(err, errCheckWaitLost):
+ 			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
+ 		case errors.Is(err, errCheckWaitRepository):
+ 			writeJSONError(w, http.StatusForbidden, err.Error())

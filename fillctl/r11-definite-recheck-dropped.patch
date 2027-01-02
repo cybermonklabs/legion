@@ -1,0 +1,34 @@
+diff --git a/packages/envoy/internal/bus/async.go b/packages/envoy/internal/bus/async.go
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -804,14 +804,6 @@
+ 					loss, expiry = nil, nil
+ 				}
+ 			case got := <-definite:
+-				if settled, err := drained(); settled {
+-					return err
+-				}
+-				if admitted {
+-					stopDefinite()
+-					definite, loss, expiry = nil, ended, expired
+-					continue
+-				}
+ 				return definiteOutcome(got)
+ 			case err := <-flushed:
+ 				if settled := settleFlush(err); settled != nil {
+@@ -955,15 +947,6 @@
+ 			}
+ 			failed = nil
+ 		case got := <-definite:
+-			select {
+-			case ack := <-ok:
+-				return w.acked(ack, msg.Subject, sentAt, w.client.windowClock.Now())
+-			case err := <-failed:
+-				if answeredBeside(err) {
+-					return w.ackFailed(err, msg, sentAt, sent)
+-				}
+-			default:
+-			}
+ 			return w.definitelyAcked(got, msg.Subject, sentAt)
+ 		}
+ 	}

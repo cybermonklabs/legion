@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/bus/stored.go b/packages/envoy/internal/bus/stored.go
+--- a/packages/envoy/internal/bus/stored.go
++++ b/packages/envoy/internal/bus/stored.go
+@@ -812,11 +812,7 @@
+ 	select {
+ 	case got = <-answers:
+ 	case <-ctx.Done():
+-		select {
+-		case got = <-answers:
+-		default:
+-			return nil, ctx.Err()
+-		}
++		return nil, ctx.Err()
+ 	}
+ 	if got.err != nil {
+ 		return nil, got.err

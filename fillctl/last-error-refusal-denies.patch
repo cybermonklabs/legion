@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/confirm.go b/packages/envoy/internal/bus/confirm.go
+index 56c961dac58..d14f81cec62 100644
+--- a/packages/envoy/internal/bus/confirm.go
++++ b/packages/envoy/internal/bus/confirm.go
+@@ -239,7 +239,7 @@ func confirmedAcross(subject string, before, after connState) error {
+ 		return nil
+ 	}
+ 	if refused, ok := publishRefusalOf(after.lastError); ok && refused == subject {
+-		return &publishUncertain{subject: subject, violation: after.lastError}
++		return deniedPublishError(subject, after.lastError)
+ 	}
+ 	return fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
+ 		ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))

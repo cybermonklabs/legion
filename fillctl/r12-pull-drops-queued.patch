@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/ci_pull.go b/packages/envoy/internal/bus/ci_pull.go
+index b8c64aca3e9..60a87136345 100644
+--- a/packages/envoy/internal/bus/ci_pull.go
++++ b/packages/envoy/internal/bus/ci_pull.go
+@@ -376,6 +376,9 @@ func (r *notificationReplies) take() (*nats.Msg, bool) {
+ 
+ func (r *notificationReplies) next(ctx context.Context) (*nats.Msg, bool) {
+ 	for {
++		if ctx.Err() != nil {
++			return nil, false
++		}
+ 		msg, taken, ended := drainedAsOfItsEnd(ctx, r.take)
+ 		if taken {
+ 			return msg, true

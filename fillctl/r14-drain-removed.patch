@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+index 00d1d20faf1..72dd4c483a4 100644
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -798,6 +798,9 @@ func afterItsRead[T any](answered <-chan T, reading *definiteInbox) (T, bool) {
+ 
+ func drainedAsOfItsEnd[T any](ctx context.Context, drain func() (T, bool)) (value T, drained, ended bool) {
+ 	ended = ctx.Err() != nil
++	if ended {
++		return value, false, true
++	}
+ 	value, drained = drain()
+ 	return value, drained, ended
+ }

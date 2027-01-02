@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/bus/stored.go b/packages/envoy/internal/bus/stored.go
+--- a/packages/envoy/internal/bus/stored.go
++++ b/packages/envoy/internal/bus/stored.go
+@@ -812,6 +812,7 @@
+ 	select {
+ 	case got = <-answers:
+ 	case <-ctx.Done():
++		go c.requestConfirmed(context.WithoutCancel(ctx), storedMessageAPI, body)
+ 		select {
+ 		case got = <-answers:
+ 		default:

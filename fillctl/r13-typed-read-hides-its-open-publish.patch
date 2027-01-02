@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -107,9 +107,6 @@
+ 		named = subjects(r)
+ 		return refusedWhenArmed(r.owner, r.conn, subjectIn(named), func(sent *openPublish) (T, error) {
+ 			sent.arm()
+-			r.servedJetStream = requestsCarrying(ctx, r.servedJetStream, func(under context.Context) context.Context {
+-				return withOpenPublish(under, sent)
+-			})
+ 			return send(r)
+ 		}, nil, named...)
+ 	}, func(sent error) (T, bool, error) {

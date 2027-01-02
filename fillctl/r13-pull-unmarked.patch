@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/bus/ci_pull.go b/packages/envoy/internal/bus/ci_pull.go
+--- a/packages/envoy/internal/bus/ci_pull.go
++++ b/packages/envoy/internal/bus/ci_pull.go
+@@ -385,7 +385,6 @@
+ 		if err := conn.PublishRequest(subject, inbox, data); err != nil {
+ 			return nil, unsentBy(err)
+ 		}
+-		definiteInboxBegins(sendCtx)
+ 		beforeNotificationReplyReadForTest(p.name, inbox, replies)
+ 		return nextNotificationReply(sendCtx, replies, heartbeat)
+ 	})

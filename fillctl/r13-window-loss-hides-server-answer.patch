@@ -1,0 +1,27 @@
+diff --git a/packages/envoy/internal/bus/async.go b/packages/envoy/internal/bus/async.go
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -980,19 +980,13 @@
+ 	if heard := sent.uncertain(); heard != nil && w.current() && !answeredBeside(err) {
+ 		return w.definitelyAcked(w.definiteAck(context.Background(), msg, heard, sentAt), msg.Subject, sentAt)
+ 	}
++	if !w.current() || errors.Is(err, nats.ErrDisconnected) {
++		return StoredAck{}, time.Time{}, outcomeBeside(sent, fmt.Errorf("bus: %w: %w", ErrUnavailable, err))
++	}
+ 	if errors.Is(err, expectedStreamMismatch) {
+ 		return StoredAck{}, time.Time{}, fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)
+ 	}
+-	if errors.Is(err, nats.ErrNoResponders) {
+-		return StoredAck{}, time.Time{}, fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
+-	}
+-	if serverAnswered(err) {
+-		return StoredAck{}, time.Time{}, streamFull(err)
+-	}
+-	if !w.current() || errors.Is(err, nats.ErrDisconnected) {
+-		return StoredAck{}, time.Time{}, outcomeBeside(sent, fmt.Errorf("bus: %w: %w", ErrUnavailable, err))
+-	}
+-	if errors.Is(err, nats.ErrAsyncPublishTimeout) {
++	if errors.Is(err, nats.ErrAsyncPublishTimeout) || errors.Is(err, nats.ErrNoResponders) {
+ 		return StoredAck{}, time.Time{}, fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
+ 	}
+ 	return StoredAck{}, time.Time{}, streamFull(err)

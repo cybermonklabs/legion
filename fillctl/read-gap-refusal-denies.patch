@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+index 064a2e2fae4..98e2b72e0b9 100644
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -518,7 +518,8 @@ func refusedReadAfter[T any](owner *Client, conn *nats.Conn, subjects func() []s
+ 		default:
+ 		}
+ 		var none T
+-		return none, p.uncertain()
++		heard := p.uncertain().(*publishUncertain)
++		return none, deniedPublishError(heard.subject, heard.violation)
+ 	}
+ }
+ 

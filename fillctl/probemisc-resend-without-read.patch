@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/stream.go b/packages/envoy/internal/bus/stream.go
+index 60a65cbda31..d3be19910f8 100644
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1788,6 +1788,9 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream,
+ 		case !unanswered(err):
+ 			return result, err
+ 		}
++		if unanswered(err) {
++			continue
++		}
+ 		awaitReconnect(ctx, limit.clock, nil, err)
+ 		again, readErr := read()
+ 		switch {

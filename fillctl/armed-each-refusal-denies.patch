@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+index 064a2e2fae4..01b1fd21fbe 100644
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -263,9 +263,7 @@ func hearPublishRefusal(nc *nats.Conn, err error) {
+ 	openPublishes.mu.Lock()
+ 	defer openPublishes.mu.Unlock()
+ 	for p := range openPublishes.on[nc] {
+-		if p.armed && p.matches(subject) {
+-			p.hearLocked(subject, err)
+-		}
++		p.hearLocked(subject, err)
+ 	}
+ }
+ 
+@@ -301,7 +299,7 @@ func (p *openPublish) uncertain() error {
+ 	if p.violation == nil {
+ 		return nil
+ 	}
+-	return &publishUncertain{subject: p.subject, violation: p.violation}
++	return &publishDenied{subject: p.subject, violation: p.violation}
+ }
+ 
+ type openPublishKey struct{}

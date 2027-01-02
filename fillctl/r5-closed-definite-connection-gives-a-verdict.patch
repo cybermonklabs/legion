@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -695,7 +695,7 @@
+ 		if denial := refusalOn(ctx, owner, nc); denial != nil {
+ 			return none, denial
+ 		}
+-		if !errors.Is(got.err, errNoDefiniteAnswer) && (endedUnanswered(got.err) || !repliedOn(nc) && (ctx.Err() != nil || closedUnanswered(ctx, owner, nc))) {
++		if !errors.Is(got.err, errNoDefiniteAnswer) && (endedUnanswered(got.err) || !repliedOn(nc) && (ctx.Err() != nil)) {
+ 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
+ 		}
+ 		return got.value, got.err

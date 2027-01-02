@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/kv.go b/packages/envoy/internal/bus/kv.go
+--- a/packages/envoy/internal/bus/kv.go
++++ b/packages/envoy/internal/bus/kv.go
+@@ -1399,7 +1399,7 @@
+ 		got.raise(log)
+ 		return got.value, true, got.err
+ 	case <-ctx.Done():
+-		if got, ok := run.after(reading); ok {
++		if got, ok := run.ready(); ok {
+ 			got.raise(log)
+ 			return got.value, true, got.err
+ 		}

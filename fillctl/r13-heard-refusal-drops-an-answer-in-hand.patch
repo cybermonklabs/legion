@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -494,8 +494,10 @@
+ 	case got := <-answered:
+ 		return got.value, owner.afterAnswer(cleared, outcomeBeside(p, got.err), true)
+ 	case <-p.heardRefusal():
+-		if got, ok := afterItsRead(answered, p.reading); ok {
++		select {
++		case got := <-answered:
+ 			return got.value, owner.afterAnswer(cleared, outcomeBeside(p, got.err), true)
++		default:
+ 		}
+ 		if release != nil {
+ 			go func() {

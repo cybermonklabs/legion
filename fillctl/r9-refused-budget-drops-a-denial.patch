@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -751,13 +751,6 @@
+ 						return got.value, got.err
+ 					}
+ 				}
+-				select {
+-				case denial := <-flushed:
+-					if denial != nil {
+-						return none, denial
+-					}
+-				default:
+-				}
+ 				return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
+ 			}
+ 		}

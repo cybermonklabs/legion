@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+index 064a2e2fae4..7ad04b7df87 100644
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -606,7 +606,7 @@ func inertProbeBody(subject string) ([]byte, bool) {
+ 	case kind == "CONSUMER.DURABLE" && tokens[2] == "CREATE" && len(tokens) == 5:
+ 		return nil, true
+ 	case kind == "STREAM.PURGE" && len(tokens) == 3, kind == "CONSUMER.DELETE" && len(tokens) == 4:
+-		return refusedRequestBody, true
++		return nil, true
+ 	}
+ 	return nil, false
+ }

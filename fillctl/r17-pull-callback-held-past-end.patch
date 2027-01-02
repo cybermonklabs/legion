@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/bus/ci_pull.go b/packages/envoy/internal/bus/ci_pull.go
+--- a/packages/envoy/internal/bus/ci_pull.go
++++ b/packages/envoy/internal/bus/ci_pull.go
+@@ -368,7 +368,14 @@
+ 		}
+ 		return true
+ 	}}
+-	sub, err := conn.ChanSubscribe(inbox, replies.arrived)
++	ended := make(chan struct{})
++	defer close(ended)
++	sub, err := conn.Subscribe(inbox, func(msg *nats.Msg) {
++		if status, _ := pullStatus(msg); op == "MSG.NEXT" && status == "" {
++			<-ended
++		}
++		replies.arrived <- msg
++	})
+ 	if err != nil {
+ 		return nil, unsentBy(err)
+ 	}

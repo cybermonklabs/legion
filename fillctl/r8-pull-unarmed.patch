@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/bus/ci_pull.go b/packages/envoy/internal/bus/ci_pull.go
+--- a/packages/envoy/internal/bus/ci_pull.go
++++ b/packages/envoy/internal/bus/ci_pull.go
+@@ -381,7 +381,6 @@
+ 		if sendCtx.Err() != nil {
+ 			return nil, unsentBy(context.Cause(sendCtx))
+ 		}
+-		armOpenPublish(sendCtx)
+ 		if err := conn.PublishRequest(subject, inbox, data); err != nil {
+ 			return nil, unsentBy(err)
+ 		}

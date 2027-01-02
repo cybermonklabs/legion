@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/bus/kv.go b/packages/envoy/internal/bus/kv.go
+--- a/packages/envoy/internal/bus/kv.go
++++ b/packages/envoy/internal/bus/kv.go
+@@ -823,8 +823,10 @@
+ 		return answered(got)
+ 	case <-requestCtx.Done():
+ 	}
+-	if got, ok := afterItsRead(answers, reading); ok {
++	select {
++	case got := <-answers:
+ 		return answered(got)
++	default:
+ 	}
+ 	if err := ctx.Err(); err != nil {
+ 		return zero, err

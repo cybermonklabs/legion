@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -3020,7 +3020,7 @@
+ 				}
+ 			} else if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
+ 				if response, err = readyReply(f.replies); response == nil && err == nil {
+-					return StoredAck{}, outcomeBeside(f.sent, named)
++					return StoredAck{}, named
+ 				}
+ 			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
+ 				if response, err = readyReply(f.replies); response == nil && err == nil {

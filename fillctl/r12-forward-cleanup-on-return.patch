@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -2974,7 +2974,7 @@
+ }
+ 
+ func (f *PendingForward) Wait() (StoredAck, error) {
+-	defer endReplies(f.replies)
++	defer func() { _ = f.replies.Unsubscribe() }()
+ 	defer f.sent.close()
+ 	deadlineCtx := f.ctx
+ 	if deadlineCtx == nil {

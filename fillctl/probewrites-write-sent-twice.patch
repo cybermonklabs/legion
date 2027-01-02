@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+index 4dbcbb5df14..e32050b7d9c 100644
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -100,2 +100,5 @@ func refusedThenAgain[T any](r refusalReads, ctx context.Context, subjects func(
+ 	}, func(sent error) (T, bool, error) {
++		if len(named) == 1 && errors.Is(sent, ErrPublishUncertain) {
++			_, _ = send(r)
++		}
+ 		owner := definiteOwner(r.owner, r.conn)
+diff --git a/packages/envoy/internal/bus/stored.go b/packages/envoy/internal/bus/stored.go
+--- a/packages/envoy/internal/bus/stored.go
++++ b/packages/envoy/internal/bus/stored.go
+@@ -1193,6 +1193,9 @@
+ 		return nil, false, nil
+ 	}
+ 	if !sendsSafelyTwice(msg) {
++		if nc := owner.connectionOf(); nc != nil && errors.Is(err, ErrPublishUncertain) {
++			_ = nc.PublishMsg(msg)
++		}
+ 		denial := probedRefusal(ctx, owner, msg, err)
+ 		return nil, denial != nil, denial
+ 	}

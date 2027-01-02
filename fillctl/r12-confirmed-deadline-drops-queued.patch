@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/stored.go b/packages/envoy/internal/bus/stored.go
+--- a/packages/envoy/internal/bus/stored.go
++++ b/packages/envoy/internal/bus/stored.go
+@@ -1413,9 +1413,6 @@
+ 			if errors.Is(waitErr, nats.ErrNoResponders) {
+ 				return nil, waitErr
+ 			}
+-			if reply, refused := readyReply(replies); reply != nil || refused != nil {
+-				return reply, refused
+-			}
+ 			if ctxErr := ctx.Err(); ctxErr != nil {
+ 				return nil, maybeSent{cmp.Or(err, ctxErr)}
+ 			}

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/reconnecting.go b/packages/envoy/internal/bus/reconnecting.go
+--- a/packages/envoy/internal/bus/reconnecting.go
++++ b/packages/envoy/internal/bus/reconnecting.go
+@@ -224,7 +224,7 @@
+ 
+ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
+ 	beforeNamingForTest(ctx, err)
+-	if err == nil || serverAnswered(err) && !noResponder(err) {
++	if err == nil {
+ 		answerInHand(ctx)
+ 		return err
+ 	}

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/cmd/listener/listener_durable_names.go b/packages/envoy/cmd/listener/listener_durable_names.go
+--- a/packages/envoy/cmd/listener/listener_durable_names.go
++++ b/packages/envoy/cmd/listener/listener_durable_names.go
+@@ -82,8 +82,6 @@
+ 
+ func durableAnswerAtEnd(ctx context.Context, answers <-chan durableAnswer) durableAnswer {
+ 	select {
+-	case answer := <-answers:
+-		return answer
+ 	default:
+ 		return durableAnswer{err: ctx.Err()}
+ 	}

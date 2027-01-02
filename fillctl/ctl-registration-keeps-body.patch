@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/cmd/listener/census_records.go b/packages/envoy/cmd/listener/census_records.go
+index 7b2a1677dd5..a9c2a6b9a8b 100644
+--- a/packages/envoy/cmd/listener/census_records.go
++++ b/packages/envoy/cmd/listener/census_records.go
+@@ -231,12 +231,15 @@ func recordRegistrationAnswer(w http.ResponseWriter) {
+ 	}
+ }
+ 
++var keptRegistrationBodies []listenerwire.SubscribeRequest
++
+ func noteRegistrationBody(w http.ResponseWriter, body listenerwire.SubscribeRequest) {
+ 	wrapped, ok := w.(*registrationWriter)
+ 	if !ok {
+ 		return
+ 	}
+ 	note := wrapped.note
++	keptRegistrationBodies = append(keptRegistrationBodies, body)
+ 	note.decoded = true
+ 	note.sessionID, note.plugin, note.pluginVersion = callerText(body.SessionID), callerText(body.Plugin), callerText(body.PluginVersion)
+ 	note.topics = len(body.Topics)

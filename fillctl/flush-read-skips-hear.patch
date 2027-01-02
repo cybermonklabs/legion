@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+index 064a2e2fae4..aa9a4dd2ed5 100644
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -327,7 +327,6 @@ func flushRead(ctx context.Context, conn *nats.Conn, subject string, before, aft
+ 		return
+ 	}
+ 	if refused, ok := publishRefusalOf(after.lastError); ok && refused == subject {
+-		p.hear(subject, after.lastError)
+ 	}
+ }
+ 

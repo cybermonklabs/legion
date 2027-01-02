@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/bus/ci_stream.go b/packages/envoy/internal/bus/ci_stream.go
+--- a/packages/envoy/internal/bus/ci_stream.go
++++ b/packages/envoy/internal/bus/ci_stream.go
+@@ -51,15 +51,7 @@
+ 				return conn.RequestWithContext(ctx, subject, nil)
+ 			})
+ 		}, func(sent error) (*nats.Msg, bool, error) {
+-			var again time.Time
+-			reply, definite, verdict := definiteRepeat(ctx, definiteOwner(reads.owner, conn), sent, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+-				again = time.Now()
+-				return askDefinitely(ctx, nc, &nats.Msg{Subject: subject}, nil)
+-			})
+-			if definite && verdict == nil {
+-				asked = again
+-			}
+-			return reply, definite, verdict
++			return definiteAfterRequest(ctx, definiteOwner(reads.owner, conn), &nats.Msg{Subject: subject}, sent)
+ 		})
+ 		if err != nil {
+ 			return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)

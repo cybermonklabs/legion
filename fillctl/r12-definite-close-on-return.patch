@@ -1,0 +1,31 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -693,7 +693,7 @@
+ 	if err != nil {
+ 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+ 	}
+-	defer func() { go owner.closeDefiniteForTest(nc) }()
++	defer closeDefiniteWithin(ctx, owner, nc)
+ 	type answer struct {
+ 		value T
+ 		err   error
+@@ -765,6 +765,18 @@
+ 	}
+ }
+ 
++func closeDefiniteWithin(ctx context.Context, owner *Client, nc *nats.Conn) {
++	closed := make(chan struct{})
++	go func() {
++		owner.closeDefiniteForTest(nc)
++		close(closed)
++	}()
++	select {
++	case <-closed:
++	case <-ctx.Done():
++	}
++}
++
+ type definiteInbox struct {
+ 	began chan struct{}
+ 	once  sync.Once

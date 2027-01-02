@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -125,10 +125,6 @@
+ }
+ 
+ func requestsCarrying(ctx context.Context, js servedJetStream, carry func(context.Context) context.Context) servedJetStream {
+-	if under, ok := js.(contextRequests); ok {
+-		under.ctx = carry(under.ctx)
+-		return under
+-	}
+ 	if ctx.Done() == nil {
+ 		return js
+ 	}

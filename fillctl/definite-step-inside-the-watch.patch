@@ -1,0 +1,37 @@
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -61,29 +61,13 @@
+ }
+ 
+ func refusalCallThen[T any](r refusalReads, ctx context.Context, send func(refusalReads) (T, error), definitely func(sent error) (T, bool, error)) (T, error) {
+-	type kept struct {
+-		value T
+-		err   error
+-	}
+-	own := make(chan kept, 1)
+-	reading := &definiteInbox{began: make(chan struct{})}
+-	value, err := refusalCall(r, ctx, func(r refusalReads) (T, error) {
+-		r.servedJetStream = requestsCarrying(ctx, r.servedJetStream, func(under context.Context) context.Context {
+-			return context.WithValue(under, answerInHandKey{}, reading)
+-		})
++	return refusalCall(r, ctx, func(r refusalReads) (T, error) {
+ 		value, err := send(r)
+-		own <- kept{value: value, err: err}
++		if answer, definite, verdict := definitely(err); definite {
++			return answer, verdict
++		}
+ 		return value, err
+ 	})
+-	if got, ok := afterItsRead(own, reading); ok {
+-		if answer, definite, verdict := definitely(got.err); definite {
+-			return answer, verdict
+-		}
+-		if answeredBeside(got.err) {
+-			return got.value, got.err
+-		}
+-	}
+-	return value, err
+ }
+ 
+ func refusedVia[T any](r refusalReads, ctx context.Context, subjects []string, send func(refusalReads) (T, error), repeat func(servedJetStream) (T, error)) (T, error) {

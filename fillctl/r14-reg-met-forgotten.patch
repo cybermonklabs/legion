@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/cmd/listener/registration_memory.go b/packages/envoy/cmd/listener/registration_memory.go
+index a80efa79b6d..38042578dfc 100644
+--- a/packages/envoy/cmd/listener/registration_memory.go
++++ b/packages/envoy/cmd/listener/registration_memory.go
+@@ -220,9 +220,8 @@ func (m *registrationMemory) meet(sessionID string, generation uint64, made bool
+ 	if m.met == nil {
+ 		m.met = make(map[string]struct{})
+ 	}
+-	_, before := m.met[sessionID]
+ 	m.met[sessionID] = struct{}{}
+-	return before || made
++	return made
+ }
+ 
+ func (m *registrationMemory) forget(sessionID string) {

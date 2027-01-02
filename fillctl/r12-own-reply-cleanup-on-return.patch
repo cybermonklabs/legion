@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/own_reply.go b/packages/envoy/internal/bus/own_reply.go
+--- a/packages/envoy/internal/bus/own_reply.go
++++ b/packages/envoy/internal/bus/own_reply.go
+@@ -53,7 +53,7 @@
+ 	if err != nil {
+ 		return nil, Reconnecting(err)
+ 	}
+-	defer endReplies(replies)
++	defer func() { _ = replies.Unsubscribe() }()
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}

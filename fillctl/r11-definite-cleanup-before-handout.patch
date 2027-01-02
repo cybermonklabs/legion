@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -875,7 +875,7 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+ 	}
+-	defer func() { go dropDefiniteReplies(msg.Subject, replies) }()
++	defer dropDefiniteReplies(msg.Subject, replies)
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+ 	}

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -864,9 +864,6 @@
+ var errCreateActionUnread = errors.New("bus: a server before 2.10 reads no consumer create's action, so a second copy of the create could update the consumer")
+ 
+ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix, admit func() (written func(), err error), read func()) (*nats.Msg, error) {
+-	if version := nc.ConnectedServerVersion(); createByAction(msg) && !natsServerMinVersion(version, 2, 10, 0) {
+-		return nil, fmt.Errorf("%w: %w, and the server is %q", errNoDefiniteAnswer, errCreateActionUnread, version)
+-	}
+ 	reply := nc.NewInbox()
+ 	if prefix != nil {
+ 		reply = prefix(nc) + rand.Text()

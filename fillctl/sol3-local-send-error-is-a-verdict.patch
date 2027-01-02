@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -710,7 +710,7 @@
+ func endedUnanswered(err error) bool {
+ 	return sendUnanswered(err) || errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrConnectionDraining) ||
+ 		errors.Is(err, nats.ErrStaleConnection) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+-		errors.Is(err, nats.ErrMaxPayload) || errors.Is(err, nats.ErrHeadersNotSupported) || errors.Is(err, nats.ErrBadSubscription) ||
++		errors.Is(err, nats.ErrHeadersNotSupported) || errors.Is(err, nats.ErrBadSubscription) ||
+ 		errors.Is(err, nats.ErrSlowConsumer) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded) || errors.Is(err, nats.ErrInvalidConnection)
+ }
+ 
+@@ -808,7 +808,7 @@
+ 	err = nc.PublishMsg(&nats.Msg{Subject: msg.Subject, Reply: reply, Header: msg.Header, Data: msg.Data})
+ 	written()
+ 	if err != nil {
+-		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
++		return nil, err
+ 	}
+ 	if err := nc.FlushWithContext(ctx); err != nil {
+ 		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)

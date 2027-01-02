@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -766,17 +766,8 @@
+ }
+ 
+ func closedUnanswered(ctx context.Context, owner *Client, nc *nats.Conn) bool {
+-	connected := make(chan bool, 1)
+-	go func() {
+-		owner.beforeDefiniteStatusForTest(nc)
+-		connected <- nc.IsConnected()
+-	}()
+-	select {
+-	case got := <-connected:
+-		return !got
+-	case <-ctx.Done():
+-		return true
+-	}
++	owner.beforeDefiniteStatusForTest(nc)
++	return !nc.IsConnected()
+ }
+ 
+ func refusalOn(ctx context.Context, owner *Client, nc *nats.Conn) error {

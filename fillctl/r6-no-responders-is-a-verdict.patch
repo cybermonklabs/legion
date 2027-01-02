@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -612,7 +612,7 @@
+ 		return none, false, nil
+ 	}
+ 	var rejected *repeatRejected
+-	if noResponder(verdict) || errors.As(verdict, &rejected) {
++	if errors.As(verdict, &rejected) {
+ 		return none, true, uncertainOver(err, verdict)
+ 	}
+ 	if errors.Is(verdict, ErrPublishDenied) {

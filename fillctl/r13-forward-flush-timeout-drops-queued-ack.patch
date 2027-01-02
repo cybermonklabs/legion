@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -2946,7 +2946,7 @@
+ 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
+ 	pending := &PendingForward{client: c, msg: forward, sent: sent, replies: replies, watch: watch, unconfirmed: err}
+ 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
+-		if queued, _, pendingErr := replies.Pending(); pendingErr == nil && queued > 0 {
++		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
+ 			return pending, nil
+ 		}
+ 		err = outcomeBeside(sent, err)

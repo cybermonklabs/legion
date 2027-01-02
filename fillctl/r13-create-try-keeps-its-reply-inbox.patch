@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/stored.go b/packages/envoy/internal/bus/stored.go
+index 755ca6ff7e7..b48f16ccc17 100644
+--- a/packages/envoy/internal/bus/stored.go
++++ b/packages/envoy/internal/bus/stored.go
+@@ -1378,7 +1378,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
+ 	if err != nil {
+ 		return nil, c.refusedAtSend(msg.Subject, err)
+ 	}
+-	defer endReplies(replies)
+ 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
+ 	for wait := again; ; wait *= 2 {
+ 		var wentOut bool

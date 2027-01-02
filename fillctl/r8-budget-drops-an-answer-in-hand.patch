@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -721,9 +721,6 @@
+ 	case got := <-answered:
+ 		return settle(got)
+ 	case <-ctx.Done():
+-		if got, ok := afterItsRead(answered, reading); ok {
+-			return settle(got)
+-		}
+ 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
+ 	case <-refused:
+ 		calls := (<-chan answer)(answered)

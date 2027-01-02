@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -746,18 +746,6 @@
+ 				}
+ 			case <-ctx.Done():
+ 				owner.definiteRefusedWakeForTest(wokenByBudget)
+-				if got, ok := afterItsRead(calls, reading); ok {
+-					if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {
+-						return got.value, got.err
+-					}
+-				}
+-				select {
+-				case denial := <-flushed:
+-					if denial != nil {
+-						return none, denial
+-					}
+-				default:
+-				}
+ 				return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
+ 			}
+ 		}

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -365,8 +365,7 @@
+ }
+ 
+ func noResponder(err error) bool {
+-	var translated nats.JetStreamError
+-	return errors.Is(err, nats.ErrNoResponders) || errors.As(err, &translated) && translated == nats.ErrJetStreamNotEnabled
++	return errors.Is(err, nats.ErrNoResponders)
+ }
+ 
+ func sentNothing(err error) bool {

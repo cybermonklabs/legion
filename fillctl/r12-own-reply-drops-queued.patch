@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/bus/own_reply.go b/packages/envoy/internal/bus/own_reply.go
+--- a/packages/envoy/internal/bus/own_reply.go
++++ b/packages/envoy/internal/bus/own_reply.go
+@@ -65,11 +65,7 @@
+ 	for {
+ 		message, err := replies.NextMsgWithContext(ctx)
+ 		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
+-			queued, refused := readyReply(replies)
+-			if queued == nil && refused == nil {
+-				return nil, err
+-			}
+-			message, err = queued, refused
++			return nil, err
+ 		}
+ 		if err != nil {
+ 			return nil, err

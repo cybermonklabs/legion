@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/cmd/listener/ci_wait.go b/packages/envoy/cmd/listener/ci_wait.go
+index eb9d006c630..6dfe5e0b5b3 100644
+--- a/packages/envoy/cmd/listener/ci_wait.go
++++ b/packages/envoy/cmd/listener/ci_wait.go
+@@ -11,7 +11,6 @@ import (
+ 	"maps"
+ 	"net/http"
+ 	"slices"
+-	"strconv"
+ 	"strings"
+ 	"time"
+ 
+@@ -137,7 +136,6 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
+ 		default:
+ 			w.Header().Set("Content-Type", "application/json")
+ 			w.Header().Set("Cache-Control", "no-store")
+-			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+ 			_, _ = w.Write([]byte(payload))
+ 		}
+ 	}

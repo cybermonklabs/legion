@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/stored.go b/packages/envoy/internal/bus/stored.go
+--- a/packages/envoy/internal/bus/stored.go
++++ b/packages/envoy/internal/bus/stored.go
+@@ -1189,9 +1189,6 @@
+ }
+ 
+ func definiteAfterRequest(ctx context.Context, owner *Client, msg *nats.Msg, err error) (*nats.Msg, bool, error) {
+-	if sentOnce(ctx) {
+-		return nil, false, nil
+-	}
+ 	if !sendsSafelyTwice(msg) {
+ 		denial := probedRefusal(ctx, owner, msg, err)
+ 		return nil, denial != nil, denial

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -113,7 +113,7 @@
+ 	switch wrapped := js.(type) {
+ 	case namedRequests:
+ 		if wrapped.opts != nil {
+-			return jetStreamOn(nc, 0, repeatOptions(*wrapped.opts)...)
++			return jetStreamOn(nc, 0, *wrapped.opts...)
+ 		}
+ 	case refusalReads:
+ 		return jetStreamLike(wrapped.servedJetStream, nc)

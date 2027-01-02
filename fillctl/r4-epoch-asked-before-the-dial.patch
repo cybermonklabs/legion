@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/bus/ci_stream.go b/packages/envoy/internal/bus/ci_stream.go
+--- a/packages/envoy/internal/bus/ci_stream.go
++++ b/packages/envoy/internal/bus/ci_stream.go
+@@ -51,12 +51,9 @@
+ 				return conn.RequestWithContext(ctx, subject, nil)
+ 			})
+ 		}, func(sent error) (*nats.Msg, bool, error) {
+-			var again time.Time
+-			reply, definite, verdict := definiteRepeat(ctx, definiteOwner(reads.owner, conn), sent, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+-				again = time.Now()
+-				return askDefinitely(ctx, nc, &nats.Msg{Subject: subject}, nil)
+-			})
+-			if definite && verdict == nil {
++			again := time.Now()
++			reply, definite, verdict := definiteAfterRequest(ctx, definiteOwner(reads.owner, conn), &nats.Msg{Subject: subject}, sent)
++			if definite {
+ 				asked = again
+ 			}
+ 			return reply, definite, verdict

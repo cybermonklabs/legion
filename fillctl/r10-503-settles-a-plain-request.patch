@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/async.go b/packages/envoy/internal/bus/async.go
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -844,6 +844,9 @@
+ }
+ 
+ func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
++	if len(reply.Data) == 0 && reply.Header.Get("Status") == "503" {
++		return true, fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNotAcknowledged, nats.ErrNoResponders)
++	}
+ 	ack, ok := acknowledgement(reply)
+ 	if !ok || (ack.Error == nil && ack.Sequence == 0) {
+ 		return false, nil

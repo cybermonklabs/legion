@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/orbit_v0_4_0.go b/packages/envoy/internal/bus/orbit_v0_4_0.go
+--- a/packages/envoy/internal/bus/orbit_v0_4_0.go
++++ b/packages/envoy/internal/bus/orbit_v0_4_0.go
+@@ -60,10 +60,5 @@
+ 	if publisher.IsClosed() {
+ 		return <-answered, true
+ 	}
+-	select {
+-	case got = <-answered:
+-		return got, true
+-	default:
+-	}
+ 	return firstAnswer{}, false
+ }

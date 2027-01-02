@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -75,13 +75,15 @@
+ 		own <- kept{value: value, err: err}
+ 		return value, err
+ 	})
+-	if got, ok := afterItsRead(own, reading); ok {
++	select {
++	case got := <-own:
+ 		if answer, definite, verdict := definitely(got.err); definite {
+ 			return answer, verdict
+ 		}
+ 		if answeredBeside(got.err) {
+ 			return got.value, got.err
+ 		}
++	default:
+ 	}
+ 	return value, err
+ }

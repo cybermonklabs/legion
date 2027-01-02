@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/dispatch_requests.go b/packages/envoy/internal/bus/dispatch_requests.go
+index 674a0428fbd..24680e52988 100644
+--- a/packages/envoy/internal/bus/dispatch_requests.go
++++ b/packages/envoy/internal/bus/dispatch_requests.go
+@@ -490,6 +490,7 @@ func (r *EndpointRequester) requestOnItsReply(ctx context.Context, watch connWat
+ 			} else {
+ 				alone = r.sends.end(send, sent == nil || denied || unconfirmed)
+ 			}
++			alone = true
+ 			if uncertain, ok := errors.AsType[*publishUncertain](sent); ok && alone {
+ 				return deniedPublishError(uncertain.subject, uncertain.violation)
+ 			}

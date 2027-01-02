@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/async.go b/packages/envoy/internal/bus/async.go
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -742,7 +742,7 @@
+ 			if admitted {
+ 				return unavailable
+ 			}
+-			return outcomeBeside(sent, unavailable)
++			return unavailable
+ 		}
+ 		ask := func(ctx context.Context) definiteRead {
+ 			reply, at, err := w.definitely(ctx, msg, sent.uncertain(), deadline)

@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -799,7 +799,6 @@
+ type answerInHandKey struct{}
+ 
+ func answerInHand(ctx context.Context) {
+-	definiteInboxBegins(ctx)
+ 	openPublishIn(ctx).inHand()
+ 	reading, _ := ctx.Value(answerInHandKey{}).(*definiteInbox)
+ 	reading.inHand()

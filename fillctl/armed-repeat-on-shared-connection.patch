@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/bus/denials.go b/packages/envoy/internal/bus/denials.go
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -689,11 +689,7 @@
+ 		defer cancel()
+ 	}
+ 	owner.beforeDefiniteDialForTest(ctx)
+-	nc, refused, err := owner.definiteConn(ctx)
+-	if err != nil {
+-		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+-	}
+-	defer func() { go owner.closeDefiniteForTest(nc) }()
++	nc, refused := owner.Connection(), (<-chan error)(nil)
+ 	type answer struct {
+ 		value T
+ 		err   error

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/async.go b/packages/envoy/internal/bus/async.go
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -990,7 +990,7 @@
+ 		return StoredAck{}, time.Time{}, streamFull(err)
+ 	}
+ 	if !w.current() || errors.Is(err, nats.ErrDisconnected) {
+-		return StoredAck{}, time.Time{}, outcomeBeside(sent, fmt.Errorf("bus: %w: %w", ErrUnavailable, err))
++		return StoredAck{}, time.Time{}, fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
+ 	}
+ 	if errors.Is(err, nats.ErrAsyncPublishTimeout) {
+ 		return StoredAck{}, time.Time{}, fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)

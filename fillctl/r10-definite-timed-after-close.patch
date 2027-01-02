@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/async.go b/packages/envoy/internal/bus/async.go
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -584,7 +584,7 @@
+ 	case err != nil:
+ 		return nil, time.Time{}, fmt.Errorf("bus: %w: %w: %w", ErrNotAcknowledged, heard, err)
+ 	}
+-	return got.msg, got.read, nil
++	return got.msg, w.client.windowClock.Now(), nil
+ }
+ 
+ const requestReplies = 4

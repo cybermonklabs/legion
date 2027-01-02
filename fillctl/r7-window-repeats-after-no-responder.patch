@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/async.go b/packages/envoy/internal/bus/async.go
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -977,7 +977,7 @@
+ }
+ 
+ func (w *window) ackFailed(err error, msg *nats.Msg, sentAt time.Time, sent *openPublish) (StoredAck, time.Time, error) {
+-	if heard := sent.uncertain(); heard != nil && w.current() && !answeredBeside(err) {
++	if heard := sent.uncertain(); heard != nil && w.current() && !serverAnswered(err) {
+ 		return w.definitelyAcked(w.definiteAck(context.Background(), msg, heard, sentAt), msg.Subject, sentAt)
+ 	}
+ 	if errors.Is(err, expectedStreamMismatch) {

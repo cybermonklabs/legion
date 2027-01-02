@@ -1,0 +1,63 @@
+diff --git a/packages/envoy/internal/bus/async.go b/packages/envoy/internal/bus/async.go
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -800,8 +800,7 @@
+ 					return lost()
+ 				}
+ 				if !admitted {
+-					definite, stopDefinite = askBeside(context.Background(), ask)
+-					loss, expiry = nil, nil
++					return definiteOutcome(ask(context.Background()))
+ 				}
+ 			case got := <-definite:
+ 				if settled, err := drained(); settled {
+@@ -944,29 +943,7 @@
+ 		return w.definiteAck(ctx, msg, heard, sentAt)
+ 	})
+ 	defer stop()
+-	for {
+-		w.beforeDefiniteAnswerSelectForTest(func() bool { return len(definite) > 0 })
+-		select {
+-		case ack := <-ok:
+-			return w.acked(ack, msg.Subject, sentAt, w.client.windowClock.Now())
+-		case err := <-failed:
+-			if answeredBeside(err) {
+-				return w.ackFailed(err, msg, sentAt, sent)
+-			}
+-			failed = nil
+-		case got := <-definite:
+-			select {
+-			case ack := <-ok:
+-				return w.acked(ack, msg.Subject, sentAt, w.client.windowClock.Now())
+-			case err := <-failed:
+-				if answeredBeside(err) {
+-					return w.ackFailed(err, msg, sentAt, sent)
+-				}
+-			default:
+-			}
+-			return w.definitelyAcked(got, msg.Subject, sentAt)
+-		}
+-	}
++	return w.definitelyAcked(<-definite, msg.Subject, sentAt)
+ }
+ 
+ func (w *window) acked(ack *nats.PubAck, subject string, sentAt, read time.Time) (StoredAck, time.Time, error) {
+diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -3009,14 +3009,7 @@
+ 				}
+ 			} else if heard := f.sent.uncertain(); heard != nil && bounded.Err() == nil {
+ 				if response, err = readyReply(f.replies); response == nil && err == nil {
+-					var answered context.CancelFunc
+-					waitCtx, answered = context.WithCancel(bounded)
+-					definite, stopDefinite = askBeside(deadlineCtx, func(ctx context.Context) forwardAnswer {
+-						defer answered()
+-						ack, err := f.definitely(ctx, heard)
+-						return forwardAnswer{ack: ack, err: err}
+-					})
+-					continue
++					return f.definitely(deadlineCtx, heard)
+ 				}
+ 			} else if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
+ 				if response, err = readyReply(f.replies); response == nil && err == nil {

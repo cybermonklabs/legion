@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/cmd/listener/receive.go b/packages/envoy/cmd/listener/receive.go
+--- a/packages/envoy/cmd/listener/receive.go
++++ b/packages/envoy/cmd/listener/receive.go
+@@ -744,7 +744,6 @@
+ 	r.subscribed.Store(&termSubscription{})
+ 	r.mu.Unlock()
+ 	if old != nil {
+-		_ = old.Unsubscribe()
+ 	}
+ 	if err := r.subscribe(bindCtx, t, subject, acquisition); err != nil {
+ 		if errors.Is(err, errDurableHeld) {
