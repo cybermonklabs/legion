@@ -1,0 +1,14 @@
+Fault: The re-parent message still asks the root architect to register the new parent approval
+Expect: the comments on LEGION-500 =
+diff --git a/packages/daemon/internal/workflow/adopt.go b/packages/daemon/internal/workflow/adopt.go
+--- a/packages/daemon/internal/workflow/adopt.go
++++ b/packages/daemon/internal/workflow/adopt.go
+@@ -266,7 +266,7 @@
+ 	if err != nil || issue == nil || issue.ToldParent != fact.Parent {
+ 		return intake.Result{}, err
+ 	}
+-	told := reparentedWords(fact.Issue, fact.Parent, fact.Tree, fact.Ran)
++	told := reparentedWords(fact.Issue, fact.Parent, fact.Tree, fact.Ran) + " Use register_gate with the new parent's approval."
+ 	if err := e.enqueue(ctx, tx, fact.Issue, record.MessagePost{Body: told}); err != nil {
+ 		return intake.Result{}, err
+ 	}

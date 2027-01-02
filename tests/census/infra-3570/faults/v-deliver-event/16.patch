@@ -1,0 +1,12 @@
+Fault: The launcher's journal lets a turn begin while another turn is open, so several turns of different messages start at once
+Expect: turns started, want 1
+diff --git a/packages/daemon/internal/agentrun/journal/journal.go b/packages/daemon/internal/agentrun/journal/journal.go
+--- a/packages/daemon/internal/agentrun/journal/journal.go
++++ b/packages/daemon/internal/agentrun/journal/journal.go
+@@ -587,5 +587,5 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
+ 		case message != "" && s.Messages[message].Proof != "":
+ 			return ErrStarted
+-		case s.Open != nil:
++		case false:
+ 			return ErrTurnOpen
+ 		case s.Conversation == Conversation{}:

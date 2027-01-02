@@ -1,0 +1,15 @@
+Fault: The elapsed launch hold does not resume the architect
+Expect: the end of the failure hour launched the child's architect [], want one resume
+diff --git a/packages/daemon/internal/supervise/budgets.go b/packages/daemon/internal/supervise/budgets.go
+--- a/packages/daemon/internal/supervise/budgets.go
++++ b/packages/daemon/internal/supervise/budgets.go
+@@ -214,6 +214,9 @@
+ 		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
+ 		"launchFailures", m.claim.Budgets.LaunchFailures)
+ 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
++		if m.claim.Role == claim.RoleArchitect {
++			return nil
++		}
+ 		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
+ 	})
+ 	m.relaunch.until = until
