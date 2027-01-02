@@ -1,5 +1,6 @@
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
+import { FIRST_PAGE_ATTR, shownTableAnchor } from "@legion/proof-editor/table-rows";
 
 import type { MarkPlacement } from "../margin/useMarginItems";
 import { BLOCK_ID_SELECTOR } from "./block-id";
@@ -39,14 +40,18 @@ export function blockOffsets(root: HTMLElement): Map<string, number> {
   const offsets = new Map<string, number>();
   const foldTops = new Map<Element, number>();
   const rootTop = root.getBoundingClientRect().top;
+  const hasHiddenRows =
+    root.querySelector(`[data-markdown-table-active], [${FIRST_PAGE_ATTR}]`) !== null;
   for (const block of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
     const blockId = block.dataset.blockId;
     if (blockId === undefined || offsets.has(blockId)) {
       continue;
     }
-    const anchor = foldAnchor(block);
-    if (!anchor.hasAttribute(OUTLINE_HIDDEN_ATTR)) {
-      offsets.set(blockId, block.getBoundingClientRect().top - rootTop);
+    const shown = hasHiddenRows ? shownTableAnchor(block) : block;
+    const frame = shown === block ? undefined : shown;
+    const anchor = foldAnchor(shown);
+    if (frame === undefined && !anchor.hasAttribute(OUTLINE_HIDDEN_ATTR)) {
+      offsets.set(blockId, anchor.getBoundingClientRect().top - rootTop);
       continue;
     }
     let top = foldTops.get(anchor);
