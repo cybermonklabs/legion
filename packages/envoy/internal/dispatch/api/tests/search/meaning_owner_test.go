@@ -101,7 +101,7 @@ func (w *meaningOwnerWorld) search(t *testing.T, login string, onRequests, every
 	w.f.Served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeen) []string {
 		mu.Lock()
 		defer mu.Unlock()
-		answer.projects = append(answer.projects, slices.Clone(item.Projects))
+		answer.projects = append(answer.projects, slices.Clone(core.MeaningItemSeenProjectsForTest(&item)))
 		return nil
 	}
 	defer func() { w.f.Served.Hooks.BeforeMeaningItem = nil }()
@@ -120,6 +120,14 @@ func (w *meaningOwnerWorld) search(t *testing.T, login string, onRequests, every
 		run(t.Context())
 		return answer
 	}
+	w.asRequest(t, login, run)
+	return answer
+}
+
+// asRequest runs fn in a request of login on the request pool, after it has checked that the request's transactions run
+// as the request role.
+func (w *meaningOwnerWorld) asRequest(t *testing.T, login string, fn func(ctx context.Context)) {
+	t.Helper()
 	handler := w.f.Served.OnRequestPool(func(rw http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		var role string
@@ -128,13 +136,12 @@ func (w *meaningOwnerWorld) search(t *testing.T, login string, onRequests, every
 		}); err != nil || role != store.RequestRole {
 			t.Errorf("the request of %s runs as %q, %v; want %s", login, role, err, store.RequestRole)
 		}
-		run(ctx)
+		fn(ctx)
 		rw.WriteHeader(http.StatusNoContent)
 	})
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, testserver.WithAdmittedCaller(t, w.f.Served, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/search", nil, login)))
-	apitest.WantStatus(t, "the meaning search of "+login+" on the request pool", recorder, http.StatusNoContent)
-	return answer
+	apitest.WantStatus(t, "the request of "+login+" on the request pool", recorder, http.StatusNoContent)
 }
 
 func meaningOwnerItemID(name string) string {
