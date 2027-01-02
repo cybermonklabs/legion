@@ -2198,7 +2198,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	if r, ok := ev.(RequestRetry); ok {
 		start = r.Start
 		if r.FailedLaunch != nil {
-			if m.claim.Role != claim.RoleArchitect || m.claim.treeRoot() || r.Row == 0 {
+			if m.claim.Role != claim.RoleArchitect || m.claim.treeRoot() || r.Row >= 0 {
 				return ErrStartLeft
 			}
 			start.childArchitectRetry, start.Agent = true, ""
