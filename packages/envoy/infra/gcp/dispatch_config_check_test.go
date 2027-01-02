@@ -121,6 +121,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		}), []string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS"}},
 		{"role delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.RoleDelivery = "service" }), []string{"DISPATCH_ROLE_DELIVERY"}},
 		{"session delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.SessionDelivery = "envoy" }), []string{"DISPATCH_SESSION_DELIVERY"}},
+		{"shared access delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.AuthorityOnShared = true }), []string{"DISPATCH_AUTHORITY_ON_SHARED"}},
 		{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
@@ -261,6 +262,23 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 	for name, class := range classes {
 		if _, emitted := rendered[name]; emitted && (class == "unknown" || class == "removed" || class == "refused") {
 			t.Errorf("envoy-dispatch config check classes %s %s, which the component renders in %s", name, class, rendered[name])
+		}
+	}
+}
+
+func TestDispatchRendersSharedAuthorityOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
+	const setting = "DISPATCH_AUTHORITY_ON_SHARED"
+	for _, enabled := range []bool{false, true} {
+		args := dispatchArgs()
+		args.AuthorityOnShared = enabled
+		m, err := runDispatchNamed(t, args.Hostname, args, true)
+		require.NoError(t, err)
+		env := appEnv(t, m)
+		if enabled {
+			require.Equal(t, "1", env[setting])
+		} else {
+			require.NotContains(t, env, setting)
 		}
 	}
 }

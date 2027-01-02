@@ -479,7 +479,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		logError := true
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
-				if subject == sessionConsumerListSubject || pullIntakeGrantCheck(subject) {
+				if subject == sessionConsumerListSubject || deliveryIntakeGrantCheck(subject) {
 					level = slog.LevelDebug
 				} else if presenceCall(subject) {
 					level = slog.LevelWarn
@@ -512,15 +512,20 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	return opts
 }
 
-func pullIntakeGrantCheck(subject string) bool {
-	switch subject {
-	case jsAPI("CONSUMER.INFO", Stream, DispatchPullRequestDurable),
-		jsAPI("CONSUMER.DELETE", Stream, DispatchPullRequestDurable),
-		jsAPI("CONSUMER.CREATE", Stream, DispatchPullRequestDurable),
-		jsAPI("CONSUMER.DURABLE.CREATE", Stream, DispatchPullRequestDurable):
-		return true
+func deliveryIntakeGrantCheck(subject string) bool {
+	for _, durable := range []string{DispatchPullRequestDurable, DispatchAuthorityDurable} {
+		switch subject {
+		case jsAPI("CONSUMER.INFO", Stream, durable),
+			jsAPI("CONSUMER.DELETE", Stream, durable),
+			jsAPI("CONSUMER.CREATE", Stream, durable),
+			jsAPI("CONSUMER.DURABLE.CREATE", Stream, durable):
+			return true
+		}
+		if strings.HasPrefix(subject, jsAPI("CONSUMER.CREATE", Stream, durable)+".") {
+			return true
+		}
 	}
-	return strings.HasPrefix(subject, jsAPI("CONSUMER.CREATE", Stream, DispatchPullRequestDurable)+".")
+	return false
 }
 
 const connectTimeout = 5 * time.Second

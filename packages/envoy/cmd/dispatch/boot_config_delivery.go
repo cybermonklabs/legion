@@ -21,6 +21,7 @@ import (
 
 type deliveryBootConfig struct {
 	ClosePullRequests              bool
+	AuthorityOnShared              bool
 	MergeWindowRepos               []string
 	MergeWindowWorkerURL           string
 	MergeWindowContentsTokens      githubapp.RepositoryTokenSource
@@ -124,6 +125,13 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 			problems.invalid("DISPATCH_CLOSE_PULL_REQUESTS", errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`))
 		} else {
 			boot.ClosePullRequests = true
+		}
+	}
+	if value, set := env.lookup("DISPATCH_AUTHORITY_ON_SHARED"); set {
+		if value != "1" {
+			problems.invalid("DISPATCH_AUTHORITY_ON_SHARED", errors.New(`DISPATCH_AUTHORITY_ON_SHARED must be unset or set to "1"`))
+		} else {
+			boot.AuthorityOnShared = true
 		}
 	}
 	return boot
