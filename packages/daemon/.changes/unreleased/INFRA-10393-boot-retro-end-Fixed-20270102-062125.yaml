@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When the boot ends the open retros of agents whose claims failed, an end that fails no longer fails the whole boot, which the daemon retried again and again. Each agent's end rolls back alone and is logged at error level, the boot goes on and ends the other retros, and the next boot tries that end again.
+time: 2027-01-02T06:21:25Z
+custom:
+  Issue: INFRA-10393

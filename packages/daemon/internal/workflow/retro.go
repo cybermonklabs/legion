@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -527,32 +528,35 @@ func (e *Engine) endRetrosOfFailedAgents(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, agent := range agents {
-		issue, err := e.store.Issue(ctx, tx, agent.Issue)
-		if err != nil {
-			return err
-		}
-		if issue == nil {
-			continue
-		}
-		run, err := e.store.RoleRun(ctx, tx, agent.Agent, *issue, agent.Role)
-		if err != nil {
-			return err
-		}
-		if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
-			continue
-		}
-		queued, err := e.agentStartQueued(ctx, tx, *issue, agent.Agent, agent.Role)
-		if err != nil {
-			return err
-		}
-		if queued {
-			continue
-		}
-		if err := e.endRetrosOfGoneAgent(ctx, tx, *issue, agent.Agent, agent.Role, time.Time{}); err != nil {
-			return err
+		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			return e.endRetrosOfFailedAgent(ctx, tx, agent)
+		}); err != nil {
+			pg.OnCommit(ctx, func() {
+				e.log.Error("workflow: the boot leaves open the retros of an agent whose claim failed, since their end failed; the boot goes on with the project's other retros",
+					"issue", agent.Issue, "agent", agent.Agent, "role", agent.Role, "error", err)
+			})
 		}
 	}
 	return nil
+}
+
+func (e *Engine) endRetrosOfFailedAgent(ctx context.Context, tx pgx.Tx, agent record.FailedRetroAgent) error {
+	issue, err := e.store.Issue(ctx, tx, agent.Issue)
+	if err != nil || issue == nil {
+		return err
+	}
+	run, err := e.store.RoleRun(ctx, tx, agent.Agent, *issue, agent.Role)
+	if err != nil {
+		return err
+	}
+	if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
+		return nil
+	}
+	queued, err := e.agentStartQueued(ctx, tx, *issue, agent.Agent, agent.Role)
+	if err != nil || queued {
+		return err
+	}
+	return e.endRetrosOfGoneAgent(ctx, tx, *issue, agent.Agent, agent.Role, time.Time{})
 }
 
 // agentStartQueued reads whether a start is queued that launches worker, a claim of role, again: under its claim's role,
