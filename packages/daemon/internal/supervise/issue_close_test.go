@@ -176,3 +176,23 @@ func TestAnUnstartedTreeCloseLeavesAClaimAStartHasRunAgainst(t *testing.T) {
 		h.wantState(StateReady)
 	})
 }
+
+func TestATreeCloseEndsOnlyAWorkerOfThatTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		tree func(own string) string
+		want ClaimState
+	}{
+		{"its own tree", func(own string) string { return own }, StateQueued},
+		{"the tree it left", func(string) string { return "LEGION-999" }, StateReady},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.must(RequestTreeClose{Claim: testToken, Tree: tc.tree(h.claim().Tree)})
+			h.wantState(tc.want)
+		})
+	}
+}
