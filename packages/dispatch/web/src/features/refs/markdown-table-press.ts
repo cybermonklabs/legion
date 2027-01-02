@@ -66,7 +66,7 @@ export function tablePress(
           return;
         }
         default:
-          throw new Error(`Unknown table press: ${press satisfies never}`);
+          throw new Error(`Unknown table press: ${String(press satisfies never)}`);
       }
     },
   };

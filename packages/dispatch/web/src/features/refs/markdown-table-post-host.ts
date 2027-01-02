@@ -1,4 +1,8 @@
-import type { DOMSerializer, ProseMirrorNode, RenderSpecWithAttrs } from "@legion/proof-editor/display";
+import type {
+  DOMSerializer,
+  ProseMirrorNode,
+  RenderSpecWithAttrs,
+} from "@legion/proof-editor/display";
 import {
   applyWidths,
   frameHeaderCell,
@@ -86,14 +90,13 @@ export function frameTables(element: HTMLElement): void {
     for (const cell of header?.children ?? []) {
       if (cell instanceof HTMLTableCellElement) frameHeaderCell(cell);
     }
-    rows.forEach((row, index) => row.setAttribute(marks.row, String(index)));
+    for (const [index, row] of rows.entries()) row.setAttribute(marks.row, String(index));
     countRows(count, rows.length);
     frame.toggleAttribute(FIRST_PAGE_ATTR, rows.length > TABLE_PAGE_SIZE);
   }
 }
 
-const PORTAL_MARKS = [marks.bar, marks.pager, marks.headerControls];
-const OPAQUE_SLOTS = [...PORTAL_MARKS, marks.projected, marks.colgroup]
+const OPAQUE_SLOTS = [marks.bar, marks.pager, marks.headerControls, marks.projected, marks.colgroup]
   .map((mark) => `[${marks.frame}] [${mark}]`)
   .join(", ");
 
@@ -144,13 +147,17 @@ function postHost(
   const search = resting.querySelector<HTMLButtonElement>(":scope > button");
   if (table === null || search === null) throw new Error("Incomplete painted table frame");
   countRows(slot(resting, marks.count), Math.max(0, node.childCount - 1));
-  const headers = Array.from(contentDOM.firstElementChild?.children ?? []).flatMap((cell, column) => {
-    if (!(cell instanceof HTMLTableCellElement)) return [];
-    const sort = slot<HTMLButtonElement>(cell, marks.sort);
-    const name = node.firstChild?.maybeChild(column)?.textContent.trim();
-    sort.setAttribute("aria-label", name ? `Sort by ${name}` : "Sort column");
-    return [{ cell, filters: slot(cell, marks.filterSlot), resize: slot(cell, marks.resize), sort }];
-  });
+  const headers = Array.from(contentDOM.firstElementChild?.children ?? []).flatMap(
+    (cell, column) => {
+      if (!(cell instanceof HTMLTableCellElement)) return [];
+      const sort = slot<HTMLButtonElement>(cell, marks.sort);
+      const name = node.firstChild?.maybeChild(column)?.textContent.trim();
+      sort.setAttribute("aria-label", name ? `Sort by ${name}` : "Sort column");
+      return [
+        { cell, filters: slot(cell, marks.filterSlot), resize: slot(cell, marks.resize), sort },
+      ];
+    }
+  );
   const host: TableFrameHost = {
     bar: slot(frame, marks.bar),
     colgroup: slot<HTMLTableColElement>(frame, marks.colgroup),

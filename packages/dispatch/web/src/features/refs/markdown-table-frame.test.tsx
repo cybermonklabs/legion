@@ -138,11 +138,11 @@ test("frames a table attached after the first batch of a sliced paint", () => {
 test.each([
   [
     "an inline MarkdownBody",
-    <MarkdownBody markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} variant="inline" />,
+    <MarkdownBody key="inline" markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} variant="inline" />,
   ],
   [
     "a MarkdownPreview",
-    <MarkdownPreview lines={3} markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} />,
+    <MarkdownPreview key="preview" lines={3} markdown={SMALL_TABLE} taskComments={WHOLE_TEXT} />,
   ],
 ] as const)("%s keeps the table words visible without a frame", (_surface, content) => {
   const { container } = renderWithQueries(content);
@@ -169,8 +169,7 @@ test("a 51-row post table opens at 50 rows and turns the page without building a
 
   await reader.click(controls.getByRole("button", { name: /Next/ }));
   await controls.findByText("Page 2 of 2");
-  const shown = () =>
-    frame.querySelectorAll("[data-markdown-table-projected]:not([hidden]) tr");
+  const shown = () => frame.querySelectorAll("[data-markdown-table-projected]:not([hidden]) tr");
   expect(shown()).toHaveLength(1);
   expect(shown()[0].querySelector("td")?.textContent).toBe("Last");
   expect(markdownTableModelsBuilt() - before).toBe(0);

@@ -65,8 +65,8 @@ import {
   lastMermaidCodeBlock,
 } from "./mermaid-diagrams";
 import { PostTableFrames } from "./post-table-frames";
-import type { PaintOutlets, SliceYield } from "./reconcile-markdown";
 import type { ReferenceAnchor, ReferenceLinking } from "./RefLink";
+import type { PaintOutlets, SliceYield } from "./reconcile-markdown";
 import { hostLinksReferences, useReferenceHost } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {

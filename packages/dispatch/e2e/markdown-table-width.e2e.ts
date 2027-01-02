@@ -612,7 +612,7 @@ test("a Markdown table with long text takes the width of the Conversation tab @w
 test("a Markdown table with long text takes the width of the Inbox's reading pane @webkit @firefox", async ({
   page,
 }, testInfo) => {
-  await page.setViewportSize(WIDE);
+  await page.setViewportSize(DESKTOP);
   const threads = await seedWideThreads();
 
   await pinFontFaces(page);

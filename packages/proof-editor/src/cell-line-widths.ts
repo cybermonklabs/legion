@@ -118,7 +118,8 @@ function changed(lines: CellLines, records: readonly MutationRecord[]): void {
       continue;
     }
     const element = record.target instanceof Element ? record.target : record.target.parentElement;
-    if (element?.closest("[data-markdown-table-header-controls]") != null) continue;
+    if (element?.closest("[data-markdown-table-header-controls], [data-markdown-table-colgroup]"))
+      continue;
     const cell = element?.closest<HTMLTableCellElement>("td, th");
     if (cell != null && lines.root.contains(cell)) {
       waitForCell(lines, cell);
