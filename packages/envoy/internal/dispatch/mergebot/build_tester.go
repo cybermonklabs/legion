@@ -30,6 +30,10 @@ type BuildTester struct {
 
 	mu      sync.Mutex
 	watched buildWatched
+
+	endedJobsPerStep int
+	endedJobsBudget  time.Duration
+	endedJobsRound   map[string]endedJobsRound
 }
 
 func (t *BuildTester) Kind() string { return TesterBuild }
@@ -123,18 +127,18 @@ func (t *BuildTester) evidenceOf(j *buildJobState, result buildJobResult) BuildE
 
 // Read moves the run of the staging's push one step and gives its state.
 func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now time.Time) (result BuildRead, err error) {
-	if len(t.Workers) == 0 {
-		return BuildRead{}, errors.New("build service: no worker reader; the tester watches each worker for the copies and pods of its Jobs")
-	}
 	key := buildRunKey(s.Repo, s.ID, push.N)
 	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
 	if err != nil {
-		return BuildRead{}, err
+		return BuildRead{}, &testUnreadError{err}
 	}
 	run := foldBuildEvents(events)
 	if read, ok := replayResult(events); ok {
 		t.forget(key, run)
 		return read, nil
+	}
+	if len(t.Workers) == 0 {
+		return BuildRead{}, &testUnreadError{errors.New("build service: no worker reader; the tester watches each worker for the copies and pods of its Jobs")}
 	}
 	t.track(key, run)
 	defer func() {
@@ -174,7 +178,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	if moved {
 		if events, err = t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N); err != nil {
-			return BuildRead{}, err
+			return BuildRead{}, &testUnreadError{err}
 		}
 		run = foldBuildEvents(events)
 		plan = run.plan()
@@ -201,7 +205,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if managerMoved {
 		events, err = t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
 		if err != nil {
-			return BuildRead{}, err
+			return BuildRead{}, &testUnreadError{err}
 		}
 		run = foldBuildEvents(events)
 		plan = run.plan()
@@ -238,7 +242,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	planEvidence, why, err := readResult(plan, []string{BuildPlanObject, BuildInventoryObject})
 	if err != nil {
-		return BuildRead{}, err
+		return BuildRead{}, &testUnreadError{err}
 	}
 	if why != "" {
 		return t.lose(ctx, s, push.N, jobs, plan, why, now)
@@ -294,7 +298,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	for i, j := range parts {
 		result, why, err := readResult(j, []string{BuildPartObject, BuildBEPObject, BuildExitObject, buildTargetTags})
 		if err != nil {
-			return BuildRead{}, err
+			return BuildRead{}, &testUnreadError{err}
 		}
 		if why != "" {
 			return t.lose(ctx, s, push.N, jobs, j, why, now)
@@ -419,10 +423,7 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *prep
 	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
 		err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
 		if errors.Is(err, ErrBuildRunEnded) {
-			if err := t.Manager.DeleteJob(ctx, name, uid); err != nil {
-				return fmt.Errorf("delete Job %s of a push whose run ended: %w", name, err)
-			}
-			return nil
+			return t.deleteRefusedCreate(ctx, s, push, req.Name, name, uid, now)
 		}
 		return err
 	case err == nil || errors.Is(err, ErrBuildNoAnswer):
@@ -456,7 +457,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	}
 	byToken, err := t.Manager.ListJobs(ctx, t.Settings.TokenLabel, j.token)
 	if err != nil {
-		return false, err
+		return false, &testUnreadError{err}
 	}
 	var job BuildJob
 	switch {
@@ -475,7 +476,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	default:
 		var found bool
 		if job, found, err = t.Manager.GetJob(ctx, j.jobName); err != nil {
-			return false, err
+			return false, &testUnreadError{err}
 		}
 		if !found {
 			observed, completed := t.completedManagerJob(j)
@@ -497,7 +498,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	}
 	w, found, err := t.Manager.Workload(ctx, j.uid)
 	if err != nil {
-		return false, err
+		return false, &testUnreadError{err}
 	}
 	moved := false
 	if j.admitted {
@@ -510,9 +511,6 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	} else {
 		if !found || !w.Admitted || w.Cluster == "" {
 			if now.Sub(j.createdAt) >= t.Settings.AdmitLimit {
-				if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
-					return false, err
-				}
 				return lose(fmt.Sprintf("the Job was not admitted within %s of its creation", t.Settings.AdmitLimit))
 			}
 			return false, nil
@@ -522,9 +520,6 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 			return lose("the manager Workload is admitted without an admission timestamp")
 		}
 		if at.Sub(j.createdAt) > t.Settings.AdmitLimit {
-			if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
-				return false, err
-			}
 			return lose(fmt.Sprintf("the Job was admitted %s after its creation, past the limit of %s", at.Sub(j.createdAt), t.Settings.AdmitLimit))
 		}
 		if _, known := t.Workers[w.Cluster]; !known {
@@ -550,9 +545,6 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 		reason = fmt.Sprintf("the Job had no terminal condition %s after its deadline", t.Settings.EndGrace)
 	default:
 		return moved, nil
-	}
-	if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
-		return moved, err
 	}
 	return lose(reason)
 }
@@ -715,9 +707,9 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 	return nil
 }
 
-// BuildReadStampEvery is how often at most the bots stamp a push with a good read of its build
-// (RecordBuildRead): well inside StagingStallAfter, so that a build some bot reads never reaches
-// its stall.
+// BuildReadStampEvery is how often at most the bots stamp a push with a good read of its build or
+// of its bound GitHub run (RecordBuildRead): well inside StagingStallAfter, so that a build some
+// bot reads never reaches its stall, and a test some bot reads never reaches its test limit.
 const BuildReadStampEvery = time.Minute
 
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
@@ -733,6 +725,9 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	}
 	read = read.forDecision()
 	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {
+		if errors.Is(err, ErrBuildResultExists) {
+			return true, nil
+		}
 		return false, err
 	}
 	switch read.State {

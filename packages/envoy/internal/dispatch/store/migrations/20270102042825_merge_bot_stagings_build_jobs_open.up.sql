@@ -1,0 +1,22 @@
+-- pgmigrate:non-transactional
+-- 20270102042825_merge_bot_stagings_build_jobs_open.up.sql
+--
+-- The index behind the merge bot's cleanup of the Jobs that ended build runs left on the build
+-- service (mergebotstore.Store.BuildJobsToDelete and MarkBuildJobsCleaned), which every process
+-- with a build tester runs at each staging step of each repository. It holds the build stagings
+-- whose cleanup is open: those in flight, and those that ended before a bot found nothing left to
+-- delete (build_jobs_cleaned_at is null). The cleanup reads the build journal of these stagings
+-- alone, through merge_bot_build_journal_run, so its cost follows the stagings in flight and not
+-- every build the repository ever ran. Stagings tested on GitHub are outside it.
+--
+-- It is a performance index: no constraint or later migration depends on it, and the cleanup
+-- stays right without it, only slower. On a database whose merge_bot_stagings is larger than the
+-- run builds in place, the run records the build as owed, and the background job of a process
+-- whose roles include `worker` builds it once the process serves (store/background-index-builds.md).
+--
+-- It is built `concurrently`, outside the runner's transaction, because every staging the bot
+-- starts or ends writes merge_bot_stagings: a concurrent build takes SHARE UPDATE EXCLUSIVE, which
+-- no ordinary read or write waits on. Its key and predicate hold no column that a staging's
+-- ordinary update changes, so those updates stay heap-only where they were.
+create index concurrently if not exists merge_bot_stagings_build_jobs_open
+    on merge_bot_stagings (repo, id) where tester = 'build' and build_jobs_cleaned_at is null;

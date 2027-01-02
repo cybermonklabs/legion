@@ -47,7 +47,7 @@ type missingBuildTester struct{}
 
 func (missingBuildTester) Kind() string { return TesterBuild }
 func (missingBuildTester) step(context.Context, *Bot, Staging, StagingPush, time.Time, *causeCache) (bool, error) {
-	return false, errBuildTesterMissing
+	return false, &testUnreadError{errBuildTesterMissing}
 }
 
 type githubGroupTester struct{}

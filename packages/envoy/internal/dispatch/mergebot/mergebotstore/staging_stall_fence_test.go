@@ -52,7 +52,7 @@ func TestStalledEndingRejectsProgressBeyondItsSnapshot(t *testing.T) {
 					t.Fatal(ok, err)
 				}
 			case "lost_work":
-				if _, ok, err := s.ObserveCancels(t.Context(), st.Repo, st.ID, 1, 101, []string{"start"}, []int{}, mergebot.PushOutsideCancel); err != nil || !ok {
+				if _, ok, err := s.ObserveCancels(t.Context(), st.Repo, st.ID, 1, 101, []string{"start"}, []int{}, mergebot.PushOutsideCancel, false); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 			case "timeout":

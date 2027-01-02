@@ -21,7 +21,9 @@ const (
 	// BuildJobCreated binds the manager Job's UID from the create's answer.
 	BuildJobCreated = "job_created"
 	// BuildJobUnknown is a create whose outcome is unknown. A Job of that name and token is not
-	// Dispatch's, so its run has no result, and Dispatch never deletes it.
+	// Dispatch's, for a result or for a delete, as the journal binds no UID from the create's answer,
+	// so its run has no result. After the run ended, Dispatch journals a refusal that names the
+	// manager Jobs that carry the intent's run token, and deletes none.
 	BuildJobUnknown = "job_create_unknown"
 	// BuildJobAdmitted records the manager Workload's admission time and worker.
 	BuildJobAdmitted = "job_admitted"
@@ -31,14 +33,18 @@ const (
 	BuildPodSeen = "pod_seen"
 	// BuildPodEnd records a worker pod's phase and container ends before cleanup.
 	BuildPodEnd = "pod_end"
-	// BuildJobLost says why a Job has no result.
+	// BuildJobLost says why a Job has no result. Where it gives a name and a UID, it binds the
+	// manager Job that Dispatch deletes as its own: the Job that the answer of a create gave, whose
+	// record the journal refused because the push's run ended.
 	BuildJobLost = "job_lost"
 	// BuildJobRefused says why Dispatch refused a Job that the manager placed on a cluster that is
 	// not one of its workers. The run has no result, as for a lost Job.
 	BuildJobRefused = "job_refused"
 	// BuildJobDeleted records a delete that Dispatch sent, with the UID of its precondition.
 	BuildJobDeleted = "job_deleted"
-	// BuildRefusal is a delete or cancel that Dispatch refused because the Job is not its own.
+	// BuildRefusal is a delete or cancel that Dispatch refused because the Job is not its own, or
+	// because it cannot tell which Job, if any, a create that got no answer made: it names the
+	// manager Jobs that carry the create's run token, or says that none does.
 	BuildRefusal = "refusal"
 	// BuildResult is the run's result when it reaches one: passed, failed, or none with its reason.
 	BuildResult = "result"
@@ -120,6 +126,7 @@ type BuildEvent struct {
 	MissingTestOutput   string            `json:"missing_test_output,omitempty"`
 	At                  time.Time
 	RecordedAt          time.Time `json:"-"`
+	ID                  int64     `json:"-"`
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
@@ -148,12 +155,22 @@ func (e BuildEvent) MarshalJSON() ([]byte, error) {
 	return nuljson.WithoutNul(encoded), nil
 }
 
+func (e BuildEvent) bindsJob(name string) bool {
+	return (e.Kind == BuildJobCreated || e.Kind == BuildJobLost && e.UID != "") && e.Name == name
+}
+
 var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")
 
 // ErrBuildRunEnded is a Job intent or create that the journal refused because its push's run
-// ended: the push's lost work is stored, a newer push replaced it, or its staging ended. A Job of
-// that push would run beside the next push's, or after its staging.
+// ended: the push's lost work is stored, a newer push replaced it, or its staging has its verdict
+// or ended. A Job of that push would run beside the next push's, after its staging's verdict, or
+// after its staging.
 var ErrBuildRunEnded = errors.New("build service: the push's run ended, so no Job of it starts")
+
+// ErrBuildResultExists is a result that the journal refused because the push of a staging in flight
+// already has one. The first result of a push decides for every reader, so a later one, as the pass of
+// a read that another bot's loss at the test limit came before, is not kept.
+var ErrBuildResultExists = errors.New("build service: the push already has a result")
 
 // BuildJournal is the build-service tester's journal.
 type BuildJournal interface {
@@ -162,6 +179,8 @@ type BuildJournal interface {
 	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
 	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
 	UnfinishedBuildIntents(ctx context.Context) ([]BuildEvent, error)
+	BuildJobsToDelete(ctx context.Context, repo string) ([]BuildEvent, error)
+	MarkBuildJobsCleaned(ctx context.Context, repo string) error
 }
 
 type buildJobState struct {

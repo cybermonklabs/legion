@@ -1,0 +1,184 @@
+package mergebot
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// StagingRunWait is how long the bot waits for the end of a GitHub staging run that it bound: GitHub
+// stops a job on its own runners after 6 hours.
+const StagingRunWait = 6 * time.Hour
+
+// UnendedRunWork is the lost work of a started GitHub staging run that had no result at its test
+// limit.
+const UnendedRunWork = "workflow (no result within its limit)"
+
+func (b *Bot) testLimit(s Staging) (time.Time, bool) {
+	if s.SHA == "" || len(s.Pushes) == 0 {
+		return time.Time{}, false
+	}
+	fromSend := StagingStallAfter + StagingRunWait
+	if s.Tester == TesterBuild {
+		settings := b.buildSettings()
+		fromSend = 2*(settings.AdmitLimit+settings.Deadline+2*settings.EndGrace) + StagingStallAfter
+	}
+	return StartedTestLimit(s.Pushes[len(s.Pushes)-1], fromSend)
+}
+
+// StartedTestLimit is the time from which a started test of push that has no result is lost: fromSend
+// after the push's send, or StagingStallAfter and BuildReadStampEvery after any bot's last stamp of a
+// good read of the test (StagingPush.BuildReadAt), whichever is later. A bot stamps at most once in
+// BuildReadStampEvery, so a good read that it did not stamp trails the last stamp by less than that,
+// and no test is lost within StagingStallAfter of any bot's last good read. A push not sent, or whose
+// run completed, has none.
+// The bot judges with its test's limit from the send; the store judges again with none
+// (StagingStore.ObserveUnendedTest), so a good read or a completion that another bot wrote after
+// the bot's read refuses the loss.
+func StartedTestLimit(push StagingPush, fromSend time.Duration) (time.Time, bool) {
+	if push.SentAt.IsZero() || !push.CompletedAt.IsZero() {
+		return time.Time{}, false
+	}
+	limit := push.SentAt.Add(fromSend)
+	if read := push.BuildReadAt.Add(StagingStallAfter + BuildReadStampEvery); !push.BuildReadAt.IsZero() && read.After(limit) {
+		limit = read
+	}
+	return limit, true
+}
+
+type testUnreadError struct{ err error }
+
+func (e *testUnreadError) Error() string { return e.err.Error() }
+
+func (e *testUnreadError) Unwrap() error { return e.err }
+
+func (b *Bot) buildSettings() BuildSettings {
+	if b.BuildTester != nil {
+		return b.BuildTester.Settings.WithDefaults()
+	}
+	return BuildSettings{}.WithDefaults()
+}
+
+func (s BuildSettings) jobLimits() BuildJobLimits {
+	return BuildJobLimits{AdmitLimit: s.AdmitLimit, Deadline: s.Deadline, EndGrace: s.EndGrace}
+}
+
+func (b *Bot) unrecordedJobLimits() BuildJobLimits {
+	limits := BuildSettings{}.WithDefaults().jobLimits()
+	if b.BuildTester == nil {
+		return limits
+	}
+	own := b.BuildTester.Settings.WithDefaults().jobLimits()
+	return BuildJobLimits{AdmitLimit: max(limits.AdmitLimit, own.AdmitLimit), Deadline: max(limits.Deadline, own.Deadline),
+		EndGrace: max(limits.EndGrace, own.EndGrace)}
+}
+
+func jobsTestLimit(run buildRunState, unrecorded BuildJobLimits) time.Time {
+	var limit time.Time
+	for _, name := range run.order {
+		j := run.jobs[name]
+		if j.deleted {
+			continue
+		}
+		limits := unrecorded
+		if j.limits != nil {
+			limits = *j.limits
+		}
+		var end time.Time
+		switch {
+		case j.admitted:
+			end = j.admittedAt.Add(limits.Deadline + limits.EndGrace)
+		case j.created:
+			end = j.createdAt.Add(limits.AdmitLimit + limits.Deadline + limits.EndGrace)
+		default:
+			end = j.intentAt.Add(limits.AdmitLimit + limits.Deadline + limits.EndGrace)
+		}
+		if end = end.Add(StagingStallAfter); end.After(limit) {
+			limit = end
+		}
+	}
+	return limit
+}
+
+// UnendedBuild is what a bot gives the store to lose a build that has no result at its test limit
+// (StagingStore.ObserveUnendedTest): Result, the result of none that the store appends to the push's
+// journal where the journal holds no result, and Unrecorded, the limits of a Job whose intent
+// recorded none (BuildJobLimits), from a release before the intents recorded them. A bot counts
+// such a Job at the longer of its own limits and the defaults; a bot with no build tester knows no
+// limits of its own and counts the defaults, so it can lose, at the defaults' limit, such a Job
+// that a release before ran with longer limits.
+type UnendedBuild struct {
+	Result     BuildEvent
+	Unrecorded BuildJobLimits
+}
+
+// Due answers whether a build whose push's journal holds events is lost at now. Each Job of the
+// journal has reached its own end, 30 minutes (StagingStallAfter) after its admission and its
+// deadline and end grace, or after its creation, or its intent, and its admission limit, deadline and
+// end grace, by the limits its intent recorded or Unrecorded; a deleted Job does not count. And
+// where the journal holds a result, its first is none, written, by the database's clock
+// (BuildEvent.RecordedAt), StagingStallAfter or more before now. A pass or a failure is never due:
+// the push keeps it, and a bot with a build tester acts on it at its next pass. held answers whether
+// the journal holds a result, which then stays the push's result in place of Result.
+func (u UnendedBuild) Due(events []BuildEvent, now time.Time) (due, held bool) {
+	if now.Before(jobsTestLimit(foldBuildEvents(events), u.Unrecorded)) {
+		return false, false
+	}
+	for _, e := range events {
+		if e.Kind == BuildResult {
+			return e.Result == "none" && !now.Before(e.RecordedAt.Add(StagingStallAfter)), true
+		}
+	}
+	return true, false
+}
+
+func (b *Bot) loseUnendedTest(ctx context.Context, s Staging, dbNow time.Time) (bool, error) {
+	push := s.Pushes[len(s.Pushes)-1]
+	work, reason := UnendedRunWork, PushOutsideCancel
+	var build *UnendedBuild
+	var run buildRunState
+	jobsRead := false
+	if s.Tester == TesterBuild {
+		work, reason = BuildServiceWork, PushRunsAgain
+		build = &UnendedBuild{
+			Result:     BuildEvent{Kind: BuildResult, Result: "none", Reason: unendedBuildReason, At: dbNow},
+			Unrecorded: b.unrecordedJobLimits(),
+		}
+		events, err := b.buildEvents(ctx, s, push.N)
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: could not read the build journal of a started test at its limit",
+				"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
+		} else {
+			if due, _ := build.Due(events, dbNow); !due {
+				return false, nil
+			}
+			run, jobsRead = foldBuildEvents(events), true
+		}
+	}
+	ok, err := b.Stagings.ObserveUnendedTest(ctx, s.Repo, s.ID, push.N, push.Run, work, reason, build)
+	if err != nil || !ok {
+		return false, err
+	}
+	b.buildPassFailed.Delete(s.Repo)
+	b.log().Warn("dispatch: merge bot: started staging test had no result within its limit",
+		"repo", s.Repo, "staging", s.ID, "push", push.N, "run", push.Run, "tester", s.Tester)
+	if build != nil && b.BuildTester != nil {
+		if events, err := b.buildEvents(ctx, s, push.N); err == nil {
+			run, jobsRead = foldBuildEvents(events), true
+		}
+		if jobsRead {
+			b.BuildTester.abandonUnended(ctx, s, push.N, run)
+		}
+	}
+	return b.runAgainAfterLoss(ctx, s, push, []string{work}, []int{}, reason)
+}
+
+func (b *Bot) buildEvents(ctx context.Context, s Staging, push int) ([]BuildEvent, error) {
+	if b.BuildTester != nil {
+		return b.BuildTester.Journal.BuildEvents(ctx, s.Repo, s.ID, push)
+	}
+	if journal, ok := b.Stagings.(BuildJournal); ok {
+		return journal.BuildEvents(ctx, s.Repo, s.ID, push)
+	}
+	return nil, errors.New("the bot has no build tester and its staging store keeps no build journal")
+}

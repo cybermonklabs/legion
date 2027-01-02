@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,8 @@ type fakeManager struct {
 	beforeWorkload   func()
 	beforeGet        func()
 	getError         error
+	deleteError      error
+	deleteErrorOf    map[string]error
 }
 
 func newFakeManager() *fakeManager {
@@ -170,6 +173,10 @@ func (m *fakeManager) DeleteJob(_ context.Context, name, uid string) error {
 	}
 	m.mu.Lock()
 	m.deletes = append(m.deletes, name+"/"+uid)
+	if err := cmp.Or(m.deleteError, m.deleteErrorOf[name]); err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	j, ok := m.jobs[name]
 	if !ok {
 		m.mu.Unlock()
@@ -591,7 +598,7 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	}
 	key := job
 	for _, e := range j.events {
-		if e.Repo == repo && e.Kind == BuildJobCreated && e.Name == job {
+		if e.Repo == repo && e.bindsJob(job) {
 			key = e.Job
 			break
 		}
@@ -603,6 +610,36 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 		}
 	}
 	return out, nil
+}
+
+func (j *memJournal) BuildJobsToDelete(_ context.Context, repo string) ([]BuildEvent, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.readFail {
+		return nil, errors.New("the journal's database is unreachable")
+	}
+	var out []BuildEvent
+	for i, e := range j.events {
+		if e.Repo != repo || e.Kind != BuildJobLost || e.Name == "" || e.UID == "" {
+			continue
+		}
+		if !slices.ContainsFunc(j.events[i+1:], func(d BuildEvent) bool {
+			return d.Job == e.Job && d.Name == e.Name && (d.Kind == BuildJobDeleted || d.Kind == BuildRefusal)
+		}) {
+			e.ID = int64(i + 1)
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func (j *memJournal) MarkBuildJobsCleaned(context.Context, string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.readFail {
+		return errors.New("the journal's database is unreachable")
+	}
+	return nil
 }
 
 func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, error) {

@@ -49,9 +49,11 @@ func TestMergeBotStagingBindsNoRunToAPushWhoseLostWorkIsStored(t *testing.T) {
 }
 
 // A stored cause of a push's run does not make that push's later lost run a run of failed tests
-// again: here the bot stored the run's cause and stopped before its verdict, then a listing that
-// omits the run past the grace stored the work "start" and the bot stopped again. The next push
-// is an outside cancel's.
+// again: here the bot stored the run's cause and stopped before its verdict, then, 32 minutes
+// after that completion was stored, a listing that omits the run stored the work "start" and the
+// bot stopped again. The stalled end that the same pass then judges from its earlier read is
+// refused, as the store holds that lost work, and the bot goes on from it. The next push is an
+// outside cancel's.
 func TestMergeBotStagingResumesAnOutsideCancelAfterAStoredCause(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -65,13 +67,13 @@ func TestMergeBotStagingResumesAnOutsideCancelAfterAStoredCause(t *testing.T) {
 		t.Fatalf("the bot did not stop after it stored the run's cause: hit=%t causes=%d %+v", verdict.hit, runCauses(t, r), s)
 	}
 	r.g.noRuns = true
-	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes'`); err != nil {
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '42 minutes', completed_at=now()-interval '32 minutes', build_read_at=null`); err != nil {
 		t.Fatal(err)
 	}
 	cancels := &stagingStop{at: "after_observe_cancels"}
 	r.b.Stagings = &stoppingStagingStore{StagingStore: r.s, stop: cancels}
 	r.step(t)
-	if s := r.first(t); !cancels.hit || len(s.Pushes) != 1 || s.Cancels["start"] != 1 || len(s.Cancels) != 1 {
+	if s := r.first(t); !cancels.hit || s.Verdict != "" || s.Cancels["start"] != 1 || len(s.Cancels) != 1 {
 		t.Fatalf("the bot did not stop after it stored the lost run: hit=%t %+v", cancels.hit, s)
 	}
 	r.step(t)
@@ -136,9 +138,9 @@ type cancelsCounted struct {
 	calls int
 }
 
-func (s *cancelsCounted) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+func (s *cancelsCounted) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, unlisted bool) (map[string]int, bool, error) {
 	s.calls++
-	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
+	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason, unlisted)
 }
 
 // A confirmed timeout stored with a cancelled run's end is a result: a listing that no longer shows
@@ -169,14 +171,14 @@ type timeoutStoredFirst struct {
 	stored bool
 }
 
-func (s *timeoutStoredFirst) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+func (s *timeoutStoredFirst) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, unlisted bool) (map[string]int, bool, error) {
 	if !s.stored {
 		s.stored = true
 		if ok, err := s.StagingStore.RecordStagingTimeout(ctx, repo, id, n, run, []string{"slow test"}); err != nil || !ok {
 			return nil, false, fmt.Errorf("the other pod's timeout was not stored: %t, %v", ok, err)
 		}
 	}
-	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
+	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason, unlisted)
 }
 
 // A confirmed timeout that another pod stored is a result for a pod that read the push before that
@@ -223,7 +225,7 @@ func (s *lostWorkStoredFirst) storeFirst(ctx context.Context, repo string, id uu
 		return nil
 	}
 	s.stored = true
-	if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, []string{"start"}, nil, mergebot.PushOutsideCancel); err != nil || !ok {
+	if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, []string{"start"}, nil, mergebot.PushOutsideCancel, false); err != nil || !ok {
 		return fmt.Errorf("the other pod's lost work was not stored: %t, %v", ok, err)
 	}
 	return nil
@@ -305,7 +307,7 @@ func TestMergeBotStagingResumesARecoveryBesideAnEarlierBuildsLostWork(t *testing
 	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
 		t.Fatalf("the first push's run was not bound: %+v", s)
 	}
-	if _, ok, err := r.s.ObserveCancels(t.Context(), stagingRepo, s.ID, 1, 100, []string{"workflow (cancelled)"}, []int{}, mergebot.PushOutsideCancel); err != nil || !ok {
+	if _, ok, err := r.s.ObserveCancels(t.Context(), stagingRepo, s.ID, 1, 100, []string{"workflow (cancelled)"}, []int{}, mergebot.PushOutsideCancel, false); err != nil || !ok {
 		t.Fatalf("this release's recovery = %t, %v", ok, err)
 	}
 	if _, err := r.p.Exec(t.Context(), earlierBuildLostWork, stagingRepo, s.ID, 1, 100, []string{"start"}); err != nil {
@@ -440,19 +442,20 @@ type recoveryStoredFirst struct {
 	stored bool
 }
 
-func (s *recoveryStoredFirst) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+func (s *recoveryStoredFirst) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, unlisted bool) (map[string]int, bool, error) {
 	if !s.stored {
 		s.stored = true
-		if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, s.works, nil, s.reason); err != nil || !ok {
+		if _, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, s.works, nil, s.reason, false); err != nil || !ok {
 			return nil, false, fmt.Errorf("the other pod's recovery was not stored: %t, %v", ok, err)
 		}
 	}
-	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
+	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason, unlisted)
 }
 
 // One push has one recovery: here another pod stored its run's failed tests to run again and
 // stopped, and the bot, which read the push before that store, sees a listing without the run
-// past the grace. The bot goes on with the stored recovery and stores no lost run.
+// past the grace, 32 minutes after the run's last good read. The bot goes on with the stored
+// recovery and stores no lost run.
 func TestMergeBotStagingKeepsAPushsFirstRecovery(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -463,7 +466,7 @@ func TestMergeBotStagingKeepsAPushsFirstRecovery(t *testing.T) {
 		t.Fatalf("the first push's run was not bound: %+v", s)
 	}
 	r.g.noRuns = true
-	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes'`); err != nil {
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '32 minutes', build_read_at=now()-interval '32 minutes'`); err != nil {
 		t.Fatal(err)
 	}
 	other := &recoveryStoredFirst{StagingStore: r.s, works: []string{"test-arm64 (1)"}, reason: mergebot.PushRunsAgain}
