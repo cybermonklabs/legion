@@ -49,7 +49,9 @@ func (w *workflowRuntime) taskClaimCustody(c supervise.Claim, state supervise.Cl
 }
 
 func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Claim) {
-	w.wakeTaskClaimStart(ctx, c, func() {})
+	if c.Issue != "" {
+		w.wakeTaskClaimStart(ctx, c, func() {})
+	}
 }
 
 func (w *workflowRuntime) wakeTaskClaimStart(ctx context.Context, c supervise.Claim, passed func()) {

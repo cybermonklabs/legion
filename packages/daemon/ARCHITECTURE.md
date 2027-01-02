@@ -874,8 +874,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - An agent that takes its tasks by command gets one message for each launch, and the daemon repeats none on a timer (`taskwayNotices`).
   The idempotency key names the issue, the attempt and the launch, and Envoy gives a message whose key it knows to nobody a second time.
   The daemon publishes the same message again, with the same key, when the publish failed, when the daemon starts, and when a pause of the project ends.
-  It can know the session of a launch before the agent registers it, and Envoy then refuses the message and keeps nothing of it.
-  A refused message goes out again when the session registers, and every 30 seconds until Envoy takes it.
+  An agent registers its session with the daemon some seconds before it registers with Envoy.
+  Envoy refuses a message from before its own registration and keeps nothing of it.
+  A refused message goes out again when the session registers with the daemon.
+  The daemon then tries six times, 5 seconds apart, and after that every 30 seconds until Envoy takes the message.
   Each message that Envoy takes has a line in the daemon's log, with the session, the launch and the cause.
   It sends nothing to an agent that has read its task, which Dispatch says.
   It also sends nothing to an agent whose claim is in a tree that its issue has left, because the move ends that agent.

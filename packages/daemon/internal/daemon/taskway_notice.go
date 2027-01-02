@@ -27,7 +27,11 @@ const (
 	// taskNoticeRetry is the wait before the daemon tries a notice again that could not go out.
 	taskNoticeRetry = 30 * time.Second
 	taskNoticePace  = 5 * time.Second
+	// taskNoticeSoon is how many refused tries the next one follows after taskNoticePace. An agent registers with the
+	// daemon some seconds before it registers with Envoy, and Envoy refuses a message to it in between.
+	taskNoticeSoon  = 6
 	causeRegistered = "the session registered"
+	causeFailed     = "the send before it failed"
 )
 
 // taskWaitingNotice is the payload of the message that tells an agent a task waits for it. The text
@@ -54,7 +58,9 @@ type taskNoticeState struct {
 	taken bool
 	// registered says that the session registered while the last try was out.
 	registered bool
-	read       bool
+	// refused counts the tries that Envoy refused since the session registered with the daemon.
+	refused int
+	read    bool
 
 	launcherTold bool
 	launcherAt   time.Time
@@ -141,6 +147,7 @@ func (n *taskwayNotices) registered(token claim.Token) {
 			held.launcherTold, held.launcherAt = false, time.Time{}
 			return false
 		}
+		held.refused = 0
 		if held.sent {
 			// The try is out. Only its refusal makes the notice due again (sendOne).
 			held.registered = true
@@ -273,10 +280,10 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	for _, row := range ready {
 		if waits || err != nil {
 			n.askLater(token, row.TaskLaunch)
-		} else if sendErr := n.sendOne(ctx, token, row); sendErr != nil {
-			sendErrors = errors.Join(sendErrors, sendErr)
-		} else {
+		} else if taken, sendErr := n.sendOne(ctx, token, row); taken {
 			n.tellLauncher(ctx, token, run, row)
+		} else {
+			sendErrors = errors.Join(sendErrors, sendErr)
 		}
 	}
 	return sendErrors
@@ -360,14 +367,15 @@ func (n *taskwayNotices) askLater(token claim.Token, launch claim.TaskLaunch) {
 	}
 }
 
-func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row store.SavedTaskLaunch) error {
+// sendOne says whether Envoy took the notice. A refusal that the next try follows soon is no error.
+func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row store.SavedTaskLaunch) (bool, error) {
 	if n.send == nil {
-		return fmt.Errorf("the daemon cannot tell %s of its task without a session sender", row.Session)
+		return false, fmt.Errorf("the daemon cannot tell %s of its task without a session sender", row.Session)
 	}
 	payload, err := json.Marshal(taskWaitingNotice{Kind: "task-waiting", Issue: row.Issue, Task: row.Task,
 		Attempt: row.Attempt, Launch: row.Launch})
 	if err != nil {
-		return err
+		return false, err
 	}
 	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRun `dispatch task start` when you are ready: it starts the task and prints its text.",
 		row.Issue, row.Task, row.Attempt, row.Launch)
@@ -377,7 +385,7 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	state, ok := n.told[token][row.TaskLaunch]
 	if !ok {
 		n.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	// This is set before the send, so a report or the end of a pause that comes while the send is out stands.
 	state.sent, state.taken, state.registered, state.triedAt = true, false, false, n.now()
@@ -392,16 +400,29 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	defer n.mu.Unlock()
 	state.taken = err == nil
 	if err != nil {
-		if state.sent && state.registered {
+		soon := errors.Is(err, notify.ErrRefused) && state.refused < taskNoticeSoon
+		switch {
+		case !state.sent:
+		case state.registered:
 			n.dueAgain(state, causeRegistered)
-		} else if state.sent {
-			state.sent, state.nextAt, state.cause = false, n.now().Add(taskNoticeRetry), "the send before it failed"
+		case soon:
+			state.refused++
+			n.dueAgain(state, causeFailed)
+		default:
+			state.sent, state.nextAt, state.cause = false, n.now().Add(taskNoticeRetry), causeFailed
 		}
-		return err
+		if !soon {
+			return false, err
+		}
+		if n.log != nil {
+			n.log.Info("taskway: Envoy did not take the message that a task waits; it goes out again soon", "claim", token,
+				"session", row.Session, "issue", row.Issue, "attempt", row.Attempt, "launch", row.Launch, "error", err)
+		}
+		return false, nil
 	}
 	if n.log != nil {
 		n.log.Info("taskway: told an agent that its task waits", "claim", token, "session", row.Session, "issue", row.Issue,
 			"attempt", row.Attempt, "launch", row.Launch, "cause", cause)
 	}
-	return nil
+	return true, nil
 }
