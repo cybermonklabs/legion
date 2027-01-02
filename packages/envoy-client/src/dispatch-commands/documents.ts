@@ -179,6 +179,9 @@ function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string
   return `${count} the guard did not name: ${blocks.map((block) => `${block.id} (token ${block.token})`).join(", ")}`;
 }
 
+const NO_TOKEN_RETURNED =
+  "This edit did not carry the document's token, so read the document again before an edit that needs one.";
+
 export async function docEditCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, linkBase, documentOwner, resolveDocument } = context;
   const given = optionalNumber(args, "delete_count");
@@ -264,7 +267,10 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       : [
           `Block guard: this edit rewrote in place ${guardedBlockList(unguarded, "typed block")}; compare ${unguarded.length === 1 ? "its token with the one" : "their tokens with the ones"} you read.`,
         ];
-  const tokenTrailer = documentTrailer(edited.token, deleteCount);
+  const tokenTrailer = [
+    ...documentTrailer(edited.token, deleteCount),
+    ...(edited.token === undefined ? [NO_TOKEN_RETURNED] : []),
+  ];
   return withWriteRecipients(
     {
       text: [
@@ -738,7 +744,7 @@ async function fileCapRefusal(
   }
   try {
     const { file_bytes: cap, file_too_large: words } = await client().limits();
-    if (typeof cap !== "number" || typeof words !== "string" || stats.size <= cap) return undefined;
+    if (stats.size <= cap) return undefined;
     return new DispatchServiceError("CAP_EXCEEDED", 413, words);
   } catch {
     return undefined;

@@ -29,11 +29,7 @@ func (point InterruptPoint) Keep(ctx context.Context, s *Server, stop InterruptR
 	if err != nil || !keyed {
 		return err
 	}
-	tag, err := s.Deps.Store.Pool.Exec(ctx, `
-		update request_keys set recovery = $4
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null
-		  and (recovery is null or recovery ? '`+PointOutside+`')
-	`, args...)
+	tag, err := s.Deps.Store.Pool.Exec(ctx, requestKeyRecoveryUpdate+`(`+RecoveryPointAbsent+` or recovery ? '`+PointOutside+`')`, args...)
 	if err != nil {
 		return fmt.Errorf("keep the withdrawals of a stop: %w", err)
 	}

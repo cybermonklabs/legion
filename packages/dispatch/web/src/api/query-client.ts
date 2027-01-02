@@ -25,7 +25,6 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { keepAskRefusals } from "./ask-refusals";
 import {
   ApiError,
   isEventHeadUnavailable,
@@ -36,6 +35,7 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
+import { keepItemRefusals } from "./item-refusals";
 import { owedIndexWait } from "./owed-index";
 import {
   backgroundRead,
@@ -226,7 +226,7 @@ export class DispatchQueryClient extends QueryClient {
 
   constructor(config?: QueryClientConfig) {
     super(config);
-    keepAskRefusals(this);
+    keepItemRefusals(this);
     const cache = this.getQueryCache();
     const onFocus = cache.onFocus.bind(cache);
     const onOnline = cache.onOnline.bind(cache);
@@ -601,6 +601,7 @@ export function onRemoveReaderReads(remove: (client: QueryClient) => void): void
 
 export function removeReaderReads(client: QueryClient): void {
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+  keepItemRefusals(client).forget();
   for (const remove of readerReadRemovers) remove(client);
 }
 

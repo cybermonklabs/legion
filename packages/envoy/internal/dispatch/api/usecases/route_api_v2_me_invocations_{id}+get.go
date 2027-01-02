@@ -12,7 +12,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:               core.SightOwnForAPI,
+		Sight: core.SightOwnForAPI, FullMembersOnly: true,
 		Read:                core.ReadNoHistory,
 		CallerIntrospection: true,
 		Description: "The caller's own named invocation {id}, scoped to its key owner (requestKeyLogin): " +

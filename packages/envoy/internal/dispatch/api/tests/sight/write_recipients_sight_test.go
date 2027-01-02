@@ -245,9 +245,22 @@ func TestAWriteNamesEachRecipientOnlyToWhoSeesIt(t *testing.T) {
 	apitest.SeedExec(t, w.Rig.Database, "the agent in sight is the limited member's own and used a login that names the project", `
 		insert into agent_sessions (id, target_project_keys, person) values ($1, array[$2::text], $3)
 		on conflict (id) do update set target_project_keys = excluded.target_project_keys, person = excluded.person`, agentOfSeen, apitest.SightSeen, apitest.SightRestricted)
-	got := recipientsOf(t, w.commented(t, apitest.SightRestricted, "role:"+roleHeld, uuid.NewString()))
-	if want := []model.WriteRecipient{role(roleHeld, "will_keep", nil), seen}; got.Known || !reflect.DeepEqual(got.Items, want) {
-		t.Errorf("a comment of a limited member, where their own agent's login names the project, names %s, want known false and %s", asJSON(t, got), asJSON(t, want))
+	for _, step := range []struct {
+		name   string
+		signIn bool
+		want   []model.WriteRecipient
+	}{
+		{"where only their token named the agent", false, []model.WriteRecipient{role(roleHeld, "will_keep", nil)}},
+		{"where they signed in to the agent", true, []model.WriteRecipient{role(roleHeld, "will_keep", nil), seen}},
+	} {
+		if step.signIn {
+			if _, err := access.TieSession(t.Context(), w.Rig.Database.Pool, agentOfSeen, apitest.SightRestricted, access.ProofHeld); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := recipientsOf(t, w.commented(t, apitest.SightRestricted, "role:"+roleHeld, uuid.NewString())); got.Known || !reflect.DeepEqual(got.Items, step.want) {
+			t.Errorf("a comment of a limited member, %s, names %s, want known false and %s", step.name, asJSON(t, got), asJSON(t, step.want))
+		}
 	}
 }
 

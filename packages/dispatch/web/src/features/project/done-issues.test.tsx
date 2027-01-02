@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, setSystemTime } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { answerBoardReads } from "../../__tests__/board-reads";
 import {
@@ -25,12 +25,11 @@ import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refres
 import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type { DispatchEvent } from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { openIssueStatuses } from "../../lib/issue-status";
 import { listed } from "../refs/agent-name-fixture";
 import { AgentRegistryPoller } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { openIssueStatuses } from "./board-model";
 import { ProjectPage } from "./ProjectPage";
 
 const VIEW_PREFERENCE = userPreferenceStorageKey("alice", "project.issue-view");
