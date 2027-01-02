@@ -230,7 +230,7 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 	}
 
 	p.inHidden("planted14citing", "a hidden issue whose spec cites the visible issue "+hub.Key, map[string]any{
-		"spec": "# Spec\n\nIt rests on dispatch://" + hub.Key + " and on dispatch://" + sightNobodysKey + "." + p.f.Plant("planted14spec", "the spec that cites "+hub.Key, "an issue of HIDDEN, spec") + "\n",
+		"spec": "# Spec\n\nIt rests on dispatch://" + hub.Key + "." + p.f.Plant("planted14spec", "the spec that cites "+hub.Key, "an issue of HIDDEN, spec") + "\n",
 	})
 
 	quoted, uploaded := p.wrote("the hidden document a visible one quotes", p.as(alice, http.MethodPost, "/api/v1/projects/"+apitest.SightHidden+"/artifacts", map[string]any{

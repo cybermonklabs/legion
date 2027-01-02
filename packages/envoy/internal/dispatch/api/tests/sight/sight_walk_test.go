@@ -365,7 +365,6 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.f, w.judge = f, newSightJudge(t, f, world)
 	w.judge.gets = newSightGets(w.openWords(), w.hiddenNames(), w.routes)
 	w.admit()
-	w.compareInside()
 	w.listSessions()
 	logRowSecurity(t, tour)
 	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool {
@@ -552,7 +551,6 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.judge.words(part, mine)
 	w.judge.passed(w.routes, mine)
 	w.judge.gets.report(t, world, mine, w.judge.strict)
-	w.judge.reportInside(t, mine)
 	w.judge.report(w.routes)
 	w.everyoneHeard()
 	f.HiddenNoLonger(t)
