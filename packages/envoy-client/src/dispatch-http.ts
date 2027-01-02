@@ -2055,7 +2055,9 @@ export class DispatchClient {
 
   async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
     const issues = await this.listAllIssues({ project, status });
-    if (issues.length === 0) await this.#refuseUnknownProject(project);
+    if (issues.length === 0 && !(await this.listProjects()).some(({ key }) => key === project)) {
+      throw new DispatchServiceError("PROJECT_NOT_FOUND", 404, "project not found");
+    }
     return issues;
   }
 
