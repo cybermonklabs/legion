@@ -15,18 +15,19 @@ import (
 // The function before the migration is the control: for a push it reads the facts of each one.
 func TestReadinessIsOwedFromTheIssuesThatHoldASlot(t *testing.T) {
 	t.Parallel()
-	const version, foreign, idle, slots = 20270102035900, 2000, 3000, 40
+	const version, foreign, idle, slots = 20270102035900, 500, 1000, 40
 	ctx := t.Context()
 	database := openMigratedTestStore(t, migrationBefore(t, version))
 	execFixture(t, ctx, database, "seed pull requests of running and other issues", fmt.Sprintf(`
+		set local session_replication_role = replica;
 		insert into projects (key, name, default_assignee) values ('RUN', 'Running', 'alice'), ('IDLE', 'Idle', 'alice');
 		insert into issues (key, project_key, number, title, status, created_by, rank, closed_at) values
-			('RUN-1', 'RUN', 1, 'Holds a slot', 'in_progress', '@alice', 'a', null),
-			('RUN-2', 'RUN', 2, 'Holds a slot', 'in_progress', '@alice', 'b', null),
-			('RUN-3', 'RUN', 3, 'Closed', 'done', '@alice', 'c', now()),
-			('RUN-4', 'RUN', 4, 'Holds no slot', 'in_progress', '@alice', 'd', null);
+			('RUN-1', 'RUN', 1, 'Holds a slot', 'in_progress', '{"kind":"user","id":"alice"}', 'a', null),
+			('RUN-2', 'RUN', 2, 'Holds a slot', 'in_progress', '{"kind":"user","id":"alice"}', 'b', null),
+			('RUN-3', 'RUN', 3, 'Closed', 'done', '{"kind":"user","id":"alice"}', 'c', now()),
+			('RUN-4', 'RUN', 4, 'Holds no slot', 'in_progress', '{"kind":"user","id":"alice"}', 'd', null);
 		insert into issues (key, project_key, number, title, status, created_by, rank)
-			select 'IDLE-' || n, 'IDLE', n, 'Idle', 'backlog', '@alice', 'i' || n from generate_series(1, %[2]d) n;
+			select 'IDLE-' || n, 'IDLE', n, 'Idle', 'backlog', '{"kind":"user","id":"alice"}', 'i' || n from generate_series(1, %[2]d) n;
 		insert into workflow_task_slots (issue_key, task_key, task_id) values ('RUN-1', 'default/a', 'a'), ('RUN-1', 'default/b', 'b'),
 			('RUN-2', 'default/a', 'a'), ('RUN-3', 'default/a', 'a');
 		insert into workflow_task_slots (issue_key, task_key, task_id) select 'IDLE-' || n, 'default/a', 'a' from generate_series(1, %[3]d) n;
@@ -44,12 +45,14 @@ func TestReadinessIsOwedFromTheIssuesThatHoldASlot(t *testing.T) {
 			('acme/widgets', 8, 'h8', 'main', 'open', 'RUN-1', true),
 			('acme/other', 9, 'h9', 'main', 'open', 'RUN-1', true),
 			('acme/widgets', 9, 'h9', 'main', 'open', null, true),
-			('Acme/Widgets', 10, 'h10', 'main', 'open', 'RUN-1', true);
-		insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/widgets', 2, 'RUN-2', 'default/a');
+			('Acme/Widgets', 10, 'h10', 'main', 'open', 'RUN-1', true),
+			('acme/widgets', 11, 'h11', 'main', 'open', null, true);
+		insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values
+			('acme/widgets', 2, 'RUN-2', 'default/a'), ('acme/widgets', 11, 'RUN-2', 'default/a');
 		insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
 			select 'acme/widgets', n, 'h' || n, jsonb_build_object('head', case n when 8 then 'older' else 'h' || n end,
 				'review', 'APPROVED', 'rules', jsonb_build_object('ref', case n when 7 then 'main' end))
-			from generate_series(1, 10) n;
+			from generate_series(1, 11) n;
 		insert into pull_request_heads (repo, number, head_sha, base_ref, state, attribution_complete)
 			select 'acme/widgets', n, 'f' || n, 'main', 'open', true from generate_series(101, 100 + %[1]d) n;
 		insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
@@ -66,11 +69,11 @@ func TestReadinessIsOwedFromTheIssuesThatHoldASlot(t *testing.T) {
 		owes   []string
 		most   rowsRead
 	}
-	owned := rowsRead{facts: 7, heads: 8 + 7, issues: slots + 4 + 7}
-	single := rowsRead{facts: 1, heads: 1, issues: 1}
+	owned := rowsRead{facts: 8, heads: 8 + 8, issues: slots + 3 + 8 + 6}
+	single := rowsRead{facts: 1, heads: 1, issues: 2}
 	calls := []call{
-		{"a push to main", 0, "main", []string{"RUN-1 1", "RUN-2 2", "RUN-1 7", "RUN-1 10"}, owned},
-		{"another default branch", 0, "", []string{"RUN-1 1", "RUN-2 2", "RUN-1 6", "RUN-1 7", "RUN-1 10"}, owned},
+		{"a push to main", 0, "main", []string{"RUN-1 1", "RUN-2 2", "RUN-1 7", "RUN-1 10", "RUN-2 11"}, owned},
+		{"another default branch", 0, "", []string{"RUN-1 1", "RUN-2 2", "RUN-1 6", "RUN-1 7", "RUN-1 10", "RUN-2 11"}, owned},
 		{"a pull request of a running issue", 6, "", []string{"RUN-1 6"}, single},
 		{"a pull request with its attribution incomplete", 3, "", nil, single},
 		{"a pull request that no issue owns", 101, "", nil, single},

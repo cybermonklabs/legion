@@ -8,9 +8,9 @@
 -- one whose head names it. The joins after it still decide which issue owns the pull request, so the
 -- function owes the same rows as before. For one pull request, owned is that number alone.
 --
--- Each OFFSET 0 makes the planner look a row up by its key, once for each running issue or owned
--- pull request. Without them it can read the facts of the whole repository or every open issue, or
--- repeat all the joins once for each issue that holds a slot. owner stands alone, because the row
+-- Each OFFSET 0 makes the planner look a row up by its key, once for each issue with a slot or each
+-- owned pull request. Without them it can read the facts of the whole repository or every open issue,
+-- or repeat all the joins once for each issue with a slot. owner stands alone, because the row
 -- policies of issues keep a comparison with a coalesce from using the index of its key.
 --
 -- The release before calls the function with the same arguments and reads the same rows, so the way
@@ -18,9 +18,13 @@
 create or replace function public.owe_workflow_task_readiness(p_repo text, p_number integer, p_base text) returns void
 language sql as $fn$
     with running as materialized (
-        select distinct s.issue_key from workflow_task_slots s
-        join issues i on i.key = s.issue_key
-        where p_number = 0 and i.closed_at is null
+        select holder.issue_key from (
+            select distinct issue_key from workflow_task_slots where p_number = 0
+        ) holder
+        cross join lateral (
+            select from issues where key = holder.issue_key and closed_at is null
+            offset 0
+        ) still_open
     ), owned as materialized (
         select p_number as number where p_number <> 0
         union
