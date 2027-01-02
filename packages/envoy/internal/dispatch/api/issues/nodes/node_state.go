@@ -290,7 +290,7 @@ func (s *Server) writeNodeStateFrom(w http.ResponseWriter, r *http.Request, acto
 				return err
 			}
 			return core.Errorf(apicode.NodeStateNotWritable,
-				"the %s %s is %s and takes no %s: the store holds no node of it, and no command writes one",
+				"the %s %s is %s and takes no %s: the store holds no node of it",
 				target.kind, target.address, graphstore.StateLive, asked)
 		},
 	})

@@ -1,8 +1,11 @@
 package graphcensus
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -17,14 +20,15 @@ const commentBatch = 200
 const zeroUUID = "00000000-0000-0000-0000-000000000000"
 
 func writeCommentRows(ctx context.Context, database *store.Store, batches int) (written int64, more bool, err error) {
+	var failed error
 	after := zeroUUID
-	for wrote := 0; batches <= 0 || wrote < batches; {
+	for tried := 0; batches <= 0 || tried < batches; {
 		ids, causes, refused, err := readCommentRows(ctx, database, after)
 		if err != nil {
-			return written, false, err
+			return written, false, errors.Join(failed, err)
 		}
 		if len(ids) == 0 {
-			return written, false, nil
+			return written, false, failed
 		}
 		after = ids[len(ids)-1]
 		writable := make([]string, 0, len(ids))
@@ -35,21 +39,24 @@ func writeCommentRows(ctx context.Context, database *store.Store, batches int) (
 			}
 		}
 		if len(writable) > 0 {
-			rows, err := writeCommentBatch(ctx, database, writable, writableCauses)
-			written += rows
+			rows, unwritable, err := writeCommentBatch(ctx, database, writable, writableCauses)
+			written, failed = written+rows, cmp.Or(failed, unwritable)
 			if err != nil {
-				return written, false, err
+				return written, false, errors.Join(failed, err)
 			}
-			if rows > 0 {
-				wrote++
+			if rows > 0 || unwritable != nil {
+				tried++
 			}
 		}
 		if len(ids) < commentBatch {
-			return written, false, nil
+			return written, false, failed
 		}
 	}
+	if written == 0 {
+		return 0, false, failed
+	}
 	more, err = writableCommentLeft(ctx, database, after)
-	return written, more, err
+	return written, more, errors.Join(failed, err)
 }
 
 func writableCommentLeft(ctx context.Context, database *store.Store, after string) (bool, error) {
@@ -81,11 +88,9 @@ func readCommentRows(ctx context.Context, database *store.Store, after string) (
 		if err := rows.Scan(append([]any{&id, &cause}, scope.Targets()...)...); err != nil {
 			return nil, nil, nil, fmt.Errorf("read a comment naming no node: %w", err)
 		}
-		_, parties, err := scope.Scope()
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read the scope of comment %s: %w", id, err)
-		}
-		ids, causes, refused = append(ids, id), append(causes, cause), append(refused, partiesRefused(parties))
+		// A scope that cannot be read is left to the write, which fails for that comment alone.
+		_, parties, scopeErr := scope.Scope()
+		ids, causes, refused = append(ids, id), append(causes, cause), append(refused, scopeErr == nil && partiesRefused(parties))
 	}
 	return ids, causes, refused, rows.Err()
 }
@@ -113,15 +118,18 @@ var CommentRowsStatement = `
 	`
 
 // writeCommentBatch waits for a busy issue with no connection, and a part of the batch that has its
-// locks is written without the rest.
-func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64) (written int64, err error) {
-	for len(ids) > 0 {
+// locks is written without the rest. A part that one comment can have failed (isCommentFault) is halved
+// until that comment stands alone, so that it holds back no other. unwritable is the first such
+// comment's error, and err any other failure, which ends the pass.
+func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64) (written int64, unwritable, err error) {
+	for size := len(ids); len(ids) > 0; {
 		var part int
 		var comments int64
-		if err := database.Pool.InBackground(ctx, store.BackgroundStep{
+		var oneCanHaveFailed bool
+		err := database.Pool.InBackground(ctx, store.BackgroundStep{
 			Name: "comment-nodes", Subject: "comments", Hold: -1, OutsidePlaces: true,
 			Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
-				part = len(ids)
+				part = min(size, len(ids))
 				if most > 0 {
 					part = min(most, part)
 				}
@@ -129,22 +137,44 @@ func writeCommentBatch(ctx context.Context, database *store.Store, ids []string,
 			},
 			Work: func(ctx context.Context, tx pgx.Tx) error {
 				write, err := refs.CommentsNamingNoNode(ctx, tx, ids[:part], causes[:part])
-				if err != nil || write.Comments() == 0 {
-					return err
+				if err == nil && write.Comments() > 0 {
+					comments = int64(write.Comments())
+					err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+						write.Queue(b)
+						return nil
+					})
 				}
-				comments = int64(write.Comments())
-				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-					write.Queue(b)
-					return nil
-				})
+				oneCanHaveFailed = err != nil && ctx.Err() == nil && isCommentFault(tx, err)
+				return err
 			},
-		}); err != nil {
-			return written, fmt.Errorf("write the nodes of a comment batch: %w", err)
+		})
+		switch {
+		case err == nil:
+			written += comments
+			ids, causes = ids[part:], causes[part:]
+			size = min(2*size, len(ids))
+		case !oneCanHaveFailed:
+			return written, unwritable, fmt.Errorf("write the nodes of a comment batch: %w", err)
+		case part > 1:
+			size = part / 2
+		default:
+			slog.Error("dispatch: the comment pass could not give a comment its node", "id", ids[0], "error", err)
+			unwritable = cmp.Or(unwritable, fmt.Errorf("give comment %s its node: %w", ids[0], err))
+			ids, causes = ids[1:], causes[1:]
 		}
-		written += comments
-		ids, causes = ids[part:], causes[part:]
 	}
-	return written, nil
+	return written, unwritable, nil
+}
+
+// isCommentFault reports whether one comment of a batch can have caused err: a fact that the program
+// could not read, or a value that the store refused. A store that is lost, read-only or slow fails every
+// batch alike.
+func isCommentFault(tx pgx.Tx, err error) bool {
+	state := store.ReadSQLState(err)
+	if state.PgError() == nil {
+		return !store.ConnClosed(tx)
+	}
+	return state.DataException() || state.IntegrityConstraintViolation() || state.ProgramLimitExceeded() || state.PLpgSQLError()
 }
 
 func partiesRefused(parties []string) bool {

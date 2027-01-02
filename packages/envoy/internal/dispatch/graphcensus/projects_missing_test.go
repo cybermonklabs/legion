@@ -36,7 +36,7 @@ func TestTheProjectCensusNamesEveryRowWithNoNodeOrProject(t *testing.T) {
 		}
 	}
 	for _, moved := range []string{seeded.issueMessage, seeded.direct, seeded.reply} {
-		if line := "comment " + moved + ": missing" + writerCure; slices.Contains(incomplete, line) {
+		if line := "comment " + moved + ": missing" + tickCure; slices.Contains(incomplete, line) {
 			t.Errorf("ProjectIncomplete answers %v, which names the moved post %s that the comment pass owes its node", incomplete, moved)
 		}
 	}

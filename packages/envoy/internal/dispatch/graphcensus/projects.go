@@ -242,13 +242,17 @@ const (
 	differsCure  = "; no command cures it: compare the row with its node"
 	refusedCure  = "; no command cures it: the row names a party the store refuses, one empty or holding white space"
 	orphanedCure = "; no command cures it: the row is gone and its node does not say so"
+	tickCure     = "; no command cures it: the moved posts' tick of a worker process does"
 )
 
 // ProjectIncomplete names each row whose node lacks the row's project or parties, with its cure: the
 // first limit of them, or every one where limit is nil.
 func ProjectIncomplete(ctx context.Context, q store.Queryer, limit *int) ([]string, error) {
 	rows, err := q.Query(ctx, scopedRowsSQL+classedRows+`
-		select kind, id, class, refused
+		select kind, id, class, refused,
+		       kind = '`+graphstore.KindComment+`' and (class = '`+classMissing+`' or class = '`+classUnscoped+`' and exists (
+		           select 1 from comments c
+		           where c.id = case when classed.kind = '`+graphstore.KindComment+`' then classed.id::uuid end and c.direct_session_id is not null))
 		from classed
 		where class is not null
 		order by kind, id
@@ -259,8 +263,8 @@ func ProjectIncomplete(ctx context.Context, q store.Queryer, limit *int) ([]stri
 	}
 	var incomplete []string
 	var kind, id, class string
-	var refused bool
-	if _, err := pgx.ForEachRow(rows, []any{&kind, &id, &class, &refused}, func() error {
+	var refused, ticked bool
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id, &class, &refused, &ticked}, func() error {
 		line := kind + " " + id + ": " + class
 		switch {
 		case class == classOrphaned:
@@ -269,6 +273,8 @@ func ProjectIncomplete(ctx context.Context, q store.Queryer, limit *int) ([]stri
 			line += differsCure
 		case refused:
 			line += refusedCure
+		case ticked:
+			line += tickCure
 		default:
 			line += writerCure
 		}
