@@ -12,7 +12,7 @@ import (
 // The server reads the version and the served pattern of an operation from its Huma path, so its chain
 // is built from the path that the operation is registered at.
 func TestTheLayerGetsTheOperationAtEachVersionItServes(t *testing.T) {
-	op := boundOperation("/things/{id}")
+	op := boundItem("/things/{id}")
 	chained := map[string]OperationFacts{}
 	mux := compose(t, func(facts OperationFacts) func(http.Handler) http.Handler {
 		return func(next http.Handler) http.Handler {
@@ -21,7 +21,7 @@ func TestTheLayerGetsTheOperationAtEachVersionItServes(t *testing.T) {
 				next.ServeHTTP(w, r)
 			})
 		}
-	}, func(*http.Request) *Request { return &Request{} }, Bind(op, func(context.Context, *boundInput) (*boundOutput, error) {
+	}, func(r *http.Request) *Request { return &Request{PathValue: r.PathValue} }, Bind(op, func(context.Context, *BoundItemInput) (*boundOutput, error) {
 		return &boundOutput{Status: http.StatusOK}, nil
 	}, Hooks{}))
 	for sent, want := range map[string]string{"/api/v1/things/7": "/api/v1/things/{id}", "/api/v2/things/7": "/api/v2/things/{id}"} {
@@ -45,7 +45,7 @@ func TestABindingGivesTheCompositionItsHooksAndWhetherItIsHandled(t *testing.T) 
 		binding Binding
 		handled bool
 	}{
-		{"a typed handler", Bind(typed, func(context.Context, *boundInput) (*boundOutput, error) { return nil, nil }, hooks), true},
+		{"a typed handler", Bind(typed, func(context.Context, *BoundInput) (*boundOutput, error) { return nil, nil }, hooks), true},
 		{"no typed handler", Bind(typed, nil, hooks), false},
 		{"a generated operation's handler", BindHandler(generated, func(http.ResponseWriter, *http.Request) {}, hooks), true},
 		{"no generated operation's handler", BindHandler(generated, nil, hooks), false},
