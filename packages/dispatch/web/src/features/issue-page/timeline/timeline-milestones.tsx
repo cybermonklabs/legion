@@ -6,6 +6,7 @@ import { pageMarkBg, pageTimelineLate } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
 import { actorLabelText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
+import { MilestoneWaitLabels } from "../milestone-wait-labels";
 import { authorText, pageChrome } from "../page-marks";
 import { iso } from "../plan-filter/GanttTimeMarks";
 import { MINUTE } from "../plan-filter/gantt-time";
@@ -99,7 +100,8 @@ function datePieces(item: MilestoneItem, frame: Frame): readonly WordPiece[] {
     estimate === undefined &&
     item.members.length === 0 &&
     item.membersMore === 0 &&
-    item.waitsFor.length === 0 &&
+    item.waitsForIssues.length === 0 &&
+    item.waitsForMilestones.length === 0 &&
     item.waitsMore === 0 &&
     standing.due === undefined
   ) {
@@ -269,11 +271,16 @@ function Details({
           )}
         </span>
       ) : null}
-      {item.waitsFor.length === 0 && item.waitsMore === 0 ? null : (
+      {item.waitsForIssues.length === 0 && item.waitsMore === 0 ? null : (
         <span className="block">
-          {TIMELINE_WORDS.milestone_waits_more(item.waitsFor, item.waitsMore)}
+          {TIMELINE_WORDS.milestone_waits_more(item.waitsForIssues, item.waitsMore)}
         </span>
       )}
+      <MilestoneWaitLabels
+        sameIssue={item.waitsForMilestones}
+        tabbable={tabbable}
+        waits={milestone.waits_for}
+      />
       <StatusLines frame={frame} sign={item.sign} />
       {estimate?.setBy === undefined || estimate.setAt === undefined ? null : (
         <span className="block">

@@ -371,18 +371,13 @@ test("a milestone's opened details name the milestones and issues it waits for, 
     const button = row?.querySelector<HTMLElement>("[data-timeline-milestone-name] button");
     if (button === null || button === undefined) throw new Error("no disclosure button");
     await user.click(button);
-    await waitFor(() =>
-      expect(row?.querySelector("[data-timeline-milestone-details]")?.textContent).toContain(
-        "Waits for First part, OTHER-9 and 2 more."
-      )
-    );
+    const link = await view.findByRole("link", { name: "OTHER-4" });
     expect(row?.textContent).not.toContain("OTHER-4/review");
-    const link = view.getByRole("link", { name: "OTHER-4" });
     expect(link.getAttribute("href")).toBe("/issues/OTHER-4");
-    expect(link.parentElement?.textContent).toBe("Needs OTHER-4: Approve the image");
-    expect(link.parentElement?.parentElement?.textContent).toBe(
-      "Needs OTHER-4: Approve the imageand 1 more"
+    expect(link.closest("[data-milestone-wait-labels]")?.textContent).toBe(
+      "Needs First part · Needs OTHER-4: Approve the image and 1 more"
     );
+    expect(row?.textContent).toContain("Waits for OTHER-9 and 2 more.");
     for (const excluded of ["OTHER-5", "OTHER-6", "OTHER-7", `Needs ${TIMELINE_KEY}`]) {
       expect(row?.textContent).not.toContain(excluded);
     }
@@ -878,7 +873,14 @@ test("a milestone with no tasks whose member issues are all closed is done and s
     milestone({
       due_date: "2026-11-23",
       issue_details: [
-        { closed_at: iso(-30), due_date: null, key: "OTHER-2", status: "done", title: "Build" },
+        {
+          closed_at: iso(-30),
+          due_date: null,
+          key: "OTHER-2",
+          started_at: null,
+          status: "done",
+          title: "Build",
+        },
       ],
       issues: ["OTHER-2"],
       omitted_issues: 0,
@@ -1035,7 +1037,7 @@ test("an opened milestone counts the issues and questions it waits for and its m
     await openMilestone(view, user);
     const details = view.container.querySelector("[data-timeline-milestone-details]");
     expect(details?.textContent).toContain("Waits for 2 issues not shown.");
-    expect(view.getByText("and 2 more", { exact: true }).textContent).toBe("and 2 more");
+    expect(details?.querySelector("[data-milestone-wait-labels]")?.textContent).toBe("and 2 more");
     expect(details?.querySelector("[data-timeline-milestone-asks]")?.textContent).toBe(
       "Questions:2 questions not shown"
     );

@@ -120,7 +120,8 @@ test("a milestone's bar is worked from its first run to now, or to the day it wa
     expected: { from: at(10), to: at(40) },
     worked: undefined,
   });
-  expect(byId.get("members")?.waitsFor).toEqual(["started", "OTHER-9"]);
+  expect(byId.get("members")?.waitsForIssues).toEqual(["OTHER-9"]);
+  expect(byId.get("members")?.waitsForMilestones.map((wait) => wait.name)).toEqual(["started"]);
   expect(byId.get("members")?.waitsMore).toBe(2);
   expect(
     milestoneArrows(items).map((arrow) => [arrow.from, arrow.to, arrow.fromAt, arrow.toAt])
@@ -182,7 +183,11 @@ test("no arrow joins two milestones where the waiting one has started or where t
   expect(milestoneArrows(items).map((arrow) => `${arrow.from} ${arrow.to}`)).toEqual([
     "milestone:E milestone:F",
   ]);
-  expect(Object.fromEntries(items.map((item) => [item.milestone.id, item.waitsFor]))).toEqual({
+  expect(
+    Object.fromEntries(
+      items.map((item) => [item.milestone.id, item.waitsForMilestones.map((wait) => wait.name)])
+    )
+  ).toEqual({
     A: [],
     B: ["A"],
     C: ["D"],
