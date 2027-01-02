@@ -83,7 +83,7 @@ var (
 	notificationLogServersBuild     = HubBuild{Version: "2.15.4", GitCommit: "7018043"}
 	nextNotificationLogServersBuild = HubBuild{Version: "2.15.4", GitCommit: "ef3146f"}
 	mailboxServersBuild             = HubBuild{Version: "2.15.4", GitCommit: "4eafb22"}
-	nextMailboxServersBuild         = HubBuild{Version: "2.15.4", GitCommit: "fc1b3c5"}
+	nextMailboxServersBuild         = HubBuild{Version: "2.15.4", GitCommit: "c9a39b0"}
 )
 
 // hubRule is the hub's rule, set from the first patched build or Minimum on. While it does not

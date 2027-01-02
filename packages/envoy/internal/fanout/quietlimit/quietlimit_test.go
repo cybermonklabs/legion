@@ -47,7 +47,7 @@ func TestTheLimitForQuietCopiesGoesByTheServersBuild(t *testing.T) {
 func TestTheSettingComesIntoForceOnTheMailboxesNextServers(t *testing.T) {
 	t.Parallel()
 	rule := natsversion.CurrentHubRule()
-	if limit, held := InForce(10_000, rule, natsversion.HubBuild{Version: "2.15.4", GitCommit: "fc1b3c5"}); limit != 10_000 || held {
+	if limit, held := InForce(10_000, rule, natsversion.HubBuild{Version: "2.15.4", GitCommit: "c9a39b0"}); limit != 10_000 || held {
 		t.Errorf("the next servers' build gives %d open quiet copies, held back %v, want 10000, false", limit, held)
 	}
 	if limit, held := InForce(10_000, rule, natsversion.HubBuild{Version: "2.15.4", GitCommit: "4eafb22"}); limit != 1 || !held {
