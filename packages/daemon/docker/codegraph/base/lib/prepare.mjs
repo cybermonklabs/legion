@@ -213,13 +213,15 @@ function git(root, args, options = {}) {
 }
 
 // A fetcher of base commits for the checkout at root: fetch(commit) is whether the checkout holds commit, after at most
-// one `git fetch` from origin within the per-fetch bound and what is left of the budget.
+// one `git fetch` from origin within the per-fetch bound and what is left of the budget. A commit that one fetch did not
+// bring is not fetched again in this prepare (isAncestor and tries both ask for it).
 function fetcher(root, env) {
   const timeout = bound(env.CODEGRAPH_BASES_FETCH_TIMEOUT_MS, FETCH_TIMEOUT_MS);
   let left = bound(env.CODEGRAPH_BASES_FETCH_BUDGET_MS, FETCH_BUDGET_MS);
+  const failed = new Set();
   return (commit) => {
     if (hasCommit(root, commit)) return true;
-    if (left <= 0) return false;
+    if (failed.has(commit) || left <= 0) return false;
     const started = Date.now();
     // No pipes: a child of git that outlives a killed fetch then holds none of ours open.
     spawnSync(
@@ -228,7 +230,9 @@ function fetcher(root, env) {
       { stdio: "ignore", timeout: Math.min(timeout, left), killSignal: "SIGKILL" }
     );
     left -= Date.now() - started;
-    return hasCommit(root, commit);
+    if (hasCommit(root, commit)) return true;
+    failed.add(commit);
+    return false;
   };
 }
 
