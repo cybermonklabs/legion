@@ -58,8 +58,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 		t.Run("router", func(t *testing.T) {
+			people := peopleStore(t)
 			for _, overrides := range []map[string]string{{}, {"DISPATCH_TEST_HOOKS": "1"}, {"DISPATCH_TEST_HOOKS": "0"}} {
-				router := routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{})
+				router := routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{People: people})
 				for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
 					request := signedIn(t, httptest.NewRequest(http.MethodPost, hook, nil), "alice")
 					request.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -72,6 +73,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 		t.Run("safe delete switches", func(t *testing.T) {
+			people := peopleStore(t)
 			for _, overrides := range []map[string]string{{}, {"DISPATCH_TEST_HOOKS": "1"}, {"DISPATCH_TEST_HOOKS": "0"}} {
 				boot := resolveWith(t, overrides)
 				if boot.SafeDeleteHooks == nil {
@@ -82,7 +84,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				request.Header.Set("Sec-Fetch-Site", "same-origin")
 				request.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()
-				routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, request)
+				routerFor(t, boot, routes.AppContextOptions{People: people}).ServeHTTP(response, request)
 				if response.Code != http.StatusNoContent {
 					t.Errorf("%v: PUT /api/v1/artifacts/_test/safe-delete answered %d %s, want %d", overrides, response.Code, response.Body.String(), http.StatusNoContent)
 				}

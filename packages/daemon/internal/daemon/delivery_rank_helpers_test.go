@@ -150,6 +150,7 @@ func (d *listingDispatch) DeliveryRank(_ context.Context, project string, return
 }
 
 func (d *pilotDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	d.rankReads.Add(1)
 	return rankFromListing(project, returned, starting, holding, waiting, d.summaries), nil
 }
 

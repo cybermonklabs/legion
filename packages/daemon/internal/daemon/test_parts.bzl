@@ -143,10 +143,13 @@ _MARK_LAUNCH = [
 ]
 
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another (the custom
-# roles tests, one such rig for each of at most three cases, side by side), and two together do not fit one
-# small test's 60 s on a busy runner. In a shard of daemon_test, such a test can start after most of the
-# shard's time is gone. So each has a part of its own.
+# roles and assigned checker tests, one such rig for each of at most three cases, side by side), and two
+# together do not fit one small test's 60 s on a busy runner. In a shard of daemon_test, such a test can
+# start after most of the shard's time is gone. So each has a part of its own.
 _ATTESTATION = {
+    "daemon_assigned_checker_custom_role_test": "TestAssignedCheckerOfACustomRoleKeepsItsLaunchAfterARoleEdit",
+    "daemon_assigned_checker_implementer_role_test": "TestAssignedCheckerOfTheImplementerRoleKeepsItsLaunchAfterARoleEdit",
+    "daemon_assigned_checker_test": "TestAssignedCheckerKeepsItsLaunchAfterARoleEdit",
     "daemon_custom_plan_roles_test": "TestSelectedCustomPlanRolesAttestTheImplementation",
     "daemon_custom_repository_roles_refused_test": "TestSelectedCustomRepositoryRolesThatCannotLaunchAreRefused",
     "daemon_custom_repository_roles_test": "TestSelectedCustomRepositoryRolesAttestTheImplementation",

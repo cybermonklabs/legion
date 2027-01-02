@@ -23,10 +23,11 @@ func conversationFrameOriginsReachTheRouter(t *testing.T) {
 		ancestors string
 		options   []string
 	}
+	people := peopleStore(t)
 	framing := func(boot bootConfig, path string) frame {
 		t.Helper()
 		response := httptest.NewRecorder()
-		routerFor(t, boot, routes.AppContextOptions{WebDistDir: webDist}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil))
+		routerFor(t, boot, routes.AppContextOptions{WebDistDir: webDist, People: people}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil))
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s, want the dashboard page", path, response.Code, response.Body.String())
 		}

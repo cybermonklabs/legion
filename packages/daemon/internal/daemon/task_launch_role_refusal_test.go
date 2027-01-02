@@ -230,27 +230,46 @@ Extend the generated package.
 	}
 }
 
+type assignedCheckerCase struct {
+	name       string
+	attribute  string
+	definition string
+	role       claim.Role
+}
+
 func TestAssignedCheckerKeepsItsLaunchAfterARoleEdit(t *testing.T) {
 	t.Parallel()
-	const model = "test-provider/listed"
+	requireAssignedCheckersKeepTheirLaunch(t, []assignedCheckerCase{
+		{name: "omitted", role: claim.RoleReviewer},
+		{name: "reviewer", attribute: ` role="reviewer"`, role: claim.RoleReviewer},
+	})
+}
+
+func TestAssignedCheckerOfTheImplementerRoleKeepsItsLaunchAfterARoleEdit(t *testing.T) {
+	t.Parallel()
+	requireAssignedCheckersKeepTheirLaunch(t, []assignedCheckerCase{
+		{name: "implementer", attribute: ` role="implementer"`, role: claim.RoleImplementer},
+	})
+}
+
+func TestAssignedCheckerOfACustomRoleKeepsItsLaunchAfterARoleEdit(t *testing.T) {
+	t.Parallel()
+	requireAssignedCheckersKeepTheirLaunch(t, []assignedCheckerCase{
+		{name: "plan-defined-implementation", attribute: ` role="plan-builder"`, role: "plan-builder",
+			definition: ":::plan_role{#plan-builder type=\"implementation\" model=\"" + customRoleListed + "\"}\nGenerate the package.\n:::\n\n"},
+		{name: "repository-implementation", attribute: ` role="package-builder"`, role: "package-builder"},
+	})
+}
+
+func requireAssignedCheckersKeepTheirLaunch(t *testing.T, cases []assignedCheckerCase) {
+	t.Helper()
+	const model = customRoleListed
 	reference := githubtest.GitRepository(t, "example-org", "checker-input", "main")
 	base := reference.Commit(t, "main", map[string]string{
 		repositoryRolePath("package-builder"): "---\ntype: implementation\nmodel: " + model + "\n---\nGenerate the package.\n",
 	}, "Define the package builder in the repository")
 	head := reference.Commit(t, "checking-input", map[string]string{"result.txt": "work to check\n"}, "Build the change")
-	for _, row := range []struct {
-		name       string
-		attribute  string
-		definition string
-		role       claim.Role
-	}{
-		{name: "omitted", role: claim.RoleReviewer},
-		{name: "reviewer", attribute: ` role="reviewer"`, role: claim.RoleReviewer},
-		{name: "implementer", attribute: ` role="implementer"`, role: claim.RoleImplementer},
-		{name: "plan-defined-implementation", attribute: ` role="plan-builder"`, role: "plan-builder",
-			definition: ":::plan_role{#plan-builder type=\"implementation\" model=\"" + model + "\"}\nGenerate the package.\n:::\n\n"},
-		{name: "repository-implementation", attribute: ` role="package-builder"`, role: "package-builder"},
-	} {
+	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const agent = "assigned-checker"
