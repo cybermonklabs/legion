@@ -370,6 +370,15 @@ func reasonsIn(t *testing.T, body []byte) []string {
 				walk(item)
 			}
 		case map[string]any:
+			if tries, grouped := value["attempts"].([]any); grouped {
+				for _, each := range tries {
+					if try, held := each.(map[string]any); held {
+						if agent, names := try["agent"]; names {
+							try["target"], try["session_id"] = value["target"], agent
+						}
+					}
+				}
+			}
 			_, attempt := value["attempt"]
 			_, envelope := value["envelope_id"]
 			if attempt && envelope && (value["state"] != "pending" || value["error"] != nil) {
@@ -670,6 +679,10 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		})
 		r.create("POST /api/v2/agents/{session_id}/comments", people, func(*testing.T) string { return "/api/v2/agents/" + reasonOpenAgent + "/comments" },
 			map[string]any{"body": "And then?", "delivery": "btw"}, r.plantOnMessage, reasonsOnDirectPost)
+		comments := func(*testing.T) string { return "/api/v2/comments" }
+		r.create("POST /api/v2/comments", everyone, comments, map[string]any{"issue": r.SeenWaiting, "body": "A note."}, r.plantOnComment, reasonsOnComment)
+		r.create("POST /api/v2/comments", everyone, comments, map[string]any{"artifact": r.Seen.Document, "body": "A note."}, r.plantOnComment, reasonsOnComment)
+		r.create("POST /api/v2/comments", people, comments, map[string]any{"agent": reasonOpenAgent, "body": "And then?", "delivery": "btw"}, r.plantOnMessage, reasonsOnDirectPost)
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnFailedMentions)

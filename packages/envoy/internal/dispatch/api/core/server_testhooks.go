@@ -51,6 +51,9 @@ type TestHooks struct {
 	ListenerRosterUncached bool
 }
 
+// On is Enabled, for a file of both builds: the production build's TestHooks has no field.
+func (hooks TestHooks) On() bool { return hooks.Enabled }
+
 type serverTestHooks struct {
 	Fanout           *TestHookFanout    `json:"-" dispatch:"private"`
 	SlowWrites       sync.Map           `json:"-" dispatch:"private"`

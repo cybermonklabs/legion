@@ -57,29 +57,37 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if input.Urgency != nil && !conversationkit.ValidMessageUrgency(*input.Urgency) {
-		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
-		return
-	}
-	ctx, known, err := s.MayWriteToAgent(r.Context(), w, session)
+	ctx, direct, err := s.directPostOf(r.Context(), CommentReader{Headers: r.Header, Writer: w}, actor, session, input.Urgency, input.ConnectedOnly)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	r = r.WithContext(ctx)
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r.WithContext(ctx), core.SessionOwner(session), input.Comment(), direct, recovery)
+}
+
+func (s *Server) directPostOf(
+	ctx context.Context, reader CommentReader, actor model.Actor, session string, urgency *string, connectedOnly bool,
+) (context.Context, *conversationkit.DirectPost, error) {
+	if urgency != nil && !conversationkit.ValidMessageUrgency(*urgency) {
+		return ctx, nil, core.Errorf(apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
+	}
+	ctx, known, err := s.MayWriteToAgent(ctx, reader.Writer, session)
+	if err != nil {
+		return ctx, nil, err
+	}
 	if !known {
-		core.WithholdWriteRecipients(r.Context())
+		core.WithholdWriteRecipients(ctx)
 	}
 	direct := &conversationkit.DirectPost{
-		Actor: actor, Session: session, Urgency: input.Urgency, ConnectedOnly: input.ConnectedOnly,
-		LiveView:      core.HasLiveViewMessageSource(r),
-		ReturnPending: !known || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
+		Actor: actor, Session: session, Urgency: urgency, ConnectedOnly: connectedOnly,
+		LiveView:      core.HasLiveViewMessageSource(reader.Headers),
+		ReturnPending: !known || actor.Act == nil && webcaps.HeaderHasCapability(reader.Headers, contracts.WebCapabilitySendAtCommit),
 	}
-	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
+	if claim, ok := ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		direct.SendRequestKey = &claim.Logical
 	}
-	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.SessionOwner(session), input.Comment(), direct, recovery)
+	return ctx, direct, nil
 }
 
 func (s *Server) replayDirectPost(w http.ResponseWriter, r *http.Request, point core.CommentRecovery, stored []byte) {
@@ -100,7 +108,10 @@ func (s *Server) repeatedDirectPost(w http.ResponseWriter, r *http.Request, poin
 	if !ok {
 		return model.Comment{}, false, false
 	}
-	comment, unseen, err := s.directPostAsItsWriterSees(r.Context(), w, who, point.Post(), r.PathValue("session_id"))
+	comment, err := conversationkit.Of(s.Server).FreshComment(r.Context(), s.Deps.Store.Pool, who, point.Post())
+	if err == nil {
+		comment, unseen, err = s.directPostAsItsWriterSees(r.Context(), w, comment, r.PathValue("session_id"))
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Comment{}, false, false
@@ -108,14 +119,11 @@ func (s *Server) repeatedDirectPost(w http.ResponseWriter, r *http.Request, poin
 	if unseen {
 		core.WithholdWriteRecipients(r.Context())
 	}
-	accesslog.NoteDirectMessage(r.Context(), comment.ID, point.LiveView && core.HasLiveViewMessageSource(r))
+	accesslog.NoteDirectMessage(r.Context(), comment.ID, point.LiveView && core.HasLiveViewMessageSource(r.Header))
 	return comment, unseen, true
 }
 
-func (s *Server) directPostAsItsWriterSees(ctx context.Context, w http.ResponseWriter, who model.Actor, id, session string) (comment model.Comment, unseen bool, err error) {
-	if comment, err = conversationkit.Of(s.Server).FreshComment(ctx, s.Deps.Store.Pool, who, id); err != nil {
-		return model.Comment{}, false, err
-	}
+func (s *Server) directPostAsItsWriterSees(ctx context.Context, w http.ResponseWriter, comment model.Comment, session string) (shown model.Comment, unseen bool, err error) {
 	ctx, known, err := s.MayWriteToAgent(ctx, w, session)
 	if err != nil {
 		return model.Comment{}, false, err

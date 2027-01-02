@@ -24,6 +24,7 @@ var filteredSights = map[string]string{
 	"POST /api/v2/agents/{session_id}/messages":       "it sends to the agents that they may write to, and answers for every other id as for one that nobody knows",
 	"GET /api/v2/agents/{session_id}/stream/history":  "the handler asks who may read the agent's conversation, before it asks the agent and again after",
 	"GET /api/v2/ci-verification":                     filteredBefore,
+	"POST /api/v2/comments":                           "it looks the named issue, document, comment or question up before every other rule, and answers for a hidden one as for a missing one; for an agent it answers as POST /api/v2/agents/{session_id}/comments does",
 	"GET /api/v2/design-gate-changes":                 filteredBefore,
 	"GET /api/v2/issues":                              filteredBefore,
 	"GET /api/v2/reference-reads":                     filteredBefore,

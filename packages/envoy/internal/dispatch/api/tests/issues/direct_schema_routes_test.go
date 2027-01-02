@@ -64,6 +64,7 @@ func TestTheDirectSchemaRouteCensusPartsHoldEveryRow(t *testing.T) {
 var directSchemaRoutes = []string{
 	"POST /api/v2/issues/{key}/comments",
 	"POST /api/v2/artifacts/{id}/comments",
+	"POST /api/v2/comments",
 	"PATCH /api/v2/comments/{id}",
 	"PUT /api/v2/comments/{id}/body",
 	"POST /api/v2/comments/{id}/replies",

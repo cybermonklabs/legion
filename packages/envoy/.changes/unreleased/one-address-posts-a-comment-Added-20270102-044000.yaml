@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `POST /api/v2/comments` writes one comment, wherever it goes. Exactly one member of the body says where: `issue`, `artifact` or `agent` for a new comment, and `reply_to` (a comment) or `ask` (a question) for one that answers. None of them, or two of them, is `400 INVALID_INPUT`.
+
+  - `agent` sends a person's text to that agent alone.
+  - `urgency` is taken for each text that is sent to a session or a role.
+  - `attempt` is refused. `POST /api/v2/deliveries/{id}/replies` answers a delivery.
+
+  The answer is `201` with the comment: `state` in place of `resolved`, the `words_revision` that an edit names, and its `deliveries` grouped by receiver. The older addresses that write a comment answer as before.
+time: 2027-01-02T04:40:00Z
+custom:
+  Issue: INFRA-10465

@@ -338,7 +338,7 @@ func (s *Server) storeArtifact(
 				return err
 			}
 		}
-		return documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, destination.Uploaded(target, kind), actor)
+		return documentkit.Of(s.Server).RequirePlanDocumentWrite(r.Context(), tx, destination.Uploaded(target, kind), actor)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

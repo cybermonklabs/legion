@@ -51,7 +51,7 @@ func (s *Server) ResolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 			func(kind string, scope refs.Scope, prefix string) (string, error) {
 				whole, err := s.RequestWholeID(r, kind, scope, prefix, actor, viewer)
 				return whole, s.ambiguousDirectPostRefusal(r.Context(), actor, viewer, err)
-			})
+			}, route.Hooks.ID)
 		switch {
 		case err != nil:
 			s.WriteHandlerError(w, r, err)

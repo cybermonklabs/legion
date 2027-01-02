@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -10,23 +11,51 @@ import (
 )
 
 func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of routing.ProjectPath) bool {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return false
-	}
-	readable, err := s.CallerReadsRow(r, caller, of)
-	if err == nil && !readable {
+	hidden, err := s.callerRowRefusal(r.Context(), r, missing, of)
+	if hidden {
 		if replay, keyed := w.(*ReplayedRefusal); keyed {
 			replay.Hidden = true
 		}
-		err = s.hiddenRowRefusal(r, missing)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	MarkReadCheckPassed(r.Context())
 	return true
+}
+
+func (s *Server) callerRowRefusal(ctx context.Context, path PathValues, missing error, of routing.ProjectPath) (hidden bool, err error) {
+	caller, _, ok := AdmittedCallerIn(ctx)
+	if !ok {
+		return false, ErrNoAdmittedCaller
+	}
+	readable, err := s.CallerReadsRow(ctx, path, caller, of)
+	if err != nil {
+		return false, err
+	}
+	if !readable {
+		return true, hiddenRowRefusal(ctx, missing)
+	}
+	MarkReadCheckPassed(ctx)
+	return false, nil
+}
+
+// RowReadRefusal is why the caller that ctx carries may not read the row id of the kind that of
+// resolves, and nil where it may: missing for a row that it does not see and for an id of no row.
+func (s *Server) RowReadRefusal(ctx context.Context, id string, missing error, of routing.ProjectPath) error {
+	if _, err := s.callerRowRefusal(ctx, StepPath{"id": id}, missing, of); err != nil {
+		return err
+	}
+	if _, err := uuid.Parse(id); err != nil {
+		return missing
+	}
+	return nil
+}
+
+// IssueReadRefusal is RowReadRefusal for the issue with the key.
+func (s *Server) IssueReadRefusal(ctx context.Context, key string) error {
+	_, err := s.callerRowRefusal(ctx, StepPath{"key": key}, IssueNotFoundV2(key), routing.ProjectPathIssue)
+	return err
 }
 
 func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string, missing error, of routing.ProjectPath) bool {
@@ -40,24 +69,24 @@ func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string
 	return true
 }
 
-func (s *Server) CallerReadsRow(r *http.Request, caller model.Actor, of routing.ProjectPath) (bool, error) {
-	viewer, err := s.RequestViewer(RequestWithViewer(r, caller).Context())
+func (s *Server) CallerReadsRow(ctx context.Context, path PathValues, caller model.Actor, of routing.ProjectPath) (bool, error) {
+	viewer, err := s.RequestViewer(WithRequestViewer(ctx, caller))
 	if err != nil {
 		return false, err
 	}
-	found, sees, err := ReadCallerRow(r.Context(), s.Deps.Store.Pool, of, r, viewer)
+	found, sees, err := ReadCallerRow(ctx, s.Deps.Store.Pool, of, path, viewer)
 	return found && sees, err
 }
 
-func (s *Server) hiddenRowRefusal(r *http.Request, missing error) error {
-	covers, err := s.CallerProject(r)
+func hiddenRowRefusal(ctx context.Context, missing error) error {
+	covers, err := CallerProjectIn(ctx)
 	if err != nil {
 		return err
 	}
 	if !covers.Tied() {
 		return missing
 	}
-	delegated, err := DelegatedCaller(r)
+	delegated, err := delegatedCallerIn(ctx)
 	if err != nil {
 		return err
 	}

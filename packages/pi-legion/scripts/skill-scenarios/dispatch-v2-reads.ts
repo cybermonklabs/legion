@@ -90,6 +90,7 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
 };
 
 export const NO_V1_FORM: ReadonlySet<string> = new Set([
+  "/comments",
   "/dashboard-builds",
   "/issues/{key}/collaborators",
   "/issues/{key}/references",

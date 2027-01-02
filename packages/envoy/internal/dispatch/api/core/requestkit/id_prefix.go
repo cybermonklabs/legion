@@ -58,13 +58,22 @@ func ResolveShortIDs(
 	id, blockID string,
 	sees model.Viewer,
 	wholeID core.WholeIDRead,
+	hook func(ctx context.Context, viewer any, path routing.PathValues, hole, prefix string) (string, error),
 ) (*apicode.Refused, error) {
+	wholeIn := func(hole string) core.WholeIDRead {
+		if hook == nil {
+			return wholeID
+		}
+		return func(_ string, _ refs.Scope, prefix string) (string, error) {
+			return hook(ctx, sees, path, hole, prefix)
+		}
+	}
 	if id != "" {
 		scope := refs.Scope{}
 		if entry.WithinIssue {
 			scope.IssueKey = path.PathValue("key")
 		}
-		if missing, err := resolvePathValue(set, "id", entry.Kind, scope, id, wholeID, itemNotFound(entry, id)); err != nil || missing != nil {
+		if missing, err := resolvePathValue(set, "id", entry.Kind, scope, id, wholeIn("id"), itemNotFound(entry, id)); err != nil || missing != nil {
 			return missing, err
 		}
 	}
@@ -75,7 +84,7 @@ func ResolveShortIDs(
 	if err != nil || document == "" {
 		return nil, err
 	}
-	return resolvePathValue(set, "block_id", "block", refs.Scope{Document: document}, blockID, wholeID, prefixNotFound{code: entry.BlockNotFound})
+	return resolvePathValue(set, "block_id", "block", refs.Scope{Document: document}, blockID, wholeIn("block_id"), prefixNotFound{code: entry.BlockNotFound})
 }
 
 func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (readable bool, err error) {
@@ -103,7 +112,7 @@ func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller
 	wholeID := func(kind string, scope refs.Scope, prefix string) (string, error) {
 		return core.WholeID(ctx, q, kind, scope, prefix, caller.Actor, viewer)
 	}
-	missing, err := ResolveShortIDs(ctx, q, *route.IDs, resolved, set, id, blockID, viewer.Projects, wholeID)
+	missing, err := ResolveShortIDs(ctx, q, *route.IDs, resolved, set, id, blockID, viewer.Projects, wholeID, route.Hooks.ID)
 	return missing == nil && err == nil, err
 }
 
@@ -122,16 +131,16 @@ func resolvePathValue(
 	}
 	if whole == "" {
 		if notFound.none {
-			return nil, nil
+			return nil
 		}
 		message := notFound.message
 		if message == "" {
 			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
 		}
-		return &apicode.Refused{Code: notFound.code, Message: message}, nil
+		return &apicode.Refused{Code: notFound.code, Message: message}
 	}
 	set(name, whole)
-	return nil, nil
+	return nil
 }
 
 func itemNotFound(entry routing.IDRoute, prefix string) prefixNotFound {
