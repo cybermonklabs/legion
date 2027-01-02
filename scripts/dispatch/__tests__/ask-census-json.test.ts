@@ -233,7 +233,10 @@ describe("ask census output", () => {
     ];
 
     const answered = await Promise.all(
-      refusals.map(async ([args, refusal]) => ({ refusal, refused: await runCensus(childHome, script, args) }))
+      refusals.map(async ([args, refusal]) => ({
+        refusal,
+        refused: await runCensus(childHome, script, args),
+      }))
     );
     for (const { refusal, refused } of answered) {
       expect(refused.stderr).toContain(refusal);
