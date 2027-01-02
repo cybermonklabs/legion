@@ -171,7 +171,11 @@ func (s *seats) firstLetter(index int) (int, bool) {
 			break
 		}
 	}
-	letters := onlyLetters(nil, p.letters[:first])
+	text := p.letters[:first]
+	if end := strings.IndexAny(text, mayPart); end >= 0 {
+		text = text[:end]
+	}
+	letters := onlyLetters(nil, text)
 	nodes, source := s.twins(letters[:min(len(letters), fewLetters)])
 	at := slices.Index(nodes, s.starts[index])
 	if at < 0 {
@@ -242,13 +246,12 @@ func (s *search) seatOfText(next string, part textparts.Part, from int) (stretch
 	seats := s.seatsOf()
 	for _, index := range seats.beside(part.Stored, s.lineOfText(part.Stored.Start)) {
 		place, ok := s.seatOf(index)
-		if !ok || part.Stored.Start < place.Start || part.Stored.Start > place.End {
+		if !ok || part.Stored.Start < place.Start {
 			continue
 		}
-		if part, ok = s.movedLeft(next, part, max(from, place.Start), place.End); !ok {
-			return stretch{}, false
+		if moved, ok := s.movedLeft(next, part, max(from, place.Start), place.End); ok {
+			return whole(seats.each[index], place, moved)
 		}
-		return whole(seats.each[index], place, part)
 	}
 	return stretch{}, false
 }

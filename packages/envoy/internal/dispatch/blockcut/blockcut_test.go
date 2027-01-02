@@ -55,12 +55,12 @@ func TestAChangeIsCutAtWordsThatStandOnce(t *testing.T) {
 		changes     []string
 		want        string
 	}{
-		{"between words", "One two three. Four **five** six. Seven eight nine.", []string{"five"}, `" Four **five** six. " starts false, ends false, nested false, changes 0 to 1`},
+		{"between words", "One two three. Four **five** six. Seven eight nine.", []string{"five"}, `" **five** " starts false, ends false, nested false, changes 0 to 1`},
 		{"at the start of a paragraph", "One two three. Four **five** six.", []string{"One"}, `"One " starts true, ends false, nested false, changes 0 to 1`},
 		{"at the end of a paragraph", "One two three. Four five six.", []string{"six"}, `" six." starts false, ends true, nested false, changes 0 to 1`},
-		{"words that stand twice", "so it goes on and so it goes on and so it goes *off* and so it goes on and so it goes on", []string{"off"}, `" so it goes *off* and so it goes " starts false, ends false, nested false, changes 0 to 1`},
-		{"beside words that an attribute holds too", "Say aa bb **cc** and then a [link](https://example.com/x \"aa bb cc\")!", []string{"!"}, `" a [link](https://example.com/x \"aa bb cc\")!" starts false, ends true, nested false, changes 0 to 1`},
-		{"at the start of a list item that begins with a mark", "- one plain item\n- **another** item with words in it", []string{"another"}, `"**another** item " starts true, ends false, nested true, changes 0 to 1`},
+		{"words that stand twice", "so it goes on and so it goes on and so it goes *off* and so it goes on and so it goes on", []string{"off"}, `" so it goes *off* and so it goes on and so " starts false, ends false, nested false, changes 0 to 1`},
+		{"beside words that an attribute holds too", "Say aa bb **cc** and then a [link](https://example.com/x \"aa bb cc\")!", []string{"!"}, `" [link](https://example.com/x \"aa bb cc\")!" starts false, ends true, nested false, changes 0 to 1`},
+		{"at the start of a list item that begins with a mark", "- one plain item\n- **another** item with words in it", []string{"another"}, `"**another** " starts true, ends false, nested true, changes 0 to 1`},
 		{"two changes far apart", "Alpha beta gamma. Delta epsilon zeta. Eta theta iota. Kappa lambda mu.", []string{"beta", "theta"}, "\" beta \" starts false, ends false, nested false, changes 0 to 1\n\" theta \" starts false, ends false, nested false, changes 1 to 2"},
 		{"two changes side by side", "Alpha beta gamma delta epsilon zeta.", []string{"gamma", "delta"}, `" gamma delta " starts false, ends false, nested false, changes 0 to 2`},
 		{"in a list item", "- one plain item\n- another item with words in it\n- the last item", []string{"with"}, `" with " starts false, ends false, nested true, changes 0 to 1`},
@@ -68,10 +68,10 @@ func TestAChangeIsCutAtWordsThatStandOnce(t *testing.T) {
 		{"the sign of a list item", "- one plain item\n- another item with words in it", []string{"- o"}, ""},
 		{"at the end of a list item", "- one plain item\n- another item with words in it\n- the last item", []string{"words in it"}, `" words in it" starts false, ends true, nested true, changes 0 to 1`},
 		{"in the cell of a table", "| h one | h two |\n| --- | --- |\n| the first words here | other |", []string{"first"}, `" first " starts false, ends false, nested true, changes 0 to 1`},
-		{"a whole cell", "| h one | h two |\n| --- | --- |\n| the first words here | other |", []string{"other"}, ""},
+		{"a whole cell", "| h one | h two |\n| --- | --- |\n| the first words here | other |", []string{"other"}, `"other" starts true, ends true, nested true, changes 0 to 1`},
 		{"across two list items", "- one plain item\n- another item with words", []string{"item\n- another"}, ""},
 		{"a heading", "## Words of a heading that is long", []string{"heading"}, ""},
-		{"after letters of two bytes", "Zwölf Bären über Köln. Der *schöne* Tag.", []string{"schöne"}, `" Der *schöne* Tag." starts false, ends true, nested false, changes 0 to 1`},
+		{"after letters of two bytes", "Zwölf Bären über Köln. Der *schöne* Tag.", []string{"schöne"}, `" *schöne* " starts false, ends false, nested false, changes 0 to 1`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -132,7 +132,7 @@ func TestACutHoldsTheNodesOfItsText(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got, want := lettersOf(cut.Content), strings.TrimSuffix(strings.TrimPrefix(lettersOf(alone), "z"), "z"); got != want {
-			t.Errorf("seed %d: the cut holds the letters %q, and its text %q", seed, got, want)
+			t.Errorf("seed %d: the cut holds the letters %q, and its text %q, of %q", seed, got, text[cut.Text.Start:cut.Text.End], text[max(0, cut.Text.Start-60):min(len(text), cut.Text.End+40)])
 		}
 		place := pmdoc.Range{From: cut.Start + cut.Inner.From + 1, To: cut.Start + cut.Inner.To - 1}
 		again, ok := blockcut.OfEdit(block, text, every, ends, []pmdoc.Range{place})
@@ -286,14 +286,14 @@ func lettersOf(node *pmdoc.Node) string {
 
 func TestAnEditIsCutAroundItsPlace(t *testing.T) {
 	t.Parallel()
-	block, text := storedBlock(t, "- one plain item\n- another **item** with words in it\n- the last item")
+	block, text := storedBlock(t, "- one plain item\n- another **new** item with words in it\n- the last item")
 	const secondItem = len("one plain item") + 4 + 3
 	from := secondItem + len("another ")
-	cuts, ok := blockcut.OfEdit(block, text, every, blockcut.InPlainWords, []pmdoc.Range{{From: from, To: from + len("item")}})
-	if got, want := shown(text, cuts), `"another **item** with " starts true, ends false, nested true, changes 0 to 1`; !ok || got != want {
+	cuts, ok := blockcut.OfEdit(block, text, every, blockcut.InPlainWords, []pmdoc.Range{{From: from, To: from + len("new")}})
+	if got, want := shown(text, cuts), `" **new** " starts false, ends false, nested true, changes 0 to 1`; !ok || got != want {
 		t.Fatalf("the edit is cut at\n%s (%t), want\n%s", got, ok, want)
 	}
-	if cut := cuts[0]; cut.Start != secondItem || cut.Inner != (pmdoc.Range{From: 0, To: len("another item with ")}) || len(cut.Content.Children) != 3 {
+	if cut := cuts[0]; cut.Start != secondItem || cut.Inner != (pmdoc.Range{From: len("another"), To: len("another new ")}) || len(cut.Content.Children) != 3 {
 		t.Errorf("the cut is %+v with %d nodes", cut, len(cut.Content.Children))
 	}
 	if _, ok := blockcut.OfEdit(block, text, every, blockcut.InPlainWords, []pmdoc.Range{{From: 3, To: from}}); ok {
