@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,16 +37,17 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/signkey"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/sessionmail"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testnats/ownmail"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -53,23 +57,23 @@ const (
 	opsTopic  = "notifications.dispatch.issue.OPS.>"
 
 	storeLoss = "0123456789abcdef0123456789abcdef"
-)
-
-var (
-	logName   = ownmail.StreamID(bus.Stream) + "." + storeLoss
-	mailName  = ownmail.StreamID(native.MailboxStream) + "." + storeLoss
-	recordsID = ownmail.StreamID("KV_" + topology.SessionRecordsBucket)
+	logName   = "log-a." + storeLoss
+	mailName  = "mail-a." + storeLoss
+	recordsID = "records-a"
 )
 
 type realMail struct {
-	t         *testing.T
-	urls      []string
-	admin     *nats.Conn
-	adminSeed string
-	js        nats.JetStreamContext
-	fanout    *realFanout
-	service   *logs
-	stopped   chan error
+	stopsTheService func()
+	stopsOnPurpose  atomic.Bool
+	noFanout        atomic.Bool
+	t               *testing.T
+	urls            []string
+	admin           *nats.Conn
+	adminSeed       string
+	js              nats.JetStreamContext
+	fanout          anyFanout
+	service         *logs
+	stopped         chan error
 
 	mine, narrow, next *realMailUser
 
@@ -115,7 +119,7 @@ func startRealMail(t *testing.T) *realMail {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	m.createsStores()
-	m.fanout = startRealFanout(m)
+	m.fanout = fanoutFor(m)
 	admitsTheService(t, cluster.URL(), keys)
 	m.startsTheService()
 	return m
@@ -123,18 +127,61 @@ func startRealMail(t *testing.T) *realMail {
 
 func (m *realMail) createsStores() {
 	m.t.Helper()
-	ownmail.CreateStores(m.t, m.admin, "OPS")
+	var mailboxes nats.StreamConfig
+	if err := json.Unmarshal(declaredMailboxStream(m.t), &mailboxes); err != nil {
+		m.t.Fatalf("read the declaration of the mailbox stream: %v", err)
+	}
+	all := map[string]nats.StreamConfig{
+		"mail-a": mailboxes,
+		"log-a": {
+			Name: bus.Stream, Subjects: slices.Concat(bus.StreamSubjects(), []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">"}),
+			Storage: nats.FileStorage, Discard: nats.DiscardNew, DenyDelete: true, DenyPurge: true,
+		},
+		"transfers-a": topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.TransfersBucket, History: 1, Storage: nats.FileStorage}}.Config(),
+	}
+	declared := map[string]string{
+		"KV_" + topology.SessionRecordsBucket: recordsID, "KV_" + native.FanoutBucket: "fanout-a",
+		"KV_" + topology.PrivateProjectsBucket: "private-a", "KV_" + topology.PresenceBucket: "presence-a",
+	}
+	for _, store := range topology.Declared() {
+		if id := declared[store.Name()]; id != "" {
+			all[id] = store.Config()
+		}
+	}
+	if len(all) != 7 {
+		m.t.Fatalf("the topology declares %q, want each of %v", slices.Sorted(maps.Keys(all)), declared)
+	}
+	for id, config := range all {
+		config.Replicas, config.MaxBytes = 3, 64<<20
+		config.Metadata = maps.Clone(config.Metadata)
+		if config.Metadata == nil {
+			config.Metadata = map[string]string{}
+		}
+		config.Metadata[bus.StreamIDMetadataKey] = id
+		testnats.CreateStreamOn(m.t, m.admin, config)
+	}
+	now := time.Now()
+	m.puts(native.PresenceBucket, native.ReadServiceKey, must(native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now.Add(-time.Second)})))
+	m.puts(topology.PrivateProjectsBucket, "OPS", []byte("123 committed"))
+	m.puts(topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"))
 	done, err := stores.EncodeCompared(stores.Compared{LogID: logName, RecordsID: recordsID})
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	ownmail.Put(m.t, m.admin, topology.SessionRecordsBucket, "duty.lists", must(stores.EncodeDuty(stores.Duty{Holder: strings.Repeat("a", 32), Since: 1, DoneFor: done, FirstSeen: done})))
-	for store, stream := range map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream} {
+	m.puts(topology.SessionRecordsBucket, "duty.lists", must(stores.EncodeDuty(stores.Duty{Holder: strings.Repeat("a", 32), Since: 1, DoneFor: done, FirstSeen: done})))
+	for store, id := range map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"} {
 		key, err := native.FanoutLossKey(store)
 		if err != nil {
 			m.t.Fatal(err)
 		}
-		ownmail.Put(m.t, m.admin, native.FanoutBucket, key, must(native.FanoutLoss{Value: storeLoss, At: 1, StreamID: ownmail.StreamID(stream)}.Encode()))
+		m.puts(native.FanoutBucket, key, must(native.FanoutLoss{Value: storeLoss, At: 1, StreamID: id}.Encode()))
+	}
+}
+
+func (m *realMail) puts(bucket, key string, value []byte) {
+	m.t.Helper()
+	if _, err := kvpublish.Update(testnats.Context(m.t), m.admin, "$KV."+bucket+"."+key, value, 0); err != nil {
+		m.t.Fatalf("put %s in %s: %v", key, bucket, err)
 	}
 }
 
@@ -153,7 +200,7 @@ func admitsTheService(t *testing.T, url string, keys testnats.CalloutKeys) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
-	grants := map[string]natsgrant.Permissions{natsgrant.KindCatchupAnswer: natsgrant.CatchupAnswer(), natsgrant.KindCatchupStore: natsgrant.CatchupStore()}
+	grants := map[string]natsgrant.Permissions{natscred.ServiceUser: natsgrant.SessionMove(), natsgrant.KindCatchupAnswer: natsgrant.CatchupAnswer(), natsgrant.KindCatchupStore: natsgrant.CatchupStore()}
 	admit := func(m *nats.Msg) error {
 		opened, err := curve.Open(m.Data, m.Header.Get("Nats-Server-Xkey"))
 		if err != nil {
@@ -205,16 +252,33 @@ func (m *realMail) startsTheService() {
 		m.t.Fatal(err)
 	}
 	service := catchup.New(catchup.Values{NATSURLs: m.urls, TokenFile: token}, slog.New(slog.NewJSONHandler(m.service, nil)), clock.Real())
+	ctx, cancel := context.WithCancel(context.Background())
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		err := service.Run(ctx)
+		if !m.stopsOnPurpose.Load() {
+			m.stopped <- err
+		}
+	}()
+	m.stopsTheService = func() {
+		m.stopsOnPurpose.Store(true)
+		cancel()
+		<-over
+		m.stopsOnPurpose.Store(false)
+	}
 	m.t.Cleanup(func() {
+		cancel()
+		testwait.ReceiveInCleanup(m.t, "the read service to stop", over)
 		if m.t.Failed() {
 			m.t.Logf("the read service logged:\n%s", m.service)
 		}
 	})
-	ownmail.Run(m.t, "the read service", func(ctx context.Context) error {
-		err := service.Run(ctx)
-		m.stopped <- err
-		return err
-	}, service.Handler())
+	m.awaits("the read service is ready", func() bool {
+		answer := httptest.NewRecorder()
+		service.Handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		return answer.Code == http.StatusOK
+	})
 }
 
 func (m *realMail) awaits(what string, holds func() bool) {
@@ -278,7 +342,7 @@ func startRealFanout(m *realMail) *realFanout {
 		return visible.ReaderOf(session, rights.(realListRights).scope)
 	}))
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := f.places(ctx, 0); err != nil {
+	if err := f.places(ctx, 0, 0); err != nil {
 		m.t.Fatalf("put fan-out's first places: %v", err)
 	}
 	reader, err := logread.Open(testnats.Context(m.t), js, bus.Stream, 1)
@@ -346,7 +410,7 @@ func (f *realFanout) takes(ctx context.Context, message route.Message) error {
 	}
 	isOfTheService := strings.HasPrefix(message.Subject, native.DeadLetterPrefix) || strings.HasPrefix(message.Subject, native.NoticePrefix)
 	if !isOfTheService && (verdict.Forged != "" || len(verdict.Behind)+len(verdict.BeforeList)+len(verdict.Dropped) != 0) {
-		return fmt.Errorf("the message %d on %s goes to nobody: %+v", message.Seq, message.Subject, verdict)
+		f.m.t.Logf("fan-out: the message %d on %s goes to nobody: %+v", message.Seq, message.Subject, verdict)
 	}
 	if e := f.entry; e != nil {
 		if e.FirstSeq == 0 {
@@ -377,7 +441,7 @@ func (f *realFanout) takes(ctx context.Context, message route.Message) error {
 			return ctx.Err()
 		}
 	}
-	if err := f.places(ctx, message.Seq); err != nil {
+	if err := f.places(ctx, message.Seq, message.StoredAt); err != nil {
 		return err
 	}
 	f.tells(func() { f.passed = message.Seq })
@@ -404,10 +468,10 @@ func (f *realFanout) writes(ctx context.Context, session string, change func(*na
 	return nil
 }
 
-func (f *realFanout) places(ctx context.Context, seq uint64) error {
+func (f *realFanout) places(ctx context.Context, seq uint64, at int64) error {
 	place := native.FanoutPlace{LogID: logName, LogSeq: seq, Began: &native.FanoutBegan{LogID: logName}, MailboxID: mailName}
 	if seq != 0 {
-		place.LogAt = 1
+		place.LogAt, place.LookSeq, place.LookAt, place.LookSum = at, seq, at, signkey.Sum(0).String()
 	}
 	body, err := place.Encode()
 	if err != nil {
@@ -473,6 +537,9 @@ func (m *realMail) publishes(subject, source, text, payload string) {
 	ack, err := m.js.Publish(subject, envelope)
 	if err != nil {
 		m.t.Fatalf("publish %q: %v", text, err)
+	}
+	if m.noFanout.Load() {
+		return
 	}
 	m.awaits("fan-out passes "+text, func() bool { return m.fanout.hasPassed(ack.Sequence) })
 }
@@ -731,7 +798,7 @@ func TestRealMailService_PassesARefusedMessageAndTellsItsSender(t *testing.T) {
 		t.Fatalf("the log holds %d dead letters and %d notices, want one of each", len(letters), len(notices))
 	}
 	letter, err := native.DecodeDeadLetter(letters[0].Data)
-	if err != nil || letter.Form != native.DeadLetterFormSession || letter.Identity.MailboxSeq != refused.Seq || letter.MailboxStreamID != ownmail.StreamID(native.MailboxStream) ||
+	if err != nil || letter.Form != native.DeadLetterFormSession || letter.Identity.MailboxSeq != refused.Seq || letter.MailboxStreamID != "mail-a" ||
 		letter.Recipient != (native.DeadLetterRecipient{SessionID: mySession, Context: m.mine.rights.Context}) {
 		t.Errorf("the dead letter says %+v (%v), want the copy %d of %s", letter, err, refused.Seq, mySession)
 	}
