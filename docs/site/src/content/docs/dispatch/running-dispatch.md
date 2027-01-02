@@ -1260,6 +1260,11 @@ Two series show how document writes leave their block index to the background pa
 The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes or moves more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
 `envoy_dispatch_block_index_owed_seconds` is a histogram, with no label, of the time from the first version that no pass had indexed to the commit that completed the index.
 
+`envoy_dispatch_upload_read_bytes` is a histogram of the Markdown that the document editor's code reads for each stored upload, with the stored blocks beside a change, labelled `reason`.
+While the server's Go copy of that code reads the uploads, it has what the editor's code would read.
+The reason `the parts that differ` stands for an upload of which only the changed parts are read, `a list with more or fewer items` for one where such a part is a whole list, and `no stored text` for a new document.
+Each other reason says why the whole text is read, such as `a text that opens with a horizontal rule`.
+
 Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
 `envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
 The first count has the step `settlement` for the settlement of a document, which has limits of its own: for one that is stopped three times in a row, the server's log names the document in an error.

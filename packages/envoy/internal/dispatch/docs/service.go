@@ -236,6 +236,7 @@ type Service struct {
 	residentBytes       atomic.Int64
 	metered             roomMetrics
 	blockIndexMetered   blockIndexMetrics
+	uploadMetered       uploadReachMetrics
 	scopes              scopeMetrics
 	appendFigures       roomAppendFigures
 	holdTimings         holdTimings
@@ -436,6 +437,7 @@ func New(deps Deps) *Service {
 		"max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
 	service.blockIndexMetered.register(deps.Metrics)
+	service.uploadMetered.register(deps.Metrics)
 	service.scopes.register(deps.Metrics)
 	transport := deps.Rooms
 	if transport == nil {

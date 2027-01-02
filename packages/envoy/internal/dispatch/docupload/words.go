@@ -71,6 +71,9 @@ func (r *reader) readWords(ctx context.Context, stretches []*stretch) error {
 			}
 			asked = append(asked, a)
 			request.Paragraphs = append(request.Paragraphs, paragraphs...)
+			for _, one := range slices.Concat(paragraphs...) {
+				r.size += len(one.Markdown) + len(one.Sent)
+			}
 		})
 	}
 	if len(asked) == 0 {
@@ -168,7 +171,7 @@ func withParts(stored, next string, within textparts.Range, parts []textparts.Pa
 
 func (s *stretch) withinOneBlock() (stored, next string, ok bool) {
 	l := s.in
-	if s.to != s.from+1 || l.table != nil {
+	if s.to != s.from+1 || !l.ofBlocks() {
 		return "", "", false
 	}
 	place := l.places[s.from]

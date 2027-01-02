@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/docupload"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -52,6 +53,7 @@ type Ledger struct {
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
 	leftIndexes     []leftIndexSeries
+	uploadReaches   map[string]func() docupload.Reach
 	flushes         []*RoomFlush
 	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval

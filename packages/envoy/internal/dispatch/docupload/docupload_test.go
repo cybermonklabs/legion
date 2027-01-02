@@ -251,6 +251,97 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	}
 }
 
+func TestAnItemMoreOrLessOfAListIsReadWithTheItemsBesideItAlone(t *testing.T) {
+	t.Parallel()
+	list := func(sign, gap string, count int) string {
+		items := make([]string, count)
+		for index := range items {
+			items[index] = fmt.Sprintf("%sItem %d says *some* words about the quokka.", sign, index+1)
+			if sign == "1. " {
+				items[index] = fmt.Sprintf("%d. Item %d says *some* words about the quokka.", index+1, index+1)
+			}
+		}
+		return strings.Join(items, gap)
+	}
+	for _, test := range []struct {
+		name, sign, gap, old, new string
+		whole                     bool
+	}{
+		{name: "one between", sign: "- ", gap: "\n", old: "- Item 20 ", new: "- A new _item_.\n  - And one in it.\n- Item 20 "},
+		{name: "the first", sign: "- ", gap: "\n", old: "- Item 1 ", new: "- New.\n- Item 1 "},
+		{name: "one goes", sign: "- ", gap: "\n", old: "- Item 20 says *some* words about the quokka.\n", new: ""},
+		{name: "one between tasks", sign: "- [ ] ", gap: "\n", old: "- [ ] Item 20 ", new: "- [x] New.\n- [ ] Item 20 "},
+		{name: "one with two paragraphs", sign: "- ", gap: "\n\n", old: "- Item 20 ", new: "- New.\n\n  More.\n\n- Item 20 "},
+		{name: "a typed block in one", sign: "- ", gap: "\n", old: "- Item 20 ", new: "- New:\n  :::callout{#c1 kind=\"note\" title=\"\"}\n  In it.\n  :::\n- Item 20 "},
+		{name: "the last number", sign: "1. ", gap: "\n", old: "40. Item 40 says *some* words about the quokka.", new: "40. Item 40 says *some* words about the quokka.\n41. New."},
+		{name: "the last number, written otherwise", sign: "1. ", gap: "\n", old: "40. Item 40 says *some* words about the quokka.", new: "40. Item 40 says *some* words about the quokka.\n1. New."},
+		{name: "a number between", sign: "1. ", gap: "\n", old: "20. Item 20 ", new: "20. New.\n20. Item 20 ", whole: true},
+		{name: "one with two paragraphs in a list without empty lines", sign: "- ", gap: "\n", old: "- Item 20 ", new: "- New.\n\n  More.\n- Item 20 ", whole: true},
+		{name: "an item that says something else", sign: "- ", gap: "\n", old: "Item 20 ", new: "The item ", whole: true},
+	} {
+		for _, in := range []string{"First.\n\n%s\n\nLast.\n", "First.\n\n:::callout{#c2 kind=\"note\" title=\"\"}\n%s\n:::\n\nLast.\n", "%s\n"} {
+			t.Run(test.name, func(t *testing.T) {
+				t.Parallel()
+				text := fmt.Sprintf(in, list(test.sign, test.gap, 40))
+				codec, stored := &counted{Codec: doctext.Go()}, storedText(t, text)
+				next := strings.Replace(text, test.old, test.new, 1)
+				if next == text {
+					t.Fatal("the upload changes nothing")
+				}
+				reading, err := docupload.Read(t.Context(), codec, stored, next, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if whole := codec.bytes() > 500; whole != test.whole {
+					t.Errorf("it reads %d bytes (%s), the whole list: want that %t", codec.bytes(), reading.Why, test.whole)
+				}
+				got, err := made(t, doctext.Go(), stored, reading)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tree, err := pmdoc.Parse(next)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := laidOut(t, tree).Markdown; got.Markdown != want {
+					t.Errorf("it stores\n%s\nwant\n%s", got.Markdown, want)
+				}
+			})
+		}
+	}
+}
+
+func TestReachOfAnUploadIsWhatItsReaderReads(t *testing.T) {
+	t.Parallel()
+	const text = "First.\n\n- a\n- b\n- c\n- d\n\nMiddle.\n\nLast.\n"
+	for _, test := range []struct{ name, stored, next, want string }{
+		{"no change", text, text, "the parts that differ"},
+		{"two parts", text, strings.NewReplacer("First", "The first", "Last", "The last").Replace(text), "the parts that differ"},
+		{"an item that comes alone", text, strings.Replace(text, "- c\n", "- new\n- c\n", 1), "the parts that differ"},
+		{"a list that an item makes loose", text, strings.Replace(text, "- c\n", "- new\n\n- c\n", 1), "a list with more or fewer items"},
+		{"an item that says something else", text, strings.Replace(text, "- c\n", "- new\n", 1), "the parts that differ"},
+		{"a rule at the top", text, "---\n\n" + text, "a text that opens with a horizontal rule"},
+		{"another text", text, "Nothing of it.\n", "every block changed"},
+		{"a new document", "", text, "no stored text"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			codec, stored := &counted{Codec: doctext.Go()}, &pmdoc.RenderedDocument{Tree: &pmdoc.Node{Type: "doc"}, Schema: pmdoc.ServedSchema()}
+			if test.stored != "" {
+				stored = storedText(t, test.stored)
+			}
+			reading, err := docupload.Read(t.Context(), codec, stored, test.next, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := docupload.Reach{Bytes: codec.bytes(), Why: test.want}
+			if got := docupload.ReachOf(stored, test.next); got != want || reading.Reach != want {
+				t.Errorf("ReachOf = %+v, and it reads %+v, want %+v", got, reading.Reach, want)
+			}
+		})
+	}
+}
+
 func TestAPartThatNamesAFootnoteHasTheFootnotesOfTheDocument(t *testing.T) {
 	t.Parallel()
 	stored := storedText(t, "Before.\n\na_b see[^note] end\n\nBetween.\n\n[^note]: The note.\n\n[^other]: The other one.\n")

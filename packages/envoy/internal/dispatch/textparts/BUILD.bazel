@@ -4,6 +4,7 @@ go_library(
     name = "textparts",
     srcs = [
         "inside.go",
+        "items.go",
         "lines.go",
         "lists.go",
         "rows.go",
@@ -20,6 +21,7 @@ go_test(
     timeout = "short",
     srcs = [
         "inside_test.go",
+        "items_test.go",
         "lists_test.go",
         "reader_test.go",
         "textparts_test.go",

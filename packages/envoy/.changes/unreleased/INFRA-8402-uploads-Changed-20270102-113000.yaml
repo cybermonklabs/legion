@@ -2,8 +2,10 @@ kind: Changed
 body: |-
   Where `DISPATCH_EDITOR_CODE` is on, an upload of a document is read and written by the document editor's own code, before its transaction opens.
   That code reads only the blocks that the upload changes, and in a paragraph of 4 KB or more only the words that change with the words around them.
+  Of a list, it reads only the items that come or go, where no later item gets another number.
   The result is what a read of the whole text gives. A block that an upload only spells otherwise, such as without a backslash, keeps the stored spelling.
   Where the switch is off, uploads stay as they were.
+  Either way, `envoy_dispatch_upload_read_bytes` counts how much of each upload the editor's code reads or would read, and why.
 time: 2027-01-02T11:30:00Z
 custom:
   Issue: INFRA-8402

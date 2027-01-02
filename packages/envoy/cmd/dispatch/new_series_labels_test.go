@@ -51,6 +51,7 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_room_bus_sends_total":          false,
 	"envoy_dispatch_block_index_left_total":        false,
 	"envoy_dispatch_block_index_owed_seconds":      true,
+	"envoy_dispatch_upload_read_bytes":             true,
 	"envoy_dispatch_room_bus_drops_total":          false,
 	"envoy_dispatch_ci_oldest_unread_head_seconds": false,
 	"envoy_dispatch_ci_unread_undated_heads":       false,

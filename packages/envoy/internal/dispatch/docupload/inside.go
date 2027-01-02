@@ -12,6 +12,9 @@ func (r *reader) cut(s *stretch) {
 		return
 	}
 	if s.inner = rowsInside(s); s.inner == nil {
+		s.inner = itemsInside(s)
+	}
+	if s.inner == nil {
 		s.inner = r.blocksInside(s)
 	}
 	for _, inner := range s.inner {

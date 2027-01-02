@@ -46,6 +46,7 @@ func seedRendering(markdown string, working stillWorking) (seeded renderedTree, 
 
 func (s *Service) seedOfUpload(ctx context.Context, artifactID, markdown string, working stillWorking) (seeded renderedTree, read pmdoc.WrittenReadBack, alike [][]byte, err error) {
 	if _, edits := s.codec.Editor(); !edits {
+		reachesAtCommit(ctx, artifactID, reachOfGo(nil, markdown))
 		seeded, read, err = seedRendering(markdown, working)
 		return seeded, read, nil, err
 	}

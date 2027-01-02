@@ -184,7 +184,7 @@ func (r *reader) remember(text string, from, to int, parent, stored string, note
 
 func (r *reader) rememberAlike(text string, found []alike) {
 	for _, one := range found {
-		if place := one.in.places[one.block]; one.in.table == nil && !one.links {
+		if place := one.in.places[one.block]; one.in.ofBlocks() && !one.links {
 			r.remember(text, one.from, one.to, one.in.parent, one.in.text[place.Start:place.End], r.notes)
 		}
 	}
@@ -195,7 +195,7 @@ func (r *reader) rememberWritten(text string, out Reading, stretches []*stretch)
 	if out.Whole == nil {
 		for _, top := range stretches {
 			top.leaves(func(s *stretch) {
-				if s.in.table == nil && !s.links {
+				if s.in.ofBlocks() && !s.links {
 					r.rememberEach(text, s.begin, s.sent, s.begin+len(s.text), s.written, s.in.parent, r.notes)
 				}
 			})
@@ -248,7 +248,7 @@ func (r *reader) recall(a asked, recalled func() ([][]byte, error)) (known asked
 	for {
 		var here []alike
 		for _, s := range r.runs(a) {
-			if s.in.table == nil {
+			if s.in.ofBlocks() {
 				here = r.recallIn(here, s, a.text, held)
 			}
 		}

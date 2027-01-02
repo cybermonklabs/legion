@@ -11,6 +11,7 @@ import (
 
 func (s *Service) readUploadOver(ctx context.Context, artifactID string, was *pmdoc.RenderedDocument, live *pmdoc.Node, markdown string) (uploadReading, error) {
 	if _, edits := s.codec.Editor(); !edits {
+		reachesAtCommit(ctx, artifactID, reachOfGo(was, markdown))
 		return readUpload(pmdoc.ParseWritten, live, markdown)
 	}
 	if was == nil {
@@ -20,6 +21,7 @@ func (s *Service) readUploadOver(ctx context.Context, artifactID string, was *pm
 	if err != nil {
 		return uploadReading{}, err
 	}
+	reachesAtCommit(ctx, artifactID, func() docupload.Reach { return reading.Reach })
 	if refusal, question := reading.Refusal(); question {
 		return uploadReading{}, &ErrInvalidAskBlock{Reason: refusal}
 	} else if refusal != nil {

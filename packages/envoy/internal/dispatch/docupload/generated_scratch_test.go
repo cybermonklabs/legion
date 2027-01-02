@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -515,4 +516,131 @@ func apart(was, is string) string {
 		return words[:min(len(words), 1200)]
 	}
 	return fmt.Sprintf("  one %q\n  two %q", short(was), short(is))
+}
+
+var itemTexts = []string{
+	"text", "text", "more **text**", "`code` and text", "", "[ ] open", "[x] done", "# h", "> q", "- a", "- a\n- b", "1. a", "```\nx\n```", "```\nx\n\ny\n```", "```\n```",
+	"a[^1]", "[^1]: n", "| a |\n| - |\n| b |", "***", "x  \ny", ":::callout{#c9}\nz\n:::", "a\n\n  b", "a\n\nb", "a\n- b", "a\n\n- b\n\n- c", "<div>", "<!-- x", "a\nb", "[x]: /y", "[x]", "*x*", "_x_", "a_b",
+}
+
+func (g *generator) item(marker string) string {
+	text := itemTexts[g.IntN(len(itemTexts))]
+	if g.IntN(4) == 0 {
+		text += "\n" + itemTexts[g.IntN(len(itemTexts))]
+	}
+	lines := strings.Split(text, "\n")
+	for index := range lines {
+		if index > 0 && lines[index] != "" {
+			lines[index] = strings.Repeat(" ", len(marker)) + lines[index]
+		}
+	}
+	return strings.TrimRight(marker+strings.Join(lines, "\n"), " ")
+}
+
+func (g *generator) withList() (string, string) {
+	gap, numbered := []string{"\n", "\n", "\n\n"}[g.IntN(3)], g.IntN(3) == 0
+	items := make([]string, 2+g.IntN(9))
+	first := 1 + 7*g.IntN(2)
+	for index := range items {
+		marker := "- "
+		if numbered {
+			marker = fmt.Sprintf("%d. ", first+index)
+		}
+		items[index] = g.item(marker)
+	}
+	list := strings.Join(items, gap)
+	switch g.IntN(6) {
+	case 0:
+		return list + "\n\ntext\n\n" + g.piece() + "text\n", gap
+	case 1:
+		return "text\n\n" + g.piece() + "text\n\n" + list + "\n", gap
+	case 2:
+		return "text\n\n:::callout{#c1}\n" + list + "\n:::\n\ntext\n", gap
+	case 3:
+		return "text\n\n* a\n* b\n\n" + list + "\n\ntext\n", gap
+	}
+	return "text\n\n" + list + "\n\ntext\n\n[^1]: n\n", gap
+}
+
+var itemStart = regexp.MustCompile(`^(?:[-*]|[0-9]+[.)])(?: |$)`)
+
+func (g *generator) withOtherItems(text, gap string) string {
+	lines := strings.Split(text, "\n")
+	var starts []int
+	for index, line := range lines {
+		if itemStart.MatchString(line) {
+			starts = append(starts, index)
+		}
+	}
+	if len(starts) == 0 {
+		return g.change(text)
+	}
+	at := g.IntN(len(starts))
+	marker, _, _ := strings.Cut(lines[starts[at]], " ")
+	added := append(strings.Split(g.item(marker+" "), "\n"), make([]string, len(gap)-1)...)
+	switch g.IntN(7) {
+	case 0, 1:
+		lines = slices.Insert(lines, starts[at], added...)
+	case 2, 3:
+		end := starts[len(starts)-1] + 1
+		for end < len(lines) && (strings.HasPrefix(lines[end], "  ") || lines[end] == "" && end+1 < len(lines) && strings.HasPrefix(lines[end+1], "  ")) {
+			end++
+		}
+		added = append(make([]string, len(gap)-1), strings.Split(g.item(marker+" "), "\n")...)
+		lines = slices.Insert(lines, end, added...)
+	case 4, 5:
+		end := len(lines) - 1
+		if at+1 < len(starts) {
+			end = starts[at+1]
+		}
+		lines = slices.Delete(lines, starts[at], end)
+	default:
+		return g.change(text)
+	}
+	if g.IntN(4) > 0 {
+		number := 0
+		for index, line := range lines {
+			if digits := len(line) - len(strings.TrimLeft(line, "0123456789")); digits > 0 && strings.HasPrefix(line[digits:], ". ") {
+				if number == 0 {
+					number, _ = strconv.Atoi(line[:digits])
+				}
+				lines[index] = strconv.Itoa(number) + line[digits:]
+				number++
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestGeneratedLists(t *testing.T) {
+	g := newGenerator(t)
+	var codec doctext.Codec = doctext.Go()
+	if *engine {
+		codec = bunOf(t)
+	}
+	counts := map[string]int{}
+	for pair := *firstPair; pair < *firstPair+uint64(*pairs); pair++ {
+		g.Rand = rand.New(rand.NewPCG(pair, 8))
+		written, gap := g.withList()
+		stored, ok := storedOf(written)
+		if *engine {
+			stored, ok = respelled(t, codec, written)
+		}
+		if !ok {
+			counts["no stored text"]++
+			continue
+		}
+		text := stored.Markdown
+		for range 1 + g.IntN(3) {
+			text = g.withOtherItems(text, gap)
+		}
+		kind, problem := compared(t, codec, stored, pmdoc.LineFeeds(text))
+		counts[kind]++
+		if problem != "" {
+			if counts["different"]++; counts["different"] <= 6 {
+				t.Errorf("pair %d: %s\nstored %q\nnew    %q", pair, problem, stored.Markdown, text)
+			}
+		}
+	}
+	t.Logf("%v", counts)
 }

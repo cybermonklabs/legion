@@ -192,6 +192,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	l.noteAppended()
 	l.publishSignals()
 	l.countLeftIndexes()
+	l.countUploadReaches()
 	l.flushes = nil
 	l.creditRooms()
 	l.logUploads()

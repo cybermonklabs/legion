@@ -20,14 +20,16 @@ go test ./internal/dispatch/uploadtest 2>&1 | cut -c1-900 | grep -v '^ *uploads_
 go test -c -o /tmp/docupload.test ./internal/dispatch/docupload || exit 1
 go test ./internal/dispatch/doctext/... ./internal/dispatch/pmdoc -run "Piece|Codec|WithInline|BlockJSON|GoCopy|Go|Splice|Parts|Assembl|Layout|Written" 2>&1 | cut -c1-600 | head -c 9000
 cd internal/dispatch/docupload || exit 1
-echo "== table and inside"; /tmp/docupload.test -test.run 'TestAnUpload|TestAChange|TestChanged|TestHeld|TestAPart|TestWhat|TestBlocks' 2>&1 | cut -c1-1200 | head -c 30000
+echo "== table and inside"; /tmp/docupload.test -test.run 'TestAnUpload|TestReach|TestAnItem|TestAChange|TestChanged|TestHeld|TestAPart|TestWhat|TestBlocks' 2>&1 | cut -c1-1200 | head -c 30000
 echo "== spelled, go"; /tmp/docupload.test -test.v -test.run TestGeneratedSpellings -pairs "${PAIRS:-3000}" 2>&1 | cut -c1-1500 | head -c 20000
 echo "== spelled, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedSpellings -engine -pairs 500 2>&1 | grep -v 'written alone\|^ *\[{ID' | cut -c1-1500 | head -c 20000
+echo "== lists, go"; /tmp/docupload.test -test.v -test.run TestGeneratedLists -pairs "${PAIRS:-4000}" 2>&1 | cut -c1-1500 | head -c 20000
+echo "== lists, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedLists -engine -pairs 1500 2>&1 | grep -v 'written alone\|^ *\[{ID' | cut -c1-1500 | head -c 20000
 echo "== texts"; (cd ../../.. && go test ./internal/dispatch/editortexts ./internal/dispatch/pagedread 2>&1 | grep -v " INFO " | cut -c1-900 | head -c 9000; go test -tags testhooks ./cmd/dispatch -run "KeepEditorTexts|KeepsNoTexts|Subcommand" 2>&1 | grep -v " INFO " | cut -c1-900 | head -c 9000)
 echo "== generated, go"; /tmp/docupload.test -test.v -test.run TestGeneratedUploads -pairs "${PAIRS:-3000}" 2>&1 | cut -c1-1500 | head -c 20000
 echo "== generated, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedUploads -engine -pairs "${ENGINE_PAIRS:-1500}" 2>&1 | grep -v 'written alone\|^ *\[{ID' | cut -c1-1500 | head -c 30000
 (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadIsReadAlikeByItsParts" 2>&1 | cut -c1-900 | head -c 20000)
-echo "== kept"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadKeepsWhich|TestAnUploadIsReadBefore|TestAnUploadDoesNotRead|TestANewText" 2>&1 | grep -v " INFO \| WARN " | cut -c1-900 | head -c 9000)
+echo "== kept"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadKeepsWhich|TestAnUploadIsReadBefore|TestAnUploadDoesNotRead|TestTheGoCopyCounts|TestANewText" 2>&1 | grep -v " INFO \| WARN " | cut -c1-900 | head -c 9000)
 (cd ../../.. && go test ./internal/dispatch/store ./internal/dispatch/store/migrations/... -run "Table|Migration|RowSecurity|Busy|Grant" 2>&1 | grep -v " INFO " | cut -c1-900 | head -c 9000)
 echo "== docs, go"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "Upload|Replace|WholeText" 2>&1 | grep -v " INFO \| WARN " | grep -A6 -e '--- FAIL' -e '^ok' -e '^FAIL' -e panic | cut -c1-900 | head -c 20000)
 (cd ../../.. && sed -i 's/^\treading, err := docupload.Read(/\twas = scratchProved(was)\n&/' internal/dispatch/docs/uploaded_parts.go && grep -c scratchProved internal/dispatch/docs/uploaded_parts.go)

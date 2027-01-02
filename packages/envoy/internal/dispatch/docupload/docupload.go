@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockcut"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/textparts"
@@ -28,7 +29,9 @@ type Reading struct {
 	Why     string
 	// Alike are the sums of the blocks that read as the stored ones in their place, where the upload
 	// spells much of it otherwise. A later Read that is given them does not ask for those blocks again.
-	Alike   [][]byte
+	Alike [][]byte
+	// Reach is what the codec read, and why.
+	Reach   Reach
 	kept    []*pmdoc.Node
 	unlinks bool
 	held    []heldAsk
@@ -66,8 +69,18 @@ const (
 // A block that the upload spells otherwise and that reads as the stored one keeps its stored text. Read
 // then puts the stored spelling in its place and reads what is left once more, beside it.
 func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string, recalled func() ([][]byte, error)) (Reading, error) {
+	r, text := readerOf(codec, stored, text)
+	out, err := r.upload(ctx, text, recalled)
+	out.Reach = Reach{Bytes: r.size, Why: r.reason(out.Why)}
+	return out, err
+}
+
+func readerOf(codec doctext.Codec, stored *pmdoc.RenderedDocument, text string) (*reader, string) {
 	text = strings.TrimPrefix(pmdoc.LineFeeds(text), "\ufeff")
-	r := &reader{codec: codec, stored: stored, notes: pmdoc.FootnoteDefinitionLabels(stored.Tree)}
+	return &reader{codec: codec, stored: stored, notes: pmdoc.FootnoteDefinitionLabels(stored.Tree)}, text
+}
+
+func (r *reader) upload(ctx context.Context, text string, recalled func() ([][]byte, error)) (Reading, error) {
 	if why := r.document(); why != "" {
 		r.remembers = len(text) >= blockcut.Large
 		out, err := r.whole(ctx, text, why)
@@ -191,7 +204,9 @@ func (r *reader) read(ctx context.Context, a asked, partly bool) (out Reading, f
 		if len(unread) == 0 {
 			break
 		}
-		readings, err := r.codec.Read(ctx, r.pieces(unread))
+		pieces := r.pieces(unread)
+		r.size += sizeOf(pieces)
+		readings, err := r.codec.Read(ctx, pieces)
 		if err != nil {
 			return Reading{}, nil, false, err
 		}
@@ -205,6 +220,7 @@ func (r *reader) read(ctx context.Context, a asked, partly bool) (out Reading, f
 			s.outer.inner = nil
 		}
 	}
+	r.lists = r.lists || a.readsOtherItems()
 	out.kept = r.kept
 	left := len(r.kept)
 	for _, s := range a.stretches {
@@ -246,6 +262,8 @@ type reader struct {
 
 	front, behind *level
 
+	size      int
+	lists     bool
 	remembers bool
 	sums      [][]byte
 }
@@ -262,6 +280,7 @@ func (r *reader) pieces(stretches []*stretch) []doctext.Piece {
 
 func (r *reader) whole(ctx context.Context, text, why string) (Reading, error) {
 	text, held := r.withoutBrokenAsks(text)
+	r.size += len(text)
 	readings, err := r.codec.Read(ctx, []doctext.Piece{{Markdown: text, Source: doctext.Sent, Place: doctext.Whole, WriteBack: true}})
 	if err != nil {
 		return Reading{}, err
@@ -285,6 +304,7 @@ type level struct {
 	opens  bool
 	gap    string
 	table  *table
+	list   *list
 }
 
 // document lays out the stored document, or says why only its whole text can be read.
@@ -478,6 +498,12 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 			return false
 		}
 	}
+	if s.in.list != nil {
+		var ok bool
+		if blocks, starts, ok = s.in.list.itemsOf(reading, max(s.lead, 0)); !ok {
+			return false
+		}
+	}
 	line := func(block int) string {
 		if block >= len(starts) {
 			return ""
@@ -503,7 +529,7 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 	s.blocks, s.links, s.read = blocks[first:last], reading.Links, true
 	if s.in.table != nil {
 		s.sent = textparts.Lines(s.text)
-	} else if len(reading.Starts) == len(blocks) {
+	} else if s.in.list == nil && len(reading.Starts) == len(blocks) {
 		for _, start := range reading.Starts[first:last] {
 			s.sent = append(s.sent, start-s.before)
 		}
@@ -526,7 +552,11 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 	if s.in.table != nil {
 		return true
 	}
-	for _, offset := range reading.Written.Offsets {
+	offsets := reading.Written.Offsets
+	if s.in.list != nil {
+		offsets = s.in.list.offsetsOf(*reading.Written)
+	}
+	for _, offset := range offsets {
 		offset.From, offset.To = offset.From-starts[first], offset.To-starts[first]
 		if offset.From >= 0 && offset.From <= len(s.written.Markdown) {
 			offset.ID, offset.To = movedPath(offset.ID, nil, -first), min(offset.To, len(s.written.Markdown))
@@ -560,8 +590,11 @@ const largeBlock = 1024
 
 func (l *level) lettered(block int) bool {
 	place := l.places[block]
-	return l.table == nil && place.Kind != "footnote_definition" && (l.large(block) || pmdoc.AskWrittenContentError(l.blocks[block]) != nil)
+	return l.ofBlocks() && place.Kind != "footnote_definition" && (l.large(block) || pmdoc.AskWrittenContentError(l.blocks[block]) != nil)
 }
+
+// ofBlocks says that l holds whole blocks, and not the rows or the items of one.
+func (l *level) ofBlocks() bool { return l.table == nil && l.list == nil }
 
 func (l *level) large(block int) bool { return l.places[block].End-l.places[block].Start >= largeBlock }
 

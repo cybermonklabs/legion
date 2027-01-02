@@ -8,6 +8,8 @@ go_library(
         "document.go",
         "docupload.go",
         "inside.go",
+        "items.go",
+        "reach.go",
         "rows.go",
         "unchanged.go",
         "words.go",
