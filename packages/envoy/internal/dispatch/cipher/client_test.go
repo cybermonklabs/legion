@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/roundtrip"
 )
@@ -211,6 +212,57 @@ func TestDismissSendsBearerPathAndTheApprover(t *testing.T) {
 	requireRequestJSON(t, captured.Body, map[string]string{"approver": "sjawhar"})
 	if string(body) != `{"record_id":"rec-1"}` {
 		t.Fatalf("answer = %s, want the broker's response relayed verbatim", body)
+	}
+}
+
+func TestOnlyAWriteThatTheBrokerDidEndsTheBoundOfItsRequest(t *testing.T) {
+	type answered = func(context.Context, *Client) (json.RawMessage, error)
+	for name, call := range map[string]struct {
+		writes bool
+		send   answered
+	}{
+		"Approve": {true, func(ctx context.Context, c *Client) (json.RawMessage, error) {
+			return c.Approve(ctx, "rec-1", Decision{Approver: "sjawhar"}, true)
+		}},
+		"Deny": {true, func(ctx context.Context, c *Client) (json.RawMessage, error) {
+			return c.Deny(ctx, "rec-1", Decision{Approver: "sjawhar"}, true)
+		}},
+		"Dismiss": {true, func(ctx context.Context, c *Client) (json.RawMessage, error) {
+			return c.Dismiss(ctx, "rec-1", "sjawhar")
+		}},
+		"RevokeByApprover": {true, func(ctx context.Context, c *Client) (json.RawMessage, error) {
+			return c.RevokeByApprover(ctx, "grant-1", "sjawhar")
+		}},
+		"RevokeMachineLogin": {true, func(ctx context.Context, c *Client) (json.RawMessage, error) {
+			return c.RevokeMachineLogin(ctx, "login-1", "sjawhar")
+		}},
+		"RevokeSignIn": {true, func(ctx context.Context, c *Client) (json.RawMessage, error) {
+			return c.RevokeSignIn(ctx, "signin-1", "sjawhar")
+		}},
+		"MachineLookup": {false, func(ctx context.Context, c *Client) (json.RawMessage, error) {
+			return c.MachineLookup(ctx, json.RawMessage(`{}`), true)
+		}},
+		"Pending":       {false, func(ctx context.Context, c *Client) (json.RawMessage, error) { return c.Pending(ctx, "sjawhar") }},
+		"Grants":        {false, func(ctx context.Context, c *Client) (json.RawMessage, error) { return c.Grants(ctx, "sjawhar") }},
+		"MachineLogins": {false, func(ctx context.Context, c *Client) (json.RawMessage, error) { return c.MachineLogins(ctx, "sjawhar") }},
+		"SignIns":       {false, func(ctx context.Context, c *Client) (json.RawMessage, error) { return c.SignIns(ctx, "sjawhar") }},
+	} {
+		for _, status := range []int{http.StatusOK, http.StatusConflict} {
+			t.Run(name+" "+http.StatusText(status), func(t *testing.T) {
+				server, _ := serveCapturing(t, status, `{}`)
+				defer server.Close()
+				client := New(server.URL, tokenFile(t, "account-token"))
+				done := status == http.StatusOK
+				accesslog.HandlerFunc("/broker", func(_ http.ResponseWriter, r *http.Request) {
+					if _, err := call.send(r.Context(), client); (err == nil) != done {
+						t.Errorf("the broker answered %d: %v", status, err)
+					}
+					if got, want := accesslog.TimingOf(r.Context()).Unbounded(), done && call.writes; got != want {
+						t.Errorf("the later waits of the request have no bound: %t, want %t", got, want)
+					}
+				}, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/broker", nil))
+			})
+		}
 	}
 }
 

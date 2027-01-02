@@ -132,6 +132,11 @@ func TestARequestRefusedTheConnectionOfALimitSendsGitHubNothingMore(t *testing.T
 					if want := row.sentBefore(read); sent != want {
 						t.Errorf("read %d of the limit got no connection: GitHub was sent %d calls, want %d", read, sent, want)
 					}
+					close(limits.free)
+					end = <-callOfARequest(t, func(ctx context.Context) error { return row.call(ctx, client) })
+					if sent := fake.count(""); end.err != nil || sent != row.sent {
+						t.Errorf("sent again after read %d of the limit got no connection: %v after %d calls of GitHub in all, want %d and no error", read, end.err, sent, row.sent)
+					}
 				})
 			}
 		})

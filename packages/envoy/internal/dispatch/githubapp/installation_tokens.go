@@ -153,7 +153,7 @@ func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) 
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
 		var refused *restPermitRefusal
-		if !errors.As(err, &refused) {
+		if !errors.As(err, &refused) && refusedWait(ctx, err) == nil {
 			c.repositories.forget(name)
 		}
 		return "", cachedToken{}, err
