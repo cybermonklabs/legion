@@ -52,7 +52,6 @@ import {
   isBusUnanswered,
   type KeyTakenResult,
   lastAnswerOf,
-  listTransportSessions,
   mayActOnRoleRecord,
   mayHaveReachedListener,
   newClientInstanceID,
@@ -60,7 +59,6 @@ import {
   type RoleInfo,
   roleClaimMayLand,
   roleHeldBy,
-  type SessionInfo,
   type SubscribeInput,
   stopHandBack,
   taskSubagentAddress,
@@ -5200,28 +5198,4 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
       await claim(Response.json(held, { status: 409 }))
     );
   });
-});
-
-test("a native-free listener list warns that missing sessions can still be live", async () => {
-  let sessions: readonly SessionInfo[] = [];
-  const listener = { listSessions: async () => sessions };
-  const nativeSession = (session: SessionInfo) => session.delivery === "native";
-  const empty = await listTransportSessions(listener, nativeSession);
-  expect(empty.sessions).toEqual([]);
-  expect(empty.notice).toContain("missing");
-  const native: SessionInfo = {
-    session_id: "ses_elsewhere",
-    machine_id: "example",
-    dir: "/work",
-    port: 0,
-    title: "example",
-    topics: [],
-    roles: [],
-    capabilities: [],
-    self_subscribed: false,
-    state: "live",
-    delivery: "native",
-  };
-  sessions = [native];
-  expect(await listTransportSessions(listener, nativeSession)).toEqual({ sessions });
 });

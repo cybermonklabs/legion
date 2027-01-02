@@ -159,7 +159,7 @@ func CheckTextTreesPartitioned(ctx context.Context, q Queryer) error {
 		return nil
 	}
 	return fmt.Errorf("text_trees is not partitioned (relkind %q) although %s records the migration %d, which partitions it: a rollback by hand ran that migration's down file, and this build stores display trees only in a partitioned text_trees. "+
-		"Run release %s on this database: it refuses too, and its refusal gives the command after which it partitions text_trees again. Then run this build",
+		"Run release %s on this database, with its command envoy-dispatch migrate alone, since the server of that release can write no event on this schema: it refuses too, and its refusal gives the command after which it partitions text_trees again. Then run this build",
 		kind, versionTable, textTreesPartitioned, ReleasesWithCoveredFiles)
 }
 
