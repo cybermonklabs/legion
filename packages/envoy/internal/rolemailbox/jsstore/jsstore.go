@@ -463,6 +463,14 @@ func (s *stream) put(ctx context.Context, subject string, meta map[string]string
 	if listed.Total > 0 {
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
+	if read.Sequence != math.MaxUint64 {
+		go func() {
+			ctx, end := context.WithTimeout(context.WithoutCancel(ctx), writeLimit)
+			defer end()
+			_, _ = s.writeCopy(ctx, s.copyMessage(subject, meta, body, read))
+		}()
+		return nil
+	}
 	stored, err := s.writeCopy(ctx, s.copyMessage(subject, meta, body, read))
 	var crossed error
 	switch {
