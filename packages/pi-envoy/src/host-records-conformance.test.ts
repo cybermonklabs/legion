@@ -116,6 +116,7 @@ describe("the records' read of a journal that grows", () => {
     let copies = 0;
     let listed = journal.rows;
     let leaf: string | undefined;
+    let saving = (): void => undefined;
     const views = new WeakMap<JournalRow[], JournalRow[]>();
     const viewOf = (rows: JournalRow[]): JournalRow[] => {
       const known = views.get(rows);
@@ -134,7 +135,12 @@ describe("the records' read of a journal that grows", () => {
     };
     const manager = {
       ensureOnDisk: async () => undefined,
-      flushSyncThenConfirm: () => journal.save(),
+      flushSyncThenConfirm: () => {
+        const during = saving;
+        saving = () => undefined;
+        during();
+        return journal.save();
+      },
       getEntries: () => {
         copies += 1;
         return [...listed];
@@ -157,6 +163,9 @@ describe("the records' read of a journal that grows", () => {
       },
       keepLeaf: (id: string) => {
         leaf = id;
+      },
+      whileSaving: (during: () => void) => {
+        saving = during;
       },
     };
   }
@@ -396,6 +405,74 @@ describe("the records' read of a journal that grows", () => {
       });
     }
   );
+
+  test.each([
+    ["the live view", false],
+    ["a host without the live view", true],
+  ] as const)(
+    "on %s, a card whose line the host no longer lists at its place, with the same length, last entry and leaf, is not shown, and the next read walks the journal again",
+    async (_host, viewless) => {
+      const { journal, replaced } = await stagedJournal();
+      const reading = readingOver(journal, { viewless });
+      expect(await reading.kindOf("gap:staged")).toBe("found");
+      reading.list(replaced);
+
+      const lookup = await reading.rowOf("gap:staged");
+      const effect =
+        lookup.kind === "found" ? (await reading.records.effectOf(lookup.value)).kind : "absent";
+      expect({ effect, after: await reading.kindOf("gap:staged") }).toEqual({
+        effect: "absent",
+        after: "absent",
+      });
+      if (!viewless) expect(reading.copies()).toBe(0);
+    }
+  );
+
+  test.each([
+    ["the live view", false],
+    ["a host without the live view", true],
+  ] as const)(
+    "on %s, a confirmation whose walk after the save pauses while the host stops listing the row does not answer found",
+    async (_host, viewless) => {
+      const journal = new ConfirmedJournal();
+      const turn = journal.append("message", { turn: 0 });
+      card(journal, "gap:removed");
+      await journal.save();
+      const { slicing, paused, resumed } = pausingAt(2, 1);
+      const reading = readingOver(journal, { slicing, viewless });
+      const row = await reading.rowOf("gap:removed");
+      if (row.kind !== "found") throw new Error(row.kind);
+      const { binding, store } = reading.records;
+      reading.whileSaving(() => void journal.append("message", { turn: 1 }));
+      const confirming = store.confirmRow(binding, row.value);
+      await paused.promise;
+      reading.list([turn, ...journal.rows.slice(2)]);
+      resumed.resolve();
+
+      const during = await confirming;
+      const after = await store.confirmRow(binding, row.value);
+      expect({ during: during.kind, after: after.kind }).toEqual({
+        during: "unavailable",
+        after: "absent",
+      });
+    }
+  );
+
+  test("the effect of a row whose entry has no id is absent once the journal lists no entry at its place", async () => {
+    const journal = new ConfirmedJournal();
+    const turn = journal.append("message", { turn: 0 });
+    journal.rows.push({
+      ...unlisted(journal, "gap:idless"),
+      id: undefined,
+    } as unknown as JournalRow);
+    await journal.save();
+    const reading = readingOver(journal);
+    const row = await reading.rowOf("gap:idless");
+    if (row.kind !== "found") throw new Error(row.kind);
+    reading.list([turn]);
+
+    expect((await reading.records.effectOf(row.value)).kind).toBe("absent");
+  });
 });
 
 recordsConformance({

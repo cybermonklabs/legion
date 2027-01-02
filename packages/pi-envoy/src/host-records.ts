@@ -496,10 +496,12 @@ export function createEntryRecords(
     return true;
   };
 
+  const listNow = (): readonly unknown[] => manager.getEntriesView?.() ?? manager.getEntries();
+
   let walking: Promise<void> | undefined;
   const walkTo = async <Answer>(
     address: Binding,
-    answer: (into: Fold) => Answer
+    answer: (into: Fold, listed: () => readonly unknown[]) => Answer
   ): Promise<HostRead<Answer>> => {
     let held: PromiseWithResolvers<void> | undefined;
     try {
@@ -520,7 +522,7 @@ export function createEntryRecords(
             live.length === fold.entries.length &&
             live[fold.length - 1] === fold.tip))
       ) {
-        return fold.failure ?? { kind: "found", value: answer(fold) };
+        return fold.failure ?? { kind: "found", value: answer(fold, listNow) };
       }
       const view = live ?? manager.getEntries();
       const next = fold !== undefined && keeps(fold, view, live) ? fold : start();
@@ -545,7 +547,8 @@ export function createEntryRecords(
       next.tip = entries[next.length - 1];
       next.leaf = moves === movedAt ? leaf : undefined;
       fold = next;
-      return next.failure ?? { kind: "found", value: answer(next) };
+      const listed = held === undefined ? () => view : listNow;
+      return next.failure ?? { kind: "found", value: answer(next, listed) };
     } catch (error) {
       return unavailable(messageFor(error));
     } finally {
@@ -744,14 +747,21 @@ export function createEntryRecords(
     }
   };
 
-  const listedEffect = (row: RowReference): DurableEffect | undefined => {
-    const { entryId: listed, ordinal } = entryLocation(row);
-    const entry = entries[ordinal];
+  const listedEffect = (
+    row: RowReference,
+    listed: () => readonly unknown[]
+  ): DurableEffect | undefined => {
     const isHere =
       sameBinding(row.binding, binding) &&
       row.journal.journalId === binding.journalId &&
       row.journal.incarnation === binding.journalId;
-    if (!isHere || entryId(entry, ordinal) !== listed) return undefined;
+    if (!isHere) return undefined;
+    const { entryId: id, ordinal } = entryLocation(row);
+    const entry = listed()[ordinal];
+    if (typeof entry !== "object" || entry === null || entryId(entry, ordinal) !== id) {
+      listAgain();
+      return undefined;
+    }
     return {
       kind: "conversation",
       row,
@@ -765,25 +775,23 @@ export function createEntryRecords(
     address: Binding,
     row: RowReference
   ): Promise<HostRead<DurableEffect>> => {
-    const walked = await walk(address);
+    const walked = await walkTo(address, (_into, listed) => listedEffect(row, listed));
     if (walked.kind !== "found") return walked;
-    const effect = listedEffect(row);
-    return effect === undefined ? { kind: "absent" } : { kind: "found", value: effect };
+    return walked.value === undefined ? { kind: "absent" } : { kind: "found", value: walked.value };
   };
 
   const savedAs = async <Found>(
     address: Binding,
-    listed: (into: Fold) => Found | undefined
+    listed: (into: Fold, now: () => readonly unknown[]) => Found | undefined
   ): Promise<Exclude<HostRead<Found>, { kind: "absent" }>> => {
     const saved = await untilSaved();
     if (saved.kind !== "found") return saved;
     listAgain();
-    const walked = await walk(address);
+    const walked = await walkTo(address, listed);
     if (walked.kind !== "found") return unavailable(reasonOf(walked));
-    const found = listed(walked.value);
-    return found === undefined
+    return walked.value === undefined
       ? unavailable("the journal does not list an entry that it was given")
-      : { kind: "found", value: found };
+      : { kind: "found", value: walked.value };
   };
 
   const batchKey = (records: readonly HostRecord[]): string =>
@@ -824,8 +832,10 @@ export function createEntryRecords(
     ...reader,
     capability: "confirmed",
     async confirmRow(address, row) {
-      const listed = await effectOf(address, row);
-      return listed.kind === "found" ? await savedAs(address, () => listedEffect(row)) : listed;
+      const walked = await walkTo(address, (into) => listedEffect(row, () => into.entries));
+      if (walked.kind !== "found") return walked;
+      if (walked.value === undefined) return { kind: "absent" };
+      return await savedAs(address, (_into, now) => listedEffect(row, now));
     },
     append: (address, records) => append(address, records, false),
     async appendIf(address, records, may) {
