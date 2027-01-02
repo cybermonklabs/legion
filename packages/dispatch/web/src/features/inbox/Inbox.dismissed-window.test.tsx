@@ -13,9 +13,9 @@ import { endWindowScroll } from "../../__tests__/scroll-box";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { dismissedThreadsQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { DIALOG_SCOPE } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { DIALOG_SCOPE } from "../shell/keymap";
 import { Inbox } from "./Inbox";
 import {
   installInboxApiMocks,

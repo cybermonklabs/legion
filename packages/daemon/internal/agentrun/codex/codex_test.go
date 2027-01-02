@@ -28,7 +28,7 @@ func prepare(t *testing.T) (*codex.Codex, codex.Settings) {
 	settings := codex.Settings{
 		Adapter:     []string{"/opt/node/bin/node", "/opt/codex-acp/dist/index.js"},
 		Codex:       "/opt/codex/bin/codex",
-		Environment: []string{"HOME=/home/legion"},
+		Environment: []string{"HOME=/home/legion", "APP_SERVER_LOGS=/tmp/logs"},
 		Directory:   filepath.Join(dir, "work"),
 		Home:        filepath.Join(dir, "codex"),
 		Socket:      "/tmp/a7/agent.sock",
@@ -45,16 +45,12 @@ func prepare(t *testing.T) (*codex.Codex, codex.Settings) {
 	return program, settings
 }
 
-func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
+func TestTheSkillsGoIntoCodexsHome(t *testing.T) {
 	t.Parallel()
-	_, settings := prepare(t)
-	text := settings.RoleText
-	settings.RoleText += ".link"
-	if err := os.Symlink(text, settings.RoleText); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := codex.Prepare(settings); err == nil || !strings.Contains(err.Error(), settings.RoleText+" is a symlink") {
-		t.Errorf("Prepare with a symlink at the text of the role = %v, want a refusal that names it", err)
+	program, settings := prepare(t)
+	want := filepath.Join(settings.Home, "skills")
+	if host, got := program.Skills(); host != "codex" || got != want {
+		t.Errorf("the skills of %s go to %s, want those of codex in %s", host, got, want)
 	}
 }
 
@@ -67,15 +63,125 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 	for _, want := range []string{
 		"HOME=/home/legion", "CODEX_HOME=" + settings.Home, "CODEX_PATH=/opt/codex/bin/codex", "ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
-		`CODEX_CONFIG={"model":"openai/gpt-5.4-nano","approval_policy":"never","sandbox_mode":"danger-full-access","tools":{"experimental_request_user_input":{"enabled":false}},"features":{"multi_agent_v2":true}}`,
 	} {
 		if !slices.Contains(command.Environment, want) {
 			t.Errorf("the environment %q lacks %s", command.Environment, want)
 		}
 	}
+	logs := slices.DeleteFunc(slices.Clone(command.Environment), func(pair string) bool { return !strings.HasPrefix(pair, "APP_SERVER_LOGS=") })
+	if len(logs) == 0 || logs[len(logs)-1] != "APP_SERVER_LOGS=" {
+		t.Errorf("the adapter gets %q, want no log: it writes the environment of each tool server into it", logs)
+	}
+	kept := `"model_instructions_file":"` + settings.RoleText + `","approval_policy":"never","sandbox_mode":"danger-full-access","allow_login_shell":false,"check_for_update_on_startup":false,` +
+		`"features":{"code_mode":true,"multi_agent_v2":{"enabled":true,"non_code_mode_only":false,"wait_agent_enabled":true}},` +
+		`"tools":{"experimental_request_user_input":{"enabled":false}}`
+	wantConfig(t, command.Environment, `{"model":"openai/gpt-5.4-nano",`+kept+`}`)
+
+	settings.Model, settings.Effort = "gpt-example", "xhigh"
+	settings.Gateway = codex.Gateway{URL: "https://models.example/v1", TokenFile: "/var/run/operator/token"}
+	program, err := codex.Prepare(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantConfig(t, program.Command().Environment, `{"model":"gpt-example","model_reasoning_effort":"xhigh","model_provider":"legion","model_providers":{"legion":{`+
+		`"name":"Legion Responses gateway","base_url":"https://models.example/v1","wire_api":"responses","requires_openai_auth":false,`+
+		`"auth":{"command":"/bin/cat","args":["/var/run/operator/token"],"refresh_interval_ms":300000}}},`+kept+`}`)
+
+	settings.Gateway = codex.Gateway{URL: "https://models.example/v1", CommandFile: "/run/7/key-command"}
+	if program, err = codex.Prepare(settings); err != nil {
+		t.Fatal(err)
+	}
+	wantConfig(t, program.Command().Environment, `{"model":"gpt-example","model_reasoning_effort":"xhigh","model_provider":"legion","model_providers":{"legion":{`+
+		`"name":"Legion Responses gateway","base_url":"https://models.example/v1","wire_api":"responses","requires_openai_auth":false,`+
+		`"auth":{"command":"/bin/sh","args":["/run/7/key-command"],"refresh_interval_ms":300000,"timeout_ms":30000}}},`+kept+`}`)
 }
 
-func TestOpenGivesTheRolesTextEachTime(t *testing.T) {
+func wantConfig(t *testing.T, environment []string, want string) {
+	t.Helper()
+	for _, pair := range environment {
+		got, found := strings.CutPrefix(pair, "CODEX_CONFIG=")
+		if !found {
+			continue
+		}
+		var held, wanted any
+		if err := errors.Join(json.Unmarshal([]byte(got), &held), json.Unmarshal([]byte(want), &wanted)); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(held, wanted) {
+			t.Errorf("Codex is configured with\n%s\nwant\n%s", got, want)
+		}
+		return
+	}
+	t.Errorf("the environment %q configures nothing", environment)
+}
+
+func TestEachToolServerGetsTheEnvironmentOfTheRole(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	settings.ToolServers = []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "envoy", Command: "/opt/bun", Args: []string{"server.js"},
+		Env: []acp.EnvVariable{{Name: "ENVOY_INBOUND", Value: "off"}, {Name: "HOME", Value: "/elsewhere"}}}}}
+	program, err := codex.Prepare(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	if _, err := program.Open(t.Context(), agentruntest.Connect(t, agent), ""); err != nil {
+		t.Fatal(err)
+	}
+	var opened struct {
+		Servers []acp.McpServer `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(agent.Requests()[1].Params, &opened); err != nil {
+		t.Fatal(err)
+	}
+	if len(opened.Servers) != 1 || opened.Servers[0].Stdio == nil {
+		t.Fatalf("the program got the tool servers %+v", opened.Servers)
+	}
+	got := map[string]string{}
+	for _, each := range opened.Servers[0].Stdio.Env {
+		if _, twice := got[each.Name]; twice {
+			t.Errorf("the tool server gets %s twice", each.Name)
+		}
+		got[each.Name] = each.Value
+	}
+	want := map[string]string{"ENVOY_INBOUND": "off", "HOME": "/elsewhere", "CODEX_HOME": settings.Home, "ENVOY_LAUNCHER_SOCKET": settings.Socket,
+		"APP_SERVER_LOGS": "/tmp/logs"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the tool server gets %v, want %v: Codex gives it nothing but what the request names", got, want)
+	}
+}
+
+func TestAConversationOfCodexIsNamedByItsID(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	keep(t, settings, first, "{}")
+	for _, id := range []string{"", "*", "01a2c573", "../" + conversation} {
+		if files, err := codex.Files(settings.Home, id); err == nil {
+			t.Errorf("the conversation %q has the files %q, want an error", id, files)
+		}
+	}
+	files, err := codex.Files(settings.Home, conversation)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the conversation has the files %q (%v), want one", files, err)
+	}
+	const other = "01a2c573-8b4a-7872-a8e5-fb75faff5c7b"
+	for path, want := range map[string]bool{
+		files[0]:                            true,
+		filepath.Join(settings.Home, first): false,
+		filepath.Join(settings.Home+"-2", "sessions", "2026", "12", "30", first): false,
+		filepath.Dir(files[0]) + "/../30/" + first:                               false,
+		strings.ReplaceAll(files[0], conversation, other):                        false,
+		filepath.Join(filepath.Dir(files[0]), "notes-"+conversation+".jsonl"):    false,
+	} {
+		if got := codex.Keeps(settings.Home, path, conversation); got != want {
+			t.Errorf("Codex keeps the conversation in %s: %t, want %t", path, got, want)
+		}
+	}
+}
+
+// Codex takes a text that a request adds only for a conversation that begins with it, so the role's text comes with
+// the settings of each start (TestCommandHoldsTheRolesSettings).
+func TestOpenAddsNothingToCodexsInstructions(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		id     string
@@ -98,16 +204,12 @@ func TestOpenGivesTheRolesTextEachTime(t *testing.T) {
 			if len(requests) != 2 || requests[1].Method != tc.method {
 				t.Fatalf("the program got %+v", requests)
 			}
-			var opened struct {
-				Cwd    string           `json:"cwd"`
-				Prompt acp.SystemPrompt `json:"systemPrompt"`
-			}
+			var opened map[string]any
 			if err := json.Unmarshal(requests[1].Params, &opened); err != nil {
 				t.Fatal(err)
 			}
-			if opened.Cwd != settings.Directory || opened.Prompt.Mode != "append" || len(opened.Prompt.Content) != 1 ||
-				opened.Prompt.Content[0].Text == nil || opened.Prompt.Content[0].Text.Text != "You are the implementer." {
-				t.Errorf("the program got %s", requests[1].Params)
+			if _, added := opened["systemPrompt"]; added || opened["cwd"] != settings.Directory {
+				t.Errorf("the program got %s, want the directory and no text", requests[1].Params)
 			}
 		})
 	}
@@ -406,5 +508,59 @@ func TestBlocksThatCodexGivesToTheModel(t *testing.T) {
 		if got := program.Takes(tc.block); got != tc.want {
 			t.Errorf("%s: %t, want %t", name, got, tc.want)
 		}
+	}
+}
+
+func TestACopyOnlyReadsBeforeItGetsItsFirstPrompt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		mode string
+		want bool
+	}{
+		"the program takes the mode":     {want: true},
+		"the program keeps its own mode": {mode: "agent-full-access"},
+		"the answer does not say a mode": {mode: "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			agent := &agentruntest.Agent{
+				ConfigDir: t.TempDir(),
+				Settings:  map[string]string{"mode": "agent-full-access"},
+				Copies: func(copied *agentruntest.Copy) {
+					if tc.mode == "none" {
+						copied.Settings = nil
+					} else if tc.mode != "" {
+						copied.Settings["mode"] = tc.mode
+					}
+				},
+			}
+			session, err := program.Open(t.Context(), agentruntest.Connect(t, agent), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			copied, _, err := program.Fork(t.Context(), session)
+			var methods []string
+			for _, request := range agent.Requests()[2:] {
+				methods = append(methods, request.Method)
+			}
+			if !tc.want {
+				if err == nil || copied != nil || !slices.Equal(methods, []string{acp.AgentMethodSessionFork, acp.AgentMethodSessionDelete}) {
+					t.Fatalf("got the copy %v (%v) after %q, want none, and that the program deletes it", copied, err, methods)
+				}
+				return
+			}
+			if err != nil || copied.ID() == session.ID() || !slices.Equal(methods, []string{acp.AgentMethodSessionFork}) {
+				t.Fatalf("got the copy %v (%v) after %q", copied, err, methods)
+			}
+			var asked any
+			if err := json.Unmarshal(agent.Requests()[2].Params, &asked); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf(`{"configOptions":[{"configId":"mode","value":"read-only"}],"cwd":%q,"sessionId":%q}`, settings.Directory, session.ID())
+			if got := asJSON(t, asked); got != want {
+				t.Fatalf("the program got\n%s\nwant\n%s", got, want)
+			}
+		})
 	}
 }

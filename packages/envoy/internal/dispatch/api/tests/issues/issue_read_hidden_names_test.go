@@ -104,7 +104,7 @@ func TestAnIssueReadLeavesOutWhatRestsOnAnUnseenProject(t *testing.T) {
 			patch(child, map[string]any{"needs_add": []string{file(apitest.SightSeen, "Holds the issue", map[string]any{})}})
 		}, "task_stopped design_gate tree_parked dispatch_blocker children_first awaiting_children"},
 		{"its tree stands under HIDDEN", func() {
-			patch(parent, map[string]any{"parent": fixture.Hidden.Issue})
+			patch(parent, map[string]any{"parent": file(apitest.SightHidden, "Stands over the tree", map[string]any{})})
 		}, "task_stopped dispatch_blocker children_first awaiting_children"},
 	} {
 		round.change()
