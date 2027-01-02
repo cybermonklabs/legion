@@ -6,7 +6,9 @@ import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePanelParts } from "../../components/panel-parts-store";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
+import type { DispatchScopeChoice } from "../../lib/dispatch-scope-choices";
 import { textPrimaryOnSurface } from "../../theme/classes";
+import { dialogGroupLegend } from "../../theme/settings-classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AppDialogActions } from "../shell/AppDialog";
 import { ModalForm } from "../shell/ModalForm";
@@ -28,8 +30,6 @@ import {
   WRITING_TOKEN_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { dialogGroupLegend } from "./classes";
-import type { DispatchScopeChoice } from "./dispatch-scope-choices";
 import { ExpiryChoices } from "./ExpiryChoices";
 
 export function tokenPrefix(token: AgentToken): string {

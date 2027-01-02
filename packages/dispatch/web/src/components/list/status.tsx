@@ -1,7 +1,7 @@
 import { issueRing } from "@legion/design/forms";
 import type { HTMLAttributes, ReactNode } from "react";
 
-import { type IssueStatus, statusLabel, statusText } from "../../features/project/board-model";
+import { type IssueStatus, statusLabel, statusText } from "../../lib/issue-status";
 import { badgeLow, dsStrokePaper, statusPill, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { Pill } from "../Pill";
