@@ -1,0 +1,4 @@
+kind: Fixed
+body: >-
+  An open issue refreshes its milestones when a milestone it visibly waits for changes on another issue.
+time: 2027-01-02T05:14:57Z

@@ -49,6 +49,10 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 		issueKeyRefused("PATCH /api/v2/issues/{key}", "blocked_by", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"blocked_by": []any{"$"}})),
 		issueKeyRefused("PATCH /api/v2/issues/{key}", "milestones", http.StatusNotFound, "ISSUE_NOT_FOUND", fromStep("", pathIssueProject),
 			issueKeyOnly(milestonePatch(firstMilestone, map[string]any{"name": "Evaluation", "issues": []any{"$"}}))),
+		issueKeyVariant("qualified milestone wait", issueKeyRefused("PATCH /api/v2/issues/{key}", "milestones", http.StatusNotFound, "ISSUE_NOT_FOUND", fromStep("", pathIssueProject),
+			issueKeyOnly(milestonePatch(firstMilestone, map[string]any{
+				"name": "Evaluation", "waits_for": map[string]any{"milestones": []any{"$/review"}, "issues": []any{}},
+			})))),
 		issueKeyRefused("PATCH /api/v2/issues/{key}", "needs_add[]", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs_add": []any{"$"}})),
 		issueKeyAnswered("PATCH /api/v2/issues/{key}", "needs_remove[]", http.StatusOK, "", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs_remove": []any{"$"}})),
 		issueKeyAnswered("PATCH /api/v2/issues/{key}", "folded_into", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{

@@ -42,6 +42,7 @@ function member(
     closed_at: closed === null ? null : hoursFromNow(closed),
     due_date: null,
     key,
+    started_at: null,
     status,
     title: `Issue ${key}`,
   };

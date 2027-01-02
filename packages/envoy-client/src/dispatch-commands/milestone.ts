@@ -1,4 +1,4 @@
-import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
+import type { MilestoneRead, MilestoneWaitDetail } from "@legion/contracts/dispatch-api-v2";
 import { ToolInputError } from "../tool-input-errors";
 import {
   type CommandContext,
@@ -9,6 +9,18 @@ import {
 } from "./context";
 import { refusalWithCode } from "./failures";
 import { withWriteRecipients } from "./results";
+
+function showMilestoneWait(wait: MilestoneWaitDetail): string {
+  const state = wait.missing
+    ? "removed"
+    : wait.done_at
+      ? "done"
+      : wait.issue_closed_at || wait.issue_status === "done"
+        ? "issue closed"
+        : wait.status?.replaceAll("_", " ");
+  const detail = [wait.name, state].filter(Boolean).join(", ");
+  return detail ? `${wait.ref} (${detail})` : wait.ref;
+}
 
 function showMilestone(row: MilestoneRead): string {
   const tasks = row.tasks.map((key) =>
@@ -27,8 +39,18 @@ function showMilestone(row: MilestoneRead): string {
   if (row.omitted_issues > 0) parts.push(`${row.omitted_issues} member issues omitted`);
   const waits = row.waits_for;
   if (waits) {
-    if (waits.milestones.length > 0)
-      parts.push(`waits for milestones ${waits.milestones.join(", ")}`);
+    const details = new Map((waits.milestone_details ?? []).map((wait) => [wait.ref, wait]));
+    const milestones = waits.milestones.map((ref) => {
+      const wait = details.get(ref);
+      return wait ? showMilestoneWait(wait) : ref;
+    });
+    if (milestones.length > 0) parts.push(`waits for milestones ${milestones.join(", ")}`);
+    const omittedMilestones = waits.omitted_milestones ?? 0;
+    if (omittedMilestones > 0) {
+      parts.push(
+        `${omittedMilestones} waiting ${omittedMilestones === 1 ? "milestone" : "milestones"} omitted`
+      );
+    }
     if (waits.issues.length > 0) parts.push(`waits for issues ${waits.issues.join(", ")}`);
     if (waits.omitted_issues > 0) parts.push(`${waits.omitted_issues} waiting issues omitted`);
     const asks = waits.asks ?? [];
@@ -47,6 +69,7 @@ function showMilestone(row: MilestoneRead): string {
         `estimate set${recordedBy ? ` by ${recordedBy}` : ""}${recordedAt ? ` at ${recordedAt}` : ""}`
       );
   }
+  if (row.waits_until) parts.push(`waits until ${row.waits_until}`);
   if (row.due_date !== null) parts.push(`due ${row.due_date}`);
   if (row.due_date !== null && row.due_date_by !== null)
     parts.push(`deadline set by ${row.due_date_by.id} at ${row.due_date_set_at}`);

@@ -80,6 +80,13 @@ var (
 		Statements:        []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}, {Shared, Transaction, deploymentIssueDependenciesShared}},
 		StatementCaptures: []StatementCapture{{Shared, Transaction, "4a975a39f108"}},
 	}
+	MilestoneWaits = Row{
+		Name: "milestone-waits", Key: pair(hashName("dispatch-milestone-waits"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Changes to the graph of milestone waits, before the issue owner lock.",
+		Why:           "Two writes on different issues or projects can close a circle if both check the graph before either commits.",
+		KeyCapturedAt: "1f786b89e145",
+		Statements:    []Statement{{Exclusive, Transaction, milestoneWaitsSQL}},
+	}
 	DependencyTree = Row{
 		Name: "dependency-tree", Key: pair(literal(int64(DependencyTreeLockNamespace)), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,

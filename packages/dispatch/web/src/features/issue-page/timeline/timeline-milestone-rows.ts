@@ -40,7 +40,8 @@ export interface MilestoneItem {
   readonly spans: MilestoneSpans;
   readonly standing: MilestoneStanding;
   readonly tasks: readonly TimelineTask[];
-  readonly waitsFor: readonly string[];
+  readonly waitsForIssues: readonly string[];
+  readonly waitsForMilestones: readonly MilestoneRead[];
   readonly waitsMore: number;
 }
 
@@ -202,7 +203,8 @@ export function milestoneItems(
           !finished(item.standing) && at !== undefined && at > from ? { from, to: at } : undefined,
         worked,
       },
-      waitsFor: [...waited.map((one) => one.milestone.name), ...waits.issues],
+      waitsForIssues: waits.issues,
+      waitsForMilestones: waited.map((one) => one.milestone),
       waitsMore: waits.more,
     };
   });

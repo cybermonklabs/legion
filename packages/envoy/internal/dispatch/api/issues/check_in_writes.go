@@ -104,7 +104,7 @@ var issueParts = []issuePart{
 }
 
 func (s *Server) keyedIssuePart(part issuePart) core.KeyedRoute {
-	return core.KeyedRoute{ReadsRow: func(w http.ResponseWriter, r *http.Request) bool {
+	route := core.KeyedRoute{ReadsRow: func(w http.ResponseWriter, r *http.Request) bool {
 		refused := &core.ReplayedRefusal{ResponseWriter: w}
 		caller, _, ok := s.AdmittedCaller(refused, r)
 		if !ok {
@@ -130,6 +130,10 @@ func (s *Server) keyedIssuePart(part issuePart) core.KeyedRoute {
 		}
 		return judged, true
 	})
+	if part.member == "milestones" {
+		return route.WithReplyVersion("milestone-waits-v1")
+	}
+	return route
 }
 
 func (s *Server) keptCheckInSeen(ctx context.Context, stored []byte) ([]byte, error) {

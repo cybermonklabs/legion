@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -22,28 +24,31 @@ import (
 
 // MilestoneIssue is the summary of a visible issue grouped in a milestone.
 type MilestoneIssue struct {
-	Key      string     `json:"key"`
-	Title    string     `json:"title"`
-	Status   string     `json:"status" closedset:"issue_status"`
-	ClosedAt *time.Time `json:"closed_at" required:"true"`
-	DueDate  *string    `json:"due_date" required:"true" format:"date"`
+	Key       string     `json:"key"`
+	Title     string     `json:"title"`
+	Status    string     `json:"status" closedset:"issue_status"`
+	ClosedAt  *time.Time `json:"closed_at" required:"true"`
+	DueDate   *string    `json:"due_date" required:"true" format:"date"`
+	StartedAt *time.Time `json:"started_at" required:"true"`
 }
 
-// MilestoneWaitsInput replaces the milestone and visible issue waits, and visible ask waits when supplied.
+// MilestoneWaitsInput replaces the visible milestone and issue waits, and visible ask waits when supplied.
 type MilestoneWaitsInput struct {
-	Milestones []string `json:"milestones" required:"true" nullable:"false"`
+	Milestones []string `json:"milestones" required:"true" nullable:"false" description:"Bare milestone IDs for this issue and KEY/id for other issues."`
 	Issues     []string `json:"issues" required:"true" nullable:"false"`
 	Asks       []string `json:"asks,omitempty" nullable:"false"`
 }
 
-// MilestoneWaitsRead names the visible waits and counts the issues and asks left out.
+// MilestoneWaitsRead gives the visible waits and counts the waits left out.
 type MilestoneWaitsRead struct {
 	workflowstore.MilestoneWaits
-	OmittedIssues int `json:"omitted_issues" required:"true"`
-	OmittedAsks   int `json:"omitted_asks" required:"true"`
+	MilestoneDetails  []MilestoneWaitDetail `json:"milestone_details" nullable:"false"`
+	OmittedMilestones int                   `json:"omitted_milestones" required:"true"`
+	OmittedIssues     int                   `json:"omitted_issues" required:"true"`
+	OmittedAsks       int                   `json:"omitted_asks" required:"true"`
 }
 
-func milestoneIssueSummaries(ctx context.Context, q store.Queryer, keys map[string]bool) (map[string]MilestoneIssue, error) {
+func milestoneIssueSummaries(ctx context.Context, q store.Queryer, keys map[string]bool, members []string) (map[string]MilestoneIssue, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -55,31 +60,44 @@ func milestoneIssueSummaries(ctx context.Context, q store.Queryer, keys map[stri
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `select i.key, i.title, i.status, i.closed_at, i.due_date::text
+	rows, err := q.Query(ctx, `select i.key, i.title, i.status, i.closed_at, i.due_date::text,
+		(select case when e.type = 'issue.created' then i.created_at else e.created_at end
+		 from events e where i.key = any($4::text[]) and e.issue_key = i.key
+		   and e.type like 'issue.%' and e.type in `+asof.IssueStateList()+`
+		   and e.payload->>'status' = any($5::text[])
+		 order by e.created_at, e.id limit 1)
 		from issues i where i.key = any($1) and `+refs.VisibleKind("issue", "i.key", "$2")+
 		` and `+access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$3")),
-		slices.Collect(maps.Keys(keys)), refs.VisibilityArg(actor), credential)
+		slices.Collect(maps.Keys(keys)), refs.VisibilityArg(actor), credential, members, model.IssueStatusesInFlight)
 	if err != nil {
 		return nil, fmt.Errorf("read visible milestone issues: %w", err)
 	}
 	byKey := make(map[string]MilestoneIssue, len(keys))
 	var issue MilestoneIssue
-	_, err = pgx.ForEachRow(rows, []any{&issue.Key, &issue.Title, &issue.Status, &issue.ClosedAt, &issue.DueDate}, func() error {
-		byKey[issue.Key] = issue
+	_, err = pgx.ForEachRow(rows, []any{&issue.Key, &issue.Title, &issue.Status, &issue.ClosedAt, &issue.DueDate, &issue.StartedAt}, func() error {
+		if !access.HidesIssue(ctx, issue.Key) {
+			byKey[issue.Key] = issue
+		}
 		return nil
 	})
 	return byKey, err
 }
 
-func milestoneIssueKeys(records []workflowstore.Milestone, changes map[string]*MilestoneInput) map[string]bool {
-	keys := map[string]bool{}
+func milestoneIssueKeys(records []workflowstore.Milestone, changes map[string]*MilestoneInput) (map[string]bool, []string) {
+	keys, members := map[string]bool{}, map[string]bool{}
 	add := func(items []string) {
 		for _, key := range items {
 			keys[key] = true
 		}
 	}
+	addMembers := func(items []string) {
+		add(items)
+		for _, key := range items {
+			members[key] = true
+		}
+	}
 	for _, record := range records {
-		add(record.Issues)
+		addMembers(record.Issues)
 		add(record.WaitsFor.Issues)
 	}
 	for _, change := range changes {
@@ -87,13 +105,13 @@ func milestoneIssueKeys(records []workflowstore.Milestone, changes map[string]*M
 			continue
 		}
 		if change.Issues != nil {
-			add(*change.Issues)
+			addMembers(*change.Issues)
 		}
 		if change.WaitsFor != nil {
 			add(change.WaitsFor.Issues)
 		}
 	}
-	return keys
+	return keys, slices.Collect(maps.Keys(members))
 }
 
 func visibleMilestoneIssues(keys []string, summaries map[string]MilestoneIssue) []string {
@@ -192,74 +210,6 @@ func replaceVisibleMilestoneLinks[T any](before, replacement []string, summaries
 		}
 	}
 	return append(merged, replacement...)
-}
-
-func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[string]*MilestoneInput) (map[string][]string, error) {
-	graph := make(map[string][]string, len(records))
-	for _, record := range records {
-		graph[record.ID] = record.WaitsFor.Milestones
-	}
-	removed := false
-	for id, change := range changes {
-		switch {
-		case change == nil:
-			delete(graph, id)
-			removed = true
-		default:
-			if _, exists := graph[id]; !exists {
-				graph[id] = nil
-			}
-		}
-	}
-	ordered := slices.Sorted(maps.Keys(graph))
-	for _, id := range ordered {
-		change := changes[id]
-		if change == nil || change.WaitsFor == nil {
-			if removed {
-				graph[id] = slices.DeleteFunc(slices.Clone(graph[id]), func(target string) bool {
-					_, exists := graph[target]
-					return !exists
-				})
-			}
-			continue
-		}
-		for _, target := range change.WaitsFor.Milestones {
-			if _, exists := graph[target]; !exists {
-				return nil, core.Errorf(apicode.MilestoneInput, "milestone %q waits for %q, which this issue has no milestone for after the write", id, target)
-			}
-		}
-		graph[id] = change.WaitsFor.Milestones
-	}
-	pending := map[string]int{}
-	done := map[string]bool{}
-	var path []string
-	var visit func(string) error
-	visit = func(id string) error {
-		if done[id] {
-			return nil
-		}
-		if at, visiting := pending[id]; visiting {
-			cycle := append(slices.Clone(path[at:]), id)
-			return core.Errorf(apicode.DependencyCycle, "milestones would wait in a circle: %s", strings.Join(cycle, " -> "))
-		}
-		pending[id] = len(path)
-		path = append(path, id)
-		for _, next := range graph[id] {
-			if err := visit(next); err != nil {
-				return err
-			}
-		}
-		path = path[:len(path)-1]
-		delete(pending, id)
-		done[id] = true
-		return nil
-	}
-	for _, id := range ordered {
-		if err := visit(id); err != nil {
-			return nil, err
-		}
-	}
-	return graph, nil
 }
 
 func (input *MilestoneInput) checkWaitInput(raw json.RawMessage) error {
