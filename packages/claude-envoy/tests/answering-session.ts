@@ -2,6 +2,8 @@ import { afterEach, expect, jest } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts"
+import type { HostRecord } from "@legion/envoy-client/host/records"
+import type { SessionMailHarness } from "@legion/envoy-client/host/session-mail-host"
 import type { HostWord } from "@legion/envoy-client/host/session-transport"
 import type { NativeClock } from "@legion/envoy-client/native/clock"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
@@ -79,10 +81,13 @@ async function settle(): Promise<void> {
   for (let turns = 4; turns > 0; turns -= 1) await turn()
 }
 
+const endsMessage = ({ kind, payload }: HostRecord): boolean =>
+  kind === "completion" && payload.identity.sender !== "envoy"
+
 const completionsIn = async (file: string): Promise<readonly string[]> =>
   completeLines(await readFile(file, "utf8"))
     .map((line) => JSON.parse(line))
-    .filter(({ kind }) => kind === "completion")
+    .filter(endsMessage)
     .map(({ payload }) => payload.outcome.kind)
 
 export function heldResponses(standIn: DirectReplyStandIn, path: string) {
@@ -102,14 +107,29 @@ export function heldResponses(standIn: DirectReplyStandIn, path: string) {
 export function useAnsweringSessions() {
   const realFetch = globalThis.fetch
   const stops: (() => Promise<void> | void)[] = []
+  const sending = new Set<() => boolean>()
   const stored = storeCalls()
+  const clockMayMove = () =>
+    stored.areOver() && [...sending].every((isAtDispatch) => isAtDispatch())
+  const post =
+    (harness: SessionMailHarness, { tries }: DirectReplyStandIn): SessionMailHarness["post"] =>
+    async (...answer) => {
+      const tried = tries.length
+      const isAtDispatch = () => tries.length > tried
+      sending.add(isAtDispatch)
+      try {
+        await harness.post(...answer)
+      } finally {
+        sending.delete(isAtDispatch)
+      }
+    }
 
   async function pass(ms: number): Promise<void> {
     for (let left = ms; left > 0; left -= 1_000) {
       second()
       await settle()
-      if (stored.areOver()) continue
-      await turnsUntil("the store to answer", stored.areOver, {
+      if (clockMayMove()) continue
+      await turnsUntil("each answer to reach Dispatch, and the store to answer", clockMayMove, {
         each: stored.passTime(0),
       })
       await settle()
@@ -119,7 +139,7 @@ export function useAnsweringSessions() {
   const passUntil = (what: string, done: () => boolean): Promise<void> =>
     turnsUntil(what, done, {
       each: () => {
-        if (stored.areOver()) second()
+        if (clockMayMove()) second()
       },
     })
 
@@ -143,7 +163,7 @@ export function useAnsweringSessions() {
       {
         state: () => Bun.inspect(kinds),
         each: () => {
-          if (stored.areOver()) second()
+          if (clockMayMove()) second()
         },
         turn: async () => {
           await turn()
@@ -172,10 +192,10 @@ export function useAnsweringSessions() {
       const store = stored.of(records)
       return {
         ...store,
-        append: async (...args: Parameters<DeliveryRecords["append"]>) => {
+        append: async (...[address, batch]: Parameters<DeliveryRecords["append"]>) => {
           const refuses = machine.refusesCompletion
-          if (refuses === undefined || !JSON.stringify(args).includes('"kind":"completion"')) {
-            return await store.append(...args)
+          if (refuses === undefined || !batch.some(endsMessage)) {
+            return await store.append(address, batch)
           }
           refuses()
           return {
@@ -374,7 +394,10 @@ export function useAnsweringSessions() {
         configFile,
         dispatch,
         hostRecords,
-        native: { ...envoy.options(harness), clock: TIMER_CLOCK },
+        native: {
+          ...envoy.options({ ...harness, post: post(harness, standIn) }),
+          clock: TIMER_CLOCK,
+        },
         notifier:
           host === "Codex" ? codexCardNotifier((item) => codex.deliver(item)) : claudeNotifier(claude),
         ...(host === "Codex" ? { savesAtStopMs: SAVES_AT_STOP_MS } : {}),

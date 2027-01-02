@@ -122,9 +122,9 @@ describe("the Codex session record", () => {
 
     const earlierInstance = "a".repeat(32)
     const laterInstance = "b".repeat(32)
-    await recordSharedCodexRegistration(first, record.generation, earlierInstance)
-    await recordSharedCodexRegistration(first, record.generation, laterInstance)
-    await recordSharedCodexRegistration(second, record.generation, "c".repeat(32))
+    await recordSharedCodexRegistration(first, earlierInstance)
+    await recordSharedCodexRegistration(first, laterInstance)
+    await recordSharedCodexRegistration(second, "c".repeat(32))
     expect((await readSharedCodexState(state, pid, started)).endedRegistrations).toEqual([])
 
     await markSharedCodexThreadEnded(first, record.generation)
@@ -996,7 +996,7 @@ describe("collection of shared Codex records", () => {
     await markSharedCodexThreadEnded(run.file, stale.generation)
     await markSharedCodexThreadEnded(run.file, "earlier-load")
     const registration = `${run.file}.${"1".repeat(32)}.registration`
-    await recordSharedCodexRegistration(run.file, stale.generation, "1".repeat(32))
+    await recordSharedCodexRegistration(run.file, "1".repeat(32))
     const candidates = await run.scan()
     expect(candidates.live.size).toBe(0)
     expect(candidates.endedRecords).toEqual([])
@@ -1014,7 +1014,7 @@ describe("collection of shared Codex records", () => {
     expect(await readdir(recordsDirectory)).toEqual([
       registration.slice(recordsDirectory.length + 1),
     ])
-    expect(readFileSync(registration, "utf8")).toBe(stale.generation)
+    expect(readFileSync(registration, "utf8")).toBe("native")
     const followup = await run.scan()
     expect(followup.staleRecords).toEqual([])
     expect(followup.orphanMarkers).toEqual([])
@@ -1064,7 +1064,7 @@ describe("collection of shared Codex records", () => {
       const instance = "7".repeat(32)
       for (const file of files) {
         if (retainedBy === "registrations")
-          await recordSharedCodexRegistration(file, run.record.generation, instance)
+          await recordSharedCodexRegistration(file, instance)
         await markSharedCodexThreadEnded(file, run.record.generation)
       }
       const recordsDirectory = join(run.state, "codex-sessions", String(run.pid))
@@ -1162,7 +1162,7 @@ describe("collection of shared Codex records", () => {
     expect(historicalMarkers.some((marker) => existsSync(marker))).toBe(false)
     expect((await readCodexSessionRecord(run.file))?.generation).toBe(generation)
     expect(await sharedCodexRecordActive(run.file, generation)).toBe(true)
-    expect(readFileSync(registration, "utf8")).toBe(generation)
+    expect(readFileSync(registration, "utf8")).toBe("native")
     const live = await run.scan()
     expect(live.live.get(run.record.session_id)?.generation).toBe(generation)
     expect(live.orphanMarkers).toEqual([])
@@ -1187,7 +1187,7 @@ describe("collection of shared Codex records", () => {
     expect(existsSync(sharedCodexEndedFile(run.file, run.record.generation))).toBe(false)
     expect(existsSync(sharedCodexEndedFile(run.file, "load-b"))).toBe(true)
     expect((await readCodexSessionRecord(run.file))?.generation).toBe("load-b")
-    expect(readFileSync(`${run.file}.${instance}.registration`, "utf8")).toBe("load-b")
+    expect(readFileSync(`${run.file}.${instance}.registration`, "utf8")).toBe("native")
   })
 
   test("a resume published before GC acquires the gate survives a stale candidate", async () => {
@@ -1365,7 +1365,7 @@ describe("collection of shared Codex records", () => {
     for (const generation of generations) await markSharedCodexThreadEnded(run.file, generation)
     const instance = "2".repeat(32)
     const registration = `${run.file}.${instance}.registration`
-    await recordSharedCodexRegistration(run.file, stale.generation, instance)
+    await recordSharedCodexRegistration(run.file, instance)
     let ownershipChecks = 0
     const owns = async () => {
       ownershipChecks++
@@ -1384,7 +1384,7 @@ describe("collection of shared Codex records", () => {
     expect(existsSync(run.file)).toBe(false)
     for (const generation of generations)
       expect(existsSync(sharedCodexEndedFile(run.file, generation))).toBe(true)
-    expect(readFileSync(registration, "utf8")).toBe(stale.generation)
+    expect(readFileSync(registration, "utf8")).toBe("native")
     const successor = await run.scan()
     expect(successor.live.size).toBe(0)
     expect(successor.staleRecords).toEqual([])
@@ -1395,7 +1395,7 @@ describe("collection of shared Codex records", () => {
     expect(await readdir(recordsDirectory)).toEqual([
       registration.slice(recordsDirectory.length + 1),
     ])
-    expect(readFileSync(registration, "utf8")).toBe(stale.generation)
+    expect(readFileSync(registration, "utf8")).toBe("native")
     const followup = await run.scan()
     expect(followup.orphanMarkers).toEqual([])
     await run.collect(followup, { owns })
@@ -1408,7 +1408,7 @@ describe("collection of shared Codex records", () => {
     expect(await readdir(recordsDirectory)).toEqual([
       registration.slice(recordsDirectory.length + 1),
     ])
-    expect(readFileSync(registration, "utf8")).toBe(stale.generation)
+    expect(readFileSync(registration, "utf8")).toBe("native")
     await run.collect(await run.scan(), { owns })
     expect(ownershipChecks).toBe(3)
   })

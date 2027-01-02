@@ -78,7 +78,8 @@ function roleWorld() {
     Object.fromEntries(
       [ARCHITECT, REVIEWER, AUDITOR].flatMap((name) => {
         const hold = roleOf(name).holdAt(clock.now())
-        return hold === undefined ? [] : [[name, hold.process]]
+        if (hold === undefined || !service.isLive(hold.session, hold.process)) return []
+        return [[name, hold.process]]
       }),
     )
   const during = async <Answer>(what: string, work: Promise<Answer>): Promise<Answer> => {
@@ -215,13 +216,14 @@ test("a refused role leaves the session with the role it has, and the next proce
   expect(world.holders()).toEqual({ [ARCHITECT]: INSTANCE, [REVIEWER]: "other" })
   await world.stop(session)
 
+  const told = world.notices.length
   const asked = world.claims().length
   const next = await world.start(CURRENT, SUCCESSOR)
   try {
     await world.reach("the role after the restart", () => next.role() === "held")
     expect(world.claims().slice(asked).join()).not.toContain("reviewer")
     expect(world.holders()).toEqual({ [ARCHITECT]: SUCCESSOR, [REVIEWER]: "other" })
-    expect(world.notices).toEqual([])
+    expect(world.notices.slice(told)).toEqual([])
   } finally {
     await world.stop(next)
   }
@@ -286,11 +288,12 @@ test.each([
     const next = await world.start(CURRENT, SUCCESSOR)
     try {
       await world.reach("the older role", () => next.role() === "held")
-      await world.reach("the line on the new role", () => ofRole(world.notices, REVIEWER).length > 0)
+      const ofNewRole = () => ofRole(world.notices, "role reviewer")
+      await world.reach("the line on the new role", () => ofNewRole().length > 0)
       await world.claimsTwice().catch(() => undefined)
       expect(world.holders()).toEqual({ [ARCHITECT]: SUCCESSOR, [REVIEWER]: "other" })
       expect(await recordOf(world)).toMatchObject({ role: ARCHITECT })
-      expect(ofRole(world.notices, REVIEWER)).toHaveLength(1)
+      expect(ofNewRole()).toHaveLength(1)
     } finally {
       await world.stop(next)
     }
@@ -415,7 +418,7 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
     service.plan("claim", { answer: { lateBy: 2_000 } })
     const claims = world.claims().length
     service.give("architect", "ses_newer")
-    await world.reach("the claim of the lost role", () => world.claims().length > claims)
+    await world.reach("the claim of the lost role", () => world.claims().length > claims, 1_000)
     await world.during("the new role", world.take(session, CURRENT, REVIEWER))
     await world.reach("the refusal of the lost role to arrive", () => true, 3_000)
     expect(session.role()).toBe("held")
@@ -662,6 +665,7 @@ test("the agent of a third thread is told once as well where the agent before it
     setSystemTime(new Date(Date.now() + WAIT_IS_OVER_MS))
     await reach("the line in the next thread", () => ofRole(notices, ARCHITECT).length > 0)
     await moveTo("ses_last")
+    await claimsTwice()
     expect(ofRole(notices, ARCHITECT)).toEqual([lost])
 
     setSystemTime(new Date(Date.now() + WAIT_IS_OVER_MS))

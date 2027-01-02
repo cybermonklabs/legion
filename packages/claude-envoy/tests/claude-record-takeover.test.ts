@@ -9,6 +9,7 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
 import { type HostRecord, hostRecord, type RowReference } from "@legion/envoy-client/host/records"
+import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -555,7 +556,7 @@ test("a damaged record file stops the takeover, and only a lost one is rebuilt",
     if (lost !== undefined) await writeFile(f.recordsFile, lost)
     const rebuilt = await takeOverClaudeRecords({ ...f, now: () => 102 })
     if (rebuilt.kind !== "found") throw new Error(JSON.stringify(rebuilt))
-    expect(claudeRecordReplay(rebuilt.value).state?.topics).toEqual(topics)
+    expect(savedFollows(rebuilt.value).state?.topics).toEqual(topics)
   }
 })
 
@@ -595,7 +596,7 @@ test.each([
       now: () => 100,
     })
     if (result.kind !== "found") throw new Error(JSON.stringify(result))
-    expect(claudeRecordReplay(result.value).state?.topics).toEqual([followed])
+    expect(savedFollows(result.value).state?.topics).toEqual([followed])
   },
 )
 
@@ -621,7 +622,7 @@ test("after an older image ran in the pod, the listener's row says what the sess
       now: () => 101,
     })
     if (result.kind !== "found") throw new Error(JSON.stringify(result))
-    expect(claudeRecordReplay(result.value).state?.topics).toEqual([...follows])
+    expect(savedFollows(result.value).state?.topics).toEqual([...follows])
   }
 })
 
@@ -650,7 +651,7 @@ test("a rollback's replay file replaces the follows of the records", async () =>
   )
   result = await takeOverClaudeRecords({ ...f, now: () => 102 })
   if (result.kind !== "found") throw new Error(JSON.stringify(result))
-  expect(claudeRecordReplay(result.value).state?.topics).toEqual(["notifications.team.rollback"])
+  expect(savedFollows(result.value).state?.topics).toEqual(["notifications.team.rollback"])
   expect(result.value.initialization?.firstUpgradedAt).toBe(102)
 })
 
@@ -695,7 +696,7 @@ test("the mark of a command that a release with records started is no change of 
   const own = await takeOverClaudeRecords({ ...f, now: () => 200 })
   if (own.kind !== "found") throw new Error(JSON.stringify(own))
   expect(own.value.initialization?.firstUpgradedAt).toBe(100)
-  expect(claudeRecordReplay(own.value).state?.topics).toEqual(topics)
+  expect(savedFollows(own.value).state?.topics).toEqual(topics)
 
   const answer = {
     kind: "dispatch-answer",
@@ -759,7 +760,7 @@ test("a position saved in the replay file keeps its follow times, ends and owed 
   )
   const result = await takeOverClaudeRecords({ ...f, now: () => 100 })
   if (result.kind !== "found") throw new Error(JSON.stringify(result))
-  expect(claudeRecordReplay(result.value).consumer).toEqual(consumer)
+  expect(savedFollows(result.value).position).toEqual(consumer)
 })
 
 test("an empty topic in the replay file of an earlier release is left out, and is said once", async () => {
@@ -775,8 +776,8 @@ test("an empty topic in the replay file of an earlier release is left out, and i
   try {
     const result = await takeOverClaudeRecords({ ...f, now: () => 100 })
     if (result.kind !== "found") throw new Error(JSON.stringify(result))
-    const replay = claudeRecordReplay(result.value)
-    expect({ topics: replay.state?.topics, follows: replay.consumer?.follows }).toEqual({
+    const { state: left, position } = savedFollows(result.value)
+    expect({ topics: left?.topics, follows: position?.follows }).toEqual({
       topics: [topic],
       follows: { [topic]: 10 },
     })

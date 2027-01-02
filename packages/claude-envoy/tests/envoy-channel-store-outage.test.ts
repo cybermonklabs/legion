@@ -269,6 +269,7 @@ test("the outage of a left fork is told there once that fork is open again, and 
       expect(told("unavailable")).toEqual([])
 
       await goTo(NEXT)
+      await until("the fork's outage told", () => told("unavailable").length > 0)
       await passes(62)
       expect(told("unavailable")).toHaveLength(1)
       expect(told("unavailable")[0]).toContain(`the store of ${NEXT} is full`)
