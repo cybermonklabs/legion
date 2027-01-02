@@ -50,7 +50,7 @@ func (a *Approver) Capabilities(ctx context.Context) (Capabilities, error) {
 	}
 	flight := m.flight.DoChan(metadataPath, func() (_ any, err error) {
 		defer func() {
-			if recovered := recover(); recovered != nil {
+			if recovered := any(nil); recovered != nil {
 				err = fmt.Errorf("read %s: the read panicked: %v\n%s", metadataPath, recovered, debug.Stack())
 			}
 		}()
