@@ -28,6 +28,78 @@ const NOT_CONNECTED = new Set([
   "FailedToOpenSocket",
   "EHOSTUNREACH",
   "ENETUNREACH",
+  "EADDRNOTAVAIL",
+]);
+
+const SENT_AGAIN_BY_BUN = new Set(["GET", "HEAD", "PUT", "DELETE", "OPTIONS", "TRACE", "QUERY"]);
+
+const CERTIFICATE_REFUSED = new Set([
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_CRL",
+  "UNABLE_TO_DECRYPT_CERT_SIGNATURE",
+  "UNABLE_TO_DECRYPT_CRL_SIGNATURE",
+  "UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY",
+  "CERT_SIGNATURE_FAILURE",
+  "CRL_SIGNATURE_FAILURE",
+  "CERT_NOT_YET_VALID",
+  "CERT_HAS_EXPIRED",
+  "CRL_NOT_YET_VALID",
+  "CRL_HAS_EXPIRED",
+  "ERROR_IN_CERT_NOT_BEFORE_FIELD",
+  "ERROR_IN_CERT_NOT_AFTER_FIELD",
+  "ERROR_IN_CRL_LAST_UPDATE_FIELD",
+  "ERROR_IN_CRL_NEXT_UPDATE_FIELD",
+  "OUT_OF_MEM",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "CERT_CHAIN_TOO_LONG",
+  "CERT_REVOKED",
+  "INVALID_CA",
+  "PATH_LENGTH_EXCEEDED",
+  "INVALID_PURPOSE",
+  "CERT_UNTRUSTED",
+  "CERT_REJECTED",
+  "SUBJECT_ISSUER_MISMATCH",
+  "AKID_SKID_MISMATCH",
+  "AKID_ISSUER_SERIAL_MISMATCH",
+  "KEYUSAGE_NO_CERTSIGN",
+  "UNABLE_TO_GET_CRL_ISSUER",
+  "UNHANDLED_CRITICAL_EXTENSION",
+  "KEYUSAGE_NO_CRL_SIGN",
+  "UNHANDLED_CRITICAL_CRL_EXTENSION",
+  "INVALID_NON_CA",
+  "PROXY_PATH_LENGTH_EXCEEDED",
+  "KEYUSAGE_NO_DIGITAL_SIGNATURE",
+  "PROXY_CERTIFICATES_NOT_ALLOWED",
+  "INVALID_EXTENSION",
+  "INVALID_POLICY_EXTENSION",
+  "NO_EXPLICIT_POLICY",
+  "DIFFERENT_CRL_SCOPE",
+  "UNSUPPORTED_EXTENSION_FEATURE",
+  "UNNESTED_RESOURCE",
+  "PERMITTED_VIOLATION",
+  "EXCLUDED_VIOLATION",
+  "SUBTREE_MINMAX",
+  "APPLICATION_VERIFICATION",
+  "UNSUPPORTED_CONSTRAINT_TYPE",
+  "UNSUPPORTED_CONSTRAINT_SYNTAX",
+  "UNSUPPORTED_NAME_SYNTAX",
+  "CRL_PATH_VALIDATION_ERROR",
+  "SUITE_B_INVALID_VERSION",
+  "SUITE_B_INVALID_ALGORITHM",
+  "SUITE_B_INVALID_CURVE",
+  "SUITE_B_INVALID_SIGNATURE_ALGORITHM",
+  "SUITE_B_LOS_NOT_ALLOWED",
+  "SUITE_B_CANNOT_SIGN_P_384_WITH_P_256",
+  "EMAIL_MISMATCH",
+  "IP_ADDRESS_MISMATCH",
+  "INVALID_CALL",
+  "STORE_LOOKUP",
+  "NAME_CONSTRAINTS_WITHOUT_SANS",
+  "UNKNOWN_CERTIFICATE_VERIFICATION_ERROR",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
 ]);
 
 export function fetchFailed(error: unknown): error is Error {
@@ -40,10 +112,19 @@ export function fetchFailed(error: unknown): error is Error {
   );
 }
 
-export function reachedNothing(error: unknown): boolean {
+export function certificateRefused(code: string): boolean {
+  return CERTIFICATE_REFUSED.has(code);
+}
+
+export function reachedNothing(error: unknown, method = "GET"): boolean {
   if (!(error instanceof Error)) return false;
   const { code, syscall } = error as { code?: unknown; syscall?: unknown };
-  return syscall === "getaddrinfo" || (typeof code === "string" && NOT_CONNECTED.has(code));
+  if (syscall === "getaddrinfo") return true;
+  if (typeof code !== "string") return false;
+  return (
+    NOT_CONNECTED.has(code) ||
+    (certificateRefused(code) && !SENT_AGAIN_BY_BUN.has(method.toUpperCase()))
+  );
 }
 
 export class LoggableError extends Error {}
