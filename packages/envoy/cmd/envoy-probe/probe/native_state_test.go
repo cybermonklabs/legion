@@ -1198,36 +1198,47 @@ func TestTheNativeSessionDialsNoServerThatOnlyAServerNames(t *testing.T) {
 	}
 }
 
-func TestTheNativeSessionsServersTakeTheRulesOfTheProbesOwn(t *testing.T) {
+func TestTheServersOfTheThirdSessionAreCheckedBeforeAnyDial(t *testing.T) {
 	t.Parallel()
 	const here, elsewhere, unreadable = "nats://127.0.0.1:4222", "nats://hub.example:4222", "nats://127.0.0.1:4222/a@b"
-	for _, row := range []struct {
-		name, server string
-		environment  map[string]string
-		refusal      error
+	for _, list := range []struct {
+		name, setting string
+		set           func(settings *Settings, server string)
 	}{
-		{"this machine's", here, nil, nil},
-		{"another machine's", elsewhere, nil, bus.ErrRemoteNATS},
-		{"another machine's, allowed", elsewhere, map[string]string{bus.AllowRemoteEnvVar: "1"}, nil},
-		{"through a proxy", here, map[string]string{natscred.SOCKS5ProxyEnvVar: "127.0.0.1:1080"}, bus.ErrRemoteNATS},
-		{"through a proxy, allowed", elsewhere, map[string]string{natscred.SOCKS5ProxyEnvVar: "127.0.0.1:1080", bus.AllowRemoteEnvVar: "1"}, nil},
-		{"unreadable", unreadable, nil, bus.ErrUnreadableNATSURL},
+		{"its own", NativeNATSURLsSetting, func(settings *Settings, server string) { settings.NativeNATSURLs = []string{server} }},
+		{"the probe's", NATSURLsSetting, func(settings *Settings, server string) { settings.NATSURLs = []string{server} }},
+		{"the probe's beside its own", NATSURLsSetting, func(settings *Settings, server string) {
+			settings.NATSURLs, settings.NativeNATSURLs = []string{server}, []string{here}
+		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newNativeRig(t, newStubListener(t))
-			r.probe.lookup = func(name string) (string, bool) { value, set := row.environment[name]; return value, set }
-			r.probe.settings.NativeNATSURLs = []string{row.server}
-			r.probe.settings.NATSURLs = []string{unreadable}
-			err := r.probe.Run(t.Context())
-			want := row.refusal
-			if want == nil {
-				want = bus.ErrUnreadableNATSURL
-			}
-			if named := err != nil && strings.Contains(err.Error(), NativeNATSURLsSetting); !errors.Is(err, want) || named != (row.refusal != nil) {
-				t.Errorf("Run ended with %v, want %v, and %s named only where its own server is refused", err, want, NativeNATSURLsSetting)
-			}
-		})
+		for _, row := range []struct {
+			name, server string
+			environment  map[string]string
+			refusal      error
+		}{
+			{"this machine's", here, nil, nil},
+			{"another machine's", elsewhere, nil, bus.ErrRemoteNATS},
+			{"another machine's, allowed", elsewhere, map[string]string{bus.AllowRemoteEnvVar: "1"}, nil},
+			{"through a proxy", here, map[string]string{natscred.SOCKS5ProxyEnvVar: "127.0.0.1:1080"}, bus.ErrRemoteNATS},
+			{"through a proxy, allowed", elsewhere, map[string]string{natscred.SOCKS5ProxyEnvVar: "127.0.0.1:1080", bus.AllowRemoteEnvVar: "1"}, nil},
+			{"unreadable", unreadable, nil, bus.ErrUnreadableNATSURL},
+		} {
+			t.Run(list.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				p := newProbeOfTheThirdSessionAlone(t, newStubListener(t))
+				p.lookup = func(name string) (string, bool) { value, set := row.environment[name]; return value, set }
+				list.set(&p.settings, row.server)
+				over, end := context.WithCancel(t.Context())
+				end()
+				err := p.Run(over)
+				if !errors.Is(err, row.refusal) || err != nil && !strings.Contains(err.Error(), "NATS_URLS names") {
+					t.Errorf("Run ended with %v, want %v", err, row.refusal)
+				}
+				if proxied := row.environment[natscred.SOCKS5ProxyEnvVar] != ""; err != nil && !proxied && !strings.Contains(err.Error(), " "+list.setting+" ") {
+					t.Errorf("Run ended with %v, which does not name %s", err, list.setting)
+				}
+			})
+		}
 	}
 }
 

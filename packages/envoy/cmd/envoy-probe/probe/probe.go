@@ -254,15 +254,19 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // each retry that does not land, until one lands; a claim the listener refuses or does not answer
 // is made again the same way, at the session's retry, until one lands. Once ctx ends no retry
 // registers or claims. A hub it cannot dial or an address it cannot serve on ends it with the
-// error, and so does a server of NativeNATSURLsSetting that bus.Dial would refuse, before anything
-// else. The session of NativeSessionSetting runs beside all this, from that subscription on where there is one. On the
+// error, and so does, with the session of NativeSessionSetting, a server of NATSURLsSetting or of
+// NativeNATSURLsSetting that bus.Dial would refuse, before anything else. The session of
+// NativeSessionSetting runs beside all this, from that subscription on where there is one. On the
 // native path it says its goodbye once ctx ends, for requestTimeout at most; what becomes of it ends
 // nothing here.
 func (p *Probe) Run(ctx context.Context) error {
 	p.ctx = ctx
-	nativeServers, err := p.nativeServers()
-	if err != nil {
-		return err
+	var nativeServers []string
+	if p.native != nil {
+		var err error
+		if nativeServers, err = p.nativeServers(); err != nil {
+			return err
+		}
 	}
 	listener, err := net.Listen("tcp", p.settings.MetricsAddr)
 	if err != nil {
@@ -410,7 +414,7 @@ func (p *Probe) readBackClaim(ctx context.Context) {
 func (p *Probe) sayReady() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.ready && p.holder.landed && p.sender.landed && p.claimed {
+	if !p.ready && p.holder != nil && p.holder.landed && p.sender.landed && p.claimed {
 		p.ready = true
 		p.out.write(line{Event: "ready", Session: p.settings.SessionID, Sender: p.settings.SenderID, Role: p.settings.Role})
 	}

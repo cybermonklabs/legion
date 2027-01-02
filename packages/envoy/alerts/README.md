@@ -109,6 +109,7 @@ A heartbeat comes every 90 seconds, and one whose read the listener does not ans
 `native_session` and `native_role` share a connection of their own, on the mail path that the broker names for that session.
 `native_role` alone means that the listener took a message to a role of the role service, and the session that holds the role did not get it.
 It can also fire while that session moves from one mail path to the other: a move that takes longer than 60 seconds holds the mail of the session for as long.
+It can fire once where the group of the role goes back to the listeners, for a message that the probe sent at that moment.
 A receipt that came late counts as one that never came, and the alert closes 2 minutes after the last such message.
 Look first at the probe's standard output: an `overdue` line names the message, and a later `receipt` line of the same `id` shows a delay and not a loss.
 For `native_session`, the last line with `"event":"native"` says whether that session is on the native path, and the one with `"event":"topics"` which topics it follows there.
@@ -125,7 +126,9 @@ Taking a path away fires the rule for it for about 8 minutes, since the rule loo
 That holds for `native_session` with the third session, for `native_role` with its role, and for `direct` and `role` with the first two sessions.
 Going back to an image whose probe sends that session no messages does the same.
 Only an accepted send moves the series, so a listener that is down or refuses the probe's sends fires it although the probe runs.
-A probe that cannot start fires it: the process exits 1 where a session's first trade at the broker fails, or where it cannot connect to the hub.
+A probe that cannot start fires it: the process exits 1 where the first trade of one of its first two sessions fails at the broker, or where the first session cannot connect to the hub.
+A failed trade or connection of the third session ends nothing, and the probe tries it again.
+A probe that starts again more often than every 2 minutes does not fire it for `native_session` or `native_role`, since each start sets their gauges to its own time; `direct` and `role` start at 0 and fire.
 A scrape that fails for 2 minutes fires it although the probe sends.
 Look first at whether the probe's pod runs; the last line of an ended probe on standard error names why it ended.
 If the pod runs, each `send` line on its standard output has the send's `result`, and one that was not accepted has the listener's answer or the failure in `detail`.
