@@ -71,6 +71,7 @@ function WaitingPlanItem({
   const rows = useRunRead(plan.run).run?.plan?.rows ?? [];
   const named = rows.length === 0 ? planSizeWords(plan) : planTitle(rows);
   const said = ["Plan", named, ...(waiting ? [] : ["answered"]), `from ${plan.title}`];
+  if (plan.run !== "") return null;
   return (
     <article
       aria-label={said.join(" · ")}
