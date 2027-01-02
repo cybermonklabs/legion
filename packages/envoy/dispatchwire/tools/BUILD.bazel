@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "tools_test",
+    size = "small",
     srcs = ["validate_test.go"],
     embed = [":tools"],
 )

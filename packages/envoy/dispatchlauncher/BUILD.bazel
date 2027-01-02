@@ -29,6 +29,7 @@ go_library(
 
 go_test(
     name = "dispatchlauncher_test",
+    size = "small",
     srcs = [
         "agentview_test.go",
         "report_test.go",

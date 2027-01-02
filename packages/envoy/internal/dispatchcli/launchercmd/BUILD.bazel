@@ -37,6 +37,7 @@ go_library(
 
 go_test(
     name = "launchercmd_test",
+    size = "small",
     srcs = [
         "fixtures_test.go",
         "migration_test.go",

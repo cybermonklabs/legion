@@ -218,6 +218,8 @@
       "packages/envoy/clock/",
       "packages/envoy/consumernames/",
       "packages/envoy/dispatchbody/",
+      "packages/envoy/dispatchclient/",
+      "packages/envoy/dispatchlauncher/",
       "packages/envoy/dispatchwire/",
       "packages/envoy/dispatchwire/documents/",
       "packages/envoy/dispatchwire/github/",
