@@ -298,11 +298,27 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch, so
 	}
 }
 
+func uploadPlanAsArchitect(t *testing.T, fixture testserver.TaskWorkflowRig, architect testserver.TourCaller, markdown string) string {
+	t.Helper()
+	owner := "/api/v1/issues/" + fixture.Issue.Key
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: owner + "/artifacts"}})
+	response := apitest.WantStatus(t, "upload plan.md as the issue's current architect", fixture.Serve(fixture.Request(t, route, testserver.TourRequest{
+		As: architect, Body: map[string]any{
+			"name": "plan.md", "content": markdown, "precondition": apitest.UploadBaseNamed(t, fixture.Handler, owner+"/artifacts", "plan.md"),
+		},
+	}, "")), http.StatusCreated)
+	uploaded := apitest.DecodeBody[apitest.UploadedArtifact](t, response)
+	if uploaded.Artifact.ID == "" || uploaded.Version.Number != 1 {
+		t.Fatalf("the architect's plan upload = %+v, want version 1 of a new document", uploaded)
+	}
+	return uploaded.Artifact.ID
+}
+
 func submitProducerForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowRig, pull report.ResultPullRequest, head string, requireFirstApproval func()) string {
 	t.Helper()
 	team := testserver.ActivateTaskTeam(t, fixture)
 	architect := fixture.Worker(t, "session-architect")
-	artifact := apitest.UploadVersionsTo(t, fixture.Handler, fixture.Issue.Key, "plan.md",
+	artifact := uploadPlanAsArchitect(t, fixture, architect,
 		":::plan_task{#work role=\"implementer\" merges=\"true\"}\nImplement the change.\n:::\n\n"+
 			fmt.Sprintf(":::plan_task{#review role=\"reviewer\" attests=%q}\nReview the produced change.\n:::\n",
 				"dispatch://"+fixture.Issue.Key+"/artifact/plan-md#b-work"))
@@ -348,7 +364,7 @@ func submitReviewForFirstApproval(t *testing.T, fixture testserver.TaskWorkflowR
 	t.Log("native approval fixture: issue active")
 	worker := fixture.Worker(t, "session-architect")
 	planID := uuid.NewString()
-	artifact := apitest.UploadVersionsTo(t, fixture.Handler, fixture.Issue.Key, "plan.md",
+	artifact := uploadPlanAsArchitect(t, fixture, worker,
 		fmt.Sprintf(":::plan_task{#accept role=\"acceptance\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
 			fmt.Sprintf("https://github.com/%s/pull/%d", pull.Repository, pull.Number)))
 	t.Log("native approval fixture: authored plan uploaded")

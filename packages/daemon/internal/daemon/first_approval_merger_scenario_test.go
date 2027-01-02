@@ -118,7 +118,9 @@ func (arm firstApprovalArm) prove(t *testing.T) {
 func (s *firstApprovalScenario) boot() {
 	t := s.t
 	s.r, s.client = newObservedAttestationRig(t, func(r *tasksRig) {
-		r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
+		if s.arm.origin != "producer" {
+			r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
+		}
 		r.tune = func(o *overrides) {
 			issue, spec := r.key, r.specs[r.key]
 			o.dropConsumedEvent = func(fact intake.Fact) bool {
@@ -163,6 +165,12 @@ func (s *firstApprovalScenario) requireFirstApproval(r *tasksRig) {
 func (s *firstApprovalScenario) bindOrigin() {
 	t, r, client := s.t, s.r, s.client
 	t.Helper()
+	architect := r.worker(claim.RoleArchitect)
+	testwait.Eventually(t, "origin-bound: Dispatch to hold the daemon's current architect", func() bool {
+		return slices.ContainsFunc(scratchRoleHolders(t, r.dispatch.base, r.dispatch.token, r.key), func(h dispatch.RoleHolder) bool {
+			return h.Role == "architect" && h.Session == architect.session
+		})
+	})
 	if s.arm.manual {
 		s.verification = r.document("verification.md", fmt.Sprintf(`:::check{#%s when="before_merge" surface="cli" run="check the implementation" negative_control="Break the implementation and require a failure."}
 %s
@@ -177,10 +185,10 @@ func (s *firstApprovalScenario) bindOrigin() {
 		s.checker = "review"
 		s.source, _, s.number, s.pullID, s.head = reportNativeProducer(t, r, client, s.requireFirstApproval)
 	} else {
-		s.checker = "accept"
+		s.checker = "acceptance"
 		takeRefusalPlanGrant(r, client)
 		artifact := publishRefusalPlan(r, refusalPlanWriter(r), "", 1, fmt.Sprintf(
-			":::plan_task{#accept role=\"acceptance\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
+			":::plan_task{#acceptance role=\"acceptance\" agent=\"owner\" merges=\"true\" pull_request=%q}\nAccept the existing change.\n:::\n",
 			fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, s.number)))
 		if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 			t.Fatalf("origin-bound: the architect could not select the acceptance plan: HTTP %d %s", status, body)
@@ -197,8 +205,8 @@ func (s *firstApprovalScenario) bindOrigin() {
 				t.Fatalf("origin-bound: the pull that opened the issue lost its exact identity: %+v", origin)
 			}
 		}
-		s.source = typedPlanSlot(t, selected, "accept").Key
-		checker := takeAttestationTask(r, client, "accept", "acceptance", s.head, s.number)
+		s.source = typedPlanSlot(t, selected, s.checker).Key
+		checker := takeAttestationTask(r, client, s.checker, "acceptance", s.head, s.number)
 		result := checker.submit(t, client, report.Facts{Summary: "Accepted the existing change.", Verdict: "pass", Commit: s.head})
 		checker.worker.endTurn()
 		if !result.ForLaunch(r.key, checker.start.Run, checker.start.Launch, checker.worker.session) {
