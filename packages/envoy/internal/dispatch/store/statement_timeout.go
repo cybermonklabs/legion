@@ -127,8 +127,9 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 
 // ExecLockWait runs sql with args in tx, a statement whose only work is to take a lock, with the
 // session's default statement_timeout lifted for that statement alone
-// (queueLiftDefaultStatementTimeout). Known relation-free SQL, which has one of the first two forms
-// that ExecSessionLockWait takes, needs one round trip; other SQL needs two where its part began
+// (queueLiftDefaultStatementTimeout). Known relation-free SQL - a select of one advisory-lock call
+// whose key the catalog alone decides, or the lock registry's wait over owner keys as this package
+// sends it (mayDependOnRelation) - needs one round trip; other SQL needs two where its part began
 // without a lift (SendBatch). The save (SaveStatementTimeout) and lift
 // (LiftDefaultStatementTimeout) then run before its prepare. Both restore the saved bound
 // (RestoreStatementTimeout) after sql runs. A lock keeps the function names that earlier builds

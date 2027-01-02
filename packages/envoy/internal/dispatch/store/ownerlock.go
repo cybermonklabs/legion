@@ -7,13 +7,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
 // and its activation lock (legion.FenceActivationNamespace, "FENA"), so an owner lock never waits
 // on either.
-const OwnerLockNamespace int32 = 0x4F574E52
+const OwnerLockNamespace = advisorystore.OwnerLockNamespace
 
 const OwnerLockProtocol = 1
 
@@ -50,13 +51,22 @@ func OwnerOf(issueKey, artifactID *string) *Owner {
 	return nil
 }
 
+// OwnerOfEvent resolves the issue, project document or project whose sequence an event advances.
+func OwnerOfEvent(issueKey, artifactID, projectKey *string) (Owner, bool) {
+	if owner := OwnerOf(issueKey, artifactID); owner != nil {
+		return *owner, true
+	}
+	if projectKey != nil {
+		return ProjectOwner(*projectKey), true
+	}
+	return Owner{}, false
+}
+
 func (o Owner) LockKey() string { return string(o.Kind) + ":" + o.Key }
 
-const (
-	ownerLock        = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
-	ownersLock       = `select locked_key from public.owner_lock('exclusive'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
-	ownersLockShared = `select locked_key from public.owner_lock('shared'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
-	ownersTryLock    = `select locked_key from public.owner_lock('try'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
+var (
+	ownerKeysWait = advisorystore.WaitKeys(ownerKeys([]Owner{{Kind: OwnerIssue}}), []advisorystore.Mode{advisorystore.Exclusive}).SQL()
+	ownerKeysTry  = advisorystore.TryKeys(advisorystore.Exclusive, ownerKeys([]Owner{{Kind: OwnerIssue}})...).SQL()
 )
 
 type ownerLockLevel struct {
@@ -66,9 +76,9 @@ type ownerLockLevel struct {
 }
 
 var (
-	ownerLockExclusive = &ownerLockLevel{statement: ownersLock, mode: turnExclusive}
-	ownerLockShared    = &ownerLockLevel{statement: ownersLockShared, named: " for share", mode: turnShared}
-	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, named: " without waiting"}
+	ownerLockExclusive = &ownerLockLevel{mode: turnExclusive}
+	ownerLockShared    = &ownerLockLevel{named: " for share", mode: turnShared}
+	ownerLockTry       = &ownerLockLevel{statement: advisorystore.OwnersTryLock, named: " without waiting"}
 )
 
 func (level *ownerLockLevel) name(owners []Owner, keys []string) string {
@@ -122,9 +132,13 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 		return turn.take(ctx, tx, ownerTurnLocks(owners), level.mode, true, read)
 	}
 	watchLocks(tx, owners)
-	keys := lockKeys(owners)
 	batch := &LockBatch{}
-	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys).Exec(func(pgconn.CommandTag) error { return nil })
+	if len(owners) > 0 {
+		keys := ownerKeys(owners)
+		restore := queueLiftDefaultStatementTimeout(&batch.batch)
+		batch.QueueKeys(advisorystore.WaitKeys(keys, level.mode.each(len(keys))))
+		restore()
+	}
 	readStarted := false
 	var readErr error
 	if read != nil {
@@ -144,6 +158,10 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 		return err
 	}
 	return readErr
+}
+
+func ownerKeys(owners []Owner) []advisorystore.TakeKey {
+	return advisorystore.OwnerLocks(advisorystore.Exclusive, lockKeys(owners)).Keys()
 }
 
 // OwnerLock says that a transaction holds an owner's lock, alone and until it ends. HoldOwner and
@@ -220,19 +238,46 @@ func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
 	}
 	b.locks.add(owners...)
 	b.owners = append(b.owners, owners...)
-	keys := lockKeys(owners)
-	name := ownerLockExclusive.name(owners, keys)
+	name := ownerLockExclusive.name(owners, lockKeys(owners))
 	if what != "" {
 		name = what + ": " + name
 	}
-	b.QueueLockWait(name, ownersLock, OwnerLockNamespace, keys)
+	b.queueOwnerWait(name, owners)
 }
 
 // QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
 // because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.locks.add(owner)
-	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
+	b.queueOwnerWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), []Owner{owner})
+}
+
+// QueueOwnerRow takes the owner's advisory lock, then its row and transaction ID before an event draws an ID.
+func QueueOwnerRow(batch *WriteBatch, owner Owner, project *string) {
+	var what, row string
+	switch owner.Kind {
+	case OwnerIssue:
+		what = "issue"
+		row = `select project_key, pg_current_xact_id() from issues where key = $1 for no key update`
+	case OwnerArtifact:
+		what = "unlinked artifact"
+		row = `
+			select project_key, pg_current_xact_id()
+			from artifacts
+			where id = $1 and issue_key is null
+			for no key update
+		`
+	default:
+		what = "project"
+		row = `select key, pg_current_xact_id() from projects where key = $1 for no key update`
+	}
+	QueueLockOwner(batch, owner)
+	batch.QueueLockRows("", row, owner.Key).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(project, nil); err != nil {
+			return fmt.Errorf("lock %s for event: %w", what, err)
+		}
+		return nil
+	})
 }
 
 func lockKeys(owners []Owner) []string {
@@ -243,11 +288,21 @@ func lockKeys(owners []Owner) []string {
 	return keys
 }
 
-const OwnersLockShared = ownersLockShared
+// OwnerLockStatement is the statement at which a session of this build waits for owner locks, in
+// either mode: LockOwners, LockOwnersShared, LockOwnersAndRead, QueueLockOwners, QueueLockOwner and
+// a write in its turn (Pool.BeginInTurn) send the lock registry's wait over owner keys
+// (advisorystore.WaitKeys), whose text is the same whatever the owners and their modes. A session
+// of the release before this one waits at public.owner_lock instead.
+var OwnerLockStatement = ownerKeysWait
 
-const OwnerLockStatement = ownersLock
+// OwnersLockShared is OwnerLockStatement: a shared wait for owners sends the same text, with its
+// modes in its arguments.
+var OwnersLockShared = ownerKeysWait
 
-const OwnerLockTryStatement = ownersTryLock
+// OwnerLockTryStatement is the statement by which a write in its turn tries owner locks exclusive
+// (advisorystore.TryKeys); its shared try has a text of its own, and TryLockOwners sends
+// public.owner_lock's try.
+var OwnerLockTryStatement = ownerKeysTry
 
 func LockOwnersShared(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 	if len(owners) == 0 {

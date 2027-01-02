@@ -56,7 +56,7 @@ func movesEachProjectSet(t *testing.T, rig *dependencyRig, project string, link 
 		changes[i] = func() { link(planting("ahead", "behind")(t, rig, fmt.Sprintf("%s%c", project, 'A'+i)).key("behind")) }
 	}
 	stale := newStaleReads(t, len(changes), func(sql string) bool { return strings.Contains(sql, "delivery_rank_order_projects(") },
-		func(sql string) bool { return strings.Contains(sql, "public.owner_lock(") })
+		func(sql string) bool { return sql == store.OwnerLockStatement || sql == store.OwnerLockTryStatement })
 	return stale.during(t, begin(stale), changes...)
 }
 

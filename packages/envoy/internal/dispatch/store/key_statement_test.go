@@ -130,3 +130,52 @@ func TestAStatementOverKeysGoesOnALockBatch(t *testing.T) {
 		}
 	})
 }
+
+// The lock registry's statements over keys name each function, type and operator they read in
+// pg_catalog. In a transaction whose search_path puts public first, beside a table named text and
+// a function public.hashtext(text) that answers 7, a wait for one owner's key and a try of
+// another's each take the key that the owner rows' statements take: another transaction that tries
+// either key through pg_catalog.hashtext finds it held.
+func TestAStatementOverKeysReadsItsNamesFromPgCatalog(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t)
+	ctx := testwait.Context(t)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for _, sql := range []string{
+		`create table public.text (unused pg_catalog.int4)`,
+		`create function public.hashtext(pg_catalog.text) returns pg_catalog.int4 language sql as 'select 7'`,
+		`set local search_path = public, pg_catalog`,
+	} {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	const waited, tried = "issue:SHADOWED-1", "issue:SHADOWED-2"
+	batch := &LockBatch{}
+	wait := batch.QueueKeys(advisorystore.WaitKeys(advisorystore.OwnerLocks(advisorystore.Exclusive, []string{waited}).Keys(), []advisorystore.Mode{advisorystore.Exclusive}))
+	try := batch.QueueKeys(advisorystore.TryKeys(advisorystore.Exclusive, advisorystore.OwnerLocks(advisorystore.Exclusive, []string{tried}).Keys()...))
+	if err := SendBatch(ctx, tx, batch); err != nil {
+		t.Fatalf("send the wait and the try under a search_path that puts public first: %v", err)
+	}
+	if !slices.Equal(wait.Granted(), []int{0}) || !slices.Equal(try.Granted(), []int{0}) {
+		t.Fatalf("the wait was granted %v and the try %v, want [0] each", wait.Granted(), try.Granted())
+	}
+	other, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the other transaction: %v", err)
+	}
+	defer func() { _ = other.Rollback(context.Background()) }()
+	for _, owner := range []string{waited, tried} {
+		var free bool
+		if err := other.QueryRow(ctx, `select pg_catalog.pg_try_advisory_xact_lock($1, pg_catalog.hashtext($2))`, OwnerLockNamespace, owner).Scan(&free); err != nil {
+			t.Fatalf("try %s from another transaction: %v", owner, err)
+		}
+		if free {
+			t.Errorf("another transaction took %s's key, which the statement over keys should hold", owner)
+		}
+	}
+}

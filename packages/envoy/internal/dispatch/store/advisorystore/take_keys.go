@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package advisorystore
 
 import (
@@ -155,6 +153,12 @@ type KeyStatement struct {
 	modes   []Mode
 	site    takeSite
 }
+
+// SQL returns the statement's text, which is the same for every statement of its row and form
+// whatever its keys and modes: a wait, an exclusive try and a shared try each have one. A sender
+// names by it the statement that a session waits at, and reviews it as lock SQL that reads no
+// relation (store's reviewed lock SQL).
+func (s KeyStatement) SQL() string { return s.sql }
 
 // TryKeys is the statement that tries each of keys in mode, Exclusive or Shared, in the order given,
 // goes on past a busy key, and answers one row for each key it was granted: the key's index in keys

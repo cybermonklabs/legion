@@ -254,6 +254,23 @@ func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) strin
 	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
 }
 
+// AdvisoryLine is the statement, a format, in which a write in line waits for advisory keys of one
+// key form, untimed: its first verb is the lock function's arguments over wanted.key, and its second
+// the key expression over listed.arg; $1 holds each key's argument and $2 whether it takes its key
+// alone. It answers the argument of each key in the order in which it takes them, and then the
+// argument of each key once it holds it, so the rows that PostgreSQL sends before the error that
+// ends the wait tell which keys it got.
+const AdvisoryLine = "with wanted as materialized (select listed.arg, listed.alone, %[2]s as key from rows from (" +
+	"pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::bool[])) as listed(arg, alone)" +
+	" order by key, listed.alone desc)" +
+	" select wanted.arg from wanted union all select wanted.arg from wanted where case when wanted.alone" +
+	" then pg_advisory_xact_lock(%[1]s)::text else pg_advisory_xact_lock_shared(%[1]s)::text end is not null"
+
+// OwnersTryLock is owner_lock's try of the owner keys $2 under OwnerLockNamespace ($1), exclusive,
+// in their listed order, which answers each key it took; the release before this one waits for owner
+// keys through owner_lock, and a try through it meets that release's waits.
+const OwnersTryLock = `select locked_key from public.owner_lock('try'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
+
 func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
 }

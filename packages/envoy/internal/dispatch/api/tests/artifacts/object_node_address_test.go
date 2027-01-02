@@ -159,7 +159,7 @@ func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 		answered <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
 			map[string]any{"name": "Scratch.md"}, "alice")
 	}()
-	apitest.WaitForLockWait(t, database, `%public.owner_lock(%`, answered)
+	apitest.WaitForLockWait(t, database, store.OwnerLockStatement, answered)
 	goneAt, err := graphstore.StatementTime(ctx, removal, graphstore.KindArtifact, first.RefKey)
 	if err != nil {
 		t.Fatalf("read the removal's time: %v", err)

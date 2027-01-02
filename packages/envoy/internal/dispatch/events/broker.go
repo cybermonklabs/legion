@@ -85,7 +85,7 @@ func eventOwnerLocks(owners []model.Event) ([]store.Owner, error) {
 		if _, err := eventOwnerKey(owner); err != nil {
 			return nil, err
 		}
-		if lock, ok := eventOwnerLock(owner); ok {
+		if lock, ok := store.OwnerOfEvent(owner.IssueKey, owner.ArtifactID, owner.ProjectKey); ok {
 			locks = append(locks, lock)
 		}
 	}
@@ -226,20 +226,22 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	refreshed, takesOpenedEventID := refreshNamingNoOpenedEvent(e)
 	event := &e
 	var ownerProject *string
-	if owner, owned := eventOwnerLock(e); locked != nil && owned {
+	if owner, owned := store.OwnerOfEvent(e.IssueKey, e.ArtifactID, e.ProjectKey); locked != nil && owned {
 		if project, held := (*locked)[owner]; held {
 			ownerProject = project
 		} else {
 			project := new(string)
-			lockEventOwner(batch, event, project)
+			store.QueueOwnerRow(batch, owner, project)
 			if *locked == nil {
 				*locked = make(map[store.Owner]*string, 1)
 			}
 			(*locked)[owner] = project
 			ownerProject = project
 		}
+	} else if owned {
+		store.QueueOwnerRow(batch, owner, &event.Project)
 	} else {
-		lockEventOwner(batch, event, &event.Project)
+		batch.Queue("take transaction id for event", `select pg_current_xact_id()`)
 	}
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
 	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, ReachesNobody(e)}
@@ -471,7 +473,7 @@ func (a *OwnerAppender) runOwner(e model.Event) (store.Owner, bool) {
 	if _, err := eventOwnerKey(e); err != nil {
 		return store.Owner{}, false
 	}
-	return eventOwnerLock(e)
+	return store.OwnerOfEvent(e.IssueKey, e.ArtifactID, e.ProjectKey)
 }
 
 func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) error {
@@ -495,11 +497,11 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 		reachesNobody[index], causedBy[index] = ReachesNobody(*event), event.Actor.CausedBy
 	}
 	first := written[0]
-	owner, _ := eventOwnerLock(first)
+	owner, _ := store.OwnerOfEvent(first.IssueKey, first.ArtifactID, first.ProjectKey)
 	project, held := a.locked[owner]
 	if !held {
 		project = new(string)
-		lockEventOwner(a.batch, &first, project)
+		store.QueueOwnerRow(a.batch, owner, project)
 		if a.locked == nil {
 			a.locked = make(map[store.Owner]*string, 1)
 		}
@@ -598,13 +600,8 @@ func eventOwnerKey(e model.Event) (string, error) {
 	if owners != 1 {
 		return "", fmt.Errorf("event requires at most one owner")
 	}
-	if e.IssueKey != nil {
-		return issueOwnerPrefix + *e.IssueKey, nil
-	}
-	if e.ArtifactID != nil {
-		return artifactOwnerPrefix + *e.ArtifactID, nil
-	}
-	return "project:" + *e.ProjectKey, nil
+	owner, _ := store.OwnerOfEvent(e.IssueKey, e.ArtifactID, e.ProjectKey)
+	return owner.LockKey(), nil
 }
 
 func recordOwnerKey(eventType, want, issue string) (string, error) {
@@ -635,48 +632,6 @@ func agentEventSessionID(e model.Event) (string, error) {
 		return "", fmt.Errorf("ownerless event requires session target")
 	}
 	return route.ID, nil
-}
-
-func eventOwnerLock(e model.Event) (store.Owner, bool) {
-	if owner := store.OwnerOf(e.IssueKey, e.ArtifactID); owner != nil {
-		return *owner, true
-	}
-	if e.ProjectKey != nil {
-		return store.ProjectOwner(*e.ProjectKey), true
-	}
-	return store.Owner{}, false
-}
-
-func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
-	owner, ok := eventOwnerLock(*e)
-	if !ok {
-		batch.Queue("take transaction id for event", `select pg_current_xact_id()`)
-		return
-	}
-	var what, row string
-	switch owner.Kind {
-	case store.OwnerIssue:
-		what = "issue"
-		row = `select project_key, pg_current_xact_id() from issues where key = $1 for no key update`
-	case store.OwnerArtifact:
-		what = "unlinked artifact"
-		row = `
-			select project_key, pg_current_xact_id()
-			from artifacts
-			where id = $1 and issue_key is null
-			for no key update
-		`
-	default:
-		what = "project"
-		row = `select key, pg_current_xact_id() from projects where key = $1 for no key update`
-	}
-	store.QueueLockOwner(batch, owner)
-	batch.QueueLockRows("", row, owner.Key).QueryRow(func(row pgx.Row) error {
-		if err := row.Scan(project, nil); err != nil {
-			return fmt.Errorf("lock %s for event: %w", what, err)
-		}
-		return nil
-	})
 }
 
 // ReachesNobody reports whether an event is sent to nobody:
