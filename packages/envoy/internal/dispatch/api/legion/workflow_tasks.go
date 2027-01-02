@@ -80,7 +80,9 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !reader.ProvesProjectDaemon(answer.TaskWorkflow.Project) {
+	if reader.ProvesProjectDaemon(answer.TaskWorkflow.Project) {
+		answer.PullAttestations = answer.TaskWorkflow.PullAttestations()
+	} else {
 		answer.People.Waits = slices.DeleteFunc(answer.People.Waits, func(wait workflowstore.WorkflowWait) bool {
 			if wait.TaskWait == nil {
 				return false

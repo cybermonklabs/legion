@@ -360,6 +360,11 @@ func (f *composedOutside) observeOwnerAcceptance(label string, pull composedPull
 }
 
 func (f *composedOutside) reportOwnerAcceptanceAndObserveClose(pull composedPull, frame composedOwnerAcceptance) {
+	f.reportOwnerAcceptance(pull, frame)
+	f.observeAutomaticVerifiedClose(pull.issue)
+}
+
+func (f *composedOutside) reportOwnerAcceptance(pull composedPull, frame composedOwnerAcceptance) {
 	t := f.t
 	t.Helper()
 	launch := frame.TaskLaunch
@@ -390,18 +395,23 @@ func (f *composedOutside) reportOwnerAcceptanceAndObserveClose(pull composedPull
 	}
 	frame.stream.send(shimwire.AgentEnd{})
 	frame.stream.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: "completed"})
+}
+
+func (f *composedOutside) observeAutomaticVerifiedClose(issue string) {
+	t := f.t
+	t.Helper()
 
 	var closed composedCloseState
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to request verified close after acceptance", func() bool {
-		closed = f.readClose("automatic-verified-close", pull.issue)
+		closed = f.readClose("automatic-verified-close", issue)
 		return closed.State == "closed"
 	})
 	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)}
 	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil ||
-		closed.Request.Outcome != "closed" || closed.Request.Issue != pull.issue || closed.Request.Actor != actor {
+		closed.Request.Outcome != "closed" || closed.Request.Issue != issue || closed.Request.Actor != actor {
 		t.Fatalf("the daemon did not record verified close for the accepted change: %+v", closed)
 	}
-	f.verifiedCloseEvent(pull.issue, closed.Request.RequestID, actor)
+	f.verifiedCloseEvent(issue, closed.Request.RequestID, actor)
 }
 
 func composedReviewGitHub(t *testing.T, w http.ResponseWriter, req *http.Request, name string, repo *githubtest.GitRepo, observations *sync.Map) {

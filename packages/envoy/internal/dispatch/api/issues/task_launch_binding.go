@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -88,9 +89,14 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		}
 	}
 	mergePull := placement.PullRequest > 0 && task.Merges != nil && *task.Merges
-	if a.LatestLaunch() == nil && placement.Repository != "" && (task.ProducesWork() || mergePull) {
-		if err := write.anchorTaskPlacement(placement); err != nil {
-			return nil, err
+	if a.LatestLaunch() == nil && placement.Repository != "" {
+		attester := task.Role != workflowstore.RoleAcceptance &&
+			(task.Testing() || report.IsReviewTaskRole(task.Role, task.Type)) &&
+			slices.ContainsFunc(a.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attests })
+		if task.ProducesWork() || mergePull || attester {
+			if err := write.anchorTaskPlacement(placement); err != nil {
+				return nil, err
+			}
 		}
 	}
 	placement, err = write.confirmReviewPullPlacement(ctx, workflow, a, turn, placement, opening)
