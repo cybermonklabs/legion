@@ -23,7 +23,7 @@ type WorkflowNotice struct {
 	OwedAt          time.Time `json:"owed_at"`
 	State           string    `json:"state" enum:"pending,queued,sent,unread"`
 	ThreadVersion   *int64    `json:"thread_version,omitempty"`
-	intentAddressee string
+	inOutbox        bool
 	keptForRole     bool
 }
 
@@ -44,7 +44,7 @@ func (p WorkflowPeople) ForRecipient(person, session, issueRoleRoute string, arc
 			// A kept receipt can still name the session resolved before the role moved.
 			visible = append(visible, notice)
 		case session != "" && notice.Session == "" && notice.State == "pending" &&
-			notice.Recipient == "session:"+session && notice.intentAddressee == session:
+			notice.Recipient == "session:"+session && notice.inOutbox:
 			visible = append(visible, notice)
 		case issueRoleRoute != "" && notice.Session == "" && notice.Recipient == issueRoleRoute:
 			visible = append(visible, notice)
@@ -55,26 +55,21 @@ func (p WorkflowPeople) ForRecipient(person, session, issueRoleRoute string, arc
 }
 
 var workflowNotices = `
-	select id, kind, recipient, session, attempt, source_id, event_id, event_seq, owed_at, state, thread_version, addressee, kept_for_role
+	select id, kind, recipient, session, attempt, source_id, event_id, event_seq, owed_at, state, thread_version, in_outbox, kept_for_role
 	from (
 		select c.id::text id, 'comment' kind, d.target recipient, coalesce(d.session_id, '') session, d.attempt,
-		       c.id::text source_id, i.event_id, i.event_seq, d.created_at owed_at, d.state, null::bigint thread_version,
-		       coalesce(i.addressee, '') addressee, i.state is not distinct from '` + model.IntentKept + `' kept_for_role
+		       c.id::text source_id, d.send_event_id event_id, d.send_event_seq event_seq, d.created_at owed_at, d.state, null::bigint thread_version,
+		       d.send_key is not null in_outbox, d.send_outcome is not distinct from '` + model.IntentKept + `' kept_for_role
 		from comments c
 		cross join lateral (
 			select distinct on (target) * from comment_deliveries d where d.comment_id = c.id order by target, attempt desc
 		) d
-		left join lateral (
-			select intent.event_id, intent.event_seq, intent.addressee, intent.state
-			from delivery_intents intent where ` + model.IntentAttemptSQL("intent", "d") + `
-			order by intent.created_at, intent.id limit 1
-		) i on true
 		where c.issue_key = $1 and c.deleted_at is null
 		  and d.withdrawn_at is null and d.accepted_at is null and d.reply_id is null
 		  and (d.state in ('pending', 'queued') or (d.state = 'sent' and d.delivery = 'btw'))
 		union all
 		select u.thread_id::text, 'thread', 'user:' || u.login, '', 0, coalesce(u.last_reply_id, u.thread_id)::text,
-		       null::bigint, null::bigint, u.replied_at, 'unread', u.version, '', false
+		       null::bigint, null::bigint, u.replied_at, 'unread', u.version, false, false
 		from user_threads u join issues i on i.key = u.issue_key and i.project_key = u.project_key
 		where u.issue_key = $1 and u.unread and u.dismissed_at is null
 	) owed
@@ -91,7 +86,7 @@ func workflowNoticesOf(ctx context.Context, q store.Queryer, issue string) ([]Wo
 		var notice WorkflowNotice
 		if err := rows.Scan(&notice.ID, &notice.Kind, &notice.Recipient, &notice.Session, &notice.Attempt,
 			&notice.SourceID, &notice.SourceEvent, &notice.Sequence, &notice.OwedAt, &notice.State,
-			&notice.ThreadVersion, &notice.intentAddressee, &notice.keptForRole); err != nil {
+			&notice.ThreadVersion, &notice.inOutbox, &notice.keptForRole); err != nil {
 			return nil, fmt.Errorf("read notice owed on %s: %w", issue, err)
 		}
 		notices = append(notices, notice)

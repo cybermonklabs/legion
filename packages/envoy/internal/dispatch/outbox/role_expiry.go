@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -42,14 +43,13 @@ func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed
 	endsFull, endsFailed := o.settleRecordedKeptEnds(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
-	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || endsFull || keepFull || postFull, readFailed || endsFailed || keepFailed || postFailed || pruneFailed
+	return readFull || endsFull || keepFull || postFull, readFailed || endsFailed || keepFailed || postFailed
 }
 
-const recordedKeptEndsQuery = `
-	select k.envelope_id, k.role, k.post_kind, k.post_id::text from kept_delivery_expiries k
-	where exists (select 1 from comment_deliveries d where ` + store.KeptAttemptQueuedSQL + `)
-	order by k.recorded_at, k.envelope_id, k.role, k.post_id
+var recordedKeptEndsQuery = `
+	select d.comment_id::text, substr(d.target, 6), d.envelope_id from comment_deliveries d
+	where ` + attempts.KeptCopyEndedSQL("d") + `
+	order by d.comment_id, d.target, d.attempt
 	limit $1`
 
 func (o *Outbox) settleRecordedKeptEnds(ctx context.Context, hold fence) (full, failed bool) {
@@ -58,11 +58,10 @@ func (o *Outbox) settleRecordedKeptEnds(ctx context.Context, hold fence) (full, 
 	}
 	read, cancel := context.WithTimeout(ctx, recordTimeout)
 	rows, err := o.deps.Store.Pool.Query(read, recordedKeptEndsQuery, batchSize)
-	var ends []store.KeptDeliveryExpiry
+	var ends []attempts.KeptCopy
 	if err == nil {
-		ends, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.KeptDeliveryExpiry, error) {
-			var end store.KeptDeliveryExpiry
-			return end, row.Scan(&end.EnvelopeID, &end.Role, &end.PostKind, &end.PostID)
+		ends, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (end attempts.KeptCopy, err error) {
+			return end, row.Scan(&end.PostID, &end.Role, &end.EnvelopeID)
 		})
 	}
 	cancel()
@@ -92,28 +91,28 @@ func (o *Outbox) settleRecordedKeptEnds(ctx context.Context, hold fence) (full, 
 	return len(ends) == batchSize, false
 }
 
-func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, end store.KeptDeliveryExpiry) error {
+func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, end attempts.KeptCopy) error {
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	post := listenerwire.DispatchPost{Kind: end.PostKind, ID: end.PostID}
+	post := listenerwire.DispatchPost{Kind: model.IntentPostComment, ID: end.PostID}
 	var settled int
 	var forward bool
 	if err := inHolderTransaction(ctx, deps, instance, "end of kept copy "+end.EnvelopeID, func(ctx context.Context, tx pgx.Tx) (written holderWrite, err error) {
-		attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+end.Role)
+		delivery, held, err := keptDeliveryOf(ctx, tx, post, end)
 		if err != nil || !held {
 			return holderWrite{}, err
 		}
-		if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
+		if err := deps.Broker.LockOwners(ctx, tx, delivery.owner); err != nil {
 			return holderWrite{}, err
 		}
-		if err := store.LockRoleAttempts(ctx, tx, end.PostID, end.Role); err != nil {
+		if err := attempts.LockRole(ctx, tx, end.PostID, end.Role); err != nil {
 			return holderWrite{}, err
 		}
 		var found bool
-		if forward, found, err = store.ReadKeptDeliveryExpiry(ctx, tx, end); err != nil || !found {
+		if forward, found, err = attempts.KeptCopyEnd(ctx, tx, end); err != nil || !found {
 			return holderWrite{}, err
 		}
-		settled, written, err = attempts.failCarried(ctx, deps, tx, end, forward)
+		settled, written, err = delivery.fail(ctx, deps, tx, forward)
 		return written, err
 	}); err != nil {
 		return err
@@ -121,30 +120,6 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 	slog.Info("dispatch outbox: the end of a kept copy an earlier build recorded and left is settled; its unanswered attempts are settled undelivered",
 		"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "forward_unconfirmed", forward, "settled", settled)
 	return nil
-}
-
-func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (failed bool) {
-	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
-		return false
-	}
-	if !o.keptDeliveriesPrunedAt.IsZero() && time.Since(o.keptDeliveriesPrunedAt) < keptExpiryReadEvery {
-		return false
-	}
-	prune, cancel := context.WithTimeout(ctx, recordTimeout)
-	defer cancel()
-	pruned, err := store.PruneKeptDeliveryExpiries(prune, o.deps.Store.Pool, publisherHold, o.instance)
-	if err != nil {
-		if !lostToContextEnd(ctx, err) {
-			slog.Error("dispatch outbox: prune the records of ended kept deliveries", "error", err)
-		}
-		return true
-	}
-	o.keptDeliveriesPrunedAt = time.Now()
-	if pruned > 0 {
-		slog.Info("dispatch outbox: pruned the records of ended kept deliveries past their retention",
-			"pruned", pruned, "retention", store.KeptDeliveryExpiryRetention)
-	}
-	return false
 }
 
 var errNotTheHolder = errors.New("the publisher hold is not this process's")

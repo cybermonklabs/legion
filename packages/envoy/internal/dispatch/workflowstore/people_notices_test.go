@@ -101,9 +101,45 @@ func TestWorkflowNoticesListCarriedAndNewCommentsOnce(t *testing.T) {
 			notice := found[0]
 			if notice.Kind != "comment" || notice.SourceID != id || notice.Recipient != "session:"+session ||
 				notice.Attempt != 1 || notice.SourceEvent == nil || *notice.SourceEvent != event ||
-				notice.Sequence == nil || *notice.Sequence != 1 || notice.intentAddressee != session {
+				notice.Sequence == nil || *notice.Sequence != 1 || !notice.inOutbox {
 				t.Errorf("the owed comment lost its attempt or original intent: %+v", notice)
 			}
 		})
+	}
+}
+
+func TestWorkflowNoticesReadTheAttemptsQueueColumns(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "todo", nil})
+	const post = "00000000-0000-4000-8000-000000000001"
+	if _, err := pool.Exec(ctx, `insert into comments (id, issue_key, author, body)
+		values ($1, 'LEG-1', '{"kind":"user","id":"alice"}', 'An outstanding notice.')`, post); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into comment_deliveries (comment_id, target, attempt, delivery, state)
+		values ($1, 'session:notice-session', 1, 'aside', 'pending')`, post); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into delivery_intents
+		(post_kind, post_id, target, attempt, event_id, event_seq, addressee, reason, delivery, dedupe_id)
+		values ('comment', $1, 'session:notice-session', 1, 123, 7, 'notice-session', 'mention', 'aside', 'notice-key')`, post); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `alter table delivery_intents rename to copied_queue`); err != nil {
+		t.Fatal(err)
+	}
+	notices, err := workflowNoticesOf(ctx, pool, "LEG-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 1 || notices[0].SourceEvent == nil || *notices[0].SourceEvent != 123 ||
+		notices[0].Sequence == nil || *notices[0].Sequence != 7 {
+		t.Fatalf("the attempt lost its queue metadata: %+v", notices)
+	}
+	people := (WorkflowPeople{Notices: notices}).ForRecipient("", "notice-session", "", false)
+	if len(people.Notices) != 1 || people.Notices[0].ID != post {
+		t.Fatalf("the session lost its pending notice: %+v", people.Notices)
 	}
 }
