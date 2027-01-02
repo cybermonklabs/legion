@@ -141,7 +141,8 @@ func TestACloseOnARequestPoolNoticesAHiddenResult(t *testing.T) {
 func TestAHiddenFailAfterTheMergeHoldsAVerifiedClose(t *testing.T) {
 	t.Parallel()
 	const project, private = "VCLHR", "VCLHP"
-	rig := testserver.NewCloseRig(t, project)
+	rig, github := testserver.NewAfterMergeCloseRig(t, project)
+	github.Carry("main", apitest.MergeCommit)
 	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
 	apitest.WantStatus(t, "create the child's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": private, "name": "Private"}, "alice"), http.StatusCreated)
@@ -155,7 +156,11 @@ func TestAHiddenFailAfterTheMergeHoldsAVerifiedClose(t *testing.T) {
 	rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
 	rig.ProtectedMerge(t, 70)
 	const check = "dispatch://" + project + "-1/artifact/verification-md#b-d1"
-	failed := testserver.RecordAfterMerge(t, rig.Handler, child, check, "tester", "fail", apitest.MergeCommit)
+	record := func(issue, verdict string, fields map[string]any) string {
+		t.Helper()
+		return apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob", apitest.ResultBody(check, verdict, apitest.MergeCommit, fields)).ID
+	}
+	failed := record(child, "fail", map[string]any{"failed": 1, "run_branch": "main"})
 	apitest.SeedExec(t, rig.Database, "make the child's project private", `update projects set visibility = 'private' where key = $1`, private)
 
 	read := func(caller testserver.TourCaller, query string) (issues.IssueCloseStateForTest, string) {
@@ -209,7 +214,7 @@ func TestAHiddenFailAfterTheMergeHoldsAVerifiedClose(t *testing.T) {
 	}
 
 	rig.Handler = system
-	passed := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.MergeCommit)
+	passed := record(rig.Issue, "pass", map[string]any{"run_branch": "main"})
 	apitest.SeedSupersession(t, rig.Database, passed, failed)
 	rig.Handler = requests
 	state, body := read(rig.Daemon, "")
