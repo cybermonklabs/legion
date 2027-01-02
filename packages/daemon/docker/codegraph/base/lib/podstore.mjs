@@ -68,8 +68,25 @@ export async function withLock(lockPath, fn, { waitSeconds = 900 } = {}) {
   return withLockFile(lockPath, fn, { waitSeconds });
 }
 
+// Whether record, the parsed entry.json of the base directory named generation, is a record prepare writes: an entry of
+// that generation with the raw size R19's limit reads (a safe integer), a run sequence that orders it (a safe integer,
+// when there is one), and the bucket it was verified from.
+function validRecord(record, generation) {
+  const entry = record?.entry;
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    entry.generation === generation &&
+    Number.isSafeInteger(entry.raw?.size) &&
+    entry.raw.size >= 0 &&
+    (entry.runSequence === undefined || Number.isSafeInteger(entry.runSequence)) &&
+    typeof record.bucket === "string" &&
+    record.bucket !== ""
+  );
+}
+
 // The bases in the store of one repository and engine, as { generation, dir, db, entry, bucket } with the index entry
-// each was verified against.
+// each was verified against. A base is a directory (not a link to one) holding a valid record and a database file.
 export function storedBases(repoDir) {
   const dir = basesDir(repoDir);
   let names;
@@ -83,8 +100,10 @@ export function storedBases(repoDir) {
     if (generation.startsWith(".")) continue;
     const base = path.join(dir, generation);
     try {
+      if (!fs.lstatSync(base).isDirectory()) continue;
       const record = JSON.parse(fs.readFileSync(path.join(base, "entry.json"), "utf8"));
-      if (!fs.statSync(path.join(base, "codegraph.db")).isFile()) continue;
+      if (!validRecord(record, generation)) continue;
+      if (!fs.lstatSync(path.join(base, "codegraph.db")).isFile()) continue;
       bases.push({
         generation,
         dir: base,
@@ -97,9 +116,9 @@ export function storedBases(repoDir) {
   return bases;
 }
 
-// The entries of a repository's bases directory that are no base: no readable entry.json, or no database. A base comes
-// into place whole (prepare renames its staging directory after it writes and syncs entry.json), so such an entry is
-// damage, never a base being written.
+// The entries of a repository's bases directory that are no base: no valid entry.json, no database, or no directory (a
+// link). A base comes into place whole (prepare renames its staging directory after it writes and syncs entry.json),
+// so such an entry is damage, never a base being written.
 function unreadableEntries(repoDir, bases) {
   const dir = basesDir(repoDir);
   const valid = new Set(bases.map((b) => b.generation));
@@ -129,8 +148,19 @@ export function newerFirst(a, b) {
   );
 }
 
-// Deletes a base or staging directory, whose database is read-only.
+// Deletes a base or staging directory, whose database is read-only. An entry that is no directory (a link, a file) is
+// unlinked and never followed, so nothing outside the store changes.
 export function removeTree(dir) {
+  let stat;
+  try {
+    stat = fs.lstatSync(dir);
+  } catch {
+    return;
+  }
+  if (!stat.isDirectory()) {
+    fs.rmSync(dir, { force: true });
+    return;
+  }
   try {
     for (const name of fs.readdirSync(dir)) {
       const entry = path.join(dir, name);

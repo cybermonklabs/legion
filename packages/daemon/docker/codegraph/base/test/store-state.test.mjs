@@ -119,37 +119,118 @@ test("store-state --json prints, per repository, the counted bytes, the limit an
   }
 });
 
-test("a base directory whose entry cannot be read counts, makes the census partial, and gc removes it", () => {
+// entry.json forms that name no base: not JSON, JSON that is no record (review pass 4: `{}` was admitted as a base
+// with no entry), a record of another generation, a record without the raw size R19's limit reads, one whose raw size
+// is no number (review pass 4: the census said ok with no limit), and one whose run sequence is no number.
+for (const [label, text] of [
+  ["not JSON", "{"],
+  ["JSON with no entry", "{}"],
+  [
+    "an entry of another generation",
+    JSON.stringify({
+      entry: { generation: gen(9), runSequence: 1, raw: { size: 3 } },
+      bucket: "west",
+    }),
+  ],
+  [
+    "an entry without its raw size",
+    JSON.stringify({ entry: { generation: gen(1), runSequence: 1 }, bucket: "west" }),
+  ],
+  [
+    "an entry whose raw size is no number",
+    JSON.stringify({
+      entry: { generation: gen(1), runSequence: 1, raw: { size: "3 MiB" } },
+      bucket: "west",
+    }),
+  ],
+  [
+    "an entry whose run sequence is no number",
+    JSON.stringify({
+      entry: { generation: gen(1), runSequence: "first", raw: { size: 3 } },
+      bucket: "west",
+    }),
+  ],
+])
+  test(`a base directory whose entry.json is ${label} counts, makes the census partial, and gc removes it`, () => {
+    const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+    const store = e.CODEGRAPH_BASES_STORE;
+    fakeBase(store, gen(2), 2, MiB);
+    fakeBase(store, gen(1), 1, 3 * MiB);
+    const broken = path.join(basesPath(store), gen(1));
+    fs.writeFileSync(path.join(broken, "entry.json"), text);
+    const brokenBytes = storeBytes(broken);
+    assert.ok(brokenBytes > 3 * MiB, "CONTROL: the broken directory holds its database");
+    const census = run(["store-state", "--json"], e);
+    assert.equal(census.code, 1, census.stdout);
+    assert.equal(census.json.state, "partial", "a directory it could not read is no clean census");
+    assert.deepEqual(
+      census.json.failed.map((f) => [f.repo, f.repositoryId, f.error]),
+      [[REPO, ID, "unreadable-base"]]
+    );
+    const [r] = census.json.repositories;
+    assert.equal(
+      r.bytes,
+      storeBytes(store),
+      "every byte in the store counts, the broken directory's too"
+    );
+    assert.deepEqual(r.unreadable, { count: 1, bytes: brokenBytes });
+    const gc = run(["gc"], e);
+    assert.equal(gc.code, 0, `${gc.stdout}${gc.stderr}`);
+    assert.ok(
+      !fs.existsSync(broken),
+      "gc removes a base directory that no hold covers and no entry names"
+    );
+    assert.ok(fs.existsSync(path.join(basesPath(store), gen(2))), "CONTROL: the valid base stays");
+    const after = run(["store-state", "--json"], e);
+    assert.equal(after.code, 0, after.stdout);
+    assert.equal(after.json.state, "ok");
+  });
+
+// A symbolic link in a bases directory, to a directory outside the store that looks like a base (review pass 4: gc
+// followed it and set a file outside the store to mode 0600). It is no base, and gc removes the link alone.
+test("a symbolic link in a bases directory is no base: the census counts it unreadable, and gc removes only the link", () => {
   const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
   const store = e.CODEGRAPH_BASES_STORE;
   fakeBase(store, gen(2), 2, MiB);
-  fakeBase(store, gen(1), 1, 3 * MiB);
-  const broken = path.join(basesPath(store), gen(1));
-  fs.writeFileSync(path.join(broken, "entry.json"), "{");
-  const brokenBytes = storeBytes(broken);
-  assert.ok(brokenBytes > 3 * MiB, "CONTROL: the broken directory holds its database");
+  const outside = path.join(tmpdir("cgb-outside."), gen(1));
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, "codegraph.db"), Buffer.alloc(3 * MiB));
+  fs.chmodSync(path.join(outside, "codegraph.db"), 0o644);
+  fs.writeFileSync(
+    path.join(outside, "entry.json"),
+    JSON.stringify({
+      entry: { generation: gen(1), runSequence: 1, raw: { size: 3 * MiB } },
+      bucket: "west",
+    })
+  );
+  fs.writeFileSync(path.join(outside, "notes.txt"), "a user's file\n");
+  fs.chmodSync(path.join(outside, "notes.txt"), 0o644);
+  const link = path.join(basesPath(store), gen(1));
+  fs.symlinkSync(outside, link);
   const census = run(["store-state", "--json"], e);
   assert.equal(census.code, 1, census.stdout);
-  assert.equal(census.json.state, "partial", "a directory it could not read is no clean census");
   assert.deepEqual(
     census.json.failed.map((f) => [f.repo, f.repositoryId, f.error]),
-    [[REPO, ID, "unreadable-base"]]
+    [[REPO, ID, "unreadable-base"]],
+    "the link is no base"
   );
   const [r] = census.json.repositories;
-  assert.equal(
-    r.bytes,
-    storeBytes(store),
-    "every byte in the store counts, the broken directory's too"
+  assert.deepEqual(
+    r.bases.map((b) => b.generation),
+    [gen(2)],
+    "the directory the link names is not admitted as a base"
   );
-  assert.deepEqual(r.unreadable, { count: 1, bytes: brokenBytes });
   const gc = run(["gc"], e);
   assert.equal(gc.code, 0, `${gc.stdout}${gc.stderr}`);
-  assert.ok(
-    !fs.existsSync(broken),
-    "gc removes a base directory that no hold covers and no entry names"
-  );
+  assert.throws(() => fs.lstatSync(link), { code: "ENOENT" }, "gc removes the link");
+  for (const name of ["codegraph.db", "notes.txt"]) {
+    const file = path.join(outside, name);
+    assert.ok(fs.existsSync(file), `gc leaves ${name} outside the store`);
+    assert.equal(
+      fs.statSync(file).mode & 0o777,
+      0o644,
+      `gc leaves the mode of ${name} outside the store`
+    );
+  }
   assert.ok(fs.existsSync(path.join(basesPath(store), gen(2))), "CONTROL: the valid base stays");
-  const after = run(["store-state", "--json"], e);
-  assert.equal(after.code, 0, after.stdout);
-  assert.equal(after.json.state, "ok");
 });
