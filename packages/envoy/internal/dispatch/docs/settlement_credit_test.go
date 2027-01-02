@@ -545,7 +545,7 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 	waitFor(t, 5*time.Second, "the room to forget carol's connection", func() bool {
 		return connectedBrowsers(service, artifactID) == 1
 	})
-	editAsBrowser(t, service, artifactID, daveBrowser, "# Decision\n\nContext.\n\nCarol's paragraph.\n\nDave's paragraph.\n")
+	editAsBrowser(t, service, artifactID, daveBrowser, "# Decision\n\nContext, dave.\n\nCarol's paragraph.\n")
 	if !service.hasDurableAppend(artifactID) {
 		t.Fatal("dave's durable append finished before the agent's transaction released the document lock")
 	}
@@ -590,7 +590,7 @@ func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
 	if _, err := service.SnapshotVersion(joined, artifactID, agent); err != nil {
 		t.Fatalf("snapshot the agent's version: %v", err)
 	}
-	editAsBrowser(t, service, artifactID, browser, "# Decision\n\nContext.\n\nCarol's first paragraph.\n\nCarol's second paragraph.\n")
+	editAsBrowser(t, service, artifactID, browser, "# Decision\n\nContext, carol.\n\nCarol's first paragraph.\n")
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the agent's transaction: %v", err)
 	}
@@ -678,7 +678,7 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 		t.Fatalf("upload the replacement text: %v", err)
 	}
 
-	editAsBrowser(t, service, artifactID, browser, "First.\n\nSecond, bob.\n")
+	editAsBrowser(t, service, artifactID, browser, "First, bob.\n\nSecond.\n")
 
 	var nextNumber int
 	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1`, artifactID).Scan(&nextNumber); err != nil {

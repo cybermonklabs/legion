@@ -973,6 +973,52 @@ func TestCommitOnACanceledContextOutsideARequestProvesItWasNotSent(t *testing.T)
 	}
 }
 
+func TestACommitRunsItsLastCheckAfterEachStepAndBesideTheCheckOfWhatItRead(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	refused := errors.New("the check refuses")
+	for _, row := range []struct {
+		name    string
+		refuses string
+		ran     []string
+	}{
+		{"both pass", "", []string{"step", "last", "read"}},
+		{"the last check refuses", "last", []string{"step", "last"}},
+		{"the check of what was read refuses", "read", []string{"step", "last", "read"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var ran []string
+			check := func(name string) func() error {
+				return func() error {
+					if ran = append(ran, name); name == row.refuses {
+						return refused
+					}
+					return nil
+				}
+			}
+			ctx := WithBeforeCommit(t.Context(), func(context.Context, pgx.Tx) error { return check("step")() })
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, `create table last_check_probe (id integer)`); err != nil {
+				t.Fatal(err)
+			}
+			err = tx.Commit(WithLastCheck(WithCommitCheck(ctx, check("read")), check("last")))
+			if !slices.Equal(ran, row.ran) || errors.Is(err, refused) != (row.refuses != "") {
+				t.Errorf("the commit ran %q and ended with %v, want %q and a refusal: %t", ran, err, row.ran, row.refuses != "")
+			}
+			var stored bool
+			if err := database.Pool.QueryRow(t.Context(), `select to_regclass('last_check_probe') is not null`).Scan(&stored); err != nil || stored != (row.refuses == "") {
+				t.Errorf("the transaction is stored: %t (%v), want %t", stored, err, row.refuses == "")
+			}
+			if _, err := database.Pool.Exec(t.Context(), `drop table if exists last_check_probe`); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // A layer that installs its commit step inside another's keeps both: the step already on the
 // context runs first, an error from it ends the commit before the later step, and
 // AsideFromRequest takes every step off.

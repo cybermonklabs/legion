@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -36,6 +37,8 @@ func requestClientOf(ctx context.Context) context.Context {
 	return ctx
 }
 
+const changingBlockLimit = 3 * time.Second
+
 // SendAgain is what a person does after a WRITE_CONFLICT that left the request as good as before.
 const SendAgain = "send it again"
 
@@ -50,7 +53,8 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		client := requestClientOf(ctx)
-		until := s.Clock().Now().Add((&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
+		began := s.Clock().Now()
+		until := began.Add((&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		var keyed *core.KeyedAttempts
 		prepared := requestkit.PreparedKeyedRequestOf(r)
 		if prepared != nil {
@@ -65,6 +69,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 		body := newAttemptBody(r, prepared)
 		defer body.close()
 		traces := s.traceWriteAttempts(r)
+		runs := ctx
 		for number := 1; ; number++ {
 			answer.Reset()
 			putBackCharged()
@@ -75,7 +80,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 			if keyed != nil {
 				keyed.Begin()
 			}
-			attemptCtx, attempt := store.WithAttempt(ctx)
+			attemptCtx, attempt := store.WithAttempt(runs)
 			answered := &core.AnsweredConflict{Attempt: attempt}
 			run := r.WithContext(context.WithValue(attemptCtx, core.AnsweredConflictKey{}, answered))
 			run.Form, run.PostForm, run.MultipartForm = nil, nil, nil
@@ -94,14 +99,29 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 				}
 				break
 			}
-			s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(answered.Err))
-			s.Hooks.RunAfterWriteConflict(route[1], attempt, answered.Err)
+			changing := core.ChangingBlock(answered.Err)
+			if changing == nil {
+				s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(answered.Err))
+				s.Hooks.RunAfterWriteConflict(route[1], attempt, answered.Err)
+			}
 			lost := body.lost()
 			if lost != nil {
 				s.Log().Error("dispatch: a write cannot run again, because its body was not kept", "route", route[1], "attempt", number, "error", lost)
 			}
-			again := number < core.MaxWriteAttempts && lost == nil && s.AwaitNextWriteAttempt(ctx, client, until, attempt)
+			mayRun := number < core.MaxWriteAttempts || changing != nil && s.Clock().Now().Before(began.Add(changingBlockLimit))
+			again := mayRun && lost == nil && s.AwaitNextWriteAttempt(ctx, client, until, attempt)
 			traces.Recovered(attempt)
+			if changing != nil {
+				s.Log().Info("dispatch: a write met a change of its block", "route", route[1], "attempt", number, "again", again,
+					"document", changing.ArtifactID, "block", changing.Block)
+				if runs = docs.WithChangeAwaited(ctx, changing); again {
+					continue
+				}
+				if client.Err() != nil {
+					accesslog.MarkClosedByClient(answer.W)
+				}
+				break
+			}
 			if again {
 				s.WriteAttemptsRetried.Inc(route)
 				continue

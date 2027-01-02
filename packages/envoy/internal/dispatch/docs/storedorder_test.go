@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"flag"
 	"fmt"
 	"math/rand/v2"
@@ -741,6 +742,15 @@ func (s *Service) unstoredRoomUpdates(room string) int {
 }
 
 func soakWrite(service *Service, write func(ctx context.Context) error) error {
+	for {
+		err := soakWriteOnce(service, write)
+		if _, changing := errors.AsType[*ErrBlockChanging](err); !changing {
+			return err
+		}
+	}
+}
+
+func soakWriteOnce(service *Service, write func(ctx context.Context) error) error {
 	ctx := context.WithValue(context.Background(), soakWriteKey{}, true)
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {

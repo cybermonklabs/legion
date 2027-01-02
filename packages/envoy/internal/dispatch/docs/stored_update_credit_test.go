@@ -365,7 +365,7 @@ func TestASettlementNamesNoEditorOfAnUpdateItStoresAsNoChange(t *testing.T) {
 	_, typed := peerEdit(t, room, replaceRun("Second.", "Second, bob."))
 	typedApplied := make(chan error, 1)
 	var proceedTyped chan struct{}
-	service.afterForkRead = onFirst(artifactID, func() {
+	service.afterLiveCommit = onFirst(artifactID, func() {
 		go func() { typedApplied <- crdt.ApplyUpdateV1(room, typed, "peer") }()
 		proceedTyped = <-typedHeld
 	})
@@ -586,7 +586,7 @@ func raceAnAgentWrite(t *testing.T, service *Service, gated *gatedAppends, artif
 	room := service.srv.GetDoc(artifactID)
 	update := race.update(t, room)
 	gated.hold()
-	service.afterForkRead = onFirst(artifactID, func() {
+	service.afterLiveCommit = onFirst(artifactID, func() {
 		if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
 			t.Errorf("apply bob's update to the room: %v", err)
 		}
@@ -594,7 +594,7 @@ func raceAnAgentWrite(t *testing.T, service *Service, gated *gatedAppends, artif
 	if err := race.write(service, artifactID); err != nil {
 		t.Fatalf("the agent's write: %v", err)
 	}
-	service.afterForkRead = nil
+	service.afterLiveCommit = nil
 	return bob
 }
 
