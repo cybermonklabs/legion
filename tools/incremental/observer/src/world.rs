@@ -4984,6 +4984,14 @@ mod tests {
         assert_eq!(wrong, 0, "of {in_the_middle}: the record says that the work read what came only after that");
     }
 
+    /// Plays this scene until it shows something. The kernel writes a mapped page out to the disk whenever it likes, and while much
+    /// is written there it does so in nearly each scene: ten in a row showed nothing once beside 23 other programs.
+    fn until_shown<T>(scene: impl FnMut() -> Option<T>) -> T {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let shown = std::iter::repeat_with(scene).take_while(|_| std::time::Instant::now() < until).flatten().next();
+        shown.expect("the write moved the time in each scene, so this shows nothing")
+    }
+
     /// Who has a file mapped for writing changes it with no call, and only the first change of a page moves its time. The kernel
     /// still says so where the descriptor is closed.
     #[test]
@@ -5016,10 +5024,7 @@ mod tests {
             world.close_one(&mut state, place);
             is_shown.then(|| state.answers[place].file.clone())
         };
-        let recorded = |letters: &[u8], says: Says| {
-            let shown = (0..10).find_map(|_| once(letters, says));
-            shown.expect("the write moved the time in each of ten scenes, so this shows nothing")
-        };
+        let recorded = |letters: &[u8], says: Says| until_shown(|| once(letters, says));
         for says in [Says::All, Says::Nothing, Says::CannotTell, Says::NobodyOnLayers, Says::Nobody] {
             let changed = recorded(b"bc", says);
             let unchanged = recorded(b"b", says);
@@ -5066,8 +5071,7 @@ mod tests {
         for says in [Says::Nothing, Says::CannotTell, Says::NobodyOnLayers, Says::Nobody] {
             says.set();
             for (next, is_same) in [(b'b', true), (b'c', false)] {
-                let shown = (0..10).any(|_| is_shown(next, is_same));
-                assert!(shown, "{says:?}: the write moved the time in each of ten scenes, so this shows nothing");
+                until_shown(|| is_shown(next, is_same).then_some(()));
             }
         }
         std::fs::remove_file(&at).unwrap();

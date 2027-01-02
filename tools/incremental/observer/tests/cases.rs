@@ -1032,15 +1032,17 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 return None;
             }
             left.retain(|place| bad.iter().all(|(other, _)| other != place));
+            // So it is asked again where it just went wrong with nothing hidden, as where others changed the network at each look.
             let is_proof = |(place, _): &(usize, String)| {
                 let case = &all[*place];
-                match run(case, way, None) {
-                    End::Good => matches!(run(case, way, Some(call)), End::Bad(_)),
+                let goes_wrong = (0..5).find_map(|_| match run(case, way, None) {
+                    End::Good => Some(matches!(run(case, way, Some(call)), End::Bad(_))),
                     End::Bad(why) | End::Refused(why) => {
                         println!("{way}: call {call}: {} is no evidence, with nothing hidden: {why}", case.name);
-                        false
+                        None
                     }
-                }
+                });
+                goes_wrong == Some(true)
             };
             if let Some((_, first)) = bad.into_iter().find(is_proof) {
                 return Some(first);
