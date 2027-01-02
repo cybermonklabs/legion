@@ -32,6 +32,7 @@ import {
   newConversation,
   type PanelState,
   type PanelTakeOver,
+  panelAskEnded,
   panelShows,
   panelState,
   subscribePanel,
@@ -142,6 +143,13 @@ function PanelBody({
       place: shownPlace,
     });
   }, [earlierKey, login, shownId, shownPlace]);
+  const asking = changeBar.asking;
+  const askingWas = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const was = askingWas.current;
+    askingWas.current = asking;
+    if (was !== undefined && was !== asking) panelAskEnded(was);
+  }, [asking]);
 
   useEffect(() => {
     if (taking === undefined || taken.current === taking.key) return;
@@ -156,6 +164,7 @@ function PanelBody({
     setLevel?.(taking.level);
     setMode?.(taking.mode);
     askInBar({
+      key: taking.key,
       level: taking.level,
       line: taking.line,
       mode: taking.mode,
