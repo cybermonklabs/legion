@@ -2377,12 +2377,7 @@ test("a waiting task says what it waits for without an estimate too, and once on
     await waitFor(() => expect(rowOf(view, "a").textContent).toContain("Write the parser."));
     const says = (key: string) =>
       rowOf(view, key).querySelector("[data-timeline-waits]")?.textContent ?? null;
-    expect(["c", "d", "e", "f"].map(says)).toEqual([
-      "needs Write the parser",
-      null,
-      null,
-      null,
-    ]);
+    expect(["c", "d", "e", "f"].map(says)).toEqual(["needs Write the parser", null, null, null]);
     expect(
       ["d", "e"].map(
         (key) => rowOf(view, key).querySelector("[data-timeline-undated]")?.textContent ?? null
