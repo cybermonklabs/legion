@@ -168,7 +168,15 @@ func (q *taskIssueQueue) retryOwedNotices(ctx context.Context) (bool, error) {
 			}
 			continue
 		}
-		q.offer(ctx, notice.hint, func(err error) { q.settleOwedNotice(ctx, notice, key, err) })
+		if _, offered := q.owedOffered.LoadOrStore(key, true); offered {
+			continue
+		}
+		if !q.offer(ctx, notice.hint, func(err error) {
+			q.settleOwedNotice(ctx, notice, key, err)
+			q.owedOffered.Delete(key)
+		}) {
+			q.owedOffered.Delete(key)
+		}
 	}
 	return len(owed) != 0, nil
 }

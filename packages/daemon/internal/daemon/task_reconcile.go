@@ -80,6 +80,7 @@ type taskIssueQueue struct {
 	retryAdmissions map[string]bool
 	owedWake        chan struct{}
 	owedIssues      sync.Map
+	owedOffered     sync.Map
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
