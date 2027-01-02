@@ -99,12 +99,12 @@ the built page does not draw.
 
 `bun run lint` runs Biome over `web/src`, `e2e`, `scripts` and the proof editor, where a warning
 fails too, then ESLint over `web/src` with React's hook rules and
-`@typescript-eslint/switch-exhaustiveness-check`. ESLint reads no `eslint-disable` comment.
-Each old breach is an entry of `eslint-suppressions.json`. After you fix one, rename a file or
-delete one, run `bun run lint:eslint --write <file>…`, which writes the entries of those files
-again; with no file it writes the whole list, in some minutes. It refuses a list with more breaches
-of a rule than before. Where the list conflicts with `main`, take `main`'s and write the files
-again that you changed.
+`@typescript-eslint/switch-exhaustiveness-check`. ESLint reads no `eslint-disable` comment. Each old
+breach is an entry of `eslint-suppressions.json`. After you fix one, rename a file or delete one,
+run `bun run lint:eslint --write <file or folder>…`, which writes the entries of those files again;
+with no file it writes the whole list, in some minutes. It refuses a list with more breaches of a
+rule than before. Where the list conflicts with `main`, take `main`'s and write the files again that
+you changed.
 
 From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit suite.
 Bazel groups most tests by directory and gives each group only its imported files and the
