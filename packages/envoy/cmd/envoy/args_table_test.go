@@ -405,8 +405,10 @@ var secretWord = regexp.MustCompile(`(?i)(^|[^a-z])(token|password|secret|seed|b
 var secretName = regexp.MustCompile(`(^|-)(token|password|secret|seed|bearer|credential)$`)
 
 // TestNoFlagTakesASecret is row E9 of cases13-E (parent R4, parent line 92): no flag of envoy help
-// --json is named, or ends in, token, password, secret, seed, bearer or credential, and no flag's
-// description says that it takes one. The control plants --token on session send.
+// --json is named, or ends in, token, password, secret, seed, bearer or credential, and no flag that
+// takes a value has a description that names one (a bool flag takes no value). The control plants
+// --token and a string --auth that takes a bearer on session send, beside a bool flag that names a
+// credential.
 func TestNoFlagTakesASecret(t *testing.T) {
 	t.Parallel()
 	bin := cmdtest.Build(t, "envoy", "testhooks")
@@ -423,7 +425,7 @@ func TestNoFlagTakesASecret(t *testing.T) {
 		t.Errorf("the flag %s takes a secret", flag)
 	}
 	t.Logf("%d flags of help --json read", flags)
-	planted := `{"commands":[{"path":["session","send"],"flags":[{"name":"message","description":"The message text."},{"name":"token","description":"A value."},{"name":"auth","description":"The bearer to send."}]}]}`
+	planted := `{"commands":[{"path":["session","send"],"flags":[{"name":"message","description":"The message text."},{"name":"token","description":"A value."},{"name":"auth","type":"string","description":"The bearer to send."},{"name":"self","type":"bool","description":"Show the credential session."}]}]}`
 	if found, _ := secretFlags(t, planted); !slices.Equal(found, []string{"envoy session send --token", "envoy session send --auth"}) {
 		t.Errorf("the control found %q, want the planted --token and --auth", found)
 	}
@@ -436,6 +438,7 @@ func secretFlags(t *testing.T, catalogueJSON string) ([]string, int) {
 			Path  []string `json:"path"`
 			Flags []struct {
 				Name        string `json:"name"`
+				Type        string `json:"type"`
 				Description string `json:"description"`
 			} `json:"flags"`
 		} `json:"commands"`
@@ -448,7 +451,7 @@ func secretFlags(t *testing.T, catalogueJSON string) ([]string, int) {
 	for _, command := range catalogue.Commands {
 		for _, flag := range command.Flags {
 			flags++
-			if secretName.MatchString(flag.Name) || secretWord.MatchString(flag.Description) {
+			if secretName.MatchString(flag.Name) || flag.Type != "bool" && secretWord.MatchString(flag.Description) {
 				found = append(found, "envoy "+strings.Join(command.Path, " ")+" --"+flag.Name)
 			}
 		}

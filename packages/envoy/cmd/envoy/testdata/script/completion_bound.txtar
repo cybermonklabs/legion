@@ -1,6 +1,7 @@
 # cases13-D rows D72 and D75. __complete session send '' against a listener that answers 25 sessions
 # sends one request with limit=20 and offers at most 20 candidates (S9). With BASH_COMP_DEBUG_FILE
-# set, no __complete call writes that file (S10 "never ... writes", S40 "writes nothing").
+# set, no __complete call writes that file (S10 "never ... writes", S40 "writes nothing"); Cobra
+# writes it when its flag parse fails, as for --limit=abc.
 env ENVOY_TEST_ANCESTRY=timer
 env BASH_COMP_DEBUG_FILE=$WORK/debug/completion.log
 mkdir $WORK/debug
@@ -8,6 +9,7 @@ mkdir $WORK/debug
 envoy-exit 0 __complete session s
 stdout '(?m)^send\t'
 envoy-exit 0 __complete bogus ''
+envoy-exit 0 __complete session list --limit=abc ''
 
 fake-start listener ENVOY_URL
 fake-route listener GET /v1/sessions sessions.route
