@@ -18,41 +18,41 @@ issues.ClaimIssueInput actor.project none
 issues.ClaimIssueInput actor.proven none
 issues.ClaimIssueInput actor.service none
 issues.ClaimIssueInput force none
-issuekit.CreateIssueInput actor.act.agent none
-issuekit.CreateIssueInput actor.act.run none
-issuekit.CreateIssueInput actor.act.scopes[] none
-issuekit.CreateIssueInput actor.act.session none
-issuekit.CreateIssueInput actor.act.session_proven none
-issuekit.CreateIssueInput actor.act.token_id none
-issuekit.CreateIssueInput actor.act.token_name none
-issuekit.CreateIssueInput actor.id none
-issuekit.CreateIssueInput actor.kind none
-issuekit.CreateIssueInput actor.origin.cwd none
-issuekit.CreateIssueInput actor.origin.host none
-issuekit.CreateIssueInput actor.origin.machine none
-issuekit.CreateIssueInput actor.origin.pane none
-issuekit.CreateIssueInput actor.origin.session_title none
-issuekit.CreateIssueInput actor.origin.tmux none
-issuekit.CreateIssueInput actor.owner none
-issuekit.CreateIssueInput actor.project none
-issuekit.CreateIssueInput actor.proven none
-issuekit.CreateIssueInput actor.service none
-issuekit.CreateIssueInput advances[] none
-issuekit.CreateIssueInput assignee none decoded as null or one email string naming a signed-in person, a project person for restricted viewers; holds no issue key
-issuekit.CreateIssueInput blocked_by issue decoded as an issue-key array unless a different non-null needs wins; a missing, self or caller-unseen key is refused
-issuekit.CreateIssueInput components none decoded as null or {mode, ids, reason}; ids are the project's lowercase component slugs, reason is prose; holds no issue key
-issuekit.CreateIssueInput due_date none decoded as null or a YYYY-MM-DD calendar day; holds no issue key
-issuekit.CreateIssueInput external none
-issuekit.CreateIssueInput force none
-issuekit.CreateIssueInput labels[] none
-issuekit.CreateIssueInput needs issue decoded as an issue-key array when non-null and not equal to blocked_by; a missing, self or caller-unseen key is refused
-issuekit.CreateIssueInput parent issue
-issuekit.CreateIssueInput priority none decoded as null or an integer from 0 to 3; holds no issue key
-issuekit.CreateIssueInput project none
-issuekit.CreateIssueInput repo none decoded as null or an owner/name GitHub repository; holds no issue key
-issuekit.CreateIssueInput spec none
-issuekit.CreateIssueInput title none
-issuekit.CreateIssueInput unassigned none
+issues.CreateIssueInput actor.act.agent none
+issues.CreateIssueInput actor.act.run none
+issues.CreateIssueInput actor.act.scopes[] none
+issues.CreateIssueInput actor.act.session none
+issues.CreateIssueInput actor.act.session_proven none
+issues.CreateIssueInput actor.act.token_id none
+issues.CreateIssueInput actor.act.token_name none
+issues.CreateIssueInput actor.id none
+issues.CreateIssueInput actor.kind none
+issues.CreateIssueInput actor.origin.cwd none
+issues.CreateIssueInput actor.origin.host none
+issues.CreateIssueInput actor.origin.machine none
+issues.CreateIssueInput actor.origin.pane none
+issues.CreateIssueInput actor.origin.session_title none
+issues.CreateIssueInput actor.origin.tmux none
+issues.CreateIssueInput actor.owner none
+issues.CreateIssueInput actor.project none
+issues.CreateIssueInput actor.proven none
+issues.CreateIssueInput actor.service none
+issues.CreateIssueInput advances[] none
+issues.CreateIssueInput assignee none decoded as null or one email string naming a signed-in person, a project person for restricted viewers; holds no issue key
+issues.CreateIssueInput blocked_by issue decoded as an issue-key array unless a different non-null needs wins; a missing, self or caller-unseen key is refused
+issues.CreateIssueInput components none decoded as null or {mode, ids, reason}; ids are the project's lowercase component slugs, reason is prose; holds no issue key
+issues.CreateIssueInput due_date none decoded as null or a YYYY-MM-DD calendar day; holds no issue key
+issues.CreateIssueInput external none
+issues.CreateIssueInput force none
+issues.CreateIssueInput labels[] none
+issues.CreateIssueInput needs issue decoded as an issue-key array when non-null and not equal to blocked_by; a missing, self or caller-unseen key is refused
+issues.CreateIssueInput parent issue
+issues.CreateIssueInput priority none decoded as null or an integer from 0 to 3; holds no issue key
+issues.CreateIssueInput project none
+issues.CreateIssueInput repo none decoded as null or an owner/name GitHub repository; holds no issue key
+issues.CreateIssueInput spec none
+issues.CreateIssueInput title none
+issues.CreateIssueInput unassigned none
 issues.deliveryRankOrderRequest issues[] issue
 issues.DeliveryRankRequest holding[] issue
 issues.DeliveryRankRequest returned[] issue

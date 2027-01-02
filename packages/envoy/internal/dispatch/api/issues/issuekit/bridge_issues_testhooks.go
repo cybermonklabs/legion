@@ -3,6 +3,7 @@
 package issuekit
 
 import (
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -24,9 +25,9 @@ var ComponentsScanResolveForTest = ComponentsScan.Resolve
 
 var ComponentsScanTargetsForTest = (*ComponentsScan).Targets
 
-type CreateIssueInputForTest = CreateIssueInput
+type CreateIssueInputForTest = issueops.CreateIssueInput
 
-func CreateIssueInputWaitsForTest(v *CreateIssueInput) core.IssueWaitsInput { return v.waits }
+func CreateIssueInputWaitsForTest(v *issueops.CreateIssueInput) core.IssueWaitsInput { return v.Waits }
 
 func GithubExternalLinkLockKeyForTest(v *githubExternalLink) string { return v.lockKey }
 

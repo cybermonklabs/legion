@@ -9,20 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
-func (input *CreateIssueInput) dependencyMembers() core.IssueDependencyMembers {
-	return core.IssueDependencyMembers{Needs: input.Needs, BlockedBy: input.BlockedBy}
-}
-
-func (input *CreateIssueInput) ValidateJSONBody(body []byte) error {
-	var err error
-	input.waits, err = core.DecodeIssueWaits(input.dependencyMembers(), body)
-	return err
-}
-
-func (input *CreateIssueInput) FirstJSONFault(body []byte, decodeErr error) error {
-	return core.FirstDependencyFault(input.dependencyMembers(), body, decodeErr)
-}
-
 func resolveIssueWaits(input core.IssueWaitsInput) (core.IssueWaitsInput, error) {
 	targets, err := boundedIssueKeys(input.Code(), input.Field, input.Targets)
 	if err != nil {

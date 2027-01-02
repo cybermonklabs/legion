@@ -95,6 +95,50 @@ type nullForms struct {
 	*NullHead
 }
 
+type unparsedPart struct {
+	A     string          `json:"a"`
+	Later json.RawMessage `json:"later"`
+}
+
+type unparsedLate struct {
+	B string `json:"b"`
+}
+
+type unparsedForms struct {
+	Day      json.RawMessage `json:"day" doc:"the last day"`
+	List     json.RawMessage `json:"list,omitempty"`
+	Part     json.RawMessage `json:"part"`
+	ByName   json.RawMessage `json:"by_name"`
+	Unstated json.RawMessage `json:"unstated"`
+}
+
+// TestThePassStatesTheMembersThatAHandlerReadsUnparsed: each has the schema that the sets state for it,
+// with a component for each type that such a schema names, also one that only another of them holds.
+func TestThePassStatesTheMembersThatAHandlerReadsUnparsed(t *testing.T) {
+	t.Parallel()
+	forms, part := reflect.TypeFor[unparsedForms](), reflect.TypeFor[unparsedPart]()
+	registry := NewRegistry(nil)
+	registry.Schema(forms, true, "")
+	FinishSchemas(registry, 2, SchemaSets{Unparsed: map[SchemaMember]UnparsedSchema{
+		{Owner: forms, Name: "day"}:     {Fragment: map[string]any{"type": "string", "format": "date"}, Nullable: true},
+		{Owner: forms, Name: "list"}:    {Fragment: map[string]any{"type": []any{"array", "null"}, "items": map[string]any{"type": "string"}}},
+		{Owner: forms, Name: "part"}:    {GoType: part, Nullable: true},
+		{Owner: forms, Name: "by_name"}: {GoType: part, MapValues: true},
+		{Owner: part, Name: "later"}:    {GoType: reflect.TypeFor[unparsedLate]()},
+		{Owner: part, Name: "none"}:     {GoType: reflect.TypeFor[nullOwner]()},
+	}})
+	requireJSON(t, "the unparsed members", component(t, registry, "UnparsedForms")["properties"], `{
+		"day": {"description": "the last day", "anyOf": [{"type": "string", "format": "date"}, {"type": "null"}]},
+		"list": {"type": ["array", "null"], "items": {"type": "string"}},
+		"part": {"anyOf": [{"$ref": "#/components/schemas/UnparsedPart"}, {"type": "null"}]},
+		"by_name": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/UnparsedPart"}},
+		"unstated": {}
+	}`)
+	requireJSON(t, "the type that one of them holds", component(t, registry, "UnparsedPart")["properties"],
+		`{"a": {"type": "string"}, "later": {"$ref": "#/components/schemas/UnparsedLate"}}`)
+	requireJSON(t, "the type that only that type holds", component(t, registry, "UnparsedLate")["properties"], `{"b": {"type": "string"}}`)
+}
+
 // TestThePassReadsTheGoField holds what FinishSchemas reads of a field to each form of it. A pointer,
 // a map and a list can be null where encoding/json writes them empty, the tag nullable:"false"
 // says that the server never does, and nullable:"true" that it does though the field is left out

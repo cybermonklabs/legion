@@ -38,7 +38,7 @@ type IssueCreate struct {
 func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller core.IssueWriter, input CreateIssueInput, outage bool, warn func(string, ...string)) (IssueCreate, error) {
 	var create IssueCreate
 	var err error
-	if create.Waits, err = resolveIssueWaits(input.waits); err != nil {
+	if create.Waits, err = resolveIssueWaits(input.Waits); err != nil {
 		return IssueCreate{}, err
 	}
 	if create.Advances, err = normalizeIssueAdvances(input.Advances); err != nil {

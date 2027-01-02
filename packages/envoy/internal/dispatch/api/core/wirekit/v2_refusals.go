@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -91,7 +92,6 @@ func PlanDocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 var (
-	markdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
 	AskBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
 	AnsweredAskKeptRefusal       = apicode.Refusal{Condition: apicode.AnsweredAskBlockDropped, Code: apicode.AnsweredAskKept}
 	CiCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}
@@ -106,8 +106,7 @@ var (
 )
 
 func MarkdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, markdownRefusedRefusal, AskBlockRefusedRefusal, CiCheckRuleBrokenRefusal, CheckBranchesInvalidRefusal,
-		DocumentPastSizeBoundRefusal)
+	return append(more, resource.MarkdownRefusals...)
 }
 
 func DocumentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {

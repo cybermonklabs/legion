@@ -3,6 +3,7 @@ package issues
 import (
 	"net/http"
 
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -32,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"CAP_EXCEEDED; expected_sequence fences the write on " +
 			"the issue's sequence; dry_run plans without writing. A body equal to the present state from " +
 			"the caller who set it with no relatives moving answers 200 and writes nothing. " +
-			ChildStatusRightsText + DependencyConflictText +
+			ChildStatusRightsText + issueops.DependencyConflictText +
 			"Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
 			"when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is " +
 			"stale, 404 ISSUE_NOT_FOUND.",

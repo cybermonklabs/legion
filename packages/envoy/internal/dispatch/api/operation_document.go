@@ -103,7 +103,20 @@ func SchemaSets(file OpenAPIFile, composed []core.Route, operations []humaserve.
 	})
 	return routing.SchemaSets{
 		Requests: requests, LeftOutAtACut: membersLeftOutAtACut(routes), WriteRecipients: reflect.TypeFor[model.WriteRecipients](),
+		Unparsed: unparsedSchemas(),
 	}, nil
+}
+
+func unparsedSchemas() map[routing.SchemaMember]routing.UnparsedSchema {
+	schemas := make(map[routing.SchemaMember]routing.UnparsedSchema, len(rawFieldSchemas))
+	for field, row := range rawFieldSchemas {
+		stated := routing.UnparsedSchema{Fragment: row.Fragment, Nullable: row.Nullable, MapValues: row.MapValues}
+		if row.GoType != nil {
+			stated.GoType = reflect.TypeOf(row.GoType)
+		}
+		schemas[routing.SchemaMember{Owner: field.Owner, Name: field.Field}] = stated
+	}
+	return schemas
 }
 
 // InternalRefusalCodes are the codes with their statuses that operations add to the list of the document of

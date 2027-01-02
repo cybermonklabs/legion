@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -77,7 +78,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a close while an issue below is open, and a move of an open issue under a closed issue "+
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
 			"moves each closed issue above it of such a project to in_progress in the same write. "+
-			DependencyConflictText+
+			issueops.DependencyConflictText+
 			childReopenRuleText+
 			acceptanceUndoRuleText+ChildStatusRightsText+legionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+

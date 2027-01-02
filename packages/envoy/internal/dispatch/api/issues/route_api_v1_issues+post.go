@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"net/http"
 
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -73,10 +73,10 @@ var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 	Successor:              core.SuccessorIs(http.MethodPost, "/issues"),
 	WriteClass:             routing.ScopeProjectInBody,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: model.Issue{}, Request: issuekit.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusCreated, Response: model.Issue{}, Request: issueops.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Also: []routing.StatusBody{{Status: http.StatusOK, Body: model.Issue{}}},
 		Refusals: []routing.StatusBody{
-			{Status: http.StatusConflict, Body: issuekit.IssueDuplicateError{}},
+			{Status: http.StatusConflict, Body: issueops.IssueDuplicateError{}},
 			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 		},
 	},

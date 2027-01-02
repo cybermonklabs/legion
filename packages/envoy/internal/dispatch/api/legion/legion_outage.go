@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -75,7 +76,7 @@ func (s *Server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 	title := fmt.Sprintf("Legion outage %d", input.Item)
 	body := fmt.Sprintf("Legion opened this outage for project %s. Its undelivered obligations are recorded in the comments until the outage ends.", project)
 	actor := model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefix + project}
-	create := issuekit.CreateIssueInput{Project: project, Title: title, Force: true, Spec: &body, Actor: &actor}
+	create := issueops.CreateIssueInput{Project: project, Title: title, Force: true, Spec: &body, Actor: &actor}
 	daemon, err := s.RequestWriter(r, create.Actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

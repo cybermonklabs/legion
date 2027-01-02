@@ -378,7 +378,7 @@ func IssueBelowForComment(commentProject string, key string) string {
 }
 
 func JSONFaultText(err error) string {
-	return wirekit.JSONFaultText(err)
+	return routing.JSONFaultText(err)
 }
 
 func JsonContentTypeRefusal(r *http.Request) *apicode.Refused {

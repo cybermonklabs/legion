@@ -21,11 +21,22 @@ import (
 // Requests holds each type that a request body reaches, and no answer: its object stays open in
 // /api/v2, and it requires only the members tagged required:"true". LeftOutAtACut holds each member
 // that an answer at a past time leaves out, which its object does not require. WriteRecipients is the
-// type of the member of a write's answer that names who the write reaches.
+// type of the member of a write's answer that names who the write reaches. Unparsed holds the schema of each
+// member that a handler reads from its bytes: a json.RawMessage, of which its type says nothing.
 type SchemaSets struct {
 	Requests        []reflect.Type
 	LeftOutAtACut   map[SchemaMember]bool
 	WriteRecipients reflect.Type
+	Unparsed        map[SchemaMember]UnparsedSchema
+}
+
+// UnparsedSchema is the schema of GoType, or Fragment where no Go type states it. Nullable lets the value
+// be null too, and MapValues makes the member a map of such values.
+type UnparsedSchema struct {
+	GoType    reflect.Type
+	Fragment  map[string]any
+	Nullable  bool
+	MapValues bool
 }
 
 // SchemaMember is the member Name of the object that Owner is written as.
@@ -155,7 +166,9 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
 //     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
 //   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
+//   - A member that a handler reads from its bytes has the schema that sets states for it (Unparsed).
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
+	registerUnparsed(r, sets.Unparsed)
 	requests := typeSet(sets.Requests)
 	components := r.Map()
 	for _, name := range slices.Sorted(maps.Keys(components)) {
@@ -165,11 +178,14 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		if built == nil || built.Kind() != reflect.Struct || schema.Type != huma.TypeObject {
 			continue
 		}
-		of := built
-		if proxy, ok := proxies.Load(built); ok {
-			of = proxy.(proxied).of
-		}
-		followFields(schema, built, version)
+		of := standsFor(built)
+		followFields(schema, built, version, func(member string) *huma.Schema {
+			unparsed, stated := sets.Unparsed[SchemaMember{Owner: of, Name: member}]
+			if !stated {
+				return nil
+			}
+			return unparsed.schema(r)
+		})
 		schema.AdditionalProperties = nil
 		switch {
 		case requests[of]:
@@ -187,6 +203,50 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 			InPlace(r, schema)
 		}
 	}
+}
+
+func standsFor(built reflect.Type) reflect.Type {
+	if proxy, ok := proxies.Load(built); ok {
+		return proxy.(proxied).of
+	}
+	return built
+}
+
+// registerUnparsed gives r a component of each type that an unparsed member of one of its components holds,
+// until none of those holds another that r lacks.
+func registerUnparsed(r huma.Registry, unparsed map[SchemaMember]UnparsedSchema) {
+	for held := -1; held < len(r.Map()); {
+		held = len(r.Map())
+		for name := range maps.Clone(r.Map()) {
+			built := r.TypeFromRef(SchemaPrefix + name)
+			if built == nil {
+				continue
+			}
+			for member, schema := range unparsed {
+				if member.Owner == standsFor(built) && schema.GoType != nil {
+					r.Schema(schema.GoType, true, "")
+				}
+			}
+		}
+	}
+}
+
+func (unparsed UnparsedSchema) schema(r huma.Registry) *huma.Schema {
+	value := &huma.Schema{}
+	if unparsed.GoType != nil {
+		value = r.Schema(unparsed.GoType, true, "")
+	} else if encoded, err := json.Marshal(unparsed.Fragment); err != nil {
+		panic(fmt.Sprintf("write the schema of an unparsed member: %v", err))
+	} else if err := json.Unmarshal(encoded, value); err != nil {
+		panic(fmt.Sprintf("the schema %s of an unparsed member: %v", encoded, err))
+	}
+	if unparsed.Nullable {
+		value = &huma.Schema{AnyOf: []*huma.Schema{value, {Type: huma.TypeNull}}}
+	}
+	if unparsed.MapValues {
+		value = &huma.Schema{Type: huma.TypeObject, AdditionalProperties: value}
+	}
+	return value
 }
 
 // IsUnnamed reports whether the component name is that of a struct with no name of its own, which is
@@ -233,7 +293,7 @@ func typeSet(types []reflect.Type) map[reflect.Type]bool {
 	return set
 }
 
-func followFields(schema *huma.Schema, t reflect.Type, version int) {
+func followFields(schema *huma.Schema, t reflect.Type, version int, unparsed func(member string) *huma.Schema) {
 	for _, field := range reflect.VisibleFields(t) {
 		if !OnWire(field) {
 			continue
@@ -246,11 +306,20 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 		if member == nil {
 			continue
 		}
-		member = statedInPlace(member, field.Type)
+		stated := unparsed(name)
+		if stated != nil {
+			member = stated
+		} else {
+			member = statedInPlace(member, field.Type)
+		}
 		if text := cmp.Or(field.Tag.Get("doc"), field.Tag.Get("description")); text != "" {
 			described := *member
 			described.Description = text
 			member = &described
+		}
+		if stated != nil {
+			schema.Properties[name] = member
+			continue
 		}
 		if _, given := field.Tag.Lookup("format"); !given && pointsToNumber(field.Type) {
 			plain := *member

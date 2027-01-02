@@ -8,6 +8,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -31,7 +32,7 @@ func (s *server) operationChain(facts routing.OperationFacts) func(http.Handler)
 func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 	if check := route.Hooks.AuthorizeRequestKey; check != nil {
 		route.AuthorizeRequestKey = func(w http.ResponseWriter, r *http.Request) bool {
-			return humaserve.Authorize(s.Server, w, r, check, s.answersBrokerLookup)
+			return humaserve.Authorize(s.Server, w, r, check, s.ownWriters()...)
 		}
 	}
 	if check := route.Hooks.AuthorizeStoredSuccess; check != nil {
@@ -39,7 +40,7 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			allowed = humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
 				answer, err = check(ctx, request, stored)
 				return err
-			}, s.answersBrokerLookup)
+			}, s.ownWriters()...)
 			return answer, allowed
 		}
 	}
@@ -54,7 +55,12 @@ func OperationNeeds(facts routing.OperationFacts) routing.HookNeeds {
 }
 
 func (s *server) requestValue(r *http.Request) *routing.Request {
-	return humaserve.NewRequest(s.Server, r, s.answersBrokerLookup)
+	return humaserve.NewRequest(s.Server, r, s.ownWriters()...)
+}
+
+// ownWriters are the writers of the errors that one subject alone returns.
+func (s *server) ownWriters() []humaserve.OwnWriter {
+	return []humaserve.OwnWriter{s.answersBrokerLookup, issuekit.WriteDuplicateRefusal}
 }
 
 func (s *server) answersBrokerLookup(w http.ResponseWriter, r *http.Request, err error) bool {

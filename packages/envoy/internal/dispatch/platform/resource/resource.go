@@ -55,6 +55,15 @@ var DecodedOffsetRefusals = []apicode.Refusal{
 	{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset},
 }
 
+// MarkdownRefusals are those of a write that holds Markdown.
+var MarkdownRefusals = []apicode.Refusal{
+	{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown},
+	{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock},
+	{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck},
+	{Condition: apicode.CheckBranchesInvalid, Code: apicode.InvalidCheckBranches},
+	{Condition: apicode.BodyTooLarge, Code: apicode.CapExceededTooLarge},
+}
+
 // List is the policy of GET of the kind's list, with the refusals of its page and its own in refusals. The
 // kind says how the list is read (Policy.Read): a server does not start with a GET that says nothing of it.
 func (kind Kind) List(refusals ...apicode.Refusal) routing.Policy {

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -50,44 +51,7 @@ func parseIssuePriority(raw json.RawMessage) (priority *int, provided bool, err 
 	})
 }
 
-// issueDuplicateError is the 409 POSSIBLE_DUPLICATE body POST /api/v1/issues and POST
-// /api/v2/issues answer an unforced create whose title overlaps an existing issue's.
-type IssueDuplicateError struct {
-	Candidates []model.DuplicateCandidate `json:"candidates"`
-	Code       string                     `json:"code"`
-	Error      string                     `json:"error"`
-}
-
-// createIssueInput is the body of POST /api/v1/issues and of POST /api/v2/issues (createIssueV2).
-type CreateIssueInput struct {
-	// Project is required of every create, an import of an external owner/repo#n included:
-	// Dispatch finds no project from a repository. Title is not required of a caller: an import
-	// takes the external ref as its title when the body names none, and only a create that names
-	// neither a title nor an external ref is refused ("title is required").
-	Project   string          `json:"project" required:"true"`
-	Title     string          `json:"title"`
-	Parent    *string         `json:"parent"`
-	Needs     json.RawMessage `json:"needs"`
-	BlockedBy json.RawMessage `json:"blocked_by"`
-	waits     core.IssueWaitsInput
-	// Advances is the priorities the new issue advances, a list of priority ids. A create
-	// carries the whole list and no revision, and is never refused for it: the issue holds no
-	// relation yet, so there is no read to be answering (RefuseAdvancesRevision).
-	Advances   []string        `json:"advances"`
-	External   string          `json:"external"`
-	Force      bool            `json:"force"`
-	Spec       *string         `json:"spec"`
-	Labels     []string        `json:"labels"`
-	Priority   json.RawMessage `json:"priority"`
-	Assignee   json.RawMessage `json:"assignee"`
-	Unassigned bool            `json:"unassigned" description:"Create the issue without an assignee; cannot be combined with a non-null assignee."`
-	Components json.RawMessage `json:"components"`
-	Repo       json.RawMessage `json:"repo"`
-	DueDate    json.RawMessage `json:"due_date"`
-	Actor      *model.Actor    `json:"actor"`
-}
-
-func (input CreateIssueInput) SeededSpec() string {
+func seededSpec(input issueops.CreateIssueInput) string {
 	if input.Spec == nil || strings.TrimSpace(*input.Spec) == "" {
 		return ""
 	}
@@ -131,14 +95,14 @@ func WriteDuplicateRefusal(w http.ResponseWriter, r *http.Request, err error) bo
 		return false
 	}
 	core.WriteBody(w, r, apicode.PossibleDuplicate, 0, func(name string) any {
-		return IssueDuplicateError{Candidates: refusal.Candidates, Code: name, Error: refusal.Error()}
+		return issueops.IssueDuplicateError{Candidates: refusal.Candidates, Code: name, Error: refusal.Error()}
 	})
 	return true
 }
 
 // AnswerIssueCreate answers r with CreateIssue of input, the body its route has read: 201 with a
 // new issue, 200 with the one an import found.
-func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input CreateIssueInput) {
+func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input issueops.CreateIssueInput) {
 	writer, err := s.RequestWriter(r, input.Actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -169,7 +133,7 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
 // credential beside the actor the create records, which carries none (model.Actor.Recorded), for
 // the p0 check, and the one project the credential names (CallerProject), for the project checks,
 // as the PATCH reads it.
-func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input CreateIssueInput, outage *OutageCreate) (CreatedIssue, error) {
+func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input issueops.CreateIssueInput, outage *OutageCreate) (CreatedIssue, error) {
 	ctx = documentkit.Of(s.Server).WithWriterOfDocuments(ctx, writer.Caller)
 	input.Project = strings.TrimSpace(input.Project)
 	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, writer, input.Project,
@@ -262,7 +226,7 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 	if err != nil {
 		return CreatedIssue{}, err
 	}
-	markdown := input.SeededSpec()
+	markdown := seededSpec(input)
 	var tx pgx.Tx
 	var trees *treelocks.Trees
 	var ledger *docs.Ledger
@@ -590,7 +554,7 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 	if !recordInTx {
 		graphkit.Of(s.Server).RecordNearCopyCheck(ctx, nearCopyRecord, outcome.Check)
 	}
-	if advice != nil && input.SeededSpec() != "" {
+	if advice != nil && seededSpec(input) != "" {
 		advice.DocumentBlocks = documentkit.DocumentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
@@ -635,7 +599,7 @@ type issueCreateOpening struct {
 }
 
 func (s *Server) openIssueCreate(
-	ctx context.Context, tx pgx.Tx, input CreateIssueInput, create IssueCreate, callerProject core.ProjectTie,
+	ctx context.Context, tx pgx.Tx, input issueops.CreateIssueInput, create IssueCreate, callerProject core.ProjectTie,
 ) (opened issueCreateOpening, err error) {
 	if reference := create.external.reference; reference != "" {
 		if err := lockExternalIssueCreation(ctx, tx, reference); err != nil {

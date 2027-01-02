@@ -39,20 +39,26 @@ func RequireCreateProject(ctx context.Context, q Queryer, caller IssueWriter, pr
 // create itself is held. The answer is kept under the caller's login, which outlives what its
 // credential reaches.
 func (s *Server) AuthorizeStoredIssue(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-	var issue struct {
-		Project string `json:"project"`
-	}
 	caller, _, _ := AdmittedCallerOf(r)
 	writer, err := s.IssueWriterAs(r, caller, caller)
 	if err == nil {
-		err = json.Unmarshal(stored, &issue)
-	}
-	if err == nil {
-		err = RequireCreateProject(r.Context(), s.Database(), writer, issue.Project)
+		err = s.AdmitStoredIssue(r.Context(), writer, stored)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil, false
 	}
 	return stored, true
+}
+
+// AdmitStoredIssue is the check of AuthorizeStoredIssue alone: writer is the request's caller, and stored
+// the create's kept answer.
+func (s *Server) AdmitStoredIssue(ctx context.Context, writer IssueWriter, stored []byte) error {
+	var issue struct {
+		Project string `json:"project"`
+	}
+	if err := json.Unmarshal(stored, &issue); err != nil {
+		return err
+	}
+	return RequireCreateProject(ctx, s.Database(), writer, issue.Project)
 }

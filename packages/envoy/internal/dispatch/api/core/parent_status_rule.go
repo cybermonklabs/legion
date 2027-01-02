@@ -11,7 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type group string
@@ -86,6 +88,21 @@ func (s *Server) IssueWriterAs(r *http.Request, caller, actor model.Actor) (Issu
 	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, nil
 }
 
+// IssueWriterOf is the writer of a request for a handler that gets its callers and no request: the
+// admitted caller, who is its own actor until the handler gives it the one that the body names.
+func IssueWriterOf(callers routing.Callers) (IssueWriter, error) {
+	admitted, _, err := callers.Admitted()
+	if err != nil {
+		return IssueWriter{}, err
+	}
+	tie, err := callers.Tie()
+	if err != nil {
+		return IssueWriter{}, err
+	}
+	caller := admitted.(model.Actor)
+	return IssueWriter{Actor: caller, Credential: caller.Credential, Caller: caller, CallerProject: tie.(ProjectTie)}, nil
+}
+
 type StatusChangeOptions struct {
 	IncludeChildren bool `json:"-" dispatch:"private"`
 	UnlinkChildren  bool `json:"-" dispatch:"private"`
@@ -155,22 +172,9 @@ type ParentStatusConflict struct {
 	Issues []ParentStatusConflictIssue `json:"-" dispatch:"private"`
 }
 
-type ParentStatusConflictIssue struct {
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	Status   string `json:"status" closedset:"issue_status"`
-	Relation string `json:"relation"`
-	Of       string `json:"-" dispatch:"private"`
-	Reason   string `json:"-" dispatch:"private"`
-	Project  string `json:"-" dispatch:"private"`
-	Private  bool   `json:"-" dispatch:"private"`
-}
+type ParentStatusConflictIssue = displaymodel.ParentStatusConflictIssue
 
-type ParentStatusConflictBody struct {
-	Code   string                      `json:"code"`
-	Error  string                      `json:"error"`
-	Issues []ParentStatusConflictIssue `json:"issues"`
-}
+type ParentStatusConflictBody = displaymodel.ParentStatusConflictBody
 
 func (conflict *ParentStatusConflict) Error() string {
 	var text, waysOn strings.Builder

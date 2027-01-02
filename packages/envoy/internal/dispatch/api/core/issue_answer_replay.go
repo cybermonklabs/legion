@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -152,7 +153,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
-	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+BlockedByMember+"|"+needsMember+")", ".*") + ")$")
+	fmt.Sprintf(issueops.WaitedIssueNotFoundText, "(?:"+BlockedByMember+"|"+issueops.NeedsMember+")", ".*") + ")$")
 
 func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte, kept refusalform.Form) ([]byte, error) {
 	details, err := readKeptRefusalDetails(body, kept)
@@ -217,7 +218,7 @@ func (sight keptIssueSight) issue(issue []byte) ([]byte, error) {
 	if issue, err = replaceMember(issue, "priority_from", sight.key); err != nil {
 		return nil, err
 	}
-	for _, field := range []string{"unmet_blockers", BlockedByMember, needsMember} {
+	for _, field := range []string{"unmet_blockers", BlockedByMember, issueops.NeedsMember} {
 		if issue, err = replaceMember(issue, field, sight.keys); err != nil {
 			return nil, err
 		}

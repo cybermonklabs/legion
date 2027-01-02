@@ -39,18 +39,18 @@ func TestEveryRouteResolvesItsPolicy(t *testing.T) {
 func TestTheCompositionRefusesARouteOfAnotherModule(t *testing.T) {
 	t.Parallel()
 	t.Run("a route two modules declare", func(t *testing.T) {
-		claimed := routeOf(t, app.Build(app.Modules(), everyRouteDeps).Routes, "POST /api/v2/issues")
+		claimed := routeOf(t, app.Build(app.Modules(), everyRouteDeps).Routes, "GET /api/v2/me/reviews")
 		composition := app.Build(append(app.Modules(), app.Module{
 			Name:  "scratch",
 			Build: func(core.Deps) app.Built { return app.Built{Rows: []core.Route{claimed.Route}} },
 		}), everyRouteDeps)
-		requireFault(t, composition.Faults, "POST /api/v2/issues is declared by api and by scratch")
+		requireFault(t, composition.Faults, "GET /api/v2/me/reviews is declared by api and by scratch")
 	})
 	t.Run("a line that serves another module's routes", func(t *testing.T) {
 		renamed := app.Modules()
 		renamed[0].Name = "scratch"
 		composition := app.Build(renamed, everyRouteDeps)
-		requireFault(t, composition.Faults, "scratch: POST /api/v2/issues is a route of module api")
+		requireFault(t, composition.Faults, "scratch: GET /api/v2/me/reviews is a route of module api")
 	})
 }
 

@@ -6,9 +6,8 @@
 package api
 
 import (
-	"reflect"
-
 	"github.com/sjawhar/envoy/cipherwire"
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
@@ -39,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"reflect"
 )
 
 var schemaNames = map[reflect.Type]string{
@@ -179,7 +179,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_edited_at"}:       rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(askroutes.DeclineAskStateInput{}), "expected_edited_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(apiinbox.AskMarkV2Input{}), "snoozed_until"}:             rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(issuekit.CreateIssueInput{}), "assignee"}:                rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(issueops.CreateIssueInput{}), "assignee"}:                rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueDesignGatesInput{}), "open"}:              rawField{Fragment: map[string]any{"type": []any{"null", "boolean"}}},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:     rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in"}:              rawField{GoType: apiissues.CheckInInput{}, Nullable: true},
@@ -192,20 +192,20 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                    rawField{Fragment: openAPIPersonEmail, Nullable: true},
-	{reflect.TypeOf(issuekit.CreateIssueInput{}), "components"}:              rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
+	{reflect.TypeOf(issueops.CreateIssueInput{}), "components"}:              rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "components"}:                  rawField{GoType: issuekit.IssueComponentsInput{}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "parent"}:                      rawField{Fragment: openAPIIssueKey, Nullable: true},
-	{reflect.TypeOf(issuekit.CreateIssueInput{}), "priority"}:                rawField{Fragment: openAPIIssuePriority, Nullable: true},
+	{reflect.TypeOf(issueops.CreateIssueInput{}), "priority"}:                rawField{Fragment: openAPIIssuePriority, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "priority"}:                    rawField{Fragment: openAPIIssuePriority, Nullable: true},
-	{reflect.TypeOf(issuekit.CreateIssueInput{}), "repo"}:                    rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(issueops.CreateIssueInput{}), "repo"}:                    rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "repo"}:                        rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(apiaccess.ProjectDefaultRepositoryInput{}), "repo"}:      rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(apiaccess.PatchProjectV2Input{}), "default_repository"}:  rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(issuekit.CreateIssueInput{}), "due_date"}:                rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(issueops.CreateIssueInput{}), "due_date"}:                rawField{Fragment: openAPIDay, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "due_date"}:                    rawField{Fragment: openAPIDay, Nullable: true},
-	{reflect.TypeOf(issuekit.CreateIssueInput{}), "blocked_by"}:              rawField{Fragment: openAPICreateIssueDependencies},
+	{reflect.TypeOf(issueops.CreateIssueInput{}), "blocked_by"}:              rawField{Fragment: openAPICreateIssueDependencies},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "blocked_by"}:                  rawField{Fragment: openAPIUpdateIssueDependencies},
-	{reflect.TypeOf(issuekit.CreateIssueInput{}), "needs"}:                   rawField{Fragment: openAPICreateIssueDependencies},
+	{reflect.TypeOf(issueops.CreateIssueInput{}), "needs"}:                   rawField{Fragment: openAPICreateIssueDependencies},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "needs"}:                       rawField{Fragment: openAPIUpdateIssueDependencies},
 	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "session"}:         rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
 	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "revision"}:        rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},

@@ -1,4 +1,4 @@
-package wirekit
+package routing
 
 import (
 	"encoding"
@@ -7,7 +7,14 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
+
+// InvalidJSONBody refuses a JSON body for err, what its decode met.
+func InvalidJSONBody(err error) error {
+	return apicode.Refuse(apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
+}
 
 // JSONFaultText is the text that a client reads of err, the refusal of JSON that the client sent. The
 // decoder's own words for a value of the wrong kind name Go types, so such a value is told by the path
