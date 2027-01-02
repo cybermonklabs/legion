@@ -497,7 +497,6 @@ var (
 		"block_refs":         {"block_refs_to_block_range"},
 		"ask_block_refs":     {"ask_block_refs_to_block_range"},
 		"comment_block_refs": {"comment_block_refs_to_block_range", "comment_block_refs_to_source"},
-		"message_block_refs": {"message_block_refs_to_block_range"},
 	}
 	rangeLow  = regexp.MustCompile(`\bto_id\)?(?:::text)? >= g(?:_\d+)?\.low\b`)
 	rangeHigh = regexp.MustCompile(`\bto_id\)?(?:::text)? < g(?:_\d+)?\.high\b`)
@@ -750,10 +749,7 @@ func memberOf(members []Member, refKey string) (Member, bool) {
 
 func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey string) {
 	t.Helper()
-	tables, err := kind.tables()
-	if err != nil {
-		t.Fatal(err)
-	}
+	tables := testTables(t, kind)
 	column := "body"
 	if kind == ItemAsk {
 		column = "question"
@@ -878,6 +874,7 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		const message = "77777777-0000-4000-8000-000000000001"
 		insertItemWithID(t, tx, ItemMessage, message, "CORE-1")
 		insertReference(t, tx, "message", message, "artifact", reached["message"])
+		insertReference(t, tx, "comment", message, "artifact", reached["message"])
 		insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/by-message-block-md.")
 		question := insertAsk(t, tx, "CORE-1", "Ship dispatch://CORE/artifact/by-question-md first?", model.AskOption{Label: "Yes"})
 		mentions := NewReader(ctx, tx, question.Author, "ask", question.ID, testOrigins).Mentions(question.Question)
