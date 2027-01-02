@@ -1,0 +1,20 @@
+# The address the omp tool and the build Jobs use:
+# http://codegraph-query.engineering.svc.cluster.local:8080 (cluster theorem-us-central1 only).
+apiVersion: v1
+kind: Service
+metadata:
+  name: codegraph-query
+  namespace: engineering
+  labels:
+    app.kubernetes.io/name: codegraph-query
+    app.kubernetes.io/component: server
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: codegraph-query
+    app.kubernetes.io/component: server
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
