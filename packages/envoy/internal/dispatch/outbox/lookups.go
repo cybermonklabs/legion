@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
@@ -123,8 +124,10 @@ func (w *wanted) withdrawnAnswer(eventID int64) withdrawnAnswer {
 // places (recipients.AnswerReached), and parties, the targets its text named
 // (model.AskAnsweredEventPayload.NamedTargets).
 type withdrawnAnswer struct {
-	reached []eventRecipient
-	parties []string
+	reached     []eventRecipient
+	roleHolders []eventRecipient
+	parties     []string
+	retryAt     *time.Time
 }
 
 // of is the rows of reached of reason.
@@ -430,9 +433,14 @@ var (
 	messageAuthorsQuery         = recipients.MessageAuthors("$1::uuid[]")
 	documentSessionAuthorsQuery = recipients.DocumentSessionAuthors("$1::uuid[]")
 	withdrawnAnswersQuery       = `
-		select withdrawn.take_back, withdrawn.named_targets, reached.kind, reached.addressee, reached.reason
+		select withdrawn.take_back, withdrawn.named_targets, reached.kind, reached.addressee, reached.reason,
+		       coalesce(reached.role_holder, false), outstanding.retry_at
 		from (` + recipients.WithdrawnAnswers("$1::bigint[]") + `) as withdrawn (take_back, answered, named_targets)
-		left join lateral (` + recipients.AnswerReached("withdrawn.answered") + `) as reached (kind, addressee, reason, place) on true
+		left join lateral (` + recipients.AnswerReached("withdrawn.answered") + `) as reached (kind, addressee, reason, place, role_holder) on true
+		left join lateral (
+			select greatest(next_attempt_at, now() + interval '1 second') as retry_at
+			from event_delivery_outstanding where id = withdrawn.answered limit 1
+		) outstanding on true
 		order by withdrawn.take_back, reached.place, reached.kind, reached.addressee`
 )
 
@@ -471,11 +479,18 @@ func loadWithdrawnAnswers(ctx context.Context, db store.Queryer, ids []int64, fo
 	var takeBack int64
 	var parties []string
 	var kind, addressee, reason *string
-	_, err = pgx.ForEachRow(rows, []any{&takeBack, &parties, &kind, &addressee, &reason}, func() error {
+	var roleHolder bool
+	var retryAt *time.Time
+	_, err = pgx.ForEachRow(rows, []any{&takeBack, &parties, &kind, &addressee, &reason, &roleHolder, &retryAt}, func() error {
 		answer := found.withdrawals[takeBack]
 		answer.parties = slices.Clone(parties)
+		answer.retryAt = retryAt
 		if kind != nil && addressee != nil && reason != nil {
-			answer.reached = append(answer.reached, eventRecipient{Kind: *kind, Addressee: *addressee, Reason: *reason})
+			row := eventRecipient{Kind: *kind, Addressee: *addressee, Reason: *reason}
+			answer.reached = append(answer.reached, row)
+			if roleHolder {
+				answer.roleHolders = append(answer.roleHolders, row)
+			}
 		}
 		found.withdrawals[takeBack] = answer
 		return nil

@@ -511,6 +511,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	if err := resolveDestinations(ctx, deps, events); err != nil {
 		return batchResult{}, err
 	}
+	waitForAnswerPublications(events)
 	resolveRoleHolders(ctx, deps, events)
 	chains := planChains(events)
 	openedAt, mine, err := openRoleTries(ctx, deps, holder, events)
@@ -1595,6 +1596,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			}
 		}
 		_, _ = eventDestinations(event, want)
+		if event.marked {
+			answerTakenBack(event.event, want)
+		}
 	}
 	// The lookups' statements run one after another, and the gate is held from the first to the
 	// last (lanes.statement), so no other batch's statement is run between two of them.
@@ -1627,6 +1631,15 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(event, found)
+		answer := found.withdrawnAnswer(event.event.ID)
+		event.answerRetryAt = answer.retryAt
+		if event.marked {
+			first := len(to.list)
+			to.addRecipients(event.event, answer.roleHolders)
+			for i := first; i < len(to.list); i++ {
+				to.list[i].addedAfterCommit = true
+			}
+		}
 		source, wakes, own := taskDependencySource(event.event, event.record)
 		if wakes {
 			if dependencyErr != nil {
@@ -1662,6 +1675,20 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	}
 	leaveOutUnseenCopies(ctx, deps, resolvable)
 	return nil
+}
+
+// Wait for the answer's publication record before fixing a take-back's destinations.
+// A batch can read both events together, before the answer's role acknowledgements.
+func waitForAnswerPublications(events []*batchEvent) {
+	for _, event := range events {
+		if event.answerRetryAt == nil {
+			continue
+		}
+		event.held = append(event.held, blocker{until: event.answerRetryAt})
+		event.destinationsOf = nil
+		event.directRefusals = nil
+		event.incomplete = true
+	}
 }
 
 // A plan record has no issue owner, so its issue also needs a canonical dependency wake.

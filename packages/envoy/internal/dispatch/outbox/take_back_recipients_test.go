@@ -209,10 +209,14 @@ func TestATakeBackReachesTheSessionThatHadTheAnswerThroughARoleThatMovedSince(t 
 		name       string
 		atCommit   bool
 		unrecorded bool
+		inFlight   bool
+		sameBatch  bool
 	}{
 		{name: "recipients recorded at the commit", atCommit: true},
 		{name: "recipients chosen at the send"},
 		{name: "an answer whose rows name no session its roles reached", atCommit: true, unrecorded: true},
+		{name: "withdrawal commits before the answer's role sends are recorded", atCommit: true, inFlight: true},
+		{name: "answer and take-back are read in the same batch", atCommit: true, inFlight: true, sameBatch: true},
 	} {
 		t.Run(written.name, func(t *testing.T) {
 			t.Parallel()
@@ -231,16 +235,47 @@ func TestATakeBackReachesTheSessionThatHadTheAnswerThroughARoleThatMovedSince(t 
 					ID: askID, IssueKey: new("T-1"), Author: asker, Question: "Which region goes first?", State: "answered", Answer: &answer,
 				}, "role:"+partyRole),
 			})
+			opened := model.NewAskOpenedEventPayload(model.Ask{
+				ID: askID, IssueKey: new("T-1"), Author: asker, Question: "Which region goes first?", State: "open",
+			}, model.ReferenceChanges{}, "")
+			withdrawn := answer
+			opened.WithdrawnAnswer = &withdrawn
+			takeBack := model.Event{IssueKey: new("T-1"), Type: "ask.opened", Actor: alice, Payload: opened}
+			var takenBack model.Event
+			if written.sameBatch {
+				takenBack = appendEvent(t, database, broker, takeBack)
+			}
 			roles := &movingRoles{Windows: roleresolution.Windows{Now: roleRigNow}, holder: former}
 			publisher := &forwardRecorder{recordingPublisher: &recordingPublisher{}, roles: roles}
+			if written.inFlight {
+				publisher.holdEvent = fmt.Sprintf("dispatch-%d", answered.ID)
+				publisher.holdTopic = subjectnamestest.RoleTopic(partyRole)
+				publisher.holdAck = make(chan error)
+			}
 			stop := runOn(t, New(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, RoleClaims: roles, Sessions: roles}))
 			defer stop()
-			reached := map[string]string{routeRole: former, partyRole: former}
-			waitFor(t, "the answer's publication and the record of the session each role's copy reached", func() bool {
-				return publishedAt(t, database, answered.ID) != nil && reflect.DeepEqual(roleHolders(t, database, answered.ID), reached)
+			release := sync.OnceFunc(func() {
+				if publisher.holdAck != nil {
+					close(publisher.holdAck)
+				}
 			})
-			if got, want := publisher.forwardsOf(answered.ID), []string{forwarded(partyRole, former), forwarded(routeRole, former)}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("control: the answer's roles forwarded %#v, want %#v", got, want)
+			defer release()
+			wantAnswer := []string{forwarded(partyRole, former), forwarded(routeRole, former)}
+			if written.inFlight {
+				waitFor(t, "both role forwards of the answer to reach the former holder", func() bool {
+					return slices.Equal(publisher.forwardsOf(answered.ID), wantAnswer)
+				})
+				if publishedAt(t, database, answered.ID) != nil {
+					t.Fatal("control: the answer was marked published before the withheld acknowledgement")
+				}
+			} else {
+				reached := map[string]string{routeRole: former, partyRole: former}
+				waitFor(t, "the answer's publication and the record of the session each role's copy reached", func() bool {
+					return publishedAt(t, database, answered.ID) != nil && reflect.DeepEqual(roleHolders(t, database, answered.ID), reached)
+				})
+			}
+			if got := publisher.forwardsOf(answered.ID); !reflect.DeepEqual(got, wantAnswer) {
+				t.Fatalf("control: the answer's roles forwarded %#v, want %#v", got, wantAnswer)
 			}
 			if written.unrecorded {
 				if _, err := database.Pool.Exec(context.Background(), `update event_recipients set holder = null where event_id = $1`, answered.ID); err != nil {
@@ -249,13 +284,10 @@ func TestATakeBackReachesTheSessionThatHadTheAnswerThroughARoleThatMovedSince(t 
 			}
 
 			roles.move(later)
-			opened := model.NewAskOpenedEventPayload(model.Ask{
-				ID: askID, IssueKey: new("T-1"), Author: asker, Question: "Which region goes first?", State: "open",
-			}, model.ReferenceChanges{}, "")
-			withdrawn := answer
-			opened.WithdrawnAnswer = &withdrawn
-			takeBack := model.Event{IssueKey: new("T-1"), Type: "ask.opened", Actor: alice, Payload: opened}
-			takenBack := appendEvent(t, database, broker, takeBack)
+			if !written.sameBatch {
+				takenBack = appendEvent(t, database, broker, takeBack)
+			}
+			release()
 			waitFor(t, "the take-back's publication", func() bool { return publishedAt(t, database, takenBack.ID) != nil })
 
 			want := []string{
@@ -273,6 +305,12 @@ func TestATakeBackReachesTheSessionThatHadTheAnswerThroughARoleThatMovedSince(t 
 			}
 			if got, want := publisher.forwardsOf(takenBack.ID), []string{forwarded(partyRole, later), forwarded(routeRole, later)}; !reflect.DeepEqual(got, want) {
 				t.Errorf("the take-back's roles forwarded %#v, want each to the session that holds it now: %#v", got, want)
+			}
+			if written.inFlight {
+				rows := storetest.ReadRecipientRows(t, database, []int64{takenBack.ID})[takenBack.ID]
+				if !slices.ContainsFunc(rows, func(row storetest.RecipientRow) bool { return row.Addressee == former }) {
+					t.Errorf("the take-back has no saved recipient row for the session that received the answer: %+v", rows)
+				}
 			}
 			stop()
 			requireRecordedAsLookedUp(t, database, takeBack, want)
@@ -342,9 +380,12 @@ func (*movingRoles) LastSeenEntry(context.Context, string) roleresolution.Sessio
 // the role now (movingRoles), and records each forward as the role's topic and the session's subject.
 type forwardRecorder struct {
 	*recordingPublisher
-	roles    *movingRoles
-	mu       sync.Mutex
-	forwards map[string][]string
+	roles     *movingRoles
+	mu        sync.Mutex
+	forwards  map[string][]string
+	holdEvent string
+	holdTopic string
+	holdAck   chan error
 }
 
 func (p *forwardRecorder) WindowUntil(deadline func() time.Time) envoybustest.Sender {
@@ -367,6 +408,9 @@ func (p *forwardRecorder) Request(subject string, item contracts.Envelope, _ env
 		p.forwards = map[string][]string{}
 	}
 	p.forwards[item.EventID] = append(p.forwards[item.EventID], item.Topic+" to "+subject)
+	if item.EventID == p.holdEvent && item.Topic == p.holdTopic {
+		return p.holdAck
+	}
 	return answered(nil)
 }
 

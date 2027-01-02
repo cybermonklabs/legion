@@ -58,6 +58,8 @@ type destination struct {
 	postIntentLost []string
 	// Owner subjects and relay intents carry no reason.
 	reason string
+	// addedAfterCommit is a take-back recipient that its commit had not yet seen.
+	addedAfterCommit bool
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
@@ -141,6 +143,7 @@ type batchEvent struct {
 	held             []blocker
 	outcome          outcome
 	accountedIntents []string
+	answerRetryAt    *time.Time
 }
 
 func newBatchEvent(pending pendingEvent, copyForm subjectnames.SessionCopyForm) *batchEvent {
