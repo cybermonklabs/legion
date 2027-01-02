@@ -134,6 +134,8 @@ The agent host entries describe calls from the TypeScript plugins.
   `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
   `.github/workflows/worker-image.yaml` publishes the Legion worker payload as a separate distribution image so another image can copy it onto its own base.
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the role service `envoy-role-service`, the read service `envoy-catchup`, fan-out `envoy-fanout`, the Dispatch server with the web app's build, the broker and `agent-secrets`.
+  After its publish job has advanced the latest image, it starts `.github/workflows/dispatch-release-pairs.yaml`, which tests the release's Dispatch beside each release that production can run before it, attaches each run's record to the release as `dispatch-two-builds-<run>-<attempt>.json` and the records merged as `dispatch-two-builds.json`.
+  That workflow's schedule starts the run of a release whose start failed.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
   Automatic runs of `release.yaml` go one after another in each of two groups, one for pushes whose squash commit message ends with the line `Release-Lane: urgent` and one for every other push, and no newer push stops one that has started.
   The `plan_and_reserve` job in `.github/workflows/release.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while it calls `.github/workflows/dispatch-grant-backfill.yaml`.

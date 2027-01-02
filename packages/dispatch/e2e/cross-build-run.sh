@@ -16,6 +16,7 @@ if [[ "$commit" != "${DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE:?the target must na
   echo "cross-build-run: Dispatch B is $commit, expected $DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE" >&2
   exit 1
 fi
+printf 'cross-build-run: DISPATCH_PREVIOUS_BUILD holds the build of commit %s\n' "$commit"
 export DISPATCH_PREVIOUS_BUILD="$dir"
 export DISPATCH_E2E_PG_BIN="$PGBIN"
 export DISPATCH_E2E_BINARY_B="$dir/envoy-dispatch"

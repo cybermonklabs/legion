@@ -76,6 +76,7 @@ case "${1:-}" in
     previous="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE"
     [[ -d "$previous/web" && -f "$previous/COMMIT" ]] ||
       { echo "multiprocess-run: $previous holds no web directory beside a COMMIT file" >&2; exit 2; }
+    printf 'multiprocess-run: DISPATCH_PREVIOUS_BUILD holds the build of commit %s\n' "$(<"$previous/COMMIT")"
     bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:?}" --b "$previous/web" \
       --out "$TEST_TMPDIR/dispatch-retention" --declared-only
     printf 'startup phase %s declared asset retention verified\n' "$EPOCHREALTIME" >&2

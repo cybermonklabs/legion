@@ -1,0 +1,343 @@
+name: Dispatch release pairs
+run-name: Dispatch release pairs · ${{ inputs.release || github.event.client_payload.release || 'reconcile' }}
+
+on:
+  repository_dispatch:
+    types: [dispatch-release-pairs]
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The legion-envoy-vX.Y.Z release to test beside the releases before it
+        required: true
+        type: string
+      extra:
+        description: Full commits of earlier builds to test beside the release as well, separated by spaces
+        required: false
+        type: string
+      retry:
+        description: The pairs to run again, each set:commit, separated by spaces (empty runs the whole window)
+        required: false
+        type: string
+      round:
+        description: The run-again round, 0 for a first run, 1 or 2 for a run again of missing pairs
+        required: false
+        type: string
+        default: '0'
+
+permissions: {}
+
+jobs:
+  start:
+    if: github.event_name == 'repository_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: none
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ github.event.client_payload.release }}
+      EXTRA: ${{ github.event.client_payload.extra }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/release-pairs.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Start the pairs on workflow_dispatch
+        run: bash .github/scripts/release-pairs.sh start "$GITHUB_REF_NAME" "$RELEASE" "$EXTRA" "" 0
+
+  reconcile:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    cache-mode: none
+    concurrency:
+      group: dispatch-release-pairs-reconcile
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/release-pairs.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Start the pairs of each release that has none
+        run: bash .github/scripts/release-pairs.sh reconcile "$GITHUB_REF_NAME"
+
+  window:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    cache-mode: none
+    permissions:
+      contents: read
+    env:
+      RELEASE: ${{ inputs.release }}
+      EXTRA: ${{ inputs.extra }}
+      RETRY: ${{ inputs.retry }}
+      ROUND: ${{ inputs.round || '0' }}
+    outputs:
+      release: ${{ steps.window.outputs.release }}
+      commit: ${{ steps.window.outputs.commit }}
+      window: ${{ steps.window.outputs.window }}
+      extra: ${{ steps.window.outputs.extra }}
+      round: ${{ steps.window.outputs.round }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: List the releases to test beside
+        id: window
+        run: |
+          set -euo pipefail
+          if [[ ! $RELEASE =~ ^legion-envoy-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Give a release tag, legion-envoy-v<major>.<minor>.<patch>, not '$RELEASE'."
+            exit 1
+          fi
+          keys='^((full|transition|rollback-floor|earlier-page):[0-9a-f]{40}( |$))*$'
+          if [[ ! $ROUND =~ ^[0-2]$ || ! $RETRY =~ $keys || ($ROUND != 0 && -z $RETRY) ]]; then
+            echo "::error::A run again gives its pairs as set:commit, and round 1 or 2 only with pairs; this run gives round '$ROUND' and '$RETRY'."
+            exit 1
+          fi
+          git fetch -q --depth=1 --no-tags origin "+refs/tags/$RELEASE:refs/tags/$RELEASE"
+          commit=$(git rev-parse --verify "refs/tags/$RELEASE^{commit}")
+          read -r -a extra <<< "$EXTRA"
+          window=$(bash .github/scripts/release-pairs.sh window "$RELEASE" ${extra[@]+"${extra[@]}"})
+          if [[ -n $RETRY ]]; then
+            printf '%s\n' "$window" > "$RUNNER_TEMP/window.json"
+            read -r -a retry <<< "$RETRY"
+            window=$(bash .github/scripts/release-pairs.sh select "$RUNNER_TEMP/window.json" "${retry[@]}")
+          fi
+          jq . <<< "$window"
+          {
+            echo "release=$RELEASE"
+            echo "commit=$commit"
+            echo "window=$window"
+            echo "extra=${extra[*]}"
+            echo "round=$ROUND"
+          } >> "$GITHUB_OUTPUT"
+
+  pair:
+    needs: window
+    if: github.event_name == 'workflow_dispatch'
+    name: pair ${{ matrix.pair.set }} ${{ matrix.pair.commit }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: ${{ fromJSON(needs.window.outputs.window) }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 120
+    environment:
+      name: build-service
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
+      TESTED_SHA: ${{ needs.window.outputs.commit }}
+    steps:
+      - name: Check out the release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.window.outputs.commit }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the pair script of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release-pairs
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/release-pairs.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Take the pair script out of the release's tree
+        run: mv release-pairs/.github/scripts/release-pairs.sh "$RUNNER_TEMP/release-pairs.sh" && rm -rf release-pairs
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          tested-build-service: ${{ secrets.BUILD_SERVICE != '' }}
+      - name: Read the build service's private network
+        id: tailnet
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: '[[ -z $BUILD_SERVICE ]] || bash "$GITHUB_WORKSPACE/.github/scripts/build-service.sh" tailnet >> "$GITHUB_OUTPUT"'
+      - name: Join the build service's private network
+        if: steps.tailnet.outputs.join == 'true'
+        uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}
+          audience: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).audience }}
+          tags: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).tag }}
+          version: 1.104.2
+          sha256sum: 512f613ed7d04fc7282f7dc5bd76aa105aae28168fbb9357eb749ebcbc29f0ae
+          use-cache: 'false'
+          args: --accept-dns=false
+          log-mode: quiet
+      - name: Test the release beside ${{ matrix.pair.tag || matrix.pair.commit }}
+        id: test
+        timeout-minutes: 100
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+          PAIR_SET: ${{ matrix.pair.set }}
+          PAIR_COMMIT: ${{ matrix.pair.commit }}
+          RELEASE_PAIRS_RESULT: ${{ runner.temp }}/result.json
+        run: |
+          set -euo pipefail
+          remote=$(bash .github/scripts/build-service.sh sign-in)
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
+          if [[ -z $remote ]]; then
+            echo '::error::The build service gave this job no sign-in, so the pair cannot run there.'
+            exit 1
+          fi
+          mapfile -t options <<< "$remote"
+          RELEASE_PAIRS_BAZEL='bazel --host_jvm_args=-Xmx8g' bash "$RUNNER_TEMP/release-pairs.sh" test "$PAIR_SET" "$PAIR_COMMIT" \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" "--repository_cache=$BAZEL_REPOSITORY_CACHE" "${options[@]}"
+      - name: Stop Bazel
+        if: always()
+        run: timeout --kill-after=5s 30s bazel --host_jvm_args=-Xmx8g shutdown || true
+      - name: Keep the pair's result
+        if: always()
+        env:
+          OUTCOME: ${{ steps.test.outcome }}
+          PAIR_TAG: ${{ matrix.pair.tag }}
+          PAIR_SET: ${{ matrix.pair.set }}
+          PAIR_COMMIT: ${{ matrix.pair.commit }}
+        run: |
+          set -euo pipefail
+          result=$RUNNER_TEMP/result.json
+          if [[ ! -s $result ]]; then
+            jq -n --arg set "$PAIR_SET" --arg commit "$PAIR_COMMIT" --arg outcome "${OUTCOME:-none}" \
+              '{set: $set, commit: $commit, tested: "", conclusion: "missing", loaded: {}, cases: [],
+                failures: ["the pair script wrote no result; its step ended \($outcome)"]}' > "$result"
+          fi
+          mkdir -p "$RUNNER_TEMP/pair"
+          jq --arg tag "$PAIR_TAG" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            '. + {tag: $tag, attempt: $attempt, run_url: $run_url}' "$result" > "$RUNNER_TEMP/pair/$PAIR_SET-$PAIR_COMMIT-$GITHUB_RUN_ATTEMPT.json"
+          jq . "$RUNNER_TEMP/pair/$PAIR_SET-$PAIR_COMMIT-$GITHUB_RUN_ATTEMPT.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pair-${{ matrix.pair.set }}-${{ matrix.pair.commit }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pair/
+          if-no-files-found: error
+
+  record:
+    needs: [window, pair]
+    if: always() && github.event_name == 'workflow_dispatch' && needs.window.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    cache-mode: none
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ needs.window.outputs.release }}
+      COMMIT: ${{ needs.window.outputs.commit }}
+      WINDOW: ${{ needs.window.outputs.window }}
+      ROUND: ${{ needs.window.outputs.round }}
+    outputs:
+      missing: ${{ steps.record.outputs.missing }}
+      terminal: ${{ steps.record.outputs.terminal }}
+      failed: ${{ steps.record.outputs.failed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/release-pairs.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Read the result of each pair
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: pair-*
+          path: ${{ runner.temp }}/pairs
+          merge-multiple: true
+      - name: Attach this run's record to the release
+        id: record
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$WINDOW" > "$RUNNER_TEMP/window.json"
+          mkdir -p "$RUNNER_TEMP/pairs"
+          kept="dispatch-two-builds-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          bash .github/scripts/release-pairs.sh record "$RELEASE" "$COMMIT" "$ROUND" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            "$RUNNER_TEMP/window.json" "$RUNNER_TEMP/pairs" > "$kept"
+          jq . "$kept"
+          gh release upload "$RELEASE" "$kept" -R "$GITHUB_REPOSITORY"
+          missing=$(bash .github/scripts/release-pairs.sh missing "$kept" | paste -sd ' ' -)
+          terminal=$(jq -r '.pairs[] | select(.conclusion == "terminal-missing") | "\(.set):\(.commit)"' "$kept" | paste -sd ' ' -)
+          failed=false
+          bash .github/scripts/release-pairs.sh check "$kept" || failed=true
+          {
+            echo "missing=$missing"
+            echo "terminal=$terminal"
+            echo "failed=$failed"
+          } >> "$GITHUB_OUTPUT"
+
+  evidence:
+    needs: [window, record]
+    if: always() && github.event_name == 'workflow_dispatch' && needs.record.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    cache-mode: none
+    concurrency:
+      group: dispatch-two-builds-${{ needs.window.outputs.release }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: write
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ needs.window.outputs.release }}
+      EXTRA: ${{ needs.window.outputs.extra }}
+      ROUND: ${{ needs.window.outputs.round }}
+      MISSING: ${{ needs.record.outputs.missing }}
+      TERMINAL: ${{ needs.record.outputs.terminal }}
+      FAILED: ${{ needs.record.outputs.failed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/release-pairs.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Attach dispatch-two-builds.json, merged from every record, to the release
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/records"
+          gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p 'dispatch-two-builds-*.json' -D "$RUNNER_TEMP/records"
+          bash .github/scripts/release-pairs.sh merge "$RELEASE" "$RUNNER_TEMP"/records/dispatch-two-builds-*.json > dispatch-two-builds.json
+          jq . dispatch-two-builds.json
+          gh release upload "$RELEASE" dispatch-two-builds.json --clobber -R "$GITHUB_REPOSITORY"
+      - name: Run the missing pairs again
+        run: |
+          set -euo pipefail
+          if [[ -n $MISSING ]]; then
+            bash .github/scripts/release-pairs.sh start "$GITHUB_REF_NAME" "$RELEASE" "$EXTRA" "$MISSING" "$((ROUND + 1))"
+            echo "::warning::Pairs with no result run again, as round $((ROUND + 1)) of 2: $MISSING"
+          fi
+          if [[ -n $TERMINAL ]]; then
+            echo "::error::Pairs with no result after two runs again, now terminal-missing: $TERMINAL. The chain of runs ends here."
+            exit 1
+          fi
+          if [[ $FAILED == true ]]; then
+            echo "::error::A pair of this run did not succeed; dispatch-two-builds.json names each."
+            exit 1
+          fi

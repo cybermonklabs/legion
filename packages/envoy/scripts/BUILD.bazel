@@ -960,6 +960,7 @@ exports_files(
         "near-copy-replay.sh",
     ],
     visibility = [
+        "//:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
     ],

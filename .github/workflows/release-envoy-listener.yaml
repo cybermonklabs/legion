@@ -237,6 +237,7 @@ jobs:
             assets/agent-secrets-*.tar.gz
             assets/envoy-follow-*.tar.gz
       - name: Publish the Listener archives and grants
+        id: archives
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -306,6 +307,23 @@ jobs:
           done
           printf '%s holds digest %s after 12 reads; expected %s.\n' "$ref" "$stored" "$DIGEST" >&2
           exit 1
+      - name: Start Dispatch's release pairs
+        if: >-
+          !cancelled() && inputs.version != '' && steps.source.outcome == 'success' &&
+          steps.source.outputs.current == 'true' && steps.archives.outcome == 'success'
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          event=$(jq -nc --arg release "legion-envoy-v$VERSION" '{event_type: "dispatch-release-pairs", client_payload: {release: $release}}')
+          for try in 1 2 3; do
+            if timeout 30 gh api -X POST "repos/$GITHUB_REPOSITORY/dispatches" --input - <<< "$event"; then
+              exit 0
+            fi
+            echo "Try $try of 3 to start Dispatch's release pairs of legion-envoy-v$VERSION failed."
+            [ "$try" = 3 ] || sleep $((10 * try))
+          done
+          echo "::warning::Dispatch's release pairs of legion-envoy-v$VERSION did not start after three tries. The scheduled reconcile of dispatch-release-pairs.yaml starts them within the hour, or run: gh workflow run dispatch-release-pairs.yaml -f release=legion-envoy-v$VERSION"
 
   # GitHub loads workflow_run receivers from the default branch.
   publish_test_images:
