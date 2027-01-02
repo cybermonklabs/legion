@@ -10,13 +10,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { hearAsks, hearTexts } from "../hear";
+import { hearTexts } from "../hear";
 import { type ModuleFacts, readModule, withMarks } from "../module-facts";
 import { Project } from "../project";
 import { MARKS_GLOBAL, type Places } from "../told";
 import { WhatCounts } from "../what-counts";
 
-type Kind = "value" | "variable" | "object" | "function" | "async" | "generator" | "class" | "enum" | "map" | "nothing";
+type Kind = "value" | "variable" | "object" | "plain" | "empty" | "function" | "async" | "generator" | "class" | "enum" | "map" | "nothing";
 type Item = { text: string; name: string | null; kind: Kind };
 type Import = { from: string; name: string; as: string; kind: Kind };
 type Export = { local: string; as: string };
@@ -76,6 +76,10 @@ function expression(r: Chance, scope: Scope, depth: number): string {
         return r.of([`${name}.${r.of(KEYS)}`, `${name}[${JSON.stringify(r.of(KEYS))}]`, `${name}[["k", "l", "m"][num(${inner()}) % 3]]`, name, `{ ...${name} }.l`, `call(${name}.${r.of(KEYS)}, ${inner()})`]);
       case "enum":
         return r.of([`${name}.${r.of(["A", "B", "C"])}`, `${name}[1]`, name]);
+      case "plain":
+        return r.of([`call(${name}.k, ${inner()})`, `call(${name}[${r.below(3)}], ${inner()})`, `${name}.l`, `call(${name}.l?.k, ${inner()})`, name]);
+      case "empty":
+        return r.of([`${name}.size`, `(${name}.set ?? ${name}.add).call(${name}, ${inner()}, ${inner()})`, `${name}.has(${inner()})`, name]);
       case "map":
         return `call(${name}.get(${r.below(3)}), ${inner()})`;
       default:
@@ -169,7 +173,7 @@ function item(r: Chance, scope: Scope, name: string, wanted?: Kind): Item {
   const made = (kind: Kind, text: string): Item => ({ text, name, kind });
   const classes = [...scope.names].filter(([one, kind]) => kind === "class" && one !== name);
   const inFunction = hide(scope, ["p"]);
-  const kind = wanted ?? r.of<Kind>(["value", "value", "variable", "object", "object", "function", "function", "function", "async", "class", "class", "enum", "generator", "map"]);
+  const kind = wanted ?? r.of<Kind>(["value", "value", "variable", "object", "object", "function", "function", "function", "async", "class", "class", "enum", "generator", "map", "plain", "plain", "empty"]);
   switch (kind) {
     case "object": {
       const part = () => {
@@ -190,13 +194,22 @@ function item(r: Chance, scope: Scope, name: string, wanted?: Kind): Item {
     case "class": {
       const base = classes.length && r.is(0.35) ? ` extends ${r.of(classes)[0]}` : "";
       const parts = [
-        `k = (tick(), ${value(1)});`, `static s = ${value(1)};`, `m(p) { ${body(r, inFunction, 1)} }`, `get q() { tick(); return ${value(1)}; }`, `static t(p) { ${body(r, inFunction, 1)} }`,
-        `constructor(p) { ${base ? "super(p); " : ""}tick(); this.n = ${expression(r, inFunction, 1)}; }`, `static { ${r.is(0.3) ? `log(${value(1)});` : ""} }`, `#own = (tick(), ${value(1)}); own() { return this.#own; }`,
+        `k = (tick(), ${value(1)});`, `static s = ${r.is(0.5) ? value(1) : value(0)};`, `m(p) { ${body(r, inFunction, 1)} }`, `get q() { tick(); return ${value(1)}; }`, `static t(p) { ${body(r, inFunction, 1)} }`,
+        r.is(0.6) ? `constructor(p) { ${base ? "super(p); " : ""}tick(); this.n = ${expression(r, inFunction, 1)}; }` : `constructor(private n = (tick(), ${value(1)})) { ${base ? "super(n); " : ""}tick(); }`, `static { ${r.is(0.3) ? `log(${value(1)});` : ""} }`, `#own = (tick(), ${value(1)}); own() { return this.#own; }`,
       ].filter((_, i) => r.is(i === 6 ? 0.15 : 0.6));
       return made("class", `class ${name}${base} { ${parts.join(" ")} }`);
     }
     case "enum":
       return made("enum", `enum ${name} { A${r.is(0.5) ? ` = ${r.below(5)}` : ""}, B = ${r.below(5)}, C = "c${r.below(5)}" }`);
+    case "plain": {
+      // What does nothing when it is loaded: literals, functions, and names that lead to functions or to something else.
+      const given = [...scope.names].filter(([, kind]) => ["function", "async", "generator"].includes(kind) || r.is(0.1)).map(([one]) => one);
+      const part = (depth: number): string =>
+        r.of([() => `${r.below(9)}`, () => `"s${r.below(9)}"`, () => `-${r.below(9)}`, () => (given.length ? r.of(given) : "null"), () => (given.length ? r.of(given) : "true"), () => `(p) => { ${body(r, inFunction, 1)} }`, () => `new ${r.of(["Map", "Set"])}()`, () => (depth ? `{ k: ${part(depth - 1)} }` : "[]")])();
+      return made("plain", `const ${name} = ${r.is(0.5) ? `{ k: ${part(1)}, l: ${part(1)} }` : `[${part(1)}, ${part(1)}]`};`);
+    }
+    case "empty":
+      return made("empty", `const ${name} = new ${r.of(["Map", "Set", "Map", "Set", "WeakMap", "WeakSet"])}();`);
     case "map":
       return made("map", `const ${name} = new Map([[0, ${value(0)}], [1, ${r.is(0.5) ? value(1) : `(p) => { ${body(r, inFunction, 1)} }`}]]);`);
     case "nothing":
@@ -254,7 +267,7 @@ function program(r: Chance): Program {
       }
       // A module that no import shows: by a name that is made in the run, or by another name for require.
       if (modules.length && r.is(0.15)) module.items.push({ text: `log((await import("./" + ${JSON.stringify(r.of(modules).path)})).${r.of(NAMES)});`, name: null, kind: "nothing" });
-      if (modules.length && r.is(0.15)) module.items.push({ text: `log((await import("./${r.of(modules).path}")).${r.of(NAMES)});`, name: null, kind: "nothing" });
+      if (modules.length && r.is(0.15)) module.items.push({ text: `log((await import("./${r.of(modules).path}${r.of(["", "?first"])}")).${r.of(NAMES)});`, name: null, kind: "nothing" });
       if (modules.length && r.is(0.15)) module.items.push({ text: `log(process.getBuiltinModule("module").createRequire(import.meta.url)("./${r.of(modules).path}").${r.of(NAMES)});`, name: null, kind: "nothing" });
     }
     modules.push(module);
@@ -318,6 +331,7 @@ function textOf(module: Module): string {
 }
 
 const EDITS = [
+  "a comment with a word for Bun", "a comment with a word for Bun", "a name of the engine gets another value", "a copy of a module",
   "a comment that lets Bun leave out a call", "a list that does not fit",
   "a literal", "a name for another name", "a definition anew", "a definition of another kind", "two items change places", "an item goes", "a new item", "two imports change places", "another name from the same module",
   "the same name from another module", "two exports change places", "a re-export leads elsewhere", "another order of imports", "one more module is loaded", "a name is hidden", "an export goes", "a comment and a type", "a name is put into an object",
@@ -427,11 +441,21 @@ function edit(r: Chance, modules: Program): string | null {
         return true;
       }
       case "a list that does not fit": {
-        const next = one && inText(one.text, /new Map\(\[/g, (was) => `${was}${r.of(["1, ", "[], ", ", ", "{}, ", '"s1", '])}`);
+        const next = one && (inText(one.text, /new Map\(\[/g, (was) => `${was}${r.of(["1, ", "[], ", ", ", "{}, ", '"s1", '])}`) ?? inText(one.text, /new (?:Weak)?(?:Map|Set)\(\)/g, (was) => was.replace("()", r.of(["([1])", "([[1, 2]])", "([])", "(1)", "([,])", '("s1")']))));
         if (!next) return false;
         one.text = next;
         return true;
       }
+      case "a comment with a word for Bun":
+        // At the top of the text, or before one of the definitions.
+        module.items.splice(r.is(0.4) ? 0 : at, 0, { text: r.of(["// @bun", "// @bun @bun-cjs", "/* @jsx a */", "/* #__NO_SIDE_EFFECTS__ */", "// @__NO_SIDE_EFFECTS__", "/* @__PURE__ */", "// @preserve", "/* @internal */"]), name: null, kind: "nothing" });
+        return true;
+      case "a name of the engine gets another value":
+        module.items.splice(at, 0, { text: r.of(["{ var Map = class { constructor(...p) { log(p.length); } }; }", "{ var Set = class { constructor(...p) { log(p.length); } }; }", "var WeakMap = Array;"]), name: null, kind: "nothing" });
+        return true;
+      case "a copy of a module":
+        module.items.push({ text: `log((await import("./${r.of(canBeAsked(modules).filter(({ path }) => path !== module.path && path !== "m0.ts"))?.path ?? "m9.ts"}?first")).${r.of(NAMES)});`, name: null, kind: "nothing" });
+        return true;
       case "an export goes":
         if (!module.exports.length) return false;
         module.exports.splice(r.below(module.exports.length), 1);
@@ -479,6 +503,7 @@ function show(value: unknown, depth = 0): string {
   if (typeof value !== "object" || value === null) return typeof value === "string" ? JSON.stringify(value) : String(value);
   if (value instanceof Error) return `${value.name}: ${value.message}`;
   if (depth > 3) return "…";
+  if (value instanceof Set) return `Set(${[...value].map((one) => show(one, depth + 1)).join()})`;
   if (value instanceof Map) return `Map(${[...value].map((one) => show(one, depth + 1)).join()})`;
   if (Array.isArray(value)) return `[${value.map((one) => show(one, depth + 1)).join()}]`;
   const parts = Object.keys(value).map((key) => {
@@ -503,15 +528,6 @@ let places: Places = [];
 hearTexts(() => {
   places = "all";
 });
-/** The directory of the program that runs, its modules, and by which names it asked for some where no text shows it. */
-let running: { at: string; paths: string[]; asks: [string, string][] } = { at: "", paths: [], asks: [] };
-hearAsks(
-  (module) => join(running.at, running.paths[module]!),
-  (from, name) => {
-    if (from.startsWith(`${running.at}/`)) running.asks.push([from.slice(running.at.length + 1), name]);
-  },
-);
-
 process.on("unhandledRejection", (error) => void said.push(`rejected: ${show(error)}`));
 
 const scratch = mkdtempSync(join(tmpdir(), "made-"));
@@ -521,13 +537,14 @@ const asked = new Set<string>();
 Bun.plugin({
   name: "made",
   setup(build) {
-    build.onLoad({ filter: /\/made-[^/]+\/\d+\/m\d\.ts$/ }, ({ path }) => {
-      asked.add(path);
-      return { contents: readFileSync(path, "utf8"), loader: "ts" };
+    build.onLoad({ filter: /\/made-[^/]+\/\d+\/m\d\.ts(?:\?.*)?$/ }, ({ path }) => {
+      const file = path.replace(/\?.*$/, "");
+      asked.add(file);
+      return { contents: readFileSync(file, "utf8"), loader: "ts" };
     });
   },
 });
-type Ran = { text: string; ran: Map<string, string[]>; places: Places; asks: [string, string][] };
+type Ran = { text: string; ran: Map<string, string[]>; places: Places };
 /** The modules that are loaded, one after the other: in a third of the programs one or two others come before the first module, as preloads do. */
 function entriesOf(seed: number, modules: Program): string[] {
   const r = new Chance(seed * 7 + 3);
@@ -557,7 +574,6 @@ async function run(modules: Program, entries: string[], facts: Map<string, Modul
   said.length = 0;
   ticks = 0;
   places = [];
-  running = { at, paths: modules.map(({ path }) => path), asks: [] };
   asked.clear();
   try {
     for (const entry of entries) await import(join(at, entry));
@@ -578,26 +594,30 @@ async function run(modules: Program, entries: string[], facts: Map<string, Modul
   }
   for (const path of Object.keys(require.cache)) if (path.startsWith(`${at}/`)) delete require.cache[path];
   rmSync(at, { recursive: true, force: true });
-  return { text, ran, places, asks: running.asks };
+  return { text, ran, places };
 }
 
 const factsOf = (modules: Program) => new Map(modules.map((module) => [module.path, readModule(module.path, textOf(module))]));
-const keyOf = (entries: string[], facts: Map<string, ModuleFacts>, { ran, places }: { ran: Map<string, string[]>; places: Places }) =>
-  new WhatCounts(facts, (_, name) => (name.startsWith("./") && facts.has(name.slice(2)) ? name.slice(2) : null), () => "elsewhere").key(entries, ran, places).key;
+/** What nobody can tell holds for no run. */
+let unknowns = 0;
+const keyOf = (entries: string[], facts: Map<string, ModuleFacts>, { ran, places }: { ran: Map<string, string[]>; places: Places }) => {
+  const { key, unknown } = new WhatCounts(facts, (_, name) => ((path) => (name.startsWith("./") && facts.has(path) ? path : null))(name.slice(2).replace(/\?.*$/, "")), () => "elsewhere").key(entries, ran, places);
+  return unknown === null ? key : `${unknowns++}`;
+};
 /** The control that leaves out what other code mentions. */
 const bare = (facts: Map<string, ModuleFacts>) =>
   new Map([...facts].map(([path, one]) => [path, { ...one, functions: one.functions.map((part) => ({ ...part, mentions: [] })), statements: one.statements.map((part) => ({ ...part, mentions: [] })) }]));
 
 /** The key as the plug-in makes it from what stands in a directory. The control takes it that imports lead where they led before. */
-function keyOfFiles(modules: Program, entries: string[], files: Files | undefined, { ran, places, asks }: Ran): { key: string; control: string } {
+function keyOfFiles(modules: Program, entries: string[], files: Files | undefined, { ran, places }: Ran): { key: string; control: string } {
   const at = layOut(modules, files);
   const project = new Project(at, entries.slice(0, -1), null);
   project.look(["m0.ts"]);
-  const { answer } = project.key("m0.ts", { ran: [...ran].sort(([a], [b]) => (a < b ? -1 : 1)), places, asks });
+  const { answer, unknown } = project.key("m0.ts", { ran: [...ran].sort(([a], [b]) => (a < b ? -1 : 1)), places });
   const facts = new Map(modules.filter(({ path }) => existsSync(join(at, path))).map(({ path }) => [path, readModule(path, readFileSync(join(at, path), "utf8"))]));
   const control = new WhatCounts(facts, (_, name) => (/^\.\/m\d$/.test(name) ? `${name.slice(2)}.ts` : null), () => "elsewhere").key(entries, ran, places).key;
   rmSync(at, { recursive: true, force: true });
-  return { key: answer, control };
+  return { key: unknown === null ? answer : `${unknowns++}`, control };
 }
 
 /** Programs whose imports can lead elsewhere though no module changed. Gives the number of wrong keeps. */

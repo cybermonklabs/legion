@@ -1,13 +1,18 @@
 // What the text of one module says by itself: its functions, its top statements, what each of them mentions, and what loading it does.
 //
+// A module is cut into definitions and statements that act. A definition has one of a few forms that do nothing when the module is loaded, so it
+// counts only for who uses it: a function, a class that extends nothing, a constant made of literals, functions and empty collections. Every other
+// top statement acts,
+// and counts for each test file that loads the module. A module in which this file meets a form, a comment or a name that it does not know counts
+// whole: as one statement that acts, with every byte of the text and all that the module mentions.
+//
 // The digest of a part is made from its syntax tree without places, comments, layout and types, so an edit of those changes no digest.
-// Whatever this file does not know stays in the digest and counts as something that acts: then a test runs too often, never too rarely.
 import { SourceTextModule } from "node:vm";
 import { parseSync } from "oxc-parser";
-import { ASKS_GLOBAL, MARKS_GLOBAL, PLACES_GLOBAL } from "./told";
+import { COLLECTIONS, MARKS_GLOBAL, PLACES_GLOBAL } from "./told";
 
 /** Raise the number with each change of what this file says of the same text. Bun says which modules an import loads, so its version counts. */
-export const FACTS_VERSION = `9 ${Bun.version_with_sha}`;
+export const FACTS_VERSION = `11 ${Bun.version_with_sha}`;
 
 /** A function's own body, without the bodies of the functions in it. */
 export type FunctionFacts = { name: string; digest: string; mentions: string[] };
@@ -18,19 +23,19 @@ export type StatementFacts = {
   mentions: string[];
   /** Loading the module can do something by it: call, throw, change another value. */
   acts: boolean;
-  /** Imported names whose value it takes when the module is loaded: it throws where an import circle has not set them yet. */
+  /** Names whose value it takes when the module is loaded. Only a `function` is there before any module runs: with any other name it acts too. */
   takes: string[];
 };
 export type Target = { from: string; name: string };
 export type ModuleFacts = {
   functions: FunctionFacts[];
   statements: StatementFacts[];
+  /** The names of its functions that are there before any module runs. */
+  early: string[];
   imports: Record<string, Target>;
   exports: Record<string, { local: string } | Target>;
   /** `export * from` these. */
   stars: string[];
-  /** Names that code gives another value after their declaration, in whatever scope: who takes the value of one rests on when. */
-  changes: string[];
   /** Each module that loading this one loads, in this order: not an import whose names nothing uses, which Bun leaves out in TypeScript. */
   loads: string[];
   /** A digest of every byte. */
@@ -39,10 +44,11 @@ export type ModuleFacts = {
   readsStack: boolean;
   /** Modules that it takes `with { type: … }`, as a text or a macro: Bun must read these itself. */
   asText: string[];
-  /** It has no import and no export: Bun takes it for CommonJS where it uses `module` or `exports`, and not when a plug-in gives the text. */
-  isCommon: boolean;
-  /** Its comments with `@bun`: Bun then takes the text as it stands, or as CommonJS. */
-  takenAs: string[];
+  /** Bun has to read the text itself, since it takes another one for it when a plug-in gives the text: it has no import and no export, so it can be
+   *  CommonJS, or the settings above it say something that this plug-in does not know. */
+  isForBun: boolean;
+  /** Why it counts whole. */
+  whole: string[];
   /** Where a mark goes into the text, in order of place: what Bun gets says which functions ran. */
   marks: [at: number, text: string][];
   /** The parser, Bun or its engine refuses the text. */
@@ -62,18 +68,30 @@ const WRAPPERS = new Set(["ParenthesizedExpression", "TSAsExpression", "TSSatisf
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
 /** Who names this can take a place in the text of any module. */
 export const PLACES = "places()";
-/** Ways to another module that no import shows: whoever names one of these can take anything. */
-const LOADERS = new Set(["createRequire", "require"]);
-/** What `import.meta` tells of another module. */
-const ASKERS = new Set(["resolve", "resolveSync"]);
+/** Whoever names one of these can ask for any module, by a name that is made in the run. */
+const ASKERS = new Set(["require", "createRequire", "eval", "Function", "resolveSync"]);
+/** What `import.meta` says of the module itself. */
+const OF_ITSELF = new Set(["dir", "dirname", "env", "file", "filename", "main", "path", "url"]);
 /** Ways to show an error with its stack, or to read one, that no mark tells of. */
 const SHOW_STACKS = new Set(["inspect", "formatWithOptions", "prepareStackTrace"]);
 /** What a tree says of types or places only. `optional` and `definite` say something of types on a name or a member of a class. */
 const LEFT_OUT = new Set(["type", "start", "end", "range", "typeAnnotation", "typeParameters", "typeArguments", "superTypeArguments", "returnType", "accessibility", "override", "readonly", "definite", "implements"]);
-/** Global names that every process has: taking their value does nothing. */
-const GLOBALS = new Set(["undefined", "NaN", "Infinity"]);
-/** `new` of these with nothing, or with a list written out that fits, does nothing else. `isAsGiven` in `hear.ts` tells where code changed them. */
-const COLLECTIONS = new Set(["Map", "Set", "WeakMap", "WeakSet"]);
+/** Every form that this file knows, beside imports, exports and types. */
+const FORMS = new Set(
+  (
+    "ArrayExpression ArrayPattern AssignmentExpression AssignmentPattern AwaitExpression BinaryExpression BlockStatement BreakStatement CallExpression CatchClause ChainExpression ClassBody " +
+    "ClassDeclaration ClassExpression ConditionalExpression ContinueStatement DoWhileStatement ExportDefaultDeclaration ExpressionStatement ForInStatement ForOfStatement ForStatement " +
+    "FunctionBody Identifier IfStatement ImportExpression JSXAttribute JSXClosingElement JSXClosingFragment JSXElement JSXEmptyExpression JSXExpressionContainer JSXFragment JSXIdentifier " +
+    "JSXMemberExpression JSXOpeningElement JSXOpeningFragment JSXSpreadAttribute JSXText LabeledStatement Literal LogicalExpression MemberExpression MetaProperty MethodDefinition " +
+    "NewExpression ObjectExpression ObjectPattern PrivateIdentifier Property PropertyDefinition RestElement ReturnStatement SequenceExpression SpreadElement Super SwitchCase " +
+    "SwitchStatement TaggedTemplateExpression TemplateElement TemplateLiteral ThisExpression ThrowStatement TryStatement TSParameterProperty UnaryExpression UpdateExpression " +
+    "VariableDeclaration VariableDeclarator WhileStatement YieldExpression"
+  ).split(" "),
+);
+/** Words behind an at sign in a comment that say something to people and to the type checker alone. To Bun some others say how to read the text. */
+const WORDS = new Set("default deprecated example internal link param return returns see throws ts-expect-error ts-ignore ts-nocheck type".split(" "));
+/** A name that has no meaning of its own, as `__proto__` has. */
+const NAME = /^(?!__)[A-Za-z_$][\w$]*$/;
 
 function isTree(value: unknown): value is Tree {
   return typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
@@ -99,15 +117,42 @@ function memberOf(value: unknown): string | null {
 function isImportMeta(tree: Tree | null): boolean {
   return tree?.type === "MetaProperty" && nameOf(tree.meta) === "import";
 }
-/** Whether this does nothing and cannot throw: `+1n` does. */
-function isInertOperator(operator: string, of: Tree | null): boolean {
-  if (of?.type !== "Literal") return false;
-  return operator === "-" || operator === "+" ? ["number", "string", "boolean"].includes(typeof of.value) : ["!", "void", "typeof"].includes(operator);
+/** Made of literals, functions and empty collections, so nothing of it can throw or act, but by the names that are put into `takes`. */
+function isPlain(value: unknown, takes: string[]): boolean {
+  const tree = unwrap(value);
+  switch (tree?.type) {
+    case "Literal":
+    case "ArrowFunctionExpression":
+    case "FunctionExpression":
+      return true;
+    case "Identifier":
+      takes.push(String(tree.name));
+      return true;
+    case "NewExpression":
+      return COLLECTIONS.some((name) => name === nameOf(unwrap(tree.callee))) && trees(tree.arguments).length === 0;
+    case "TemplateLiteral":
+      return trees(tree.expressions).length === 0;
+    case "UnaryExpression":
+      return tree.operator === "-" && typeof unwrap(tree.argument)?.value === "number";
+    case "ArrayExpression":
+      return Array.isArray(tree.elements) && tree.elements.every((one) => isPlain(one, takes));
+    case "ObjectExpression":
+      return trees(tree.properties).every((one) => one.type === "Property" && one.computed !== true && isPlain(one.value, takes));
+    default:
+      return false;
+  }
 }
-/** Whether a collection takes this list and does not throw: a `Map` wants pairs, and the weak ones want objects, so they get none here. */
-function fits(collection: string, list: Tree | null): boolean {
-  if (list?.type !== "ArrayExpression" || !Array.isArray(list.elements)) return false;
-  return collection === "Set" || (collection === "Map" ? list.elements.every((one) => unwrap(one)?.type === "ArrayExpression") : list.elements.length === 0);
+/** A class that extends nothing, and that runs nothing when it is made. */
+function isPlainClass(tree: Tree, takes: string[]): boolean {
+  return (
+    !isTree(tree.superClass) &&
+    trees(isTree(tree.body) ? tree.body.body : []).every(
+      (one) =>
+        TYPES_ONLY.has(one.type) ||
+        one.declare === true ||
+        (one.computed !== true && (one.type === "MethodDefinition" || (one.type === "PropertyDefinition" && (one.static !== true || one.value === null || isPlain(one.value, takes))))),
+    )
+  );
 }
 function digest(text: string[]): string {
   return new Bun.CryptoHasher("sha256").update(text.join("\u0001")).digest("base64url").slice(0, 22);
@@ -124,43 +169,31 @@ function bound(value: unknown): string[] {
   return pattern.type === "RestElement" ? bound(pattern.argument) : [];
 }
 
-/** Where something begins that has a comment before it by which Bun leaves out a call, with nothing but other comments and brackets between. */
-function pureIn(source: string, comments: { start: number; end: number; value: string }[]): Set<number> {
-  const found = new Set<number>();
-  const ends = new Map(comments.map(({ start, end }) => [start, end]));
-  for (const { end, value } of comments) {
-    if (!value.includes("__PURE__")) continue;
-    let at = end;
-    while (at < source.length) {
-      const after = ends.get(at);
-      if (after !== undefined) at = after;
-      else if (/[\s(]/.test(source[at]!)) at++;
-      else break;
-    }
-    found.add(at);
-  }
-  return found;
-}
-
 export function readModule(path: string, source: string): ModuleFacts {
   // With no names of their own, so that a module can give one that is called `__proto__`.
-  const facts: ModuleFacts = { functions: [], statements: [], imports: Object.create(null), exports: Object.create(null), stars: [], changes: [], loads: [], text: digest([source]), readsStack: false, asText: [], isCommon: false, takenAs: [], marks: [] };
+  const facts: ModuleFacts = { functions: [], statements: [], early: [], imports: Object.create(null), exports: Object.create(null), stars: [], loads: [], text: digest([source]), readsStack: false, asText: [], isForBun: false, whole: [], marks: [] };
   const parsed = parseSync(path, source, { astType: "ts", lang: path.endsWith("x") ? "tsx" : path.endsWith("js") || path.endsWith("mjs") ? "jsx" : "ts" });
   const loads = loadsOf(path, source);
   if (parsed.errors.length || loads === null) return { ...facts, broken: facts.text };
   facts.loads = loads;
-  facts.isCommon = !parsed.module.hasModuleSyntax;
-  facts.takenAs = parsed.comments.map(({ value }) => value).filter((value) => value.includes("@bun"));
+  facts.isForBun = !parsed.module.hasModuleSyntax;
+  const whole = (why: string) => void (facts.whole.includes(why) || facts.whole.push(why));
+  if (facts.isForBun) whole("no import and no export");
+  for (const { value } of parsed.comments) {
+    for (const [, word = ""] of value.matchAll(/(?<![\w`'"/.-])@([\w-]+)/g)) if (!WORDS.has(word)) whole(`a comment with @${word}`);
+    if (/[#@]__/.test(value)) whole("a comment with two underscores");
+  }
   const namespaces = new Set<string>();
-  const ready = new Set<string>();
   const functions = facts.functions;
   const twice = new Map<string, number>();
-  const changes = new Set<string>();
-  const hoisted = new Set<string>();
-  const heard = new Set<Tree>();
-  const pure = pureIn(source, parsed.comments);
   /** `inspect` in `inspect.custom`: the name of a method, and it shows nothing. */
   const symbols = new Set<Tree>();
+  /** Names of variables, also from within a block. */
+  const own = new Set<string>();
+  /** Names that code gives another value. */
+  const changed = new Set<string>();
+  /** `require` where the text shows for which module it asks. */
+  const required = new Set<Tree>();
 
   const visitFunction = (tree: Tree, into: Draft, named: string, parent: string) => {
     const base = `${parent}/${nameOf(tree.id) ?? named}`;
@@ -176,16 +209,10 @@ export function readModule(path: string, source: string): ModuleFacts {
     // An arrow function with an expression as its body: `(mark, expression)`.
     if (body.type === "BlockStatement" || body.type === "FunctionBody") facts.marks.push([body.start + 1, `${mark};`]);
     else facts.marks.push([body.start, `(${mark},`]);
-    const own: Draft = { text: [], mentions: new Set() };
-    visit(body, own, "", name);
+    const inside: Draft = { text: [], mentions: new Set() };
+    visit(body, inside, "", name);
     if (body.type !== "BlockStatement" && body.type !== "FunctionBody") facts.marks.push([body.end, ")"]);
-    functions[id] = { name, digest: digest([name, ...own.text]), mentions: [...own.mentions] };
-  };
-  /** Lets the run tell this name, by which a module asks for another one. */
-  const tellName = (name: Tree, visitIt: () => void) => {
-    facts.marks.push([name.start, `${ASKS_GLOBAL}([#],`]);
-    visitIt();
-    facts.marks.push([name.end, ")"]);
+    functions[id] = { name, digest: digest([name, ...inside.text]), mentions: [...inside.mentions] };
   };
   const visitPart = (part: string, value: unknown, into: Draft, parent: string, named = "") => {
     if (value === null || value === undefined || value === false || (Array.isArray(value) && value.length === 0)) return;
@@ -207,15 +234,14 @@ export function readModule(path: string, source: string): ModuleFacts {
       return visitFunction(tree, into, named, parent);
     }
     into.text.push(tree.type);
-    // Bun leaves out a call with this comment where nobody uses what it gives.
-    if (pure.has(tree.start)) into.text.push("pure");
+    if (!FORMS.has(tree.type)) whole(`the form ${tree.type}`);
+    if (trees(tree.decorators).length) whole("a decorator");
     if (tree.type === "ObjectPattern" && trees(tree.properties).some((one) => one.type === "Property" && nameOf(one.key) === "stack")) into.mentions.add(PLACES);
     switch (tree.type) {
       case "Identifier":
       case "JSXIdentifier":
         into.mentions.add(String(tree.name));
-        if (tree.name === "createRequire") into.mentions.add("import()");
-        if (tree.type === "Identifier") visitPart("decorators", tree.decorators, into, parent);
+        if (ASKERS.has(String(tree.name)) && !required.has(tree)) into.mentions.add("import()");
         if ((SHOW_STACKS.has(String(tree.name)) && !symbols.has(tree)) || showsText(String(tree.name), "")) into.mentions.add(PLACES);
         return void into.text.push(String(tree.name));
       case "Literal": {
@@ -232,8 +258,7 @@ export function readModule(path: string, source: string): ModuleFacts {
         const of = unwrap(tree.object);
         const member = nameOf(tree.computed === true && unwrap(tree.property)?.type !== "Literal" ? null : tree.property);
         if (member && isImportMeta(of)) {
-          if (ASKERS.has(member) && !heard.has(tree)) into.mentions.add("import()");
-          if (LOADERS.has(member)) into.mentions.add("import()");
+          if (!OF_ITSELF.has(member)) into.mentions.add("import()");
           return void into.text.push("import.meta", member);
         }
         if (member === "custom" && of) symbols.add(of);
@@ -250,7 +275,7 @@ export function readModule(path: string, source: string): ModuleFacts {
           facts.marks.push([tree.object.end, ")"]);
         } else visit(tree.object, into, "", parent);
         into.text.push(String(tree.optional === true));
-        if (member && LOADERS.has(member)) into.mentions.add("import()");
+        if (member && (ASKERS.has(member) || (member === "resolve" && of?.name === "Bun"))) into.mentions.add("import()");
         if (member) return void into.text.push(".", member);
         return visit(tree.property, into, "", parent);
       }
@@ -268,8 +293,14 @@ export function readModule(path: string, source: string): ModuleFacts {
         return visitPart("value", tree.value, into, parent, key ?? "");
       }
       case "VariableDeclarator":
+        for (const name of bound(tree.id)) own.add(name);
         visit(tree.id, into, "", parent);
         return visitPart("init", tree.init, into, parent, nameOf(tree.id) ?? "");
+      case "JSXElement":
+      case "JSXFragment":
+        // Bun makes elements with one of these two, and no text shows that.
+        for (const name of ["react/jsx-dev-runtime", "react/jsx-runtime"]) into.mentions.add(`import(${name})`);
+        break;
       case "JSXAttribute":
         into.text.push(JSON.stringify(isTree(tree.name) && tree.name.type === "JSXIdentifier" ? tree.name.name : source.slice(...placeOf(tree.name))));
         return visitPart("value", tree.value, into, parent, nameOf(tree.name) ?? "");
@@ -279,46 +310,24 @@ export function readModule(path: string, source: string): ModuleFacts {
         const from = unwrap(tree.source);
         const specifier = from?.type === "Literal" && typeof from.value === "string" ? from.value : null;
         into.mentions.add(specifier === null ? "import()" : `import(${specifier})`);
-        if (specifier !== null || !isTree(tree.source)) break;
-        tellName(tree.source, () => {
-          for (const [part, one] of Object.entries(tree)) if (!LEFT_OUT.has(part)) visitPart(part, one, into, parent);
-        });
-        return;
+        if (isTree(tree.options)) whole("an import() with options");
+        break;
       }
       case "CallExpression": {
         const callee = unwrap(tree.callee);
-        const callsBy = callee?.type === "Identifier" ? callee.name : null;
-        const [asked, ...others] = Array.isArray(tree.arguments) ? tree.arguments : [];
-        if (isTree(asked) && asked.type !== "SpreadElement" && !others.length && callee?.type === "MemberExpression" && isImportMeta(unwrap(callee.object)) && ASKERS.has(memberOf(callee) ?? "")) {
-          heard.add(callee);
-          visit(tree.callee, into, "", parent);
-          return tellName(asked, () => visitPart("arguments", tree.arguments, into, parent));
-        }
-        if (callsBy === "eval" || callsBy === "Function") into.mentions.add("import()");
-        if (callsBy === "require") {
-          const [from] = trees(tree.arguments);
-          into.mentions.add(from?.type === "Literal" && typeof from.value === "string" ? `import(${from.value})` : "import()");
-        }
+        const [asked] = trees(tree.arguments);
+        if (callee?.name !== "require" || asked?.type !== "Literal" || typeof asked.value !== "string") break;
+        required.add(callee);
+        into.mentions.add(`import(${asked.value})`);
         break;
       }
-      case "NewExpression":
-        if (unwrap(tree.callee)?.name === "Function") into.mentions.add("import()");
-        break;
-      case "VariableDeclaration":
-        // Also from within a block: it is a name of the whole module.
-        if (tree.kind === "var") for (const one of trees(tree.declarations)) for (const name of bound(one.id)) hoisted.add(name);
-        break;
       case "AssignmentExpression":
-        // Another collection for everybody, if only for a while.
-        if (COLLECTIONS.has(memberOf(tree.left) ?? "")) into.mentions.add(PLACES);
-        for (const name of bound(tree.left)) changes.add(name);
-        break;
       case "ForInStatement":
       case "ForOfStatement":
-        for (const name of bound(tree.left)) changes.add(name);
+        for (const name of bound(tree.left)) changed.add(name);
         break;
       case "UpdateExpression":
-        for (const name of bound(tree.argument)) changes.add(name);
+        for (const name of bound(tree.argument)) changed.add(name);
         break;
     }
     for (const [part, one] of Object.entries(tree)) {
@@ -333,69 +342,12 @@ export function readModule(path: string, source: string): ModuleFacts {
   };
   const placeOf = (value: unknown): [number, number] => (isTree(value) ? [value.start, value.end] : [0, 0]);
 
-  /** Taking the value of this does nothing and cannot throw. Imported names are put into `takes`. */
-  const isInert = (value: unknown, takes: Set<string>): boolean => {
-    if (value === null || value === undefined) return true;
-    const tree = unwrap(value);
-    if (!tree) return false;
-    switch (tree.type) {
-      case "Literal":
-      case "ArrowFunctionExpression":
-      case "FunctionExpression":
-        return true;
-      case "Identifier": {
-        const name = String(tree.name);
-        if (Object.hasOwn(facts.imports, name)) {
-          takes.add(name);
-          return true;
-        }
-        return ready.has(name) || GLOBALS.has(name);
-      }
-      case "TemplateLiteral":
-        return trees(tree.expressions).length === 0;
-      case "UnaryExpression":
-        return isInertOperator(String(tree.operator), unwrap(tree.argument));
-      case "ConditionalExpression":
-        return isInert(tree.test, takes) && isInert(tree.consequent, takes) && isInert(tree.alternate, takes);
-      case "LogicalExpression":
-        return isInert(tree.left, takes) && isInert(tree.right, takes);
-      case "ArrayExpression":
-        return Array.isArray(tree.elements) && tree.elements.every((one) => !isTree(one) || (one.type !== "SpreadElement" && isInert(one, takes)));
-      case "ObjectExpression":
-        return trees(tree.properties).every((one) => one.type === "Property" && (one.computed !== true || unwrap(one.key)?.type === "Literal") && isInert(one.value, takes));
-      case "NewExpression": {
-        const list: unknown[] = Array.isArray(tree.arguments) ? tree.arguments : [];
-        const name = String(unwrap(tree.callee)?.name);
-        return COLLECTIONS.has(name) && (list.length === 0 || (list.length === 1 && fits(name, unwrap(list[0])) && isInert(list[0], takes)));
-      }
-      case "ClassExpression":
-      case "ClassDeclaration":
-        return (
-          trees(tree.decorators).length === 0 &&
-          // `extends` throws where the value is no class.
-          (tree.superClass === null || tree.superClass === undefined) &&
-          trees(isTree(tree.body) ? tree.body.body : []).every(
-            (one) =>
-              TYPES_ONLY.has(one.type) ||
-              one.declare === true ||
-              ((one.type === "MethodDefinition" || one.type === "PropertyDefinition") &&
-                trees(one.decorators).length === 0 &&
-                // Those of a parameter run when the class is made.
-                trees(isTree(one.value) ? one.value.params : []).every((of) => trees(of.decorators).length === 0) &&
-                one.computed !== true &&
-                (one.type === "MethodDefinition" || one.static !== true || isInert(one.value, takes)))
-          )
-        );
-      default:
-        return false;
-    }
-  };
-  const put = (tree: Tree, declares: string[], isStill: (takes: Set<string>) => boolean, kind = "") => {
+  const put = (tree: Tree, declares: string[], isStill: (takes: string[]) => boolean, kind = "") => {
+    const takes: string[] = [];
+    const acts = !isStill(takes);
     const draft: Draft = { text: [kind], mentions: new Set() };
     visit(tree, draft, declares.length === 1 ? declares[0]! : "", "");
-    const takes = new Set<string>();
-    const acts = !isStill(takes);
-    facts.statements.push({ declares, digest: digest([declares.join(), ...draft.text]), mentions: [...draft.mentions], acts, takes: [...takes] });
+    facts.statements.push({ declares, digest: digest([declares.join(), ...draft.text]), mentions: [...draft.mentions], acts, takes });
   };
   /** One statement that declares something, and the names that it declares. */
   const declare = (tree: Tree): string[] => {
@@ -403,22 +355,20 @@ export function readModule(path: string, source: string): ModuleFacts {
     if (tree.type === "VariableDeclaration") {
       return trees(tree.declarations).flatMap((one) => {
         const names = bound(one.id);
-        put(one, names, (takes) => !String(tree.kind).includes("using") && isTree(one.id) && one.id.type === "Identifier" && isInert(one.init, takes), String(tree.kind));
-        for (const name of names) ready.add(name);
+        put(one, names, (takes) => tree.kind === "const" && isTree(one.id) && one.id.type === "Identifier" && isPlain(one.init, takes), String(tree.kind));
         return names;
       });
     }
     const name = nameOf(tree.id) ?? "default";
-    put(tree, [name], (takes) => tree.type === "FunctionDeclaration" || (tree.type === "ClassDeclaration" && isInert(tree, takes)));
-    ready.add(name);
+    put(tree, [name], (takes) => tree.type === "FunctionDeclaration" || (tree.type === "ClassDeclaration" && isPlainClass(tree, takes)));
+    if (tree.type === "FunctionDeclaration") facts.early.push(name);
     return [name];
   };
 
   const body = trees(parsed.program.body);
-  // An import and a function are there before the first statement runs.
   for (const tree of body) {
-    const inner = tree.type.startsWith("Export") && isTree(tree.declaration) ? tree.declaration : tree;
-    if (inner.type === "FunctionDeclaration") ready.add(nameOf(inner.id) ?? "default");
+    // `with { type: "text" }` and `import defer` say how Bun reads the file, and when.
+    if (trees(tree.attributes).length || (tree.type === "ImportDeclaration" && typeof tree.phase === "string")) whole("an import with more than names");
     if (tree.type !== "ImportDeclaration" || tree.importKind === "type") continue;
     const from = nameOf(tree.source) ?? "";
     const specifiers = trees(tree.specifiers);
@@ -435,11 +385,7 @@ export function readModule(path: string, source: string): ModuleFacts {
     const from = nameOf(tree.source);
     switch (tree.type) {
       case "ImportDeclaration": {
-        // `with { type: "text" }` says how Bun reads the file.
-        if (trees(tree.attributes).length) {
-          put(tree, [], () => false);
-          if (from !== null) facts.asText.push(from);
-        }
+        if (trees(tree.attributes).length && from !== null) facts.asText.push(from);
         break;
       }
       case "ExportAllDeclaration": {
@@ -468,14 +414,13 @@ export function readModule(path: string, source: string): ModuleFacts {
           for (const name of declare(inner)) facts.exports.default = { local: name };
           break;
         }
-        put(tree, ["default"], (takes) => isInert(tree.declaration, takes));
+        put(tree, ["default"], (takes) => isPlain(tree.declaration, takes));
         facts.exports.default = { local: "default" };
         break;
       }
       case "VariableDeclaration":
       case "FunctionDeclaration":
       case "ClassDeclaration":
-      case "TSEnumDeclaration":
         declare(tree);
         break;
       default: {
@@ -484,20 +429,18 @@ export function readModule(path: string, source: string): ModuleFacts {
       }
     }
   }
-  // A comment can tell Bun how to read JSX.
-  const pragmas = parsed.comments.map(({ value }) => value).filter((value) => /@jsx/.test(value));
-  if (pragmas.length) {
-    const named = [...pragmas.join("\n").matchAll(/@jsx(Frag|ImportSource)?\s+([^\s*]+)/g)];
-    const mentions = named.flatMap(([, what, name = ""]) => (what === "ImportSource" ? [`import(${name}/jsx-dev-runtime)`, `import(${name}/jsx-runtime)`] : [name.split(".")[0]!, name]));
-    facts.statements.push({ declares: [], digest: digest(pragmas), mentions, acts: true, takes: [] });
-  }
   // Bun takes a name that is declared twice, or declared and imported, and makes its own choice of what it is.
   const declared = facts.statements.flatMap(({ declares }) => declares);
-  if (new Set(declared).size < declared.length || declared.some((name) => Object.hasOwn(facts.imports, name))) facts.broken = facts.text;
-  // What is said here of a global name does not hold for a name of the module. Bun takes the one for the other too.
-  if ([...declared, ...hoisted, ...Object.keys(facts.imports)].some((name) => COLLECTIONS.has(name) || GLOBALS.has(name))) facts.broken = facts.text;
+  if (new Set(declared).size < declared.length || declared.some((name) => Object.hasOwn(facts.imports, name))) whole("a name that is declared twice");
+  if (facts.early.some((name) => changed.has(name))) whole("a function whose name gets another value");
+  if ([...declared, ...own, ...Object.keys(facts.imports)].some((name) => COLLECTIONS.some((one) => one === name))) whole("a collection of its own");
+  const names = [...declared, ...Object.keys(facts.exports), ...Object.keys(facts.imports), ...[...Object.values(facts.imports), ...Object.values(facts.exports)].flatMap((of) => ("name" in of && of.name !== "*" ? [of.name] : []))];
+  if (!names.every((name) => NAME.test(name))) whole("a name with a meaning of its own");
   facts.marks.sort((a, b) => a[0] - b[0]);
-  facts.changes = [...changes];
+  if (facts.whole.length) {
+    const mentions = new Set([...Object.keys(facts.imports), ...[...facts.statements, ...functions].flatMap((part) => part.mentions)]);
+    facts.statements.push({ declares: [], digest: facts.text, mentions: [...mentions], acts: true, takes: [] });
+  }
   return facts;
 }
 

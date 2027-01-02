@@ -15,7 +15,7 @@ if (run) {
       for (let at = marks.indexOf(1); at >= 0; at = marks.indexOf(1, at + 1)) functions.push(at);
       ran.push([module, functions]);
     });
-    const said: Told = { modules: Object.keys(require.cache), ran, places: run.places.has("all") || !isAsGiven() ? "all" : [...run.places], asks: [...run.asks.values()] };
+    const said: Told = { modules: Object.keys(require.cache), ran, places: run.places.has("all") || !isAsGiven() ? "all" : [...run.places] };
     if (run.mark) {
       existsSync(`${run.mark}/end/${run.unit}`);
       existsSync(`${run.mark}/begin/${BETWEEN}`);

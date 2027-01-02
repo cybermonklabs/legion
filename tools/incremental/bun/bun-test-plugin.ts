@@ -15,7 +15,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { FACTS_VERSION } from "./module-facts";
-import { aroundPackages, isModule, lookAroundPackages, Project, SETTINGS_OF_IMPORTS, type Used } from "./project";
+import { aroundPackages, isModule, isTable, lookAroundPackages, Project, SETTINGS_OF_IMPORTS, type Table, type Used } from "./project";
 import { MARKS_GLOBAL, markName, PLACES_GLOBAL, type Told } from "./told";
 
 type Case = { name: string; ended: string };
@@ -31,10 +31,14 @@ const WITH_VALUE = new Set([
   "--max-concurrency", "--path-ignore-patterns", "--shard", "--timings", "-r", "--preload", "--require", "--import", "-c", "--config", "-d", "--define",
   "-l", "--loader", "--conditions", "--tsconfig-override", "--env-file", "--cwd", "--parallel", "--parallel-delay",
 ]);
-/** With these, a run does more than to say how its tests end, so none is kept. */
-const DOES_MORE = /^(?:-u|--update-snapshots|--coverage(?:-.*)?|--inspect(?:-.*)?|--watch|--hot|--changed)(?:=|$)/;
 /** These don't change how a test file ends. */
-const SAYS_ONLY_HOW = /^(?:--parallel|--parallel-delay|--timings|--dots|--only-failures|--reporter|--reporter-outfile)(?:=|$)/;
+const SAYS_ONLY_HOW = ["--parallel", "--parallel-delay", "--timings", "--dots", "--only-failures", "--reporter", "--reporter-outfile"];
+/** With any other flag, or other settings of `bun test`, nothing is kept: Bun can then read a module in another way than this plug-in takes it to. */
+const FLAGS = new Set([
+  ...SAYS_ONLY_HOW, "--timeout", "--rerun-each", "--retry", "--seed", "--randomize", "--concurrent", "--max-concurrency", "--todo", "--only", "--pass-with-no-tests", "--isolate",
+  "-t", "--test-name-pattern", "-r", "--preload", "--require", "--import", "-c", "--config", "--env-file",
+]);
+const SETTINGS_OF_TESTS = new Set(["preload", "randomize", "seed", "timeout", "retry", "rerunEach", "onlyFailures", "concurrentTestGlob"]);
 const TEST_FILE = /[._](?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
 /** The engine gives out the first test files while it still decides about others, and nothing says which are the last. So they wait until the
  *  engine was silent for so long, and for twice its longest pause before. A file that comes later costs a second `bun test`, and no wrong result. */
@@ -64,11 +68,10 @@ function valuesOf(...names: string[]): string[] {
     return value !== undefined && names.includes(flag) ? [value] : [];
   });
 }
+const nameOf = ([flag = ""]: string[]) => flag.replace(/=.*$/s, "");
 const SETTINGS = resolve(IN, valuesOf("-c", "--config").at(-1) ?? "bunfig.toml");
 
 const PRELOAD = ["-r", "--preload", "--require", "--import"];
-type Table = Record<string, unknown>;
-const isTable = (value: unknown): value is Table => typeof value === "object" && value !== null && !Array.isArray(value);
 /** The settings of `bun test`: what stands under `[test]`, and all others. */
 function settings(): { test: Table; others: Table } {
   let all: unknown;
@@ -121,19 +124,6 @@ function testFiles(): string[] {
   return [...new Set(found)].sort();
 }
 
-/** What a test file asked for by names that no text shows, with no path that only this checkout has. */
-function asksOf(asks: Told["asks"]): Used["asks"] {
-  const found = new Map<string, [string, string]>();
-  for (const [path, asked] of asks) {
-    const dir = path.endsWith("/");
-    const from = below(path);
-    const whole = asked.startsWith("file://") ? Bun.fileURLToPath(asked.replace(/[?#].*$/s, "")) : asked;
-    const name = whole.startsWith(`${ROOT}/`) ? `./${relative(dir ? path : dirname(path), whole)}` : whole;
-    if (!project.shows(from, name)) found.set(`${from}\0${name}`, [from, name]);
-  }
-  return [...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, one]) => one);
-}
-
 const pack = (value: unknown) => deflateRawSync(JSON.stringify(value)).toString("base64url");
 const unpack = (text: string) => JSON.parse(inflateRawSync(Buffer.from(text, "base64url")).toString());
 
@@ -145,7 +135,7 @@ function answerAll(questions: Question[]): unknown[] {
   return questions.map((question) => {
     if ("units" in question) return { value: question.units === null ? testFiles().map((unit) => ({ unit, asker: "bun" })) : [] };
     if ("asks" in question) return { value: { asks: [{ file: question.asks }], complete: false } };
-    if ("may_keep" in question) return flags.some(([flag = ""]) => DOES_MORE.test(flag)) ? null : "yes";
+    if ("may_keep" in question) return isKnownRun() ? "yes" : null;
     const [kind, of] = question.own;
     switch (kind) {
       case "project":
@@ -154,8 +144,7 @@ function answerAll(questions: Question[]): unknown[] {
       case "what counts": {
         const [unit, used]: [string, Used] = unpack(of);
         if (!isKnown()) return null;
-        const { answer, isOfProject } = project.key(unit, used);
-        return { answer, rests_on: [{ own: ["project", ""] }], complete: isOfProject };
+        return { answer: project.key(unit, used).answer, rests_on: [{ own: ["project", ""] }], complete: true };
       }
       case "packages": {
         const { answer, rests } = lookAroundPackages(ROOT, unpack(of));
@@ -170,7 +159,11 @@ function answerAll(questions: Question[]): unknown[] {
 }
 
 function flagsThatCount(): string {
-  return JSON.stringify(flags.filter(([flag = ""]) => !SAYS_ONLY_HOW.test(flag)));
+  return JSON.stringify(flags.filter((flag) => !SAYS_ONLY_HOW.includes(nameOf(flag))));
+}
+function isKnownRun(): boolean {
+  const { test, others } = settings();
+  return !process.env.BUN_OPTIONS && flags.every((flag) => FLAGS.has(nameOf(flag))) && Object.keys(test).every((name) => SETTINGS_OF_TESTS.has(name)) && Object.keys(others).every((name) => name === "install");
 }
 
 /** What the report of `bun test` says of each test file, by its path from the root. */
@@ -313,7 +306,7 @@ function start(scratch: string): { flags: string[]; variables: Record<string, st
     return to;
   };
   const own = new Set([...PRELOAD, "--parallel", "--reporter", "--reporter-outfile", ...(isTaken ? ["-c", "--config"] : [])]);
-  const rest = flags.filter(([flag = ""]) => !own.has(flag.replace(/=.*$/s, "")));
+  const rest = flags.filter((flag) => !own.has(nameOf(flag)));
   const loads = [join(HERE, "begin.ts"), ...preloadNames(), join(HERE, "end.ts")].flatMap((name) => ["--preload", name]);
   if (!isTaken) return { flags: [...rest.flat(), ...loads], variables: {} };
   const options = process.env.BUN_OPTIONS ?? "";
@@ -357,7 +350,7 @@ async function run(id: number, units: string[]) {
     const ran = new Map((said?.ran ?? []).map(([module, functions]) => [marked[module]!.path, functions.map((at) => marked[module]!.facts.functions[at]!.name)]));
     for (const path of ran.keys()) loaded.add(join(ROOT, path));
     const own = [...loaded].map(below).filter(isModule).sort();
-    const used: Used = { ran: own.map((path) => [path, ran.get(path) ?? null]), places: typeof said?.places === "object" ? said.places.map(below).filter((path) => ran.has(path)).sort() : "all", asks: asksOf(said?.asks ?? []) };
+    const used: Used = { ran: own.map((path) => [path, ran.get(path) ?? null]), places: typeof said?.places === "object" ? said.places.map(below).filter((path) => ran.has(path)).sort() : "all" };
     // The marks tell what of a module counts. Of everything else, the content does.
     const files = new Set([...loaded].filter((path) => !ran.has(below(path))).concat(settingsAbove(loaded), SETTINGS));
     return { unit, said, cases: results.get(unit), files, used };
@@ -371,7 +364,8 @@ async function run(id: number, units: string[]) {
   const inEach = new Set(placesOf(common));
   if (told.length) send({ shared: { name: `modules of ${id}`, asked: [...[...common].map((path) => contents.asked(path)), ...packages([...inEach])] } });
   for (const { unit, said, cases = [], files, used } of all) {
-    const counts = [{ own: ["what counts", pack([unit, used])] }, project.key(unit, used).answer];
+    const { answer, unknown } = project.key(unit, used);
+    const counts = [{ own: ["what counts", pack([unit, used])] }, answer];
     send({
       ran: {
         unit,
@@ -389,7 +383,7 @@ async function run(id: number, units: string[]) {
           // The version of this plug-in stands for its own modules.
           { files: ["begin.ts", "end.ts", "hear.ts", "told.ts", "package.json", "tsconfig.json"].map((name) => join(HERE, name)), asked: [] },
         ],
-        complete: said ? true : "the test file said nothing of its modules",
+        complete: said ? (unknown ?? true) : "the test file said nothing of its modules",
       },
     });
   }

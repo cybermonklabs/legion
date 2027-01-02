@@ -2,7 +2,7 @@
 //
 // It says to the recorder where a test file begins, and gives Bun the modules of the project with a mark in each function.
 import { existsSync, openSync, readFileSync, readSync } from "node:fs";
-import { hearAsks, hearTexts } from "./hear";
+import { hearTexts } from "./hear";
 import { BETWEEN, MARKS_GLOBAL, type Marked, markName, RUN, type Run, unitOf } from "./told";
 
 const { INCREMENTAL_BUN_OPTIONS: options } = process.env;
@@ -17,17 +17,13 @@ if (root && scratch) {
     existsSync(`${mark}/end/${BETWEEN}`);
     existsSync(`${mark}/begin/${unit}`);
   }
-  const run: Run = { mark, unit, told: `${scratch}/told/${unit}`, ran: [], places: new Set(), asks: new Map() };
+  const run: Run = { mark, unit, told: `${scratch}/told/${unit}`, ran: [], places: new Set() };
   Object.defineProperty(globalThis, RUN, { value: run });
   Object.defineProperty(globalThis, MARKS_GLOBAL, { value: run.ran });
   hearTexts((places) => {
     for (const one of [places].flat()) run.places.add(one);
   });
-  const modules = giveMarked(`${scratch}/marked`, run.ran);
-  hearAsks(
-    (module) => modules[module]![0],
-    (from, name) => void run.asks.set(`${from}\0${name}`, [from, name]),
-  );
+  giveMarked(`${scratch}/marked`, run.ran);
 }
 
 /** Gives the variable back that was meant for the workers of `bun test` alone. A program that `Bun.spawn` starts without naming variables gets
@@ -48,7 +44,7 @@ function giveBack(options: string) {
   }
 }
 
-function giveMarked(marked: string, ran: Uint8Array[]): Marked[] {
+function giveMarked(marked: string, ran: Uint8Array[]): void {
   const { filter, modules }: { filter: string; modules: Marked[] } = JSON.parse(readFileSync(`${marked}.json`, "utf8"));
   const numbers = new Map(modules.map(([path], module) => [path, module]));
   const texts = openSync(`${marked}.texts`, "r");
@@ -70,5 +66,4 @@ function giveMarked(marked: string, ran: Uint8Array[]): Marked[] {
       });
     },
   });
-  return modules;
 }

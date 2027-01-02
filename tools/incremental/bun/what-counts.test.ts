@@ -5,6 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { type ModuleFacts, readModule, withMarks } from "./module-facts";
+import { Project } from "./project";
+import { CONTROLS, copyPlugin } from "./proof/controls";
 import { MARKS_GLOBAL, type Places } from "./told";
 import { WhatCounts } from "./what-counts";
 
@@ -23,13 +25,16 @@ function factsOf(files: Files): Map<string, ModuleFacts> {
   return new Map(Object.entries(files).flatMap(([path, source]) => (path.startsWith("node_modules/") || !/\.[jt]sx?$/.test(path) ? [] : [[path, readModule(path, source)]])));
 }
 
+/** What nobody can tell holds for no run. */
+let unknowns = 0;
 function keyOf(files: Files, { ran, places }: Ran, entries = ["main.ts"]): string {
   const whole = new WhatCounts(factsOf(files), (from, specifier) => {
     if (!specifier.startsWith(".")) return null;
     const base = normalize(join(dirname(from), specifier));
     return [base, `${base}.tsx`, `${base}.ts`].find((path) => path in files) ?? null;
   }, (_, specifier) => Object.keys(files).find((path) => path.startsWith(`node_modules/${specifier}/`)) ?? "no file");
-  return whole.key(entries, ran, places).key;
+  const { key, unknown } = whole.key(entries, ran, places);
+  return unknown !== null ? `${++unknowns}` : key;
 }
 
 /** Runs the program, with its marks or as it is: what it printed, and what ran. */
@@ -163,32 +168,16 @@ const NAMES: Record<string, [files: Files, edits: Edit[]]> = {
     { ...PAIR, "main.ts": 'import * as both from "./both";\nconst all = Object.entries(both).map(([name, give]) => [name, give()]);\nconsole.log(JSON.stringify(all));\n' },
     [["both.ts", "{ left, right }", "{ right as left, left as right }"]],
   ],
-  "two names that change places in a module that only the run knows": [
-    { ...PAIR, "main.ts": 'import { createRequire } from "node:module";\nconst { left, right } = createRequire(import.meta.url)("./both");\nconsole.log(left(), right());\n' },
-    [["both.ts", "{ left, right }", "{ right as left, left as right }"]],
-  ],
   "the module from which a name comes, where both count": [
     { ...PAIR, "main.ts": 'import { left } from "./pair";\nimport { left as other } from "./second";\nconsole.log(left(), other());\n', "second.ts": "export function left() {\n  return 3;\n}\n" },
     [["main.ts", '"./pair"', '"./third"'], ["main.ts", '"./second"', '"./pair"'], ["main.ts", '"./third"', '"./second"']],
   ],
 };
 
-// What only the run can know, and names that every object has.
+// What no `import` shows, and names that every object has.
 const LATE: Files = { ...BASE, "late.ts": "export const size = 1;\nexport function grow() {\n  return size + 1;\n}\n" };
 const ELSEWHERE: Record<string, [files: Files, edits: Edit[]]> = {
-  "a module that is asked for under another name than require": [
-    { ...LATE, "main.ts": 'import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nconsole.log(load("./late").size);\n' },
-    [["late.ts", "size = 1", "size = 2"]],
-  ],
   "a module that `import =` loads": [{ ...LATE, "main.ts": 'import late = require("./late");\nconsole.log(late.size);\n' }, [["late.ts", "size = 1", "size = 2"]]],
-  "what such a module imports": [
-    { ...LATE, "late.ts": 'import { LIMIT } from "./constants";\nexport const size = { LIMIT };\n', "main.ts": 'import { createRequire } from "node:module";\nconsole.log(createRequire(import.meta.url)("./late").size.LIMIT);\n' },
-    [["constants.ts", "LIMIT = 5", "LIMIT = 6"]],
-  ],
-  "a name of a module that is imported, and also asked for under another name than require": [
-    { ...PAIR, "main.ts": 'import { createRequire } from "node:module";\nimport "./pair";\nconsole.log(createRequire(import.meta.url)("./pair").left.name);\n', "pair.ts": `${PAIR["pair.ts"]}console.log("pair");\n` },
-    [["pair.ts", "", "export const spare = 1;\n"], ["pair.ts", "export function left", "function left"], ["pair.ts", "", "export { right as left };\n"], ["pair.ts", "export function right", "function right"]],
-  ],
   "a re-export that leads back to itself": [
     { ...PAIR, "main.ts": 'import "./both";\nconsole.log("main");\n' },
     [["both.ts", '"./pair"', '"./both"']],
@@ -355,26 +344,6 @@ const MOMENTS: Record<string, [files: Files, edits: Edit[]]> = {
     { "main.ts": `const say = () => console.log("said");\n/* A comment. */ /* ${"long ".repeat(80)} */ say();\nexport {};\n` },
     [["main.ts", "/* A comment. */", "/* @__PURE__ */"]],
   ],
-  "a module that an import() loads, where other code can take anything": [
-    {
-      "main.ts": `import { createRequire } from "node:module";
-console.log(Object.keys(await import("./outer")));
-console.log(createRequire(import.meta.url)("./inner").size);
-export {};
-`,
-      "outer.ts": 'import "./inner";\nexport const one = 1;\n',
-      "inner.ts": "export const size = 1;\nconsole.log(\"inner\");\n",
-    },
-    [["inner.ts", "size = 1", "size = 2"]],
-  ],
-  "what a module loads that a made-up name leads to, before another import() loads it": [
-    {
-      "main.ts": 'const name = "first";\nawait import(`./${name}`);\nconsole.log("between");\nawait import("./second");\nexport {};\n',
-      "first.ts": "export const one = 1;\n",
-      "second.ts": 'console.log("second");\nexport {};\n',
-    },
-    [["first.ts", "export", 'import "./second";\nexport']],
-  ],
   "what a module loads that an import() leads to, before another one loads it": [
     {
       "main.ts": 'await import("./first");\nconsole.log("between");\nawait import("./second");\nexport {};\n',
@@ -414,7 +383,24 @@ const SILENT: Record<string, [files: Files, edits: Edit[]]> = {
   "what an imported class with the name of a collection gets": silent('import { Map } from "./own";\nconst spare = new Map([[1, 2]]);\n', 'import { Map } from "./own";\nconst spare = new Map([[1, 3]]);\n', {
     "own.ts": `export const Map = ${TELLS};\n`,
   }),
-  "a variable in a block that hides a collection": silent("const spare = new Set([]);\n", "const spare = new Set([]);\nif (spare) {\n  var Set = Array;\n}\n"),
+  "a variable in a block that hides a collection": silent("const spare = new Set();\n", "const spare = new Set();\nif (spare) {\n  var Set = Array;\n}\n"),
+  "an empty collection where another module put its own in the place of the engine's": silent('import "./other";\nconst spare = new Map();\n', 'import "./other";\n', {
+    "other.ts": `Object.assign(globalThis, { Map: ${TELLS} });\n`,
+  }),
+  "what a class extends, which nobody uses": [
+    { "main.ts": 'import "./spare";\nconsole.log("main");\n', "spare.ts": 'import { Base } from "./base";\nexport class Spare extends Base {}\n', "base.ts": "export class Base {}\n" },
+    [["base.ts", "class Base {}", "const Base = (() => 1) as never;"]],
+  ],
+  "a static field that calls": silent("class Spare {\n  static one = 1;\n}\n", 'class Spare {\n  static one = console.log("one");\n}\n'),
+  "a list that holds a constant from further down": silent("const spare = [];\nconst late = 1;\n", "const spare = [late];\nconst late = 1;\n"),
+  "a list that holds a constant of a module that is loaded later": [
+    { "main.ts": 'import { one } from "./one";\nconsole.log(typeof one);\n', "one.ts": 'import "./two";\nexport const one = 1;\n', "two.ts": 'import { one } from "./one";\nexport const two = () => one;\nexport const spare = [];\n' },
+    [["two.ts", "spare = []", "spare = [one]"]],
+  ],
+  "a function whose name gets another value": [
+    { "main.ts": 'import { spare } from "./own";\nconsole.log(typeof spare[0]);\n', "own.ts": "function own() {}\n// @ts-ignore\nif (own.length) own = 1;\nexport const spare = [own];\n" },
+    [["own.ts", "if (own.length)", "if (!own.length)"]],
+  ],
   "what a collection gets that another module put in the place of the engine's": silent('import "./other";\nconst spare = new Map([[1, 2]]);\n', 'import "./other";\nconst spare = new Map([[1, 3]]);\n', {
     "other.ts": `Object.assign(globalThis, { Map: ${TELLS} });\n`,
   }),
@@ -426,10 +412,6 @@ const SILENT: Record<string, [files: Files, edits: Edit[]]> = {
     "other.ts": "Set.prototype.add = function (one) {\n  console.log(one);\n  return this;\n};\n",
   }),
   "a comment by which Bun leaves out a call": silent('console.log("one");\n', '/* @__PURE__ */ console.log("one");\n'),
-  "a comment in a function by which Bun leaves out a call": [
-    { "main.ts": 'function one() {\n  console.log("one");\n}\none();\nexport {};\n' },
-    [["main.ts", "  console", "  // #__PURE__\n  console"]],
-  ],
   "a name that is `__proto__`": [
     { "main.ts": 'import { __proto__ as it } from "./names";\nconsole.log(it);\n', "names.ts": "const one = 1;\nconst two = 2;\nconsole.log(typeof two);\nexport { one as __proto__ };\n" },
     [["names.ts", "one as", "two as"]],
@@ -500,11 +482,48 @@ test("one name that comes over two ways from one module is no doubt", () => {
   const after = edited(files, [["second.ts", "", "export const spare = 1;\n"]]);
   expect(keyOf(after, ran)).toBe(keyOf(files, ran));
 });
-test.each(Object.entries({ ...NAMES, ...ELSEWHERE, ...UNUSED, ...TEXTS, ...MOMENTS, ...SILENT }))("the key changes after an edit of %s", (_, [before, edits]) => {
+// In these a module has something that the analysis does not know, before the edit or after it: then it counts whole.
+const WHOLE = new Set([
+  ...["a module that `import =` loads", "a declaration that takes the name of an import", "the function that makes the elements, which only a comment names", "the module that makes the elements, which only a comment names"],
+  ...["a comment that says the text is for Bun as it stands", "a comment that says the text is CommonJS for Bun", "the first export of a module that was CommonJS", "a comment far before a call, by which Bun leaves it out"],
+  ...["what an imported class with the name of a collection gets", "a variable in a block that hides a collection", "a comment by which Bun leaves out a call", "a name that is `__proto__`", "a decorator of a parameter"],
+  ...["a function whose name gets another value"],
+]);
+test.each(Object.entries({ ...NAMES, ...ELSEWHERE, ...UNUSED, ...TEXTS, ...MOMENTS, ...SILENT }))("the key changes after an edit of %s", (name, [before, edits]) => {
   const { said, ...ran } = run(before);
   const after = edited(before, edits);
   expect(run(after).said).not.toBe(said);
   expect(keyOf(after, ran)).not.toBe(keyOf(before, ran));
+  if (WHOLE.has(name)) expect([before, after].flatMap((files) => [...factsOf(files).values()].flatMap(({ whole }) => whole))).not.toEqual([]);
+});
+test.each([
+  ["numbers, texts, lists and objects", 'const spare = [1, "a", { b: [null] }];', "const spare = { c: [-1, `d`, /e/] };"],
+  ["a function in an object", "const spare = { one: () => 1, two() {} };", "const spare = [function () {}];"],
+  ["an empty collection", "const spare = new Map();", "const spare = { one: new WeakSet(), two: new Set() };"],
+  ["a name of a function", "const spare = { tell };", "const spare = [tell, late];"],
+  ["a class", "class Spare {\n  one = tell();\n}", "class Spare {\n  static two = [tell];\n  constructor(private one = tell()) {}\n}"],
+])("a definition counts for nobody who does not use it: %s", (_, was, is) => {
+  const files: Files = { "main.ts": `import { tell } from "./tell";\n${was}\nfunction late() {}\ntell();\n`, "tell.ts": 'export function tell() {\n  console.log("told");\n}\n' };
+  const after = edited(files, [["main.ts", was, is]]);
+  const ran = run(files);
+  expect(run(after).said).toBe(ran.said);
+  expect(keyOf(after, ran)).toBe(keyOf(files, ran));
+});
+test.each([
+  ["import()", "await import(`./${name}`)", true],
+  ["require", "require(`./${name}`)", true],
+  ["require by another name", "[require].map((load) => load(`./${name}`))", true],
+  ["createRequire", "createRequire(import.meta.url)(`./${name}`)", true],
+  ["import.meta.require", "import.meta.require(`./${name}`)", true],
+  ["import.meta.resolve", "import.meta.resolve(`./${name}`)", true],
+  ["Bun.resolveSync", "Bun.resolveSync(`./${name}`, import.meta.dir)", true],
+  ["eval", "eval('import(`./${name}`)')", true],
+  ["a name that the text shows", 'await import("./one")', false],
+  ["a name that the text shows, for require", 'require("./one")', false],
+])("nobody can tell what counts where code makes the name of a module: %s", (_, how, isMade) => {
+  const files = { "main.ts": `import { createRequire } from "node:module";\nexport const spare = createRequire.length;\nconst name = "one";\nconsole.log(typeof (${how}));\n`.replace(how.includes("createRequire") ? "\u0001" : /^.*createRequire.*\n.*\n/, ""), "one.ts": "export const one = 1;\n" };
+  const { ran, places } = run(files);
+  expect(new WhatCounts(factsOf(files), (_, name) => (name === "./one" ? "one.ts" : null), () => "elsewhere").key(["main.ts"], ran, places).unknown !== null).toBe(isMade);
 });
 test("a global name that every object has is no import", () => {
   const files = { ...BASE, "main.ts": "console.log(typeof toString, typeof constructor);\n" };
@@ -573,6 +592,50 @@ test.each([
   const ran = run(before, true, entries);
   expect(run(after, false, entries).said).not.toBe(run(before, false, entries).said);
   expect(keyOf(after, ran, entries)).not.toBe(keyOf(before, ran, entries));
+});
+const ELEMENTS: Record<string, [options: object, isKnown: boolean]> = {
+  "the usual way to make elements": [{ jsx: "react-jsx", strict: true, paths: { "@/*": ["./src/*"] } }, true],
+  "another way to make elements": [{ jsx: "react" }, false],
+  "a function that makes elements": [{ jsx: "react", jsxFactory: "h", jsxFragmentFactory: "Frag" }, false],
+  "a module that makes elements": [{ jsx: "react-jsx", jsxImportSource: "own", paths: { "own/*": ["../lib/h.ts"] } }, false],
+  "types that are values": [{ emitDecoratorMetadata: true }, false],
+  "a setting that nobody knows": [{ readsModulesBackwards: true }, false],
+};
+test.each(
+  Object.entries(ELEMENTS).flatMap(([name, [options, isKnown]]) =>
+    ["tsconfig.json", "jsconfig.json", "base.json"].map((file) => [`${name}, in ${file}`, file, JSON.stringify({ compilerOptions: options }), isKnown] as const),
+  ),
+)("a test file runs each time where settings say %s", (name, file, text, isKnown) => {
+  const at = mkdtempSync(join(scratch, "settings-"));
+  for (const dir of ["app/src", "lib"]) mkdirSync(join(at, dir), { recursive: true });
+  writeFileSync(join(at, "app", file), text);
+  if (file === "base.json") writeFileSync(join(at, "app/tsconfig.json"), '{ "extends": "./base" }');
+  writeFileSync(join(at, "app/src/main.tsx"), 'import { h, Frag, other } from "../../lib/h";\nconsole.log(other, <></>);\n');
+  writeFileSync(join(at, "lib/h.ts"), "export const h = (what: unknown) => what;\nexport const Frag = 1;\nexport const other = 1;\n");
+  const unknownFor = (path: string) => {
+    const project = new Project(at, [], null);
+    project.look([path]);
+    return project.key(path, { ran: [[path, null]], places: [] }).unknown;
+  };
+  if (isKnown) expect(unknownFor("app/src/main.tsx"), name).toBeNull();
+  else expect(unknownFor("app/src/main.tsx"), name).toContain(`app/${file} has "`);
+  expect(unknownFor("lib/h.ts")).toBeNull();
+});
+test("what makes the elements counts where its name leads to a module of the project", () => {
+  const at = mkdtempSync(join(scratch, "elements-"));
+  writeFileSync(join(at, "tsconfig.json"), '{ "compilerOptions": { "paths": { "react/*": ["./h.ts"] } } }');
+  writeFileSync(join(at, "main.tsx"), 'import { other } from "./h";\nconsole.log(other, <></>);\n');
+  const key = (sign: number) => {
+    writeFileSync(join(at, "h.ts"), `export const jsxDEV = (what: unknown) => what;\nexport const Fragment = ${sign};\nexport const other = 1;\n`);
+    const project = new Project(at, [], null);
+    project.look(["main.tsx"]);
+    return project.key("main.tsx", { ran: [["h.ts", []], ["main.tsx", []]], places: [] });
+  };
+  expect(key(1)).toEqual({ ...key(1), unknown: null });
+  expect(key(2).answer).not.toBe(key(1).answer);
+});
+test.each(Object.keys(CONTROLS))("the proof's control `%s` finds what it leaves out", (control) => {
+  expect(copyPlugin(mkdtempSync(join(scratch, "control-")), control)).toEndWith("bun-test-plugin.ts");
 });
 test("where a package leads counts for code that uses it", () => {
   const before: Files = {

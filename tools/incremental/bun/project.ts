@@ -5,6 +5,8 @@ import { FACTS_VERSION, type ModuleFacts, readModule, withMarks } from "./module
 import type { Marked, Places } from "./told";
 import { WhatCounts } from "./what-counts";
 
+export type Table = Record<string, unknown>;
+export const isTable = (value: unknown): value is Table => typeof value === "object" && value !== null && !Array.isArray(value);
 /** A question that the engine answers. */
 export type Place = { file: string } | { dir: string } | { link: string };
 type Module = { digest: string; facts: ModuleFacts; stamp: string };
@@ -12,15 +14,22 @@ type Kept = { version: string; facts: Record<string, ModuleFacts> };
 
 const SOURCE = /\.[cm]?[jt]sx?$/;
 /** What Bun looks for beside a module and above it, to know how to read it and where an import leads. */
-export const SETTINGS_OF_IMPORTS = ["package.json", "tsconfig.json", "jsconfig.json"];
-/** With these, Bun puts names into what it makes of a module that its text does not mention. */
-const HIDDEN_NAMES = /"(?:jsxFactory|jsxFragmentFactory|emitDecoratorMetadata)"/;
+const CONFIGS = ["tsconfig.json", "jsconfig.json"];
+export const SETTINGS_OF_IMPORTS = ["package.json", ...CONFIGS];
+/** The options that change nothing in how Bun reads a module, or only where its imports lead, which Bun says itself. With any other one, Bun can
+ *  use a name that no text shows, so nobody can tell what counts. */
+const OPTIONS = new Set(
+  (
+    "allowImportingTsExtensions allowJs allowSyntheticDefaultImports allowUnreachableCode allowUnusedLabels baseUrl checkJs composite declaration declarationMap emitDeclarationOnly esModuleInterop " +
+    "exactOptionalPropertyTypes experimentalDecorators forceConsistentCasingInFileNames incremental isolatedDeclarations isolatedModules lib module moduleDetection moduleResolution noEmit noEmitOnError " +
+    "noErrorTruncation noFallthroughCasesInSwitch noImplicitAny noImplicitOverride noImplicitReturns noImplicitThis noPropertyAccessFromIndexSignature noUncheckedIndexedAccess noUncheckedSideEffectImports " +
+    "noUnusedLocals noUnusedParameters outDir paths pretty resolveJsonModule resolvePackageJsonExports resolvePackageJsonImports rootDir skipDefaultLibCheck skipLibCheck sourceMap strict strictNullChecks " +
+    "target tsBuildInfoFile typeRoots types verbatimModuleSyntax"
+  ).split(" "),
+);
 
 /** What a test file used of the modules: each that it loaded, with the functions that ran, or null where it had no marks. */
-export type Used = { ran: [path: string, functions: string[] | null][]; places: Places; asks: [from: string, name: string][] };
-/** What is left to say of a module that counts by all of its text. */
-const WHOLE = { functions: [], statements: [], imports: {}, exports: {}, stars: [], marks: [] };
-
+export type Used = { ran: [path: string, functions: string[] | null][]; places: Places };
 /** A file of the project whose functions this can tell apart. */
 export function isModule(path: string): boolean {
   return SOURCE.test(path) && !path.endsWith(".d.ts") && !path.split("/").includes("node_modules") && !path.startsWith("/");
@@ -38,9 +47,8 @@ export class Project {
   /** Names in imports that lead out of the project, and where to. */
   #outside = new Map<string, string>();
   #whole: WhatCounts | null = null;
-  #isWhole = new Map<string, boolean>();
-  /** The modules that no import shows, and what they load, by their paths: a project of its own for each list of them. */
-  #hidden = new Map<string, Project>();
+  /** For each directory the first setting above its modules that is not known here. */
+  #strange = new Map<string, string | null>();
   /** What stands where imports can lead, at the first look and at the last one. Bun keeps what it found first as long as this process lives. */
   #around: { first: string; last: string } | null = null;
 
@@ -62,8 +70,7 @@ export class Project {
   look(units: string[]): boolean {
     const before = this.#modules;
     this.#modules = new Map();
-    this.#isWhole.clear();
-    this.#hidden.clear();
+    this.#strange.clear();
     this.#places.clear();
     this.#outside.clear();
     this.#whole = null;
@@ -105,26 +112,17 @@ export class Project {
       this.#known.set(key, facts);
       this.#isNew = true;
     }
-    return { digest: key, facts: this.#hasHiddenNames(dirname(path)) ? { ...facts, ...WHOLE, loads: namesIn(facts), broken: facts.text } : facts, stamp };
+    return { digest: key, facts: this.#strangeAbove(dirname(path)) === null ? facts : { ...facts, isForBun: true }, stamp };
   }
 
-  /** The settings for this directory let Bun use names that no text shows, so a module there counts by all of its text. */
-  #hasHiddenNames(dir: string): boolean {
-    const known = this.#isWhole.get(dir);
+  #strangeAbove(dir: string): string | null {
+    const known = this.#strange.get(dir);
     if (known !== undefined) return known;
-    const path = join(dir, "tsconfig.json");
-    let has = false;
-    if (existsSync(join(this.#root, path))) {
-      has = [path, ...this.#inherited([dir])].some((one) => {
-        try {
-          return HIDDEN_NAMES.test(readFileSync(join(this.#root, one), "utf8"));
-        } catch {
-          return false;
-        }
-      });
-    } else if (dir !== ".") has = this.#hasHiddenNames(dirname(dir));
-    this.#isWhole.set(dir, has);
-    return has;
+    let found = dir === "." ? null : this.#strangeAbove(dirname(dir));
+    const own = CONFIGS.map((name) => join(dir, name));
+    for (const path of [...own, ...this.#inherited(own)]) for (const what of settingsIn(join(this.#root, path)).strange) found ??= `${path} has ${what}, which this plug-in does not know`;
+    this.#strange.set(dir, found);
+    return found;
   }
 
   /** A digest of the names and links that say where an import leads, and of the settings. */
@@ -170,11 +168,10 @@ export class Project {
   #find(from: string, name: string): string {
     try {
       const found = Bun.resolveSync(name, resolve(this.#root, from.endsWith("/") ? from : dirname(from)));
-      return found.startsWith(`${this.#root}/`) ? `.${found.slice(this.#root.length)}` : found;
+      // `./a.ts?first` leads to `a.ts`.
+      return found.startsWith(`${this.#root}/`) ? `.${found.slice(this.#root.length).replace(/\?.*$/s, "")}` : found;
     } catch {
-      // `import("./a.ts?1")` loads `a.ts`, and a module that is missing now can come.
-      const at = name.indexOf("?");
-      return at > 0 ? this.#find(from, name.slice(0, at)) : "nowhere";
+      return "nowhere";
     }
   }
 
@@ -182,44 +179,19 @@ export class Project {
    *  Bun keeps where it found a module for the next test file of the process, so the recorder sees it look only for the first one. */
   #leadsOut = (from: string, name: string): string => this.leadsTo(from, name) ?? this.#outside.get(placeOf(from, name))!;
 
-  /** Whether the text of a module shows that it asks for this name. */
-  shows(path: string, name: string): boolean {
-    const module = this.#modules.get(path);
-    return !!module && namesIn(module.facts).includes(name);
-  }
-
   has(path: string): boolean {
     return this.#modules.has(path);
   }
 
-  /** What counts for a test file, as one text. It rests on the project alone, but where the run loaded modules that no import shows. */
-  key(unit: string, { ran, places, asks }: Used): { answer: string; isOfProject: boolean } {
+  /** What counts for a test file, as one text. `unknown` says why nobody can tell it: then the file has to run each time. */
+  key(unit: string, { ran, places }: Used): { answer: string; unknown: string | null } {
     this.#whole ??= new WhatCounts(new Map([...this.#modules].map(([path, { facts }]) => [path, facts])), this.leadsTo, this.#leadsOut);
     // Nobody saw which functions of a module without marks ran, or whether its code read a stack.
     const named = new Map(ran.map(([path, names]) => [path, names ?? this.#modules.get(path)?.facts.functions.map(({ name }) => name) ?? []]));
     const reads = ran.some(([path, names]) => names === null && this.#modules.get(path)?.facts.readsStack);
-    const { key, isAnyTaken } = this.#whole.key([...this.#preloads, unit], named, reads ? "all" : places);
-    const hash = new Bun.CryptoHasher("sha256").update(key);
-    // Code that makes a name in the run can ask for any file, also for one that is not there yet.
-    if (isAnyTaken) hash.update(`\n${this.#around?.last}`);
-    // Of these names no module tells, so the engine has to ask each time where they lead.
-    for (const [from, name] of asks) hash.update(`\n${from} ${name} ${this.#find(from, name)}`);
-    const hidden = this.#hiddenAmong(ran.map(([path]) => path).filter((path) => !this.#modules.has(path)));
-    if (hidden) hash.update(`\n${hidden.digest()}`);
-    return { answer: hash.digest("hex"), isOfProject: !hidden && !asks.length };
-  }
-
-  /** What these modules are and load, each by its whole text: no import shows them, as where code makes their names in the run. */
-  #hiddenAmong(paths: string[]): Project | null {
-    if (!paths.length) return null;
-    const key = paths.join("\0");
-    let hidden = this.#hidden.get(key);
-    if (!hidden) {
-      hidden = new Project(this.#root, [], null);
-      hidden.look(paths);
-      this.#hidden.set(key, hidden);
-    }
-    return hidden;
+    const { key, unknown } = this.#whole.key([...this.#preloads, unit], named, reads ? "all" : places);
+    const strange = ran.map(([path]) => this.#strangeAbove(dirname(path))).find((one) => one !== null);
+    return { answer: key, unknown: strange ?? unknown };
   }
 
   /** A digest of everything that `key` is made from. */
@@ -258,7 +230,7 @@ export class Project {
       for (const name of SETTINGS_OF_IMPORTS) questions.push({ file: join(dir, name) });
       questions.push(...this.#packagesIn(dir));
     }
-    for (const file of this.#inherited(above)) questions.push({ file });
+    for (const file of this.#inherited([...above].flatMap((dir) => CONFIGS.map((name) => join(dir, name))))) questions.push({ file });
     return questions;
   }
 
@@ -276,21 +248,13 @@ export class Project {
     return questions;
   }
 
-  /** The settings that a `tsconfig.json` takes over from others. */
-  #inherited(dirs: Iterable<string>): Set<string> {
+  /** The files from which these settings take others over. */
+  #inherited(paths: string[]): Set<string> {
     const found = new Set<string>();
-    const open = [...dirs].map((dir) => join(dir, "tsconfig.json"));
+    const open = [...paths];
     while (open.length) {
       const path = open.pop()!;
-      let text: string;
-      try {
-        text = readFileSync(join(this.#root, path), "utf8");
-      } catch {
-        continue;
-      }
-      const all = /"extends"\s*:\s*(\[[^\]]*\]|"[^"]*")/.exec(text)?.[1] ?? "";
-      for (const [, name = ""] of all.matchAll(/"([^"]*)"/g)) {
-        if (!name.startsWith(".")) continue;
+      for (const name of settingsIn(join(this.#root, path)).from) {
         const to = join(dirname(path), name.endsWith(".json") ? name : `${name}.json`);
         if (found.has(to)) continue;
         found.add(to);
@@ -325,7 +289,7 @@ export class Project {
     let at = 0;
     for (const path of wanted) {
       const { facts, digest } = this.#modules.get(path)!;
-      if (facts.broken || facts.isCommon || /\.[cm][jt]s$/.test(path) || units.includes(path)) plain.add(path);
+      if (facts.broken || facts.isForBun || /\.[cm][jt]s$/.test(path) || units.includes(path)) plain.add(path);
       if (plain.has(path)) continue;
       const source = readFileSync(join(this.#root, path), "utf8");
       // Somebody wrote to it since it was read: Bun reads it itself, and its content counts.
@@ -346,6 +310,21 @@ export class Project {
     writeFileSync(`${out}.json`, JSON.stringify({ filter, modules }));
     return list;
   }
+}
+
+/** What a `tsconfig.json` says: the files that it takes settings from, and what of it is not known here. */
+function settingsIn(path: string): { from: string[]; strange: string[] } {
+  let all: unknown;
+  try {
+    all = Bun.JSONC.parse(readFileSync(path, "utf8"));
+  } catch {
+    return { from: [], strange: existsSync(path) ? ["a text that is no JSON"] : [] };
+  }
+  if (!isTable(all)) return { from: [], strange: [] };
+  const from = [all.extends ?? []].flat().map(String);
+  const options = isTable(all.compilerOptions) ? all.compilerOptions : {};
+  const others = Object.keys(options).filter((name) => !OPTIONS.has(name) && !(name === "jsx" && options.jsx === "react-jsx"));
+  return { from: from.filter((name) => name.startsWith(".")), strange: [...from.filter((name) => !name.startsWith(".")).map((name) => `settings of "${name}"`), ...others.map((name) => `"${name}"`)] };
 }
 
 /** Every name by which a module asks for another one. */

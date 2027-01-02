@@ -5,17 +5,16 @@ export const MARKS_GLOBAL = "__incremental_ran";
 /** The global that is told each value whose `stack` somebody reads. */
 export const PLACES_GLOBAL = "__incremental_places";
 
-/** The global that is told each name by which a module asks for another one, where only the run knows the name. */
-export const ASKS_GLOBAL = "__incremental_asks";
+/** `new` of these with nothing does nothing else, as long as they are the engine's own. */
+export const COLLECTIONS = ["Map", "Set", "WeakMap", "WeakSet"] as const;
 
 /** The global by which the first preload hands this to the last one. */
 export const RUN = Symbol.for("incremental-bun");
 /** The modules of which every byte counts, as where code reads on which line something stands; `all` where nobody can say which these are. */
 export type Places = "all" | string[];
 
-/** What the preloads know of the test file that runs: the two paths for its end, which functions ran, which pieces of its own text it took, and by
- *  which names it asked for modules. */
-export type Run = { mark: string | undefined; unit: string; told: string; ran: Uint8Array[]; places: Set<string>; asks: Map<string, [from: string, name: string]> };
+/** What the preloads know of the test file that runs: the two paths for its end, which functions ran, and which pieces of its own text it took. */
+export type Run = { mark: string | undefined; unit: string; told: string; ran: Uint8Array[]; places: Set<string> };
 
 /** What the recorder notes between two test files of a process: Bun looks at the next one before any code of ours can name it. It is no unit,
  *  so that look counts for none. Nothing of the project runs there: the plug-in hands Bun each of the project's preloads after its own. */
@@ -27,10 +26,8 @@ export type Told = {
   modules: string[];
   /** Of each module with marks: its number in the list, and the functions that ran. */
   ran: [module: number, functions: number[]][];
-  /** Code of the project read where in its text it stands, or changed what the analysis takes for the engine's own. */
+  /** Code of the project read where in its text it stands. */
   places: Places;
-  /** Each name by which code asked for a module, where no import shows it, and the file from which it asked. */
-  asks: [from: string, name: string][];
 };
 /** One module of the list that the plug-in writes for the preloads: where its text with marks begins and ends in the file of texts. */
 export type Marked = [path: string, functions: number, begin: number, end: number];
