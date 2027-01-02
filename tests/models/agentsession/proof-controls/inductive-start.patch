@@ -1,14 +1,7 @@
 # The start implication must reject a false NoSecondStart in agentsessionInd.
---- a/tests/models/agentsession/agentsession.qnt
-+++ b/tests/models/agentsession/agentsession.qnt
-@@ -2646,21 +2646,21 @@ module agentsessionInd {
- // the step check from any state IndInv allows.
- module agentsessionInd {
-   import bounds.*
-   import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
- 
-   action init = P::init
-   action step = P::stepOnce
+--- a/tests/models/agentsession/agentsession_ind.qnt
++++ b/tests/models/agentsession/agentsession_ind.qnt
+@@ -11,7 +11,7 @@ module agentsessionInd {
  
    val NoLostInput = P::NoLostInput
    val OneResultPerCall = P::OneResultPerCall
@@ -17,10 +10,3 @@
    val FencedWrites = P::FencedWrites
    val CheckpointKeepsPairs = P::CheckpointKeepsPairs
    val MayHaveRunOnlyWithoutRecord = P::MayHaveRunOnlyWithoutRecord
-   val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
-   val NoStartAfterCancel = P::NoStartAfterCancel
-   val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
-   val NoTurnFromInputAfterStop = P::NoTurnFromInputAfterStop
-   val NoLiveProcessAtStopComplete = P::NoLiveProcessAtStopComplete
-   val NoStartInRetiredInstance = P::NoStartInRetiredInstance
-   val NoUnticketedFork = P::NoUnticketedFork

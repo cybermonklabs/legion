@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_reaper.qnt
 +++ b/tests/models/agentsession/protocol_reaper.qnt
-@@ -265,10 +265,10 @@
+@@ -266,10 +266,10 @@
      i < currentInc or lost.exists(g => g.inc == i) or not(reaperAlive.get(i)),
      val closed = CALLS.filter(c => callInc.get(c) == i and planned(c) and not(finished(c)))
      all {

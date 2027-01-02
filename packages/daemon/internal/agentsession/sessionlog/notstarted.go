@@ -42,13 +42,15 @@ type NotStartedAttempt struct {
 //     can start past it, so its not_started is the call's end whoever holds the lease. A follower
 //     that finds the ended record after a restart writes it so.
 //   - An attempt is this executor's attempt of the call, under the reporter's incarnation or an
-//     earlier incarnation of the same executor on the same host. Its right is closed with the
-//     result: no_fork for a right never consumed, abort for a consumed one. The close can
-//     discharge the last obligation of a pending stop, so the same transaction settles that
-//     incarnation's evidence.
+//     earlier incarnation of the same executor on the same host. A right never consumed is closed
+//     with the result, as no_fork, and that close can discharge the last obligation of a pending
+//     stop, so the same transaction settles that incarnation's evidence. A consumed right is left
+//     consumed: the gate proof is the executor's reading of toolwrap's record, not the reaper's
+//     account of the child the right became. Only the reaper-backed abort or a handoff closes
+//     it; until then its incarnation owes evidence, and only a fence ends that.
 //   - A call that already has a result answers that result's sequence and false and writes no
-//     result, but still closes the attempt named, which repairs a result committed while the
-//     attempt's right stayed open.
+//     result, but still closes a reserved attempt named, which repairs a result committed while
+//     that right stayed open.
 //
 // result is the executor's own tool_result for call, with status not_started. Its Epoch goes on
 // the row as the unfenced door stores it; epoch, not the row's, is what the write is fenced by.

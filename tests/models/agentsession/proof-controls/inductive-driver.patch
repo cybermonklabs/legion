@@ -1,7 +1,7 @@
 # compact records covered replies but drops their covered results.
 --- a/tests/models/agentsession/protocol_driver.qnt
 +++ b/tests/models/agentsession/protocol_driver.qnt
-@@ -227,7 +227,7 @@
+@@ -228,7 +228,7 @@
      not(checkpointed),
      not(stopPending),
      not(logEmpty),

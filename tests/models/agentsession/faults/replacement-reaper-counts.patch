@@ -1,7 +1,7 @@
 # replacement-reaper-counts: a partial aggregate counts as full coverage of the incarnation.
 --- a/tests/models/agentsession/protocol_stop.qnt
 +++ b/tests/models/agentsession/protocol_stop.qnt
-@@ -87,7 +87,7 @@
+@@ -88,7 +88,7 @@
    // incarnation's obligations are discharged, or an authenticated fence, does.
    def settledIn(i: int): bool = settledThrough.get(i) >= watermarkOf(i) and settledBasis.get(i) != ""
  

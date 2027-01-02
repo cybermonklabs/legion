@@ -2,7 +2,7 @@
 # exit evidence, so a stop settles over a child nobody observed: refutes gatedChildStillOwesExitTest.
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -179,8 +179,7 @@
+@@ -180,8 +180,7 @@
      keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
      // The gate proves the tool never execed. It does not prove there was no child: one that was
      // forked still owes positive evidence that it exited.
@@ -12,7 +12,7 @@
    }
  
    action toolwrapDie(c: str): bool = all {
-@@ -190,8 +189,7 @@
+@@ -191,8 +190,7 @@
      inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
      keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
      // The wrapper died before the exec. A child that was forked still owes exit evidence.

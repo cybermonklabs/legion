@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_reaper.qnt
 +++ b/tests/models/agentsession/protocol_reaper.qnt
-@@ -181,7 +181,7 @@
+@@ -182,7 +182,7 @@
        drainIssued.contains(r),
        not(cgroupKilled.contains(r)),
        cgroupKilled' = cgroupKilled.union(Set(r)),
@@ -9,7 +9,7 @@
        // The kill ends processes; only an observation of this same instance answers for them.
        pendingDeath' = pendingDeath.union(Set({ inc: i, instance: r.instance })),
      },
-@@ -197,7 +197,7 @@
+@@ -198,7 +198,7 @@
      INCARNATIONS.contains(i), pendingStops.contains(k), retired.contains(i), retiredFor(i, k),
      val r = cgroupReceipt(i, k)
      all {

@@ -1,7 +1,7 @@
 # exStart starts the tool but marks its process not_started.
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -164,7 +164,7 @@
+@@ -165,7 +165,7 @@
  
    action exStart: bool = all {
      busyCall != "",

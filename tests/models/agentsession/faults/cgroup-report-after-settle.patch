@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_reaper.qnt
 +++ b/tests/models/agentsession/protocol_reaper.qnt
-@@ -226,15 +226,12 @@
+@@ -227,15 +227,12 @@
    // every start this incarnation committed. The drain's private coverage must hold every sealed
    // reservation.
    def cgroupReportAccepted(r: CgroupReport): bool =
