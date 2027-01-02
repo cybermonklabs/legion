@@ -143,7 +143,6 @@
           "^packages/dispatch/web/src/features/decision-card/useChangeSend\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/useStatementExcerpts\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/useTextBelowHeading\\.ts$",
-          "^packages/dispatch/web/src/features/delivery/lib/rowWindow\\.ts$",
           "^packages/dispatch/web/src/features/doc/ApprovalChip\\.tsx$",
           "^packages/dispatch/web/src/features/doc/ChangeView\\.tsx$",
           "^packages/dispatch/web/src/features/doc/ConnectionDot\\.tsx$",

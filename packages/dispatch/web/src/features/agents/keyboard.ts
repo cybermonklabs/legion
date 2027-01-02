@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 
 import type { ListMarks } from "../../components/MultiSelect";
+import { WINDOW_ROW_ATTRIBUTE } from "../../components/RowWindow";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusedMatching } from "../shell/roving";
@@ -19,7 +20,6 @@ export const ISSUE_LIST_MARKS: ListMarks = {
 const AGENT_FOLD_ATTRIBUTE = "data-agent-fold";
 export const AGENT_FOLD_SELECTOR = `[${AGENT_FOLD_ATTRIBUTE}]`;
 export const AGENT_LIST_SELECTOR = "[data-agents-list]";
-export const AGENT_LIST_ITEM_SELECTOR = "[data-row-key]";
 
 export function issuePanelOf(toggle: Element): HTMLElement | null {
   return document.getElementById(toggle.getAttribute("aria-controls") ?? "");
@@ -49,12 +49,13 @@ export function foldToggleOf(row: HTMLElement): HTMLElement | null {
   );
 }
 
-export function listItemKey(node: Element | null): string | undefined {
-  return closestMatching(node, AGENT_LIST_ITEM_SELECTOR)?.dataset.rowKey;
+export function listItemKey(node: Element | null): string | null {
+  const item = closestMatching(node, `[${WINDOW_ROW_ATTRIBUTE}]`);
+  return item?.getAttribute(WINDOW_ROW_ATTRIBUTE) ?? null;
 }
 
 export function listItemNode(list: HTMLElement | null, key: string): HTMLElement | null {
-  const item = list?.querySelector(`[data-row-key="${CSS.escape(key)}"]`);
+  const item = list?.querySelector(`[${WINDOW_ROW_ATTRIBUTE}="${CSS.escape(key)}"]`);
   return (
     item?.querySelector<HTMLElement>(`${AGENT_ROW_SELECTOR}, ${AGENT_FOLD_SELECTOR} button`) ?? null
   );
