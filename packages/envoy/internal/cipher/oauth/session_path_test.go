@@ -162,7 +162,10 @@ func TestATokenRequestThatSaysWhatItsProgramRunsIsToldThePath(t *testing.T) {
 func TestATokenThatLetsItsSessionInOnNativeSaysThatTheSessionStoresItsOwnMessages(t *testing.T) {
 	t.Parallel()
 	var question pathQuestion
-	f := newExchangeFixture(t, question.configure, func(c *oauth.Config) { c.Paths.OwnSends = true })
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		question.configure(c)
+		c.Paths.OwnSends = true
+	})
 	f.registers(t, account, "pod-uid-1", "implementer-g2")
 	key := newKey(t)
 	for _, row := range []struct {

@@ -23,7 +23,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.worker"}
       {"accounts": ["CLIENTS"], "service": "notifications.ghostwispr.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.whatsapp.>"}
-      {"accounts": ["CLIENTS"], "service": "notifications.team.>"}
+      {"accounts": ["CLIENTS", "SESSION"], "service": "notifications.team.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.exceptions.notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.exceptions.notifications.team.>"}
       {"accounts": ["CLIENTS"], "service": "envoy.private.direct_send.>"}
@@ -172,6 +172,7 @@ accounts {
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.NAMES.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
+      {"accounts": ["SESSION"], "service": "notifications.agent.*.*"}
       {"accounts": ["WAKES"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["WAKES"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["WAKES"], "stream": "_INBOX.notifications.wake-advisories.>"}
@@ -498,6 +499,8 @@ accounts {
       {"accounts": ["CLIENTS"], "stream": "envoy.acp.*.up.*"}
     ]
     imports: [
+      {"service": {"account": "JETSTREAM", "subject": "notifications.agent.*.*"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.team.>"}}
       {"stream": {"account": "MAILBOXES", "subject": "envoy.live.session.*.*"}}
       {"stream": {"account": "CLIENTS", "subject": "agentstream.*.control"}}
       {"stream": {"account": "CLIENTS", "subject": "envoy.acp.*.open"}}

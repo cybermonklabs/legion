@@ -67,8 +67,8 @@ func publishSend(t *testing.T, conn *rigClient, send native.SessionSend, reply s
 // A session that its stack lets store its own messages gets one answer to each, and a repeat under the same id
 // is stored once. It can name its own projects alone, no topic of a program, no role and nobody else's topics.
 // A session without the right has the same way before it and stores nothing by it: neither what it sends, nor an
-// answer that it has aimed there. Nobody's answer of the log is stored a second time, wherever its sender aims it.
-// Every session and every service of the test is on each of three servers.
+// answer that it has aimed there. No answer of the log is stored a second time, wherever its sender aims it, and
+// whoever hears one that was aimed at them hears the log's own words and no address to answer.
 func TestASessionStoresItsOwnMessagesAtNative(t *testing.T) {
 	t.Parallel()
 	h := newNativeHub(t)
@@ -88,68 +88,126 @@ func TestASessionStoresItsOwnMessagesAtNative(t *testing.T) {
 	})
 	require.NoError(t, err)
 	c.awaitWhatIsDecided(t)
-
-	otherLive, err := native.SessionLiveSubject(other.sender.Session, other.context)
-	require.NoError(t, err)
-	otherList, err := native.SessionServiceSubject(native.SessionCallVerbList, other.sender.Session, other.context)
-	require.NoError(t, err)
-	otherRole, err := native.RoleServiceSubject(native.RoleSendVerb, native.RoleCallerSession, other.sender.Session, other.context)
-	require.NoError(t, err)
-	frames := contracts.AgentStreamFramesSubject(other.sender.Session)
 	dispatch := logins[0]
 	require.True(t, strings.HasPrefix(dispatch.name, natsgrant.KindDispatch+"/"))
 
+	const ownProject, team = "notifications.agent.P1.ses-other", "notifications.team.reviews"
 	for from, s := range c.servers {
 		near, far := s.url, c.servers[(from+1)%len(c.servers)].url
-		sending := static(t, near, sends.name, sends.seed)
-		answers, err := sending.SubscribeSync(sends.address(t))
-		require.NoError(t, err)
 		id := func(n int) string { return fmt.Sprintf("%032x", 100*from+n) }
-
-		for n, project := range []string{"P1", "P2", "_"} {
-			send := sends.toAgent(t, id(n), project)
-			for try := range 2 {
-				before := streamMsgs(t, log)
-				publishSend(t, sending, send, sends.address(t))
-				answer, err := answers.NextMsgWithContext(testwait.Context(t))
-				require.NoError(t, err)
-				outcome := native.AgentSendOutcome(native.SessionSendReply{Status: answer.Header.Get("Status"), Body: answer.Data})
-				require.Equal(t, native.SessionSendStored, outcome.State, "%s was answered %q", send.Subject, answer.Data)
-				require.Equal(t, before+uint64(1-try), streamMsgs(t, log), "try %d of %s", try, send.Subject)
-			}
-		}
-		team, err := native.TeamSend(sends.sender, "notifications.team.reviews", native.SessionSendText{Text: "done"}, native.SessionSendNames{ID: id(5), At: 1})
-		require.NoError(t, err)
-		publishSend(t, sending, team, sends.address(t))
-		_, err = answers.NextMsgWithContext(testwait.Context(t))
-		require.NoError(t, err)
-
-		hearing := map[string]*natsgo.Subscription{}
-		for _, ear := range []struct {
-			login   *rigStatic
-			subject string
-		}{{other.rigStatic, otherLive}, {reads, otherList}, {roles, otherRole}, {dispatch, frames}} {
-			conn := static(t, far, ear.login.name, ear.login.seed)
-			queue := map[string]string{otherList: natsgrant.CatchupQueue, otherRole: native.RoleServiceName}[ear.subject]
-			hearing[ear.subject], err = conn.QueueSubscribeSync(ear.subject, queue)
+		t.Run(fmt.Sprintf("stored once from server %d", from), func(t *testing.T) {
+			sending := static(t, near, sends.name, sends.seed)
+			answers, err := sending.SubscribeSync(sends.address(t))
 			require.NoError(t, err)
-			require.NoError(t, conn.Flush())
-		}
-		testwait.Span(t, noAnswer, "the servers tell each other who listens")
-		for n, aimed := range []string{otherLive, otherList, otherRole, frames, "notifications.agent.P3.ses-other", "notifications.team.program.x", "notifications.dispatch.P1.x"} {
-			before := streamMsgs(t, log)
-			publishSend(t, sending, sends.toAgent(t, id(10+n), "P1"), aimed)
-			testwait.Span(t, noAnswer, "the answer arrives")
-			t.Logf("from %d aimed at %s: stored %d", from, aimed, streamMsgs(t, log)-before)
-			if ear := hearing[aimed]; ear != nil {
-				for {
-					m, err := ear.NextMsg(1)
-					if err != nil {
-						break
-					}
-					t.Logf("   heard %q headers %v reply %q", m.Data, m.Header, m.Reply)
+			toTeam, err := native.TeamSend(sends.sender, team, native.SessionSendText{Text: "done"}, native.SessionSendNames{ID: id(3), At: 1})
+			require.NoError(t, err)
+			for _, send := range []native.SessionSend{sends.toAgent(t, id(0), "P1"), sends.toAgent(t, id(1), "P2"), sends.toAgent(t, id(2), "_"), toTeam} {
+				for try := range 2 {
+					before := streamMsgs(t, log)
+					publishSend(t, sending, send, sends.address(t))
+					answer, err := answers.NextMsgWithContext(testwait.Context(t))
+					require.NoError(t, err)
+					outcome := native.AgentSendOutcome(native.SessionSendReply{Status: answer.Header.Get("Status"), Body: answer.Data})
+					require.Equal(t, native.SessionSendStored, outcome.State, "%s was answered %q", send.Subject, answer.Data)
+					require.Equal(t, try == 1, outcome.Repeat, "try %d of %s was answered %q", try, send.Subject, answer.Data)
+					require.Equal(t, before+uint64(1-try), streamMsgs(t, log), "try %d of %s", try, send.Subject)
 				}
 			}
-		}
+		})
+		t.Run(fmt.Sprintf("refused from server %d", from), func(t *testing.T) {
+			before := streamMsgs(t, log)
+			for _, row := range []struct {
+				by       sendingSession
+				subjects []string
+			}{
+				{sends, []string{"notifications.agent.P3.ses-other", "notifications.agent.P1.ses-other.more", "notifications.team.program.x",
+					"notifications.role.reviews", "notifications.dispatch.P1.x", "notifications.envoy.mailbox.session.ses-other." + other.context}},
+				{limited, []string{team}},
+				{without, []string{ownProject, "notifications.agent._.ses-other", team}},
+			} {
+				conn := static(t, near, row.by.name, row.by.seed)
+				for _, subject := range row.subjects {
+					requireRefusedPublish(t, conn, subject, row.by.address(t), []byte("{}"))
+				}
+			}
+			require.Equal(t, before, streamMsgs(t, log), "a refused send is stored")
+		})
+		t.Run(fmt.Sprintf("a service's answer aimed at the log from server %d", from), func(t *testing.T) {
+			asking := static(t, near, without.name, without.seed)
+			for _, service := range []struct {
+				login          *rigStatic
+				subject, queue string
+			}{
+				{reads, listCall(t, without), natsgrant.CatchupQueue},
+				{roles, roleCall(t, without), native.RoleServiceName},
+			} {
+				answering := static(t, far, service.login.name, service.login.seed)
+				asked, err := answering.QueueSubscribeSync(service.subject, service.queue)
+				require.NoError(t, err)
+				require.NoError(t, answering.Flush())
+				testwait.Span(t, noAnswer, "the servers tell each other who listens")
+				before := streamMsgs(t, log)
+				for _, aimed := range []string{ownProject, "notifications.agent._.ses-other", team} {
+					require.NoError(t, asking.PublishRequest(service.subject, aimed, []byte("{}")))
+					question, err := asked.NextMsgWithContext(testwait.Context(t))
+					require.NoError(t, err)
+					require.NoError(t, question.Respond([]byte(`{"answer":true}`)))
+					require.NoError(t, answering.Flush())
+				}
+				testwait.Span(t, noAnswer, "the answers arrive")
+				require.Equal(t, before, streamMsgs(t, log), "an answer to %s is stored where its asker aimed it", service.subject)
+			}
+		})
+		t.Run(fmt.Sprintf("the log's answer aimed elsewhere from server %d", from), func(t *testing.T) {
+			sending := static(t, near, sends.name, sends.seed)
+			live, err := native.SessionLiveSubject(other.sender.Session, other.context)
+			require.NoError(t, err)
+			for n, ear := range []struct {
+				login          *rigStatic
+				subject, queue string
+			}{
+				{other.rigStatic, live, ""},
+				{reads, listCall(t, other), natsgrant.CatchupQueue},
+				{roles, roleCall(t, other), native.RoleServiceName},
+				{dispatch, contracts.AgentStreamFramesSubject(other.sender.Session), ""},
+				{subject: ownProject},
+				{subject: "notifications.agent.P3.ses-other"},
+				{subject: "notifications.team.program.x"},
+				{subject: "notifications.dispatch.P1.x"},
+			} {
+				var hearing *natsgo.Subscription
+				if ear.login != nil {
+					conn := static(t, far, ear.login.name, ear.login.seed)
+					hearing, err = conn.QueueSubscribeSync(ear.subject, ear.queue)
+					require.NoError(t, err)
+					require.NoError(t, conn.Flush())
+					testwait.Span(t, noAnswer, "the servers tell each other who listens")
+				}
+				before := streamMsgs(t, log)
+				publishSend(t, sending, sends.toAgent(t, id(10+n), "P1"), ear.subject)
+				if hearing != nil {
+					heard, err := hearing.NextMsgWithContext(testwait.Context(t))
+					require.NoError(t, err)
+					require.Empty(t, heard.Reply, "%s hears an address to answer", ear.subject)
+					require.Equal(t, native.SessionSendStored, native.AgentSendOutcome(native.SessionSendReply{Body: heard.Data}).State, "%s hears %q", ear.subject, heard.Data)
+				}
+				testwait.Span(t, noAnswer, "the answer arrives")
+				require.Equal(t, before+1, streamMsgs(t, log), "the log's answer aimed at %s", ear.subject)
+			}
+		})
 	}
+}
+
+func listCall(t *testing.T, s sendingSession) string {
+	t.Helper()
+	call, err := native.SessionServiceSubject(native.SessionCallVerbList, s.sender.Session, s.context)
+	require.NoError(t, err)
+	return call
+}
+
+func roleCall(t *testing.T, s sendingSession) string {
+	t.Helper()
+	call, err := native.RoleServiceSubject(native.RoleSendVerb, native.RoleCallerSession, s.sender.Session, s.context)
+	require.NoError(t, err)
+	return call
 }
