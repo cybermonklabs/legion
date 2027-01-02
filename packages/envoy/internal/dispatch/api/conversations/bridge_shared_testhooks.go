@@ -3,8 +3,6 @@
 package conversations
 
 import (
-	"time"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
