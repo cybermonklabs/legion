@@ -37,3 +37,5 @@ kind agent-restart.sh --program omp --case frozen-pod --run silent-node --spec-f
 kind agent-restart.sh --program omp --case frozen-pod --run silent-node-restart --spec-file agent-restart-texts/paused-omp.md
 kind agent-restart.sh --program omp --case frozen-pod --run create-refused --spec-file agent-restart-texts/paused-omp.md
 kind agent-restart.sh --program omp --case frozen-pod --run old-pod-stays --spec-file agent-restart-texts/paused-omp.md
+kind agent-restart.sh --program omp --case frozen-pod --run microvm-hypervisor --spec-file agent-restart-texts/paused-omp.md
+kind agent-restart.sh --program omp --case frozen-pod --run microvm-sandbox --spec-file agent-restart-texts/paused-omp.md

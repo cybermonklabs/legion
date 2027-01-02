@@ -41,6 +41,7 @@ runtime:
     resources:
       issue: {cpu: "2", cpu_request: 100m, memory: 3Gi, memory_request: 512Mi}
       controller: {cpu: "2", cpu_request: 100m, memory: 3Gi, memory_request: 512Mi}
+    sandbox: ${SANDBOX}
     agent_secrets:
       url: ${BROKER_URL}
       token_file: /var/run/secrets/legion/broker/token
