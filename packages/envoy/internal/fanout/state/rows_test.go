@@ -39,6 +39,8 @@ func TestAReaderIsSetBackOnceItHasALeaderAndNotUnderThePass(t *testing.T) {
 	}{
 		"a leader after 2.5 seconds":            {leads: 2500 * time.Millisecond, within: 3 * time.Second},
 		"a server that takes 1.5 for each":      {takes: 1500 * time.Millisecond, within: 2500 * time.Millisecond},
+		"a server that takes 3.5 for each":      {takes: 3500 * time.Millisecond, within: 6500 * time.Millisecond},
+		"a server that takes 4.5 for each":      {takes: 4500 * time.Millisecond, within: 8500 * time.Millisecond},
 		"a server that answers at once":         {},
 		"no leader within the limit of a reset": {leads: time.Hour, within: defaultReadWait, want: context.DeadlineExceeded},
 	} {

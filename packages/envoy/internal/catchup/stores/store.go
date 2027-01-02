@@ -11,6 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
+// ErrConnectionChanged means that a storage connection was lost or made anew during an operation, so that its steps do
+// not belong together.
+var ErrConnectionChanged = errors.New("stores: the connection changed during the operation")
+
 // Store uses the storage connections and one kind's fixed request places, for one call or for one pass of a duty.
 // Successive connections of the same replica must share their Places.
 type Store struct {
@@ -123,11 +127,9 @@ func sameStore(before, after bus.StreamInfo) error {
 
 func (s *Store) connection() reconnects { return s.conns.reconnects() }
 
-var errConnectionChanged = errors.New("stores: the connection changed during the operation")
-
 func (s *Store) sameConnection(before reconnects) error {
 	if s.conns.lost() || before != s.connection() {
-		return errConnectionChanged
+		return ErrConnectionChanged
 	}
 	return nil
 }
