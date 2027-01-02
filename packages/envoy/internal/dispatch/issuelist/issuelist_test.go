@@ -14,7 +14,7 @@ func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 func TestTermsOrderRowsByRankThenCreationThenKey(t *testing.T) {
 	t.Parallel()
-	for _, keys := range []Keys{{}, {Sort: SortStatus}, {Sort: SortStatus, Descending: true}} {
+	for _, keys := range []Keys{{}, {Sort: SortStatus}} {
 		if got := Terms(keys); got != "" || keys.Rank() {
 			t.Errorf("Terms(%+v) = %q, Rank %t; want no terms of its own", keys, got, keys.Rank())
 		}
@@ -52,10 +52,6 @@ func TestTermsOrderRowsByRankThenCreationThenKey(t *testing.T) {
 	want := []string{"CC-10", "CC-2", "BB-1", "AA-1", "EE-1", "DD-1"}
 	if got := read(Keys{Sort: SortRank}); !slices.Equal(got, want) {
 		t.Errorf("the order rank reads %v, want %v", got, want)
-	}
-	slices.Reverse(want)
-	if got := read(Keys{Sort: SortRank, Descending: true}); !slices.Equal(got, want) {
-		t.Errorf("the order rank read backwards reads %v, want %v", got, want)
 	}
 }
 

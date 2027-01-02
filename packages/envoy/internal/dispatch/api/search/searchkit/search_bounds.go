@@ -120,15 +120,11 @@ func searchWithinBound(ctx context.Context, parameters SearchParameters, deadlin
 	return nil
 }
 
-func setSearchRemainingBound(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, statementLimit time.Duration) error {
+func setSearchRemainingBound(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time) error {
 	if err := searchWithinBound(ctx, parameters, deadline); err != nil {
 		return err
 	}
-	left := deadline.Sub(parameters.boundClock().Now())
-	if statementLimit > 0 {
-		left = min(left, statementLimit)
-	}
-	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(left))
+	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(parameters.boundClock().Now())))
 	return err
 }
 
