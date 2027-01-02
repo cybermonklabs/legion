@@ -661,7 +661,7 @@ export dgv_pg_socket_dir dgv_pw_root
 export dgv_s3_port dgv_s3_grpc_port dgv_master_port dgv_master_grpc_port dgv_filer_port
 export dgv_filer_grpc_port dgv_volume_port dgv_volume_grpc_port
 export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build static_server_build static_dispatch
-export -f nats_server_stamp
+export -f static_cipher_fake nats_server_stamp
 export -f verified_binaries listener_build static_binaries read_connections postgres_start
 export -f file_store_start file_store_ready file_store_endpoint chromium_launch go_tests profile_env
 export -f playwright_test pw_list pw_run
