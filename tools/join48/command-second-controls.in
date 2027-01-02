@@ -47,63 +47,35 @@ PY
 	echo "control $name: $got failed, want at least 1"
 	((got > 0))
 }
-rule='TestTextThatAnEdit|TestAWaitingEditIsHeld|TestADeletionThatMakes|TestALetterAtTheStart'
-stage control-rule control rule "$rule" page_update_check.go 'uncovered.note(view, parent, item)' '_ = uncovered.note'
-stage control-finish control finish "$rule" page_update_check.go 'uncovered.finish(view)' '_ = uncovered.finish'
-stage control-later control later "$rule" uncovered_text.go 'if marks && (!showsText(format.Key) || !u.waitsDeleted(view, item.ID)) {' 'if marks {'
-stage control-deletion control deletion "$rule" owed_parts.go 'if ids.IsEmpty() && r.messages.uncovered.none() {' 'if ids.IsEmpty() {'
+rule='TestTextThatAnEdit|TestAnEditIsHeldTo|TestAWaitingEditIsHeld|TestADeletionThatMakes|TestALetterAtTheStart|TestTheRestOfASavedStartIsHeldTo'
+stage baseline suite baseline -timeout 6m -run "$rule|TestARefusalLeaves|TestARefusalThatFollowsFromOne|TestAWaitingEditIsNotRefused|TestACatchUpCharges|TestAWaitingPaste" ./internal/dispatch/docs || finish
+stage control-rule control rule "$rule" page_update_check.go 'judge.messages.bound.note(judge, view, parent, place.depth, item)' '_ = judge.messages.bound.note'
+stage control-deleted control deleted "$rule" page_update_check.go 'judge.messages.bound.noteDeleted(judge, view)' '_ = judge.messages.bound.noteDeleted'
+stage control-escape control escape "$rule" text_bound.go 'shownContentBytes(content) * mostEscapeBytes' 'shownContentBytes(content)'
+stage control-prefix control prefix "$rule" text_bound.go '* depth * mostIndentBytes' '* depth * 0'
+stage control-blocks control blocks "$rule" text_bound.go 'int64(r.blocksAlone(view, u.blocks))' 'int64(r.messages.shown)'
+stage control-around control around "$rule" text_bound.go 'u.most += marksAround(node, changed)' '_ = changed'
+stage control-marked control marked "$rule" measured_text.go 'r.noteShownMarks(view)' '_ = r.noteShownMarks'
+stage control-later control later "$rule" text_bound.go 'noted || !u.pending.HasID(id) {' 'noted || u != nil {'
+stage control-footnote control footnote "$rule" text_bound.go 'u.unread = u.unread || definesFootnote(node)' '_ = definesFootnote(node)'
+stage control-references control references "$rule" text_bound.go 'return size + len(text) + strings.Count(text, "[^")' 'return size + len(text)'
+stage control-typed control typed "$rule" text_bound.go 'typedNearTheLimit(prior, max(total, most))' 'typedNearTheLimit(prior, total)'
+stage control-deletion control deletion "$rule" owed_parts.go 'if ids.IsEmpty() && r.messages.bound.none() {' 'if ids.IsEmpty() {'
 stage control-deletes control deletes 'TestARefusalLeaves' guarded_refusals.go 'return ranges && deletes' 'return ranges && (deletes || !deletes)'
 stage control-stored control stored 'TestARefusalThatFollowsFromOne' page_update_check.go 'return !stored || clock > pair[1]' 'return stored && clock > pair[1]'
-stage control-awaits control awaits 'TestAWaitingEditIsNotRefused' page_update_check.go ', follows: judge.seq})' '})'
+stage control-awaits control awaits 'TestAWaitingEditIsNotRefused' page_update_check.go 'decision.follows = judge.seq' '_ = judge.seq'
 stage control-charge control charge 'TestACatchUpCharges' room_catch_up.go 'if slices.ContainsFunc(guarded.messages, waitingMessage.unfinished) {
 		s.reviseRoomCharge(ctx, room)
 	}' ''
-many() {
-	cat > internal/dispatch/docs/zz_many_test.go <<'GO'
-//go:build testhooks
-
-package docs
-
-import (
-	"strings"
-	"testing"
-	"time"
-
-	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/encoding"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-)
-
-func TestZZMany(t *testing.T) {
-	state := stateOfText(t, textOfBytes(strings.Repeat("a", 1_000_000)+"\n\n", pmdoc.MaxDocumentBytes-50))
-	first := copyPageDocument(t, state, 1130)
-	predecessor := docspeer.Transact(first, typeParagraph(first, "First."))
-	origin := lastTextID(xmlTextWithPrefix(t, first.GetXmlFragment(fragmentName), "First."))
-	for _, n := range []int{1000, 4000, 16000} {
-		live, judge := liveSizeJudge(t, state)
-		live.SetGuardedParking(true)
-		live.SetGuardedRefusalNote(func(_ *crdt.ApplyView, items []crdt.ID, _ error) {
-			judge.refusedBy(items, nil)
-			judge.dropRefused(items)
-		})
-		began := time.Now()
-		for at := range n {
-			arriveWaiting(t, live, judge, craftedItemAfter(uint64(2000+at), 0, origin, 4, func(e *encoding.Encoder) {
-				e.WriteVarString(strings.Repeat("p", maxTypedInsertBytes+1))
-			}))
-		}
-		arrived := time.Since(began)
-		began = time.Now()
-		if err := crdt.ApplyUpdateV1(live, predecessor, "server"); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("measured: %d messages arrive in %v and are refused in %v", n, arrived, time.Since(began))
-	}
+sites() {
+	local log="$work/sites.txt" rc
+	echo cGFja2FnZSBkb2NzCgppbXBvcnQgKAoJImZtdCIKCSJydW50aW1lIgoJInNsaWNlcyIKCSJzdHJpbmdzIgoJInN5bmMiCikKCnZhciAoCgl6ek11ICAgICBzeW5jLk11dGV4Cgl6ekNvdW50cyA9IG1hcFtzdHJpbmddaW50e30KKQoKZnVuYyB6elNpdGUoKSB7CglwYyA6PSBtYWtlKFtddWludHB0ciwgNykKCWZyYW1lcyA6PSBydW50aW1lLkNhbGxlcnNGcmFtZXMocGNbOnJ1bnRpbWUuQ2FsbGVycygyLCBwYyldKQoJdmFyIG5hbWVzIFtdc3RyaW5nCglmb3IgewoJCWZyYW1lLCBtb3JlIDo9IGZyYW1lcy5OZXh0KCkKCQluYW1lcyA9IGFwcGVuZChuYW1lcywgZm10LlNwcmludGYoIiVzOiVkIiwgZnJhbWUuRnVuY3Rpb25bc3RyaW5ncy5MYXN0SW5kZXgoZnJhbWUuRnVuY3Rpb24sICIuIikrMTpdLCBmcmFtZS5MaW5lKSkKCQlpZiAhbW9yZSB7CgkJCWJyZWFrCgkJfQoJfQoJenpNdS5Mb2NrKCkKCXp6Q291bnRzW3N0cmluZ3MuSm9pbihuYW1lcywgIiA8ICIpXSsrCgl6ek11LlVubG9jaygpCn0KCmZ1bmMgenpSZXBvcnQoZWRpdHMgaW50KSBbXXN0cmluZyB7Cgl6ek11LkxvY2soKQoJZGVmZXIgenpNdS5VbmxvY2soKQoJdmFyIGxpbmVzIFtdc3RyaW5nCglmb3Igc2l0ZSwgY291bnQgOj0gcmFuZ2UgenpDb3VudHMgewoJCWxpbmVzID0gYXBwZW5kKGxpbmVzLCBmbXQuU3ByaW50ZigiJTYuMmYgJXMiLCBmbG9hdDY0KGNvdW50KS9mbG9hdDY0KGVkaXRzKSwgc2l0ZSkpCgl9CgljbGVhcih6ekNvdW50cykKCXNsaWNlcy5Tb3J0KGxpbmVzKQoJc2xpY2VzLlJldmVyc2UobGluZXMpCglyZXR1cm4gbGluZXMKfQo= | base64 -d > internal/dispatch/docs/zz_sites.go || return 1
+	echo Ly9nbzpidWlsZCB0ZXN0aG9va3MKCnBhY2thZ2UgZG9jcwoKaW1wb3J0ICgKCSJmbXQiCgkic2xpY2VzIgoJInN0cmluZ3MiCgkidGVzdGluZyIKCSJ0aW1lIgoKCSJnaXRodWIuY29tL3JlZWFydGgveWdvL2NyZHQiCgoJImdpdGh1Yi5jb20vc2phd2hhci9lbnZveS9pbnRlcm5hbC9kaXNwYXRjaC9kb2NzL2RvY3NwZWVyIgopCgpmdW5jIFRlc3RDb3N0T2ZBbkVkaXQodCAqdGVzdGluZy5UKSB7Cgljb25zdCByb3VuZHMgPSA0MAoJd29yZHMgOj0gc3RyaW5ncy5SZXBlYXQoIndvcmQgIiwgMjAwXzAwMCkKCW1hcmtlZCA6PSBmdW5jKHNlZWQgKmNyZHQuRG9jKSB7CgkJcnVuIDo9IGVkaXRlZFRleHQodCwgc2VlZCkKCQlzZWVkLlRyYW5zYWN0KGZ1bmModHggKmNyZHQuVHJhbnNhY3Rpb24pIHsKCQkJZm9yIGF0IDo9IDA7IGF0KzIwIDwgcnVuLkxlbigpOyBhdCArPSAyXzAwMCB7CgkJCQlydW4uRm9ybWF0KHR4LCBhdCwgMTAsIGNyZHQuQXR0cmlidXRlc3sibGluayI6IG1hcFtzdHJpbmddYW55eyJocmVmIjogImh0dHBzOi8vZXhhbXBsZS5jb20vIiArIHN0cmluZ3MuUmVwZWF0KCJsIiwgNjApfX0pCgkJCQlydW4uRm9ybWF0KHR4LCBhdCsxXzAwMCwgMTAsIGNyZHQuQXR0cmlidXRlc3sic3Ryb25nIjogbWFwW3N0cmluZ11hbnl7fX0pCgkJCX0KCQl9KQoJfQoJZm9yIF8sIHNoYXBlIDo9IHJhbmdlIFtdc3RydWN0IHsKCQluYW1lLCBtYXJrZG93biBzdHJpbmcKCQlzZWVkICAgICAgICAgICBmdW5jKCpjcmR0LkRvYykKCX17CgkJeyJvbmUgcGFyYWdyYXBoIG9mIDEgTUIiLCBzdHJpbmdzLlRyaW1TcGFjZSh3b3JkcykgKyAiXG4iLCBuaWx9LAoJCXsib25lIHBhcmFncmFwaCBvZiA1MCBrQiBpbiAxIE1CIiwgc3RyaW5ncy5UcmltU3BhY2Uod29yZHNbOjUwXzAwMF0pICsgIlxuXG4iICsgc3RyaW5ncy5SZXBlYXQoc3RyaW5ncy5UcmltU3BhY2Uoc3RyaW5ncy5SZXBlYXQoIndvcmQgIiwgMjApKSsiXG5cbiIsIDlfNDAwKSArICJlbmRcbiIsIG5pbH0sCgkJeyJvbmUgcGFyYWdyYXBoIG9mIDAuOTUgTUIgd2l0aCA5NTAgbWFya3MiLCBzdHJpbmdzLlRyaW1TcGFjZSh3b3Jkc1s6OTAwXzAwMF0pICsgIlxuIiwgbWFya2VkfSwKCQl7IjEwLDAwMCBwYXJhZ3JhcGhzIiwgc3RyaW5ncy5SZXBlYXQoc3RyaW5ncy5UcmltU3BhY2Uoc3RyaW5ncy5SZXBlYXQoIndvcmQgIiwgMjApKSsiXG5cbiIsIDlfOTAwKSArICJlbmRcbiIsIG5pbH0sCgkJeyI3LDkwMCBwYXJhZ3JhcGhzIHdpdGggYSBsaW5rIGluIGVhY2giLCBzdHJpbmdzLlJlcGVhdCgid29yZCBbd29yZF0oaHR0cHM6Ly9leGFtcGxlLmNvbS9hLXBhZ2Utb2Ytc29tZS1sZW5ndGgpICIrc3RyaW5ncy5UcmltU3BhY2Uoc3RyaW5ncy5SZXBlYXQoIndvcmQgIiwgMTMpKSsiXG5cbiIsIDdfOTAwKSArICJlbmRcbiIsIG5pbH0sCgkJeyJvbmUgbGlzdCBvZiA3LDkwMCBpdGVtcyIsIHN0cmluZ3MuUmVwZWF0KCItICIrc3RyaW5ncy5UcmltU3BhY2Uoc3RyaW5ncy5SZXBlYXQoIndvcmQgIiwgMjMpKSsiXG4iLCA3XzkwMCksIG5pbH0sCgl9IHsKCQl0LlJ1bihzaGFwZS5uYW1lLCBmdW5jKHQgKnRlc3RpbmcuVCkgewoJCQlyIDo9IG9wZW5TaXplUm9vbSh0LCBzaGFwZS5tYXJrZG93biwgc2hhcGUuc2VlZCkKCQkJcGFnZSA6PSByLmRpYWwodCwgY3VycmVudFBhZ2VDYXBhYmlsaXRpZXMpCgkJCXdyaXRlciA6PSByLndyaXRlcih0LCAyMDAwKQoJCQlmcmFnbWVudCA6PSB3cml0ZXIuR2V0WG1sRnJhZ21lbnQoZnJhZ21lbnROYW1lKQoJCQlydW4gOj0gZWRpdGVkVGV4dCh0LCB3cml0ZXIpCgkJCXBhc3RlLCBib2xkIDo9IHN0cmluZ3MuUmVwZWF0KCJwYXN0ZSAiLCAzMzQpWzoyXzAwMF0sIDAKCQkJZm9yIF8sIGVkaXQgOj0gcmFuZ2UgW11zdHJ1Y3QgewoJCQkJbmFtZSBzdHJpbmcKCQkJCW1ha2UgZnVuYygqY3JkdC5UcmFuc2FjdGlvbikKCQkJfXsKCQkJCXsiYSBsZXR0ZXIiLCBmdW5jKHR4ICpjcmR0LlRyYW5zYWN0aW9uKSB7IHJ1bi5JbnNlcnQodHgsIHJ1bi5MZW4oKS8yLCAicyIsIG5pbCkgfX0sCgkJCQl7IjIga0IgdHlwZWQgaW50byBhIHRleHQiLCBmdW5jKHR4ICpjcmR0LlRyYW5zYWN0aW9uKSB7IHJ1bi5JbnNlcnQodHgsIHJ1bi5MZW4oKS8yLCBwYXN0ZSwgbmlsKSB9fSwKCQkJCXsiMiBrQiBhcyBhIHBhcmFncmFwaCIsIGZ1bmModHggKmNyZHQuVHJhbnNhY3Rpb24pIHsKCQkJCQlpbnNlcnRUeXBlZFBhcmFncmFwaCh0eCwgZnJhZ21lbnQsIDEsIGZtdC5TcHJpbnRmKCJwJWQiLCBmcmFnbWVudC5MZW4oKSksIHBhc3RlKQoJCQkJfX0sCgkJCQl7ImJvbGQgb24gdGVuIGxldHRlcnMiLCBmdW5jKHR4ICpjcmR0LlRyYW5zYWN0aW9uKSB7CgkJCQkJYm9sZCArPSAyMAoJCQkJCXJ1bi5Gb3JtYXQodHgsIGJvbGQsIDEwLCBjcmR0LkF0dHJpYnV0ZXN7InN0cm9uZyI6IG1hcFtzdHJpbmddYW55e319KQoJCQkJfX0sCgkJCX0gewoJCQkJcGF0aHMgOj0gJnIuc2VydmljZS5yZW5kZXJQYXRocwoJCQkJYmxvY2tzIDo9IHBhdGhzLmxpbWl0QmxvY2tzLkxvYWQoKQoJCQkJdmFyIHRvb2sgW110aW1lLkR1cmF0aW9uCgkJCQluIDo9IHJvdW5kcwoJCQkJaWYgc3RyaW5ncy5IYXNQcmVmaXgoZWRpdC5uYW1lLCAiMiBrQiIpIHsKCQkJCQluID0gOAoJCQkJfQoJCQkJZm9yIHJhbmdlIG4gewoJCQkJCXVwZGF0ZSA6PSBkb2NzcGVlci5UcmFuc2FjdCh3cml0ZXIsIGVkaXQubWFrZSkKCQkJCQliZWdhbiA6PSB0aW1lLk5vdygpCgkJCQkJcmVxdWlyZVNhdmVkKHQsIHBhZ2UsIGVkaXQubmFtZSwgdXBkYXRlKQoJCQkJCXRvb2sgPSBhcHBlbmQodG9vaywgdGltZS5TaW5jZShiZWdhbikpCgkJCQl9CgkJCQlmb3IgXywgbGluZSA6PSByYW5nZSB6elJlcG9ydChuKSB7CgkJCQkJdC5Mb2dmKCJTSVRFU3wlc3wlc3wlcyIsIHNoYXBlLm5hbWUsIGVkaXQubmFtZSwgbGluZSkKCQkJCX0KCQkJCXNsaWNlcy5Tb3J0KHRvb2spCgkJCQl0LkxvZ2YoIkNPU1R8JXN8JXN8bWVkaWFuICUuMWYgbXN8ZmFzdGVzdCAlLjFmIG1zfHNsb3dlc3QgJS4xZiBtc3wlLjFmIGJsb2NrcyBtZWFzdXJlZCBmb3IgZWFjaCIsIHNoYXBlLm5hbWUsIGVkaXQubmFtZSwKCQkJCQl0b29rW2xlbih0b29rKS8yXS5TZWNvbmRzKCkqMWUzLCB0b29rWzBdLlNlY29uZHMoKSoxZTMsIHRvb2tbbGVuKHRvb2spLTFdLlNlY29uZHMoKSoxZTMsIGZsb2F0NjQocGF0aHMubGltaXRCbG9ja3MuTG9hZCgpLWJsb2NrcykvZmxvYXQ2NChuKSkKCQkJfQoJCX0pCgl9Cn0K | base64 -d > internal/dispatch/docs/zz_cost_test.go || return 1
+	sed -i 's/r\.paths\.limitBlocks\.Add(/zzSite(); r.paths.limitBlocks.Add(/' internal/dispatch/docs/{page_update_size,text_bound,measured_text,inserted_content}.go
+	go test -vet=off -tags testhooks -count=1 -v -timeout 9m -run '^TestCostOfAnEdit$/^one_paragraph' ./internal/dispatch/docs >"$log" 2>&1; rc=$?
+	sed 's/\x16//g' "$log" | grep -aoE '(COST|SITES)\|.*|^ *--- FAIL.*|^panic.*|\.go:[0-9]+:[0-9]+:.*' | cut -c1-420 | head -150
+	rm -f internal/dispatch/docs/zz_sites.go internal/dispatch/docs/zz_cost_test.go; git checkout -q -- internal/dispatch/docs
+	return "$rc"
 }
-GO
-	go test -tags testhooks -count=1 -v -timeout 10m -run TestZZMany ./internal/dispatch/docs 2>&1 | grep -a -E 'measured:|^ *--- |_test.go:|^(ok|FAIL|panic)' | cut -c1-400
-	local rc=${PIPESTATUS[0]}; rm internal/dispatch/docs/zz_many_test.go; return "$rc"
-}
-stage many many
+stage sites sites
 finish

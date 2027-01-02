@@ -1,0 +1,5 @@
+Second part: two refused edits from two tabs give two entries (architect fa66c69e, 2 January). Not started.
+Cause (read, not tested): each refused() stores a recovery row with the whole document without the refused edit. That row still holds the other tab's edit. When the server refuses that one too, planRefusal finds the recovery row tainted and parks it whole (recoveryParks), beside the ordinary row that already keeps the edit.
+Idea: park a recovery row only if it holds refused content that no row set apart holds. For that, refused() also reads the document's rows that are set apart already (kept in the store by another tab), adds their deletions to `removed`, and drops a recovery row whose refused structs are all in them. A recovery row with content that only it holds still stays under Kept edits.
+Tests: tester-3's two-tab probe (4 or 5 entries for 2 edits), the two tests of 92b88b58, and a deletion that only the recovery row holds.
+Also open (reviewer-4): the words stay when the document has another kept edit.

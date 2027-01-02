@@ -24,12 +24,20 @@ suite() {
 	go test -tags testhooks -count=1 -v "$@" >"$log" 2>&1; rc=$?
 	grep -a -E '^ *--- (FAIL|SKIP)|^(ok|FAIL|panic|fatal error)' "$log"; echo "passed: $(grep -a -cE '^ *--- PASS' "$log")"
 	((rc == 0)) && return 0
-	awk '/^ *--- FAIL: / && NR == FNR { f[$3] = 1 } NR == FNR { next } /^ *(===|---) / { t = $3; next } (t in f) && /_test\.go:[0-9]+: / && !/storetest: / && n[t]++ < 25 { print t " | " $0 }' "$log" "$log" | cut -c1-700
+	awk '/^ *--- FAIL: / && NR == FNR { f[$3] = 1 } NR == FNR { next } /^ *(===|---) / { t = $3; next } (t in f) && /_test\.go:[0-9]+: / && !/storetest: / && n[t]++ < 40 { print t " | " $0 }' "$log" "$log" | cut -c1-700
 	grep -a -nE -m1 -A60 '^(panic|fatal error): ' "$log" | cut -c1-300
+	python3 -I - "$log" <<'PY'
+import re,sys
+t=open(sys.argv[1],errors='replace').read()
+if 'panic: test timed out' in t:
+    for part in re.split(r'\n\n',t[t.index('panic: test timed out'):]):
+        if part.startswith('goroutine') and ('_test.go' in part and 'testing.(*T).Run' not in part or '[running]' in part[:60] or '[runnable]' in part[:60]):
+            print(part[:2500]); print()
+PY
 	return "$rc"
 }
 stage build go build -gcflags=-e ./internal/dispatch/docs ./cmd/dispatch || finish
 stage vet go vet -tags testhooks ./internal/dispatch/docs || finish
 stage vet-plain go vet ./internal/dispatch/docs
-stage uncovered suite uncovered -timeout 12m -run '@TESTS@' ./internal/dispatch/docs
+stage uncovered suite uncovered -timeout 4m -run '@TESTS@' ./internal/dispatch/docs
 finish
