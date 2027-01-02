@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -19,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -180,4 +185,69 @@ func TestAnUnknownMemberKindRefusesTheTrade(t *testing.T) {
 		access.kinds[person] = "guest"
 		refused(t, access)
 	})
+}
+
+func TestATradeWithoutItsCountsIsRefusedInItsOwnWords(t *testing.T) {
+	t.Parallel()
+	pod := func(changes ...func(*identities)) func(*testing.T, *holdDispatch) (*pgxpool.Pool, func() (int, map[string]any)) {
+		return func(t *testing.T, d *holdDispatch) (*pgxpool.Pool, func() (int, map[string]any)) {
+			f := newExchangeFixture(t, d.configure, changes...)
+			d.keepsIn(f.fixture)
+			f.registers(t, account, "pod-uid-1", "implementer-g1")
+			form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1")
+			return f.pool, func() (int, map[string]any) { return f.exchange(t, form, newKey(t)) }
+		}
+	}
+	for name, prepare := range map[string]func(*testing.T, *holdDispatch) (*pgxpool.Pool, func() (int, map[string]any)){
+		"an entry that names a project":  pod(),
+		"an entry that names no project": pod(listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil)),
+		"a machine login": func(t *testing.T, d *holdDispatch) (*pgxpool.Pool, func() (int, map[string]any)) {
+			f, key := newExchangeFixture(t, d.configure), newKey(t)
+			d.keepsIn(f.fixture)
+			machine := f.devBoxToken(t, key, person)
+			return f.pool, func() (int, map[string]any) { return f.machineTrade(t, machine, project, key) }
+		},
+		"a registered session": func(t *testing.T, d *holdDispatch) (*pgxpool.Pool, func() (int, map[string]any)) {
+			rig := ciphertest.NewDelegationRig(t, ciphertest.WithDispatchAccess(d.standIn.URL, d.account, d.now))
+			return rig.Broker.Store.Pool, func() (int, map[string]any) {
+				answer := rig.Trade(t, rig.Subject.Session)
+				var body map[string]any
+				if err := json.Unmarshal(answer.Body, &body); err != nil {
+					t.Errorf("decode the delegation's answer %s: %v", answer.Body, err)
+				}
+				return answer.Status, body
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			people := []string{person, ciphertest.DelegationPerson, ciphertest.DelegationDaemonPerson}
+			d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: privateFor(people...)}, people...)
+			pool, trade := prepare(t, d)
+			status, body := trade()
+			expectTrade(t, "the trade while the counts are read", status, body, http.StatusOK, "", "")
+
+			d.pastCache()
+			// The counts are not read while this stands, and a trade whose transaction shares them waits for its end.
+			held, err := pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = held.Rollback(context.WithoutCancel(t.Context())) }()
+			if _, err := held.Exec(t.Context(), `lock table access_counts in access exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			before, answered := d.standIn.Calls(), make(chan struct{})
+			go func() {
+				defer close(answered)
+				status, body = trade()
+			}()
+			testwait.Receive(t, "the refusal of a trade that began no transaction", answered)
+			expectTrade(t, "the trade without its counts", status, body, http.StatusServiceUnavailable, "temporarily_unavailable",
+				"How often access was lost could not be read; try again.")
+			if calls := d.standIn.Calls() - before; calls != 0 {
+				t.Errorf("the trade without its counts asked Dispatch %d times, want none", calls)
+			}
+		})
+	}
 }

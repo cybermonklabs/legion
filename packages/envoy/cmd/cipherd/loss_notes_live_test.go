@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	_ "embed"
 	"errors"
@@ -642,4 +643,120 @@ func TestWithoutContactASessionEndsWithItsToken(t *testing.T) {
 		t.Errorf("the session ended after %s though the broker was told of no loss, want it to end with its token, after %s", stood.Round(time.Millisecond), tokenLives)
 	}
 	lost.refused(t, lost.token, "by the token that has ended")
+}
+
+// Token requests hold each connection of the broker's pool here, since a transaction of the test holds the row
+// that each of them has to share before it stores its token.
+func TestAFullPoolKeepsNoLossOut(t *testing.T) {
+	t.Parallel()
+	const connections, requests = 2, 4
+	s := newLossStand(t)
+	s.env = append(s.env, fmt.Sprintf("BROKER_DATABASE_URL=%s&pool_max_conns=%d", s.databaseURL, connections), "BROKER_SWEEP_SECONDS=1")
+	settings := []string{offersNative, startsOnNative}
+	s.start(t, settings)
+	newcomer := s.member(t, "pool-newcomer")
+	unasked := newcomer.session("ses_whose_person_nobody_asked_about")
+	token := newcomer.token(t, unasked, "native")
+
+	s.startCutting(t, settings)
+	broker := s.brokers[0]
+	s.sendNotesTo(t, broker)
+	loses := s.member(t, "pool-loses")
+	private := s.privateProject(t, loses)
+	lost := loses.enters(t, "ses_that_loses_in_a_rush", s.entrance(0), private)
+	rush := make([]member, requests)
+	rushSession := func(i int) string { return fmt.Sprintf("ses_rush_%d", i) }
+	for i := range rush {
+		rush[i] = s.member(t, fmt.Sprintf("pool-rush-%d", i))
+		// A request that is refused before it stores a token would hold no connection.
+		rush[i].session(rushSession(i)).tokenFor(t, broker, rush[i].asks(rushSession(i)))
+	}
+
+	row, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { _ = row.Rollback(context.WithoutCancel(t.Context())) })
+	defer release()
+	if _, err := row.Exec(t.Context(), `select from oauth_issuer_generation where id for update`); err != nil {
+		t.Fatal(err)
+	}
+	asked, stop := context.WithCancel(t.Context())
+	var asking sync.WaitGroup
+	var answered atomic.Int64
+	var unanswered atomic.Value
+	defer func() {
+		stop()
+		asking.Wait()
+	}()
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		t.Logf("the last token request without a token: %v\nthe connections to the database:\n%s", unanswered.Load(), valueOf[string](t, s.cutStand,
+			`select string_agg(concat_ws(' ', state, wait_event_type, wait_event, left(query, 160)), E'\n') from pg_stat_activity where datname = current_database()`))
+	}()
+	for i, m := range rush {
+		asking.Go(func() {
+			for asked.Err() == nil {
+				if _, _, err := m.session(rushSession(i)).askForAToken(tokenRequestOf(asked, t, broker, m.asks(rushSession(i)))); err != nil {
+					unanswered.Store(err.Error())
+				} else {
+					answered.Add(1)
+				}
+			}
+		})
+	}
+	requireFull := func(when string) {
+		t.Helper()
+		testwait.WithinPolling(t, soon, 10*time.Millisecond, "token requests to wait on each connection of the pool "+when, func() bool {
+			return valueOf[int](t, s.cutStand, `select count(*) from pg_stat_activity where datname = current_database()
+				and wait_event_type = 'Lock' and query like '%oauth_issuer_generation%'`) >= connections
+		})
+	}
+
+	requireFull("before the loss")
+	requireCut(t, s.dispatch.RemovePerson(t, private, loses.name), lost)
+	for range 2 {
+		const lastBeat = `select max(last_serving_at) from broker_serving`
+		// A token request holds its connection for longer than this.
+		const beats = 5 * time.Second
+		before := valueOf[time.Time](t, s.cutStand, lastBeat)
+		testwait.WithinPolling(t, beats, 10*time.Millisecond, "the next beat while the pool is full", func() bool {
+			return valueOf[time.Time](t, s.cutStand, lastBeat).After(before)
+		})
+	}
+	requireProbeAnswered(t, broker)
+	if conn, err := unasked.signInAt(s.entrance(1).url, token); err != nil {
+		t.Errorf("the sign-in of a session with a good token while the pool is full: %v", err)
+	} else {
+		conn.Close()
+	}
+	requireFull("after the last check")
+	if got := answered.Load(); got != 0 {
+		t.Errorf("UNKNOWN: %d token requests were answered with a token while the row was held, so the pool was not full throughout", got)
+	}
+
+	release()
+	testwait.WithinPolling(t, soon, 10*time.Millisecond, "a token request to be answered once the row is free", func() bool { return answered.Load() > 0 })
+}
+
+// requireProbeAnswered asks as the readiness probe of a deployment does, which waits 3 seconds for an answer.
+func requireProbeAnswered(t *testing.T, broker *brokerProcess) {
+	t.Helper()
+	probe, end := context.WithTimeout(t.Context(), 3*time.Second)
+	defer end()
+	request, err := http.NewRequestWithContext(probe, http.MethodGet, "http://"+broker.Addr+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := brokerHTTP.Do(request)
+	if err != nil {
+		t.Errorf("GET /healthz while the pool is full: %v", err)
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Errorf("GET /healthz while the pool is full = %d, want 200", response.StatusCode)
+	}
 }
