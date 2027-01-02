@@ -1099,8 +1099,8 @@ still has a connection from before it, and two programs of one session could tak
 The broker does not start with a list that leaves out `legacy`, or with `native` offered where no server
 lets it in.
 
-**Memory.** For the second set a copy may hold 6,144 more waiting requests of 32 KiB each: 2,048 that wait to
-be unsealed, and 2,048 in each of its two rooms. So give the pod 192 MiB more.
+**Memory.** For the second set a copy may hold 6,656 more waiting requests of 32 KiB each: 2,048 that wait to
+be unsealed, 2,560 in the room for sessions and 2,048 in the room for services. So give the pod 208 MiB more.
 
 ### A session's mail path
 

@@ -419,7 +419,7 @@ func (s *floodedStand) deliver(t *testing.T, kind, host string, n int) {
 
 func (s *floodedStand) fill(t *testing.T, kind string) {
 	t.Helper()
-	slots, waiting := cap(s.service.sessions.slots), s.service.settings.maxWaiting
+	slots, waiting := cap(s.service.sessions.slots), s.service.roomOf(kind).maxWaiting
 	s.deliver(t, kind, floodHost, slots)
 	testwait.Until(t, "every decision slot taken by the flood", func() (int64, bool) {
 		n := s.hanging.Load()
@@ -569,8 +569,9 @@ func TestTheCheckedRequestDecidesWhateverItsRoom(t *testing.T) {
 func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T) {
 	t.Parallel()
 	const (
-		restart = 500
-		flood   = 10 * restart
+		restart  = 1500
+		answered = 500
+		flood    = 5000
 	)
 	released := make(chan struct{})
 	s := startFlooded(t, replicaRefusalWork(func() { <-released }))
@@ -594,7 +595,7 @@ func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T)
 		return n, n == flood
 	})
 	waiting, refusing := room.waiting.Load(), room.refusing.Load()
-	require.GreaterOrEqual(t, refusing, int64(restart), "with %d requests queued, the replica refuses too few at once to answer another restart's %d connections", waiting, restart)
+	require.GreaterOrEqual(t, refusing, int64(answered), "with %d requests queued, the replica refuses fewer than %d at once", waiting, answered)
 	require.Less(t, waiting+refusing, int64(flood), "the replica holds every request of a flood of %d", flood)
 }
 

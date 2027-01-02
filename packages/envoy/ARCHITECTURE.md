@@ -6076,7 +6076,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The auth service keeps two rooms of places for its decisions (`natscallout/queue.go`), so that after an outage no service waits behind the sessions that sign in at once.
   One is for sessions and for whoever brings no credential, the other for services, ClickHouse and the operator.
-  Each has 64 places, 1,024 requests that may wait and 1,024 on their way to a refusal, so a room that somebody fills under a wrong name keeps out its own kind alone.
+  Each has 64 places and up to 1,024 requests on their way to a refusal, so a room that somebody fills under a wrong name keeps out its own kind alone.
+  In the room for sessions 1,536 requests may wait, and 1,024 in the other one: the sessions that were refused come back at nearly the same moment.
   A request is unsealed before it enters a room, since only then the auth service knows who asks.
   As many are unsealed at once as the process has processors, and 2,048 more may wait for that.
   The rest is dropped sealed.
