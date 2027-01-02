@@ -92,7 +92,7 @@ judge_silence() {
   jq -rn --arg mark "$2" --arg issue "$3" "${files[@]}" '
     $last[0] as $said |
     [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
-    [range($said | length) | select($said[.].kind == "message" and ($said[.].text | startswith("Your turn ended, and your task ")))] as $asked |
+    [range($said | length) | select($said[.].kind == "message" and ($said[.].text | contains("Your turn ended, and your task ")))] as $asked |
     ([$said | to_entries[] | select(.value.kind == "message" and (.value.text | contains($mark))) | .key] | first) as $third |
     [$published[0][] | select(.payload.reason? // "" | contains("it ended that turn without an answer too"))] as $told |
     def saves: .kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (report|declare-wait)\\b"));
@@ -416,6 +416,7 @@ self_test() {
   one=silence
   files last "[$worked,$(silent 12),$again,$wrote,$hello]" published "[$heard,$heard]" work '{"attempts":[{"definition":{"role":"implementer"},"report":null,"launches":[{"session":"s"}]}]}'
   expect judge_silence ""
+  expect judge_silence "" last "[$worked,$(jq -c '.text = "Your last message holds a tool call written as text.\n\n" + .text' <<<"$(silent 12)"),$again,$wrote,$hello]"
   expect judge_silence "UNKNOWN the implementer was asked, and its turn before that has no end" last "[$(jq -c '.kind = "result"' <<<"$worked"),$(silent 12),$again,$wrote,$hello]"
   expect judge_silence "UNKNOWN the implementer did not end its second turn" last "[$worked,$(silent 12),$wrote,$hello]"
   expect judge_silence "the architect got no message" published "[$(jq -c '.status = 503' <<<"$heard")]"
