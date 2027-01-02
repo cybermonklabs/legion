@@ -66,7 +66,7 @@ function inline(next: Next): DocumentNode[] {
   const content: DocumentNode[] = [];
   for (let parts = few(next, 4); parts > 0; parts--) {
     if (content.length > 0 && next() < 0.1) {
-      content.push({ type: "hardbreak", attrs: { isInline: false } });
+      content.push(lineBreak);
       continue;
     }
     if (next() < 0.05) {
@@ -86,8 +86,13 @@ function inline(next: Next): DocumentNode[] {
   return content;
 }
 
-const paragraph = (next: Next, empty = 0.15): DocumentNode =>
-  next() < empty ? { type: "paragraph" } : { type: "paragraph", content: inline(next) };
+const lineBreak: DocumentNode = { type: "hardbreak", attrs: { isInline: false } };
+
+function paragraph(next: Next, empty = 0.15): DocumentNode {
+  const drawn = next();
+  if (drawn < empty) return { type: "paragraph" };
+  return { type: "paragraph", content: drawn > 0.97 ? [lineBreak] : inline(next) };
+}
 
 function list(next: Next, depth: number): DocumentNode {
   const ordered = next() < 0.3;

@@ -47,7 +47,7 @@ export function* newTexts(
     else if (share === 9) yield { id: `lazy:${own}`, md: lazyDocument(own) };
     else if (share === 10 || share === 11) {
       yield { id: `page:${own}`, md: "", doc: pageDocument(own) };
-    } else if (share === 12 || share === 13) {
+    } else if (share === 4 || share === 12 || share === 13) {
       const form = formOf(forms++);
       yield { id: `form, ${form}:${own}`, md: formDocument(form, own) };
     } else if (share > 13) yield { id: `construct:${own}`, md: constructDocument(own) };

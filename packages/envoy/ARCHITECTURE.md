@@ -904,6 +904,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The judge (`gen/judge.ts`) imports code of neither side: a rule that it took from one of them would excuse that side's own mistake.
   A change fails when it brings a difference that its comparison base does not have, or when it refuses a text that the base stores.
   A difference that the base has too passes, and CI shows it as a warning on the pull request.
+  Where the base misread a text and the change reads it right, the base's writers held another document, so what they wrote right there does not count against the change.
   A full run of a commit on `main` compares `main` alone, and reports each difference that it finds.
 
 - No code writes into a Dispatch document tree that another holder can read: what an operation of an edit batch makes can share each block that the operation left with the tree before it (`internal/dispatch/pmdoc/path_copy.go`).

@@ -96,6 +96,22 @@ export const markdownForms: Record<string, (next: Next) => string> = {
       "* b\n  \n  [](/u)\n\n[z][x]\n\n[x]: /u",
       "- [ ] [](/u)\n  \n  a\n\n# z\n\n[y]: /u",
     ]),
+  "empty paragraph between two lists": (next) => {
+    const [first, second] = pick(next, [
+      ["- ", "- "],
+      ["1. ", "1. "],
+      ["1. ", "2. "],
+      ["- [ ] ", "- [x] "],
+    ]);
+    return `${first}${word(next)}\n\n[](/u)\n\n${second}${word(next)}`;
+  },
+  "empty paragraph between two blocks": (next) => {
+    const sign = pick(next, ["> ", "    ", ""]);
+    return `${sign}${word(next)}\n\n[](/u)\n\n${sign}${word(next)}`;
+  },
+  "empty link at the start of an item": (next) => `- [](/u)\n\n  ${word(next)}`,
+  "line break before an empty link": (next) => `${word(next)}\\\n[](/u)`,
+  "picture alone in a paragraph": (next) => `${word(next)}\n\n![](/u.png)\n\n${word(next)}`,
   "hard break in a definition": (next) =>
     pick(next, ["[x]:  \nu", "[x]: u  \n't'", "[x]: u 'a  \nb'"]),
   "HTML between lines beside a definition": (next) =>
