@@ -13,11 +13,11 @@ import {
 import { useLocation } from "react-router-dom";
 import { artifactBlocksQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { postDeletion } from "../refs/post-marks";

@@ -37,6 +37,14 @@ func recordKind(pattern string) string {
 	return recordKinds[at]
 }
 
+// recordTable is the table that holds the records of kind: a message is a comment.
+func recordTable(kind string) string {
+	if kind == "messages" {
+		return "comments"
+	}
+	return kind
+}
+
 type sideBySideState struct {
 	name  string
 	needs func(mount callerfixture.CallerMount) string
@@ -314,7 +322,7 @@ func answeredAskState(t *testing.T, w *callerfixture.CallerWorld, mount callerfi
 
 func twinRecordState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
 	t.Helper()
-	table, id := recordKind(mount.Pattern), mount.PathValues(built.Send.Target)["id"]
+	table, id := recordTable(recordKind(mount.Pattern)), mount.PathValues(built.Send.Target)["id"]
 	if _, err := uuid.Parse(id); err != nil {
 		return built, "its valid request names its record by no id", nil
 	}
@@ -353,7 +361,7 @@ func twinRecordState(t *testing.T, w *callerfixture.CallerWorld, mount callerfix
 func besidePost(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string) {
 	t.Helper()
 	table := recordKind(mount.Pattern)
-	issues := w.Strings(t, `select issue_key from `+pgx.Identifier{table}.Sanitize()+` where id::text = $1 and issue_key is not null`,
+	issues := w.Strings(t, `select issue_key from `+pgx.Identifier{recordTable(table)}.Sanitize()+` where id::text = $1 and issue_key is not null`,
 		mount.PathValues(built.Send.Target)["id"])
 	if len(issues) != 1 {
 		return built, "its drive's record is no issue's"
@@ -387,7 +395,7 @@ func closedIssueState(t *testing.T, w *callerfixture.CallerWorld, mount callerfi
 	t.Helper()
 	named := mount.PathValues(built.Send.Target)
 	key := named["key"]
-	if table := recordKind(mount.Pattern); table != "" {
+	if table := recordTable(recordKind(mount.Pattern)); table != "" {
 		var issue *string
 		if err := w.Database.Pool.QueryRow(context.Background(), `select issue_key from `+pgx.Identifier{table}.Sanitize()+` where id::text = $1`, named["id"]).Scan(&issue); err != nil {
 			t.Fatalf("read whose the %s %s is: %v", table, named["id"], err)

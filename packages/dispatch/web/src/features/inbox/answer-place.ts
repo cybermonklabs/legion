@@ -3,8 +3,8 @@ import {
   PANE_CONTENT_SELECTOR,
   PANE_SCROLLER_SELECTOR,
 } from "../../components/list-pane/ReadingView";
-import { moveTheBox, placeInView, scrollportHeight, scrollportTop } from "../doc/readers-place";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { moveTheBox, placeInView, scrollportHeight, scrollportTop } from "../../lib/readers-place";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 
 const ASK_HEADER_SELECTOR = "[data-ask-header]";
 const ASK_TURN_SELECTOR = "[data-ask-turn-region]";

@@ -23,7 +23,7 @@ var namedByTheirCaller = []string{
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository",
 	"issues.ProjectOf", "issues.LockedProjectOf",
 	"workflowstore.ReadRunLaunch", "legionkit.ReadIssueActorRole", "sightkit.seenIssueKeysOf", "searchkit.searchReads.send", "searchkit.searchReads.Query", "searchkit.searchReads.QueryRow", "core.(*Server).SendInOneTrip",
-	"github.(*Connections).Account", "github.(*Connections).AccessToken", "github.Authority",
+	"github.(*Connections).Account", "github.(*Connections).AccountOn", "github.(*Connections).AccessToken", "github.Authority",
 	"events.RepositoryProjects", "refs.readIssueDescendantRows", "refs.IssueDescendantRows", "mergebotstore.(*Store).StagingMembers",
 }
 

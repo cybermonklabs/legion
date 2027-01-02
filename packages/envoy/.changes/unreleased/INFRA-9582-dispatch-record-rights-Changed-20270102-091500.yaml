@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  This release's `dispatch-grant.json` has five rights fewer, all on the store `envoy_refusals`:
+  `$JS.API.STREAM.INFO.KV_envoy_refusals`, `$JS.API.STREAM.CREATE.KV_envoy_refusals`,
+  `$JS.API.STREAM.UPDATE.KV_envoy_refusals`, the direct get of its keys and the write to them. A stack
+  that copied an earlier `dispatch-grant.json` into its program records takes the five out of
+  Dispatch's record before its auth service moves to this release. With one left,
+  `envoy-broker program-records check` refuses the file and names the right.
+  The note of release 99.0.0 on the store `ENVOY_CONTROL` left out two things. An operator's login can
+  delete the store only while it is in that login's own account. And an `aws:NatsService` that has a
+  user with `dispatchMachineId` replaces the task of each server once, one after the other, when it
+  takes that release.
+time: 2027-01-02T09:15:00Z
+custom:
+  Issue: INFRA-9582

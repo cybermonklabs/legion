@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -107,7 +107,7 @@
+@@ -87,7 +87,7 @@
    /// "open" where no end stands, "decided" where it stands for this copy, "again" where it stands for an
    /// earlier copy, which a send stored again after that end, and "gone" where it stands for a later one.
    pure def endFor(x: Message, n: int): str =

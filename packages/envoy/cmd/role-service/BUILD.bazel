@@ -2,12 +2,19 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "role-service_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "change_group.go",
+        "main.go",
+    ],
     importpath = "github.com/sjawhar/envoy/cmd/role-service",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/eventline",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/serviceboot",
     ],
 )
@@ -33,7 +40,11 @@ go_binary(
 go_test(
     name = "role-service_test",
     size = "small",
-    srcs = ["main_test.go"],
+    srcs = [
+        "change_group_test.go",
+        "failure_linux_test.go",
+        "main_test.go",
+    ],
     data = [":role-service"],  # keep
     embed = [":role-service_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
@@ -45,13 +56,25 @@ go_test(
     })},  # keep
     deps = [
         "//packages/envoy/eventline",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/rolestore",
+        "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/eventline/eventlinetest",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/eventline/eventlinetest",
+        ],
+        "//conditions:default": [],
+    }),
 )

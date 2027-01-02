@@ -84,6 +84,9 @@ var (
 	// DirectThreadOfAnotherSession is a direct conversation read as a session it is not addressed
 	// to and that has not replied in it.
 	DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"}
+	// DirectReplyToAnOwnedComment is an answer at the direct-reply route to a comment an issue or a
+	// document owns.
+	DirectReplyToAnOwnedComment = Condition{"direct reply to a comment an issue or a document owns"}
 )
 
 // The conditions of the delivery attempt an accept names (PUT
@@ -99,6 +102,7 @@ var (
 	AcceptOfAttemptAnotherAsked  = Condition{"accept of an attempt another than the author requested"}
 	AcceptOfFailedAttempt        = Condition{"accept of a failed attempt"}
 	AcceptOfStaleAttempt         = Condition{"accept of an attempt older than a minute"}
+	AcceptOfWithdrawnAttempt     = Condition{"accept of an attempt a stop withdrew"}
 )
 
 var (
@@ -131,11 +135,4 @@ var (
 	AcceptRefused = Condition{"accept refused"}
 )
 
-var (
-	// RecoveryOfALaterBuild is a repeat of a keyed message write or broadcast whose recovery point
-	// names a post a later build wrote with no message side.
-	RecoveryOfALaterBuild = Condition{"recovery point of a later build"}
-	// PostOfALaterBuild is a session's take or answer of a direct post that a later build wrote as
-	// a comment with no issue and no document, which this build holds as no message.
-	PostOfALaterBuild = Condition{"direct post of a later build"}
-)
+var ()

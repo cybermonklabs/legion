@@ -49,6 +49,7 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
 			return Decision{}, err
 		}
+		decision.Path = admission.Path
 		if decision.Grant, err = pathGrant(deps, valid, admission, decision.Account, decision.Grant); err != nil {
 			return Decision{}, err
 		}
