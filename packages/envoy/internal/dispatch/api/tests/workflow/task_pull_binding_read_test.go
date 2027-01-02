@@ -1593,6 +1593,12 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 				report.TaskOpenInput{TeamRun: f.Team, ReleaseID: release.ReleaseID, Ended: ended}), http.StatusOK)
 			if returns {
 				observe(first, &rig.Issue.Key)
+				if early := apitest.TaskSlotIn(t, f.Workflow(t), "check"); early.Ready {
+					t.Errorf("before the settler restored the pass at %s, the slot was offered again: %+v", first, early)
+				} else {
+					apitest.RequireRefused(t, rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(early.Key)+"/take", rig.Daemon,
+						apitest.TakeTaskBody(f.Team, uuid.NewString(), early.ReadinessRevision)), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				}
 				settleRounds(t, f.Settler, rig.Issue.Key)
 				back := f.Workflow(t)
 				slot = apitest.TaskSlotIn(t, back, "check")
