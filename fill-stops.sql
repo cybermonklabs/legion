@@ -1,0 +1,3 @@
+-- documents that the first fill of pull request 21899 at 2e7343c9 could never finish: the newest version is missing or has no stored words (the reviewer's question). It reads the restored tables, not those of the trials.
+select 'DOCUMENTS whose newest version is missing or has no stored words:', count(*) filter (where v.id is null or v.search is null), 'of', count(*), '| version missing', count(*) filter (where v.id is null), '| no words', count(*) filter (where v.id is not null and v.search is null)
+  from public.document_search d left join public.artifact_versions v on v.artifact_id = d.artifact_id and v.number = d.number where d.search is not null;

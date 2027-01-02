@@ -1,0 +1,22 @@
+file words2.py 340168ee7799fdb75af549f9920f7eec604847ec1d3b484df7d6f1b288266bca
+file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file words-pushed.py 148690ef8166ad73c2dbd15b2139065f0a21c59fd3b13f49e39d382baf794f94
+file words-pushed.sql 1b4bb121ae1a211aedb804b04ef0e912168b2f5a43afea22f47dd0aefc727c1b
+file words-whole.sql 060844077432c633f42b9595f2caab97de717602519e202d7d529a28640d8fc2
+file fill-stops.sql 4ee9b30a2a98319df3a3948eab7463975d1ccc50bae142b43e21e13331213816
+file words-fill.py 8d533fd4415e75eec06f5b912e4ca21a9b455f8b0ba92e28698d317ab11b28be
+file words-filled.py 4ae2a7d702bdc74787d97877cd22c4e2bc59695cd3e1fda8f801cb34f99cd873
+file words-own.py f9879fe8f9e3dcee09047e01523cea074cb9f32e01bb947a8aa1f7b0a08a3c53
+file words-own.sql 5120280d76c777db60820191d6041133c0dcc974762bb1658d46a6269ad8140c
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608 autovacuum=on checkpoint_timeout=300 max_wal_size=8192 maintenance_work_mem=65536 autovacuum_naptime=60
+step script server187.py is is=18.7 db=z_own_ends
+step script words-pushed.py pushed db=z_own_ends steps=200 cold=60 warm=100
+step sql words-whole.sql z_own_ends
+step sql fill-stops.sql z_own_ends
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=4194304 checkpoint_timeout=900 max_wal_size=65536
+step script words-fill.py fill db=z_own_ends docs=1000 most=90
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py isagain is=18.7 db=z_own_ends
+step script words2.py filled db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 then=words-filled.py load=F
+step script words2.py own db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 then=words-own.py load=F
