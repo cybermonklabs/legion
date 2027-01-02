@@ -121,8 +121,9 @@ func (k AskKit) ViewerNow(r *http.Request) (now model.Viewer, refusal, err error
 
 func (k AskKit) PostContext() context.Context { return conversationkit.Of(k.Server).PostContext() }
 
-func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool {
-	return k.RequireCallerReads(w, r, missing, routing.ProjectPathAsk)
+func (k AskKit) RequireRead(r *http.Request, missing error) error {
+	_, err := k.RefuseHiddenRow(r, missing, routing.ProjectPathAsk)
+	return err
 }
 
 func (k AskKit) MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error) {

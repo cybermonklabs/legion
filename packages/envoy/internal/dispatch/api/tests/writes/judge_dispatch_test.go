@@ -176,10 +176,13 @@ func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 		{http.MethodGet, "/api/v1/issues/" + issue + "/artifacts/other/text"},
 		{http.MethodPatch, "/api/v1/issues/" + issue},
 		{http.MethodHead, "/api/v1/issues/" + issue},
+		{http.MethodGet, brokerAskPath(ask) + "?include=thread"},
+		{http.MethodGet, brokerAskPath(ask) + "?as_of=" + started.UTC().Format(time.RFC3339)},
 		{http.MethodGet, "/ws/live"},
 	} {
 		f.expectStatus(t, f.judge, tc.method, tc.path, http.StatusUnauthorized)
 	}
+	f.expectStatus(t, f.judge, http.MethodGet, brokerAskPath(ask), http.StatusOK)
 	f.expectStatus(t, f.judge, http.MethodGet, requestkit.OpenAPIV2Path, http.StatusOK)
 	f.expectStatus(t, f.other, http.MethodGet, "/api/v2/me", http.StatusOK)
 	f.expectStatus(t, f.other, http.MethodGet, requestkit.OpenAPIV2Path, http.StatusOK)

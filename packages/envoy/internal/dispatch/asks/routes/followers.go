@@ -47,8 +47,14 @@ func (h *Routes) changeFollower(w http.ResponseWriter, r *http.Request, follows 
 		return
 	}
 	session, who, ok := h.Follower(w, r, follows)
-	if !ok || follows && !h.holds(w, r, id, asks.ErrNone) {
+	if !ok {
 		return
+	}
+	if follows {
+		if err := h.holds(r, id, asks.ErrNone); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return
+		}
 	}
 	if h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, nil) {
 		w.WriteHeader(http.StatusNoContent)
@@ -120,8 +126,9 @@ func (h *Routes) UnfollowV2(w http.ResponseWriter, r *http.Request, supplied *mo
 }
 
 func (h *Routes) changeFollowerV2(w http.ResponseWriter, r *http.Request, follows bool, supplied *model.Actor, read func(session string) asking.ReadBack) bool {
-	id, ok := h.heldAsk(w, r)
-	if !ok {
+	id, err := h.heldAsk(r)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
 		return false
 	}
 	session, who, ok := h.FollowerV2(w, r, follows, supplied)
@@ -202,7 +209,11 @@ func (h *Routes) followerWriter(w http.ResponseWriter, r *http.Request, caller C
 		h.Kit.Refuse(w, r, err)
 		return model.Actor{}, false
 	}
-	return h.actingSession(w, r, person, supplied)
+	acting, err := h.actingSession(r, person, supplied)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+	}
+	return acting, err == nil
 }
 
 // FollowerActsAsPerson says whether a change of the follower session is its person's or the session's

@@ -67,9 +67,9 @@ type Kit interface {
 	// ViewerOf is what the caller may see now, for an answer that goes on after Viewer was read.
 	ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error)
 
-	// RequireRead says whether the caller may read the ask that the path names. Where they may not, it
-	// has refused the request, as it refuses with missing an ask that is not there.
-	RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool
+	// RequireRead refuses a caller who may not read the ask that the path names, as it refuses with
+	// missing an ask that is not there.
+	RequireRead(r *http.Request, missing error) error
 
 	// MayBeAsked returns the canonical login of a person whom the caller may ask something in a
 	// project, and refuses any other. project is read only where the answer needs it.
@@ -137,19 +137,15 @@ func (h *Routes) person(w http.ResponseWriter, r *http.Request) (model.Actor, bo
 	return person, ok
 }
 
-func (h *Routes) actingSession(w http.ResponseWriter, r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, bool) {
+func (h *Routes) actingSession(r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, error) {
 	acting, session, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
+	if err == nil && session != "" {
+		err = h.Kit.ChargeActing(r, session)
+	}
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return model.Actor{}, false
+		return model.Actor{}, err
 	}
-	if session != "" {
-		if err := h.Kit.ChargeActing(r, session); err != nil {
-			h.Kit.Refuse(w, r, err)
-			return model.Actor{}, false
-		}
-	}
-	return acting, true
+	return acting, nil
 }
 
 // chargeUnchanged charges a write that changes nothing to the session that its body names, or refuses it
@@ -166,27 +162,27 @@ func (h *Routes) chargeUnchanged(w http.ResponseWriter, r *http.Request, person 
 	return true
 }
 
-func (h *Routes) personWithAgent(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	person, ok := h.person(w, r)
-	if !ok {
-		return model.Actor{}, false
+func (h *Routes) personWithAgent(r *http.Request, supplied *model.Actor) (model.Actor, error) {
+	person, err := h.Kit.Person(r)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	return h.actingSession(w, r, person, supplied)
+	person.Credential = nil
+	return h.actingSession(r, person, supplied)
 }
 
 // writerOrPerson is who writes, for a route that can go on as the caller's person instead. It charges the
 // writer's session, except where the caller is a person whose session parameter names another one: a
 // route that goes on as the writer then charges session itself. A second charge of the same session
 // changes nothing, so such a route need not know whether the first was made.
-func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (writer model.Actor, session string, ok bool) {
-	writer, session, err := h.Kit.WriterOrPerson(r, supplied)
+func (h *Routes) writerOrPerson(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error) {
+	writer, session, err = h.Kit.WriterOrPerson(r, supplied)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return model.Actor{}, "", false
+		return model.Actor{}, "", err
 	}
-	caller, ok := h.caller(w, r)
-	if !ok {
-		return model.Actor{}, "", false
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return model.Actor{}, "", err
 	}
 	switch {
 	case !caller.Credential.IsPerson() || caller.SessionParameter == "":
@@ -197,22 +193,17 @@ func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied
 		}
 	}
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return model.Actor{}, "", false
+		return model.Actor{}, "", err
 	}
-	return writer, session, true
+	return writer, session, nil
 }
 
-func (h *Routes) refusePersonPod(w http.ResponseWriter, r *http.Request, decision string) bool {
-	caller, ok := h.caller(w, r)
-	if !ok {
-		return true
+func (h *Routes) refusePersonPod(r *http.Request, decision string) error {
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return err
 	}
-	if err := RefusePersonPod(caller.Credential, decision); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return true
-	}
-	return false
+	return RefusePersonPod(caller.Credential, decision)
 }
 
 // The decisions that RefusePersonPod names.
@@ -232,18 +223,25 @@ func RefusePersonPod(credential *model.Credential, decision string) error {
 }
 
 func (h *Routes) askID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id, err := pathAskID(r)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+	}
+	return id, err == nil
+}
+
+func pathAskID(r *http.Request) (string, error) {
 	id := r.PathValue("id")
 	if _, err := uuid.Parse(id); err != nil {
-		h.refuse(w, r, apicode.AskIDInput, apiform.IDPathProblem("ask"))
-		return "", false
+		return "", apicode.Refuse(apicode.AskIDInput, "%s", apiform.IDPathProblem("ask"))
 	}
-	return id, true
+	return id, nil
 }
 
 // mayRead comes before each write of an ask, and before any rule about what the ask holds: a caller
 // who may not read it learns nothing of it.
-func (h *Routes) mayRead(w http.ResponseWriter, r *http.Request) bool {
-	return h.Kit.RequireRead(w, r, asks.ErrNone)
+func (h *Routes) mayRead(r *http.Request) error {
+	return h.Kit.RequireRead(r, asks.ErrNone)
 }
 
 func (h *Routes) decode(w http.ResponseWriter, r *http.Request, input any) bool {
