@@ -64,9 +64,9 @@ export function dispatch_milestone() {
       clear_expected: z.boolean().describe("Clear the expected delivery time for set.").optional(),
       status: z
         .enum(["not_started", "under_way", "blocked"])
-        .describe("Your milestone status. Use done to mark the milestone complete.")
         .nullable()
-        .optional(),
+        .optional()
+        .describe("Your milestone status. Use done to mark the milestone complete."),
       status_note: z
         .string()
         .describe("The reason required for blocked, at most 200 characters.")
