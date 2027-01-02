@@ -223,6 +223,14 @@ test("equal own limits give that limit as the multiplier at any scale, so a scor
   expect(calibration.boundMultiplier([0.5, 1, 2])).toBeCloseTo(2 ** (2.92 * Math.sqrt(4 / 3)), 9);
 });
 
+test("the prediction bound snaps only to own limits within the rounding tolerance", () => {
+  const limits = Array(19).fill(2);
+  const withinTolerance = 2 + 2e-12;
+  const outsideTolerance = 2 + 1e-11;
+  expect(calibration.boundMultiplier([...limits, withinTolerance])).toBe(withinTolerance);
+  expect(calibration.boundMultiplier([...limits, outsideTolerance])).toBeLessThan(outsideTolerance);
+});
+
 test("the multiplier is the 95% prediction bound of the experiments' own limits", () => {
   // Own limits 2, 4 and 8: on a log scale a mean of ln 4 and a standard deviation of ln 2.
   const records = [

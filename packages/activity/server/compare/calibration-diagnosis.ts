@@ -22,7 +22,6 @@ import {
   minimumJudgedPairs,
   type ObservedPair,
   ownLimit,
-  t95,
 } from "./calibration";
 
 export interface CellDiagnosis {
@@ -69,14 +68,21 @@ function byExperiment(pairs: readonly ObservedPair[]) {
   return experiments;
 }
 
+function judgedExperiments(experiments: ReadonlyMap<string, Scores>) {
+  return [...experiments]
+    .filter(([, scores]) => scores.unchanged.length >= minimumJudgedPairs)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([, scores]) => scores);
+}
+
 /** The held-out rules of `fitCalibration` on scores grouped by experiment. */
 export function heldOut(experiments: ReadonlyMap<string, Scores>): HeldOut {
-  const judged = [...experiments].filter(([, s]) => s.unchanged.length >= minimumJudgedPairs);
-  const limits = judged.map(([, s]) => ownLimit([...s.unchanged]) as number);
+  const judged = judgedExperiments(experiments);
+  const limits = judged.map((scores) => ownLimit([...scores.unchanged]) as number);
   let falseAlarm: Counts | null = null;
   const detection = { events: 0, total: 0 };
   let counted = 0;
-  for (const [i, [, scores]] of judged.entries()) {
+  for (const [i, scores] of judged.entries()) {
     const multiplier = boundMultiplier(limits.filter((_, j) => j !== i));
     if (multiplier === null) continue;
     counted++;
@@ -109,7 +115,7 @@ function diagnose(
   hours: number | null
 ): CellDiagnosis {
   const experiments = byExperiment(pairs);
-  const judged = [...experiments.values()].filter((s) => s.unchanged.length >= minimumJudgedPairs);
+  const judged = judgedExperiments(experiments);
   const limits = judged.map((s) => ownLimit([...s.unchanged]) as number);
   const oracle = { events: 0, total: 0 };
   for (const [i, scores] of judged.entries()) {
@@ -127,12 +133,10 @@ function diagnose(
   }
   let needed: number | null = null;
   const doubled = judged.flatMap((s) => s.doubled);
-  if (limits.length >= 2 && doubled.length > 0) {
-    const logs = limits.map((limit) => Math.log(Math.max(1e-6, limit)));
-    const mean = logs.reduce((a, b) => a + b, 0) / logs.length;
-    const sd = Math.sqrt(logs.reduce((a, b) => a + (b - mean) ** 2, 0) / (logs.length - 1));
+  if (doubled.length > 0) {
     for (let k = 3; k <= 1000 && needed === null; k++) {
-      const bound = Math.max(1, Math.exp(mean + t95(k - 1) * sd * Math.sqrt(1 + 1 / k)));
+      const bound = boundMultiplier(limits, k);
+      if (bound === null) break;
       if (doubled.filter((s) => s > bound).length * 2 >= doubled.length) needed = k;
     }
   }
@@ -169,7 +173,12 @@ export function diagnoseCalibration(
 ): CellDiagnosis[] {
   const cells = new Map<string, ObservedPair[]>();
   for (const pair of pairs) {
-    const hours = (pair.baseline[1] - pair.baseline[0]) / hourMs;
+    const [start, end] = pair.baseline;
+    const [comparedStart, comparedEnd] = pair.compared;
+    const hours = (end - start) / hourMs;
+    if (![start, end, comparedStart, comparedEnd, hours].every(Number.isFinite)) {
+      throw new Error("Calibration needs finite numeric period bounds.");
+    }
     for (const key of [
       JSON.stringify([pair.measure, pair.form, hours]),
       JSON.stringify([pair.measure, pair.form, null]),

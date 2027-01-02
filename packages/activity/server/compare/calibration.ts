@@ -104,18 +104,23 @@ const ownLimitFloor = 1e-6;
  * The multiplier that bounds a new experiment's false alarms. An experiment has at most 5% false
  * alarms exactly when the multiplier is at least its own limit (`ownLimit` of its unchanged
  * scores), so the multiplier is the one-sided 95% upper prediction bound for the own limit of
- * one more experiment: each experiment's own limit on a log scale, their mean plus t(k - 1) times
- * their standard deviation times sqrt(1 + 1/k), for k experiments, and at least 1 (a difference
- * under one spread is never read as real). Null under two experiments, which give no standard
- * deviation.
+ * one more experiment. It uses the observed mean and standard deviation on a log scale and
+ * t(k - 1) * sqrt(1 + 1/k) for the actual or projected count k. The multiplier is at least 1
+ * (a difference under one spread is never read as real). Null under two observed experiments,
+ * which give no standard deviation.
  */
-export function boundMultiplier(ownLimits: readonly number[]): number | null {
+export function boundMultiplier(
+  ownLimits: readonly number[],
+  projectedExperiments = ownLimits.length
+): number | null {
   const logs = ownLimits.map((limit) => Math.log(Math.max(ownLimitFloor, limit)));
   const k = logs.length;
   if (k < 2) return null;
   const mean = logs.reduce((a, b) => a + b, 0) / k;
   const sd = Math.sqrt(logs.reduce((a, b) => a + (b - mean) ** 2, 0) / (k - 1));
-  const bound = Math.exp(mean + t95(k - 1) * sd * Math.sqrt(1 + 1 / k));
+  const bound = Math.exp(
+    mean + t95(projectedExperiments - 1) * sd * Math.sqrt(1 + 1 / projectedExperiments)
+  );
   // exp(log x) can round to just below x, and a score equal to the multiplier is not a false alarm:
   // an own limit that the bound equals up to rounding is the bound.
   const equal = ownLimits.filter((limit) => Math.abs(bound - limit) <= 1e-12 * limit);

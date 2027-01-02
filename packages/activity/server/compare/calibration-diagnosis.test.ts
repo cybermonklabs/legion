@@ -42,6 +42,12 @@ test("a doubling far above every own limit is within reach of the oracle, the fi
   expect(cell?.self_scaled.qualifies).toBe(true);
 });
 
+test("the projected count changes the bound while keeping the observed own limits", () => {
+  const rows = [2, 4, 8].flatMap((limit) => pairs(String(limit), Array(20).fill(limit), () => 20));
+  const cell = diagnoseCalibration(rows).find((d) => d.hours === 4);
+  expect(cell?.experiments_needed).toBe(6);
+});
+
 test("a score that the doubling does not move detects only the 5% its own limits let through, and no number of experiments helps", () => {
   const rows = ["a", "b", "c"].flatMap((e, k) => pairs(e, scores(k + 1), (s) => s));
   const cell = diagnoseCalibration(rows).find((d) => d.hours === 4);
@@ -54,6 +60,45 @@ test("a score that the doubling does not move detects only the 5% its own limits
     events: 3,
     total: 60,
   });
+});
+
+test("doubled scores equal to the shared own limit never reach half detection", () => {
+  const rows = ["a", "b", "c"].flatMap((experiment) =>
+    pairs(experiment, [...Array(18).fill(1), 5, 5], () => 5)
+  );
+  const [fit] = fitCalibration(rows);
+  const cell = diagnoseCalibration(rows).find((d) => d.hours === 4);
+  expect(fit?.detection).toEqual({ events: 0, total: 60 });
+  expect(cell?.experiments_needed).toBeNull();
+});
+
+test("a qualifying cell reports the highest held-out false-alarm rate", () => {
+  const rows = [
+    ...pairs("c", Array(40).fill(2), () => 10),
+    ...pairs("b", Array(20).fill(2), () => 10),
+    ...pairs("a", [...Array(19).fill(2), 8], () => 10),
+  ];
+  const [fit] = fitCalibration(rows);
+  const cell = diagnoseCalibration(rows).find((d) => d.hours === 4);
+  expect(fit?.reason).toBeNull();
+  expect(cell?.self_scaled).toEqual({
+    counted: 3,
+    false_alarm: { events: 1, total: 20 },
+    detection: { events: 80, total: 80 },
+    qualifies: fit?.reason === null,
+  });
+});
+
+test("the diagnosis rejects rows with nonnumeric period bounds", () => {
+  for (const start of ["invalid", "0"]) {
+    const rows = pairs("a", [2], () => 10).map((pair) => ({
+      ...pair,
+      baseline: [start, 4 * hourMs],
+    }));
+    expect(() => diagnoseCalibration(rows as unknown as ObservedPair[])).toThrow(
+      "Calibration needs finite numeric period bounds."
+    );
+  }
 });
 
 test("the held-out rules agree with fitCalibration on every recorded cell", async () => {
@@ -81,6 +126,7 @@ test("the held-out rules agree with fitCalibration on every recorded cell", asyn
       cell.form,
       cell.hours,
       mine.counted,
+      mine.false_alarm,
       mine.detection,
       mine.qualifies,
     ]).toEqual([
@@ -88,6 +134,7 @@ test("the held-out rules agree with fitCalibration on every recorded cell", asyn
       cell.form,
       cell.hours,
       cell.folds.filter((f) => f.counted).length,
+      cell.false_alarm,
       cell.detection,
       cell.reason === null,
     ]);
