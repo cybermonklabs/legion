@@ -85,18 +85,17 @@ func LockRows(ctx context.Context, tx pgx.Tx, sql string, args ...any) (pgconn.C
 // takes them only after its work on a document: where another write has them for long, the write waits
 // without a connection and without the locks of its opening. Outside an opening it does nothing.
 func AwaitRows(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
-	turn := openingTurn(tx)
-	if turn == nil {
+	if openingTurn(tx) == nil {
 		return nil
 	}
-	return turn.tryRows(func() error {
-		batch := &pgx.Batch{}
-		batch.Queue(`savepoint awaited_rows`)
-		batch.Queue(sql+onlyTried, args...)
-		batch.Queue(`rollback to savepoint awaited_rows`)
-		batch.Queue(`release savepoint awaited_rows`)
-		return tx.SendBatch(ctx, batch).Close()
-	})
+	tried, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := LockRows(ctx, tried, sql, args...); err != nil {
+		return err
+	}
+	return RollbackAndRelease(ctx, tried)
 }
 
 // ReadLockedRows is LockRows for a statement that reads the rows it locks. It calls read for each.
