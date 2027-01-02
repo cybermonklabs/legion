@@ -126,3 +126,36 @@ func TestCapacityTripHoldsTheNextWakeWhileAnEarlierAdmissionFinishes(t *testing.
 		t.Fatalf("hold after the earlier admission finished = %+v; want one held wake until %s", hold, origin.Add(2*time.Minute))
 	}
 }
+
+func TestACapacityHoldThatEndsBeforeAnEarlierAdmissionFinishesBeginsAndEndsInOrder(t *testing.T) {
+	p, clock := newPacer(8, 1)
+	events := make(chan string, 2)
+	p.UseCapacityHoldEvents(func(CapacityHold) { events <- "began" }, func() { events <- "ended" })
+	release, open := p.BeginAdmission()
+	if !open {
+		t.Fatal("admission was unexpectedly held before the refusals")
+	}
+	for _, claim := range []string{"a", "b", "a"} {
+		p.ReportReceivedCapacityRefusal(CapacityRefusal{Claim: claim, Status: 529, At: clock.Now()})
+	}
+	lets := make(chan Let, 1)
+	if _, ready := p.Join(Second).Bind(func(let Let) { lets <- let }); ready {
+		t.Fatal("a paced wake escaped the capacity hold")
+	}
+	clock.advance(2 * time.Minute)
+	if len(lets) != 0 || len(events) != 0 {
+		t.Fatalf("the hold ended while an earlier admission ran: %d wakes, %d events; want the end to wait for the admission", len(lets), len(events))
+	}
+	release()
+	for _, want := range []string{"began", "ended"} {
+		if event := testwait.Receive(t, "the hold "+want, events); event != want {
+			t.Fatalf("hold event %q, want %q", event, want)
+		}
+	}
+	if let := testwait.Receive(t, "the held wake after the hold", lets); !let.At.Equal(origin.Add(2 * time.Minute)) {
+		t.Fatalf("the held wake went at %s, want %s", let.At, origin.Add(2*time.Minute))
+	}
+	if hold := p.CapacityHold(); hold != nil {
+		t.Fatalf("the hold %+v stayed after its end", hold)
+	}
+}
