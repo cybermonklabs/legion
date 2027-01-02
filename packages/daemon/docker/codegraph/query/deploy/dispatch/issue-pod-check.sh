@@ -31,6 +31,10 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 emit() { printf '%s\n' "$1" | tee -a "$out"; }
 jstr() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1" 2>/dev/null || printf '"%s"' "${1//\"/}"; }
 ver() { "$@" 2>&1 | head -n1; }
+# Replaces each GitHub token with [redacted]: classic gh?_ tokens, the installation tokens of several hundred characters
+# with ".", "-" and "_" inside, and fine-grained github_pat_ tokens. Each tail below is redacted before it is cut, so a
+# cut cannot separate a token from its prefix. test/issue-pod-check.test.mjs runs this one-line function.
+redact() { sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9._-]*/[redacted]/g'; }
 
 emit "{\"check\":\"start\",\"at\":\"$(date -u +%FT%T.%3NZ)\",\"host\":$(jstr "$(hostname)"),\"issue\":$(jstr "$issue"),\"url\":$(jstr "$url"),\"tool\":\"$TOOL_COMMIT\",\"minutes\":$minutes}"
 ns=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace 2>/dev/null || echo unknown)
@@ -42,12 +46,12 @@ emit "{\"check\":\"own-credential-ls-remote\",\"repo\":\"theorem-labs/agent-infr
 
 if ! git -c advice.detachedHead=false clone -q --filter=blob:none https://github.com/sjawhar/pi-codegraph.git "$work/tool" 2>"$work/clone.err" \
   || ! git -C "$work/tool" checkout -q "$TOOL_COMMIT" 2>>"$work/clone.err"; then
-  emit "{\"check\":\"setup\",\"error\":$(jstr "$(tail -c 400 "$work/clone.err")")}"
+  emit "{\"check\":\"setup\",\"error\":$(jstr "$(redact < "$work/clone.err" | tail -c 400)")}"
   exit 1
 fi
 printf '{"private":true,"dependencies":{"typebox":"%s"}}\n' "$TYPEBOX" > "$work/package.json"
 if ! (cd "$work" && bun install --ignore-scripts > "$work/install.log" 2>&1); then
-  emit "{\"check\":\"setup\",\"error\":$(jstr "$(tail -c 400 "$work/install.log")")}"
+  emit "{\"check\":\"setup\",\"error\":$(jstr "$(redact < "$work/install.log" | tail -c 400)")}"
   exit 1
 fi
 emit "{\"check\":\"setup\",\"toolRevision\":\"$(git -C "$work/tool" rev-parse HEAD)\"}"
@@ -184,7 +188,7 @@ TS
 mkdir -p "$work/cwd"
 (cd "$work/cwd" && CODEGRAPH_QUERY_URL="$url" timeout $(( minutes * 60 + 600 )) bun "$work/harness.ts" "$work/tool" "$minutes") 2>"$work/harness.err" | tee -a "$out"
 rc=${PIPESTATUS[0]}
-[ -s "$work/harness.err" ] && emit "{\"check\":\"harness-stderr\",\"bytes\":$(wc -c < "$work/harness.err"),\"tail\":$(jstr "$(tail -c 600 "$work/harness.err" | sed 's/gh[pousr]_[A-Za-z0-9_]*/[redacted]/g')")}"
+[ -s "$work/harness.err" ] && emit "{\"check\":\"harness-stderr\",\"bytes\":$(wc -c < "$work/harness.err"),\"tail\":$(jstr "$(redact < "$work/harness.err" | tail -c 600)")}"
 emit "{\"check\":\"end\",\"at\":\"$(date -u +%FT%T.%3NZ)\",\"harnessExit\":$rc}"
 
 if [ -n "$issue" ] && command -v dispatch >/dev/null; then
