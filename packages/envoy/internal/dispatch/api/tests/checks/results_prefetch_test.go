@@ -647,10 +647,11 @@ func TestALinkedRepositorysResultsAskGitHubOnlyForTheAnswersTheyUse(t *testing.T
 		},
 		{
 			name:   "a check that is scoped to the issue's repository holds a result of the linked repository",
-			checks: apitest.CiCheckBlock("s2", scopedToOne+parityRepo+`"`),
+			checks: apitest.CiCheckBlock("s2", apitest.CiCheckOrdinary+` when="default_branch" ci_repo="`+parityRepo+`"`),
 			before: func(t *testing.T, stack *parityStack, issue string) {
 				t.Helper()
-				bothMerges(t, stack, issue)
+				ownMerge(t, stack, issue)
+				apitest.LinkPullRequests(t, stack.rig.Handler, issue, "https://github.com/"+parityLinkedRepo+"/pull/10")
 				stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
 			},
 			results: []recorded{{check: "s2", commit: ownOne}, {check: "s2", commit: one}},
