@@ -1,6 +1,6 @@
 import caseFile from "../../../../server/sources/mlflow-record-cases.json";
 import { experimentItemSchema } from "../../../../shared/experiment-api";
-import type { ExperimentItem } from "./index";
+import type { ExperimentItem } from "./item-query";
 
 /*
  * One experiment as the `/api/v2` item route answers it, with every name made up. Each answer goes

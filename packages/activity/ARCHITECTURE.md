@@ -2,7 +2,7 @@
 
 Activity joins issue, session, and delivery evidence so an operator can see what happened in a selected scope and time window.
 The browser and agent clients share a checked JSON contract.
-The service holds the store credential and, for the Experiment page's own record of each experiment, an MLflow credential; it checks the caller before it sends assets or reads data.
+The service holds the store credential and, for an experiment scope's own record of each experiment, an MLflow credential; it checks the caller before it sends assets or reads data.
 The [Activity component note](../../.dispatch/architecture/activity.md) records the package boundary.
 
 ## Boundaries
@@ -10,7 +10,7 @@ The [Activity component note](../../.dispatch/architecture/activity.md) records 
 Source readers bind query parameters and decode store rows.
 The reader uses one store identity according to deployment configuration.
 A caller's scope is a filter within that identity's data, not a grant to use a different identity.
-The writer's record step reads MLflow with one more identity of its own (`ACTIVITY_MLFLOW_*`), only for the Experiment page's record of each experiment; no caller's request reads MLflow.
+The writer's record step reads MLflow with one more identity of its own (`ACTIVITY_MLFLOW_*`), only for an experiment scope's record of each experiment; no caller's request reads MLflow.
 All preview callers must be authorized for the team reader's visibility.
 
 The SQLite read model separates source latency from user requests.
@@ -255,8 +255,8 @@ Transcript spans use the newest available values clipped to the observation in t
 An issue link needs a committed session row at the cut before it can add a member with values.
 A link without such a row holds the previously published member's values at their original age, or reports the link and missing session row as unknown for its host.
 The writer publishes the session labels with the same generation as its rows.
-Experiment and Timeline show the labels beside affected sessions and report the affected hosts in coverage beside the totals.
-The Experiment chooser reports candidates the Experiment membership read could not verify, including candidates whose session also has an issue link.
+The experiment panels and the Timeline show the labels beside affected sessions and report the affected hosts in coverage beside the totals.
+The experiment chooser of the scope menu reports candidates the Experiment membership read could not verify, including candidates whose session also has an issue link.
 Lack of an issue link does not exclude a session from an experiment.
 A bucket counts sessions with recorded activity, not agents simultaneously at work.
 The source preserves counts per minute and the first and last event times in each minute.
@@ -312,7 +312,7 @@ The store records imports that load data, so it infers that this host's newer im
 A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.
 When every host of a scope is idle, none bounds "measured through": it is the window's end, so the page states no lag and shades nothing.
 An idle host's transcript line in the coverage panel says since when it has no new records.
-The Experiment page shows that cutoff beside each known work figure it limits.
+An experiment scope shows that cutoff beside each known work figure it limits.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.
 The browser plots pull request and alert marks above each lane's activity bar, never across it, one per bucket, and keeps ordinary events in the inspector; the route sends only those marks.
@@ -394,7 +394,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    Pass the supplied abort signal to each history read, and keep each synchronous history write within a few seconds.
    Pass the surface name to `withPage` so the reader checks the checkpoint and generation together before reading the next page.
    Cache partial pages by the checkpoint as well as the generation.
-   A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading; a page whose numbers come from several surfaces, such as the Experiment page, states each source's age beside the numbers it feeds with `surfaceSource` from `server/selection.ts`.
+   A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading; a page whose numbers come from several surfaces, such as an experiment scope's Overview, states each source's age beside the numbers it feeds with `surfaceSource` from `server/selection.ts`.
    A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's prepared periods and sums do) or says that it is behind.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
 

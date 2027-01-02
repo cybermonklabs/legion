@@ -144,6 +144,20 @@ test("Ctrl+K opens the drawer on the experiment selection", async () => {
   expect(drawerSelection()).toBe("Experiments: exp-alpha + exp-beta");
 });
 
+const labelAddress =
+  "/probe?experiment=WREN/experiment:wren-one&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";
+
+// Fails if an experiment stops being a scope of every page, or the shell names it as a page.
+test("an experiment is a scope the header names, and no page of the shell is the experiment", () => {
+  history.replaceState(null, "", labelAddress);
+  const page = renderShell();
+  expect(page.getByRole("banner").textContent).toContain("Experiment: wren-one (WREN)");
+  const views = page
+    .getAllByRole("link")
+    .map((link) => [link.textContent, link.getAttribute("href")?.split("?")[0]]);
+  expect(views).not.toContainEqual(["Experiment", "/experiment"]);
+});
+
 const revisionNotice = "The app was updated. Reload the page.";
 const revisionHeader = "Activity-Revision";
 

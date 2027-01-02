@@ -1,0 +1,338 @@
+import { Button } from "@legion/design/ui";
+import { skipToken, useQuery } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
+import type { z } from "zod";
+import {
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../../../../dispatch/web/src/theme/shell-classes";
+import { experimentComparisonSchema } from "../../../../shared/experiment-api";
+import { utcNanos } from "../../../../shared/experiment-window";
+import { hours } from "../../../../shared/timeline";
+import { readActivityResponse, untilWarm } from "../../api";
+import { LoadError } from "../../receipt";
+import { TableScroll } from "../../table-scroll";
+import { windowTime } from "./answer-time";
+import { v2 } from "./item-query";
+
+export const comparisonPath = `${v2}/activity/experiment-comparison`;
+
+type Comparison = z.output<typeof experimentComparisonSchema>;
+type Scored = Comparison["measures"][number];
+type Side = Comparison["selections"][number];
+type Mode = "periods" | "change";
+
+const minuteMs = 60_000;
+const count = new Intl.NumberFormat();
+const rate = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 4 });
+const percent = new Intl.NumberFormat("en-US", {
+  style: "percent",
+  maximumFractionDigits: 1,
+});
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 0,
+});
+const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`);
+const numberCell = "px-2 py-1 text-end tabular-nums";
+
+function wholeMs(time: string, round: "up" | "down"): number {
+  const ns = utcNanos(time);
+  if (typeof ns === "string") throw new Error(`The answer's time ${JSON.stringify(time)}: ${ns}`);
+  const ms = ns / 1_000_000n;
+  return Number(round === "up" && ms * 1_000_000n < ns ? ms + 1n : ms);
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function inputMs(value: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
+  const ms = Date.parse(`${value}:00Z`);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+export function measureLabel(measure: string): string {
+  if (measure === "proofs_per_agent_hour") return "Delivered proofs per agent hour";
+  if (measure === "proofs_per_dollar") return "Delivered proofs per dollar";
+  const [kind, name = ""] = measure.split(/:(.*)/s);
+  if (kind === "part_share") return `Share of open session time: ${name.replaceAll("_", " ")}`;
+  if (kind === "tool_share") return `Share of open session time in ${name} tool work`;
+  if (kind === "role_share") return `Share of agent work by ${name}`;
+  return measure;
+}
+
+const verdictLabels: Record<Scored["verdict"], string> = {
+  real: "Real difference",
+  too_small_to_tell: "Too small to tell",
+  not_verifiable: "Not verifiable",
+};
+
+function valueCell(measure: string, value: number | null, reason: string | null) {
+  return value === null ? (
+    <>
+      Unknown
+      {reason !== null && (
+        <span className={`block text-xs ${textSecondaryOnSurface}`}>{sentence(reason)}</span>
+      )}
+    </>
+  ) : measure.startsWith("proofs_per_") ? (
+    rate.format(value)
+  ) : (
+    percent.format(value)
+  );
+}
+
+function SideRow({ side, label }: { side: Side; label: string }) {
+  const figure = (value: string | null, reason: string | null) => (
+    <td className={numberCell}>
+      {value ?? "Unknown"}
+      {value === null && reason !== null && (
+        <span className={`block text-xs ${textSecondaryOnSurface}`}>{sentence(reason)}</span>
+      )}
+    </td>
+  );
+  return (
+    <tr className="border-t border-line">
+      <th scope="row" className="px-2 py-1 text-start font-medium">
+        {label}
+        <span className={`block text-xs font-normal ${textSecondaryOnSurface}`}>
+          {side.experiment}, {windowTime(side.from)} to {windowTime(side.to)} UTC
+        </span>
+      </th>
+      {figure(side.proofs === null ? null : count.format(side.proofs), side.proofs_reason)}
+      {figure(side.work_ms === null ? null : hours(side.work_ms), side.work_ms_reason)}
+      {figure(side.usd === null ? null : dollars.format(side.usd), side.usd_reason)}
+    </tr>
+  );
+}
+
+function Result({ answer }: { answer: Comparison }) {
+  const [baseline, compared] = answer.selections;
+  return (
+    <div className="mt-4 grid gap-3" data-comparison="result">
+      <p className={`text-sm ${textSecondaryOnSurface}`}>
+        {answer.form === "before_after" && answer.change_at !== null
+          ? `Before and after the change at ${windowTime(answer.change_at)} UTC.`
+          : "Two selections of equal length."}{" "}
+        {sentence(answer.method.rule)}
+      </p>
+      <TableScroll label="Compared selections">
+        <table className="w-full min-w-[32rem] text-sm">
+          <caption className="sr-only">Compared selections</caption>
+          <thead>
+            <tr className={`text-xs ${textMutedOnSurface}`}>
+              <th className="px-2 py-1 text-start font-medium">Selection</th>
+              <th className={`${numberCell} font-medium`}>Delivered proofs</th>
+              <th className={`${numberCell} font-medium`}>Agent work</th>
+              <th className={`${numberCell} font-medium`}>Model cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {baseline && <SideRow side={baseline} label="Baseline" />}
+            {compared && <SideRow side={compared} label="Compared" />}
+          </tbody>
+        </table>
+      </TableScroll>
+      <TableScroll label="Measures and verdicts">
+        <table className="w-full min-w-[48rem] text-sm">
+          <caption className="sr-only">Measures and verdicts</caption>
+          <thead>
+            <tr className={`text-xs ${textMutedOnSurface}`}>
+              <th className="px-2 py-1 text-start font-medium">Measure</th>
+              <th className={`${numberCell} font-medium`}>Baseline</th>
+              <th className={`${numberCell} font-medium`}>Compared</th>
+              <th className="px-2 py-1 text-start font-medium">Verdict</th>
+            </tr>
+          </thead>
+          <tbody>
+            {answer.measures.map((scored) => (
+              <tr key={scored.measure} className="border-t border-line align-top">
+                <th scope="row" className="px-2 py-1 text-start font-medium">
+                  {measureLabel(scored.measure)}
+                </th>
+                <td className={numberCell}>
+                  {valueCell(scored.measure, scored.baseline, scored.baseline_reason)}
+                </td>
+                <td className={numberCell}>
+                  {valueCell(scored.measure, scored.compared, scored.compared_reason)}
+                </td>
+                <td className="px-2 py-1" data-verdict={scored.verdict}>
+                  <span className="font-medium">{verdictLabels[scored.verdict]}</span>
+                  {scored.reason !== null && (
+                    <span className={`block text-xs ${textSecondaryOnSurface}`}>
+                      {sentence(scored.reason)}
+                    </span>
+                  )}
+                  <span className={`block text-xs ${textMutedOnSurface}`}>
+                    {sentence(
+                      (
+                        [
+                          ["False alarms", scored.false_alarm_rate, scored.false_alarm_rate_reason],
+                          ["detection", scored.detection_rate, scored.detection_rate_reason],
+                        ] as const
+                      )
+                        .map(([name, value, reason]) =>
+                          value === null
+                            ? `${name} not measured${reason === null ? "" : `: ${reason}`}`
+                            : `${name} ${percent.format(value)}`
+                        )
+                        .join("; ")
+                    )}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableScroll>
+    </div>
+  );
+}
+
+export function ComparePanel({
+  experiment,
+  window,
+  className,
+}: {
+  experiment: string;
+  window: { from: string; to: string };
+  className: string;
+}) {
+  const from = wholeMs(window.from, "up");
+  const to = wholeMs(window.to, "down");
+  const length = to - from;
+  const [mode, setMode] = useState<Mode>("periods");
+  const [other, setOther] = useState("");
+  const [start, setStart] = useState(() =>
+    iso(Math.floor((from - length) / minuteMs) * minuteMs).slice(0, 16)
+  );
+  const [changeAt, setChangeAt] = useState("");
+  const [error, setError] = useState("");
+  const [request, setRequest] = useState<string | null>(null);
+  const query = useQuery({
+    queryKey: ["experiment-comparison", request],
+    queryFn:
+      request === null
+        ? skipToken
+        : async ({ signal }) =>
+            readActivityResponse(
+              await untilWarm(`${comparisonPath}?${request}`, { signal }),
+              experimentComparisonSchema,
+              "The server returned an invalid comparison.",
+              signal
+            ),
+    retry: false,
+  });
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const params = new URLSearchParams({ experiment });
+    if (mode === "periods") {
+      const compareFrom = inputMs(start);
+      if (compareFrom === null) return setError("Give the compared start as a UTC date and time.");
+      params.set("from", iso(from));
+      params.set("to", iso(to));
+      if (other.trim() !== "") params.set("compare_experiment", other.trim());
+      params.set("compare_from", iso(compareFrom));
+      params.set("compare_to", iso(compareFrom + length));
+    } else {
+      const change = inputMs(changeAt);
+      if (change === null) return setError("Give the change time as a UTC date and time.");
+      params.set("from", iso(change - length));
+      params.set("to", iso(change));
+      params.set("compare_from", iso(change));
+      params.set("compare_to", iso(change + length));
+      params.set("change_at", iso(change));
+    }
+    setError("");
+    setRequest(params.toString());
+  }
+
+  return (
+    <section className={className} aria-labelledby="experiment-compare">
+      <h3 id="experiment-compare" className="mb-3 text-sm font-semibold">
+        Compare
+      </h3>
+      <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+        Compare {experiment} with another selection of the same length ({hours(length)}): proofs per
+        agent hour, proofs per dollar and each share of the time split, each with a verdict.
+      </p>
+      <form onSubmit={submit} className="grid max-w-xl gap-3 text-sm">
+        <fieldset className="flex flex-wrap gap-x-4 gap-y-1">
+          <legend className="sr-only">What to compare with</legend>
+          <label className="inline-flex items-center gap-2">
+            <input
+              type="radio"
+              name="compare-mode"
+              checked={mode === "periods"}
+              onChange={() => setMode("periods")}
+            />
+            Another period or experiment
+          </label>
+          <label className="inline-flex items-center gap-2">
+            <input
+              type="radio"
+              name="compare-mode"
+              checked={mode === "change"}
+              onChange={() => setMode("change")}
+            />
+            Before and after a change
+          </label>
+        </fieldset>
+        {mode === "periods" ? (
+          <>
+            <label className="grid gap-1">
+              Compared experiment (empty for {experiment})
+              <input
+                value={other}
+                onChange={(event) => setOther(event.target.value)}
+                autoComplete="off"
+                placeholder="an experiment ID, or KEY/experiment:id"
+              />
+            </label>
+            <label className="grid gap-1">
+              Compared start (UTC)
+              <input
+                type="datetime-local"
+                value={start}
+                onChange={(event) => setStart(event.target.value)}
+              />
+            </label>
+          </>
+        ) : (
+          <label className="grid gap-1">
+            Change time (UTC)
+            <input
+              type="datetime-local"
+              value={changeAt}
+              onChange={(event) => setChangeAt(event.target.value)}
+            />
+          </label>
+        )}
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div>
+          <Button type="submit" variant="secondary-compact">
+            Compare
+          </Button>
+        </div>
+      </form>
+      {request !== null &&
+        (query.data ? (
+          <Result answer={query.data} />
+        ) : query.error ? (
+          <div className="mt-4">
+            <LoadError error={query.error} reload={() => query.refetch()} />
+          </div>
+        ) : (
+          <p role="status" className="loading mt-4">
+            Comparing…
+          </p>
+        ))}
+    </section>
+  );
+}

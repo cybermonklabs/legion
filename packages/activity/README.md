@@ -50,7 +50,7 @@ Run `bun ./dist/server/activity-server.js` with the following environment:
 - `ACTIVITY_REFRESH_TO`: fixed UTC end time for a replay. Leave it unset for normal operation.
 - `ACTIVITY_READ_WORKERS`: number of surface reads that run at the same time. Each read runs in its own worker process. The default is 2; set at least 2 in a deployment, because with 1 a read waits behind a slow read until it ends or passes its deadline. The service starts one more worker, so a worker that it stops at a request deadline has a loaded replacement. Each worker loads the saved generation's activity timestamps, so memory increases with this number. Reads that wait on the transcript store run in `max(1, ACTIVITY_READ_WORKERS - 1) + ACTIVITY_READ_WORKERS` further workers, which do not load them. A worker that stops before it loads the read model starts again after 1 s, and the wait doubles with each further such stop in a row, up to 30 s. The service logs each stop.
 - `ACTIVITY_LEGACY_EXPERIMENT_HOST` and `ACTIVITY_LEGACY_EXPERIMENT_ROOT`: optional host and absolute trials directory without a trailing slash. Set both or neither.
-- `ACTIVITY_EXPERIMENT_PROJECT`: the Dispatch project key that the Experiment page's scoped merge facts read is asked for. Without it the merge facts are not read, and the page's merges read unknown.
+- `ACTIVITY_EXPERIMENT_PROJECT`: the Dispatch project key that an experiment scope's merge facts read is asked for. Without it the merge facts are not read, and the merges read unknown.
 
 Ask needs a model for questions that no server-owned read answers and for exploratory SQL.
 Set `ACTIVITY_MODEL_GATEWAY_URL` to the HTTPS gateway URL and `ACTIVITY_ASK_MODEL` to an available model.
@@ -58,8 +58,8 @@ Set one identity: `ACTIVITY_MODEL_GATEWAY_AUDIENCE` for a Google metadata identi
 Ask uses the same store configuration as other Activity reads. Configure a store identity with no broader grants than the team reader.
 Set `ACTIVITY_ASK_SCOPE_NAMES` to comma-separated names that Ask refuses as wider scopes, such as the deployment's own company name; the built-in list holds only common words.
 
-The Experiment page shows the record that each experiment writes of itself in MLflow.
-Without these settings that record reads unknown, and the page names the missing setting.
+An experiment scope shows the record that the experiment writes of itself in MLflow.
+Without these settings that record reads unknown, and the panel names the missing setting.
 
 - `ACTIVITY_MLFLOW_URL`: HTTPS address of the MLflow server, for example `https://mlflow.example.com`.
 - `ACTIVITY_MLFLOW_EXPERIMENT`: name of the MLflow experiment that holds one run for each experiment ID.

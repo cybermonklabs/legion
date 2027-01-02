@@ -8,11 +8,18 @@ import { overviewSchema } from "../../../../server/surfaces/overview/contract";
 import { readActivity } from "../../api";
 import { LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { isExperimentScope } from "../experiment/item-query";
+import { ExperimentOverview } from "../experiment/overview";
 import { OverviewPage } from "./page";
 import { readOverviewPage } from "./pages";
 import "./overview.css";
 
-function Overview({ selection, queryParameters, setQueryParameters, onWindowRead }: SurfaceProps) {
+function IssueOverview({
+  selection,
+  queryParameters,
+  setQueryParameters,
+  onWindowRead,
+}: SurfaceProps) {
   const since = queryParameters.get("since");
   const observedAt = queryParameters.get("observedAt");
   const client = useQueryClient();
@@ -98,6 +105,14 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
       apply={setCheckpoint}
       reload={reload}
     />
+  );
+}
+
+function Overview(props: SurfaceProps) {
+  return isExperimentScope(props.selection.scope) ? (
+    <ExperimentOverview {...props} />
+  ) : (
+    <IssueOverview {...props} />
   );
 }
 

@@ -33,6 +33,8 @@ import { isStaleGeneration } from "../../api";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { isExperimentScope } from "../experiment/item-query";
+import { ExperimentProofFacts } from "../experiment/proof-facts";
 import {
   type Group,
   groupParam,
@@ -725,7 +727,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
       ) ?? [],
     [query.data]
   );
-  const experimentScope = selection.scope.kind === "experiments";
+  const experimentScope = isExperimentScope(selection.scope);
   const groupNoun = experimentScope ? "experiment" : "issue";
   const zoomScope = JSON.stringify(selection.scope);
   const [zoomState, setZoomState] = useState<{
@@ -779,6 +781,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
 
   return (
     <main className="timeline">
+      {experimentScope && <ExperimentProofFacts selection={selection} />}
       {coverage && (
         <header className="timeline-head">
           <CoverageNotice

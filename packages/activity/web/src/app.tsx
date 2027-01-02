@@ -17,6 +17,7 @@ import {
   textPrimaryOnCanvas,
 } from "../../../dispatch/web/src/theme/shell-classes";
 import {
+  experimentLabelKey,
   type Scope,
   type Selection,
   selectionFrom,
@@ -28,6 +29,7 @@ import { watchActivityRevision } from "./api";
 import { resolveSurface, surfaces } from "./routes";
 import type { SurfaceProps } from "./surface";
 import { AskDrawer, type AskRequest } from "./surfaces/ask/drawer";
+import { ExperimentScopeChoice } from "./surfaces/experiment/scope-choice";
 import { WarmingNotice } from "./warming-notice";
 
 function currentAddress() {
@@ -43,13 +45,17 @@ function scopeLabel(scope: Scope) {
       ? `${scope.project} project`
       : scope.kind === "experiments"
         ? `Experiments: ${scope.ids.join(" + ")}`
-        : "All projects";
+        : scope.kind === "label"
+          ? `Experiment: ${scope.label.slice("experiment:".length)} (${scope.project})`
+          : "All projects";
 }
 function ScopePicker({
   scope,
+  window,
   commit,
 }: {
   scope: Scope;
+  window: Selection["window"];
   commit: (params: URLSearchParams) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -87,7 +93,7 @@ function ScopePicker({
       open={open}
       onOpenChange={(next) => {
         if (next) {
-          setKind(scope.kind);
+          setKind(scope.kind === "label" ? "experiments" : scope.kind);
           setValue(
             scope.kind === "roots"
               ? scope.roots.join(", ")
@@ -95,7 +101,9 @@ function ScopePicker({
                 ? scope.project
                 : scope.kind === "experiments"
                   ? scope.ids.join(", ")
-                  : ""
+                  : scope.kind === "label"
+                    ? experimentLabelKey(scope.project, scope.label)
+                    : ""
           );
           setError("");
         }
@@ -138,11 +146,23 @@ function ScopePicker({
                   kind === "project"
                     ? "CORE"
                     : kind === "experiments"
-                      ? "trial-one, trial-two"
+                      ? "trial-one, or CORE/experiment:trial-one"
                       : "CORE-12, CORE-18"
                 }
               />
             </label>
+          )}
+          {kind === "experiments" && (
+            <ExperimentScopeChoice
+              scope={scope}
+              window={window}
+              choose={(next) => {
+                commit(
+                  new URLSearchParams({ experiment: experimentLabelKey(next.project, next.label) })
+                );
+                setOpen(false);
+              }}
+            />
           )}
           {error && (
             <p className="form-error" role="alert">
@@ -421,6 +441,7 @@ export function App() {
                 <span className="min-w-0 wrap-anywhere">{scopeLabel(selection.scope)}</span>
                 <ScopePicker
                   scope={selection.scope}
+                  window={selection.window}
                   commit={(values) =>
                     update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
                   }
