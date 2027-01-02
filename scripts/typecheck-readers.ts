@@ -1060,20 +1060,41 @@ function projectFile(root: string, run: Run): string {
   }
 }
 
+// tsgo takes no references through `extends`, so a config's own list is all of them, and reading it
+// spares one tsgo process for each run.
 export async function references(root: string, run: Run): Promise<Run[]> {
-  const shown = JSON.parse(await tsgo(root, run, "--showConfig")) as {
-    references?: Array<{ path: string }>;
-  };
-  if (!shown.references?.length) return [];
   const config = projectFile(root, run);
-  return shown.references.map(({ path }) => {
+  const name = relative(root, config);
+  let read: unknown;
+  try {
+    read = Bun.JSONC.parse(readFileSync(config, "utf8"));
+  } catch (error) {
+    throw new Error(`tsgo's config ${name} in ${run.cwd || "."}: ${error}`);
+  }
+  const own = read && typeof read === "object" && "references" in read ? read.references : [];
+  if (!Array.isArray(own) || !own.every((entry) => typeof entry?.path === "string"))
+    throw new Error(`${name}: its references are not a list of { "path": ... }`);
+  return own.map(({ path }: { path: string }) => {
     let target = resolve(dirname(config), path);
     if (existsSync(target) && statSync(target).isDirectory())
       target = join(target, "tsconfig.json");
     if (!existsSync(target))
-      throw new Error(`${relative(root, config)} references ${path}, which is no config`);
+      throw new Error(`${name} references ${path}, which is no config`);
     return { cwd: relative(resolve(root), dirname(target)), args: ["-p", basename(target)] };
   });
+}
+
+// The config a run lists when it names one and gives no other argument but --noEmit. tsgo reads that
+// config's files from the config's own directory, and --noEmit changes nothing --listFilesOnly
+// prints, so every such run of one config, from any directory, lists the same files.
+function listedConfig(root: string, run: Run): string | undefined {
+  if (projectArgument(run) === undefined) return undefined;
+  for (let i = 0; i < run.args.length; i++) {
+    const arg = run.args[i];
+    if (arg === "-p" || arg === "--project") i++;
+    else if (arg !== "--noEmit" && !arg.startsWith("--project=")) return undefined;
+  }
+  return relative(resolve(root), projectFile(root, run));
 }
 
 async function inParallel<T, R>(items: T[], read: (item: T) => Promise<R>): Promise<R[]> {
@@ -1105,7 +1126,11 @@ export async function readers(
 ): Promise<Record<string, string[]>> {
   const checks = typeChecks(root);
   if (checks.length === 0) throw new Error("found no bun_script_test that runs tsgo");
-  const key = (run: Run) => JSON.stringify(run);
+  // A check's run and a reference's run of one config are listed once.
+  const key = (run: Run) => {
+    const config = listedConfig(root, run);
+    return config === undefined ? JSON.stringify(run) : `config ${config}`;
+  };
   const files = new Map<string, string[]>();
   const referenced = new Map<string, Run[]>();
   let wave = [

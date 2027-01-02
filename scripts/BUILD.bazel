@@ -10,6 +10,7 @@ load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
 load(":architecture-guides.bzl", "architecture_guide_files")
 load(":broker-runfiles.bzl", "broker_links_fixture", "broker_runfiles")
+load(":typecheck-readers.bzl", "typecheck_readers_inputs")
 
 live_proofs()
 
@@ -988,6 +989,12 @@ bun_script_test(
     tools = ["node"],
 )
 
+typecheck_readers_inputs(
+    name = "typecheck_readers_inputs",
+    srcs = ["//:tree"],
+    testonly = True,
+)
+
 bun_script_test(
     name = "typecheck_readers_test",
     size = "small",
@@ -996,7 +1003,7 @@ bun_script_test(
         "scripts/typecheck-readers.ts",
         "--check",
     ],
-    data = ["//:tree"],
+    data = [":typecheck_readers_inputs"],
     directory = "",
     overlay = API_GENERATED,
     tags = [
