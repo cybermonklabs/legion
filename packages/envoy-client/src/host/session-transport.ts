@@ -7,7 +7,6 @@ import type { NativeClock } from "../native/clock";
 import type { RoleName } from "../native/host";
 import type { RoleMail } from "../native/mail-open";
 import type { RoleHolder } from "../native/mail-options";
-import type { TopicChange } from "../native/session-news";
 import type { NatsServers } from "../nats-connection";
 import type { NatsTokenFunctions } from "../nats-credential";
 import type { HandledIdentity } from "./identity";
@@ -38,6 +37,7 @@ import {
   type Unfinished,
   unsavedLines,
 } from "./session-mail-host";
+import type { TopicWish } from "./session-mail-news";
 import { movingWords } from "./session-mail-words";
 import {
   createSessionOutage,
@@ -115,10 +115,7 @@ export interface SessionTransportSetup extends NativePath {
 
 export interface NativeSession {
   readonly ready: Promise<void>;
-  change(
-    wanted: readonly Pick<TopicChange, "topic" | "kind">[],
-    when?: "unless-asked"
-  ): ReturnType<MailHost["change"]>;
+  change(wanted: readonly TopicWish[], when?: "unless-asked"): ReturnType<MailHost["change"]>;
   saveAsked(asked: readonly string[]): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
   wantRole(role: RoleName, previous?: string): void;

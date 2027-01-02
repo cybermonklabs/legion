@@ -9149,7 +9149,9 @@ function installRegistration(
       { sessionID: registeringFor, topics },
       async () => {
         await ledgerFollowedChanged();
-        return await registry.follow(topics);
+        const { isCut, ...made } = await registry.follow(topics);
+        if (isCut) await registry.sync();
+        return made;
       }
     );
     if (sent.counts()) inboundOutage.accepted();

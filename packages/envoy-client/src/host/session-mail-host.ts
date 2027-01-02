@@ -97,6 +97,8 @@ import {
   savedListOf,
   splitByAsk,
   stepOfNews,
+  type TopicWish,
+  takenOffIn,
   topicOrder,
   wholeListStep,
 } from "./session-mail-news";
@@ -269,10 +271,10 @@ export interface OpenSessionMail {
   readonly options: SessionMailOptions;
   readonly removals: Pick<Removals, "connected" | "start"> | undefined;
   change(
-    wanted: readonly Pick<TopicChange, "topic" | "kind">[],
+    wanted: readonly TopicWish[],
     handOn: (changes: readonly TopicChange[]) => void,
     when?: "unless-asked"
-  ): Promise<{ readonly refused: readonly string[] }>;
+  ): Promise<{ readonly refused: readonly string[]; readonly isCut?: true }>;
   saveAsked(asked: readonly string[]): Promise<void>;
   releaseRole(role: RoleName): void;
   tellGrant(role: RoleName, text?: string): void;
@@ -2321,15 +2323,32 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const wishes = wanted.filter(({ topic }) => topic !== "");
       const refused = wanted.flatMap(({ topic }) => (topic === "" ? [topic] : []));
       if (wishes.length === 0) return { refused };
-      const current = await view();
-      const { open, unasked } =
-        when === "unless-asked" ? splitByAsk(current, wishes) : { open: [], unasked: wishes };
-      handOnce(open, handOn);
-      if (unasked.length === 0) return { refused };
-      const { lines, changes } = linesOfWishes(current, unasked, newId, asks);
-      await keep(...lines);
-      handOnce(changes, handOn);
-      return { refused };
+      const standing = (current: RecordView, wanted: readonly TopicWish[]) => {
+        const isTakenOff = takenOffIn(current);
+        return wanted.filter(({ topic, wasSaved }) => wasSaved !== true || !isTakenOff(topic));
+      };
+      const saveAsks = async (wanted: readonly TopicWish[]): Promise<number> => {
+        const current = await view();
+        const asked = standing(current, wanted);
+        const { open, unasked } =
+          when === "unless-asked" ? splitByAsk(current, asked) : { open: [], unasked: asked };
+        handOnce(open, handOn);
+        if (unasked.length === 0) return asked.length;
+        const { lines, changes } = linesOfWishes(current, unasked, newId, asks);
+        let left = unasked;
+        const isWhole = (now: RecordView): boolean => {
+          left = standing(now, unasked);
+          return left.length === unasked.length;
+        };
+        const canEnd = unasked.some(({ wasSaved }) => wasSaved === true);
+        if (!(await appendWhile(canEnd ? isWhole : undefined, ...lines)))
+          return asked.length - unasked.length + (await saveAsks(left));
+        showOwed();
+        handOnce(changes, handOn);
+        return asked.length;
+      };
+      const count = await saveAsks(wishes);
+      return count === wishes.length ? { refused } : { refused, isCut: true };
     });
   };
   if (setup.removals !== undefined) {
