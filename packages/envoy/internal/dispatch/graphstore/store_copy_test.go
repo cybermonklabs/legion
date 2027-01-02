@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const lastWithOldTables = 20270102012457
-
 const copyMaker = `'{"kind":"session","id":"maker"}'::jsonb`
 
 var oldRecords = []string{
@@ -112,7 +110,7 @@ func copyIssues(t *testing.T, database *store.Store) {
 
 func storeWithOldRecords(t *testing.T) *store.Store {
 	t.Helper()
-	database := storetest.OpenThrough(t, lastWithOldTables)
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20270102110000))
 	copyIssues(t, database)
 	storetest.PastTheTriggers(t, database, "write the old records", oldRecords...)
 	return database
@@ -225,7 +223,7 @@ func TestTheCopyBringsEachOldRowIntoTheGraphOnceWhoeverTakesItsNextStep(t *testi
 
 func TestAStepOfTheCopyReadsTheRowsOfItsIssueAlone(t *testing.T) {
 	t.Parallel()
-	database := storetest.OpenThrough(t, lastWithOldTables)
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20270102110000))
 	const issues, factsOfAnIssue = 500, 11
 	copyRun(t, database,
 		`insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`,
@@ -277,7 +275,7 @@ func TestAStepOfTheCopyReadsTheRowsOfItsIssueAlone(t *testing.T) {
 
 func TestACopyWithNothingToCopyIsProvedAndLeavesTheStatisticsAlone(t *testing.T) {
 	t.Parallel()
-	database := storetest.OpenThrough(t, lastWithOldTables)
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20270102110000))
 	const known = `select string_agg(relname || ' ' || reltuples, ', ' order by relname) from pg_class where oid in ('graph_nodes'::regclass, 'graph_tuples'::regclass)`
 	before := copyOne[string](t, database, known)
 	testCopy(database, noLog).run(t.Context())

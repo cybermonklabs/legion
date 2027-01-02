@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -91,7 +91,7 @@ func (b *InsertBarrier) Await(t testing.TB, deadline time.Time) HeldInsert {
 
 func (b *InsertBarrier) Open(t testing.TB, server string) {
 	t.Helper()
-	if err := telemetry.NewClient(b.store.server(t, server).URL, Admin).Exec(t.Context(), "INSERT INTO control.barrier_open (opened) VALUES (now64(3, 'UTC'))"); err != nil {
+	if err := eventstoreaccess.NewClient(b.store.server(t, server).URL, Admin).Exec(t.Context(), "INSERT INTO control.barrier_open (opened) VALUES (now64(3, 'UTC'))"); err != nil {
 		t.Fatalf("open the barrier on %s: %v", server, err)
 	}
 }
@@ -173,7 +173,7 @@ func (b *InsertBarrier) query(t testing.TB, server, statement string) string {
 	if strings.HasPrefix(statement, "SYSTEM ") {
 		format = ""
 	}
-	answer, err := telemetry.NewClient(b.store.server(t, server).URL, Admin).Query(t.Context(), statement+format)
+	answer, err := eventstoreaccess.NewClient(b.store.server(t, server).URL, Admin).Query(t.Context(), statement+format)
 	if err != nil {
 		t.Fatalf("%s on %s: %v", statement, server, err)
 	}
