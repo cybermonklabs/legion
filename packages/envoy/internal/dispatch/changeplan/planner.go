@@ -33,6 +33,11 @@ const (
 	perhaps       = 0.3
 )
 
+// Clearly is the share at which the planner takes a decision's answer as clear. The server asks a
+// last question of a long choice where one part names an option below it while another part comes
+// near another option.
+const Clearly = clearly
+
 type Issue struct {
 	Key       string   `json:"key"`
 	Project   string   `json:"project"`
@@ -464,7 +469,7 @@ func (p *planner) decide(state map[string]any, questions map[string]agentloop.Qu
 	return decided(p.ctx, p.source, raw, questions)
 }
 
-func decided(ctx context.Context, source decider, state json.RawMessage, questions map[string]agentloop.Question) (answers, error) {
+func decidedOnce(ctx context.Context, source decider, state json.RawMessage, questions map[string]agentloop.Question) (answers, error) {
 	for try := 1; ; try++ {
 		found, err := source.Decide(ctx, state, questions)
 		if err != nil {

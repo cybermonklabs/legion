@@ -20,6 +20,7 @@ go_library(
         "listed.go",
         "operations.go",
         "options.go",
+        "parts.go",
         "planner.go",
         "reads.go",
         "scripted_testhooks.go",

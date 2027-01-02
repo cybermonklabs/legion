@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { GOING_ERROR_NO_MODEL_CONFIGURED } from "@legion/contracts";
+import { GOING_ERROR_NO_MODEL_CONFIGURED, GOING_GRANT_END_CODES } from "@legion/contracts";
 
 import { NO_MODEL_WORDS } from "./answer-status";
 import { endWords, providerRefused, reasonCode, signInEnded, withdrawalOf } from "./run-states";
@@ -101,7 +101,44 @@ test("a Stop says what the run did before it, offers Continue, and never repeats
     noModel: false,
     text: "Stopped because you may no longer use Dispatch · kept what it did",
   });
-  expect(endWords("stopped_person", "TOKEN_REVOKED: …", "fast", "")?.action).toBeUndefined();
+  expect(endWords("stopped_person", "TOKEN_REVOKED: …", "fast", "")).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because the agent token it acted with was revoked · kept what it did",
+  });
+  expect(endWords("stopped_person", "TOKEN_EXPIRED: …", "fast", "")?.action).toBe("continue");
+  expect(endWords("stopped_person", "SOURCE_LOST: …", "fast", "Made 1 of 3 changes")).toEqual({
+    action: undefined,
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because you may no longer see something it read · kept what it did",
+  });
+  expect(
+    endWords(
+      "stopped_person",
+      "SCOPE_MISSING: the agent token this run acts with does not hold the scope p0; give the token that scope, or Continue with your sign-in to go on",
+      "fast",
+      "Made 1 of 3 changes"
+    )
+  ).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because the agent token it acted with does not hold the scope p0: give it that scope, or Continue with your sign-in · kept what it did",
+  });
+  expect(endWords("stopped_person", "SCOPE_MISSING: …", "fast", "")?.text).toBe(
+    "Stopped because the agent token it acted with does not hold a scope this needs: give it the scope, or Continue with your sign-in · kept what it did"
+  );
+});
+
+test("every code the server stops a run with for its credential has its own words", () => {
+  for (const code of GOING_GRANT_END_CODES) {
+    expect({ code, text: endWords("stopped_person", `${code}: …`, "fast", "")?.text }).not.toEqual({
+      code,
+      text: "Stopped · kept what it did",
+    });
+  }
 });
 
 test("a stop the model's provider refused says so, with Continue where its end offers it, else Ask in other words", () => {

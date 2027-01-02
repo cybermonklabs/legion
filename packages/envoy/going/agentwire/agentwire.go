@@ -461,9 +461,19 @@ type CallRequest struct {
 	Projects   []string         `json:"projects,omitempty"`
 }
 
+// DecisionRequest is the typed questions of one decision. Long names, for a choice that the
+// server may ask in parts, the options that each part keeps and the option that says that the
+// request names none of a part's options; the model never reads them.
 type DecisionRequest struct {
 	State     json.RawMessage               `json:"state"`
 	Questions map[string]agentloop.Question `json:"questions"`
+	Long      map[string]LongChoice         `json:"long,omitempty"`
+}
+
+// LongChoice is what the server reads of a choice that it may ask in parts.
+type LongChoice struct {
+	Kept []string `json:"kept,omitempty"`
+	None string   `json:"none"`
 }
 
 // DecisionAnswer carries what the typed decision cost as well as its answers: CallsUsed is the
@@ -486,6 +496,7 @@ type CallAnswer struct {
 	Decision    *DecisionAnswer `json:"decision,omitempty"`
 	Unsaved     bool            `json:"unsaved,omitempty"`
 	Bound       *ProseBound     `json:"bound,omitempty"`
+	Challenge   *string         `json:"-"`
 }
 
 // ProseBound is what one prose call may spend under its run's level: the most output tokens it

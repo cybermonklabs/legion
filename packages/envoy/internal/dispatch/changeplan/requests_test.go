@@ -315,6 +315,7 @@ func TestAPlanReadsADayAsAQuestionReadsIt(t *testing.T) {
 		"due the 3rd of December": {"2027-12-03"},
 		"due Dec. 3":              {"2027-12-03"},
 		"due 3 to 5 January":      {"2027-01-03", "2027-01-05"},
+		"due 3 to 5 January 2028": {"2028-01-03", "2028-01-05"},
 		"mark 3 as done":          nil,
 		"decide 2 of them":        nil,
 	} {

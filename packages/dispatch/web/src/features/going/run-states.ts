@@ -80,10 +80,35 @@ export function cutsReply(reason: string): boolean {
   return reasonCode(reason) === "OUTPUT_TOKEN_BUDGET";
 }
 
-const GRANT_WORDS: Readonly<Record<string, string>> = {
-  MEMBERSHIP_ENDED: "you may no longer use Dispatch",
-  TOKEN_REVOKED: "the agent token it acted with was revoked",
+const GRANT_WORDS: Readonly<
+  Record<string, { readonly words: string; readonly continues: boolean }>
+> = {
+  MEMBERSHIP_ENDED: { continues: false, words: "you may no longer use Dispatch" },
+  SCOPE_MISSING: {
+    continues: true,
+    words:
+      "the agent token it acted with does not hold a scope this needs: give it the scope, or Continue with your sign-in",
+  },
+  SOURCE_LOST: { continues: false, words: "you may no longer see something it read" },
+  TOKEN_EXPIRED: { continues: true, words: "the agent token it acted with has expired" },
+  TOKEN_REVOKED: { continues: true, words: "the agent token it acted with was revoked" },
 };
+
+const SCOPE_MISSING = /^SCOPE_MISSING: .* the scope ([a-z0-9-]+);/u;
+
+function grantWords(
+  code: string,
+  reason: string
+): { readonly words: string; readonly continues: boolean } | undefined {
+  const scope = SCOPE_MISSING.exec(reason)?.[1];
+  if (code === "SCOPE_MISSING" && scope !== undefined) {
+    return {
+      continues: true,
+      words: `the agent token it acted with does not hold the scope ${scope}: give it that scope, or Continue with your sign-in`,
+    };
+  }
+  return GRANT_WORDS[code];
+}
 
 const SIGN_IN_ENDED: Readonly<Record<string, true>> = {
   SESSION_ENDED: true,
@@ -233,13 +258,13 @@ export function endWords(
           text: didSoFar === "" ? SIGN_IN_ENDED_WORDS : `${SIGN_IN_ENDED_WORDS}. ${didSoFar}.`,
         };
       }
-      const grant = GRANT_WORDS[code];
+      const grant = grantWords(code, reason);
       if (grant !== undefined) {
         return {
-          action: undefined,
+          action: grant.continues ? "continue" : undefined,
           continueInDeep: false,
           noModel: false,
-          text: `Stopped because ${grant} · kept what it did`,
+          text: `Stopped because ${grant.words} · kept what it did`,
         };
       }
       return {

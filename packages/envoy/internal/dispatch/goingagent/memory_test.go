@@ -2,6 +2,9 @@ package goingagent
 
 import (
 	"context"
+	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"sync/atomic"
 	"testing"
 
@@ -10,7 +13,7 @@ import (
 
 func TestTheAgentClaimsNoNewRunNearItsMemoryLimit(t *testing.T) {
 	t.Parallel()
-	held := read(totalMemory)
+	held := heldMemory()
 	if held == 0 {
 		t.Fatal("the Go runtime reports no memory held, so no limit can be near it")
 	}
@@ -35,11 +38,31 @@ func TestTheAgentClaimsNoNewRunNearItsMemoryLimit(t *testing.T) {
 				t.Fatalf("Run = %v", err)
 			}
 			if claimed := claims.Load() != 0; claimed != tc.claims {
-				t.Errorf("with %d bytes held under a limit of %d, the agent claimed %d times, want claims %t", read(totalMemory), tc.limit, claims.Load(), tc.claims)
+				t.Errorf("with %d bytes held under a limit of %d, the agent claimed %d times, want claims %t", heldMemory(), tc.limit, claims.Load(), tc.claims)
 			}
 			if health := agent.health(); health.MemoryLimitBytes != tc.limit {
 				t.Errorf("the agent's renewal says its limit is %d, want %d", health.MemoryLimitBytes, tc.limit)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it gives the process's free heap back to the system, which the tests beside it measure
+func TestHeapThatGoGaveBackDoesNotStopTheAgentsClaims(t *testing.T) {
+	func() {
+		ballast := make([]byte, 256<<20)
+		runtime.KeepAlive(ballast)
+	}()
+	runtime.GC()
+	debug.FreeOSMemory()
+	samples := []metrics.Sample{{Name: totalMemory}, {Name: releasedMemory}}
+	metrics.Read(samples)
+	total, released := samples[0].Value.Uint64(), samples[1].Value.Uint64()
+	if released < 128<<20 || released > total {
+		t.Fatalf("UNKNOWN: Go gave back %d of the %d bytes it holds, too few to tell memory in use from memory held", released, total)
+	}
+	limit := (total - released/2) * 100 / claimMemory
+	if (&Agent{MemoryLimit: limit}).pressed() {
+		t.Errorf("with %d bytes held, %d of them given back to the system, the agent claims no new run under a limit of %d; want it to count the %d bytes in use", total, released, limit, total-released)
 	}
 }

@@ -677,10 +677,12 @@ func TestAQuestionReadsADayAsAPlanReadsIt(t *testing.T) {
 		t.Errorf("the words name 3 Dec, asked on 29 December 2026, and the span of that day is %+v (held %v), want 3 December 2026", on, held)
 	}
 	for words, want := range map[string][]time.Time{
-		"closed Dec. 3rd":               {time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)},
-		"closed on the 3rd of December": {time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)},
-		"closed between 1 and 3 Sept":   {time.Date(2026, 9, 3, 0, 0, 0, 0, time.UTC)},
-		"mark 3 as done":                {},
+		"closed Dec. 3rd":                     {time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)},
+		"closed on the 3rd of December":       {time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)},
+		"closed between 1 and 3 Sept":         {time.Date(2026, 9, 3, 0, 0, 0, 0, time.UTC)},
+		"from 26 October to 22 November 2025": {time.Date(2025, 10, 26, 0, 0, 0, 0, time.UTC), time.Date(2025, 11, 22, 0, 0, 0, 0, time.UTC)},
+		"from 26 December to 3 January 2026":  {time.Date(2025, 12, 26, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)},
+		"mark 3 as done":                      {},
 	} {
 		if got := namedDays(words, now); !slices.Equal(got, want) {
 			t.Errorf("namedDays(%q) = %v, want %v", words, got, want)
