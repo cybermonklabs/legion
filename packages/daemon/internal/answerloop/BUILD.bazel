@@ -24,8 +24,10 @@ go_library(
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/websearch",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/subjectforms",
     ],
 )
 
@@ -36,6 +38,7 @@ go_test(
         "delivery_test.go",
         "dispatch_test.go",
         "engine_test.go",
+        "forward_answer_test.go",
         "loop_test.go",
         "pause_test.go",
         "released_test.go",
@@ -47,10 +50,10 @@ go_test(
         "//packages/contracts:src/dispatch-api-constants.ts",  # keep
     ],
     embed = [":answerloop"],
-    env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep
     services = ["postgres"],
     tags = ["x86_64"],  # keep
+    tools = ["omp"],  # keep
     deps = [
         "//packages/daemon/internal/answer",
         "//packages/daemon/internal/claim",
@@ -62,6 +65,7 @@ go_test(
         "//packages/daemon/internal/ghtool",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/notify/rolestandin",
         "//packages/daemon/internal/omprpc",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/platform/pg",
@@ -76,6 +80,8 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/websearch",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolecaller",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

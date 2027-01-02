@@ -13,8 +13,9 @@ import (
 	"strings"
 )
 
-// environment gives the variables that a test's rule sets or passes on. The list of steps does not hold them.
-const environment = `[sorted(providers(target)["RunEnvironmentInfo"].environment.items()), sorted(providers(target)["RunEnvironmentInfo"].inherited_environment)] if "RunEnvironmentInfo" in providers(target) else "the rule gives none"`
+// Environment is a question for bazel cquery --output=starlark: the variables that a test's rule sets or passes on. The list of steps does not
+// hold them.
+const Environment = `[sorted(providers(target)["RunEnvironmentInfo"].environment.items()), sorted(providers(target)["RunEnvironmentInfo"].inherited_environment)] if "RunEnvironmentInfo" in providers(target) else "the rule gives none"`
 
 // Options say how Bazel is asked. Command is how it is started, such as bazel --output_user_root=…, and Flags are those with which the test runs, such
 // as --config=ci. Keep is a directory for the content of what Bazel built before, and Runner is that of Tree.
@@ -70,11 +71,11 @@ func Ask(ctx context.Context, dir, label string, o Options) (*Answer, error) {
 	if err := a.byContent(bazel, o.Keep); err != nil {
 		a.Doubt = err.Error()
 	}
-	given, err := output(bazel("cquery", "--output=starlark", "--starlark:expr="+environment, label))
+	given, err := output(bazel("cquery", "--output=starlark", "--starlark:expr="+Environment, label))
 	if err != nil {
 		return nil, err
 	}
-	says, err := settings(tree.Root)
+	says, err := Settings(tree.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -155,9 +156,9 @@ func output(cmd *exec.Cmd) ([]byte, error) {
 	return out, nil
 }
 
-// settings are the lines of .bazelrc that say something, and the version of Bazel. How a test is started depends on both, and the list
+// Settings are the lines of .bazelrc that say something, and the version of Bazel. How a test is started depends on both, and the list
 // shows only a part of it.
-func settings(root string) (out []string, err error) {
+func Settings(root string) (out []string, err error) {
 	for _, name := range []string{".bazelrc", ".bazelversion"} {
 		text, err := os.ReadFile(filepath.Join(root, name))
 		if errors.Is(err, os.ErrNotExist) {

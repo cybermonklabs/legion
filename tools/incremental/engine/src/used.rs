@@ -18,7 +18,7 @@ use crate::message::{Answer, Complete, Group, Kept, Question, Seen, Side, Two, U
 use crate::profile::{Class, Span};
 use crate::reason::{Excluded, Gap, Missing, NotUsed};
 use crate::store::{Record, Sees};
-use crate::today::highest;
+use crate::today::{Key, highest};
 use crate::views::{self, Item, Keys, Pair, SetNo, ViewNo, Views};
 use crate::world::{Moment, Since, World};
 use std::collections::{HashMap, HashSet};
@@ -690,9 +690,14 @@ impl Engine<'_> {
     /// Before these records are written: looks at each output once that the units saw, for all of them, and says of each record
     /// whether one of them changed since the unit was decided. Then nobody knows which of the two the run saw. Keeps the lists
     /// that the records name.
+    ///
+    /// The same look serves the answers of the plug-in that rest on a list: where an output in it changed since the question, nobody
+    /// knows which of the two the plug-in read, and the list is the same in the next run, which puts the output back. So such an
+    /// answer is no layer for that run.
     pub(super) fn look_at_seen(&mut self, records: &mut [Record]) -> Result<()> {
         let ran = std::mem::take(&mut self.lists.ran);
-        if ran.is_empty() {
+        let layers = self.today.take_on_views();
+        if ran.is_empty() && layers.is_empty() {
             return Ok(());
         }
         let now = self.now()?;
@@ -701,36 +706,59 @@ impl Engine<'_> {
         self.moved();
         self.world.share_looks();
         self.world.begin_looks(now);
+        // An answer about a unit mostly rests on the list that the unit sees, so each list is gone through once for both.
+        let mut views: Map<ViewNo, Moment> = Map::default();
+        let mut sees = |view: ViewNo, at: Moment| {
+            views.entry(view).and_modify(|first| *first = (*first).min(at)).or_insert(at);
+        };
+        let seen: HashMap<String, (Moment, ViewNo)> = ran
+            .into_iter()
+            .map(|(unit, at, view)| (unit, (at, view)))
+            .inspect(|(_, (at, view))| sees(*view, *at))
+            .collect();
+        let of_digest = |digest: &str| self.lists.views.met(&views::from_hex(digest)?);
+        let layers: Vec<(Key, Option<ViewNo>, Moment)> =
+            layers.into_iter().map(|(key, digest, at)| (key, of_digest(&digest), at)).collect();
+        layers.iter().filter_map(|(_, view, at)| Some(((*view)?, *at))).for_each(|(view, at)| sees(view, at));
         let mut first: Map<NoteNo, Moment> = Map::default();
-        let mut seen = HashMap::with_capacity(ran.len());
-        for (unit, at, view) in ran {
+        let mut flat: Map<ViewNo, Vec<NoteNo>> = Map::default();
+        for (view, at) in views {
             let notes = self.lists.views.flat(&self.store.facts, view);
             for note in &notes {
                 first.entry(*note).and_modify(|first| *first = (*first).min(at)).or_insert(at);
             }
-            seen.insert(unit, (at, notes, view));
+            flat.insert(view, notes);
         }
         let changed = first.iter().filter(|(note, at)| self.moved_since(**note, **at)).map(|(note, _)| *note);
         let changed: Set<NoteNo> = changed.collect();
+        let other_in = |view: ViewNo, at: Moment| {
+            let is_other = |note: &&NoteNo| changed.contains(note) && self.moved_since(**note, at);
+            if changed.is_empty() { None } else { flat[&view].iter().find(is_other) }
+        };
         let mut kept = Vec::with_capacity(records.len());
         for record in records.iter_mut().filter(|record| record.sees.is_some()) {
-            let Some((at, notes, view)) = seen.get(&record.unit) else { continue };
+            let Some((at, view)) = seen.get(&record.unit) else { continue };
             kept.push(*view);
-            let is_other = |note: &&NoteNo| changed.contains(note) && self.moved_since(**note, *at);
             if record.complete == Complete::Yes
-                && let Some(note) = notes.iter().find(is_other)
+                && let Some(note) = other_in(*view, *at)
             {
                 let question = self.store.facts.notes.get(*note).question;
                 record.complete = Complete::No(self.changed_while_it_ran(question));
             }
         }
+        // A list that the engine does not have any more is one of which nobody can say anything.
+        let is_lost =
+            |(_, view, at): &(Key, Option<ViewNo>, Moment)| view.is_none_or(|view| other_in(view, *at).is_some());
+        let lost: Vec<Key> = layers.iter().filter(|layer| is_lost(layer)).map(|(key, ..)| *key).collect();
+        lost.into_iter().for_each(|key| self.today.is_no_layer(key, &self.store.facts));
         self.moved();
         if !shares {
             self.world.stop_sharing_looks();
         }
         // Those of a file of the project, by which the plug-in can say later where two of them differ.
         if self.lists.has_loose {
-            for note in first.keys() {
+            let saw: Set<NoteNo> = seen.values().flat_map(|(_, view)| &flat[view]).copied().collect();
+            for note in &saw {
                 let note = self.store.facts.notes.get(*note);
                 if let Answer::Found(content) = &note.answer {
                     self.keep_file(self.store.facts.questions.get(note.question), content)?;

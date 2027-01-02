@@ -1,11 +1,26 @@
 package displaymodel
 
+// IndexOwed names the documents that an answer counted or listed blocks of while the block index did
+// not hold their newest version yet, so the answer can be of an earlier text of each. More counts the
+// documents that Documents leaves out.
+type IndexOwed struct {
+	Documents []IndexOwedDocument `json:"documents" nullable:"false"`
+	More      int                 `json:"more,omitempty"`
+}
+
+type IndexOwedDocument struct {
+	ArtifactID string `json:"artifact_id"`
+	Issue      string `json:"issue"`
+	Slug       string `json:"slug"`
+}
+
 type IssueCoverage struct {
 	Issue          string                `json:"issue"`
 	SpecArtifactID string                `json:"spec_artifact_id"`
 	HasPlan        bool                  `json:"has_plan"`
 	Requirements   []RequirementCoverage `json:"requirements"`
 	Gaps           []string              `json:"gaps"`
+	IndexOwed      *IndexOwed            `json:"index_owed,omitempty"`
 }
 
 type RequirementCoverage struct {

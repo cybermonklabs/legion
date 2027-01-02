@@ -2,10 +2,13 @@ package main
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -245,6 +248,54 @@ func TestAProgramThatEndsBeforeItsFirstTest(t *testing.T) {
 	h.expect("no edit")
 	h.write("low/low.go", strings.Replace(project["low/low.go"], `"errors"`, "(\n\t\"errors\"\n\t\"os\"\n)", 1)+"\nfunc init() { os.Exit(3) }\n")
 	h.expect("a program that ends before its first test", "program m", "failed m TestOne", "failed m TestTwo", "failed m TestReads", "failed m TestLists", "failed m TestVariable", "failed m TestStarts", "failed m TestSkips")
+}
+
+// TestATestThatTheProgramLeavesOutHolds has a TestMain that leaves out a test which only another one starts.
+func TestATestThatTheProgramLeavesOutHolds(t *testing.T) {
+	files := map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import (
+	"flag"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if err := flag.Set("test.skip", "^("+os.Getenv("LEAVES")+")$"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+func TestChild(t *testing.T) { t.Fatal("only another test may start this one") }
+
+func TestParent(t *testing.T) {}
+`,
+	}
+	h := newHost(t, files)
+	h.env = append(h.env, "LEAVES=TestChild")
+	h.expect("nothing was there", "program m", "m TestChild", "m TestParent")
+	if strings.Contains(h.said, "only while its program is the same file") {
+		t.Error("nobody knows what the process ran")
+	}
+	h.expect("no edit")
+	if !strings.Contains(h.said, "1 of 1 not started, because the program leaves them out") {
+		t.Error("nobody says that the program left a test out")
+	}
+	h.env = append(h.env, "LEAVES=TestNobody")
+	h.expect("a list without the test", "failed m TestChild", "m TestParent")
+	h.env = append(h.env, "LEAVES=TestChild|TestParent")
+	h.expect("a list with both", "m TestChild", "m TestParent")
+	h.expect("no edit, once more")
+	h.write("m_test.go", files["m_test.go"]+"\nfunc TestAnother(t *testing.T) { t.Log(1) }\n")
+	h.expect("another test, which changes the program", "program m", "m TestAnother")
+	h.write("m_test.go", strings.Replace(files["m_test.go"], `"^("`, `"^(TestX|"`, 1))
+	h.expect("an edit of TestMain", "program m", "m TestChild", "m TestParent")
+	h.write("m_test.go", strings.Replace(files["m_test.go"], "	flag.Parse()\n", "	flag.Parse()\n	os.Exit(0)\n", 1))
+	h.expect("a program that ends well before its first test", "program m", "failed m TestChild", "failed m TestParent")
 }
 
 func TestWhatTheMakerRanCountsForAll(t *testing.T) {
@@ -724,6 +775,7 @@ func rare() string { return "rare" }
 
 func Other() string { return "other" }
 `
+	says := filepath.Join(t.TempDir(), "says.json")
 	h := newHost(t, map[string]string{
 		"go.mod": "module example.com/m\n\ngo 1.26\n",
 		"m.go":   source,
@@ -734,7 +786,15 @@ import "testing"
 func TestMaybe(t *testing.T) { t.Log(Maybe(true)) }
 func TestOther(t *testing.T) { t.Log(Other()) }
 `,
-	})
+	}, "-says="+says)
+	// written is what the last run wrote for a program.
+	written := func() (out map[string]said) {
+		data, err := os.ReadFile(says)
+		if err = errors.Join(err, json.Unmarshal(data, &out)); err != nil {
+			t.Error(err)
+		}
+		return out
+	}
 	git := func(args ...string) string {
 		out, err := exec.Command("git", append([]string{"-C", h.root, "-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...).CombinedOutput()
 		if err != nil {
@@ -749,6 +809,11 @@ func TestOther(t *testing.T) { t.Log(Other()) }
 	if strings.Contains(h.said, "did not run in") {
 		t.Errorf("nothing was kept, and it says something of a kept process")
 	}
+	first := git("rev-parse", "--short=12", "HEAD")
+	ran := map[string]said{"example.com/m TestMaybe": {Tests: []string{"TestMaybe"}, Commit: first}, "example.com/m TestOther": {Tests: []string{"TestOther"}, Commit: first}}
+	if got := written(); !reflect.DeepEqual(got, ran) {
+		t.Errorf("of two processes that ran it writes %+v, want %+v", got, ran)
+	}
 	h.write("m.go", strings.Replace(source, `"rare"`, `"seldom"`, 1))
 	want := "gotests: kept example.com/m TestMaybe from its run at " + git("rev-parse", "--short=12", "HEAD") + ", and since then this changed that its tests can reach and that did not run in it: example.com/m.rare\n"
 	for _, when := range []string{"after the edit", "with no edit more"} {
@@ -759,6 +824,11 @@ func TestOther(t *testing.T) { t.Log(Other()) }
 		if !strings.Contains(h.said, "of 2 kept processes, 1 have changed code behind them") {
 			t.Errorf("%s it does not count them", when)
 		}
+		kept := maps.Clone(ran)
+		kept["example.com/m TestMaybe"] = said{Tests: []string{"TestMaybe"}, Commit: first, Gap: []string{"example.com/m.rare"}}
+		if got := written(); !reflect.DeepEqual(got, kept) {
+			t.Errorf("%s it writes %+v, want %+v", when, got, kept)
+		}
 	}
 	if err := os.RemoveAll(filepath.Join(h.args[1][len("-keep="):], "notes")); err != nil {
 		t.Fatal(err)
@@ -767,5 +837,10 @@ func TestOther(t *testing.T) { t.Log(Other()) }
 	h.run()
 	if !strings.Contains(h.said, "of 2 kept processes, 0 have changed code behind them that did not run in them, and of 2 nobody here knows it") {
 		t.Error("without notes it does not say that nobody knows")
+	}
+	for unit, s := range written() {
+		if s.Unknown == "" || s.Commit != "" || len(s.Gap) > 0 {
+			t.Errorf("without notes it writes of %s %+v, and not that nobody knows", unit, s)
+		}
 	}
 }

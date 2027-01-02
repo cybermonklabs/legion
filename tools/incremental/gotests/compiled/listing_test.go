@@ -384,7 +384,8 @@ func embeds(name string) bool {
 var byCgo = regexp.MustCompile(`\b_C2?(type|func|var|macro)_\B`)
 
 // byC says whether a name is one of what the C compiler makes for cgo.
-func byC(name string) bool { return strings.Contains(name, "_cgo_") }
+// byC says whether a function is one of C or C++, such as those of the race detector.
+func byC(name string) bool { return strings.Contains(name, "_cgo_") || strings.HasPrefix(name, "_Z") }
 
 // way is a line of Wrong without what is special to one symbol.
 func way(wrong string) string {

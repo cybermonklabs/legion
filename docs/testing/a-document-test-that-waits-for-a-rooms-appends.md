@@ -11,7 +11,7 @@ At the timeout all 8 connections were in use, with 1449 s of acquire waiting in 
 It fails when the appends have stopped: no append lands anywhere in the service, and the room's own counts do not change, for `appendStall`.
 That bound is 16 s, three times the longest such stall measured: with it lifted to 10 min, the package as CI runs it (`GODEBUG=checkfinalizers=1 go test -v -count=1`, 288 CPUs, load 230 when it began, 2026-11-16) had 927 of these waits go more than 1 s with no append landing and the room's counts unchanged, 231 more than 3 s and 22 for 5 s or more, and the longest went 5.363 s.
 The 9 s of `ShutdownDrainBudget` it was before, the time Shutdown gives the rooms' appends to land, was 1.7 times that stall.
-It also fails 30 s before the run's own deadline, so that the failure names the wait.
+It also fails testwait's margin before the run's own deadline (30 s, or a quarter of a `-timeout` under 2 minutes), so that the failure names the wait.
 Two scratch tests checked it, each with the 10 s clock and with this wait:
 
 - 24 rooms whose appends were each held 4 s on their connection settled in about 12 s.
@@ -21,7 +21,7 @@ Two scratch tests checked it, each with the 10 s clock and with this wait:
 
 The wait counts only the updates the room has counted for its store (`queueUpdateClass`), which the room's update observer does.
 ygo fires a transaction's update observers once the transaction has released the document, so a read of the room, its rendering (`residentRoomMarkdown`) or its state vector, can find an update before it is counted, and the wait then returns without that update.
-A test that sends a browser's edit and needs it stored first waits for the room to count it: `editAsBrowser` and `typeOverRecorded` do, on an observer of their own that runs after the room's for the same commit (`observeBrowserUpdate`), which needs an edit that inserts, since a deletion moves no clock.
+A test that sends a browser's edit and needs it stored first waits for the room to count it: `editAsBrowser` does, on an observer of its own that runs after the room's for the same commit (`observeBrowserUpdate`), which needs an edit that inserts, since a deletion moves no clock.
 For any other update on a browser's socket, a deletion among them, the wait is the room's answer to that browser's next message (`requireRoomAnswers`): the room takes a connection's messages one at a time, and runs each one's observers before it reads the next.
 A test that must not ask the room, or has no socket to ask on, delivers the room's update log itself (`observeRoomDoc`), which counts every update committed by then.
 

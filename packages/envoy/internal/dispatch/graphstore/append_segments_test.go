@@ -32,25 +32,25 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 		for index := range nodes {
 			id := fmt.Sprintf("%s#b%05d", document, index)
 			nodes[index] = Node{
-				Kind: "block", ID: id, Supertag: "block",
+				Type: TypeBlock, ID: id,
 				Visibility: VisibilityProject, State: StateLive,
 				MadeAt: at, MadeBy: who, SourceEvent: event, Restates: true,
 			}
 			relations[index] = Tuple{
-				FromKind: "block", FromID: id, Kind: "in_document", ToKind: "artifact", ToID: document,
+				FromKind: "block", FromID: id, Kind: LinkInDocument, ToKind: "artifact", ToID: document,
 				At: at, Who: who, SourceEvent: event, Asserted: true,
 			}
 		}
 		values := []Tuple{
-			{FromKind: "artifact", FromID: document, Kind: "title", ToKind: KindValue, ToID: "first", At: at, Who: who, SourceEvent: event, Asserted: true},
-			{FromKind: "artifact", FromID: document, Kind: "title", ToKind: KindValue, ToID: "second", At: at, Who: who, SourceEvent: event, Asserted: true},
+			{FromKind: "artifact", FromID: document, Attribute: "title", ToKind: KindValue, ToID: "first", At: at, Who: who, SourceEvent: event, Asserted: true},
+			{FromKind: "artifact", FromID: document, Attribute: "title", ToKind: KindValue, ToID: "second", At: at, Who: who, SourceEvent: event, Asserted: true},
 		}
 		return nodes, relations, values
 	}
 	stated := func(tuples []Tuple) []string {
 		rows := make([]string, len(tuples))
 		for index, tuple := range tuples {
-			rows[index] = tuple.FromID + " " + tuple.Kind + " " + tuple.ToID
+			rows[index] = tuple.FromID + " " + tuple.Name() + " " + tuple.ToID
 		}
 		return rows
 	}
@@ -139,6 +139,31 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 				t.Errorf("%d of the %d nodes stand on the cause %d", moved, count, cause)
 			}
 		})
+	}
+}
+
+// A write may state the first state of a new block in a tuple of its own. The store keeps that row, as where one
+// statement appends the write, so a block that is placed without a join reads none from its placement.
+//
+//nolint:paralleltest // it writes appendCut, which every append of this package reads.
+func TestAnAppendPastOneStatementKeepsTheStateThatAWriteStatesItself(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	cutAppendsAt(t, 1)
+	const document, id = "CUT-1/spec", "CUT-1/spec#b1"
+	writeNode(t, ctx, database, ArtifactNode(document, "CUT", "", blockValuesWho, blockValuesAt))
+	state := Tuple{
+		FromKind: blockKind, FromID: id, Attribute: AttributeState, ToKind: KindValue, ToID: StateLive,
+		At: blockValuesAt, Who: blockValuesWho, SourceEvent: blockValuesCause, Asserted: true,
+	}
+	place := state
+	place.Attribute, place.Kind, place.ToKind, place.ToID = "", LinkPartOf, KindArtifact, document
+	runInOneTransaction(t, database, "a placed block that states its own state", func(ctx context.Context, tx pgx.Tx) error {
+		return Write(ctx, tx, []Node{blockValuesNode(id, "")}, []Tuple{state, place})
+	})
+	got := blockRows(t, database, `select seq, from_id, kind, to_id, source_event from graph_tuples`, id)
+	if want := []string{"part_of@1", "live@1"}; !slices.Equal(got, want) {
+		t.Errorf("a block that is placed and states its own state stores %v, want %v", got, want)
 	}
 }
 

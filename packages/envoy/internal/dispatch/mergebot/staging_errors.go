@@ -36,10 +36,31 @@ func stagingStallReason(s Staging, now time.Time) string {
 			return "the staging push did not finish within its 30-minute send budget"
 		}
 	}
+	if s.Tester != TesterBuild && !push.SentAt.IsZero() && push.Run == 0 && now.Sub(push.SentAt) >= StagingStallAfter {
+		return "the staging push's run was not found within 30 minutes of its send"
+	}
 	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= StagingStallAfter {
 		return "the completed staging run had no verdict within 30 minutes of its completion observation"
 	}
 	return ""
+}
+
+func buildStallReason(s Staging, now time.Time) string {
+	if s.Tester != TesterBuild || s.SHA == "" || len(s.Pushes) == 0 {
+		return ""
+	}
+	push := s.Pushes[len(s.Pushes)-1]
+	if push.SentAt.IsZero() {
+		return ""
+	}
+	read := push.SentAt
+	if push.BuildReadAt.After(read) {
+		read = push.BuildReadAt
+	}
+	if now.Sub(read) < StagingStallAfter {
+		return ""
+	}
+	return "no bot read the staging's build within 30 minutes of its push's send or of its last read"
 }
 
 func (b *Bot) stagingWorkerError(ctx context.Context, s Staging, err error) (bool, error) {
@@ -52,5 +73,5 @@ func (b *Bot) stagingWorkerError(ctx context.Context, s Staging, err error) (boo
 		return false, fmt.Errorf("stale_stack names non-member #%d: %w", stale.Number, err)
 	}
 	n, run := stagingPushPosition(s.Pushes)
-	return b.endStaging(ctx, s, n, run, StagingLeaves, []StagingLeft{stagingLeft(s, m, LeftStaleStack, run, "")}, nil)
+	return b.endStaging(ctx, s, n, run, StagingLeaves, []StagingLeft{stagingLeft(s, m, LeftStaleStack, run, "", []int{})}, nil)
 }

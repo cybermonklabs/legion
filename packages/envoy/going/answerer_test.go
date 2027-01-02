@@ -224,20 +224,22 @@ type reads struct {
 	named   map[string]going.Hit
 	asked   [][]string
 	fields  map[string]string
+
+	incomplete bool
 }
 
 func (r *reads) request(words string, stream *answerStream) going.Request {
 	return going.Request{
 		Words: words,
-		Search: func(ctx context.Context, q string) ([]going.Hit, error) {
+		Search: func(ctx context.Context, q string) (going.Found, error) {
 			r.queries = append(r.queries, q)
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return going.Found{}, err
 			}
 			if r.err != nil && len(r.queries) > r.served {
-				return nil, r.err
+				return going.Found{}, r.err
 			}
-			return r.hits, nil
+			return going.Found{Hits: r.hits, Incomplete: r.incomplete}, nil
 		},
 		Bodies: func(_ context.Context, hits []going.Hit) (map[string]going.Body, error) {
 			found := make(map[string]going.Body, len(hits))
@@ -1389,8 +1391,8 @@ func TestRunFailsWhenTheStoreCannotBeRead(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if got := stream.code(t); got != contracts.GoingErrorAnswerFailed {
-		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerFailed)
+	if got := stream.code(t); got != contracts.GoingErrorSearchFailed {
+		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorSearchFailed)
 	}
 	if got := model.Calls(); got != 0 {
 		t.Errorf("model served %d calls, want none: there was nothing to show it", got)

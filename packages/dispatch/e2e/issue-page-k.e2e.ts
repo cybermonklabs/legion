@@ -20,6 +20,7 @@ import {
   getArtifact,
   getIssue,
 } from "./api";
+import { readsBlocks } from "./document-reads";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   type PlanOrderSeed,
@@ -61,6 +62,7 @@ import {
   stepLayouts,
 } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
+import { pressChord } from "./keyboard";
 import { expect, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -142,7 +144,7 @@ async function expectPlainView(page: Page, where: string): Promise<void> {
   ).toEqual([]);
 }
 
-const BLOCKS_READ = "**/api/v1/artifacts/*/blocks";
+const BLOCKS_READ = (url: URL) => readsBlocks(url);
 
 async function expectNothingBeforeTheBlocks(page: Page, path: string): Promise<void> {
   const held = Promise.withResolvers<void>();
@@ -231,8 +233,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
       })
       .toBe(question);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${planPath(seeded.key)}$`));
     const line = issuePage(page).locator('[data-plan-unreadable="plan"]');
     await expect(
@@ -262,8 +263,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
       presetToggle(page, "spec"),
       "Enter on the Spec control leaves the focus off it"
     ).toBeFocused();
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(page).toHaveURL(new RegExp(`${planPath(seeded.key)}$`));
     await expect(
       retry,
@@ -375,9 +375,11 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       `the row of ${T.third} is not named by its first line, then "${SIZED.words}"`
     ).toHaveCount(1);
 
-    expect(bar(step(T.first))?.needs, `${T.first} does not name the step it needs`).toEqual([
-      step(T.second),
-    ]);
+    const needsOf = async (task: string) =>
+      (await planChartRows(page)).find((row) => row.kind === "bar" && row.id === step(task))?.needs;
+    await expect
+      .poll(() => needsOf(T.first), { message: `${T.first} does not name the step it needs` })
+      .toEqual([step(T.second)]);
     const facts = (task: string) =>
       nodeRow(page, step(task))
         .first()
@@ -390,8 +392,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       `· ${PLAN_WORDS.needs}`,
       expect.stringMatching(new RegExp(`^Task ${T.second}\\b`)),
     ]);
-    expect(bar(step(T.third))?.needs, `${T.third} names a step it does not need`).toEqual([]);
-    expect(bar(step(T.loose))?.needs, `${T.loose} names a step the plan does not hold`).toEqual([]);
+    expect(await needsOf(T.third), `${T.third} names a step it does not need`).toEqual([]);
+    expect(await needsOf(T.loose), `${T.loose} names a step the plan does not hold`).toEqual([]);
     expect(await facts(T.loose), `${T.loose} names a task after "needs"`).toEqual([SIZED.words]);
     const servesOf = async (task: string) =>
       (await planChartRows(page)).find((row) => row.kind === "bar" && row.id === step(task))
@@ -468,12 +470,12 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
     expect(box.width, "the view's box is not 1300 px wide at 1440 px").toBeCloseTo(1300, 0);
     expect(
-      Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 22),
-      "the view's box is not 22 px under the view row at 1440 px"
+      Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 24),
+      "the view's box is not 24 px under the view row at 1440 px"
     ).toBeLessThanOrEqual(1);
-    await expect(planBody(page), "the view's box does not keep 120 px under the chart").toHaveCSS(
+    await expect(planBody(page), "the view's box does not keep 32 px under the chart").toHaveCSS(
       "margin-bottom",
-      "120px"
+      "32px"
     );
     await expectPlainView(page, "the chart");
 
@@ -497,8 +499,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       expect(chips.length, `at ${width} px the chart draws no statement chip`).toBeGreaterThan(0);
       expect(
         chips
-          .map((chip) => chip.height - 2)
-          .filter((lines) => Math.abs(lines - 18 * Math.max(1, Math.round(lines / 18))) > 0.5),
+          .map((chip) => chip.height - 4)
+          .filter((lines) => Math.abs(lines - 16 * Math.max(1, Math.round(lines / 16))) > 0.5),
         `at ${width} px a statement chip's border is taller than its lines`
       ).toEqual([]);
     }
@@ -548,9 +550,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     ).toBeLessThanOrEqual(
       (await boxOf(tree(page).locator("[data-node-row]").first(), "the first step")).y + 1
     );
-    await expect(planBody(page), "the view's box does not keep 120 px under the steps").toHaveCSS(
+    await expect(planBody(page), "the view's box does not keep 32 px under the steps").toHaveCSS(
       "margin-bottom",
-      "120px"
+      "32px"
     );
     await expectPlainView(page, "the steps");
 
@@ -563,12 +565,12 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       .toEqual(stepped);
     const phoneBox = await boxOf(planBody(page), "the view's box at 390 px");
     expect(
-      Math.abs(phoneBox.y - (await boxOf(column, "the issue's column")).y - 10),
-      "the view's box is not 10 px under the view row at 390 px"
+      Math.abs(phoneBox.y - (await boxOf(column, "the issue's column")).y - 12),
+      "the view's box is not 12 px under the view row at 390 px"
     ).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(phoneBox.width - 342),
-      "the view's box is not 342 px wide at 390 px"
+      Math.abs(phoneBox.width - 346),
+      "the view's box is not 346 px wide at 390 px"
     ).toBeLessThanOrEqual(1);
     await assertPageFits(page);
     await planView(page, "chart").click();
@@ -616,8 +618,7 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     await expectIssuePageDrawn(page);
     await expectOpeningLanded(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("p");
+    await pressChord(page, "t", "p");
     await expect(planView(page, "chart"), "t p does not open Plan on the chart").toHaveAttribute(
       "aria-pressed",
       "true"
@@ -702,27 +703,28 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     await gotoIssue(page, planPath(seeded.key));
     await expectOpeningLanded(page);
     await expect(planView(page, "chart")).toHaveAttribute("aria-pressed", "true");
+    await expect(planView(page, "steps")).toHaveAccessibleName("Tasks");
     await expect.poll(() => chartOrder(page)).toEqual(charted);
     await planView(page, "chart").focus();
     await page.keyboard.press("Tab");
-    await expect(planView(page, "steps"), 'Tab from "Chart" does not reach "Steps"').toBeFocused();
+    await expect(planView(page, "steps"), 'Tab from "Chart" does not reach "Tasks"').toBeFocused();
     await page.keyboard.press("Tab");
     await expect(
       planChart(page).locator('[data-node-row][tabindex="0"]'),
-      'Tab from "Steps" does not reach the chart'
+      'Tab from "Tasks" does not reach the chart'
     ).toBeFocused();
     expect(await focusedNodeId(page), "the chart's tab stop is not its first step").toBe(
       step(T.third)
     );
     await planView(page, "steps").focus();
     await page.keyboard.press("Enter");
-    await expect(planView(page, "steps"), 'Enter on "Steps" does not press it').toHaveAttribute(
+    await expect(planView(page, "steps"), 'Enter on "Tasks" does not press it').toHaveAttribute(
       "aria-pressed",
       "true"
     );
     await expect
       .poll(async () => idsOf(await drawnRows(page)), {
-        message: 'Enter on "Steps" does not draw the steps',
+        message: 'Enter on "Tasks" does not draw the tasks',
       })
       .toEqual(stepped);
     await planView(page, "chart").focus();
@@ -744,12 +746,12 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     await page.keyboard.press("Enter");
     await expect
       .poll(async () => idsOf(await drawnRows(page)), {
-        message: `Enter on "Steps" under #b-${T.first} does not draw the steps`,
+        message: `Enter on "Tasks" under #b-${T.first} does not draw the tasks`,
       })
       .toEqual(stepped);
     await expect(
       planView(page, "steps"),
-      `Enter on "Steps" under #b-${T.first} moves the focus off it`
+      `Enter on "Tasks" under #b-${T.first} moves the focus off it`
     ).toBeFocused();
     await planView(page, "chart").focus();
     await page.keyboard.press("Space");
@@ -1235,7 +1237,7 @@ test("a late Plan chart address after a reader act and a live focus loss keeps f
     const blocks = Promise.withResolvers<void>();
     let held = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/artifacts/${plan.artifact.id}/blocks`,
+      (url) => readsBlocks(url, plan.artifact.id),
       async (route) => {
         held += 1;
         await blocks.promise;

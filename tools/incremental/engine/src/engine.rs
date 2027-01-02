@@ -1473,8 +1473,8 @@ impl<'a> Engine<'a> {
     /// nobody can tell then whether something else is there now.
     fn is_so_still(&self, note: &Note, question: &Question) -> bool {
         let now = self.world.answer(question);
-        note.answer == Answer::Absent && now == Some(Answer::Found(REFUSED.to_owned()))
-            || now.is_some_and(|now| holds(&note.answer, &now))
+        let is_refused = matches!(&now, Some(Answer::Found(now)) if now.starts_with(REFUSED));
+        note.answer == Answer::Absent && is_refused || now.is_some_and(|now| holds(&note.answer, &now))
     }
 
     /// When this became another thing than the note of a unit says that ran, where it did and the engine answers the question itself.
@@ -3309,7 +3309,7 @@ impl<'a> Engine<'a> {
         self.find(None, &first)?;
         let mut candidates = Vec::with_capacity(units.len());
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
-        let names_a_load = self.plugin.as_deref().and_then(Plugin::reads_from).is_some();
+        let names_a_load = self.plugin.as_deref().is_some_and(Plugin::names_a_load);
         for (unit, first) in units.iter().copied().zip(first.chunks(2)) {
             if let Some(standpoint) = unit.standpoint.as_ref().filter(|_| names_a_load && unit.asker.is_some()) {
                 refuse_standpoint(&unit.unit, standpoint)?;

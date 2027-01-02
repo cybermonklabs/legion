@@ -10,42 +10,73 @@ import {
 
 import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { armHeldControl, holdHandOff, pressIsArmedOwn, type WritePress } from "./focus-place";
+import {
+  armAcceptedPress,
+  armHeldControl,
+  holdHandOff,
+  pressIsArmedOwn,
+  pressOfWrite,
+  pressWriteOut,
+  type WritePress,
+} from "./focus-place";
 
-export function armHeldClick(event: MouseEvent<HTMLElement>): void {
+function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => void): void {
   const { currentTarget, detail } = event;
   const focused = document.activeElement;
   if (detail === 0 && focused !== currentTarget && pressIsArmedOwn(focused)) return;
-  armHeldControl(currentTarget);
+  arm(currentTarget);
+}
+
+export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
+  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+    event.preventDefault();
+  }
+}
+
+export function armHeldClick(event: MouseEvent<HTMLElement>): void {
+  armClick(event, armAcceptedPress);
 }
 
 export function heldPress(
   held: boolean,
-  press: () => void
+  press: (control?: HTMLElement) => void
 ): { "aria-disabled": true | undefined; onClick: (event: MouseEvent<HTMLElement>) => void } {
   return {
     "aria-disabled": held || undefined,
     onClick: (event) => {
       if (held) return;
       armHeldClick(event);
-      press();
+      press(event.currentTarget);
     },
   };
 }
 
-export function heldOrDisabled(
-  held: boolean,
-  idle: boolean
-): {
-  "aria-disabled": true | undefined;
-  disabled: boolean;
-  onClickCapture: ((event: MouseEvent<HTMLElement>) => void) | undefined;
+export function useReadPress(reading: boolean, read: () => unknown): ReturnType<typeof heldPress> {
+  const press = useRef<WritePress>(null);
+  const left = useRef<ReturnType<typeof Promise.withResolvers<void>>>(undefined);
+  useEffect(() => (reading ? pressWriteOut(press.current) : undefined), [reading]);
+  useEffect(
+    () => () => {
+      left.current?.resolve();
+      left.current = undefined;
+    },
+    []
+  );
+  return heldPress(reading, () => {
+    press.current = pressOfWrite();
+    const own = read();
+    if (!(own instanceof Promise)) return;
+    left.current ??= Promise.withResolvers<void>();
+    const readOut = pressWriteOut(press.current);
+    void Promise.race([own, left.current.promise]).then(readOut, readOut);
+  });
+}
+
+export function refusedFor<Reason>(reason: Reason | undefined): {
+  refused: Reason | undefined;
+  tabIndex: -1 | undefined;
 } {
-  return {
-    "aria-disabled": held || undefined,
-    disabled: !held && idle,
-    onClickCapture: held || idle ? undefined : armHeldClick,
-  };
+  return { refused: reason, tabIndex: reason === undefined ? undefined : -1 };
 }
 
 export function heldChoice(
@@ -56,7 +87,7 @@ export function heldChoice(
     "aria-disabled": held || undefined,
     onChange: (event) => {
       if (held) return;
-      armHeldControl(event.currentTarget);
+      armAcceptedPress(event.currentTarget);
       change(event);
     },
   };
@@ -70,7 +101,7 @@ export function heldField(held: boolean): {
 } {
   return {
     "aria-disabled": held || undefined,
-    onClickCapture: held ? undefined : armHeldClick,
+    onClickCapture: held ? undefined : (event) => armClick(event, armHeldControl),
     onKeyDownCapture: held
       ? undefined
       : ({ currentTarget, key, nativeEvent, ctrlKey, metaKey }) => {
@@ -80,11 +111,17 @@ export function heldField(held: boolean): {
               (currentTarget instanceof HTMLInputElement || ctrlKey || metaKey)) ||
             ((key === "Enter" || key === " ") && !takesText(currentTarget))
           ) {
-            armHeldControl(currentTarget);
+            armAcceptedPress(currentTarget);
           }
         },
     readOnly: held,
   };
+}
+
+export function closedField(
+  isClosed: boolean
+): ReturnType<typeof heldField> & { tabIndex: -1 | undefined } {
+  return { ...heldField(isClosed), tabIndex: isClosed ? -1 : undefined };
 }
 
 export function useHeldThroughAnswer(pending: boolean, press?: WritePress): boolean {

@@ -1,12 +1,21 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useMemo } from "react";
 
+import { issueAsksQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
+import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
+import {
+  type ComposerAnchor,
+  type ComposerKind,
+  type ComposerOwner,
+  composerAnchorKey,
+} from "../conversation/composer-model";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -15,9 +24,11 @@ import type { AwayDraft } from "../conversation/unsent-drafts";
 import { type OfferedDraft, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import { AskCard } from "../inbox/AskCard";
 import { MarginReadTogether } from "../refs/reference-reads-together";
+import { CardPlacesHeld } from "./card-stack";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
+import type { AnsweredAsksFailure } from "./useAnsweredAsks";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import type {
   DecisionMarginItem,
@@ -28,7 +39,8 @@ import type {
 } from "./useMarginItems";
 
 export interface MarginComposer {
-  anchor: ComposerAnchor;
+  anchor?: ComposerAnchor;
+  artifact: string;
   kind: ComposerKind;
   owner: ComposerOwner;
   seq: number | undefined;
@@ -36,11 +48,12 @@ export interface MarginComposer {
 }
 
 interface CommentsTabProps {
-  actionFailure: CommentActionFailure | undefined;
+  actionFailures: ReadonlyMap<string, CommentActionFailure>;
+  answeredAsksFailure: AnsweredAsksFailure | undefined;
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
-  commentsError: boolean;
+  commentsError: Error | undefined;
   commentsFetching: boolean;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
@@ -59,8 +72,7 @@ interface CommentsTabProps {
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
-  onRetryAnsweredAsk: (() => void) | undefined;
-  onRetryComments: () => void;
+  onRetryComments: () => Promise<unknown>;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;
@@ -84,24 +96,18 @@ export function MarginComposerSlot({
   composer: MarginComposer;
   hidden: boolean;
   isClosed: boolean;
-  onClose: (composer: MarginComposer, byReader: boolean) => void;
+  onClose: (composer: MarginComposer, byReader: boolean, emptyEscape?: boolean) => void;
   onKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
   onScreen: boolean;
 }): ReactNode {
   const { anchorRefusal, composeFocus } = useMargin();
-  const artifact = composer.anchor.artifact;
+  const artifact = composer.artifact;
   const takeAutoFocus = useCallback(
     () => composeFocus?.artifact === artifact && composeFocus.take(),
     [artifact, composeFocus]
   );
-  const sendKey = useMemo(
-    () => marginComposeSendKey(composer.anchor.artifact),
-    [composer.anchor.artifact]
-  );
-  const keptKey = useMemo(
-    () => marginComposeKeptKey(composer.anchor.artifact),
-    [composer.anchor.artifact]
-  );
+  const sendKey = useMemo(() => marginComposeSendKey(artifact), [artifact]);
+  const keptKey = useMemo(() => marginComposeKeptKey(artifact), [artifact]);
   const { sending } = useSending(sendKey);
   const store = useHeldSends();
   const keptAside = useHeldSend(keptKey);
@@ -131,13 +137,17 @@ export function MarginComposerSlot({
         frame="pt-3"
         kind={composer.kind}
         mutationKey={sendKey}
-        onClose={(byReader) => onClose(composer, byReader)}
+        onClose={(byReader, emptyEscape) => onClose(composer, byReader, emptyEscape)}
         onSent={() => {}}
         owner={composer.owner}
         replyTo={null}
         stoppedAside={stoppedAside}
         takeAutoFocus={takeAutoFocus}
-        onKindChange={(kind) => onKindChange(composer.anchor.artifact, kind)}
+        onKindChange={
+          composer.anchor?.mark_id === undefined
+            ? undefined
+            : (kind) => onKindChange(artifact, kind)
+        }
       />
     </div>
   );
@@ -152,20 +162,20 @@ export function MarginKeptDrafts({
   hidden: boolean;
   onDiscard: (away: AwayDraft) => void;
 }): ReactNode {
-  const kept = drafts.filter(
-    (away): away is AwayDraft & { anchor: ComposerAnchor } => away.anchor !== undefined
-  );
-  if (kept.length === 0) return null;
+  if (drafts.length === 0) return null;
   return (
     <div className="space-y-3 pt-3" hidden={hidden}>
-      {kept.map((away) => (
+      {drafts.map((away) => (
         <DraftOffer
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
-          key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.quote}`}
-          lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
+          key={away.anchor === undefined ? "" : composerAnchorKey(away.anchor)}
           replacement={away.draft.replacement}
-        />
+        >
+          {away.anchor === undefined
+            ? "You wrote this draft on a saved version. It is kept here, and comes back in the next compose you open on this document:"
+            : `You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
+        </DraftOffer>
       ))}
     </div>
   );
@@ -184,9 +194,22 @@ export const MarginAskCard = memo(function MarginAskCard({
   section: "needs-you" | "decided";
   selected: boolean;
 }): ReactNode {
+  const client = useQueryClient();
+  const recordAnswer = useCallback(
+    (id: string) => {
+      if (!(client instanceof DispatchQueryClient)) return;
+      const key =
+        owner.kind === "issue"
+          ? issueAsksQuery(owner.key).queryKey
+          : ["artifact", owner.artifactId, "asks"];
+      client.recordAskAnswer(key, id);
+    },
+    [client, owner]
+  );
   return (
     <div
       aria-current={selected ? "true" : undefined}
+      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: the ring keeps the corner of the question's card, which keeps main's class
       className={selected ? `rounded-xl ${highlightRing}` : undefined}
       data-margin-item={ask.id}
       data-margin-section={section}
@@ -197,7 +220,9 @@ export const MarginAskCard = memo(function MarginAskCard({
           artifactSlug={artifactSlug}
           documentLink={false}
           markRead
+          onAnswered={recordAnswer}
           owner={owner.kind === "document" ? owner : undefined}
+          showHighUrgency={section === "needs-you"}
           variant="compact"
         />
       </MarginReadTogether>
@@ -206,42 +231,46 @@ export const MarginAskCard = memo(function MarginAskCard({
 });
 
 export function CommentsTab({
-  actionFailure,
+  actionFailures,
   answeredAsksPending,
   arriving,
   artifactSlug,
-  commentsError,
   commentsFetching,
   commentsPending,
-  decisions,
   expandedThreadKey,
   editingCommentId,
   savingCommentEditId,
   onEditingChange,
-  historicalAsks,
   hoveredItemId,
   hoveredMarkId,
   isClosed,
   owner,
   blockPlacements,
   markPlacements,
-  needsYou,
   onAction,
   onEdit,
   onRetryAction,
-  onRetryAnsweredAsk,
   onRetryComments,
   onSelectCard,
   onToggleResolved,
   onToggleThread,
   pendingActionIds,
-  resolvedThreads,
-  foldedAskCount,
   selectedItemId,
   showResolved,
-  threads,
   viewerLogin,
+  ...current
 }: CommentsTabProps): ReactNode {
+  const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
+  const {
+    answeredAsksFailure,
+    commentsError,
+    decisions,
+    foldedAskCount,
+    historicalAsks,
+    needsYou,
+    resolvedThreads,
+    threads,
+  } = drawn;
   const decided = commentsError
     ? []
     : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
@@ -279,25 +308,28 @@ export function CommentsTab({
         aria-busy={arriving || undefined}
         aria-label="Margin review items"
         className="space-y-3"
+        onPointerDownCapture={holdThroughPress}
       >
         {askRows}
-        {onRetryAnsweredAsk === undefined ? null : (
+        {answeredAsksFailure === undefined ? null : (
           <QueryError
+            error={answeredAsksFailure.error}
             message="Could not load this document's asks."
-            onRetry={onRetryAnsweredAsk}
+            onRetry={answeredAsksFailure.retry}
             retrying={answeredAsksPending}
           />
         )}
         {commentsError ? (
           <QueryError
+            error={commentsError}
             message="Could not load this document's comments."
             onRetry={onRetryComments}
             retrying={commentsFetching}
           />
         ) : (
-          <>
+          <CardPlacesHeld.Provider value={held}>
             <ThreadList
-              actionFailure={actionFailure}
+              actionFailures={actionFailures}
               artifactSlug={artifactSlug}
               expandedThreadKey={expandedThreadKey}
               editingCommentId={editingCommentId}
@@ -347,7 +379,7 @@ export function CommentsTab({
                 message="No comments, asks, or suggestions on this document."
               />
             ) : null}
-          </>
+          </CardPlacesHeld.Provider>
         )}
       </section>
     </div>

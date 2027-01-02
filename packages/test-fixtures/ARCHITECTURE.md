@@ -2,7 +2,7 @@
 
 `@legion/test-fixtures` is a private workspace package of the helpers the Bun tests of the other TypeScript packages share.
 `bun test` runs every file of a package in one process, so what one file leaves behind is what the next file reads; these helpers are how a test waits, makes scratch state and leaves nothing behind.
-The rules they serve are in `docs/testing/`; this package has no `AGENTS.md`.
+This package has no `AGENTS.md`.
 
 ## Parts
 
@@ -20,7 +20,8 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 ## Invariants
 
 - A test waits for a fact through the shared wait, or the fake-clock wait on Bun's fake clock, and gives it no duration.
-  Each wait ends at its row's deadline, which the command's one guard and the row-deadline preload set, so the wait's own failure, naming what it waited for, prints before Bun's timeout ends the row.
+  Each wait ends at its row's deadline, which the command's one guard and the row-deadline preload set, or at the end of the target's budget (`LEGION_DEADLINE_END`) where that comes first, so the wait's own failure, naming what it waited for, prints before Bun's timeout ends the row, and before the TERM ends the target where the end comes before it and no probe blocks the process past it (the wait runs its probe before it arms its timer).
+  Both moments are read on one clock, `/proc/uptime`, whose offset to the epoch is taken once, from `performance.now()` as the module loads (if it loads under a fake clock, at its first reading: from `performance.now()` again if real timers are back by then, else from the wall clock of a separate realm), so neither Bun's fake clock nor a later step of the wall clock moves it, except under gVisor, whose `/proc/uptime` follows the wall clock; where there is no `/proc`, they are read on `performance.now()` under real timers and on that realm's wall clock under fake ones, which a step does move.
 
 - A test that writes to PostgreSQL makes a database of its own, never using the one the environment names: that is the server's shared database, which other test binaries, files and pod roles write too.
 
@@ -45,8 +46,6 @@ The `//packages/test-fixtures/sleep-rule:policy` target checks that the allowlis
 
 - `src/wait.ts`: the one wait of the Bun tests.
 
-- `docs/testing/bun-tests.md`: the rules the scratch-state helpers serve.
-
 ## Component notes
 
-No note in `.dispatch/architecture/` at the repository root describes this package.
+- `.dispatch/architecture/test-fixtures.md` at the repository root: the Bun tests' shared helpers.

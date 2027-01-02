@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -85,7 +84,7 @@ func ghRecordReadChild(environ []string, wrapper string, repo ghrepo.Repository,
 			return leakguard.GhReadChild{}, err
 		}
 	}
-	if err := ghConfigShape(dir); err != nil {
+	if _, err := relays.configs.judged(dir); err != nil {
 		return leakguard.GhReadChild{}, err
 	}
 	gh := env["LEGION_GH_PATH"]
@@ -118,7 +117,7 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 		if err := ghUnsetRefusal(readEnv); err != nil {
 			return leakguard.GhReadChild{}, err
 		}
-		_, wrapper, err := ghRunnable(readEnv)
+		_, wrapper, err := ghRunnable(readEnv, &relays.configs)
 		if err != nil {
 			return leakguard.GhReadChild{}, err
 		}
@@ -133,29 +132,11 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 	}
 }
 
-func ghPrivateNodes(gh, dir string, environ []string, relays *ghRelays) func(context.Context, []byte) ([]byte, error) {
-	return func(ctx context.Context, payload []byte) ([]byte, error) {
-		bounded, cancel := context.WithTimeout(ctx, programbound.Of(&visibilityAnswerBound))
-		defer cancel()
-		env, err := relays.child(ghChildEnviron(environ, map[string]string{
-			"GH_CONFIG_DIR": dir, "GH_PAGER": "cat", leakguard.RunByRealGhVar: gh,
-		}), ghKindGuardRead)
-		if err != nil {
-			return nil, err
-		}
-		cmd := exec.CommandContext(bounded, gh, "api", "graphql", "--input", "-")
-		cmd.Env = env
-		cmd.Stdin = bytes.NewReader(payload)
-		procgroup.Configure(cmd)
-		return cmd.Output()
-	}
-}
-
 func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
 	c.mu.Lock()
 	c.kind = ghKindGuardRead
-	c.mu.Unlock()
 	c.command = "api"
+	c.mu.Unlock()
 	c.guardRepository(repo, childEnv)
 }
 

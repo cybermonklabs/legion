@@ -7,7 +7,9 @@ import { editAsk, getArtifactText, getIssueEvents, replyToMessageDelivery } from
 import {
   askNow,
   asTester,
+  BLOCK,
   badgeOf,
+  badgeTipOf,
   callsOf,
   editsOf,
   FIRST_LINE,
@@ -42,6 +44,8 @@ import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
+const AFTER_A_NEW_VERSION_MS = 1_100;
+
 const REWRITE_TALK = /rewrote|rewritten at|at your request|record alone|agent's answer|Escape/i;
 
 const ORIGINAL_DESCRIPTION = OPTIONS[0]?.description ?? "";
@@ -59,8 +63,8 @@ async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void
   await hand.grab();
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v1/asks/${askId}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
   await page.keyboard.press("r");
   const response = await answered;
@@ -111,7 +115,7 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   await expect(options).not.toContainText(REWRITTEN_DESCRIPTION);
   if (surface === "decision block") {
     await expect(hand.frame).toHaveAttribute("data-ask-original", "");
-    await expect(hand.card.locator("[data-ask-question]")).toContainText(QUESTION);
+    await expect(hand.frame.locator("[data-dispatch-ask-question]")).toContainText(QUESTION);
     await expect(hand.question).toBeHidden();
     const markdown = (await getArtifactText(seeded.artifactId)).markdown;
     expect(markdown).toContain(REWRITTEN);
@@ -130,10 +134,12 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   await badge.click();
   await expect(badge).toHaveText("Rewritten");
 
+  const savedOriginal =
+    surface === "decision block" ? fixtureQuestion().replaceAll("\n", " ") : original;
   const rewrite = (await askNow(seeded.askId)).rewrite;
   expect(rewrite).toMatchObject({
     by: "person",
-    original: { body: original },
+    original: { body: savedOriginal },
     state: "rewritten",
   });
   expect(rewrite?.original.options?.map((option) => option.label)).toEqual(
@@ -146,6 +152,12 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   expect(edited?.payload.previous?.question).toBe(original);
   expect(edited?.payload.rewrite).toEqual({
     agent_answer: false,
+    ...(surface === "decision block"
+      ? {
+          block_receipt: expect.objectContaining({ block_id: BLOCK }),
+          original: expect.objectContaining({ body: savedOriginal }),
+        }
+      : {}),
     asked_by: expect.objectContaining({ id: "alice", kind: "user" }),
     by: "person",
     reason: "",
@@ -301,7 +313,7 @@ test("a rewrite that breaks what a rewrite keeps leaves the ask as it was and sa
       await pressRewrite(page, hand, seeded.askId);
       const badge = badgeOf(hand.frame);
       await expect(badge, broken.name).toHaveText("Rewrite failed", { timeout: 20_000 });
-      await expect(badge, broken.name).toHaveAttribute(
+      await expect(badgeTipOf(hand.frame), broken.name).toHaveAttribute(
         "title",
         new RegExp(escapeRegExp(broken.reason))
       );
@@ -325,6 +337,7 @@ test("a rewrite that breaks what a rewrite keeps leaves the ask as it was and sa
     ]);
     let hand = await openSurface(page, "reading pane", first.seeded);
     await badgeOf(hand.frame).click();
+    await page.locator("[data-ask-rewrite-act]").click();
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     expect(
       ((await askNow(first.seeded.askId)).options ?? []).map((option) => option.id ?? "")
@@ -381,7 +394,7 @@ test("an agent's edit while the rewrite runs keeps the agent's wording, and the 
     await editAsk(seeded.askId, { question: agentsWording }, asTester);
     const badge = badgeOf(hand.frame);
     await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
-    await expect(badge).toHaveAttribute(
+    await expect(badgeTipOf(hand.frame)).toHaveAttribute(
       "title",
       /the asking agent changed the question while it was rewritten/
     );
@@ -538,6 +551,7 @@ test("an answer typed to the first rewrite is refused once the refine lands, and
     const [question] = await sideQuestions();
     const refused = answerResponse();
     await hand.card.locator("[data-ask-option]").first().check();
+    await page.waitForTimeout(AFTER_A_NEW_VERSION_MS);
     await hand.card.locator("[data-ask-action]").click();
     await firstSent.promise;
     expect(sent[0]).toMatchObject({ expected_edited_at: firstRewrite.edited_at });
@@ -555,6 +569,7 @@ test("an answer typed to the first rewrite is refused once the refine lands, and
 
     const taken = answerResponse();
     await hand.card.locator("[data-ask-option]").first().check();
+    await page.waitForTimeout(AFTER_A_NEW_VERSION_MS);
     await hand.card.locator("[data-ask-action]").click();
     const second = await taken;
     expect(second.status(), await second.text()).toBe(200);
@@ -600,7 +615,11 @@ const PIECE_MS = 400;
 function drawnFirstLine(drawn: string): string {
   return drawn.split("\n")[0] ?? "";
 }
-function questionText(hand: Hand): Promise<string> {
+async function questionText(hand: Hand): Promise<string> {
+  await expect(hand.question).toContainText(QUESTION);
+  await expect(hand.question, "the question's link shows its label").not.toContainText(
+    "dispatch://"
+  );
   return settledValue("the card's question", () => hand.question.innerText());
 }
 
@@ -715,7 +734,8 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
   try {
     const page = await alice.newPage();
     let refused = 0;
-    await page.route(`**/api/v1/asks/*/rewrites/stream`, (route) => {
+    await page.route(/\/api\/v2\/asks\/[^/]+\/rewrite(?:\?|$)/u, (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
       refused += 1;
       return route.fulfill({
         body: JSON.stringify({ code: "NOT_FOUND", error: "no route" }),
@@ -736,8 +756,38 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
   }
 });
 
+// SLOW(>=2s): a decision block's rewrite, which the stand-in holds after its code.
+test("code in the draft of a decision block's rewrite is 12 px on lines of 20 px", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  const rest = "The rest of the draft.";
+  const text = await keptRewrite(seeded.askId, (question) =>
+    question.replace(
+      QUESTION,
+      `${REWRITTEN}\n\n\`\`\`sh\nlegion status CORE\nlegion run CORE\n\`\`\`\n\n${rest}`
+    )
+  );
+  const rule = rewriteRule(text);
+  await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter: text.indexOf(rest) } }]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "decision block", seeded);
+    await pressRewrite(page, hand, seeded.askId);
+    const code = hand.frame.locator("[data-dispatch-ask-question] pre");
+    await expect(code.locator("code")).toContainText("legion run CORE", { timeout: 20_000 });
+    await expect(code.locator("code")).toHaveCSS("font-size", "12px");
+    await expect(code).toHaveCSS("line-height", "20px");
+  } finally {
+    await resetFakeModel();
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): a decision block's rewrite, written in pieces, with the document read beside it.
-test("a decision block shows the draft in its card and keeps the document's text", async ({
+test("a decision block shows the draft where its text stands and keeps the document's text", async ({
   browser,
 }) => {
   await seedProject();
@@ -748,9 +798,9 @@ test("a decision block shows the draft in its card and keeps the document's text
   try {
     const page = await alice.newPage();
     const hand = await openSurface(page, "decision block", seeded);
-    const inCard = hand.card.locator("[data-ask-question]");
+    const inPlace = hand.frame.locator("[data-dispatch-ask-question]");
     await pressRewrite(page, hand, seeded.askId);
-    await expect(inCard).toContainText(FIRST_LINE, { timeout: 20_000 });
+    await expect(inPlace).toContainText(FIRST_LINE, { timeout: 20_000 });
     await expect(hand.frame).toHaveAttribute("data-ask-original", "");
     await expect(hand.question).toBeHidden();
     expect((await getArtifactText(seeded.artifactId)).markdown).toContain(QUESTION);

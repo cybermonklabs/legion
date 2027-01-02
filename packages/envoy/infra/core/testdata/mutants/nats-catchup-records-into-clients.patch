@@ -1,0 +1,18 @@
+# nats-catchup-records-into-clients: the production session-record writes also cross into CLIENTS.
+# package: ./natslayout/
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -412,6 +412,9 @@
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {
+ 		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
++		if c.Call == kvKeys+topology.SessionRecordsBucket+".>" {
++			b.service(holder(targets[c.Target]), ClientsAccount, c.Call, catchupResponse(c))
++		}
+ 	}
+ 
+ 	if step == StepContainment {

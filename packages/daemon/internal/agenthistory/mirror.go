@@ -19,7 +19,9 @@ import (
 )
 
 const (
-	batchEntries   = 256
+	// The registry stores a batch one entry after the other, with up to three synced writes each,
+	// and answers when all are stored. The whole batch has to fit registrywrite's request timeout.
+	batchEntries   = 64
 	batchBytes     = 1 << 20
 	heartbeatEvery = time.Minute
 	notFoundRetry  = time.Minute
@@ -39,8 +41,10 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 	if !agentTokenOfRole(row.Token, row.Project, row.Issue, row.Role) {
 		return Entry{}, fmt.Sprintf("its token %s names no agent of role %s on project %s and issue %s", row.Token, row.Role, row.Project, row.Issue)
 	}
-	if row.Harness != runtime.BackendOmp && row.Harness != runtime.BackendClaude {
-		return Entry{}, fmt.Sprintf("its harness %q is neither omp nor claude", row.Harness)
+	switch row.Harness {
+	case runtime.BackendOmp, runtime.BackendClaude, runtime.BackendCodex:
+	default:
+		return Entry{}, fmt.Sprintf("its harness %q is unsupported", row.Harness)
 	}
 	return Entry{
 		SessionID: row.Session, LegionProject: row.Project, Issue: row.Issue, Role: string(row.Role), RoleToken: string(row.Token),

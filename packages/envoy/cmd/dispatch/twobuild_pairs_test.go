@@ -15,17 +15,21 @@ func newTwoBuilds(t *testing.T) *twoBuilds {
 	return newTwoBuildsOf(t, openPreviousBuild(t))
 }
 
-func newRankFirstBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openRankFirstBuild(t))
-}
-
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
 	current := twoBuildCurrentBeside(t, build)
 	b := twoBuildsOn(t, build, current, laneDatabaseAfter(t, build, current))
 	requireEarlierBuildFirst(t, b.database, build.commit)
 	return b
+}
+
+func openReleaseBeforeBuild(t *testing.T) previousBuild {
+	t.Helper()
+	build := openPreviousBuild(t)
+	if !build.earlier {
+		t.Skip("this lane uses the head as both builds; the case needs the release before")
+	}
+	return build
 }
 
 func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
@@ -59,7 +63,7 @@ func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit strin
 
 func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable {
 	t.Helper()
-	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
+	if build.earlier {
 		return currentTwoBuildExecutable(t)
 	}
 	current := unstampedTwoBuildExecutable(t, "same-source-pair")

@@ -6,24 +6,29 @@ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 _TAR = "@tar.bzl//tar/toolchain:type"
 _JQ = "@aspect_bazel_lib//lib:jq_toolchain_type"
 
-def _oci_file_impl(ctx):
+def _run_on_layout(ctx, script, out, arguments):
     tar = ctx.toolchains[_TAR]
     jq = ctx.toolchains[_JQ].jqinfo.bin
     image = ctx.attr.image[DefaultInfo]
     layout = ctx.file.image
-    if not layout.is_directory or not ctx.attr.path.startswith("/"):
-        fail("%s needs an OCI layout directory and an absolute path" % ctx.label)
-    out = ctx.actions.declare_file(ctx.label.name)
+    if not layout.is_directory:
+        fail("%s needs an OCI layout directory" % ctx.label)
     ctx.actions.run_shell(
         command = 'bash "$@"',
-        arguments = [ctx.file._read.path, tar.tarinfo.binary.path, jq.path, layout.path, ctx.attr.path, out.path],
-        inputs = depset([ctx.file._read, layout], transitive = [image.default_runfiles.files]),
+        arguments = [script.path, tar.tarinfo.binary.path, jq.path, layout.path] + arguments,
+        inputs = depset([script, layout], transitive = [image.default_runfiles.files]),
         outputs = [out],
         tools = depset([jq], transitive = [tar.default.files]),
         env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
         mnemonic = "OCIFile",
     )
     return [DefaultInfo(files = depset([out]))]
+
+def _oci_file_impl(ctx):
+    if not ctx.attr.path.startswith("/"):
+        fail("%s needs an absolute path" % ctx.label)
+    out = ctx.actions.declare_file(ctx.label.name)
+    return _run_on_layout(ctx, ctx.file._read, out, [ctx.attr.path, out.path])
 
 oci_file = rule(
     implementation = _oci_file_impl,
@@ -33,6 +38,29 @@ oci_file = rule(
         "_read": attr.label(default = "//bazel/images:oci-file.sh", allow_single_file = True),
     },
     toolchains = [_TAR, _JQ],
+)
+
+def _oci_layer_files_impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".tar")
+    return _run_on_layout(ctx, ctx.file._select, out, [out.path] + ctx.attr.paths)
+
+oci_layer_files = rule(
+    implementation = _oci_layer_files_impl,
+    attrs = {
+        "image": attr.label(
+            allow_single_file = True,
+            doc = "An OCI layout of one platform and one layer, such as a Debian base.",
+            mandatory = True,
+        ),
+        "paths": attr.string_list(
+            allow_empty = False,
+            doc = "Patterns of the entries to keep, without a leading slash. A * also matches a slash, and a directory keeps what is under it.",
+            mandatory = True,
+        ),
+        "_select": attr.label(default = "//bazel/images:oci-layer-files.sh", allow_single_file = True),
+    },
+    toolchains = [_TAR, _JQ],
+    doc = "A layer with only the named entries of an image's one layer, each with its bytes, owner and mode.",
 )
 
 def _overlay_dpkg_status_impl(ctx):

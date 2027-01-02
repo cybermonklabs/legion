@@ -7,7 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
+// SetupNATS is setupNATS for the package's external tests.
 var SetupNATS = setupNATS
+
+// GivenUpRegistry is givenUpRegistry for the package's external tests.
+var GivenUpRegistry = givenUpRegistry
+
+func withSessionTimerClock(c envoyclock.Clock) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) { o.clock = c }
+}
 
 func withSessionFakeClock(c envoyclock.Clock) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) {

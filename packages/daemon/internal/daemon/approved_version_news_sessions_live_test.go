@@ -41,7 +41,7 @@ const (
 
 var sessionsPlanOnly = flag.Bool("part-two-plan", false, "print the plan of part two's runs the pick makes, and make none of them")
 
-const sessionsDefaultModel = "claude-opus-5-5"
+const sessionsDefaultModel = "claude-opus-5-6"
 
 const sessionsThinking = "xhigh"
 
@@ -315,8 +315,8 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 		},
 		s: s, name: name, arm: arm, repo: "acme/" + strings.ToLower(cfg.Project), launchable: map[claim.Token]bool{},
 	}
-	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Approved version news sessions"}, nil)
-	r.dispatchAs(http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]any{"repo": r.repo}, nil)
+	r.dispatchAs(http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": "Approved version news sessions"}, nil)
+	r.dispatchAs(http.MethodPatch, "/api/v2/projects/"+cfg.Project, map[string]any{"default_repository": r.repo}, nil)
 	r.rt = newLocalRuntime(t, cfg.StateDir, s.legion, s.omp, s.home, s.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = cfg.DaemonURL, s.listener, []string{s.natsURL}
 	r.rt.overlays = func(claim.Token) []string { return s.overlays }

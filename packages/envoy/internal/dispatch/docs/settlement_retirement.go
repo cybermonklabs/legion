@@ -12,6 +12,7 @@ func (s *Service) retireSettlementRoom(room string) {
 	if s.stopping.Load() {
 		return
 	}
+	defer s.closeOverLimit()
 	state := s.lockExistingState(room)
 	if state == nil {
 		return
@@ -24,57 +25,81 @@ func (s *Service) retireSettlementRoom(room string) {
 	case s.srv.GetDoc(room) != warmed.doc:
 		warmed = nil
 	}
-	unused := s.unusedLocked(state)
+	closes := warmed != nil && s.unusedLocked(state) && !state.keptAtLocked(s.roomIdleClock.Now())
 	s.unlockState(room, state)
-	if warmed == nil || !unused {
+	if !closes {
 		return
 	}
+	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
+	if _, err := s.retireRoom(ctx, room, func(state *roomState, held *crdt.Doc) bool {
+		return state.warmed != nil && state.warmed.doc == held && !s.isSettleTimerArmed(state.settle) && !state.keptAtLocked(s.roomIdleClock.Now())
+	}, retireOptions{}); err != nil {
+		s.log().Warn("dispatch: retire the room a settlement loaded; it stays until its idle minute runs out", "room", room, "error", err)
+	}
+}
+
+type retireOptions struct {
+	tryGate    bool
+	leaveRows  bool
+	forRebuild bool
+	own        *liveWrite
+}
+
+func (how retireOptions) mayTakeLocked(state *roomState) bool {
+	if how.forRebuild {
+		return state.idleForRebuildLocked(how.own)
+	}
+	return state.idleLocked()
+}
+
+type retirement struct {
+	done      chan struct{}
+	leaveRows bool
+}
+
+func (s *Service) retireRoom(ctx context.Context, room string, may func(state *roomState, held *crdt.Doc) bool, how retireOptions) (retired bool, err error) {
 	var reserved *roomState
 	var retireErr error
-	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
-	err := s.srv.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		if s.retireEntered != nil {
-			s.retireEntered(room)
-		}
-		_, retireErr = s.srv.retireInstance(room, held, func() bool {
-			if reserved = s.reserveRetirement(room, held); reserved != nil && s.afterRetireReserved != nil {
-				s.afterRetireReserved(room)
-			}
+	err = s.srv.Server.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		s.serviceSeams.runRetireEntered(room)
+		var waitErr error
+		retired, retireErr = s.srv.retireInstance(ctx, room, held, how.tryGate, func() bool {
+			reserved, waitErr = s.reserveRetirement(ctx, room, held, may, how)
+			s.serviceSeams.runAfterRetireReserved(room, reserved)
 			return reserved != nil
 		})
+		retireErr = errors.Join(retireErr, waitErr)
 	})
 	if reserved != nil {
-		if s.afterRetireLeft != nil {
-			s.afterRetireLeft(room)
-		}
+		s.serviceSeams.runAfterRetireLeft(room)
 		s.endRetirement(room, reserved)
 	}
 	if err == nil || errors.Is(err, websocket.ErrNoChanges) {
 		err = retireErr
 	}
-	if err != nil {
-		s.log().Warn("dispatch: retire the room a settlement loaded; it stays until its idle minute runs out", "room", room, "error", err)
-	}
+	return retired, err
 }
 
-func (s *Service) reserveRetirement(room string, held *crdt.Doc) *roomState {
+func (s *Service) reserveRetirement(ctx context.Context, room string, held *crdt.Doc, may func(state *roomState, held *crdt.Doc) bool, how retireOptions) (*roomState, error) {
 	for {
 		state := s.lockExistingState(room)
 		if state == nil {
-			return nil
+			return nil, nil
 		}
 		if retiring := state.retiring; retiring != nil {
 			s.unlockState(room, state)
-			_ = s.awaitRetirement(context.Background(), room, retiring)
+			if err := s.awaitRetirement(ctx, room, retiring); err != nil {
+				return nil, err
+			}
 			continue
 		}
-		if state.warmed == nil || state.warmed.doc != held || !s.unusedLocked(state) {
+		if !how.mayTakeLocked(state) || !may(state, held) {
 			s.unlockState(room, state)
-			return nil
+			return nil, nil
 		}
-		state.retiring = make(chan struct{})
+		state.retiring = &retirement{done: make(chan struct{}), leaveRows: how.leaveRows}
 		s.unlockState(room, state)
-		return state
+		return state, nil
 	}
 }
 
@@ -83,19 +108,12 @@ func (s *Service) endRetirement(room string, state *roomState) {
 	retiring := state.retiring
 	state.retiring = nil
 	s.unlockState(room, state)
-	close(retiring)
+	close(retiring.done)
 }
 
-func (s *Service) awaitRetirement(ctx context.Context, room string, retiring <-chan struct{}) error {
-	if s.awaitingRetirement != nil {
-		s.awaitingRetirement(room)
-	}
-	select {
-	case <-retiring:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+func (s *Service) awaitRetirement(ctx context.Context, room string, retiring *retirement) error {
+	s.serviceSeams.runAwaitingRetirement(room)
+	return s.awaitEarlierWork(ctx, "the retirement of the document's room", retiring.done)
 }
 
 func (s *Service) takeUpSettlementRoom(_ context.Context, room string) {

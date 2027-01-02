@@ -1,10 +1,10 @@
+import { Chip, Icon } from "@legion/design/ui";
 import type { Column } from "@tanstack/react-table";
 import type { ReactElement } from "react";
 import { Link } from "react-router-dom";
 
 import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classes";
-import { Chip } from "./Chip";
-import { type ControlSize, glyphTarget } from "./control-names";
+import { CONTROL, type ControlSize, glyphTarget } from "./control-names";
 
 export interface FilterChipLink {
   readonly label: string;
@@ -27,15 +27,15 @@ export function filterChips(
     const chip = (
       <Chip
         aria-label={`Remove ${label} filter`}
+        data-control={CONTROL.chip}
         key={key ?? label}
+        label={text ?? label}
         onClick={remove}
         removable
         selected
         size={size}
         title={text ?? label}
-      >
-        {text ?? label}
-      </Chip>
+      />
     );
     if (link === undefined) return chip;
     return (
@@ -43,11 +43,11 @@ export function filterChips(
         <span className="flex min-w-0">{chip}</span>
         <Link
           aria-label={link.label}
-          className={`inline-flex shrink-0 items-center justify-center rounded px-1 outline-none focus-visible:ring-2 ${glyphTarget[size]} ${focusVisibleRing} ${linkText} ${linkHoverText}`}
+          className={`inline-flex shrink-0 items-center justify-center rounded-md px-1 outline-none focus-visible:ring-2 ${glyphTarget[size]} ${focusVisibleRing} ${linkText} ${linkHoverText}`}
           title={link.label}
           to={link.to}
         >
-          <span aria-hidden="true">↗</span>
+          <Icon name="arrow-up-right" />
         </Link>
       </span>
     );

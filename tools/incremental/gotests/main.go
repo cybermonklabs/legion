@@ -83,6 +83,7 @@ func (o options) analysis(keep string) analysis.Options {
 type plugin struct {
 	root     string
 	keep     string
+	says     string
 	patterns []string
 	options  options
 	// size is how many tests share a process, more or less, parallel how many of them run at the same time, and time how long
@@ -192,6 +193,7 @@ func run() error {
 	flag.StringVar(&p.options.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.options.race, "race", false, "build with the race detector")
 	flag.StringVar(&p.keep, "keep", ".incremental/gotests", "a directory that keeps the analysis of each package and its program")
+	flag.StringVar(&p.says, "says", "", "a file for what changed behind each process since its run, as JSON, for a program that reads it")
 	flag.IntVar(&p.size, "size", 10, "how many tests share a process, more or less")
 	flag.IntVar(&p.parallel, "parallel", 4, "how many tests of a process that call t.Parallel run at the same time")
 	flag.DurationVar(&p.time, "timeout", 10*time.Minute, "how long one process may take")
@@ -276,6 +278,12 @@ func run() error {
 		}
 		return at
 	})
+	if p.says != "" {
+		// What an earlier run said holds for nobody now.
+		if err := os.Remove(p.says); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	p.askBazel(ctx, strings.Fields(*bazelFlags), bazelRunner)
 	if *only {
 		units, err := p.list(ctx)
@@ -332,6 +340,9 @@ func run() error {
 	p.sayLeftOut()
 	if err := p.sayBehind(os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "gotests: what changed behind the kept processes is not known:", err)
+	}
+	if p.says != "" {
+		err = errors.Join(err, p.writeSaid(p.says))
 	}
 	return err
 }

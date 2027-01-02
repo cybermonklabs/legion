@@ -49,12 +49,13 @@ type ProjectRelease struct {
 func (r ProjectRelease) Runs() bool { return r.FinishedAt.IsZero() && r.EndedAt.IsZero() }
 
 type ProjectReleaseClaim struct {
-	Token   claim.Token
-	Tree    string
-	Issue   string
-	Role    claim.Role
-	Session string
-	State   supervise.ClaimState
+	Token      claim.Token
+	Tree       string
+	Issue      string
+	Role       claim.Role
+	Session    string
+	State      supervise.ClaimState
+	Generation uint64
 }
 
 func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []ProjectReleaseClaim, error) {
@@ -84,9 +85,6 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 				values ($1, $2, $3) returning `+projectReleaseColumns, project, startedAt, startedAt.Add(bound)))
 			if err != nil {
 				return fmt.Errorf("record the release: %w", err)
-			}
-			if err = finishQueuedCloseChecks(ctx, tx, project); err != nil {
-				return err
 			}
 			stop, err = projectReleaseStopSet(ctx, tx, project)
 			return err
@@ -133,14 +131,6 @@ func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (Pr
 	return release, true, nil
 }
 
-func finishQueuedCloseChecks(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'issue_bundle'
-		and lower(split_part(issue, '-', 1)) = $1`, project); err != nil {
-		return fmt.Errorf("finish the queued close checks of %s: %w", project, err)
-	}
-	return nil
-}
-
 func (s *Store) ProjectReleaseStopSet(ctx context.Context, project string) ([]ProjectReleaseClaim, error) {
 	return ReadOnly(ctx, s.pool, "read the claims the project release of "+project+" stops",
 		func(ctx context.Context, tx pgx.Tx) ([]ProjectReleaseClaim, error) {
@@ -152,7 +142,7 @@ func projectReleaseStopSet(ctx context.Context, tx pgx.Tx, project string) ([]Pr
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `select token, tree, issue, role, session, state from claims
+	rows, err := tx.Query(ctx, `select token, tree, issue, role, session, state, generation from claims
 		where project = $1 and not over and state = any($2) order by token`, project, claimStateNames(supervise.LiveStates()))
 	if err != nil {
 		return nil, fmt.Errorf("read the claims the project release of %s stops: %w", project, err)
@@ -161,9 +151,11 @@ func projectReleaseStopSet(ctx context.Context, tx pgx.Tx, project string) ([]Pr
 	var stop []ProjectReleaseClaim
 	for rows.Next() {
 		var c ProjectReleaseClaim
-		if err := rows.Scan(&c.Token, &c.Tree, &c.Issue, &c.Role, &c.Session, &c.State); err != nil {
+		var generation int64
+		if err := rows.Scan(&c.Token, &c.Tree, &c.Issue, &c.Role, &c.Session, &c.State, &generation); err != nil {
 			return nil, fmt.Errorf("read the claims the project release of %s stops: %w", project, err)
 		}
+		c.Generation = uint64(generation)
 		stop = append(stop, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -223,6 +215,28 @@ func (s *Store) EndProjectReleasesAtBoot(ctx context.Context, project string, at
 		return 0, fmt.Errorf("end the project releases of %s at the boot: %w", project, err)
 	}
 	return ended, nil
+}
+
+func (s *Store) EndedProjectReleaseIDs(ctx context.Context, project string) ([]int64, error) {
+	return ReadOnly(ctx, s.pool, "read project releases ended by boot", func(ctx context.Context, tx pgx.Tx) ([]int64, error) {
+		rows, err := tx.Query(ctx, `select id from project_releases where project = $1 and ended_by = $2 order by id desc`, project, ProjectReleaseEndedByBoot)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[int64])
+	})
+}
+
+// UnendedProjectReleaseIDs reads the project's releases that no boot has ended yet. Only a boot ends
+// a release (EndProjectReleasesAtBoot), so each of them joins EndedProjectReleaseIDs at the next boot.
+func (s *Store) UnendedProjectReleaseIDs(ctx context.Context, project string) ([]int64, error) {
+	return ReadOnly(ctx, s.pool, "read project releases no boot has ended", func(ctx context.Context, tx pgx.Tx) ([]int64, error) {
+		rows, err := tx.Query(ctx, `select id from project_releases where project = $1 and ended_at is null order by id desc`, project)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[int64])
+	})
 }
 
 func (s *Store) ReadProjectRelease(ctx context.Context, project string) (ProjectRelease, bool, error) {

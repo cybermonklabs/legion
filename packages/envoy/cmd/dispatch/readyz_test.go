@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,10 +20,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -37,7 +45,7 @@ func readReadyz(t *testing.T, baseURL string, bound time.Duration) readyzObserva
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/readyz", nil)
 	if err != nil {
-		t.Fatal(err)
+		return readyzObservation{Err: err}
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -68,16 +76,25 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 
 func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	t.Helper()
-	p.WaitForOutput(t, p.listeningLine())
-	testwait.Until(t, "readyz to report the expected prerequisites", func() (withOutput[readyzObservation], bool) {
+	p.waitForLoggedLine(t, time.Minute, p.listeningWant())
+	var last readyzObservation
+	defer func() {
+		if !last.matches(missing) {
+			t.Logf("/readyz last answered %+v; Dispatch wrote:\n%s", last, p.Output)
+		}
+	}()
+	testwait.Eventually(t, "readyz to report the expected prerequisites", func() bool {
 		select {
 		case <-p.Exited:
-			t.Fatalf("Dispatch exited while waiting for /readyz to report %v:\n%s", missing, p.Output)
+			return true
 		default:
 		}
-		got := readReadyz(t, p.url(""), 2*time.Second)
-		return readWith(got, p.Output), got.matches(missing)
+		last = readReadyz(t, p.url(""), 2*time.Second)
+		return last.matches(missing)
 	})
+	if !last.matches(missing) {
+		t.Fatalf("Dispatch exited while waiting for /readyz to report %v", missing)
+	}
 }
 
 const releaseAssetPath = "/assets/main.js"
@@ -110,7 +127,7 @@ func stepEnvironment(t *testing.T, db *store.Store) map[string]string {
 	}
 }
 
-func stepPostgresProxy(t *testing.T, env map[string]string, blocked *atomic.Bool) {
+func stepPostgresProxy(t *testing.T, env map[string]string, blocked *outage) {
 	t.Helper()
 	dsn, err := url.Parse(env["DATABASE_URL"])
 	if err != nil {
@@ -126,13 +143,13 @@ func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	var blocked atomic.Bool
+	var blocked outage
 	blocked.Store(true)
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "database")
 	requireStartingRoutes(t, p)
-	p.WaitForOutput(t, `msg="dispatch: open database; retrying"`)
+	p.awaitLoggedLine(t, logLine("dispatch: open database; retrying"))
 	blocked.Store(false)
 	waitReadyz(t, p)
 	p.waitHealthy(t)
@@ -153,19 +170,275 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"document-search-fill", "issue-sessions-fill", "dashboard-assets"} {
+	for _, pass := range []string{"moved-post-writers-copy", "workflow-step-order-fill", "workflow-task-attempt-keys-fill", "person-nodes-fill", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
 			releaseResult(t, env, 0, "", "migrate")
-			row := undoneReleasePass[pass]
+			row := releasePassFixtureFor(t, pass)
 			migrateSQL(t, db, row.change)
 			p := stepProcess(t, db, env)
 			waitReadyz(t, p, row.missing)
 			requireStartingRoutes(t, p)
 			releaseResult(t, env, 0, "", "migrate")
 			waitReadyz(t, p)
+			if pass == readiness.PassDashboardAssets {
+				const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+				body, err := p.tryCallWithin(testwait.Context(t), http.MethodGet, "/assets/unpublished.js", "", http.StatusNotFound)
+				if err != nil || string(body) != notFound {
+					t.Errorf("an asset no build published answers %q, %v, want %q", body, err, notFound)
+				}
+			}
 		})
+	}
+}
+
+func TestAStepOnServerListsWhatTheReleasePassFilledForAPerson(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, migrateProject+`
+		insert into comments (id, issue_key, author, body) values ('00000000-0000-4000-8000-000000000002', 'REL-1', '{"kind":"user","id":"operator@example.com"}', 'A remark');
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('person', 'operator@example.com', 'person', 'project', 'live', '{}', now(), '{"kind":"user","id":"operator@example.com"}', 0),
+			('comment', '00000000-0000-4000-8000-000000000002', 'comment', 'project', 'live', '{}', now(), '{"kind":"user","id":"operator@example.com"}', 0)
+		on conflict (kind, id) do nothing;
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('comment', '00000000-0000-4000-8000-000000000002', 'authored_by', 'person', 'operator@example.com', now(), '{"kind":"user","id":"operator@example.com"}', 0, true);
+		set constraints all immediate;
+		delete from person_nodes;
+		delete from person_node_hours;
+		delete from release_pass_receipts where pass = 'person-nodes-fill';`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "pass person-nodes-fill")
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	answer := p.send(t, http.MethodGet, "/api/v1/people/operator@example.com/nodes", "", asUser("operator@example.com"))
+	var listed struct {
+		Total int
+		Rows  []struct {
+			ID string `json:"id"`
+		}
+	}
+	if err := json.Unmarshal(answer.body, &listed); err != nil {
+		t.Fatalf("decode the person's list %d %s: %v", answer.status, answer.body, err)
+	}
+	if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].ID != "00000000-0000-4000-8000-000000000002" {
+		t.Errorf("the person's list after migrate is %d %s, want the one comment stored before the triggers", answer.status, answer.body)
+	}
+
+	migrateSQL(t, db, `
+		delete from person_nodes;
+		delete from person_node_hours;
+		update release_pass_receipts set build = 'the-release-before' where pass = 'person-nodes-fill';`)
+	releaseResult(t, env, 0, "", "migrate")
+	if receipts := migrateRead[int](t, db, `select count(*) from release_pass_receipts where pass = 'person-nodes-fill'`); receipts != 2 {
+		t.Errorf("migrate left %d receipts of person-nodes-fill, want the earlier release's and its own", receipts)
+	}
+	if written := migrateRead[int](t, db, `select count(*) from person_nodes`); written != 0 {
+		t.Errorf("migrate wrote %d rows of person_nodes after an earlier release had filled the table, want none: the triggers alone write it from then on", written)
+	}
+}
+
+const (
+	attemptKeyCutoverRows = 258
+	attemptKeyCutoverGate = 729012
+)
+
+func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	env["DISPATCH_SIGNING_KEY"] = "attempt-key-cutover-fixture-signing-key"
+	releaseResult(t, env, 0, "", "migrate")
+	seedAttemptKeyCutover(t, db)
+	migrateSQL(t, db, fmt.Sprintf(`
+		create function hold_attempt_key_cutover() returns trigger language plpgsql as $$
+		begin
+			perform set_config('lock_timeout', '0', true);
+			perform pg_advisory_xact_lock(%d::bigint);
+			return null;
+		end $$;
+		create trigger hold_attempt_key_cutover after insert on workflow_task_attempt_keys
+			for each row when (new.id = '%s') execute function hold_attempt_key_cutover()`,
+		attemptKeyCutoverGate, attemptKeyCutoverID(257)))
+	ctx := testwait.Context(t)
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(attemptKeyCutoverGate)); err != nil {
+		t.Fatal(err)
+	}
+
+	on := stepProcess(t, db, env)
+	const missing = "pass workflow-task-attempt-keys-fill"
+	on.awaitLoggedLine(t, on.listeningWant())
+	testwait.Eventually(t, "/readyz to name the owed attempt key fill", func() bool {
+		got := readReadyz(t, on.url(""), 2*time.Second)
+		if got.matches(nil) {
+			t.Fatal("step-on reported ready before migrate ran the attempt key fill")
+		}
+		return got.matches([]string{missing})
+	})
+	runner := startReleaseCommand(t, env, "migrate")
+	const insert = "%insert into public.workflow_task_attempt_keys%"
+	waitForReleaseLock(t, db, "advisory", insert, 1, runner)
+	firstBatch := func() {
+		t.Helper()
+		if !migrateRead[bool](t, db, `select not done and after_issue_key = 'REL-1' and after_id = $1::text::uuid
+			and ceiling_issue_key = 'REL-1' and ceiling_id = $2::text::uuid
+			and (select count(*) from workflow_task_attempt_keys) = 256
+			from workflow_task_attempt_keys_fill where singleton`, attemptKeyCutoverID(256), attemptKeyCutoverID(attemptKeyCutoverRows)) {
+			t.Fatal("only the first 256 keys and their cursor must be committed while the later batch is held")
+		}
+	}
+	firstBatch()
+	requireAttemptKeyListsStarting(t, on)
+	waitReadyz(t, on, missing)
+
+	fillPID := migrateRead[int32](t, db, `select pid from pg_stat_activity where datname = current_database()
+		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, storetest.ConnOf(holder).PgConn().PID())
+	if err := runner.Cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	releaseProcessExit(t, runner, -1)
+	if !migrateRead[bool](t, db, `select not exists (select from pg_stat_activity where pid = $1
+		and datname = current_database() and $2::integer = any(pg_blocking_pids(pid)))
+		or pg_terminate_backend($1, 5000)`, fillPID, storetest.ConnOf(holder).PgConn().PID()) {
+		t.Fatal("the stopped migrate process still holds its uncommitted batch")
+	}
+	firstBatch()
+	migrateSQL(t, db, fmt.Sprintf(`
+		create function refuse_attempt_key_replay() returns trigger language plpgsql as $$
+		begin
+			raise exception 'resumed fill replayed a committed attempt key';
+		end $$;
+		create trigger refuse_attempt_key_replay before insert on workflow_task_attempt_keys
+			for each row when (new.id <= '%s') execute function refuse_attempt_key_replay()`, attemptKeyCutoverID(256)))
+
+	offEnv := maps.Clone(env)
+	offEnv["DISPATCH_MIGRATE_STEP"] = "off"
+	off := stepProcess(t, db, offEnv)
+	testwait.Eventually(t, "step-off to resume at the held attempt key batch", func() bool {
+		if off.listening() {
+			t.Fatalf("step-off listened before completing the attempt key fill:\n%s", off.Output)
+		}
+		select {
+		case <-off.Exited:
+			t.Fatalf("step-off exited before resuming the attempt key fill:\n%s", off.Output)
+		default:
+		}
+		return migrateRead[bool](t, db, `select exists (select from pg_stat_activity where datname = current_database()
+			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, storetest.ConnOf(holder).PgConn().PID())
+	})
+	firstBatch()
+	if got := readReadyz(t, off.url(""), 250*time.Millisecond); got.Err == nil || off.listening() {
+		t.Fatalf("step-off served before the attempt key fill committed: %+v\n%s", got, off.Output)
+	}
+	requireAttemptKeyListsStarting(t, on)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitReadyz(t, off)
+	waitReadyz(t, on)
+	requireAttemptKeyListsReady(t, on)
+	requireAttemptKeyListsReady(t, off)
+}
+
+func attemptKeyCutoverID(n int) string {
+	return fmt.Sprintf("00000000-0000-4000-8000-%012d", n)
+}
+
+func seedAttemptKeyCutover(t *testing.T, db *store.Store) {
+	t.Helper()
+	migrateSQL(t, db, migrateProject)
+	const planID = "00000000-0000-4000-9000-000000000001"
+	ctx := testwait.Context(t)
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		_, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+			ID: planID, Issue: "REL-1", Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
+			Tasks: []workflowstore.PlanTask{{ID: "work", Role: "implementer"}},
+		}, model.Actor{Kind: "session", ID: "legacy-writer", Proven: true}, time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+		return err
+	}); err != nil {
+		t.Fatalf("seed the attempt issue's plan: %v", err)
+	}
+	migrateSQL(t, db, `insert into workflow_task_slots (issue_key, task_key, task_id)
+		values ('REL-1', 'default/work', 'work') on conflict (issue_key, task_key) do nothing`)
+	migrateSQL(t, db, `
+		with copies as (
+			select n, ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid as id
+			from generate_series(1, $2::int) n
+		), attempts as (
+			insert into workflow_task_attempts
+				(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+			select 'REL-1', id, 'default/work', 'work', gen_random_uuid(), 'REL', $1, 0,
+			       '{"id":"work","role":"implementer","type":"implementer"}'::jsonb,
+			       '2026-01-02 UTC'::timestamptz + ($2::int - n) * interval '1 second'
+			from copies returning id
+		)
+		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		select 'REL-1', a.id, 1, 'work', 'step', 1, c.n, 'worker-' || c.n, gen_random_uuid()
+		from attempts a join copies c on c.id = a.id`, planID, attemptKeyCutoverRows)
+	migrateSQL(t, db, `truncate workflow_task_attempt_keys, workflow_task_attempt_keys_fill;
+		insert into workflow_task_attempt_keys_fill default values`)
+}
+
+var attemptKeyListPaths = [...]string{
+	"/api/v2/issues?key=REL-1&include=steps",
+	"/api/v2/projects/REL/issues?key=REL-1&include=steps",
+}
+
+func requireAttemptKeyListsStarting(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	for _, path := range attemptKeyListPaths {
+		answer := p.send(t, http.MethodGet, path, "", asUser("operator@example.com"))
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(answer.body, &body); err != nil || answer.status != http.StatusServiceUnavailable ||
+			string(body["code"]) != `"NOT_READY"` || body["items"] != nil || body["steps"] != nil ||
+			body["step_count"] != nil || body["total"] != nil || body["limit"] != nil || body["offset"] != nil {
+			t.Fatalf("%s during attempt key fill = %s, want 503 NOT_READY without a page: %v", path, answer, err)
+		}
+	}
+}
+
+func requireAttemptKeyListsReady(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	login := asUser("operator@example.com")
+	dedicated := p.send(t, http.MethodGet, "/api/v2/issues/REL-1/steps?limit=200", "", login)
+	var steps struct {
+		Items []json.RawMessage `json:"items"`
+		Total int               `json:"total"`
+	}
+	if err := json.Unmarshal(dedicated.body, &steps); err != nil ||
+		dedicated.status != http.StatusOK || steps.Total != attemptKeyCutoverRows || len(steps.Items) != 200 {
+		t.Fatalf("dedicated steps after fill = %s, want 200 of %d records: %v", dedicated, attemptKeyCutoverRows, err)
+	}
+	for i, item := range steps.Items {
+		var step struct{ ID string }
+		want := attemptKeyCutoverID(attemptKeyCutoverRows - i)
+		if err := json.Unmarshal(item, &step); err != nil || step.ID != want {
+			t.Fatalf("dedicated step at %d = %s, want %s: %v", i, item, want, err)
+		}
+	}
+	for _, path := range attemptKeyListPaths {
+		answer := p.send(t, http.MethodGet, path, "", login)
+		var page struct {
+			Items []struct {
+				Key       string
+				Steps     []json.RawMessage
+				StepCount int `json:"step_count"`
+			}
+		}
+		if err := json.Unmarshal(answer.body, &page); err != nil || answer.status != http.StatusOK ||
+			len(page.Items) != 1 || page.Items[0].Key != "REL-1" || page.Items[0].StepCount != steps.Total ||
+			!slices.EqualFunc(page.Items[0].Steps, steps.Items, func(a, b json.RawMessage) bool { return string(a) == string(b) }) {
+			t.Fatalf("%s after fill = %s, want REL-1 with the dedicated ordered prefix and total %d: %v", path, answer, steps.Total, err)
+		}
 	}
 }
 
@@ -177,7 +450,7 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	missing := []string{removeMiddleMigration(t, db)}
 	for _, pass := range releasePasses {
-		row := undoneReleasePass[pass.Name]
+		row := releasePassFixtureFor(t, pass.Name)
 		migrateSQL(t, db, row.change)
 		missing = append(missing, row.missing)
 	}
@@ -186,11 +459,12 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	requireStartingRoutes(t, p)
 }
 
+var refreshTokensRetiredLine = logLine("dispatch: retired the refresh tokens stored in plain text")
+
 //nolint:paralleltest // requireReadyz must read /readyz within one second.
 func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	seedLegacyBootReviews(t, db, 1)
 	releaseResult(t, env, 0, "", "migrate")
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
@@ -198,16 +472,12 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	requireStartingRoutes(t, p)
 	releaseWaitSnapshot(t, env, 0, "")
 	requireReadyz(t, p.url(""), time.Second, "registry")
-	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
-		t.Fatal("the review hash was filled before registration")
+	if p.loggedLine(refreshTokensRetiredLine) {
+		t.Fatal("a boot repair ran before registration")
 	}
 	unlock()
 	waitReadyz(t, p)
-	testwait.Eventually(t, "the boot repair to hash the review after the gate opens", func() bool {
-		return migrateRead[bool](t, db, `
-			select coalesce(content_sha256 = artifact_version_text_sha256(artifact_id, version)
-				and content_sha256_source = 'backfill', false) from artifact_reviews`)
-	})
+	p.awaitLoggedLine(t, refreshTokensRetiredLine)
 }
 
 func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
@@ -216,7 +486,7 @@ func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	unlock := holdServingRegistry(t, db)
-	var blocked atomic.Bool
+	var blocked outage
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
@@ -249,7 +519,7 @@ func TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseI
 	waitReadyz(t, p)
 }
 
-//nolint:paralleltest // it samples /readyz through three real readiness poll periods (readinessPollPeriod), each read held to requireReadyz's one second; load could break that bound or hide an incorrect registry-only answer between reads.
+//nolint:paralleltest // each of its reads of /readyz is held to requireReadyz's one second, a wall-clock bound the parallel tests' load could break.
 func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers(t *testing.T) {
 	db := storetest.Open(t)
 	env := map[string]string{
@@ -264,7 +534,8 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	}
 	upstream := dsn.Host
 	link := &postgresLink{open: map[net.Conn]struct{}{}}
-	var blocked atomic.Bool
+	var blocked outage
+	var healthDials atomic.Int64
 	release := make(chan struct{})
 	var once sync.Once
 	restore := func() {
@@ -275,31 +546,39 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	defer restore()
 	dsn.Host = listenPostgresProxy(t, func(client net.Conn) {
 		defer func() { _ = client.Close() }()
-		if blocked.Load() {
-			select {
-			case <-release:
-			case <-t.Context().Done():
-				return
-			}
+		if !blocked.Load() {
+			link.serve(client, upstream)
+			return
 		}
-		link.serve(client, upstream)
+		first := readPostgresFirstMessage(client)
+		switch slowPostgresFirstMessage(first) {
+		case postgresDelay:
+			healthDials.Add(1)
+		case postgresRejectSSL, postgresInvalid:
+			return
+		}
+		select {
+		case <-release:
+		case <-t.Context().Done():
+			return
+		}
+		link.serve(client, upstream, first...)
 	})
-	query := dsn.Query()
-	query.Del("connect_timeout")
-	dsn.RawQuery = query.Encode()
-	env["DATABASE_URL"] = dsn.String()
+	env["DATABASE_URL"] = releaseDSN(t, dsn.String(), "connect_timeout", fmt.Sprint(readinessPollTimeout.Seconds()))
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
 
 	blocked.Store(true)
 	link.cut()
-	p.awaitLog(t, `msg="dispatch: database connection failed during registration; retrying"`)
+	p.awaitLoggedLine(t, logLine("dispatch: database connection failed during registration; retrying"))
 	waitReadyz(t, p, "registry", "database")
-	for end := time.Now().Add(3 * readinessPollPeriod); time.Now().Before(end); {
+	dialled := healthDials.Load()
+	testwait.Until(t, "three more dials for the health pool's one connection, each held until it times out: the registration sleeps between two of its own, so one is a readiness poll's, and it has ended", func() (int64, bool) {
 		requireReadyz(t, p.url(""), time.Second, "registry", "database")
-		testwait.Span(t, testwait.Poll, "the readiness poll runs in the server process, which neither the test's state nor synctest.Wait reaches, and a poll that leaves the diagnostic shows no effect to wait on, so a span between reads holds that it stays")
-	}
+		dials := healthDials.Load() - dialled
+		return dials, dials >= 3
+	})
 	requireStartingRoutes(t, p)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Fatalf("%d processes registered during the outage, want 0", n)
@@ -335,7 +614,7 @@ func cuttablePostgres(t *testing.T, env map[string]string) *postgresLink {
 	return link
 }
 
-func (l *postgresLink) serve(client net.Conn, upstream string) {
+func (l *postgresLink) serve(client net.Conn, upstream string, read ...byte) {
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		_ = client.Close()
@@ -347,7 +626,10 @@ func (l *postgresLink) serve(client net.Conn, upstream string) {
 		return
 	}
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(server, client); done <- struct{}{} }()
+	go func() {
+		_, _ = io.Copy(server, io.MultiReader(bytes.NewReader(read), client))
+		done <- struct{}{}
+	}()
 	go func() { _, _ = io.Copy(client, server); done <- struct{}{} }()
 	<-done
 	l.drop(client, server)
@@ -414,8 +696,8 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	seedLegacyBootReviews(t, db, 1)
-	migrateSQL(t, db, `update search_items_fill set done = false, completed_at = null`)
+	seedReleaseFill(t, db, 1)
+	migrateSQL(t, db, `update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`)
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
@@ -435,11 +717,11 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Fatalf("%d processes registered without their build's assets", n)
 	}
-	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
-		t.Error("the review repair ran while the assets were absent")
+	if p.loggedLine(refreshTokensRetiredLine) {
+		t.Error("a boot repair ran while the assets were absent")
 	}
-	if migrateRead[bool](t, db, `select done from search_items_fill`) {
-		t.Error("the search items fill ran while the assets were absent")
+	if migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) {
+		t.Error("the BM25 counts fill ran while the assets were absent")
 	}
 
 	releaseResult(t, env, 0, "", "migrate")
@@ -448,9 +730,8 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 1 {
 		t.Errorf("registered processes after publish = %d, want 1", n)
 	}
-	testwait.Eventually(t, "the repairs and search items fill to run after registration", func() bool {
-		return migrateRead[bool](t, db, `select (select done from search_items_fill)
-			and exists (select from artifact_reviews where content_sha256_source = 'backfill')`)
+	testwait.Eventually(t, "the repairs and the BM25 counts fill to run after registration", func() bool {
+		return migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) && p.loggedLine(refreshTokensRetiredLine)
 	})
 }
 
@@ -576,16 +857,77 @@ func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
+}
+
+//nolint:paralleltest // the prerequisite read must end inside /readyz's one-second bound (readyzTimeout) after a lock it waits for is released: a wall-clock bound load could break.
+func TestAProbeWhoseClientLeavesKeepsThePrerequisiteReadsConnection(t *testing.T) {
+	ctx := context.Background()
+	watch := storetest.Open(t)
+	config := watch.Pool.Config().Copy()
+	config.MaxConns = 1
+	shared, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a one-connection shared pool: %v", err)
+	}
+	database := &store.Store{Pool: store.NewPool(shared)}
+	t.Cleanup(database.Pool.Close)
+	backend := func() (pid uint32) {
+		t.Helper()
+		if err := shared.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatalf("read the shared pool's backend: %v", err)
+		}
+		return pid
+	}
+	read, dialed := backend(), shared.Stat().NewConnsCount()
+
+	held, err := watch.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the lock: %v", err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	if _, err := held.Exec(ctx, `lock table schema_migrations in access exclusive mode`); err != nil {
+		t.Fatalf("hold the table the prerequisite read waits for: %v", err)
+	}
+	probe, leave := context.WithCancel(ctx)
+	defer leave()
+	answer := httptest.NewRecorder()
+	answered := make(chan struct{}, 1)
+	go func() {
+		readyzHandler(database, &readiness.Build{}, nil, nil)(answer, httptest.NewRequestWithContext(probe, http.MethodGet, "/readyz", nil))
+		answered <- struct{}{}
+	}()
+	testwait.UntilBeforeAnswer(t, "the prerequisite read waits for the held table", "the probe", answered, func() (bool, bool) {
+		var waiting bool
+		if err := watch.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, read).Scan(&waiting); err != nil {
+			t.Fatalf("read the prerequisite read's locks: %v", err)
+		}
+		return waiting, waiting
+	})
+	leave()
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("release the held table: %v", err)
+	}
+	testwait.Receive(t, "the probe's answer", answered)
+
+	if after := backend(); after != read {
+		t.Errorf("the shared pool's next statement ran on backend %d, want %d, the one the probe read on", after, read)
+	}
+	if after := shared.Stat().NewConnsCount(); after != dialed {
+		t.Errorf("the shared pool dialed %d connections after the client left, want none", after-dialed)
+	}
+	if strings.Contains(answer.Body.String(), `"database"`) {
+		t.Errorf("the probe answered %s, want the prerequisites it read: its read ended with the client's connection", answer.Body.String())
+	}
 }
 
 //nolint:paralleltest // the held probe must end at /readyz's one-second health bound (readyzTimeout) inside requireReadyz's two seconds, and the next probe must answer within one second while the first probe's connection is still held: wall-clock bounds load could break.
 func TestReadyzRecoversOnTheNextProbeWhileTheTimedOutConnectionIsHeld(t *testing.T) {
 	gate := storetest.NewStatementGate()
 	database, link := storetest.LinkedStore(t, storetest.Open(t), gate)
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
 
@@ -615,14 +957,14 @@ func TestAReadyServerTurnsNotReadyWhileTheDatabaseIsUnreachable(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	var blocked atomic.Bool
+	var blocked outage
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	checkReadyzDatabaseLoss(t, p, &blocked)
 }
 
-func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *atomic.Bool) {
+func checkReadyzDatabaseLoss(t *testing.T, p *dispatchProcess, blocked *outage) {
 	t.Helper()
 	blocked.Store(true)
 	requireReadyz(t, p.url(""), 1200*time.Millisecond, "database")
@@ -639,34 +981,37 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
 }
 
-//nolint:paralleltest // it orders its scan-counter reads behind ten-second sleeps for Postgres's idle statistics flush (waitForPostgresStats), waits out three readiness poll periods in six seconds, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could delay a flush past its read or break that bound.
+//nolint:paralleltest // it holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could break that bound.
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
-	var blocked atomic.Bool
+	nameServerConnections(t, env)
+	var blocked outage
 	stepPostgresProxy(t, env, &blocked)
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
+	env["DISPATCH_PPROF_PORT"] = "0"
+	p := stepProcessThatPolledUntilReady(t, db, env)
 
-	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "issue_sessions_fill", "dashboard_build_assets"}
+	tables := []string{"release_pass_receipts", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
 		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, tables)
 	}
-	waitForPostgresStats(t)
+	endServerConnectionsToReportStats(t, db)
 	before := readScans()
 	for _, table := range tables {
 		if before[table] == 0 {
 			t.Fatalf("%s: no scans recorded for prerequisite read", table)
 		}
 	}
+	awaitNoReleaseWork(t, p)
+	waitReadyz(t, p)
 	for range 20 {
 		requireReadyz(t, p.url(""), time.Second)
 	}
-	testwait.Receive(t, "three readiness poll periods to elapse", time.After(6*time.Second))
 	checkReadyzDatabaseLoss(t, p, &blocked)
-	waitForPostgresStats(t)
+	awaitNoReleaseWork(t, p)
+	stopToReportStats(t, db, p)
 	after := readScans()
 	t.Logf("Postgres release prerequisite scans: before %v; after %v", before, after)
 	assertTableStatsUnchanged(t, before, after)

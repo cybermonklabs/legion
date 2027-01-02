@@ -11,11 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -35,12 +39,15 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
@@ -112,7 +119,15 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	if got := strings.TrimSpace(string(pinned)); got != tool.version {
 		return "", fmt.Errorf("%s/go.mod pins %s %s, and this test runs %s", tool.module, tool.path, got, tool.version)
 	}
-	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", path, tool.pkg)
+	args := []string{"-C", module, "build", "-o", path}
+	if tool.path == natsServerTool.path {
+		stamp, err := testgo.Output(exec.CommandContext(ctx, "bash", filepath.Join(module, "scripts", "nats-server-stamp.sh")))
+		if err != nil {
+			return "", fmt.Errorf("the flags of nats-server's stamp: %v", err)
+		}
+		args = append(args, strings.Split(strings.TrimSpace(string(stamp)), "\n")...)
+	}
+	build := exec.CommandContext(ctx, "go", append(args, tool.pkg)...)
 	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
 	if _, err := testgo.Output(build); err != nil {
 		return "", fmt.Errorf("go build %s in %s: %v", tool.pkg, tool.module, err)
@@ -140,9 +155,10 @@ func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 	args.DiskSizeGb = pulumi.IntRef(12)
 	args.MaxFileStoreGb = pulumi.IntRef(8)
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
+	args.NatsComputeClassName = pulumi.StringRef("example-class")
 	args.Users = []gcp.NATSUserArgs{
 		{Name: "live-operator", NKey: keys.operatorKey, Permissions: &gcp.PermissionsArgs{
-			Publish:   nats.RulesArgs{Allow: []string{">"}},
+			Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
 			Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 		}},
 		{Name: "live-host", NKey: keys.hostKey, MachineID: pulumi.StringRef("live-host")},
@@ -165,6 +181,8 @@ type clusteredHubRender struct {
 	release, namespace string
 	manifests          []map[string]any
 	natsConf, authConf string
+	recoveryConf       string
+	configMap          string
 }
 
 var (
@@ -209,8 +227,19 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 		keys: keys, settings: settings, archive: archive, release: release, namespace: namespace,
 		manifests: helmTemplate(t, archive, release, namespace, chartValues(t, m)),
 	}
-	data := r.one(t, "ConfigMap", release+"-config")["data"].(map[string]any)
-	r.natsConf, r.authConf = data["nats.conf"].(string), data[clusteredHubAuthConfKey].(string)
+	r.configMap = release + "-config"
+	r.natsConf = dig(t, r.one(t, "ConfigMap", r.configMap), "data", "nats.conf").(string)
+	for _, made := range m.Registrations() {
+		if made.Type == configMapType && made.Name == release+"-file" {
+			file := inputsOf(made)
+			r.manifests, r.configMap = append(r.manifests, file), dig(t, file, "metadata", "name").(string)
+			r.recoveryConf = dig(t, r.pod(t), "metadata", "annotations", "envoy-infra.sjawhar.dev/recovery-conf").(string)
+		}
+	}
+	if r.recoveryConf == "" {
+		r.recoveryConf = dig(t, r.one(t, "ConfigMap", r.configMap), "data", "recovery.conf").(string)
+	}
+	r.authConf = dig(t, r.one(t, "ConfigMap", r.configMap), "data", clusteredHubAuthConfKey).(string)
 	t.Logf("helm %s rendered release %s in namespace %s from %s (sha256 %s) with the values of the hub's chart registration: %d manifests",
 		helmTool.version, release, namespace, archive, clusteredHubChartSHA256, len(r.manifests))
 	return r
@@ -274,9 +303,14 @@ func (r *clusteredHubRender) one(t *testing.T, kind, name string) map[string]any
 	return found[0]
 }
 
+func (r *clusteredHubRender) pod(t *testing.T) map[string]any {
+	t.Helper()
+	return dig(t, r.one(t, "StatefulSet", r.release), "spec", "template").(map[string]any)
+}
+
 func (r *clusteredHubRender) container(t *testing.T, name string) map[string]any {
 	t.Helper()
-	return podContainer(t, dig(t, r.one(t, "StatefulSet", r.release), "spec", "template").(map[string]any), name)
+	return podContainer(t, r.pod(t), name)
 }
 
 func stringMap(t *testing.T, v any) map[string]string {
@@ -299,6 +333,80 @@ func stringList(t *testing.T, v any) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// hubfile finds the hub's file only by the volume's name, one for each form of the file. So the servers
+// must run what that volume holds, and a chart that mounts it in another form would make each read refuse
+// every hub. The test's server names each object's namespace, as the API server does and the chart does not.
+func TestTheHubsFileIsTheOneThatTheChartMounts(t *testing.T) {
+	t.Parallel()
+	accounts := accountLayoutArgs()
+	accounts.AccountLayout = string(natslayout.StepFirstHold)
+	accounts.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: "nats-websocket-tls"}
+	for _, row := range []struct {
+		name   string
+		volume string
+		render func(t *testing.T) *clusteredHubRender
+	}{
+		{"without accounts", "config", renderClusteredHub},
+		{"with accounts", hubfile.OwnVolume, func(t *testing.T) *clusteredHubRender { return renderClusteredHubArgs(t, liveHubKeys{}, accounts) }},
+	} {
+		t.Run(row.name, func(t *testing.T) { requireTheChartMountsTheHubsFile(t, row.render(t), row.volume) })
+	}
+}
+
+func requireTheChartMountsTheHubsFile(t *testing.T, r *clusteredHubRender, volume string) {
+	t.Helper()
+	server := r.container(t, "nats")
+	args := stringList(t, server["args"])
+	at := slices.Index(args, "--config")
+	require.True(t, at >= 0 && at+1 < len(args), "the server is given its file by --config: %q", args)
+	first := podInitContainer(t, r.pod(t), "recovery-switch")
+	written := map[string]any{"name": "pid", "mountPath": path.Dir(args[at+1])}
+	require.Contains(t, server["volumeMounts"], written, "the server starts with the file that the pod's first container writes")
+	require.Contains(t, first["volumeMounts"], written)
+	mounted := map[string]any{"name": volume, "mountPath": "/etc/nats-config"}
+	require.Contains(t, server["volumeMounts"], mounted, "the server's file is in the volume that hubfile reads")
+	require.Contains(t, first["volumeMounts"], mounted)
+	reloader := r.container(t, "reloader")
+	require.Contains(t, reloader["volumeMounts"], mounted, "the reloader watches the server's file")
+	watched := stringList(t, reloader["args"])
+	for i, arg := range watched[:len(watched)-1] {
+		if arg != "-config" {
+			continue
+		}
+		require.True(t, slices.ContainsFunc(reloader["volumeMounts"].([]any), func(mount any) bool {
+			within := strings.HasPrefix(watched[i+1], mount.(map[string]any)["mountPath"].(string)+"/")
+			return within && slices.ContainsFunc(server["volumeMounts"].([]any), func(servers any) bool { return reflect.DeepEqual(mount, servers) })
+		}), "the reloader has %s in the volume and at the path that the server has", watched[i+1])
+	}
+	served := func(kind, name string) map[string]any {
+		object := maps.Clone(r.one(t, kind, name))
+		metadata := maps.Clone(object["metadata"].(map[string]any))
+		metadata["namespace"] = r.namespace
+		object["metadata"] = metadata
+		return object
+	}
+	objects := map[string]map[string]any{
+		"/apis/apps/v1/namespaces/" + r.namespace + "/statefulsets/" + r.release: served("StatefulSet", r.release),
+		"/api/v1/namespaces/" + r.namespace + "/configmaps/" + r.configMap:       served("ConfigMap", r.configMap),
+	}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		object, held := objects[request.URL.Path]
+		if !held {
+			http.NotFound(w, request)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(object)
+	}))
+	t.Cleanup(api.Close)
+	client, err := kubeclient.Open(fmt.Sprintf(`{"apiVersion": "v1", "kind": "Config", "current-context": "hub", "contexts": [{"name": "hub", "context": {"cluster": "hub", "user": "hub"}}],
+		"clusters": [{"name": "hub", "cluster": {"server": %q}}], "users": [{"name": "hub", "user": {"token": "example-token"}}]}`, api.URL))
+	require.NoError(t, err)
+	file, err := hubfile.Now(testwait.Context(t), client, r.namespace, r.release)
+	require.NoError(t, err)
+	require.Equal(t, hubfile.File{ConfigMap: r.configMap, AuthConf: r.authConf, NatsConf: r.natsConf}, file)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -361,11 +469,19 @@ func TestClusteredNatsHubChart(t *testing.T) {
 
 	annotations := dig(t, pod, "metadata", "annotations").(map[string]any)
 	require.NotContains(t, annotations, "checksum/config")
+	denyRender, err := core.DenyRenderDigestOf([]byte(s.AuthConf))
+	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"envoy-infra.sjawhar.dev/no-auth-user":   r.keys.sessionKey,
 		"envoy-infra.sjawhar.dev/max-file-store": fmt.Sprintf("%dGi", s.MaxFileStoreGb),
-	}, annotations, "the two values nats-server cannot reload roll the pods")
+		"envoy-infra.sjawhar.dev/deny-render":    denyRender,
+	}, annotations, "the values nats-server cannot reload, and the render's denies, roll the pods")
 	require.Equal(t, s.PriorityClassName, dig(t, pod, "spec", "priorityClassName"))
+	require.Equal(t, map[string]any{"cloud.google.com/compute-class": "example-class"}, dig(t, pod, "spec", "nodeSelector"))
+	require.Equal(t, map[string]any{
+		"httpGet":             map[string]any{"path": "/healthz", "port": "monitor"},
+		"initialDelaySeconds": 10, "timeoutSeconds": 5, "periodSeconds": 10, "successThreshold": 1, "failureThreshold": 540,
+	}, r.container(t, "nats")["startupProbe"])
 
 	require.Equal(t, s.AuthConf, r.authConf, "the ConfigMap's auth.conf is the hub's rendering")
 	require.Regexp(t, `(?m)^\s*include auth\.conf;$`, r.natsConf)
@@ -377,6 +493,16 @@ func TestClusteredNatsHubChart(t *testing.T) {
 	require.Contains(t, compact, fmt.Sprintf(`"cluster":{"name":%q,"no_advertise":true,"port":6222,"routes":[%s]}`, s.Name, strings.Join(routes, ",")))
 	require.Contains(t, compact, fmt.Sprintf(`"jetstream":{"max_file_store":%dGi,"max_memory_store":0,"store_dir":"/data"}`, s.MaxFileStoreGb))
 	t.Logf("nats.conf:\n%s", r.natsConf)
+
+	values := chartValues(t, runClusteredHub(t, liveHubArgs(r.keys)))
+	values["config"].(map[string]any)["jetstream"].(map[string]any)["merge"] = map[string]any{"domain": "hub"}
+	var domainConf string
+	for _, manifest := range helmTemplate(t, r.archive, r.release, r.namespace, values) {
+		if manifest["kind"] == "ConfigMap" && dig(t, manifest, "metadata", "name") == r.release+"-config" {
+			domainConf = dig(t, manifest, "data", "nats.conf").(string)
+		}
+	}
+	require.Contains(t, strings.Join(strings.Fields(domainConf), ""), `"domain":"hub"`, "the fixture's domain reaches nats.conf:\n%s", domainConf)
 
 	budget := r.one(t, "PodDisruptionBudget", s.Name)
 	require.EqualValues(t, 1, dig(t, budget, "spec", "maxUnavailable"))
@@ -399,6 +525,7 @@ type hubServer struct {
 	podArgs, env           []string
 	peers                  []*hubServer
 	routeURLs              []string
+	recovery               int
 	proc                   *cmdtest.Process
 	reloader               *cmdtest.Process
 }
@@ -411,7 +538,7 @@ func (r *clusteredHubRender) newHubServer(t *testing.T, name, binary, natsConf, 
 	natsConf = strings.Replace(natsConf, storeDir, fmt.Sprintf(`"store_dir": %q`, filepath.Join(s.dir, "data")), 1)
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "nats.conf"), []byte(natsConf), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, clusteredHubAuthConfKey), []byte(r.authConf), 0o600))
-	s.podArgs = podArgs(t, stringList(t, r.container(t, "nats")["args"]), map[string]string{"/etc/nats-config/": s.dir + "/"})
+	s.podArgs = r.startArgs(t, s.dir, s.dir, name, nil)
 	require.Contains(t, r.container(t, "nats")["env"], map[string]any{"name": "SERVER_NAME", "value": "$(POD_NAME)"},
 		"each server is named after its pod")
 	s.env = []string{"SERVER_NAME=" + s.name}
@@ -425,10 +552,13 @@ func (s *hubServer) commandArgs() []string {
 			routes = append(routes, "nats://"+net.JoinHostPort(peer.host, strconv.Itoa(peer.route)))
 		}
 	}
-	return append(slices.Clone(s.podArgs),
+	args := slices.Clone(s.podArgs)
+	if s.recovery == 0 {
+		args = append(args, "-p", strconv.Itoa(s.client))
+	}
+	return append(args,
 		"-D",
 		"-a", s.host,
-		"-p", strconv.Itoa(s.client),
 		"-m", strconv.Itoa(s.monitor),
 		"--cluster", "nats://"+net.JoinHostPort(s.host, strconv.Itoa(s.route)),
 		"--routes", strings.Join(routes, ","),
@@ -636,6 +766,25 @@ func awaitReady(t *testing.T, name string, p *cmdtest.Process, ready func(*cmdte
 	})
 }
 
+func (s *hubServer) startReloader(t *testing.T, reloader string, args []string) {
+	t.Helper()
+	pid := s.proc.Cmd.Process.Pid
+	s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
+	t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
+	s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", pid))
+}
+
+func (s *hubServer) stop(t *testing.T) {
+	t.Helper()
+	if s.reloader != nil {
+		s.reloader.Terminate(t)
+		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
+		s.reloader = nil
+	}
+	s.proc.Terminate(t)
+	s.proc.WaitExit(t, "SIGTERM")
+}
+
 func (s *hubServer) kill(t *testing.T) {
 	t.Helper()
 	require.NoError(t, s.proc.Cmd.Process.Signal(syscall.SIGKILL))
@@ -653,8 +802,16 @@ var monitorClient = &http.Client{
 	Timeout:   2 * time.Second,
 }
 
-func getJSON(url string, into any) error {
-	resp, err := monitorClient.Get(url)
+func getJSON(url string, into any) error { return getJSONFrom(monitorClient, url, into) }
+
+func requireJSON(t *testing.T, url string, into any) {
+	t.Helper()
+	client := &http.Client{Transport: monitorClient.Transport, Timeout: testwait.UntilGiveUp(t)}
+	require.NoError(t, getJSONFrom(client, url, into))
+}
+
+func getJSONFrom(client *http.Client, url string, into any) error {
+	resp, err := client.Get(url)
 	if err != nil {
 		return err
 	}
@@ -782,14 +939,6 @@ func seedOption(t *testing.T, seed string) natsgo.Option {
 	return natsgo.Nkey(public, user.Sign)
 }
 
-// One attempt gives a server a second to answer (nats.go's Timeout, which bounds each reconnect
-// attempt too, so a stopped server holds a reconnect no longer than that); the first connect tries
-// again after an attempt that ran out of time, its own second or the server's authentication
-// timeout (an -ERR the server sends a client whose CONNECT it took too late), until the test
-// binary's deadline, so a server a loaded machine answers late costs an attempt, not the test. Any
-// other refusal fails at once, and so does an attempt on several URLs of which one ran out of time
-// and a later one refused the dial: nats.go then reports ErrNoServers (nats.go v1.55.0, connect),
-// which says nothing of time. Every caller passes servers that have agreed their mesh, or one URL.
 func connectHub(t *testing.T, urls []string, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	servers := strings.Join(urls, ",")
@@ -992,7 +1141,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		clusterName[1], formed.Round(time.Millisecond), metaLeader)
 
 	for _, s := range servers {
-		conn, err := testnats.ConnectSeed(t, s.url(), r.keys.hostSeed)
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), r.keys.hostSeed)
 		require.NoError(t, err)
 		require.Equal(t, r.keys.hostKey, s.authorizedUser(t, conn))
 		conn.Close()
@@ -1008,7 +1157,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	relay := bus.DeliverSubject("live")
 	for _, s := range servers {
 		errs := make(chan error, 16)
-		conn, err := testnats.ConnectSeed(t, s.url(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), "", natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
 		require.NoError(t, err)
 		require.Equal(t, r.keys.sessionKey, s.authorizedUser(t, conn), "a client with no credential is the session user")
 		_, err = conn.SubscribeSync(relay)
@@ -1356,32 +1505,18 @@ func TestClusteredNatsHubReload(t *testing.T) {
 	reloaderArgs := stringList(t, r.container(t, "reloader")["args"])
 	startReloader := func(s *hubServer) {
 		t.Helper()
-		pid := s.proc.Cmd.Process.Pid
-		args := podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"})
-		s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
-		t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
-	}
-	awaitReloader := func(s *hubServer) {
-		t.Helper()
-		s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", s.proc.Cmd.Process.Pid))
+		s.startReloader(t, reloader, podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"}))
 	}
 	pids := make([]int, len(servers))
 	for i, s := range servers {
 		pids[i] = s.proc.Cmd.Process.Pid
 		startReloader(s)
 	}
-	for _, s := range servers {
-		awaitReloader(s)
-	}
 	restartPod := func(s *hubServer) {
 		t.Helper()
-		s.reloader.Terminate(t)
-		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
-		s.proc.Terminate(t)
-		s.proc.WaitExit(t, "SIGTERM")
+		s.stop(t)
 		s.start(t)
 		startReloader(s)
-		awaitReloader(s)
 	}
 	var disconnects atomic.Int64
 	throughout := connectHub(t, urls[:1], r.keys.operatorSeed,
@@ -1488,11 +1623,11 @@ func TestClusteredNatsHubReload(t *testing.T) {
 		require.Equal(t, before[i], s.count(reloaded), "%s applied nothing", s.name)
 		t.Logf("(e) %s refused the reload; its log: %s", s.name, strings.TrimSpace(line))
 
-		conn, err := testnats.ConnectSeed(t, s.url(), "")
+		conn, err := testnats.AwaitConnectSeed(t, s.url(), "")
 		require.NoError(t, err)
 		require.Equal(t, r.keys.sessionKey, s.authorizedUser(t, conn), "the previous session user stays in force")
 		conn.Close()
-		conn, err = testnats.ConnectSeed(t, s.url(), r.keys.hostSeed)
+		conn, err = testnats.AwaitConnectSeed(t, s.url(), r.keys.hostSeed)
 		require.NoError(t, err)
 		conn.Close()
 		t.Logf("(e) %s still makes a client with no credential the previous session user %s and admits live-host", s.name, r.keys.sessionKey)
@@ -1540,7 +1675,7 @@ func TestClusteredNatsHubReload(t *testing.T) {
 		}
 		return nil
 	})
-	conn, err := testnats.ConnectSeed(t, restarted.url(), addedSeed)
+	conn, err := testnats.AwaitConnectSeed(t, restarted.url(), addedSeed)
 	if err == nil {
 		conn.Close()
 	}

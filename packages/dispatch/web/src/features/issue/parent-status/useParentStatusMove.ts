@@ -10,6 +10,7 @@ import {
   statusChangeRequest,
 } from "../../../api/client";
 import { mergeIssue } from "../../../api/issue-cache";
+import { signedInLogin } from "../../../api/query-client";
 import type {
   IssueDetails,
   IssueSummary,
@@ -18,11 +19,11 @@ import type {
   StatusChangeEntry,
   StatusChangeInput,
 } from "../../../api/types";
+import { statusText } from "../../../lib/issue-status";
 import { newSendKey } from "../../../lib/send-key";
-import { statusText } from "../../project/board-model";
-import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
+import { doubtedNote } from "../../writes/keyed-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
-import { signedInLogin, useWrites } from "../../writes/write-store";
+import { useWrites } from "../../writes/useWrites";
 
 const PARENT_STATUS_CONFLICT = "PARENT_STATUS_CONFLICT";
 
@@ -51,7 +52,7 @@ export function cardHasOpenChild(issue: Pick<IssueSummary, "progress">): boolean
   return children !== null && children.done < children.total;
 }
 
-export function dryRunStatusChange(
+function dryRunStatusChange(
   client: QueryClient,
   key: string,
   input: StatusChangeInput
@@ -158,13 +159,15 @@ function landStatusChange(client: QueryClient, answer: StatusChangeAnswer | null
 }
 
 function writeRefusal(client: QueryClient, error: unknown): string {
-  if (error instanceof SendStoppedError) {
-    landStatusChange(client, null);
-    return stoppedWriteNote("this status change", "made", {
-      anew: "The page reads the issues again.",
-    });
-  }
-  return apiErrorMessage(error, "Could not change the status.");
+  const doubted = doubtedNote(
+    error,
+    "this status change",
+    "made",
+    "The page reads the issues again."
+  );
+  if (doubted === undefined) return apiErrorMessage(error, "Could not change the status.");
+  landStatusChange(client, null);
+  return doubted;
 }
 
 export function useParentStatusMove(): ParentStatusMove {

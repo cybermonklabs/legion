@@ -51,7 +51,7 @@ func otherIssuerAnswers(t *testing.T) map[string]string {
 	for _, route := range api.KeySetRoutes() {
 		path := concretePath(route.Pattern)
 		switch route.Class {
-		case api.KeySetOperator:
+		case api.KeySetOperator, api.KeySetHoldRead:
 			answers[route.Method+" "+route.Pattern] = bearer(hold.url, route.Method, path, tokenOf(holdOperatorAccount, "", holdNATSAudience))
 		case api.KeySetService:
 			answers[route.Method+" "+route.Pattern] = bearer(ts.URL, route.Method, path, tokenOf(daemonAccount, "", podAudience))
@@ -99,7 +99,10 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"GET /v1/nats-hold":                                     "403 not_operator",
 		"GET /v1/nats-hold/cutover":                             "403 not_operator",
 		"GET /v1/nats-hold/records":                             "403 not_operator",
+		"GET /v1/nats/sessions":                                 "403 not_operator",
+		"GET /v1/nats/sessions/{session}/path":                  "403 not_operator",
 		"GET /v1/pending":                                       "401 ACCOUNT_TOKEN_INVALID",
+		"GET /v1/pending/count":                                 "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/person-signins":                                "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/project-repositories":                          "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/credential-requests/{record}/approve":         "401 ACCOUNT_TOKEN_INVALID",
@@ -113,8 +116,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/launcher-credentials/{id}/revoke-by-approver": "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/machine-logins/lookup":                        "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/nats-hold/restore":                            "403 not_operator",
-		"POST /v1/oauth/exchange/actor-bindings":                "401 ACCOUNT_TOKEN_INVALID",
-		"POST /v1/oauth/exchange/actor-bindings/end":            "401 ACCOUNT_TOKEN_INVALID",
+		"POST /v1/nats/ends":                                    "403 not_operator",
 		"POST /v1/oauth/exchange/pod-sessions (pod token)":      "401 POD_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions":                  "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions/release":          "401 ACCOUNT_TOKEN_INVALID",
@@ -123,10 +125,13 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/oauth/revoke":                                 "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/token":                                  "400 invalid_request",
 		"POST /v1/person-signins/{id}/revoke":                   "401 ACCOUNT_TOKEN_INVALID",
+		"POST /v1/access-losses":                                "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/person-subjects/revoke":                       "401 ACCOUNT_TOKEN_INVALID",
+		"PUT /v1/groups":                                        "401 ACCOUNT_TOKEN_INVALID",
 		"PUT /v1/nats-hold":                                     "403 not_operator",
 		"PUT /v1/nats-hold/cutover":                             "403 not_operator",
 		"PUT /v1/nats-hold/records":                             "403 not_operator",
+		"PUT /v1/nats/sessions/{session}/path":                  "403 not_operator",
 	}
 	got := otherIssuerAnswers(t)
 	var mismatched []string

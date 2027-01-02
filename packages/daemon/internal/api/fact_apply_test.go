@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -40,6 +39,7 @@ type awaitRig struct {
 	h        *harness
 	facts    *factRecorder
 	statuses *statusRecorder
+	drains   func(context.Context, claim.Token)
 	mu       sync.Mutex
 	waits    []streamWait
 }
@@ -55,7 +55,10 @@ func newAwaitRig(t *testing.T) *awaitRig {
 		Handlers: []intake.Handler{r.facts}, Dispatch: r.statuses, PluginRelaunchable: true,
 		Releaser: h.runtime, Trees: h.store, Tokens: handoffTokens{}, GitHubAPI: newHandoffGitHub(t).url,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		AwaitStream: func(_ context.Context, token claim.Token) {
+		AwaitStream: func(ctx context.Context, token claim.Token) {
+			if r.drains != nil {
+				r.drains(ctx, token)
+			}
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.waits = append(r.waits, streamWait{claim: token, applied: len(r.facts.recorded())})
@@ -137,15 +140,18 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/release-records":       {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/claims/wait":                  {none: ownSecret + "; its fact, intake.WaitDeclared, writes a wait on the claim's own open run and ends no step"},
 		"POST /legion/v1/claims/wait-news":             {none: ownSecret + "; its fact, intake.WaitNews, ends the claim's declared wait and no step"},
-		"POST /legion/v1/repositories/visibility":      {none: "a read of repository visibility; " + noFact},
+		"POST /legion/v1/repositories/visibility":      {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/grants":                       {none: "a grant's mint; " + noFact},
 		"POST /legion/v1/controller/secret":            {none: "the controller's secret; " + noFact},
 		"POST /legion/v1/controller/notice":            {none: "reads a published controller notice; " + noFact},
 		"POST /legion/v1/controller/github-credential": {none: "the controller's GitHub credential; " + noFact},
-		"POST /legion/v1/issues/status":                {none: controller},
+		"POST /legion/v1/issues/status":                {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/issues/pod-update":            {none: "it applies no fact: it posts the update round of the issue's pod to that issue's claims' machines (Options.RequestPodUpdate), and " + controller},
 		"POST /legion/v1/claims/compact":               {none: controller},
 		"POST /legion/v1/claims/fresh-session":         {none: controller},
+		"POST " + cancelTurnPath:                       {none: controller},
+		"POST " + issueRetryPath:                       {none: controller},
+		"POST " + issuePodDeletePath:                   {none: controller},
 		"POST /legion/v1/agents/stop":                  {none: controller},
 		"POST /legion/v1/agents/suspend":               {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/agents/resume":                {none: "a removed route's refusal; " + noFact},
@@ -154,23 +160,25 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/project/resume":               {none: controller},
 		"POST /legion/v1/project/p0-bound":             {none: controller},
 		"POST /legion/v1/project/p0-bound/clear":       {none: controller},
-		"POST /legion/v1/waves/release": {none: "its own status writes name children not in the workflow yet, which no run is on, so they wait for nothing; " +
-			"its adoption of children recorded in other trees names no one issue (intake.IssueOf), so apply asks RunsAStep, the read TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds, and this table drives no adoption"},
-		"POST /legion/v1/roots/close":    {none: "its root has started no phase: admitted and awaiting a person run no step (workflow's Walk.PlaceOf)"},
-		"POST /legion/v1/children/rerun": {none: "its child is out of the workflow, at phase done, which runs no step"},
-		"POST /legion/v1/reviews/assign": {none: "it applies no fact: it records the architect's review assignment in its own table (record.ReviewAssignment), which no workflow decision reads"},
+		"POST " + checkRescheduleRoute:                 {none: controller},
+		"POST /legion/v1/waves/release":                {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/roots/close":                  {none: "its root has started no phase: admitted and awaiting a person run no step (workflow's Walk.PlaceOf)"},
+		"POST /legion/v1/children/rerun":               {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/reviews/assign":               {none: "it applies no fact: it records the architect's review assignment in its own table (record.ReviewAssignment), which no workflow decision reads"},
 		"POST /legion/v1/reviews/submit": {none: "its fact, intake.PullRequestReview, names no one issue (intake.IssueOf), so apply asks RunsAStep, the read " +
 			"TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds; a submitted review ends no step: the reviewer's completion ends it"},
 		"POST /legion/v1/intake/replay": {none: controller + "; a replay applies the stored message of a far side's event, " +
 			"which no agent's request made, through the intake's own handling (intake.GiveUps)"},
 		"POST /legion/v1/intake/discard": {none: controller + "; " + noFact},
 		"POST /legion/v1/handoff/complete": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
-			tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
-			r.runs(t, "LEGION-208", testingPlace, tester.token)
-			written := tester.report("test", 1)
+			const issue = "LEGION-208"
+			seedIssueAt(t, r.h, issue, phase.Testing)
+			tester := newLiveClaim(t, r.h, issue, claim.RoleTester)
+			r.runs(t, issue, testingPlace, tester.token)
+			seedCheck(t, r.h, issue, claim.RoleTester, false)
 			return []agentRequest{{tester.token, func() *httptest.ResponseRecorder {
-				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written})
+				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "production check passed",
+					Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID})
 			}}}
 		}},
 		"POST /legion/v1/phase/backward": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
@@ -212,45 +220,14 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return withdrawDefectAs(r.h, architect.grant(t), "LEGION-208", "1", "same as an earlier defect")
 			}}}
 		}},
-		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/escalations":   {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
-		"POST /legion/v1/stall/stopped": {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
-		"POST /legion/v1/phase/retry":   {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/gates/register": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
-			r.statuses.documents = map[string]string{artifact: "LEGION-208"}
-			r.statuses.approvals = map[string]dispatch.Approval{artifact: {State: "none", LatestVersion: 7}}
-			seedTree(t, r.h, "LEGION-208")
-			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
-			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
-			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
-			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return r.h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-					"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": artifact, "version": 7}, nil)
-			}}}
-		}},
-		"POST /legion/v1/plans/register": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			r.statuses.documents = map[string]string{planDoc: "LEGION-208"}
-			r.statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}}
-			r.statuses.plans = map[string]dispatch.DocumentVersion{}
-			r.statuses.givePlan(planDoc, 9, taskBlock("a", "implementer reviewer"))
-			seedTree(t, r.h, "LEGION-208")
-			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
-			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
-			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
-			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return registerPlan(r.h, architect.grant(t), "LEGION-208", planDoc, 9)
-			}}}
-		}},
-		"POST /legion/v1/tasks/stop": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			seedTree(t, r.h, "LEGION-208")
-			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
-			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
-			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
-			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return stopTask(r.h, architect.grant(t), "LEGION-208", plan.DefaultTask)
-			}}}
-		}},
+		"POST /legion/v1/children/park":                          {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/escalations":                            {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
+		"POST /legion/v1/stall/stopped":                          {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
+		"POST /legion/v1/phase/retry":                            {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/gates/register":                         {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/plans/register":                         {none: "it selects the plan in Dispatch; " + noFact},
+		"POST /legion/v1/tasks/take":                             {none: "it asks Dispatch to grant a task and queues a read of the original source; " + noFact},
+		"POST /legion/v1/tasks/stop":                             {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/operator/claims":                        {none: noRequester},
 		"GET /legion/v1/operator/claims":                         {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/deliver":        {none: noRequester},
@@ -270,11 +247,9 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"GET " + ProjectReleaseRoute:                             {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
+		"POST " + OperatorCheckRescheduleRoute:                   {none: noRequester},
+		"POST " + OperatorActorDeleteRoute:                       {none: noRequester},
 
-		"POST /legion/v1/issues/pod-release-confirmation":          {none: "it applies no fact: it records a person's confirmation in the store's own table, and " + controller},
-		"GET /legion/v1/issues/pod-release-records":                {none: "a read of an issue's pod release records; " + noFact},
-		"POST /legion/v1/operator/issues/pod-release-confirmation": {none: noRequester},
-		"GET /legion/v1/operator/issues/pod-release-records":       {none: noRequester},
 		"/": {none: "the catch-all answers no route; " + noFact},
 	}
 
@@ -349,12 +324,6 @@ func TestAFactNoAgentRequestedWaitsForNothing(t *testing.T) {
 		t.Fatalf("the architect's move back of LEGION-302 = %d: %s", back.Code, back.Body)
 	}
 
-	seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
-	tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
-	r.runs(t, "LEGION-208", testingPlace, tester.token)
-	written := tester.report("test", 1)
-	refused(t, r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "ran the suite", Report: written}),
-		http.StatusBadRequest, "TESTER_VERDICT_REQUIRED")
 	seedIssueAt(t, r.h, "LEGION-400", phase.Implementing)
 	other := newLiveClaim(t, r.h, "LEGION-400", claim.RoleArchitect)
 	refused(t, r.h.request(http.MethodPost, "/legion/v1/phase/backward", map[string]any{

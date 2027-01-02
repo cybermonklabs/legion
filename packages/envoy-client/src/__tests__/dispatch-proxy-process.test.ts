@@ -75,8 +75,8 @@ type Environment = Record<string, string | undefined>;
 
 function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environment {
   return {
-    PATH: process.env.PATH,
-    TMPDIR: process.env.TMPDIR,
+    PATH: process.env["PATH"],
+    TMPDIR: process.env["TMPDIR"],
     ...podEnvironment(brokerUrl, dispatchUrl),
     DISPATCH_HOST: "omp",
     DISPATCH_SESSION_ID: SESSION,
@@ -374,6 +374,24 @@ test(
   },
   TEST_MAIN_GUARD_MS
 );
+
+test("exits with 128 plus the number of a real-time signal, which Bun names by its number, that ended its command", async () => {
+  useRowGuard(TEST_MAIN_GUARD_MS);
+  const broker = stubBroker(3600);
+  const dispatch = stubDispatch();
+  const run = spawnProxy(podProxyEnvironment(broker.url, dispatch.url), () => [
+    "bash",
+    "-c",
+    "kill -36 $$",
+  ]);
+  const { code, stdout, stderr } = await exitOf(run);
+  expect({ code, stdout, last: lastLine(stderr) }).toEqual({
+    code: 128 + 36,
+    stdout: "",
+    last: exitLine(0, 1, 0),
+  });
+  expect(existsSync(run.socket)).toBe(false);
+}, 45_000);
 
 test(
   "answers 127 for a command that does not exist and 126 for one that is not executable",

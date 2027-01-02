@@ -48,9 +48,9 @@ function json(body: unknown, status = 200): Response {
 }
 
 const UPLOAD_ROUTES: Readonly<Record<string, string>> = {
-  issues: "POST /api/v1/issues/{key}/artifacts",
-  projects: "POST /api/v1/projects/{key}/artifacts",
-  agents: "POST /api/v1/agents/{session_id}/artifacts",
+  issues: "POST /api/v2/issues/{key}/artifacts",
+  projects: "POST /api/v2/projects/{key}/artifacts",
+  agents: "POST /api/v2/agents/{session_id}/artifacts",
 };
 
 function uploaded(pathname: string, artifact: Record<string, unknown>, number: number) {
@@ -60,7 +60,7 @@ function uploaded(pathname: string, artifact: Record<string, unknown>, number: n
   const where =
     owner === "projects" ? { project: key } : owner === "issues" ? { issue_key: key } : {};
   return routeAnswer(route, {
-    artifact: { id: `artifact-${artifact.slug}`, ...where, ...artifact },
+    artifact: { id: `artifact-${artifact["slug"]}`, ...where, ...artifact },
     version: { number },
   });
 }
@@ -156,24 +156,24 @@ describe("sending pictures", () => {
 
     expect(server.uploads).toEqual([
       {
-        path: "/api/v1/issues/DSP-41/artifacts",
+        path: "/api/v2/issues/DSP-41/artifacts",
         name: "shot.png",
         type: "image/png",
         size: PNG.length,
       },
       {
-        path: "/api/v1/issues/DSP-41/artifacts",
+        path: "/api/v2/issues/DSP-41/artifacts",
         name: "photo.png",
         type: "image/jpeg",
         size: JPEG.length,
       },
     ]);
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "Before and after.\n\n" +
         "![shot.png](dispatch://DSP-41/artifact/shot-png@v1)\n" +
         "![photo.png](dispatch://DSP-41/artifact/photo-png@v1)",
     ]);
-    expect(server.requests.at(-1)).toBe("POST /api/v1/issues/DSP-41/messages");
+    expect(server.requests.at(-1)).toBe("POST /api/v2/issues/DSP-41/messages");
   });
 
   test("a picture sent again is the next version of its upload, and its line names that version", async () => {
@@ -189,7 +189,7 @@ describe("sending pictures", () => {
       { issue: "DSP-41", body: "Two.", images: [shot] },
       server.fetchImpl
     );
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "One.\n\n![again.png](dispatch://DSP-41/artifact/again-png@v1)",
       "Two.\n\n![again.png](dispatch://DSP-41/artifact/again-png@v2)",
     ]);
@@ -198,7 +198,7 @@ describe("sending pictures", () => {
   test("a body the picture lines carry over a block bound is posted whole and refused by Dispatch", async () => {
     const over = `body block 1 (paragraph) is 1 characters over the ${DISPATCH_BLOCK_UNITS}-character block limit (${DISPATCH_BLOCK_UNITS + 1}/${DISPATCH_BLOCK_UNITS})`;
     const server = dispatch((pathname, init) =>
-      pathname === "/api/v1/issues/DSP-41/messages" && init.method === "POST"
+      pathname === "/api/v2/issues/DSP-41/messages" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)
         : undefined
     );
@@ -212,13 +212,13 @@ describe("sending pictures", () => {
 
     expect(failure.message).toBe(over);
     expect(server.uploads.map((upload) => upload.name)).toEqual(["shot.png"]);
-    expect(server.posted.map((posted) => posted.body)).toEqual([`${body}\n\n${line}`]);
+    expect(server.posted.map((posted) => posted["body"])).toEqual([`${body}\n\n${line}`]);
   });
 
   test("an ask's question goes to Dispatch with its ref and its picture lines, and Dispatch bounds it", async () => {
     const over = `question and options is 1 characters over the ${DISPATCH_EVENT_BODY_MAX}-character limit (${DISPATCH_EVENT_BODY_MAX + 1}/${DISPATCH_EVENT_BODY_MAX})`;
     const server = dispatch((pathname, init) =>
-      pathname === "/api/v1/issues/DSP-41/asks" && init.method === "POST"
+      pathname === "/api/v2/issues/DSP-41/asks" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)
         : undefined
     );
@@ -234,7 +234,7 @@ describe("sending pictures", () => {
     );
 
     expect(failure.message).toBe(over);
-    expect(server.posted.map((posted) => posted.question)).toEqual([
+    expect(server.posted.map((posted) => posted["question"])).toEqual([
       `${question}\n\nRef: ${ref}\n\n${line}`,
     ]);
   });
@@ -299,7 +299,7 @@ describe("sending pictures", () => {
       server.fetchImpl
     );
 
-    expect(server.posted.map((posted) => posted.body)).toEqual([`${body}\n\n${line}`]);
+    expect(server.posted.map((posted) => posted["body"])).toEqual([`${body}\n\n${line}`]);
   });
 
   test("a picture of exactly 25 MiB, the most one Dispatch upload takes, is uploaded and posted", async () => {
@@ -313,7 +313,7 @@ describe("sending pictures", () => {
     );
 
     expect(server.uploads.map((upload) => upload.size)).toEqual([25 * MiB]);
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "Full size.\n\n![largest.png](dispatch://DSP-41/artifact/largest-png@v1)",
     ]);
   });
@@ -328,7 +328,7 @@ describe("sending pictures", () => {
       server.fetchImpl
     );
 
-    expect(server.posted.flatMap((body) => pictureAddresses(String(body.body)))).toEqual([
+    expect(server.posted.flatMap((body) => pictureAddresses(String(body["body"])))).toEqual([
       "dispatch://DSP-41/artifact/shot-1-png@v1",
       "dispatch://DSP-41/artifact/half-png@v1",
       "dispatch://DSP-41/artifact/back-slash-png@v1",
@@ -344,7 +344,7 @@ describe("sending pictures", () => {
       server.fetchImpl
     );
 
-    const posted = String(server.posted[0]?.body);
+    const posted = String(server.posted[0]?.["body"]);
     expect(posted).toBe(
       "Two.\n\n" +
         "![a\\`b.png](dispatch://DSP-41/artifact/a-b-png@v1)\n" +
@@ -363,6 +363,9 @@ describe("sending pictures", () => {
   test("a reply to a direct message uploads its pictures to this session's own conversation", async () => {
     const message = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f40";
     const server = dispatch((pathname, init) => {
+      if (pathname === `/api/v1/messages/${message}`) {
+        return json({ message: { id: message, deliveries: [] }, replies: [] });
+      }
       if (pathname !== `/api/v1/messages/${message}/reply`) return undefined;
       const body = JSON.parse(String(init.body)) as { body: string };
       return json({ id: "reply-1", body: body.body, in_reply_to: message });
@@ -376,11 +379,61 @@ describe("sending pictures", () => {
     );
 
     expect(server.uploads.map((upload) => upload.path)).toEqual([
-      `/api/v1/agents/${session}/artifacts`,
+      `/api/v2/agents/${session}/artifacts`,
     ]);
     expect(server.requests.at(-1)).toBe(`POST /api/v1/messages/${message}/reply`);
     expect(result.details).toMatchObject({ message: "reply-1", posted: true });
     expect(result.text).toStartWith(`Replied to message ${message} with message reply-1.`);
+  });
+
+  test("a bare --reply-to to a direct post uploads its pictures to this session's own conversation", async () => {
+    const post = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f40";
+    const server = dispatch((pathname, init) => {
+      if (pathname === `/api/v1/comments/${post}`) {
+        return json({ comment: { id: post, issue_key: null, artifact_id: null }, replies: [] });
+      }
+      if (pathname !== `/api/v1/comments/${post}/direct-replies`) return undefined;
+      const body = JSON.parse(String(init.body)) as { body: string };
+      return json({ id: "reply-1", body: body.body, reply_to: post, answers: post });
+    });
+    const shot = file("screen.png", PNG);
+
+    const result = await run(
+      "dispatch_comment",
+      { reply_to: post, body: "Here it is.", images: [shot] },
+      server.fetchImpl
+    );
+
+    expect(server.uploads.map((upload) => upload.path)).toEqual([
+      `/api/v2/agents/${session}/artifacts`,
+    ]);
+    expect(server.requests.at(-1)).toBe(`POST /api/v1/comments/${post}/direct-replies`);
+    expect(result.details).toMatchObject({ comment: "reply-1", posted: true });
+  });
+
+  test("a bare --reply-to to an issue's comment uploads its picture to that issue", async () => {
+    const comment = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f41";
+    const server = dispatch((pathname) =>
+      pathname === `/api/v1/comments/${comment}`
+        ? json({ comment: { id: comment, issue_key: "DSP-42", artifact_id: null }, replies: [] })
+        : undefined
+    );
+
+    await run(
+      "dispatch_comment",
+      { reply_to: comment, body: "Here it is.", images: [file("screen.png", PNG)] },
+      server.fetchImpl
+    );
+
+    expect(server.uploads.map((upload) => upload.path)).toEqual([
+      "/api/v2/issues/DSP-42/artifacts",
+    ]);
+    expect(server.posted).toMatchObject([
+      {
+        body: "Here it is.\n\n![screen.png](dispatch://DSP-42/artifact/screen-png@v1)",
+        reply_to: comment,
+      },
+    ]);
   });
 
   test("a comment on a project document uploads its picture to that project", async () => {
@@ -393,11 +446,9 @@ describe("sending pictures", () => {
       kind: "doc",
       versions: [],
     };
-    const server = dispatch((pathname, init) => {
+    const server = dispatch((pathname) => {
       if (pathname === "/api/v1/projects/CORE/artifacts/notes") return json(document);
-      if (pathname === "/api/v1/projects/CORE/artifacts" && init.method !== "POST") {
-        return json([document]);
-      }
+      if (pathname === "/api/v1/projects/CORE/artifacts") return json([document]);
       return undefined;
     });
 
@@ -408,9 +459,9 @@ describe("sending pictures", () => {
     );
 
     expect(server.uploads.map((upload) => upload.path)).toEqual([
-      "/api/v1/projects/CORE/artifacts",
+      "/api/v2/projects/CORE/artifacts",
     ]);
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "This step.\n\n![step.png](dispatch://CORE/artifact/step-png@v1)",
     ]);
   });
@@ -418,8 +469,8 @@ describe("sending pictures", () => {
   // If this test fails because it is brittle, delete it.
   test("an upload Dispatch refuses fails the call naming its path, and nothing is posted", async () => {
     const server = dispatch((pathname, init) =>
-      pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST"
-        ? json({ code: "CAP_EXCEEDED", error: "upload too large" }, 413)
+      pathname === "/api/v2/issues/DSP-41/artifacts" && init.method === "POST"
+        ? json({ code: "REQUEST_TOO_LARGE", error: "upload too large" }, 413)
         : undefined
     );
     const shot = file("refused.png", PNG);
@@ -442,7 +493,7 @@ describe("sending pictures", () => {
   test("an upload that may have reached Dispatch is not said to have failed", async () => {
     let uploads = 0;
     const server = dispatch((pathname, init) => {
-      if (pathname !== "/api/v1/issues/DSP-41/artifacts" || init.method !== "POST") return;
+      if (pathname !== "/api/v2/issues/DSP-41/artifacts" || init.method !== "POST") return;
       uploads += 1;
       const status = uploads === 1 ? 502 : 429;
       return new Response(`<html>${status}</html>`, {
@@ -472,7 +523,7 @@ describe("sending pictures", () => {
     expect(uploads).toBe(2);
     expect(failure.message).toBe(
       `images: ${shot} may or may not have been uploaded: POST ` +
-        "http://dispatch.test/api/v1/issues/DSP-41/artifacts answered 429 with a body that is not " +
+        "http://dispatch.test/api/v2/issues/DSP-41/artifacts answered 429 with a body that is not " +
         `Dispatch's error JSON ("429"), which looks like a proxy or gateway page rather than ` +
         `Dispatch's own answer${checkFirst}`
     );
@@ -481,7 +532,7 @@ describe("sending pictures", () => {
 
   test("an upload a gateway answered 502 is not said to have failed", async () => {
     const server = dispatch((pathname, init) =>
-      pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST"
+      pathname === "/api/v2/issues/DSP-41/artifacts" && init.method === "POST"
         ? new Response("<html>502 Bad Gateway</html>", {
             status: 502,
             headers: { "Content-Type": "text/html" },
@@ -496,7 +547,7 @@ describe("sending pictures", () => {
 
     expect(failure.message).toBe(
       `images: ${shot} may or may not have been uploaded: POST ` +
-        "http://dispatch.test/api/v1/issues/DSP-41/artifacts answered 502 with a body that is not " +
+        "http://dispatch.test/api/v2/issues/DSP-41/artifacts answered 502 with a body that is not " +
         `Dispatch's error JSON ("502 Bad Gateway"), which looks like a proxy or gateway page ` +
         `rather than Dispatch's own answer${checkFirst}`
     );
@@ -515,13 +566,13 @@ describe("sending pictures", () => {
         (): Response => {
           throw new TypeError("Unable to connect. Is the computer able to access the url?");
         },
-        "POST http://dispatch.test/api/v1/issues/DSP-41/artifacts failed on its last attempt " +
+        "POST http://dispatch.test/api/v2/issues/DSP-41/artifacts failed on its last attempt " +
           "(Dispatch at http://dispatch.test is unreachable: TypeError (message withheld). If the " +
           "Dispatch URL changed, restart this agent process so it picks up the new configuration.)",
       ],
     ] as const) {
       const server = dispatch((pathname, init) =>
-        pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST"
+        pathname === "/api/v2/issues/DSP-41/artifacts" && init.method === "POST"
           ? answer()
           : undefined
       );
@@ -598,7 +649,7 @@ describe("sending pictures", () => {
     ] as const) {
       let uploads = 0;
       const server = dispatch((pathname, init) => {
-        if (pathname !== "/api/v1/issues/DSP-41/artifacts" || init.method !== "POST") return;
+        if (pathname !== "/api/v2/issues/DSP-41/artifacts" || init.method !== "POST") return;
         uploads += 1;
         return uploads === 1
           ? json({ code: "UNAVAILABLE", error: "database unavailable" }, 503)
@@ -626,7 +677,7 @@ describe("sending pictures", () => {
       expect(uploads).toBe(2);
       expect(failure.message).toBe(
         `images: ${shot} was uploaded: POST ` +
-          `http://dispatch.test/api/v1/issues/DSP-41/artifacts was made, but ${lost[code]} ` +
+          `http://dispatch.test/api/v2/issues/DSP-41/artifacts was made, but ${lost[code]} ` +
           `(${code}), so this command cannot print what it made: read it back with \`dispatch ` +
           "read`, or with the matching list for something it created. That was a picture " +
           "uploaded before this call's own write, so nothing else was written: run the call " +
@@ -639,10 +690,10 @@ describe("sending pictures", () => {
   test("the line a picture gets names the version Dispatch gave it, and Dispatch bounds the text", async () => {
     const over = `body block 1 (paragraph) is 1 characters over the ${DISPATCH_BLOCK_UNITS}-character block limit (${DISPATCH_BLOCK_UNITS + 1}/${DISPATCH_BLOCK_UNITS})`;
     const server = dispatch((pathname, init) => {
-      if (pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST") {
+      if (pathname === "/api/v2/issues/DSP-41/artifacts" && init.method === "POST") {
         return json(uploaded(pathname, { slug: "shot-png", name: "shot.png" }, 12));
       }
-      return pathname === "/api/v1/issues/DSP-41/messages" && init.method === "POST"
+      return pathname === "/api/v2/issues/DSP-41/messages" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)
         : undefined;
     });
@@ -658,7 +709,7 @@ describe("sending pictures", () => {
     );
 
     expect(failure.message).toBe(over);
-    expect(server.posted.map((sent) => sent.body)).toEqual([`${body}\n\n${posted}`]);
+    expect(server.posted.map((sent) => sent["body"])).toEqual([`${body}\n\n${posted}`]);
   });
 });
 
@@ -998,7 +1049,7 @@ describe("reading pictures", () => {
     const bytes = png(16);
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1082,7 +1133,7 @@ describe("reading pictures", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       requests.push(pathname);
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1188,7 +1239,7 @@ describe("reading pictures", () => {
       const fetched: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(String(url));
-        if (pathname === "/api/v1/issues/DSP-41") {
+        if (pathname === "/api/v2/issues/DSP-41") {
           return json({
             key: "DSP-41",
             title: "Pictures",

@@ -18,11 +18,11 @@ import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { draw, settleReads, undraw } from "../issue-page/shared-controls-fixture";
-import { NOT_OWNER_NAME } from "../settings/classes";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {
@@ -169,7 +169,7 @@ function renderControl(
     design_gates: [],
     open_asks: [],
     progress: { tasks: null, children: null },
-    referenced_by_count: 0,
+    referenced_by_count: null,
   });
   queryClient.setQueryData(listKey, [
     { ...summary, repo: own.repo, resolved_repo: own.resolvedRepo },

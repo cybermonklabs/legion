@@ -10,8 +10,6 @@ type Setting string
 
 const BoardRankAlone Setting = "board_rank_alone"
 
-var Settings = []Setting{"priority_first", BoardRankAlone, "one_board_order"}
-
 type Base struct {
 	Issue, Project string
 	Board          string
@@ -52,6 +50,47 @@ func CompareRanked(a, b Ranked) Order {
 	return Compare(a.Own, b.Own)
 }
 
-type Band string
+// Standing is an issue's place in admission: Active while it is started and in no status of
+// UnorderedStatuses, and Eligible while no blocker of it is unmet.
+type Standing struct {
+	Active   bool
+	Eligible bool
+}
+
+// Admission is an issue's rank and standing, which together order a project's committed delivery
+// rank (CompareAdmission).
+type Admission struct {
+	Ranked   Ranked
+	Standing Standing
+}
+
+// CompareAdmission orders two issues of a project's committed order: by rank, and at one rank by
+// R48, which puts an eligible active issue before one in todo. It comes before every other issue at
+// that rank too, so three issues cannot each come before the next. Two issues that carry no rank
+// are at no rank, not at one rank, so they keep the order of their creation.
+func CompareAdmission(a, b Admission) Order {
+	if order := Order(strings.Compare(a.Ranked.Effective.Board, b.Ranked.Effective.Board)); order != Same {
+		return order
+	}
+	if a.Ranked.Effective.Board != "" {
+		if order := compareStanding(a.Standing, b.Standing); order != Same {
+			return order
+		}
+	}
+	return CompareRanked(a.Ranked, b.Ranked)
+}
+
+func compareStanding(a, b Standing) Order {
+	first, second := a.Active && a.Eligible, b.Active && b.Eligible
+	switch {
+	case first && !second:
+		return Higher
+	case second && !first:
+		return Below
+	}
+	return Same
+}
+
+type Band = string
 
 const All Band = "all"

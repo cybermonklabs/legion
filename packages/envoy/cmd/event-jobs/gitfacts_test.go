@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,8 +16,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/go-github/v93/github"
 
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -30,7 +35,12 @@ type factsHistory struct {
 
 func buildFactsHistory(t *testing.T) *factsHistory {
 	t.Helper()
-	h := &factsHistory{factsFixture: newFactsFixture(t)}
+	return newFactsFixture(t).history()
+}
+
+func (x *factsFixture) history() *factsHistory {
+	x.t.Helper()
+	h := &factsHistory{factsFixture: x}
 	r := h.remote
 	h.c0 = r.commit(factsAt(-20), "base", map[string]string{"base.txt": lines("base", 1, 3), "shared.txt": sharedText("s3")})
 	h.b1 = r.commit(factsAt(1), "Add b1 (#10)", map[string]string{"b1.txt": "b1\n"})
@@ -46,6 +56,22 @@ func buildFactsHistory(t *testing.T) *factsHistory {
 		h.github.addPull(number, factsAt(0.4+float64(number)/10), "open")
 	}
 	return h
+}
+
+func (r *survivalRemote) empty(format string) {
+	r.t.Helper()
+	for _, dir := range []string{r.bare, r.work} {
+		if err := os.RemoveAll(dir); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	root := filepath.Dir(r.work)
+	r.git(root, nil, "init", "-q", "--bare", "--initial-branch=main", "--object-format="+format, r.bare)
+	r.git(root, nil, "init", "-q", "--initial-branch=main", "--object-format="+format, r.work)
+}
+
+func (x *factsFixture) keptClone() string {
+	return filepath.Join(x.workDir, "git-facts", filepath.FromSlash(survivalRepo)+".git")
 }
 
 func TestGitFactsBackfillReadsEachPullRequestsMergesAndConflicts(t *testing.T) {
@@ -848,7 +874,6 @@ func TestAScheduledGitFactsRunTestsNoPairOfPullRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Both files sit in a directory whose name holds a single quote, so the script's quoting is tested on every run.
 	dir := filepath.Join(t.TempDir(), "it's")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -899,8 +924,6 @@ func TestAScheduledGitFactsRunTestsNoPairOfPullRequests(t *testing.T) {
 	}
 }
 
-// shellQuote quotes s as one POSIX shell word: inside single quotes, each single quote of s closes the quote,
-// adds an escaped quote and opens a new one.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -934,6 +957,185 @@ func TestGitFactsRecordsAFailedRepositoryAndReadsTheNext(t *testing.T) {
 	if len(h.store.runs) != 2 || h.store.runs[0].Repo != "example-org/a-missing-repo" || h.store.runs[0].OK != 0 ||
 		!strings.Contains(h.store.runs[0].Error, "404") || h.store.runs[1].Repo != survivalRepo || h.store.runs[1].OK != 1 {
 		t.Fatalf("git_runs = %+v, want the missing repository's failure, then an ok run of the next", h.store.runs)
+	}
+}
+
+func TestGitFactsReadsARepositoryOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, origin, kept, interrupted string
+		digits                          int
+	}{
+		{"a SHA-1 repository", "sha1", "", "", 40},
+		{"a SHA-256 repository", "sha256", "", "", 64},
+		{"a SHA-1 repository whose kept clone is of SHA-256", "sha1", "sha256", "", 40},
+		{"a SHA-256 repository whose kept clone is of SHA-1", "sha256", "sha1", "", 64},
+		{"a SHA-1 repository after the kept HEAD was removed", "sha1", "sha256", "HEAD", 40},
+		{"a SHA-256 repository after the kept HEAD was removed", "sha256", "sha1", "HEAD", 64},
+		{"a SHA-1 repository after the kept objects were removed", "sha1", "sha256", "objects", 40},
+		{"a SHA-256 repository after the kept objects were removed", "sha256", "sha1", "objects", 64},
+		{"a SHA-1 repository after the old clone was renamed", "sha1", "sha256", "renamed", 40},
+		{"a SHA-256 repository after the old clone was renamed", "sha256", "sha1", "renamed", 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			x := newFactsFixture(t)
+			x.remote.empty(tc.origin)
+			h := x.history()
+			if len(h.b2) != tc.digits {
+				t.Fatalf("control: the origin names its tip %s, want %d digits", h.b2, tc.digits)
+			}
+			if tc.kept != "" {
+				h.remote.git(h.workDir, nil, "init", "-q", "--bare", "--object-format="+tc.kept, h.keptClone())
+				switch tc.interrupted {
+				case "HEAD", "objects":
+					if err := os.RemoveAll(filepath.Join(h.keptClone(), tc.interrupted)); err != nil {
+						t.Fatal(err)
+					}
+				case "renamed":
+					if err := os.Rename(h.keptClone(), h.keptClone()+".replaced"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Remove(filepath.Join(h.keptClone()+".replaced", "HEAD")); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := h.job(factsAt(3)).run(context.Background()); err != nil {
+				t.Fatalf("run = %v, with git_runs %+v", err, h.store.runs)
+			}
+			stamp := factsStamp(3)
+			if len(h.store.runs) != 1 || h.store.runs[0].OK != 1 || h.store.runs[0].Tip != h.b2 {
+				t.Errorf("git_runs = %+v, want one ok run at the tip %s", h.store.runs, h.b2)
+			}
+			heads := map[uint64]string{}
+			for number, row := range h.store.runsAt(stamp) {
+				heads[number] = row.HeadSHA
+			}
+			if want := map[uint64]string{1: h.m1, 2: h.p2, 3: h.m3}; !maps.Equal(heads, want) {
+				t.Errorf("the pull requests' heads = %v, want %v", heads, want)
+			}
+			var merges [][2]string
+			for _, row := range h.store.mergeRows {
+				merges = append(merges, [2]string{row.SHA, row.SecondParent})
+			}
+			if want := [][2]string{{h.m1, h.b1}, {h.m3, h.b2}}; !slices.Equal(merges, want) {
+				t.Errorf("the merges and their second parents = %v, want %v", merges, want)
+			}
+			if got := h.store.conflictsAt(stamp); len(got) != 3 || got[1].Conflicted != 0 || got[2].Conflicted != 1 || got[3].Conflicted != 0 {
+				t.Errorf("git_conflicts = %+v, want #2 alone conflicting with the base", got)
+			}
+			if _, err := os.Stat(h.keptClone() + ".replaced"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the old clone remains after a successful replacement: %v", err)
+			}
+
+			mark := filepath.Join(h.keptClone(), "of-the-first-run")
+			if err := os.WriteFile(mark, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.run(4)
+			if _, err := os.Stat(mark); err != nil {
+				t.Errorf("the next run did not keep the clone of the origin's format: %v", err)
+			}
+		})
+	}
+}
+
+func TestGitFactsKeepsItsCloneWhenTheFormatReadFails(t *testing.T) {
+	t.Parallel()
+	h := buildFactsHistory(t)
+	h.run(3)
+	mark := filepath.Join(h.keptClone(), "keep-this-clone")
+	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job := h.job(factsAt(4))
+	job.git = gitWrapper(t, `case "$*" in *--show-object-format*) printf '%s\n' 'fatal: could not read configuration file' >&2; exit 128;; esac`)
+	if err := job.run(context.Background()); err == nil {
+		t.Fatal("the failed format read was accepted")
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Errorf("the failed format read replaced the kept clone: %v", err)
+	}
+	if tip := h.remote.git(h.keptClone(), nil, "rev-parse", "refs/facts/base"); tip != h.b2 {
+		t.Errorf("the failed read changed the kept tip to %s, want %s", tip, h.b2)
+	}
+}
+
+func TestGitFactsSkipsAFixWhoseStoredCommitIsOfAnotherFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			x := newFactsFixture(t)
+			x.remote.empty(format)
+			h := x.history()
+			job := h.job(factsAt(3))
+			read, err := job.fetch(context.Background(), codeRepository{name: survivalRepo}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := newFactsFixture(t)
+			other.remote.empty(map[string]string{"sha1": "sha256", "sha256": "sha1"}[format])
+			old := other.remote.commit(factsAt(-1), "a stored review before the format changed", map[string]string{"old.txt": "old\n"})
+			if got, ok, err := job.fixLines(context.Background(), read, old, h.b2); err != nil || ok || got != (fixCount{}) {
+				t.Fatalf("the unavailable stored fix was measured as %+v, %v, %v", got, ok, err)
+			}
+			if got, ok, err := job.fixLines(context.Background(), read, "abc", h.b2); err == nil || ok || got != (fixCount{}) {
+				t.Fatalf("the malformed stored fix was measured as %+v, %v, %v, want an error rather than a skip", got, ok, err)
+			}
+			if got, ok, err := job.fixLines(context.Background(), read, h.c0, h.b1); err != nil || !ok || got.kind != exactLines || got.production != 0 || got.documents != 1 || got.tests != 0 || got.comments != 0 {
+				t.Fatalf("the next available fix was measured as %+v, %v, %v, want exactly one added document line", got, ok, err)
+			}
+		})
+	}
+}
+
+func TestGitFactsRefusesAnOriginThatNamesNoRef(t *testing.T) {
+	t.Parallel()
+	refused := func(x *factsFixture, days float64) {
+		t.Helper()
+		err := x.job(factsAt(days)).run(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "git facts failed for "+survivalRepo) {
+			t.Fatalf("run = %v, want the repository failed", err)
+		}
+		if last := x.store.runs[len(x.store.runs)-1]; last.OK != 0 || last.RunAt != factsStamp(days) {
+			t.Fatalf("git_runs = %+v, want a failed run at %s last", x.store.runs, factsStamp(days))
+		}
+	}
+
+	x := newFactsFixture(t)
+	refused(x, 3)
+	if _, err := os.Stat(x.keptClone()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused run left a clone, whose format no id of the origin names: %v", err)
+	}
+
+	h := buildFactsHistory(t)
+	h.run(3)
+	h.remote.empty("sha1")
+	refused(h.factsFixture, 4)
+	if tip := h.remote.git(h.keptClone(), nil, "rev-parse", "refs/facts/base"); tip != h.b2 {
+		t.Errorf("the refused run left the kept clone's base at %s, want %s", tip, h.b2)
+	}
+}
+
+func TestGitFactsReadsTheOriginsFormatWithTheToken(t *testing.T) {
+	t.Parallel()
+	h := buildFactsHistory(t)
+	log := filepath.Join(t.TempDir(), "listings")
+	job := h.job(factsAt(3))
+	job.git = gitWrapper(t, `[ "$1" = ls-remote ] && printf '%s\n' "$GIT_CONFIG_VALUE_0" >> '`+log+`'`)
+	job.github = newTokenGitHubClient(h.github.server.URL, githubToken{value: "example-token"}, 0, h.github.server.Client().Transport)
+	job.home = t.TempDir()
+	if err := job.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the run listed no ref of the origin: %v", err)
+	}
+	if want := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:example-token")) + "\n"; string(text) != want {
+		t.Fatalf("the listing's header = %q, want the token's, once", text)
 	}
 }
 
@@ -1000,14 +1202,128 @@ func TestGitHubClientWaitsOutARateLimit(t *testing.T) {
 	if _, err := client.pullsCreatedSince(context.Background(), survivalRepo, gitBackfillSince); err == nil || !strings.Contains(err.Error(), "403") || len(waits) != 2 {
 		t.Fatalf("control: a 403 that names no rate limit = %v after waits %v; want a failure and no wait", err, waits)
 	}
-	now := time.Now()
-	for _, header := range []http.Header{
-		{"Retry-After": {"7200"}},
-		{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(3*time.Hour).Unix(), 10)}},
+}
+
+func TestRateLimitWaitReadsGitHubsAnswer(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_800_000_000, 0)
+	in := func(d time.Duration) string { return strconv.FormatInt(now.Add(d).Unix(), 10) }
+	const secondary = `{"message":"You have exceeded a secondary rate limit.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"}`
+	const primary = `{"message":"API rate limit exceeded"}`
+	const refused = `{"message":"Resource not accessible by integration"}`
+	for _, row := range []struct {
+		name    string
+		status  int
+		header  http.Header
+		body    string
+		wait    time.Duration
+		limited bool
+	}{
+		{"a primary limit", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(90 * time.Second)}}, primary, 91 * time.Second, true},
+		{"a primary limit answered 429", http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(90 * time.Second)}}, primary, 91 * time.Second, true},
+		{"a primary limit whose reset is past", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(-time.Minute)}}, primary, time.Second, true},
+		{"a primary limit three hours out", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {in(3 * time.Hour)}}, primary, maxRateLimitWait, true},
+		{"a primary limit with no reset", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, primary, 0, false},
+		{"a secondary limit's Retry-After", http.StatusForbidden, http.Header{"Retry-After": {"30"}}, secondary, 30 * time.Second, true},
+		{"a secondary limit's reset", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"10"}, "X-Ratelimit-Reset": {in(2 * time.Minute)}}, secondary, 121 * time.Second, true},
+		{"a secondary limit naming no wait", http.StatusForbidden, http.Header{}, secondary, 0, false},
+		{"a 429 with Retry-After and a body of text", http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}, "You have exceeded a secondary rate limit", 7 * time.Second, true},
+		{"a Retry-After of two hours", http.StatusTooManyRequests, http.Header{"Retry-After": {"7200"}}, "", maxRateLimitWait, true},
+		{"a Retry-After past any duration", http.StatusTooManyRequests, http.Header{"Retry-After": {"10000000000"}}, "", maxRateLimitWait, true},
+		{"a primary limit whose reset is past any duration", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"1000000000000"}}, primary, maxRateLimitWait, true},
+		{"a 403 naming no limit", http.StatusForbidden, http.Header{}, refused, 0, false},
+		{"a 403 with requests left", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"10"}, "X-Ratelimit-Reset": {in(time.Minute)}}, refused, 0, false},
+		{"a 503 with Retry-After", http.StatusServiceUnavailable, http.Header{"Retry-After": {"7"}}, "", 0, false},
 	} {
-		if d, limited := rateLimitWait(&http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, now); !limited || d != maxReserveWait {
-			t.Errorf("rateLimitWait(%v) = %v, %v; want the cap %v", header, d, limited, maxReserveWait)
+		request := httptest.NewRequest(http.MethodGet, "/repos/"+survivalRepo+"/pulls", nil)
+		err := github.CheckResponse(&http.Response{StatusCode: row.status, Header: row.header, Body: io.NopCloser(strings.NewReader(row.body)), Request: request})
+		if wait, limited := rateLimitWait(err, now); wait != row.wait || limited != row.limited {
+			t.Errorf("%s: rateLimitWait(%v) = %v, %t; want %v, %t", row.name, err, wait, limited, row.wait, row.limited)
 		}
+	}
+	if wait, limited := rateLimitWait(context.DeadlineExceeded, now); limited {
+		t.Errorf("control: a failure with no answer waits %v", wait)
+	}
+}
+
+func TestGitHubClientStopsWaitingAtItsCaps(t *testing.T) {
+	t.Parallel()
+	var sends atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sends.Add(1)
+		w.Header().Set("Retry-After", "3600")
+		http.Error(w, "You have exceeded a secondary rate limit", http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+	client := newGitHubClient(server.URL, "", server.Client().Transport)
+	var waits []time.Duration
+	client.reserve.sleep = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	for read := 1; read <= 2; read++ {
+		_, err := client.openPulls(t.Context(), survivalRepo)
+		if err == nil || !strings.Contains(err.Error(), "still rate limited after 3 waits") || sends.Load() != int32(4*read) || len(waits) != 3*read {
+			t.Fatalf("read %d = %v after %d sends and the waits %v; want a failure at its fourth send, after its third wait of an hour", read, err, sends.Load(), waits)
+		}
+	}
+	_, err := client.pullRequest(t.Context(), survivalRepo, 1)
+	if err == nil || !strings.Contains(err.Error(), "cap of 6h0m0s") || sends.Load() != 9 || len(waits) != 6 {
+		t.Fatalf("the read after six hours of waits = %v after %d sends and the waits %v; want a failure at its first refusal, with no wait", err, sends.Load(), waits)
+	}
+	for _, wait := range waits {
+		if wait != time.Hour {
+			t.Fatalf("the waits %v, want an hour each, Retry-After's", waits)
+		}
+	}
+}
+
+func TestGitHubClientReadsEveryPageOfAList(t *testing.T) {
+	t.Parallel()
+	list := "/repos/" + survivalRepo + "/pulls"
+	var mu sync.Mutex
+	var reads []string
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reads = append(reads, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		query := r.URL.Query()
+		page, _ := strconv.Atoi(query.Get("page"))
+		page = max(1, page)
+		if page < 3 {
+			query.Set("page", strconv.Itoa(page+1))
+			w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, server.URL, r.URL.Path, query.Encode()))
+		}
+		if strings.HasSuffix(r.URL.Path, "/reviews") {
+			fmt.Fprintf(w, `[{"id":%d,"state":"APPROVED"}]`, page)
+			return
+		}
+		fmt.Fprintf(w, `[{"number":%d,"state":"open","created_at":%q}]`, page, factsAt(-float64(page)).Format(time.RFC3339))
+	}))
+	t.Cleanup(server.Close)
+	client := newGitHubClient(server.URL, "", server.Client().Transport)
+	open, err := client.openPulls(t.Context(), survivalRepo)
+	if err != nil || len(open) != 3 || open[0].Number != 1 || open[2].Number != 3 {
+		t.Fatalf("openPulls = %+v, %v; want #1, #2 and #3, one from each page", open, err)
+	}
+	reviews, err := client.pullReviews(t.Context(), survivalRepo, 7)
+	if err != nil || len(reviews) != 3 || reviews[0].ID != 1 || reviews[2].ID != 3 {
+		t.Fatalf("pullReviews = %+v, %v; want reviews 1, 2 and 3, one from each page", reviews, err)
+	}
+	since, err := client.pullsCreatedSince(t.Context(), survivalRepo, factsAt(-1.5))
+	if err != nil || len(since) != 1 || since[0].Number != 1 {
+		t.Fatalf("pullsCreatedSince = %+v, %v; want #1 alone, from the first page", since, err)
+	}
+	want := []string{
+		list + "?per_page=100&state=open", list + "?page=2&per_page=100&state=open", list + "?page=3&per_page=100&state=open",
+		list + "/7/reviews?per_page=100", list + "/7/reviews?page=2&per_page=100", list + "/7/reviews?page=3&per_page=100",
+		list + "?direction=desc&per_page=100&sort=created&state=all", list + "?direction=desc&page=2&per_page=100&sort=created&state=all",
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(reads, want) {
+		t.Fatalf("GitHub read %q, want %q: the list of creations stops at the page that reaches back past since", reads, want)
 	}
 }
 
@@ -1166,6 +1482,24 @@ func TestGitFactsRefusesAStoreThatLacksWhatItUses(t *testing.T) {
 				t.Errorf("the refused run wrote %v and read %v from GitHub", h.store.sent, h.github.requests)
 			}
 		})
+	}
+}
+
+func TestGitFactsRunsWithoutProofSchema(t *testing.T) {
+	t.Parallel()
+	h := newFactsFixtureOf(t, proofRepo)
+	h.store.lacks = []string{"git_merge_proofs", "github_pull_items.repository_id", "github_pull_items.merged_at"}
+	const path = "Proof.lean"
+	h.remote.commit(factsAt(-20), "Initial tree", map[string]string{path: "theorem ready : True := sorry\n"})
+	tip := h.remote.commit(factsAt(1), "Complete the proof (#5)", map[string]string{path: "theorem ready : True := True.intro\n"})
+	h.remote.push(tip)
+	stamp := h.run(3)
+	want := []gitBaseCommitRow{{Repo: proofRepo, SHA: tip, CommittedAt: factsStamp(1), PR: 5, Files: []string{path}, RunAt: stamp}}
+	if !reflect.DeepEqual(h.store.baseRows, want) {
+		t.Fatalf("base commits without the proof schema = %+v, want %+v", h.store.baseRows, want)
+	}
+	if runs := h.store.runs; len(runs) != 1 || runs[0].OK != 1 || runs[0].Tip != tip {
+		t.Fatalf("runs without the proof schema = %+v, want one successful run at %s", runs, tip)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 type OutboxKind string
@@ -27,9 +28,7 @@ const (
 	OutboxKindLingerClose              OutboxKind = "linger_close"
 	OutboxKindIssueSuspend             OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove          OutboxKind = "workspace_remove"
-	OutboxKindTaskAttestationRead      OutboxKind = "task_attestation_read"
 	OutboxKindCheckWake                OutboxKind = "check_wake"
-	OutboxKindCheckLook                OutboxKind = "check_look"
 	OutboxKindCheckBound               OutboxKind = "check_bound"
 	OutboxKindWaitDue                  OutboxKind = "wait_due"
 	OutboxKindRoleMessage              OutboxKind = "role_message"
@@ -38,13 +37,10 @@ const (
 	OutboxKindPhaseEnded               OutboxKind = "phase_ended"
 	OutboxKindHookPrompt               OutboxKind = "hook_prompt"
 	OutboxKindUpdateAsk                OutboxKind = "update_ask"
-	OutboxKindIssueBundle              OutboxKind = "issue_bundle"
 	OutboxKindGatedStepsPublish        OutboxKind = "gated_steps_publish"
 	OutboxKindProjectControllerPublish OutboxKind = "project_controller_publish"
 	OutboxKindClaimRelease             OutboxKind = "claim_release"
 	OutboxKindDesignGatesPublish       OutboxKind = "design_gates_publish"
-	OutboxKindMergeQueueRead           OutboxKind = "merge_queue_read"
-	OutboxKindMergeQueueRemoval        OutboxKind = "merge_queue_removal"
 	OutboxKindPendingBasisSeed         OutboxKind = "pending_basis_seed"
 	OutboxKindReparentSeed             OutboxKind = "reparent_seed"
 	OutboxKindDesignChanges            OutboxKind = "design_changes"
@@ -54,21 +50,20 @@ const (
 	OutboxKindStateBoot                OutboxKind = stateevent.KindBoot
 	OutboxKindWorkerEvent              OutboxKind = "worker_event"
 	OutboxKindStepRecord               OutboxKind = "step_record"
-	OutboxKindConflictConfirm          OutboxKind = "conflict_confirm"
+	OutboxKindReportRead               OutboxKind = "report_read"
+	OutboxKindReportReturn             OutboxKind = "report_return"
 	OutboxKindPlanRecord               OutboxKind = "plan_record"
 	OutboxKindAttestationRecord        OutboxKind = "attestation_record"
-	OutboxKindCloseRead                OutboxKind = "close_read"
-	OutboxKindCloseWaitPublish         OutboxKind = "close_wait_publish"
-	OutboxKindMergeRead                OutboxKind = "merge_read"
-	OutboxKindForwardMergeRead         OutboxKind = "forward_merge_read"
-	OutboxKindRetroBound               OutboxKind = "retro_bound"
-	OutboxKindPullRequestLinkRead      OutboxKind = "pull_request_link_read"
-	OutboxKindPullRequestBranchRead    OutboxKind = "pull_request_branch_read"
+	OutboxKindTaskLaunchExecution      OutboxKind = workerevent.TaskLaunchExecutionKind
 	OutboxKindAgentMessage             OutboxKind = "agent_message"
 	OutboxKindCapPrompt                OutboxKind = "cap_prompt"
 	OutboxKindGatewayClass             OutboxKind = "gateway_class"
 	OutboxKindGoalCheckDue             OutboxKind = "goal_check_due"
+	OutboxKindSelectedClaimRefresh     OutboxKind = "selected_claims_refresh"
+	OutboxKindRoleFailure              OutboxKind = "role_failure"
 )
+
+const OutboxKindOutstandingDeliveryCheckRead OutboxKind = "outstanding_delivery_check_read"
 
 type OutboxLane string
 
@@ -86,12 +81,12 @@ const (
 )
 
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
-	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindSelectedClaimRefresh},
+	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage, OutboxKindOutstandingDeliveryCheckRead},
+	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
-	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindGoalCheckDue},
-	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution, OutboxKindRoleFailure},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
 	LaneCorePoint:    {OutboxKindCorePoint},
@@ -115,32 +110,37 @@ func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
 }
 
-func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
+func HeldByProjectRelease(payload OutboxPayload) bool {
 	switch value := payload.(type) {
 	case SuperviseRequest:
 		return value.Op == "start"
 	case UpdateAsk:
-		return releaseRound == "" || value.Round != releaseRound
+		return true
 	case ControllerNotice:
 		class, _ := ControllerNoticeClass(value.Kind)
 		return class != ClassAlert
 	}
 	switch payload.OutboxKind() {
-	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindAgentMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
-		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm,
-		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindIssueBundle:
+	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindAgentMessage, OutboxKindReportReturn, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
+		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue:
 		return true
 	}
 	return false
 }
 
 var roleWaitKinds = []OutboxKind{
-	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval,
-	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
+	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindHookPrompt, OutboxKindPhaseEnded,
+	OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
 }
 
 func (k OutboxKind) WaitsForRole() bool {
 	return slices.Contains(roleWaitKinds, k)
+}
+
+// KeptForRole reports whether a row of kind k is a message about the work of one role that waits an hour for a session
+// to hold it.
+func (k OutboxKind) KeptForRole() bool {
+	return k == OutboxKindHookPrompt || k == OutboxKindPhaseEnded || k == OutboxKindCapPrompt
 }
 
 type LaneKey struct {
@@ -172,10 +172,9 @@ var pauseHolds = []pauseHold{
 	{kind: OutboxKindCapPrompt},
 	{kind: OutboxKindRoleMessage},
 	{kind: OutboxKindUpdateAsk},
-	{kind: OutboxKindMergeQueueRemoval},
 	{kind: OutboxKindAgentMessage},
+	{kind: OutboxKindReportReturn},
 	{kind: OutboxKindCheckWake},
-	{kind: OutboxKindCheckLook},
 	{kind: OutboxKindCheckBound},
 	{kind: OutboxKindWaitDue},
 	{kind: OutboxKindGoalCheckDue},
@@ -211,86 +210,99 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "held",
-	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
-	"design-approved", "design-changes-requested", "carried-gate-opened", DesignGateOverdueNotice,
+	"pr-merged", "pr-closed-unmerged", "pull-request-missing", MessageRefusedNotice,
+	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
-	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
+	"catch-up", "checks-red", "review-stuck", "close-refused", VolumeNearFullNotice,
 	AgentDecisionNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
-	"task-stopped", "plan-not-taken",
+	RefreshHeldNotice,
+	"task-stopped", TaskFinishedNotice, "plan-not-taken",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
-	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
-	WorkspaceKeptNotice, WorkspaceTakenNotice,
-	WorkspaceNoReaderNotice,
+	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice, TreeStalledNotice,
 	HookPromptUndeliveredNotice,
-	CoreObligationOwnerNotice,
-	OwnerStepNotice,
+	ClosedCheckFailedNotice,
+	OwnerStepNotice, VerificationBranchEntryNotice, ProductionVerificationEndedNotice,
 }
 
-const DesignGateOverdueNotice NoticeKind = "design-gate-overdue"
+const RefreshHeldNotice NoticeKind = "refresh-held"
+const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
+const ProductionVerificationEndedNotice NoticeKind = "production-verification-ended"
 
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
-	TriageNotice:                   ClassWake,
-	SlotFreeNotice:                 ClassWake,
-	TodoNotice:                     ClassWake,
 	TickNotice:                     ClassWake,
-	ParkedDecisionNotice:           ClassWake,
-	ProjectPausedNotice:            ClassWake,
-	ProjectResumedNotice:           ClassWake,
-	TreeStalledNotice:              ClassWake,
 	PodWaitHeldNotice:              ClassWake,
+	TreeStalledNotice:              ClassWake,
 	ArchitectStalledNotice:         ClassWake,
-	IntakeGaveUpNotice:             ClassWake,
 	CoreObligationControllerNotice: ClassWake,
 	"worker-died":                  ClassWake,
-	WorkspaceKeptNotice:            ClassWake,
-	WorkspaceTakenNotice:           ClassWake,
-	WorkspaceNoReaderNotice:        ClassWake,
 	UpdateStalledNotice:            ClassWake,
 	AgentQuestionNotice:            ClassWake,
 	AgentDecisionNotice:            ClassWake,
 	MemoryGuardKillNotice:          ClassWake,
-	ClosedCheckFailedNotice:        ClassWake,
 	ProductionCheckHeldNotice:      ClassWake,
 	MergeUnreadNotice:              ClassWake,
+	ConversationsUnsavedNotice:     ClassWake,
 	"held":                         ClassEscalation,
 	ArchitectEscalationNotice:      ClassEscalation,
 	ClaimWriteRefusedNotice:        ClassAlert,
 	"session-store-fault":          ClassAlert,
 	"worker-stalled":               ClassAlert,
 	StallStoppedNotice:             ClassAlert,
-	CoreObligationAlertNotice:      ClassAlert,
 }
 
 type OutboxRow struct {
-	ID             int64
-	Kind           OutboxKind
-	Issue          string
-	Payload        json.RawMessage
-	Attempts       int
-	NextAt         time.Time
-	LastError      string
-	CreatedAt      time.Time
-	LeaseToken     string
-	LeaseUntil     *time.Time
-	HeldByPause    int64
-	AwaitsPodSince *time.Time
-	StateSeq       int64
-	StateAt        time.Time
-	StateTx        int64
-	FirstPublish   *FirstPublish
+	ID               int64
+	Kind             OutboxKind
+	Issue            string
+	Payload          json.RawMessage
+	Attempts         int
+	NextAt           time.Time
+	LastError        string
+	CreatedAt        time.Time
+	LeaseToken       string
+	LeaseUntil       *time.Time
+	HeldByPause      int64
+	AwaitsPodSince   *time.Time
+	Refusals         int
+	StateSeq         int64
+	StateAt          time.Time
+	StateTx          int64
+	FirstPublish     *FirstPublish
+	TaskCheckFailure *TaskCheckFailure
+	// FirstPublishErr says why the first_publish the row holds does not read as a FirstPublish
+	// (scanOutbox), where it does not; FirstPublish is nil then. The read of the row and of the
+	// rows beside it goes on, and the outbox refuses such a row before its executor runs.
+	FirstPublishErr error
+	// FirstAttemptAt is when the outbox first took the row to run it (claimRowSQL), nil until then.
+	FirstAttemptAt *time.Time
 }
 
+// FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role
+// that it is meant for, or 0 where any holder may take it.
 type FirstPublish struct {
-	Message   string `json:"message"`
-	Payload   string `json:"payload"`
-	DedupeKey string `json:"dedupe_key"`
+	Message          string           `json:"message"`
+	Payload          string           `json:"payload"`
+	DedupeKey        string           `json:"dedupe_key"`
+	Launch           uint64           `json:"launch,omitempty"`
+	Topic            string           `json:"topic,omitempty"`
+	QueuedRole       string           `json:"queued_role,omitempty"`
+	TaskNoticeTarget TaskNoticeTarget `json:"task_notice_target,omitzero"`
+}
+
+// TaskNoticeTarget keeps an uncertain send tied to the process it addressed.
+type TaskNoticeTarget struct {
+	claim.TaskLaunch
+	BindingID         string `json:"binding_id"`
+	Session           string `json:"session"`
+	Role              string `json:"role"`
+	WaitingForFailure bool   `json:"waiting_for_failure,omitempty"`
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {
@@ -341,11 +353,14 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		payload = value
 	case OutboxKindNotice:
-		value := Notice{}
+		value := StoredNotice{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
-		payload = value
+		payload = value.Notice
+		if value.Proof != nil {
+			payload = ClosedChildCheckNotice{Notice: value.Notice, Proof: *value.Proof}
+		}
 	case OutboxKindControllerNotice:
 		value := ControllerNotice{}
 		if err := decoder.Decode(&value); err != nil {
@@ -382,14 +397,14 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindIssueSuspend:
-		value := IssueSuspend{}
+	case OutboxKindSelectedClaimRefresh:
+		value := SelectedClaimRefresh{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindIssueBundle:
-		value := IssueWorkspaceCheck{}
+	case OutboxKindIssueSuspend:
+		value := IssueSuspend{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -457,26 +472,20 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindTaskAttestationRead:
-		value := TaskAttestationRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
 	case OutboxKindCheckWake:
 		value := CheckWakeDue{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindCheckLook:
-		value := CheckLook{}
+	case OutboxKindCheckBound:
+		value := CheckBound{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindCheckBound:
-		value := CheckBound{}
+	case OutboxKindOutstandingDeliveryCheckRead:
+		value := OutstandingDeliveryCheckRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -488,12 +497,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		if value.ID == "" {
 			return nil, fmt.Errorf("decode outbox row %d: a wait timer needs its declaration id", row.ID)
-		}
-		payload = value
-	case OutboxKindRetroBound:
-		value := RetroBound{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
 	case OutboxKindGoalCheckDue:
@@ -526,24 +529,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindMergeQueueRead:
-		value := MergeQueueRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindMergeQueueRemoval:
-		value := MergeQueueRemoval{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindConflictConfirm:
-		value := ConflictConfirm{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
 	case OutboxKindAgentMessage:
 		value := AgentMessage{}
 		if err := decoder.Decode(&value); err != nil {
@@ -552,6 +537,18 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindStepRecord:
 		value := StepRecord{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindReportReturn:
+		value := ReturnedReport{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindReportRead:
+		value := RunReportRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -568,32 +565,20 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindTaskLaunchExecution:
+		value := TaskLaunchExecution{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindRoleFailure:
+		value := RoleFailure{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindClaimRelease:
 		value := ClaimRelease{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindCloseRead:
-		value := CloseRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindCloseWaitPublish:
-		value := CloseWaitPublish{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindMergeRead:
-		value := MergeRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindForwardMergeRead:
-		value := ForwardMergeRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -606,18 +591,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindGatewayClass:
 		value := GatewayClass{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindPullRequestLinkRead:
-		value := PullRequestLinkRead{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindPullRequestBranchRead:
-		value := PullRequestBranchRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

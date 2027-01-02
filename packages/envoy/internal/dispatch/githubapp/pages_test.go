@@ -53,16 +53,16 @@ func TestWorkflowPathReadsGitHubsPathAndPreservesErrors(t *testing.T) {
 			if got != row.want {
 				t.Errorf("WorkflowPath = %q, want %q", got, row.want)
 			}
-			switch row.name {
-			case "found":
+			switch {
+			case row.want != "":
 				if err != nil {
 					t.Errorf("WorkflowPath: %v", err)
 				}
-			case "limited":
+			case row.status == http.StatusTooManyRequests:
 				if limited, ok := AsRateLimit(err); !ok || limited.Status != row.status {
 					t.Errorf("WorkflowPath error = %v, want a GitHub rate limit", err)
 				}
-			case "no path":
+			case row.status == http.StatusOK:
 				if err == nil {
 					t.Error("WorkflowPath accepted a response without a path")
 				}
@@ -163,11 +163,15 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			})
 			return items, err
 		}},
+		{"workflow runs of a head commit", repoPath + "/actions/runs", `{"workflow_runs":[{"id":1,"check_suite_id":11,"event":"push"}]}`, `{"workflow_runs":[{"id":2,"check_suite_id":12,"event":"pull_request"}]}`, func(c *Client) (int, error) {
+			items, err := c.HeadWorkflowRuns(ctx, "token", "acme", "widgets", "c0ffee", 10, nil)
+			return len(items), err
+		}},
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, nil, actions)
+			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, 0, -1, nil, actions)
 		}},
 		{"workflow runs of one event", repoPath + "/actions/workflows/ci.yaml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return c.ListWorkflowRuns(ctx, "acme", "widgets", "ci.yaml", "merge_group", now, now, -1, nil, nil, actions)
+			return c.ListWorkflowRuns(ctx, "acme", "widgets", "ci.yaml", "merge_group", now, now, 0, -1, nil, actions)
 		}},
 		{"workflow runs at a head", repoPath + "/actions/workflows/ci.yaml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			return countActionsItems(func(decode ActionsPageDecode) error {
@@ -465,7 +469,7 @@ func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
 	}{
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", false, func(c *Client) (int, error) {
 			return count(func(decode ActionsPageDecode) error {
-				_, err := c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, nil, decode)
+				_, err := c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, 0, -1, nil, decode)
 				return err
 			})
 		}},

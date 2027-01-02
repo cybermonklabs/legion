@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -13,13 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -27,7 +22,7 @@ const statesApplicabilityGroup = "applicability"
 
 func init() {
 	var issues []statesIssueSpec
-	for _, row := range []string{"named", "no-branch", "merge-order-first", "merge-order-reverse", "one-function", "no-interim", "unnamed-gates"} {
+	for _, row := range []string{"named", "no-branch", "merge-order-first", "merge-order-reverse", "no-interim"} {
 		issues = append(issues, statesIssueSpec{row: row, title: "Check applicability " + row, verification: statesApplicabilityVerification})
 	}
 	registerStatesCase(statesCase{Name: statesApplicabilityGroup, Order: 20, Stack: []string{statesMergeWindowStack, statesLandStack, statesTesterPaneStack},
@@ -42,7 +37,7 @@ func (r *statesProof) appPaneTarget() statesPaneTarget {
 	}
 	w := r.windows["acme/legion"]
 	head := w.commit(w.base, fmt.Sprintf("%s .a", issue.key), map[string]string{fmt.Sprintf("%s-.a.txt", issue.key): "change\n"})
-	return statesPaneTarget{issue: issue, pull: statesPull{number: number, repo: "acme/legion", head: head,
+	return statesPaneTarget{issue: issue, pull: statesPull{id: statesAppPullID(number), number: number, repo: "acme/legion", head: head,
 		branch: "legion/" + issue.key + ".a", title: issue.key + ": " + issue.title, body: statesClaim(issue.key), updatedAt: time.Now()}}
 }
 
@@ -112,6 +107,15 @@ func statesAppNumber(issue *statesIssue, index int) (int, error) {
 	return 60 + sequence*10 + index - 1, nil
 }
 
+func statesAppPullID(number int) int64 { return int64(number) + 20_000_000 }
+
+func (r *statesProof) appFile(row string) *statesIssue {
+	issue := &statesIssue{title: "Check applicability " + row, row: row}
+	issue.key = r.fileIssue(issue.title, "acme/legion")
+	r.startIssue(issue.key, statesApplicabilityVerification(issue))
+	return issue
+}
+
 func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int) *statesApplicablePull {
 	w := r.windows[repo]
 	number, err := statesAppNumber(issue, index)
@@ -123,10 +127,10 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 		pull = target.pull
 	} else {
 		head := w.commit(w.base, fmt.Sprintf("%s %s", issue.key, suffix), map[string]string{fmt.Sprintf("%s-%s.txt", issue.key, suffix): "change\n"})
-		pull = statesPull{number: number, repo: repo, head: head, branch: "legion/" + issue.key + suffix,
+		pull = statesPull{id: statesAppPullID(number), number: number, repo: repo, head: head, branch: "legion/" + issue.key + suffix,
 			title: issue.key + ": " + issue.title, body: statesClaim(issue.key), updatedAt: time.Now()}
 	}
-	w.github.put(rankWindowPull{Number: pull.number, Head: pull.head, HeadRef: pull.branch, BaseRef: "main", Title: pull.title, Body: pull.body, ApprovedAt: pull.updatedAt})
+	w.github.put(rankWindowPull{ID: pull.id, Number: pull.number, Head: pull.head, HeadRef: pull.branch, BaseRef: "main", Title: pull.title, Body: pull.body, ApprovedAt: pull.updatedAt})
 	r.github.pull(pull)
 	if repo == "acme/infra" {
 		link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.number)
@@ -149,6 +153,7 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 	// An Actions check is not complete evidence without its workflow attempt and completed suite.
 	now := time.Now()
 	run := statesRun{id: int64(pull.number)*100 + 1, name: statesWindowCIJob, status: "completed", conclusion: "success", startedAt: now, completedAt: now}
+	r.github.holds(pull.head, run)
 	repository := statesRepository(repo)
 	check := checkRunHook("completed", pull, pull.head, run)
 	check["repository"] = repository
@@ -190,7 +195,7 @@ func (r *statesProof) appPullEvent(action string, p *statesApplicablePull, merge
 
 func (r *statesProof) appLandedEvent(repo string, merge statesLandMerge) {
 	p := merge.pull
-	stored := statesPull{number: p.Number, repo: repo, head: p.Head, branch: p.HeadRef, title: p.Title, body: p.Body,
+	stored := statesPull{id: p.ID, number: p.Number, repo: repo, head: p.Head, branch: p.HeadRef, title: p.Title, body: p.Body,
 		updatedAt: merge.at, state: "closed", merged: true, mergedAt: merge.at, mergeCommit: merge.commit}
 	r.github.pull(stored)
 	pull := statesPullObject(stored)
@@ -249,33 +254,20 @@ func (r *statesProof) appWait(assertion string, read func() (bool, string), onTi
 	r.fail(assertion, "within %s: %s", statesWait, detail)
 }
 
-func (r *statesProof) appHeadStates(issue *statesIssue, p *statesApplicablePull) (record.HeadStates, error) {
-	var held record.HeadStates
-	err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		held, err = r.records.HeadStates(ctx, tx, issue.key, p.repo, p.pull.head)
-		return err
-	})
-	return held, err
-}
-
 func (r *statesProof) appRequireSet(issue *statesIssue, p *statesApplicablePull, want ...string) {
-	r.appWait("stored-and-daemon-set", func() (bool, string) {
+	r.appWait("stored-set", func() (bool, string) {
 		var checks []string
 		err := r.dispatchDB.QueryRow(context.Background(), `select checks from check_state_sets where issue_key=$1 and repo=$2 and head_sha=$3`, issue.key, p.repo, p.pull.head).Scan(&checks)
-		held, daemonErr := r.appHeadStates(issue, p)
-		return err == nil && daemonErr == nil && slices.Equal(checks, want) && slices.Equal(held.Checks, want),
-			fmt.Sprintf("%s#%d at %s: Dispatch %v (%v), daemon %v (%v), want %v", p.repo, p.pull.number, p.pull.head, checks, err, held.Checks, daemonErr, want)
+		return err == nil && slices.Equal(checks, want),
+			fmt.Sprintf("%s#%d at %s: Dispatch %v (%v), want %v", p.repo, p.pull.number, p.pull.head, checks, err, want)
 	})
 }
 
 func (r *statesProof) appNoState(issue *statesIssue, p *statesApplicablePull, check string) {
 	var exists bool
 	err := r.dispatchDB.QueryRow(context.Background(), `select exists(select 1 from check_states where issue_key=$1 and repo=$2 and head_sha=$3 and check_block_id=$4)`, issue.key, p.repo, p.pull.head, check).Scan(&exists)
-	held, daemonErr := r.appHeadStates(issue, p)
-	_, daemonHas := held.States[check]
-	if err != nil || daemonErr != nil || exists || daemonHas {
-		r.fail("no-foreign-state", "%s#%d has %s: Dispatch %t (%v), daemon %t (%v)", p.repo, p.pull.number, check, exists, err, daemonHas, daemonErr)
+	if err != nil || exists {
+		r.fail("no-foreign-state", "%s#%d has %s: Dispatch %t (%v)", p.repo, p.pull.number, check, exists, err)
 	}
 }
 
@@ -404,40 +396,46 @@ func (r *statesProof) appGroupIDs(repo string) map[string]bool {
 }
 
 func statesAppLeftOutForResults(groups []statesAppGroup, p *statesApplicablePull, since time.Time) bool {
-	for _, group := range groups {
-		if group.Mode != "land" || group.PassAt.Before(since) {
-			continue
-		}
-		for _, left := range group.LeftOut {
-			if left.Number == p.pull.number && left.Head == p.pull.head && left.Reason == "issue_results_not_passed" {
-				return true
-			}
+	return slices.ContainsFunc(groups, func(group statesAppGroup) bool {
+		return group.Mode == "land" && !group.PassAt.Before(since) && group.leavesOutForResults(p)
+	})
+}
+
+func (g statesAppGroup) holds(p *statesApplicablePull) bool {
+	for _, member := range g.Members {
+		if member.Number == p.pull.number && member.Head == p.pull.head {
+			return true
 		}
 	}
 	return false
 }
 
-func (r *statesProof) appRequireGroup(p *statesApplicablePull, before map[string]bool, failing bool) {
+func (g statesAppGroup) leavesOutForResults(p *statesApplicablePull) bool {
+	for _, left := range g.LeftOut {
+		if left.Number == p.pull.number && left.Head == p.pull.head && left.Reason == "issue_results_not_passed" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *statesProof) appRequireGroup(before map[string]bool, member, leftOut *statesApplicablePull) {
 	r.appWait("merge-bot-group", func() (bool, string) {
-		groups := r.appGroups(p.repo)
-		for i := len(groups) - 1; i >= 0; i-- {
-			group := groups[i]
-			if before[group.ID] {
-				continue
-			}
-			for _, member := range group.Members {
-				if member.Number == p.pull.number && member.Head == p.pull.head && !failing {
-					return true, "member"
-				}
-			}
-			for _, left := range group.LeftOut {
-				if left.Number == p.pull.number && left.Head == p.pull.head && failing && left.Reason == "issue_results_not_passed" {
-					return true, left.Reason
-				}
+		groups := r.appGroups(cmp.Or(member, leftOut).repo)
+		for _, group := range groups {
+			if !before[group.ID] && (member == nil || group.holds(member)) && (leftOut == nil || group.leavesOutForResults(leftOut)) {
+				return true, group.ID
 			}
 		}
-		return false, fmt.Sprintf("%s#%d, failing=%t, groups=%+v", p.repo, p.pull.number, failing, groups)
+		return false, fmt.Sprintf("no group since the ids were read holds %s and leaves out %s; the bot records none that equals its last: %+v", member, leftOut, groups)
 	})
+}
+
+func (p *statesApplicablePull) String() string {
+	if p == nil {
+		return "any"
+	}
+	return fmt.Sprintf("%s#%d", p.repo, p.pull.number)
 }
 
 func (r *statesProof) appNamed() {
@@ -529,43 +527,33 @@ func (r *statesProof) appMergeOrder() {
 }
 
 func (r *statesProof) appAccept(issue *statesIssue, pulls ...*statesApplicablePull) {
-	ctx := r.t.Context()
-	cfg := config.Config{Project: r.cfg.Project, DispatchURL: r.dispatch.base, DispatchTokenBroker: true}
-	identity := sharedScratchBroker().withDaemonIdentity(nil)
-	transport, err := settledDispatch(ctx, cfg, func(name string) string {
-		value, _ := envValue(identity, name)
-		return value
-	}, quietLogger())
-	if err != nil {
-		r.fail("acceptance-fixture", "authenticate the daemon to scratch Dispatch: %v", err)
+	team := r.newStatesTeam()
+	var tasks []dispatch.WorkflowTask
+	for i, pull := range pulls {
+		work, review := statesAppTasks(i)
+		tasks = append(tasks,
+			dispatch.WorkflowTask{ID: work, Role: "implementer", Type: "implementation", Agent: "implementer", Needs: []string{},
+				Merges: new(true), Repository: pull.repo},
+			dispatch.WorkflowTask{ID: review, Role: "reviewer", Type: "review", Agent: "reviewer", Needs: []string{work},
+				Attests: []string{work}, Merges: new(false), Repository: pull.repo})
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
-	const generation = 1
-	plan := dispatch.PlanWrite{
-		Generation: generation, Source: "default",
-		Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"implementer"}}},
+	team.plan(issue.key, tasks...)
+	if err := team.client.PutDesignGates(r.t.Context(), issue.key, nil, new(true)); err != nil {
+		r.fail("acceptance-fixture", "open the design gate of %s: %v", issue.key, err)
 	}
-	if err := client.PutPlan(ctx, issue.key, uuid.NewString(), plan); err != nil {
-		r.fail("acceptance-fixture", "write the plan of %s: %v", issue.key, err)
-	}
-	for _, pull := range pulls {
-		id, now, passed := uuid.NewString(), time.Now(), "passed"
-		write := dispatch.StepWrite{
-			Task: "default", Step: 1, Kind: "step", Role: "acceptance", Type: "review", Generation: generation,
-			StartedAt: &now, EndedAt: &now, Result: &passed,
-			StepPullRequest: &dispatch.StepPullRequest{Repo: pull.repo, Number: pull.pull.number},
-		}
-		if err := client.PutStep(ctx, issue.key, id, write); err != nil {
-			r.fail("acceptance-fixture", "write acceptance for %s#%d: %v", pull.repo, pull.pull.number, err)
-		}
-		if err := client.PutStepCommits(ctx, issue.key, id, write, dispatch.StepCommits{EndCommit: pull.pull.head}); err != nil {
-			r.fail("acceptance-fixture", "write accepted head for %s#%d: %v", pull.repo, pull.pull.number, err)
-		}
+	for i, pull := range pulls {
+		work, review := statesAppTasks(i)
+		team.complete(issue.key, work, pull.pull)
+		team.complete(issue.key, review, pull.pull)
 	}
 }
 
+func statesAppTasks(index int) (work, review string) {
+	return fmt.Sprintf("work-%d", index+1), fmt.Sprintf("review-%d", index+1)
+}
+
 func (r *statesProof) appOneFunction() {
-	issue := r.issues["one-function"][0]
+	issue := r.appFile("one-function")
 	a, b := r.appPair(issue)
 	defer r.appClose(a, false)
 	defer r.appClose(b, false)
@@ -582,16 +570,16 @@ func (r *statesProof) appOneFunction() {
 	aID := r.appResult(issue, "k6", "pass", a.pull.head)
 	bID := r.appResult(issue, "k7", "pass", b.pull.head)
 	r.appResult(issue, "k1", "pass", c.pull.head)
-	r.appRequireGroup(a, before[a.repo], false)
-	r.appRequireGroup(b, before[b.repo], false)
-	r.appRequireGroup(c, before[c.repo], false)
+	r.appRequireGroup(before[a.repo], a, nil)
+	r.appRequireGroup(before[b.repo], b, nil)
+	r.appRequireGroup(before[c.repo], c, nil)
 	for _, item := range []struct {
 		pull *statesApplicablePull
 		id   string
 	}{{a, aID}, {b, bID}} {
 		prior := r.appGroupIDs(item.pull.repo)
 		r.appRetract(item.id)
-		r.appRequireGroup(item.pull, prior, true)
+		r.appRequireGroup(prior, nil, item.pull)
 	}
 }
 
@@ -615,7 +603,7 @@ func (r *statesProof) appNoInterim() {
 }
 
 func (r *statesProof) appUnnamedGates() {
-	issue := r.issues["unnamed-gates"][0]
+	issue := r.appFile("unnamed-gates")
 	a, b := r.appPair(issue)
 	c := r.appOpen(issue, "acme/legion", ".other", 3)
 	d := r.appOpen(issue, "acme/infra", ".other", 4)
@@ -629,10 +617,20 @@ func (r *statesProof) appUnnamedGates() {
 	before := map[string]map[string]bool{a.repo: r.appGroupIDs(a.repo), b.repo: r.appGroupIDs(b.repo)}
 	r.appResult(issue, "k6", "pass", a.pull.head)
 	r.appResult(issue, "k7", "pass", b.pull.head)
+	var passes []string
+	for _, pull := range []*statesApplicablePull{c, d} {
+		passes = append(passes, r.appResult(issue, "k1", "pass", pull.pull.head))
+	}
+	r.appRequireGroup(before[c.repo], c, nil)
+	r.appRequireGroup(before[d.repo], d, nil)
+	before[c.repo], before[d.repo] = r.appGroupIDs(c.repo), r.appGroupIDs(d.repo)
+	for _, pass := range passes {
+		r.appRetract(pass)
+	}
 	r.appResult(issue, "k1", "fail", c.pull.head)
 	r.appResult(issue, "k1", "fail", d.pull.head)
-	r.appRequireGroup(a, before[a.repo], false)
-	r.appRequireGroup(b, before[b.repo], false)
+	r.appRequireGroup(before[a.repo], a, c)
+	r.appRequireGroup(before[b.repo], b, d)
 	r.appStartLand()
 	afterNamed := map[string]time.Time{}
 	r.appWait("named-merged", func() (bool, string) {

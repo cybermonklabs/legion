@@ -1,4 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -9,19 +10,19 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../../__tests__/display-trees";
+import { issueSummary, pictureDocument } from "../../../__tests__/document-rows";
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
-import { api } from "../../../api/client";
-import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
+import { ApiError, api } from "../../../api/client";
 import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
+import { issueSummaryQuery } from "../../refs/reference-queries";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
@@ -600,7 +601,14 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     pass_stands: { answer: "yes" },
     results: [result({ id: "result-one", screenshots: [shot] })],
   });
-  const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(seeded)])], [seeded]);
+  const client = testClient();
+  client.setQueryData(
+    issueSummaryQuery("CORE-1").queryKey,
+    issueSummary([pictureDocument("screenshot-png")])
+  );
+  const view = render(
+    bodyOf([statementNode("r1", "The page draws it.", [checkNode(seeded)])], [seeded], {}, client)
+  );
   try {
     expect(view.container.querySelectorAll("[data-node-body]")).toHaveLength(0);
     const card = view.container.querySelector("[data-verification-check]");
@@ -657,6 +665,97 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     expect(view.container.querySelectorAll("[data-node-body]").length).toBeGreaterThan(0);
   } finally {
     view.unmount();
+  }
+});
+
+function screenshotsDrawn(...screenshots: string[]): {
+  readonly view: RenderResult;
+  readonly links: () => HTMLElement[];
+  readonly picture: () => HTMLImageElement | null;
+} {
+  const shown = check({
+    block_id: "c-one",
+    pass_stands: { answer: "yes" },
+    results: [result({ id: "result-one", screenshots })],
+  });
+  const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(shown)])], [shown]);
+  return {
+    links: () =>
+      within(view.container)
+        .queryAllByRole("link")
+        .filter((link) => link.closest("[data-node-body]") !== null),
+    picture: () => view.container.querySelector("[data-node-body] img"),
+    view,
+  };
+}
+
+async function openCheck(user: UserEvent, view: RenderResult): Promise<void> {
+  await user.click(view.container.querySelector("[data-verification-check-words]") as HTMLElement);
+}
+
+for (const [when, summary] of [
+  ["is still open", () => new Promise<never>(() => undefined)],
+  ["answers 500", () => Promise.reject(new ApiError(500, { error: "The summary failed." }))],
+] as const) {
+  test(`a result's screenshots are links with words while the issue's summary ${when}`, async () => {
+    const user = userEvent.setup();
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(summary);
+    const { links, picture, view } = screenshotsDrawn(
+      "dispatch://CORE-1/artifact/screenshot-png@v1",
+      "dispatch://CORE-1/artifact/newest-png"
+    );
+    try {
+      await openCheck(user, view);
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalled());
+      await act(async () => undefined);
+      expect(picture()).toBeNull();
+      expect(links().map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+        ["CORE-1 screenshot-png", "/issues/CORE-1/artifacts/screenshot-png?v=1"],
+        ["CORE-1 newest-png", "/issues/CORE-1/artifacts/newest-png"],
+      ]);
+      const reached = new Set<Element | null>();
+      for (let pressed = 0; pressed < 20; pressed += 1) {
+        await user.tab();
+        reached.add(document.activeElement);
+      }
+      expect(links().filter((link) => !reached.has(link))).toEqual([]);
+    } finally {
+      view.unmount();
+      getIssueSummary.mockRestore();
+    }
+  });
+}
+
+test("a result's screenshot is its picture, a link once that fails to load, and words alone where the file is gone", async () => {
+  const user = userEvent.setup();
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary([pictureDocument("screenshot-png")])
+  );
+  const { links, picture, view } = screenshotsDrawn(
+    "dispatch://CORE-1/artifact/screenshot-png@v1",
+    "dispatch://CORE-1/artifact/gone-png@v1"
+  );
+  try {
+    await openCheck(user, view);
+    await waitFor(() => expect(picture()).not.toBeNull());
+    expect(picture()?.getAttribute("src")).toBe(
+      "/api/v2/artifacts/artifact-screenshot-png/versions/1"
+    );
+    expect(picture()?.getAttribute("alt")).toBe("");
+    expect(links()).toEqual([]);
+    expect(within(view.container).getByText("CORE-1 gone-png")).toBeVisible();
+
+    act(() => {
+      picture()?.dispatchEvent(new Event("error"));
+    });
+    expect(links().map((link) => [link.textContent?.trim(), link.getAttribute("href")])).toEqual([
+      ["screenshot-png", "/issues/CORE-1/artifacts/screenshot-png?v=1"],
+    ]);
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+    getReferenceTargets.mockRestore();
   }
 });
 
@@ -807,6 +906,13 @@ test("a statement's parent line draws a deleted comment as its deleted line, and
   }
 });
 
+function resultsDrawn(view: { readonly container: HTMLElement }) {
+  return [...view.container.querySelectorAll("[data-verification-result]")].map((one) => [
+    one.getAttribute("data-node-id"),
+    one.hasAttribute("data-result-stands"),
+  ]);
+}
+
 test("a check draws its newest result, folds the rest behind their count, and marks the one that stands", async () => {
   const user = userEvent.setup();
   const busy = check({
@@ -820,12 +926,7 @@ test("a check draws its newest result, folds the rest behind their count, and ma
   });
   const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(busy)])], [busy]);
   try {
-    const drawn = () =>
-      [...view.container.querySelectorAll("[data-verification-result]")].map((one) => [
-        one.getAttribute("data-node-id"),
-        one.hasAttribute("data-result-stands"),
-      ]);
-    expect(drawn()).toEqual([["newest", true]]);
+    expect(resultsDrawn(view)).toEqual([["newest", true]]);
     expect(
       view.container
         .querySelector("[data-result-stands]")
@@ -838,7 +939,7 @@ test("a check draws its newest result, folds the rest behind their count, and ma
     expect(earlier?.getAttribute("aria-expanded")).toBe("false");
     await user.click(earlier as Element);
     expect(earlier?.getAttribute("aria-expanded")).toBe("true");
-    expect(drawn()).toEqual([
+    expect(resultsDrawn(view)).toEqual([
       ["newest", true],
       ["middle", false],
       ["oldest", false],
@@ -847,6 +948,41 @@ test("a check draws its newest result, folds the rest behind their count, and ma
     view.unmount();
   }
 });
+
+test.each([
+  { folds: "the rest", line: `2 ${VERIFICATION_WORDS.earlier_many}`, older: ["oldest"] },
+  { folds: "nothing where no other is left", line: undefined, older: [] },
+])(
+  "a check that an earlier fail decides draws that fail beside its newest result and folds $folds",
+  ({ line, older }) => {
+    const failed = check({
+      block_id: "c-one",
+      pass_stands: { answer: "no" },
+      results: [
+        ...older.map((id) => result({ created_at: "2026-11-12T09:00:00Z", id })),
+        result({ created_at: "2026-11-13T09:00:00Z", failed: 1, id: "fail", verdict: "fail" }),
+        result({ commit_sha: OTHER_COMMIT, created_at: "2026-11-14T09:00:00Z", id: "newest" }),
+      ],
+    });
+    const view = drawBody(
+      [statementNode("r1", "The page draws it.", [checkNode(failed)])],
+      [failed]
+    );
+    try {
+      expect(resultsDrawn(view)).toEqual([
+        ["newest", false],
+        ["fail", true],
+      ]);
+      expect(
+        view.container
+          .querySelector("[data-verification-earlier]")
+          ?.textContent?.replace(/\s+/gu, " ")
+      ).toBe(line);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("a check under a statement keeps the reader's focus and its open earlier results when its newest result changes", async () => {
   const user = userEvent.setup();
@@ -945,6 +1081,12 @@ test("a chip draws the statements in one state alone, and pressing it again draw
       `${VERIFICATION_WORDS.states.not_met} 1`,
       `${VERIFICATION_WORDS.states.unknown} 0`,
     ]);
+    for (const chip of view.container.querySelectorAll("[data-verification-chip]")) {
+      expect(chip).toHaveAttribute("data-design-focus");
+      expect(chip).toHaveAttribute("data-palette", "page");
+      expect(chip).toHaveAttribute("data-page-chrome");
+      expect(chip.querySelector("[data-author-text]")?.textContent).toMatch(/^\d$/);
+    }
     const metChip = view.container.querySelector('[data-verification-chip="met"]');
     await user.click(metChip as Element);
     expect(
@@ -1849,7 +1991,7 @@ test("a check's words draw their links from the results read's tree", async () =
       expect(core2?.getAttribute("aria-label")).toBe("CORE-2, In progress, Drain the queue");
       expect(
         core2?.querySelector("svg[data-status-glyph]")?.getAttribute("data-status-glyph")
-      ).toBe("◐");
+      ).toBe("in_progress");
       return found as HTMLElement;
     });
     expect(view.container.textContent).not.toContain("dispatch://");
@@ -1917,7 +2059,9 @@ test("a row of the view waits on the page's read for a reference the page asks f
   const statementWords = () =>
     view.container.querySelector("[data-verification-card] [data-node-words]")?.textContent ?? "";
   try {
-    await waitFor(() => expect(statementWords()).toContain(words));
+    await waitFor(() =>
+      expect(statementWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`)
+    );
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.rerender(drawn(publishedNames(new Map([[address, name]]))));
     await waitFor(() => expect(statementWords()).toContain(`See ${name} first.`));
@@ -2459,9 +2603,9 @@ const MANY_RESULTS = check({
   text: "The zebra page draws the okapi column.",
 });
 
-function manyResultsRow(query: string) {
-  const statement = statementNode("r1", "The page draws it.", [checkNode(MANY_RESULTS)]);
-  const drawn = drawBody([statement], [MANY_RESULTS], { query });
+function manyResultsRow(query: string, many = MANY_RESULTS) {
+  const statement = statementNode("r1", "The page draws it.", [checkNode(many)]);
+  const drawn = drawBody([statement], [many], { query });
   try {
     return {
       line: textsOf(drawn, "[data-verification-earlier]"),
@@ -2490,6 +2634,21 @@ test("a query on a check's words and one earlier result's draws the check's newe
   expect(manyResultsRow("okapi"), "a query on the check's and a result's words drew less").toEqual(
     kept
   );
+});
+
+test("a query that finds a check's only earlier result draws it with no line of earlier results", () => {
+  const one = { ...MANY_RESULTS, results: (MANY_RESULTS.results ?? []).slice(0, 2) };
+  expect(manyResultsRow("", one)).toEqual({
+    ...MANY_RESULTS_ROW,
+    line: [`1 ${VERIFICATION_WORDS.earlier_one}`],
+    results: ["40 passed"],
+  });
+  expect(manyResultsRow("twice", one)).toEqual({
+    ...MANY_RESULTS_ROW,
+    line: [],
+    open: undefined,
+    results: ["40 passed", OKAPI_RESULT],
+  });
 });
 
 test("a query on a check's words alone draws the check's newest result and the whole count of its earlier results", () => {

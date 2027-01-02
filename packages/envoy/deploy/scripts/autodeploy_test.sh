@@ -259,10 +259,28 @@ case "$*" in
     nats=true
     if [[ -e "$AUTODEPLOY_TEST_SCHEMA.candidate" ]]; then
       nats="${AUTODEPLOY_TEST_CANDIDATE_NATS:-true}"
+      if [[ "${AUTODEPLOY_TEST_CANDIDATE_REFUSED:-}" == 1 ]]; then
+        for arg in "$@"; do
+          if [[ "$arg" == --fail || ("$arg" == -[!-]* && "$arg" == *f*) ]]; then
+            exit 22
+          fi
+        done
+        printf '{"ok":false,"db":true,"nats":true,"outbox_nats":true,"outbox_inbox_refused":"refused"}'
+        exit 0
+      fi
     fi
     printf '{"ok":true,"db":true,"nats":%s}' "$nats"
     ;;
   *"/auth/start"*)
+    if [[ "${AUTODEPLOY_TEST_START_UNANSWERED:-}" == 1 ]]; then
+      exit 7
+    fi
+    if [[ "${AUTODEPLOY_TEST_START_NEVER_ANSWERS:-}" == 1 ]]; then
+      if [[ " $* " == *" --max-time "* ]]; then
+        exit 28
+      fi
+      exec /bin/sleep infinity
+    fi
     if [[ -n "${AUTODEPLOY_TEST_REDIRECT:-}" ]]; then
       printf 'https://github.com/login/oauth/authorize?redirect_uri=%s' \
         "$(python3 -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$AUTODEPLOY_TEST_REDIRECT")"
@@ -477,7 +495,7 @@ run_deployer() {
     AUTODEPLOY_TEST_TOOLS="$tools" AUTODEPLOY_TEST_PASSWORD="${test_password-$password}" REPO="$repo" COMPOSE_DIR="$compose" \
     AUTODEPLOY_TEST_REAL_DOCKER="${test_real_docker-$docker_direct}" \
     BACKUPS="${test_backups-$backups}" COMPOSE_PROJECT=dispatch-test IMAGE=example.test/dispatch \
-    "$(dirname "$0")/autodeploy.sh" "$@" 2>&"${test_stderr_fd:-1}"
+    ${test_bound:+/usr/bin/timeout "$test_bound"} "$(dirname "$0")/autodeploy.sh" "$@" 2>&"${test_stderr_fd:-1}"
 }
 deploy_once() {
   run_deployer --once
@@ -628,6 +646,39 @@ fi
 printf 'PASS: %s\n' 'a deploy that fails its origin check stops the candidate, confirms the stop, reads the schema, backs up once and rolls back, with no password in any output or argument and nothing of a fetch that succeeded'
 
 fresh_env
+if output=$(AUTODEPLOY_TEST_START_UNANSWERED=1 deploy_once); then
+  fail 'deployer did not fail when nothing answered its origin check'
+fi
+no_secret 'the rollback after an unanswered origin check'
+if [[ "$output" != *"OAuth redirect_uri is ''"*"rolling back to old-image"* ]]; then
+  fail 'deployer did not report the unanswered origin check and its rollback'
+fi
+if [[ $(<"$log") != *" pull "*$'\n'*" up "*$'\n'*" stop dispatch"$'\n'*" ps "*$'\n'*" up "* ]] || [[ $(wc -l <"$log") -ne 5 ]] ||
+  [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
+  fail 'deployer did not stop the new image, confirm the stop, and roll back after an unanswered origin check'
+fi
+printf 'PASS: %s\n' 'an image that passes the health check and then refuses the connection of the origin check is stopped and rolled back'
+
+fresh_env
+status=0
+output=$(AUTODEPLOY_TEST_START_NEVER_ANSWERS=1 test_bound=60 deploy_once) || status=$?
+if ((status == 124)); then
+  fail 'deployer still waited for its origin check after 60 s: the request has no time limit'
+fi
+if ((status == 0)); then
+  fail 'deployer did not fail when its origin check was never answered'
+fi
+no_secret 'the rollback after an origin check that never answers'
+if [[ "$output" != *"OAuth redirect_uri is ''"*"rolling back to old-image"* ]]; then
+  fail 'deployer did not report the origin check that never answers and its rollback'
+fi
+if [[ $(<"$log") != *" pull "*$'\n'*" up "*$'\n'*" stop dispatch"$'\n'*" ps "*$'\n'*" up "* ]] || [[ $(wc -l <"$log") -ne 5 ]] ||
+  [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
+  fail 'deployer did not stop the new image, confirm the stop, and roll back after an origin check that never answers'
+fi
+printf 'PASS: %s\n' 'an image that passes the health check and then never answers the origin check is stopped and rolled back'
+
+fresh_env
 if output=$(AUTODEPLOY_TEST_CANDIDATE_NATS=false deploy_once); then
   fail 'deployer kept an image whose NATS connection failed'
 fi
@@ -644,6 +695,15 @@ if [[ "$output" != *"OAuth redirect_uri"*"rolling back to old-image"* ]] || [[ "
   fail 'deployer did not pass the health check of an image with NATS turned off (nats null)'
 fi
 printf 'PASS: %s\n' 'an image with NATS turned off (nats null) passes the health check and goes on to the origin check'
+fresh_env
+if output=$(AUTODEPLOY_TEST_CANDIDATE_REFUSED=1 AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once); then
+  fail 'deployer kept an image whose /healthz answered 503'
+fi
+if [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]] ||
+  [[ $(<"$log") != *" pull "*$'\n'*" up "*$'\n'*" stop dispatch"$'\n'*" ps "*$'\n'*" up "* ]] || [[ $(wc -l <"$log") -ne 5 ]]; then
+  fail 'deployer did not stop an image whose /healthz answered 503 and roll back to old-image'
+fi
+printf 'PASS: %s\n' 'an image whose /healthz answers 503 with NATS connected, as while the server refuses its outbox inbox, fails the health check and is rolled back, though its origin check would pass'
 
 fresh_env
 if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then

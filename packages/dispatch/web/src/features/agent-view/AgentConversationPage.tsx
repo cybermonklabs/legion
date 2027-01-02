@@ -1,8 +1,26 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
+import {
+  Button,
+  CONTROL_GAP,
+  Icon,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
@@ -16,6 +34,7 @@ import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useFootInset } from "../../hooks/useFootInset";
+import { useUserPreference } from "../../hooks/userPreference";
 import {
   connectionDotConnecting,
   connectionDotFailed,
@@ -24,15 +43,20 @@ import {
 import {
   canvasText,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   liveDotBg,
+  pressClearance,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
-import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
+import {
+  deliveryCapabilities,
+  deliveryModesOf,
+  MODE_LABELS,
+  noDeliveryLine,
+} from "../conversation/delivery";
 import { useSessionSendLandings } from "../conversation/held-sends";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
@@ -40,18 +64,28 @@ import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
-import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
+import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
+import { PillSheet } from "./ActivityPills";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
+import { hasPlan, hasSubagents } from "./activity";
 import { sessionCommands, sessionSettingsView } from "./conversation";
 import { interruptWrite } from "./interrupt-write";
+import { LiveAnnouncer, useLiveAnnouncement } from "./live-announcements";
+import { useLiveViews } from "./live-views";
+import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
+import { SubagentTranscript } from "./SubagentTranscript";
+import { heldLine } from "./send-status";
+import { SubagentOpener, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
   KEYBOARD_VIEW_CLASSES,
   useKeyboardOverlay,
 } from "./use-keyboard-overlay";
+import type { LineHold } from "./use-live-follow";
 import { type SwitchRequest, switchMessageInput, useSessionSwitch } from "./use-session-switch";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
@@ -119,6 +153,9 @@ export const LEFT_LIST_TEXT = `${LEFT_LIST_WORDS}.`;
 
 export const NOTHING_YET_TEXT = "Nothing yet. This session's next turn appears here as it happens.";
 
+export const WAITING_TEXT =
+  "Waiting for this session to answer. A busy session can be slow to answer. Its conversation appears here when it does.";
+
 interface SilenceTexts {
   readonly empty: string;
   readonly notice: string;
@@ -160,6 +197,12 @@ function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
   return scope === "agent-live" && action === "send-again" ? turn : undefined;
 }
 
+export const LISTS_WAIT_MS = 1_000;
+
+function afterResize(then: () => void): void {
+  requestAnimationFrame(() => requestAnimationFrame(then));
+}
+
 export function AgentConversationPage({
   front,
   paneControls,
@@ -177,9 +220,67 @@ export function AgentConversationPage({
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, hasReplayOrCommands, history, replayedIds, replays, responding, status } =
-    useAgentStream(sessionId);
-  const { turn } = conversation;
+  const {
+    conversation,
+    hasReplayOrCommands,
+    history,
+    pictureReports,
+    replayedIds,
+    replays,
+    responding,
+    restored,
+    rowsSince,
+    status,
+  } = useAgentStream(sessionId);
+  const { plan, subagents, turn } = conversation;
+  const announcement = useLiveAnnouncement(sessionId, label, {
+    conversation,
+    replays,
+    restored,
+    status,
+  });
+  const [holdLine, setHoldLine] = useState<LineHold>();
+  const lineHold = useCallback((hold: LineHold | null) => setHoldLine(() => hold ?? undefined), []);
+  const [holdChildLine, setHoldChildLine] = useState<LineHold>();
+  const childLine = useCallback(
+    (hold: LineHold | null) => setHoldChildLine(() => hold ?? undefined),
+    []
+  );
+  const views = useLiveViews();
+  const active = hasPlan(plan) || hasSubagents(subagents);
+  const [seenActive, setSeenActive] = useState(() => views.hadActivity(sessionId));
+  if (active && !seenActive) setSeenActive(true);
+  const [panes, setPanes] = useState<HTMLDivElement | null>(null);
+  const width = useColumnWidth(front ? panes : null);
+  const paneHasRoom = width !== null && width >= ACTIVITY_PANE_FITS_PX;
+  const paneFits = seenActive && paneHasRoom;
+  const [paneOpen, setPaneOpen] = useUserPreference(
+    "agents.activity-pane",
+    (stored) => stored !== "closed",
+    (open) => (open ? "open" : "closed")
+  );
+  const listsIn = paneFits && paneOpen ? "pane" : "pills";
+  const listsWanted = width === null ? null : seenActive ? listsIn : "nowhere";
+  const [listsDrawn, setListsDrawn] = useState<typeof listsWanted>(null);
+  useLayoutEffect(() => {
+    if (!front || listsWanted === listsDrawn) return;
+    if (listsDrawn === "nowhere" && holdLine === undefined) {
+      const wait = setTimeout(() => setListsDrawn(listsWanted), LISTS_WAIT_MS);
+      return () => clearTimeout(wait);
+    }
+    const releases = listsDrawn === null ? [] : [holdLine?.(), holdChildLine?.()];
+    setListsDrawn(listsWanted);
+    if (releases.length === 0) return;
+    afterResize(() => {
+      for (const release of releases) release?.();
+    });
+  }, [front, holdChildLine, holdLine, listsDrawn, listsWanted]);
+  const listsShown = listsDrawn === "pane" || listsDrawn === "pills";
+  useLayoutEffect(() => {
+    if (listsShown) views.rememberActivity(sessionId);
+  }, [listsShown, sessionId, views]);
+  const paneShown = listsDrawn === "pane";
+  const paneId = useId();
   let stopUnavailable: string | undefined;
   if (status === "live") {
     stopUnavailable =
@@ -196,19 +297,22 @@ export function AgentConversationPage({
   const shown = livePresence(status, listFact);
   const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
   const settings = sessionSettingsView(conversation, responding, replays);
+  const taken = useMemo(() => (agent === undefined ? [] : deliveryCapabilities(agent)), [agent]);
   const modes = useMemo(
-    () => deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES),
-    [agent?.capabilities, current]
+    () => deliveryModes(current ? taken : DELIVERY_CAPABILITIES),
+    [current, taken]
   );
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
+  const [modesOpen, setModesOpen] = useState(false);
+  if (modesOpen && !front) setModesOpen(false);
   const [contextOpen, setContextOpen] = useState(false);
+  if (contextOpen && !front) setContextOpen(false);
   const listed = sessionCommands(conversation);
   const commands =
     mode === "btw" || listed === undefined || listed.length === 0 ? undefined : listed;
 
   const stored = useQuery(agentMessagesQuery(sessionId));
-  useMarkRepliesRead(sessionId, front ? stored.data : undefined);
   const viewer = useQuery(whoAmIQuery()).data;
   const sessionSwitch = useSessionSwitch(sessionId, stored.data);
   const [ownSendCount, setOwnSendCount] = useState(0);
@@ -289,13 +393,8 @@ export function AgentConversationPage({
           ? error.stopNoAnswerCause === "no_responder"
             ? "The stop reached no session. Nothing stopped."
             : null
-          : endedWithoutVerdict(error)
-            ? stoppedWriteNote(
-                what,
-                made,
-                error instanceof SendStoppedError ? { anew, stopped: error } : { anew }
-              )
-            : apiErrorMessage(error, "Could not stop the turn.");
+          : (doubtedNote(error, what, made, anew) ??
+            apiErrorMessage(error, "Could not stop the turn."));
     } finally {
       stopping.current = false;
     }
@@ -353,31 +452,43 @@ export function AgentConversationPage({
     sessionSwitch.pending ||
     (switchWrite.isPending && switchWrite.variables?.session === sessionId);
   const presence = shown === undefined ? undefined : STATUS[shown];
-  const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  const noDelivery = noDeliveryLine(taken);
   const footerRef = useRef<HTMLDivElement>(null);
-  useFootInset(footerRef, front, "page");
+  const footerRow = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
+  const holdParent = useCallback(() => holdLine?.(), [holdLine]);
+  const opened = useOpenedSubagent({
+    front,
+    holdParent,
+    returnTo: footerRow,
+    root: viewRef,
+    sessionId,
+    subagents,
+  });
+  const { child } = opened;
+  const threadFront = front && child === null;
+  useMarkRepliesRead(sessionId, threadFront ? stored.data : undefined);
+  useFootInset(footerRef, threadFront, "page");
   useKeyboardOverlay(viewRef, front);
 
-  return (
-    <div
-      className={`flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
-      data-testid="agent-conversation"
-      ref={viewRef}
-    >
+  const top = (
+    <>
       <header
-        className="flex flex-wrap items-center gap-x-3 gap-y-1"
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 pr-1 xl:any-pointer-coarse:py-2 xl:any-pointer-coarse:pr-2 ${pressClearance}`}
         data-testid="agent-view-header"
       >
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">
           ← Agents
         </Link>
         {}
-        <h1 className={`min-w-0 truncate text-lg font-semibold ${textPrimaryOnCanvas}`}>
+        <h1
+          className={`min-w-0 truncate text-xl font-semibold ${textPrimaryOnCanvas}`}
+          title={label}
+        >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
         </h1>
         {presence === undefined ? null : (
-          <span className="flex items-center gap-1.5" title={presence.title}>
+          <span className="flex items-center gap-2" title={presence.title}>
             <span
               aria-hidden="true"
               className={`inline-block h-2 w-2 rounded-full ${presence.dot}`}
@@ -413,7 +524,21 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
-        {paneControls}
+        <div className={`ml-auto flex shrink-0 items-center ${CONTROL_GAP}`}>
+          {paneHasRoom ? (
+            <span className={paneFits ? "flex" : "invisible flex"}>
+              <Button
+                aria-controls={paneShown ? paneId : undefined}
+                aria-expanded={paneShown}
+                data-testid="agent-activity-toggle"
+                onClick={() => setPaneOpen(!paneOpen)}
+              >
+                Activity
+              </Button>
+            </span>
+          ) : null}
+          {paneControls}
+        </div>
       </header>
       {stored.isError ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
@@ -431,25 +556,38 @@ export function AgentConversationPage({
           {noDelivery}
         </p>
       ) : null}
+      {current && agent?.held_messages?.count ? (
+        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-holds-messages">
+          {heldLine(agent.held_messages.count, agent.held_messages.reason)}
+        </p>
+      ) : null}
       {switchRefusal === null ? null : (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
           {}
-          {switchRefusal instanceof SendStoppedError
-            ? stoppedWriteNote("the switch", "sent", {
-                anew: "Picking a model or thinking level again sends a new switch.",
-              })
-            : `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+          {doubtedNote(
+            switchRefusal,
+            "the switch",
+            "sent",
+            "Picking a model or thinking level again sends a new switch."
+          ) ?? `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
         </p>
       )}
       {}
+    </>
+  );
+  const thread = (
+    <>
       <ErrorBoundary region="this conversation" resetKey={sessionId}>
         <AgentRuntimeThread
+          activityShown={listsDrawn !== "pills"}
           commands={commands}
           conversation={conversation}
-          empty={texts?.empty ?? NOTHING_YET_TEXT}
+          empty={texts?.empty ?? (replays > 0 ? NOTHING_YET_TEXT : WAITING_TEXT)}
           firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
-          front={front}
+          front={threadFront}
           history={history}
+          lineHold={lineHold}
+          pictureReports={pictureReports}
           modes={modes}
           notice={texts?.notice}
           onPickMode={setPicked}
@@ -464,9 +602,12 @@ export function AgentConversationPage({
           replayCount={replays}
           replayedIds={replayedIds}
           resetKey={sessionId}
+          rowsSince={rowsSince}
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
+          sessionHeld={current ? agent?.held_messages : undefined}
+          sessionListed={current ? agent !== undefined : undefined}
           stop={{
             control:
               stopTurn === null
@@ -487,28 +628,40 @@ export function AgentConversationPage({
       <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
         {}
         <div
-          className="mt-2 flex items-center gap-2 text-xs"
+          className="mt-2 flex items-center gap-2 text-xs xl:any-pointer-coarse:pb-2"
           data-testid="agent-composer-footer"
+          ref={footerRow}
           tabIndex={-1}
           {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
         >
           <div
-            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
+            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 xl:any-pointer-coarse:gap-y-4"
             data-testid="agent-composer-facts"
           >
-            <select
-              aria-label="Delivery mode"
-              className={`min-h-8 shrink-0 rounded-lg px-2 py-1 text-xs ${inputClasses(false)}`}
-              data-testid="agent-delivery-picker"
-              onChange={(event) => setPicked(event.target.value as MessageDeliveryMode)}
+            <Select<MessageDeliveryMode>
+              items={MODE_LABELS}
+              onOpenChange={setModesOpen}
+              onValueChange={setPicked}
+              open={modesOpen}
               value={mode}
             >
-              {modes.map((candidate) => (
-                <option key={candidate} value={candidate}>
-                  {MODE_LABELS[candidate]}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger
+                aria-label="Delivery mode"
+                className="shrink-0"
+                data-testid="agent-delivery-picker"
+                sizing="content"
+              >
+                <SelectValue />
+                <Icon name="chevron-down" />
+              </SelectTrigger>
+              <SelectPopup align="start" aria-label="Delivery modes">
+                {modes.map((candidate) => (
+                  <SelectItem key={candidate} value={candidate}>
+                    {MODE_LABELS[candidate]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
             {}
             {agent === undefined && current ? (
               <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-not-listed">
@@ -536,7 +689,7 @@ export function AgentConversationPage({
               </span>
             )}
             <span
-              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden xl:any-pointer-coarse:gap-y-4"
               data-testid="agent-session-group"
             >
               <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
@@ -553,6 +706,57 @@ export function AgentConversationPage({
         {}
         <SessionSwitchLines notice={settings.notice} status={sessionSwitch.status} />
       </div>
+    </>
+  );
+  return (
+    <div
+      className={`flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
+      data-testid="agent-conversation"
+      ref={viewRef}
+    >
+      {top}
+      <SubagentOpener.Provider value={opened.open}>
+        <div className="flex min-h-0 flex-1 gap-4" ref={setPanes}>
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+            <div
+              aria-hidden={child === null ? undefined : true}
+              className={
+                child === null
+                  ? "flex min-h-0 min-w-0 flex-1 flex-col"
+                  : "invisible absolute inset-0 flex min-h-0 min-w-0 flex-col"
+              }
+              inert={child !== null}
+            >
+              <PillSheet.Provider value={width === null || paneHasRoom ? null : panes}>
+                {thread}
+              </PillSheet.Provider>
+            </div>
+            {child === null ? null : (
+              <ErrorBoundary
+                key={child.transcriptCursor}
+                region="this subagent's transcript"
+                resetKey={child.transcriptCursor}
+              >
+                <SubagentTranscript
+                  back={opened.back}
+                  front={front}
+                  lineHold={childLine}
+                  listed={opened.listed}
+                  sessionId={sessionId}
+                  subagent={child}
+                  viewRef={opened.viewRef}
+                />
+              </ErrorBoundary>
+            )}
+          </div>
+          {paneShown ? (
+            <ErrorBoundary region="the activity pane" resetKey={sessionId}>
+              <ActivityPane id={paneId} plan={plan} subagents={subagents} />
+            </ErrorBoundary>
+          ) : null}
+        </div>
+      </SubagentOpener.Provider>
+      <LiveAnnouncer {...announcement} />
     </div>
   );
 }

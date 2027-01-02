@@ -32,8 +32,9 @@ type proof struct {
 	taken map[uint64]bool
 	// tried are answers of fits.
 	tried map[try]bool
-	// builtins are where the functions stand that the compiler calls by a number.
+	// builtins are where the functions stand that the compiler calls by a number, and numbers are these numbers by place.
 	builtins map[uint32]uint64
+	numbers  map[uint64]uint32
 	// known says which lines of the program's table of functions stand for a function of these files.
 	known []bool
 	// What was compared: symbols that are instructions, other ones with a name in the program, and those without one, their bytes, places that the linker
@@ -81,7 +82,7 @@ const (
 // prove looks for all functions of the project's own files in the program, and for what each package does at its start, and for all that those name.
 // Where whole is true it does so with every function of every file.
 func (p *Program) prove(l *linked, whole bool) *proof {
-	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, tried: map[try]bool{}, builtins: map[uint32]uint64{}, known: make([]bool, l.functions.number)}
+	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, tried: map[try]bool{}, builtins: map[uint32]uint64{}, numbers: map[uint64]uint32{}, known: make([]bool, l.functions.number)}
 	for _, o := range p.objects {
 		if !o.own && !whole {
 			continue
@@ -186,7 +187,7 @@ func (v *proof) named(o *object, i int, at uint64) error {
 	}
 	for _, one := range append([]stand{first}, more...) {
 		if one.at == at {
-			if one.size != uint64(o.size(i)) {
+			if one.size != uint64(o.size(i)) && !v.byC(o, i, at) {
 				return errSize
 			}
 			return nil
@@ -497,6 +498,9 @@ func (v *proof) check(n int) error {
 	if !v.whole && o.pkg == "runtime" && filledIn[o.name(i)] {
 		return nil
 	}
+	if v.byC(o, i, at) {
+		return nil
+	}
 	if err := v.same(o, i, at); err != nil && !(o.fixed(i) && len(o.content(i)) == 0 && v.filled(o, i, at)) {
 		return fmt.Errorf("%w%s", err, v.differs(o, i, at))
 	}
@@ -618,14 +622,17 @@ func (v *proof) means(o *object, r ref, at uint64, table bool) error {
 		return errNowhere
 	case builtin:
 		// The version of Go fixes which function of its package runtime, or which type that is part of the language, has which number. So the number counts, and
-		// nothing is looked up.
+		// nothing is looked up. Two numbers never stand for one of them.
 		if was, is := v.builtins[r.i]; is && was != at {
 			return errElsewhere
+		}
+		if was, is := v.numbers[at]; is && was != r.i {
+			return errNamed
 		}
 		if !v.l.runtimes[at] && (at < v.l.types || at >= v.l.typesEnd) {
 			return errNamed
 		}
-		v.builtins[r.i] = at
+		v.builtins[r.i], v.numbers[at] = at, r.i
 		return nil
 	case none:
 		if name := o.byName(r); name != nil {
@@ -683,12 +690,12 @@ func (v *proof) leads(o *object, what []byte, r ref, at uint64) (to uint64, know
 		return 0, true, nil
 	case kind == toThread && size == 4 && !v.l.arm:
 		// What each thread has for itself: Go has one such thing.
-		if int64(int32(binary.LittleEndian.Uint32(code)))-int64(add) != v.l.thread || v.l.thread == 0 || r.pkg != 0 && !threadLocal(o.calls(r)) {
+		if int64(int32(binary.LittleEndian.Uint32(code)))-int64(add) != v.l.thread || v.l.thread == 0 || r != (ref{}) && !threadLocal(o.calls(r)) {
 			return 0, false, errElsewhere
 		}
 		return 0, true, nil
 	case kind == toThreadARM && size == 4:
-		if int64(binary.LittleEndian.Uint32(code)>>5&0xffff) != v.l.thread || v.l.thread == 0 || r.pkg != 0 && !threadLocal(o.calls(r)) {
+		if int64(binary.LittleEndian.Uint32(code)>>5&0xffff) != v.l.thread || v.l.thread == 0 || r != (ref{}) && !threadLocal(o.calls(r)) {
 			return 0, false, errElsewhere
 		}
 		return 0, true, nil
@@ -740,10 +747,17 @@ func (v *proof) begins(o *object, r ref) uint64 {
 	switch {
 	case text:
 		return v.l.text
-	case bytes.HasPrefix(o.nameOf(r), []byte("type:")):
+	case r.pkg == builtin, bytes.HasPrefix(o.nameOf(r), []byte("type:")):
+		// Of what the version of Go has a number for, only types are reached by a distance: the type of a method, such as func(error) string.
 		return v.l.types
 	}
 	return v.l.rodata
+}
+
+// byC says whether a symbol is the name that a package of Go has for a function of C: a variable with nothing in it, and the linker takes the function
+// for it, as with those of the race detector.
+func (v *proof) byC(o *object, i int, at uint64) bool {
+	return !o.isText(i) && o.fixed(i) && len(o.content(i)) == 0 && at >= v.l.text && at < v.l.textEnd
 }
 
 // has says whether the program has what a place names, where its name or an earlier place says so.

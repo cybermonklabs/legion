@@ -1366,6 +1366,7 @@ pub(crate) mod tests {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
+    use std::sync::{Condvar, Mutex};
 
     thread_local! {
         /// So much older each file is in this thread than it is.
@@ -1709,6 +1710,39 @@ pub(crate) mod tests {
         let said = String::from_utf8_lossy(&done.stdout);
         assert!(done.status.success() && said.contains("1 passed"), "{said}");
         false
+    }
+
+    /// One of the threads of a test that goes through a table. All such tests together have no more of them at work than this process may have
+    /// files open for: else whatever the other tests here open fails too, on a machine with many processors.
+    pub struct Worker(());
+
+    static AT_WORK: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+
+    impl Worker {
+        /// How many each of these tests has. They wait for the clock of the files more than they work.
+        pub fn count() -> usize {
+            3 * std::thread::available_parallelism().map_or(1, usize::from)
+        }
+
+        /// Waits until there is a place for it.
+        pub fn starts() -> Self {
+            let mut limit: rlimit = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { getrlimit(RLIMIT_NOFILE, &raw mut limit) }, 0);
+            // Each has no more than eight open, and a quarter is left for the other tests. One of them takes the number 900 for a file, so
+            // these here stay below it also where the limit is high.
+            let most = (limit.rlim_cur.min(1024) / 4 * 3 / 8).max(1);
+            let (count, is_over) = &AT_WORK;
+            let count = count.lock().unwrap_or_else(|held| held.into_inner());
+            *is_over.wait_while(count, |count| *count >= most).unwrap_or_else(|held| held.into_inner()) += 1;
+            Self(())
+        }
+    }
+
+    impl Drop for Worker {
+        fn drop(&mut self) {
+            *AT_WORK.0.lock().unwrap_or_else(|held| held.into_inner()) -= 1;
+            AT_WORK.1.notify_one();
+        }
     }
 
     /// The kernel can refuse a look for a reason that has nothing to do with who is looked at: here the recorder has no

@@ -2,6 +2,7 @@ package agenthistory
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -88,7 +89,8 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 	ctx := context.Background()
 
 	reviewer := supervise.Claim{Token: token(t, "LEGION-9", claim.RoleReviewer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-9",
-		Role: claim.RoleReviewer, Session: "ses-reviewer", SessionFile: "/sessions/ses-reviewer.jsonl", LastReady: ready}
+		Role: claim.RoleReviewer, Session: "ses-reviewer", SessionFile: "/sessions/ses-reviewer.jsonl", LastReady: ready,
+		SessionRun: supervise.SessionRun{Backend: runtime.BackendOmp}}
 	controller := supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController,
 		Session: "ses-controller", SessionFile: "/sessions/ses-controller.jsonl"}
 	again := supervise.Claim{Token: registered.Token, Project: legionProject, Tree: "LEGION-1", Issue: registered.Issue, Role: registered.Role,
@@ -118,8 +120,8 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 		t.Fatalf("conversations = %+v; want the registered one, the reviewer's and the controller's", rows)
 	}
 	if got := bySession["ses-reviewer"]; got.Source != store.ConversationScanned || got.Token != reviewer.Token || !got.StartedAt.Equal(ready) ||
-		got.Location != reviewer.SessionFile {
-		t.Fatalf("the reviewer's conversation = %+v; want it scanned under its token, started when it was last ready, at its file", got)
+		got.Location != reviewer.SessionFile || got.Harness != "omp" {
+		t.Fatalf("the reviewer's conversation = %+v; want it scanned as omp under its token, started when it was last ready, at its file", got)
 	}
 	if got := bySession["ses-controller"]; got.Source != store.ConversationScanned || got.Token != controller.Token || got.Issue != "" ||
 		!got.StartedAt.Equal(backfillNow) {
@@ -128,6 +130,48 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 	if got := bySession[registered.Session]; got.Source != store.ConversationRegistered || got.Location != registered.Location ||
 		!got.StartedAt.Equal(registered.StartedAt) {
 		t.Fatalf("the registered conversation = %+v; want it as its registration wrote it, %+v", got, registered)
+	}
+}
+
+func TestAnUnreadIssueBackendDoesNotFallbackWhenRecordingHistory(t *testing.T) {
+	st, _ := migratedStore(t)
+	ctx := t.Context()
+	const issue = "LEGION-29"
+	c := supervise.Claim{Token: token(t, issue, claim.RoleImplementer), Project: legionProject, Tree: issue, Issue: issue,
+		Role: claim.RoleImplementer, Session: "ses-backend-unread"}
+	r := Recorder{Store: st, Harness: ompHarness, Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger(),
+		HarnessForIssue: func(context.Context, string, claim.Role) (runtime.Backend, error) {
+			return "", errors.New("could not read the issue admission")
+		}}
+	r.Restore(ctx, legionProject, []supervise.Claim{c})
+	r.Registered(ctx, c)
+	if row, found, err := st.AgentConversation(ctx, c.Session); err != nil || found {
+		t.Fatalf("history while the backend is unread = %+v, found %t, error %v; want no row", row, found, err)
+	}
+
+	c.SessionRun.Backend = runtime.BackendCodex
+	r.Restore(ctx, legionProject, []supervise.Claim{c})
+	if row, found, err := st.AgentConversation(ctx, c.Session); err != nil || !found || row.Harness != runtime.BackendCodex {
+		t.Fatalf("history with a recorded backend = %+v, found %t, error %v; want Codex", row, found, err)
+	}
+}
+
+func TestAnEarlierConversationOfAPlansRoleHasTheHarnessOfTheRoleItRunsAs(t *testing.T) {
+	st, _ := migratedStore(t)
+	ctx := t.Context()
+	const issue = "LEGION-29"
+	c := supervise.Claim{Token: token(t, issue, "checker"), Project: legionProject, Tree: issue, Issue: issue, Role: "checker",
+		Session: "ses-checker", SessionRun: supervise.SessionRun{ServesAs: claim.RoleReviewer}}
+	r := Recorder{Store: st, Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger(),
+		Harness: func(role claim.Role) runtime.Backend {
+			if role == claim.RoleReviewer {
+				return runtime.BackendClaude
+			}
+			return runtime.BackendOmp
+		}}
+	r.Registered(ctx, c)
+	if row, found, err := st.AgentConversation(ctx, c.Session); err != nil || !found || row.Harness != runtime.BackendClaude {
+		t.Fatalf("history of a plan's role that runs as the reviewer = %+v, found %t, error %v; want Claude Code", row, found, err)
 	}
 }
 

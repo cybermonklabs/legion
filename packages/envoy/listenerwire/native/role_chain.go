@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"time"
 )
 
 type RoleChainRequest struct {
@@ -14,10 +13,9 @@ type RoleChainRequest struct {
 }
 
 type RoleChainRow struct {
-	Successor    string
-	Predecessor  string
-	EffectiveEnd time.Time
-	State        string
+	Successor   string
+	Predecessor string
+	State       string
 }
 
 type RoleChainAnswer struct {
@@ -48,7 +46,7 @@ var roleChainOutcomeFields = map[string][]string{
 	RoleChainOutcomeRefused:     {"reason"},
 }
 
-const roleChainRowBlank = `{"successor":"","predecessor":"","effective_end":"","state":""}`
+const roleChainRowBlank = `{"successor":"","predecessor":"","state":""}`
 
 func (r *recordReader) roleChainContinuation() string {
 	if r.failed() != nil || isJSONNull(r.fields["continuation"]) {
@@ -107,16 +105,7 @@ func EncodeRoleChainRequest(req RoleChainRequest) ([]byte, error) {
 
 func (r *recordReader) roleChainRow(i int, value []byte) RoleChainRow {
 	row := r.object("row "+strconv.Itoa(i), value)
-	out := RoleChainRow{Successor: row.session("successor"), Predecessor: row.session("predecessor")}
-	var end string
-	if row.decode("effective_end", &end, "a Nats-Time-Stamp") {
-		var ok bool
-		if out.EffectiveEnd, ok = ParseNatsTimeStamp(end); !ok {
-			row.fail("effective_end is not a Nats-Time-Stamp")
-		}
-	}
-	out.State = row.word("state", roleChainStates)
-	return out
+	return RoleChainRow{Successor: row.session("successor"), Predecessor: row.session("predecessor"), State: row.word("state", roleChainStates)}
 }
 
 func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest) {
@@ -128,17 +117,14 @@ func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest
 		r.fail("a continuation beside no row")
 		return
 	}
-	named := make(map[string]bool, len(a.Rows)+1)
+	named := map[string]bool{req.Session: true}
 	for i, row := range a.Rows {
-		if i == 0 {
-			if req.Continuation == "" && row.Successor != req.Session {
-				r.fail("the first row's successor %s is not the request's session", row.Successor)
+		if !named[row.Successor] {
+			if req.Continuation == "" {
+				r.fail("row %d goes on from %s, which neither the request nor an earlier row names", i, row.Successor)
 				return
 			}
 			named[row.Successor] = true
-		} else if row.Successor != a.Rows[i-1].Predecessor {
-			r.fail("row %d does not continue the row before it", i)
-			return
 		}
 		if named[row.Predecessor] {
 			r.fail("row %d names %s again", i, row.Predecessor)
@@ -193,16 +179,11 @@ func DecodeRoleChainAnswer(raw []byte, req RoleChainRequest) (RoleChainAnswer, e
 	return answer, nil
 }
 
-func appendRoleChainRow(out []byte, row RoleChainRow) ([]byte, error) {
-	end, err := FormatNatsTimeStamp(row.EffectiveEnd)
-	if err != nil {
-		return nil, err
-	}
+func appendRoleChainRow(out []byte, row RoleChainRow) []byte {
 	out = appendJSONString(append(out, `{"successor":`...), row.Successor)
 	out = appendJSONString(append(out, `,"predecessor":`...), row.Predecessor)
-	out = appendJSONString(append(out, `,"effective_end":`...), end)
 	out = appendJSONString(append(out, `,"state":`...), row.State)
-	return append(out, '}'), nil
+	return append(out, '}')
 }
 
 func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, error) {
@@ -232,10 +213,7 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 			if i > 0 {
 				out = append(out, ',')
 			}
-			var err error
-			if out, err = appendRoleChainRow(out, row); err != nil {
-				return nil, err
-			}
+			out = appendRoleChainRow(out, row)
 		}
 		out = appendRoleChainContinuation(append(out, `],"continuation":`...), a.Continuation)
 	case RoleChainOutcomeUnavailable:
@@ -260,11 +238,7 @@ func RoleChainRowBytes(row RoleChainRow) (int, error) {
 	if !slices.Contains(roleChainStates, row.State) {
 		return 0, fmt.Errorf("native: role chain row: unknown state %q", row.State)
 	}
-	end, err := FormatNatsTimeStamp(row.EffectiveEnd)
-	if err != nil {
-		return 0, err
-	}
-	return len(roleChainRowBlank) + len(row.Successor) + len(row.Predecessor) + len(end) + len(row.State), nil
+	return len(roleChainRowBlank) + len(row.Successor) + len(row.Predecessor) + len(row.State), nil
 }
 
 func RoleChainPageTake(rowBytes []int) int {

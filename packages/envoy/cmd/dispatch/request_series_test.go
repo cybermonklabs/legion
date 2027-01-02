@@ -1,17 +1,16 @@
 package main
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -26,13 +25,6 @@ func (*reusedWriter) Write(body []byte) (int, error) { return len(body), nil }
 
 func (*reusedWriter) WriteHeader(int) {}
 
-func baseOf(s *http.Server) context.Context {
-	if s.BaseContext == nil {
-		return context.Background()
-	}
-	return s.BaseContext(nil)
-}
-
 //nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process.
 func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -42,10 +34,10 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h := accesslog.HandlerOn("/r", ok, nil, discard, nil)
 	observer := accesslog.NewObserver(metrics.New(), []string{http.MethodGet})
-	observed := newHTTPServer(h, time.Now, observer)
-	bare := newHTTPServer(h, time.Now, nil)
-	observedRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(baseOf(observed))
-	bareRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(baseOf(bare))
+	observed := newHTTPServer(h, observer, httpanswer.Options{})
+	bare := newHTTPServer(h, nil, httpanswer.Options{})
+	observedRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(observed.BaseContext(nil))
+	bareRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(bare.BaseContext(nil))
 	allocs := func(serve func()) float64 {
 		fewest := testing.AllocsPerRun(1000, serve)
 		for range 2 {
@@ -89,9 +81,9 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		t.Helper()
 		registry := metrics.New()
 		observer := accesslog.NewObserver(registry, mountedMethods())
-		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 		server := httptest.NewUnstartedServer(nil)
-		server.Config = newHTTPServer(handler, time.Now, observer)
+		server.Config = newHTTPServer(handler, observer, httpanswer.Options{Metrics: registry})
 		server.Start()
 		t.Cleanup(server.Close)
 		return server

@@ -1,0 +1,413 @@
+{
+  "issue": "TOUR1-1",
+  "project": "TOUR1",
+  "revision": 9,
+  "repository": "o/r",
+  "open": true,
+  "plan_task": {
+    "id": "@plan",
+    "key": "@plan",
+    "role": "planner",
+    "serves": null,
+    "merge_occurrence": null,
+    "readiness_revision": 1,
+    "cancelled": false,
+    "cancel_reason": null,
+    "ready": true,
+    "launch_ready": false,
+    "child": null
+  },
+  "tasks": [
+    {
+      "id": "generated/retro/1/default/join",
+      "key": "generated/retro/1/default/join",
+      "role": "retro",
+      "serves": "default/join",
+      "merge_occurrence": "d8516260-fa2b-5879-8a87-23f99caff9bd",
+      "readiness_revision": 7,
+      "cancelled": false,
+      "cancel_reason": null,
+      "ready": true,
+      "launch_ready": false,
+      "child": null
+    },
+    {
+      "id": "join",
+      "key": "default/join",
+      "role": "joiner",
+      "state": "passed",
+      "serves": null,
+      "merge_occurrence": null,
+      "readiness_revision": 4,
+      "attempt": "597c821f-7daf-4d7a-84ac-37952a0c3653",
+      "team_run": "9c962b62-62ab-4d05-be31-689914d607cb",
+      "delivery_ready": false,
+      "cancelled": false,
+      "cancel_reason": null,
+      "ready": false,
+      "launch_ready": false,
+      "child": null
+    },
+    {
+      "id": "review",
+      "key": "default/review",
+      "role": "reviewer",
+      "state": "stopped",
+      "serves": null,
+      "merge_occurrence": null,
+      "readiness_revision": 7,
+      "attempt": "1fc68887-34ae-447a-b521-d6fb867542ed",
+      "team_run": "9c962b62-62ab-4d05-be31-689914d607cb",
+      "release_id": "af171f7c-420e-4a9e-b0df-9b52015f5ad8",
+      "closed_at": "2026-12-29T08:36:54.325087Z",
+      "cancelled": false,
+      "cancel_reason": null,
+      "ready": false,
+      "launch_ready": false,
+      "child": null
+    },
+    {
+      "id": "x",
+      "key": "default/x",
+      "role": "reviewer",
+      "state": "running",
+      "last_moved_at": "2026-12-29T08:36:54.702443Z",
+      "serves": null,
+      "merge_occurrence": null,
+      "readiness_revision": 3,
+      "attempt": "3576f4f6-bea0-41cc-b3e0-7ecf179d9392",
+      "team_run": "9c962b62-62ab-4d05-be31-689914d607cb",
+      "cancelled": false,
+      "cancel_reason": null,
+      "ready": false,
+      "launch_ready": true,
+      "child": null
+    }
+  ],
+  "attempts": [
+    {
+      "id": "597c821f-7daf-4d7a-84ac-37952a0c3653",
+      "task": "join",
+      "task_key": "default/join",
+      "team_run": "9c962b62-62ab-4d05-be31-689914d607cb",
+      "team_project": "TOUR1",
+      "plan_id": "99078809-d886-4ae2-83bd-01378161ad10",
+      "definition": {
+        "id": "join",
+        "role": "joiner",
+        "merges": true,
+        "guidance": { "skills": "", "docs": "" },
+        "role_prompt": null
+      },
+      "started_at": "2026-12-29T08:36:53.71869Z",
+      "inputs": [],
+      "launches": [
+        {
+          "number": 1,
+          "session": "session-joiner",
+          "retired": false,
+          "placement": {
+            "workspace": "issue",
+            "place_key": "TOUR1-1",
+            "repository": "o/r",
+            "repository_id": 282951027
+          },
+          "readiness_revision": 3,
+          "execution_model": null,
+          "ended_at": null,
+          "report_write_route": "reports"
+        }
+      ],
+      "report": {
+        "id": "7173b8de-406c-4679-af87-e253a2b77e9a",
+        "issue": "TOUR1-1",
+        "run": "597c821f-7daf-4d7a-84ac-37952a0c3653",
+        "launch": 1,
+        "session": "session-joiner",
+        "status": "accepted",
+        "summary": "Joined work",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "body": "",
+        "pull_request": { "repository": "o/r", "number": 70 }
+      },
+      "decision": "pass",
+      "current": true,
+      "pass_stands": true,
+      "delivered": true,
+      "independent_for": [],
+      "findings": [],
+      "step": {
+        "plan_document": null,
+        "id": "597c821f-7daf-4d7a-84ac-37952a0c3653",
+        "issue": "TOUR1-1",
+        "task": "join",
+        "step": 1,
+        "kind": "step",
+        "role": "joiner",
+        "type": "",
+        "agent": "",
+        "session": "session-joiner",
+        "model": "",
+        "set_model": "",
+        "answers": null,
+        "profile": null,
+        "generation": 1,
+        "attempt": 1,
+        "started_at": "2026-12-29T08:36:53.71869Z",
+        "ended_at": "2026-12-29T08:36:53.932401Z",
+        "result": "passed",
+        "returned_to": null,
+        "report": "Joined work",
+        "rating": null,
+        "rating_reason": null,
+        "experiment": null,
+        "variant": null,
+        "start_commit": null,
+        "end_commit": "0123456789abcdef0123456789abcdef01234567",
+        "fix_check": null,
+        "repo": "o/r",
+        "pull_request": 70
+      }
+    },
+    {
+      "id": "1fc68887-34ae-447a-b521-d6fb867542ed",
+      "task": "review",
+      "task_key": "default/review",
+      "team_run": "9c962b62-62ab-4d05-be31-689914d607cb",
+      "team_project": "TOUR1",
+      "plan_id": "99078809-d886-4ae2-83bd-01378161ad10",
+      "definition": {
+        "id": "review",
+        "role": "reviewer",
+        "attests": ["join"],
+        "guidance": { "skills": "", "docs": "" },
+        "role_prompt": null
+      },
+      "started_at": "2026-12-29T08:36:54.068295Z",
+      "inputs": [{ "attempt": "597c821f-7daf-4d7a-84ac-37952a0c3653", "attests": true }],
+      "launches": [
+        {
+          "number": 1,
+          "session": "session-reviewer",
+          "retired": false,
+          "placement": { "workspace": "issue", "place_key": "TOUR1-1", "repository": "o/r" },
+          "readiness_revision": 5,
+          "execution_model": null,
+          "ended_at": null,
+          "report_write_route": "reports"
+        }
+      ],
+      "report": {
+        "id": "8eec3bd2-7ad3-4edd-aff3-e87da08e3a6d",
+        "issue": "TOUR1-1",
+        "run": "1fc68887-34ae-447a-b521-d6fb867542ed",
+        "launch": 1,
+        "session": "session-reviewer",
+        "handoff_id": "c90350aa-84ed-4f31-9f83-5d9d2bba4323",
+        "handoff_version": 1,
+        "status": "accepted",
+        "summary": "Review fail",
+        "verdict": "fail",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "body": "{}"
+      },
+      "decision": "pass",
+      "current": false,
+      "pass_stands": true,
+      "delivered": false,
+      "independent_for": [],
+      "findings": [],
+      "step": {
+        "plan_document": null,
+        "id": "1fc68887-34ae-447a-b521-d6fb867542ed",
+        "issue": "TOUR1-1",
+        "task": "review",
+        "step": 1,
+        "kind": "step",
+        "role": "reviewer",
+        "type": "",
+        "agent": "",
+        "session": "session-reviewer",
+        "model": "",
+        "set_model": "",
+        "answers": null,
+        "profile": null,
+        "generation": 1,
+        "attempt": 1,
+        "started_at": "2026-12-29T08:36:54.068295Z",
+        "ended_at": "2026-12-29T08:36:54.248005Z",
+        "result": "passed",
+        "returned_to": null,
+        "report": "Review fail",
+        "rating": null,
+        "rating_reason": null,
+        "experiment": null,
+        "variant": null,
+        "start_commit": null,
+        "end_commit": "0123456789abcdef0123456789abcdef01234567",
+        "fix_check": null,
+        "repo": null,
+        "pull_request": null
+      }
+    },
+    {
+      "id": "3576f4f6-bea0-41cc-b3e0-7ecf179d9392",
+      "task": "x",
+      "task_key": "default/x",
+      "team_run": "9c962b62-62ab-4d05-be31-689914d607cb",
+      "team_project": "TOUR1",
+      "plan_id": "acc00f33-d2f2-4b38-afe0-00e54d3cebfe",
+      "definition": {
+        "id": "x",
+        "role": "reviewer",
+        "fixes_defect": "8eec3bd2-7ad3-4edd-aff3-e87da08e3a6d",
+        "guidance": { "skills": "", "docs": "" },
+        "role_prompt": null
+      },
+      "started_at": "2026-12-29T08:36:54.702443Z",
+      "inputs": [],
+      "launches": [
+        {
+          "number": 1,
+          "session": "session-correction-reviewer",
+          "retired": false,
+          "placement": { "workspace": "issue", "place_key": "TOUR1-1", "repository": "o/r" },
+          "readiness_revision": 3,
+          "execution_model": null,
+          "ended_at": null,
+          "report_write_route": "reports"
+        }
+      ],
+      "current": true,
+      "pass_stands": false,
+      "delivered": false,
+      "independent_for": [],
+      "findings": [],
+      "step": {
+        "plan_document": null,
+        "id": "3576f4f6-bea0-41cc-b3e0-7ecf179d9392",
+        "issue": "TOUR1-1",
+        "task": "x",
+        "step": 1,
+        "kind": "step",
+        "role": "reviewer",
+        "type": "",
+        "agent": "",
+        "session": "session-correction-reviewer",
+        "model": "",
+        "set_model": "",
+        "answers": null,
+        "profile": null,
+        "generation": 1,
+        "attempt": 1,
+        "started_at": "2026-12-29T08:36:54.702443Z",
+        "ended_at": null,
+        "result": "",
+        "returned_to": null,
+        "report": null,
+        "rating": null,
+        "rating_reason": null,
+        "experiment": null,
+        "variant": null,
+        "start_commit": null,
+        "end_commit": null,
+        "fix_check": null,
+        "repo": null,
+        "pull_request": null
+      }
+    }
+  ],
+  "failure_rounds": [],
+  "checks": [],
+  "pull_requests": [
+    {
+      "repository": "o/r",
+      "number": 70,
+      "repository_id": 282951027,
+      "pull_id": 282951027000000070,
+      "head": "0123456789abcdef0123456789abcdef01234567",
+      "merge": "327afcb4c2a0cb39416f190542a6c8487d71cb49",
+      "state": "merged",
+      "base": "main",
+      "protected": true,
+      "head_repository": "o/r"
+    }
+  ],
+  "defects": [
+    {
+      "attempt": "597c821f-7daf-4d7a-84ac-37952a0c3653",
+      "receipt": "8eec3bd2-7ad3-4edd-aff3-e87da08e3a6d"
+    }
+  ],
+  "ci_failures": [],
+  "status": "in_progress",
+  "labeled": true,
+  "parent": null,
+  "children": [],
+  "admission": { "eligible": true, "rank": "U", "blocked_by": [] },
+  "plan": {
+    "id": "acc00f33-d2f2-4b38-afe0-00e54d3cebfe",
+    "issue": "TOUR1-1",
+    "generation": 1,
+    "source": "default",
+    "artifact_id": null,
+    "version": null,
+    "tasks": [
+      {
+        "id": "join",
+        "needs": null,
+        "attesters": null,
+        "role": "joiner",
+        "merges": true,
+        "guidance": { "skills": "", "docs": "" },
+        "role_prompt": null
+      },
+      {
+        "id": "review",
+        "needs": null,
+        "attesters": null,
+        "role": "reviewer",
+        "attests": ["join"],
+        "guidance": { "skills": "", "docs": "" },
+        "role_prompt": null
+      },
+      {
+        "id": "x",
+        "needs": null,
+        "attesters": null,
+        "role": "reviewer",
+        "fixes_defect": "8eec3bd2-7ad3-4edd-aff3-e87da08e3a6d",
+        "guidance": { "skills": "", "docs": "" },
+        "role_prompt": null
+      }
+    ]
+  },
+  "people": {
+    "status": {
+      "value": "in_progress",
+      "issue_revision": 9,
+      "changed": {
+        "event_id": 12,
+        "sequence": 8,
+        "at": "2026-12-29T08:36:54.402334Z",
+        "actor": { "kind": "user", "id": "alice", "proven": true }
+      }
+    },
+    "approvals": [
+      {
+        "artifact_id": "b93d11f7-6447-4836-9e6d-3a6ccca76121",
+        "latest_version": 1,
+        "review": null,
+        "sequence": null,
+        "retired": false,
+        "gates": []
+      }
+    ],
+    "asks": [],
+    "waits": [],
+    "notices": []
+  },
+  "asks": [],
+  "approval": { "required": false, "approved": true, "cited": [], "revision": 13 },
+  "opening_pull_request": null
+}

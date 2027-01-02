@@ -1,34 +1,4 @@
-import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
-import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import type { QueryClient } from "@tanstack/react-query";
-
-import { askProject } from "../features/inbox/list-row";
-import { routeItem } from "../features/refs/block-reference";
-import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
-import { issueProject } from "../lib/issue-key";
-import { isArtifactDeleted } from "./client";
-import { pageReadRefreshTargets } from "./page-read-refresh";
-import {
-  agentMessagesQuery,
-  architectureSourcesQuery,
-  inboxQuery,
-  inboxThreadsKey,
-  myAsksKey,
-  myRepliesKey,
-  projectAccessQuery,
-  projectArchitectureSourcesQuery,
-  projectDefaultAssigneesQuery,
-  projectLabelsQuery,
-  projectsQuery,
-  userAgentStateQuery,
-  userStateQuery,
-} from "./queries";
-import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
 import type {
-  ArchitectureTree,
-  ArchitectureTreeComponent,
-  ArchitectureTreeIssueRef,
   Artifact,
   Ask,
   AskRead,
@@ -47,12 +17,50 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
   ReferenceQuestions,
-} from "./types";
+} from "@legion/contracts";
+import type {
+  ArchitectureTree,
+  ArchitectureTreeComponent,
+  ArchitectureTreeIssueRef,
+} from "@legion/contracts/dispatch-api-v2";
+import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
+import { askProject } from "../features/inbox/list-row";
+import { routeItem } from "../features/refs/block-reference";
+import { edgeCase } from "../features/refs/edge-names";
+import { knownSessionQuery } from "../features/refs/known-sessions";
+import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
+import { issueProject } from "../lib/issue-key";
+import { checkInsKey, checkInThreadsKey, issueCheckInQuery } from "./check-ins";
+import { isArtifactDeleted } from "./client";
+import { doneIssuesKey } from "./done-issues";
+import { issueQueryListKey } from "./issue-query";
+import { pageReadRefreshTargets } from "./page-read-refresh";
+import {
+  agentMessagesQuery,
+  artifactReviewsQuery,
+  inboxKey,
+  inboxThreadsKey,
+  myAsksKey,
+  myInboxKey,
+  myRepliesKey,
+  projectAccessQuery,
+  projectArchitectureSourcesQuery,
+  projectDefaultAssigneesQuery,
+  projectLabelsQuery,
+  projectsQuery,
+  userAgentStateQuery,
+  userStateQuery,
+} from "./queries";
+import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
+import type { ShownArtifact } from "./read-shapes";
 import { isViewer } from "./write-events";
 
-const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
+const documentIssueQueries: RefreshTarget = { queryKey: issueQueryListKey };
 
 const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
 
@@ -100,10 +108,11 @@ export function unknownEventTargets(raw: unknown): RefreshTarget[] {
     {
       queryKey: [],
       when: (_data, query) =>
+        query.queryKey[0] !== "referenced-by-count" &&
         query.queryKey.slice(1).some((part) => keyPartNames(part, issue, document)),
     },
-    referencePanels(
-      ({ node }) =>
+    ...referencePanels(
+      (node) =>
         (issue !== undefined && node.issue_key === issue) ||
         (document !== undefined &&
           ((node.kind === "artifact" && node.id === document) ||
@@ -174,10 +183,15 @@ function contentTargets(
 
 function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
   return [
-    ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
-    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
-    ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
-  ].map((document) => document.id);
+    ...new Set(
+      [
+        ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+        ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+        ...(client?.getQueryData<IssueDetails>(["issue", issue, "full"])?.artifacts ?? []),
+        ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+      ].map((document) => document.id)
+    ),
+  ];
 }
 
 function payloadValue(event: DispatchEvent, key: string): unknown {
@@ -377,19 +391,61 @@ function architectureListing(project: string, key: string): RefreshTarget {
   };
 }
 
-function referencePanels(matches: (references: GraphReferences) => boolean): RefreshTarget {
-  return {
-    queryKey: ["references", "to"],
-    when: (data) => data !== undefined && matches(data as GraphReferences),
-  };
+type NodeTest = (node: GraphReferences["node"]) => boolean;
+
+type EdgeTest = (edge: GraphEdge) => boolean;
+
+function heldPagesChosen(data: unknown, node: NodeTest, edge: EdgeTest | undefined): boolean {
+  const pages = rowsOf(field(data, "pages"));
+  const issue = field(pages[0], "node");
+  if (typeof issue !== "object" || issue === null) return false;
+  if (node(issue as GraphReferences["node"])) return true;
+  return (
+    edge !== undefined && pages.some((page) => rowsOf<GraphEdge>(field(page, "items")).some(edge))
+  );
 }
 
-function referencePanel(reference: string): RefreshTarget {
-  return {
-    queryKey: ["references", "to", reference],
-    when: (_data, query) => query.queryKey.length === 3 || query.queryKey[3] === "node",
-  };
+const countOfNoHeldPage: RefreshCheck = (_data, query, client) => {
+  const [, reference, surface] = query.queryKey;
+  const pages = client?.getQueryData(["referenced-by", reference, surface]);
+  return rowsOf(field(pages, "pages")).length === 0;
+};
+
+function referencePanels(node: NodeTest, edge?: EdgeTest): RefreshTarget[] {
+  return [
+    {
+      queryKey: ["references", "to"],
+      when: (data) => {
+        const read = data as GraphReferences | undefined;
+        return (
+          read !== undefined &&
+          (node(read.node) || (edge !== undefined && (read.edges ?? []).some(edge)))
+        );
+      },
+    },
+    {
+      queryKey: ["referenced-by"],
+      when: (data) => heldPagesChosen(data, node, edge),
+    },
+    { queryKey: ["referenced-by-count"], when: countOfNoHeldPage },
+  ];
 }
+
+function referencePanel(reference: string): RefreshTarget[] {
+  return [
+    {
+      queryKey: ["references", "to", reference],
+      when: (_data, query) => query.queryKey.length === 3 || query.queryKey[3] === "node",
+    },
+    { queryKey: ["referenced-by", reference] },
+    { queryKey: ["referenced-by-count", reference], when: countOfNoHeldPage },
+  ];
+}
+
+const EVERY_REFERENCED_BY_LIST: readonly RefreshTarget[] = [
+  { queryKey: ["referenced-by"] },
+  { queryKey: ["referenced-by-count"], when: countOfNoHeldPage },
+];
 
 function eventDocument(event: DispatchEvent): string | undefined {
   switch (event.type) {
@@ -435,8 +491,27 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
   if (id !== undefined) {
     targets.push({ queryKey: ["comment", id] });
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
-      targets.push(itemBlockReads("comment", id));
+      targets.push(...itemBlockReads("comment", id));
     }
+    if (event.type === "comment.delivery") {
+      targets.push({
+        queryKey: ["comment"],
+        when: (data) => rowsOf(field(data, "replies")).some((reply) => field(reply, "id") === id),
+      });
+    }
+  }
+  const found =
+    event.type === "comment.delivery"
+      ? event.payload.session_id
+      : event.type === "comment.answered" && event.actor.kind === "session"
+        ? event.actor.id
+        : null;
+  if (found !== null) {
+    targets.push({
+      exact: true,
+      queryKey: knownSessionQuery(found).queryKey,
+      when: (data) => field(data, "known") !== true,
+    });
   }
   const root = payloadString(event, "reply_to");
   if (root !== undefined) {
@@ -449,9 +524,9 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
   appendRepliedBlock(targets, event);
 }
 
-function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget {
+function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget[] {
   const prefix = `${kind}/${id}#`;
-  return referencePanels(({ node }) => node.kind === "block" && node.id.startsWith(prefix));
+  return referencePanels((node) => node.kind === "block" && node.id.startsWith(prefix));
 }
 
 function documentAddressReads(document: string): RefreshTarget {
@@ -467,14 +542,44 @@ function documentAddressReads(document: string): RefreshTarget {
   };
 }
 
+const BLOCK_READS: ReadonlySet<unknown> = new Set(["coverage", "references", "results"]);
+
+/** The reads that can still show the blocks a document had before its newest text was indexed. An answer that was
+ *  behind names its documents in `index_owed`, and they can be another issue's. */
+function indexedDocumentTargets(id: string): RefreshTarget[] {
+  const ofDocument: RefreshCheck = (data, { queryKey }, client) => {
+    const owed = field(data, "index_owed");
+    return (
+      field(owed, "more") !== undefined ||
+      rowsOf(field(owed, "documents")).some((document) => field(document, "artifact_id") === id) ||
+      (typeof queryKey[1] === "string" && cachedIssueDocumentIds(queryKey[1], client).includes(id))
+    );
+  };
+  return [
+    {
+      queryKey: ["issue"],
+      when: (data, query, client) =>
+        BLOCK_READS.has(query.queryKey[2]) && ofDocument(data, query, client),
+    },
+    { queryKey: ["decisions"], when: ofDocument },
+    {
+      queryKey: ["reference-targets"],
+      when: (data) => rowsOf<unknown>(field(data, "targets")).some(targetOwesItsIndex),
+    },
+    prioritiesCiting(targetOwesItsIndex),
+  ];
+}
+
+function targetOwesItsIndex(target: unknown): boolean {
+  return field(target, "index_owed") === true;
+}
+
 function readsHoldingDocument(id: string): RefreshTarget[] {
   const isDocument = (node: Pick<GraphEdge["node"], "id" | "kind" | "parent">) =>
     (node.kind === "artifact" && node.id === id) ||
     (node.kind === "block" && node.parent?.kind === "artifact" && node.parent.id === id);
   return [
-    referencePanels(
-      ({ edges, node }) => isDocument(node) || (edges ?? []).some((edge) => isDocument(edge.node))
-    ),
+    ...referencePanels(isDocument, (edge) => isDocument(edge.node)),
     {
       queryKey: ["issue"],
       when: (data, query) => {
@@ -502,6 +607,7 @@ function readsHoldingDocument(id: string): RefreshTarget[] {
 
 const RESTORED_GRAPH_READS: readonly RefreshTarget[] = [
   { queryKey: ["references", "to"] },
+  ...EVERY_REFERENCED_BY_LIST,
   {
     queryKey: ["issue"],
     when: (_data, query) => query.queryKey[2] === "references",
@@ -512,7 +618,7 @@ function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): voi
   const replied = payloadValue(event, "reply_block");
   const node = field(replied, "node");
   if (typeof node === "string") {
-    targets.push(referencePanels((read) => read.node.kind === "block" && read.node.id === node));
+    targets.push(...referencePanels((held) => held.kind === "block" && held.id === node));
   }
 }
 
@@ -555,12 +661,12 @@ function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): vo
   const documents = new Set([eventDocument(event), event.artifact_id ?? undefined]);
   for (const id of documents) {
     if (id !== undefined) {
-      targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+      targets.push(...referencePanels((node) => node.kind === "artifact" && node.id === id));
     }
   }
 }
 
-function isAskEvent(event: DispatchEvent): boolean {
+function isAskEvent(event: DispatchEvent) {
   return (
     event.type === "ask.opened" ||
     event.type === "ask.anchor_refreshed" ||
@@ -586,7 +692,7 @@ function movesOpenAsks(event: DispatchEvent): boolean {
   );
 }
 
-function isCommentLikeEvent(event: DispatchEvent): boolean {
+function isCommentLikeEvent(event: DispatchEvent) {
   return (
     event.type === "comment.created" ||
     event.type === "comment.delivery" ||
@@ -674,7 +780,7 @@ function appendWithdrawalConversations(
   );
 }
 
-function isMessageEvent(event: DispatchEvent): boolean {
+function isMessageEvent(event: DispatchEvent) {
   return (
     event.type === "message.created" ||
     event.type === "message.delivery" ||
@@ -765,6 +871,12 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
   }
 }
 
+function movesIssueCounts(event: DispatchEvent): boolean {
+  if (event.type !== "issue.updated")
+    return event.type === "issue.created" || event.type === "issue.closed";
+  return issueChanges(event)?.has("status") !== false;
+}
+
 const EVERY_ISSUE_MAP: RefreshTarget = { queryKey: ["issue-map"] };
 
 function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarget[] {
@@ -784,6 +896,17 @@ function issueWriteTargets(
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
   const targets: RefreshTarget[] = [];
+  if (
+    created ||
+    closed ||
+    priorityMoved ||
+    moved("parent") ||
+    moved("status") ||
+    moved("labels") ||
+    moved("closed_at")
+  ) {
+    targets.push(documentIssueQueries);
+  }
 
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
@@ -805,15 +928,27 @@ function issueWriteTargets(
   if (created || closed || titleOrStatus) {
     targets.push({ exact: true, queryKey: ["agents", "issue-picker"] });
   }
-  if (!created && titleOrStatus) {
+  if (!created && (titleOrStatus || moved("rank"))) {
     targets.push(pinnedRow(key));
   }
-  if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
+  if (!created && (closed || moved("status") || moved("closed_at"))) {
+    targets.push({ exact: true, queryKey: issueCheckInQuery(key).queryKey });
+  }
+  if (
+    !created &&
+    (closed ||
+      moved("title") ||
+      moved("status") ||
+      moved("closed_at") ||
+      priorityMoved ||
+      moved("assignee") ||
+      moved("parent"))
+  ) {
     targets.push(inboxThreadRowsOf(key));
   }
 
   if (!created) {
-    if (moved("closed_at") && !closed) {
+    if ((moved("closed_at") && !closed) || (moved("assignee") && namesViewer(event, viewer))) {
       targets.push({ queryKey: inboxKey });
     } else if (
       closed ||
@@ -876,23 +1011,20 @@ function issueWriteTargets(
 
   if (moved("advances") || moved("status") || moved("parent")) {
     targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
+  } else if (moved("rank")) {
+    targets.push({ queryKey: ["issues", "advances"] });
   }
 
   if (moved("parent") || moved("blocked_by")) {
     const parent = payloadString(event, "parent");
     const blockers = payloadStrings(event, "blocked_by") ?? [];
     targets.push(
-      referencePanels(
-        ({ edges, node }) =>
-          node.kind === "issue" &&
-          (node.id === parent ||
-            blockers.includes(node.id) ||
-            (edges ?? []).some(
-              (edge) =>
-                edge.node.kind === "issue" &&
-                edge.node.id === key &&
-                (edge.kind === "child_of" || edge.kind === "blocked_by")
-            ))
+      ...referencePanels(
+        (node) => node.kind === "issue" && (node.id === parent || blockers.includes(node.id)),
+        (edge) =>
+          edge.node.kind === "issue" &&
+          edge.node.id === key &&
+          ["child_of", "blocked_by"].includes(edgeCase(edge.kind, edge.node.kind))
       )
     );
   }
@@ -955,6 +1087,9 @@ export const QUESTION_MAP_RULES: Record<
   "block.invalid": "none",
   "block.repaired": "none",
   "check.state_changed": "none",
+  "check_in.changed": "none",
+  "check_in.reminded": "none",
+  "node.changed": "none",
   "child.added": "none",
   "child.removed": "none",
   "child.status": "none",
@@ -977,10 +1112,13 @@ export const QUESTION_MAP_RULES: Record<
   "issue.closed": "none",
   "issue.created": "none",
   "issue.deployed": "none",
+  "issue.eligibility_changed": "none",
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
+  "issue.role_failed": "none",
   "issue.role_holders_changed": "none",
+  "issue.stopped": "none",
   "issue.updated": "none",
   "merge_bot.group_recorded": "none",
   "merge_window.stack_lending_changed": "none",
@@ -991,15 +1129,18 @@ export const QUESTION_MAP_RULES: Record<
   "message.delivery": "none",
   "message.edited": "none",
   "message.withdrawn": "none",
+  "milestone.recorded": "none",
   "plan.recorded": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
+  "pull_request.finalized": "none",
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
+  "result.superseded": "none",
   "role.undelivered": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
@@ -1015,6 +1156,11 @@ export const QUESTION_MAP_RULES: Record<
   "user_agent_state.updated": "none",
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
+  "workflow.report.accepted": "none",
+  "workflow.task.changed": "none",
+  "workflow.task.github_readiness.changed": "none",
+  "workflow.wait.acknowledged": "none",
+  "workflow.wait.declared": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
@@ -1108,6 +1254,8 @@ function changesSteps(event: DispatchEvent): boolean {
     case "issue.claimed":
     case "issue.closed":
     case "issue.released":
+    case "workflow.report.accepted":
+    case "workflow.task.changed":
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
@@ -1180,6 +1328,9 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) targets.push(inboxRowOfAsk(askId), ASK_COUNTS);
   }
+  if (event.type === "artifact.approved" || event.type === "artifact.changes_requested") {
+    targets.push({ queryKey: artifactReviewsQuery(id).queryKey });
+  }
   if (movesDocumentInboxRows(event)) {
     targets.push(...INBOX_AND_ASK_COUNTS);
   }
@@ -1192,13 +1343,66 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   appendMyAnswers(targets, event);
   appendPersonPages(targets, event);
   appendDocumentPanel(targets, event);
-  if (event.type === "subscription.removed") {
+  if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
     targets.push({ queryKey: ["subscribers", id] });
   }
   return targets;
 }
 
+function conversationTree(key: string): RefreshTarget {
+  return { queryKey: ["conversation-tree", key] };
+}
+
+function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }>): boolean {
+  const changed = event.payload.changed;
+  return changed?.length === 1 && changed[0] === "rank_order";
+}
+
+export const lostConnectionReads: readonly RefreshTarget[] = [
+  { queryKey: issueQueryListKey, discardData: true },
+  {
+    queryKey: ["issues", "project"],
+    matchesKey: (key) => key[3] === "done" || key[3] === "count",
+    discardData: true,
+  },
+  { queryKey: ["handoffs"], discardData: true },
+  { queryKey: ["handoff"], discardData: true },
+  {
+    queryKey: ["events"],
+    matchesKey: (key) =>
+      (key.length === 3 && key[2] === "history") ||
+      (key.length === 4 && key[2] === "margin-pinned"),
+    discardData: true,
+  },
+  {
+    queryKey: ["issue"],
+    matchesKey: (key) => key.length === 3 && key[2] === "steps",
+    discardData: true,
+  },
+];
+
+export const accessChangeReads: readonly RefreshTarget[] = [
+  ...lostConnectionReads,
+  { queryKey: checkInsKey, discardData: true },
+  { queryKey: checkInThreadsKey, discardData: true },
+  { queryKey: ["referenced-by"], discardData: true },
+  { queryKey: ["referenced-by-count"], discardData: true },
+  {
+    queryKey: ["references", "to"],
+    matchesKey: (key) => key[3] !== "node",
+    discardData: true,
+  },
+  {
+    queryKey: ["issue"],
+    matchesKey: (key) => key[2] === "references",
+    discardData: true,
+  },
+];
+
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
+  if (event.type === "project.updated" && rankOrderOnly(event)) {
+    return [{ queryKey: projectsKey }];
+  }
   if (event.type === "project.created" || event.type === "project.updated") {
     if (event.project === undefined) {
       throw new Error("project event is missing its project");
@@ -1252,7 +1456,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       throw new Error("project event is missing its project");
     }
     return [
-      { queryKey: architectureSourcesQuery().queryKey },
       { queryKey: projectArchitectureSourcesQuery(event.project).queryKey },
       { queryKey: ["components", event.project] },
       { queryKey: ["architecture", event.project] },
@@ -1281,10 +1484,30 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return isViewer(payloadString(event, "login"), viewer) ? [{ queryKey: myRepliesKey }] : [];
   }
   if (event.type === "references.published") {
-    return [];
+    const document = payloadString(event, "artifact_id");
+    return document === undefined ? [] : indexedDocumentTargets(document);
+  }
+  if (event.type === "check_in.reminded") {
+    const { issue, thread_id: thread } = event.payload;
+    return [
+      { queryKey: issueCheckInQuery(issue).queryKey },
+      inboxThreadRowsWhere((row) => row.thread_id === thread),
+    ];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [];
+    return [
+      {
+        matchesKey: (key) => key[4] !== "every",
+        queryKey: doneIssuesKey(event.project || issueProject(event.payload.issue)),
+      },
+    ];
+  }
+  if (event.type === "milestone.recorded") {
+    const key = event.payload.issue;
+    return [
+      { exact: true, queryKey: ["issue", key] },
+      { exact: true, queryKey: ["issue", key, "full"] },
+    ];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1292,11 +1515,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "project.access_changed") {
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
-      ? []
-      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+      ? [...accessChangeReads]
+      : [
+          { exact: true, queryKey: projectAccessQuery(project).queryKey },
+          { queryKey: projectsKey },
+          ...accessChangeReads,
+        ];
   }
   if (event.type === "access_group.changed") {
-    return [];
+    return [{ queryKey: projectsKey }, ...accessChangeReads];
   }
   if (event.type === "github_repository.invalidated") {
     return [];
@@ -1314,9 +1541,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "merge_bot.group_recorded" ||
     event.type === "merge_window.stack_lending_changed"
   ) {
-    return [];
-  }
-  if (event.type === "subscription.remove_requested") {
     return [];
   }
   if (
@@ -1357,7 +1581,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { exact: true, queryKey: ["issue", key] },
     { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
-    { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
+    {
+      ...(movesIssueCounts(event) ? undefined : { matchesKey: (read) => read[3] !== "count" }),
+      queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project],
+    },
+    {
+      ...documentIssueQueries,
+      when: (data) => rowsOf<Pick<IssueSummary, "key">>(data).some((row) => row.key === key),
+    },
   ];
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
@@ -1393,7 +1624,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.claimed" ||
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
-    event.type === "issue.role_holders_changed"
+    event.type === "issue.stopped" ||
+    event.type === "issue.role_holders_changed" ||
+    event.type === "issue.role_failed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
@@ -1425,9 +1658,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
         queryKey: ["artifact", artifactId],
       });
+      targets.push({
+        queryKey: ["comment"],
+        when: (_data, query) => query.meta?.positionArtifactId === artifactId,
+      });
       targets.push({ queryKey: ["decisions", key] });
     } else {
-      targets.push(referencePanel(issueReference));
+      targets.push(...referencePanel(issueReference));
     }
     return targets;
   }
@@ -1441,7 +1678,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", id] },
       issueSummaryOf(key, event),
-      referencePanel(issueReference)
+      ...referencePanel(issueReference)
     );
     if (event.type === "artifact.removed" || event.type === "artifact.restored") {
       targets.push({ queryKey: ["issue", key, "references"] }, ...readsHoldingDocument(id));
@@ -1460,7 +1697,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["artifact", event.payload.artifact_id] },
       { queryKey: ["decisions", key] },
       issueSummaryOf(key, event),
-      referencePanel(issueReference)
+      ...referencePanel(issueReference)
     );
     return targets;
   }
@@ -1468,6 +1705,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
+      { queryKey: artifactReviewsQuery(event.payload.artifact_id).queryKey },
       { queryKey: ["asks", key] },
       inboxRowsOf(key),
       ASK_COUNTS
@@ -1487,11 +1725,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  if (event.type === "check.state_changed") {
+  if (event.type === "check.state_changed" || event.type === "result.superseded") {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
-  if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
+  if (
+    event.type === "issue.pull_request_attribution_changed" ||
+    event.type === "pull_request.finalized" ||
+    event.type === "deploy.recorded"
+  ) {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
@@ -1507,6 +1749,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     targets.push({ queryKey: ["asks", key] });
     targets.push({ queryKey: ["decisions", key] });
+    targets.push(conversationTree(key));
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
     }
@@ -1529,7 +1772,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isCommentLikeEvent(event)) {
-    targets.push({ queryKey: ["comments", key] });
+    targets.push({ queryKey: ["comments", key] }, conversationTree(key));
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) {
       targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);
@@ -1555,11 +1798,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         appendAgentConversation(targets, threadTarget);
       }
     }
-    targets.push({ queryKey: ["issue-messages", key] }, { queryKey: ["issue-message", key] });
+    targets.push(
+      { queryKey: ["issue-messages", key] },
+      { queryKey: ["issue-message", key] },
+      conversationTree(key)
+    );
     if (event.type === "message.edited" || event.type === "message.deleted") {
       const id = payloadString(event, "id");
       if (id !== undefined) {
-        targets.push(itemBlockReads("message", id));
+        targets.push(...itemBlockReads("message", id));
       }
     }
     appendRepliedBlock(targets, event);
@@ -1569,22 +1816,41 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["handoffs", key] });
     return targets;
   }
+  if (event.type === "check_in.changed") {
+    targets.push(
+      { queryKey: issueCheckInQuery(key).queryKey },
+      { queryKey: checkInThreadsKey },
+      inboxThreadRowsOf(key)
+    );
+    return targets;
+  }
   if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
     return targets;
   }
-  if (event.type === "subscription.removed") {
+  if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
     targets.push({ queryKey: ["subscribers", key] });
     return targets;
   }
   if (event.type === "child.added" || event.type === "child.removed") {
-    targets.push(referencePanel(issueReference));
+    targets.push(...referencePanel(issueReference));
     return targets;
   }
-  if (event.type === "child.status") {
+  if (
+    event.type === "child.status" ||
+    event.type === "workflow.report.accepted" ||
+    event.type === "issue.eligibility_changed" ||
+    event.type === "workflow.task.changed" ||
+    event.type === "workflow.task.github_readiness.changed" ||
+    event.type === "workflow.wait.declared" ||
+    event.type === "workflow.wait.acknowledged"
+  ) {
     return targets;
   }
-  targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
-  return targets;
+  if (event.type === "node.changed") {
+    targets.push(conversationTree(key));
+    return targets;
+  }
+  return event satisfies never;
 }
 
 function changedReferences(event: DispatchEvent): readonly ChangedReference[] {
@@ -1600,10 +1866,11 @@ const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
   { queryKey: ["artifact"] },
   { queryKey: inboxKey },
   { queryKey: ["references", "to"] },
+  ...EVERY_REFERENCED_BY_LIST,
 ];
 
 const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarget[]>>> = {
-  artifact: [referencePanels(({ node }) => node.kind === "artifact")],
+  artifact: referencePanels((node) => node.kind === "artifact"),
   ask: [
     { queryKey: ["ask"] },
     { queryKey: ["ask-thread"] },
@@ -1613,15 +1880,16 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
       when: (data) => rowsOf<{ question?: unknown }>(data).some((row) => "question" in row),
     },
     { queryKey: inboxKey },
-    referencePanels(({ node }) => node.kind === "ask"),
+    ...referencePanels((node) => node.kind === "ask"),
   ],
-  block: [
-    referencePanels(
-      ({ node }) =>
-        node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
-    ),
+  block: referencePanels(
+    (node) =>
+      node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
+  ),
+  issue: [
+    { queryKey: ["issue"], when: (_data, query) => query.queryKey[2] === "references" },
+    ...referencePanels((node) => node.kind === "issue"),
   ],
-  issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
 };
 
 const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
@@ -1640,31 +1908,29 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
   for (const target of changedReferences(event)) {
     if (target.kind === "issue") {
       targets.push(
-        { exact: true, queryKey: ["issue", target.id] },
-        { exact: true, queryKey: ["issue", target.id, "full"] },
         { queryKey: ["issue", target.id, "references"] },
-        referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
+        ...referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );
       continue;
     }
     if (target.kind === "artifact") {
       if (target.ref !== undefined) {
-        targets.push(referencePanel(target.ref));
+        targets.push(...referencePanel(target.ref));
       }
       const id = target.id;
-      targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+      targets.push(...referencePanels((node) => node.kind === "artifact" && node.id === id));
       continue;
     }
     if (target.kind === "block") {
       if (target.ref !== undefined) {
-        targets.push(referencePanel(target.ref));
+        targets.push(...referencePanel(target.ref));
       }
       const id = target.id;
-      targets.push(referencePanels(({ node }) => node.kind === "block" && node.id === id));
+      targets.push(...referencePanels((node) => node.kind === "block" && node.id === id));
       const document = target.artifact_id;
       if (document !== undefined && document !== null) {
         targets.push(
-          referencePanels(({ node }) => node.kind === "artifact" && node.id === document)
+          ...referencePanels((node) => node.kind === "artifact" && node.id === document)
         );
       }
       continue;
@@ -1674,14 +1940,14 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     if (target.issue_key !== undefined && target.issue_key !== null) {
       targets.push(
         { queryKey: ["asks", target.issue_key] },
-        referencePanel(buildDispatchReference({ id, key: target.issue_key, kind: "ask" }))
+        ...referencePanel(buildDispatchReference({ id, key: target.issue_key, kind: "ask" }))
       );
       continue;
     }
     if (target.artifact_id !== undefined && target.artifact_id !== null) {
       targets.push({ queryKey: ["artifact", target.artifact_id, "asks"] });
     }
-    targets.push(referencePanels(({ node }) => node.kind === "ask" && node.id === id));
+    targets.push(...referencePanels((node) => node.kind === "ask" && node.id === id));
   }
   return targets;
 }
@@ -1809,18 +2075,16 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget[] {
       queryKey: ["reference-targets"],
       when: (_data, query) => rowsOf<unknown>(query.queryKey[1]).some(names),
     },
-    prioritiesCiting(names),
+    prioritiesCiting((target) => names(field(target, "ref"))),
   ];
 }
 
-function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
+function prioritiesCiting(cites: (target: unknown) => boolean): RefreshTarget {
   return {
     queryKey: ["priorities"],
     when: (data) =>
-      rowsOf<unknown>(field(data, "priorities")).some((row) =>
-        rowsOf<unknown>(field(row, "description_references")).some((member) =>
-          names(field(member, "ref"))
-        )
+      rowsOf<unknown>(field(data, "items")).some((row) =>
+        rowsOf<unknown>(field(row, "description_references")).some(cites)
       ),
   };
 }
@@ -1854,6 +2118,34 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
   }
 }
 
+export function newVersionTargets(
+  document: ShownArtifact,
+  signedInLogin?: string
+): RefreshTarget[] {
+  const version = {
+    authors: [],
+    created_at: document.created_at,
+    named: false,
+    number: 0,
+    summary: null,
+  };
+  return eventRefreshTargets(
+    {
+      actor: document.created_by,
+      artifact_id: document.id,
+      created_at: document.created_at,
+      id: 0,
+      issue_key: document.issue_key,
+      notify: false,
+      payload: { artifact_id: document.id, name: document.name, version },
+      project: document.project,
+      seq: 0,
+      type: "artifact.version",
+    },
+    signedInLogin
+  );
+}
+
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
@@ -1865,5 +2157,12 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (POST_CORRECTIONS[event.type] !== undefined) {
     targets.push(SEARCH_ANSWERS);
   }
+  const movesCounts = targets.some(
+    ({ exact, queryKey, when }) =>
+      when === undefined &&
+      exact !== true &&
+      (partialMatchKey(myAsksKey, queryKey) || partialMatchKey(myRepliesKey, queryKey))
+  );
+  if (movesCounts) targets.push({ queryKey: myInboxKey });
   return targets;
 }

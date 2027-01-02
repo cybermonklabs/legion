@@ -3,6 +3,7 @@ package ciphertoken
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,10 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const IntrospectPath = "/v1/oauth/introspect"
@@ -81,25 +85,40 @@ func cutOf(answer Introspection) (time.Time, error) {
 
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
-		Session:      answer.Session,
-		Person:       answer.Person,
-		PersonPod:    answer.PersonPod,
-		Service:      answer.Service,
-		Projects:     slices.Clone(answer.Projects),
-		ProjectScope: oauthwire.BaseProjectScope(answer.ProjectScope),
-		ReadOnly:     shape == shapeReadOnly,
-		ResultsOnly:  shape == shapeResults,
-		ApproveOnly:  shape == shapeApproveOnly,
-		DeploysOnly:  shape == shapeDeploys,
-		CI:           run,
-		Cut:          cut,
-		Held:         answer.Held,
+		Session:         answer.Session,
+		Person:          answer.Person,
+		PersonPod:       answer.PersonPod,
+		Service:         answer.Service,
+		Projects:        slices.Clone(answer.Projects),
+		ProjectScope:    oauthwire.BaseProjectScope(answer.ProjectScope),
+		ReadOnly:        shape == shapeReadOnly,
+		ResultsOnly:     shape == shapeResults,
+		ApproveOnly:     shape == shapeApproveOnly,
+		DeploysOnly:     shape == shapeDeploys,
+		CI:              run,
+		Cut:             cut,
+		Held:            answer.Held,
+		StoredPath:      answer.StoredPath,
+		StoredPathPlace: answer.StoredPathPlace,
+		OnlyPath:        answer.OnlyPath,
+		PathProblem:     answer.PathProblem,
+		PathInstall:     answer.PathInstall,
+		ListDiffers:     answer.ListDiffers,
+	}
+	caller.IssuedProjects, caller.ProjectsCheckedAt = slices.Clone(answer.IssuedProjects), answer.ProjectsCheckedAt
+	if authority, err := native.DecodeTokenAnswer(answer.Authority); err == nil {
+		caller.Authority = &authority
 	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
+		if shape == shapeOrdinary && answer.ProjectScope == ProjectScopePerson && answer.Person != "" && answer.Service == "" && answer.SandboxUID != "" {
+			caller.PriorRegistration = priorRegistrationOf(answer)
+		}
 	} else if answer.Person != "" {
 		caller.BoxMachine = answer.Machine
 	}
+	caller.Instance = answer.Instance
+	caller.SessionHeldByAnother = answer.SessionHeldByAnother
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}
@@ -126,29 +145,42 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	return caller
 }
 
-// ValidFor is how long answer, a live answer of the broker, holds from the moment its
-// introspection was sent (Introspection.ValidFor): whole seconds from 0 to oauthwire.MaxValidFor.
-// An answer that names none, as every answer of a broker built before the member does, or that
-// names a count outside that range, holds for nothing a reader can stand behind: it is
-// ErrBrokerUnreachable, so its token is neither admitted nor refused and its caller comes back.
-// A count that is not a whole number never reaches here, since the answer that carries it does
-// not decode. A holder counts the validity from its own send of the introspection, on its own
-// monotonic clock, so the time the answer took to arrive is spent from it and no difference
-// between the broker's clock and the holder's moves the deadline.
+func priorRegistrationOf(answer Introspection) *oauthwire.PriorRegistration {
+	prior := answer.PriorRegistration
+	if prior == nil || prior.KeyThumbprint == "" {
+		return nil
+	}
+	account, legacy := strings.CutPrefix(prior.Principal, principalService)
+	if !legacy || !oauthwire.AccountSubject.MatchString(account) {
+		return nil
+	}
+	id, err := uuid.Parse(answer.Session)
+	if err != nil || id == uuid.Nil || id.String() != answer.Session {
+		return nil
+	}
+	return new(*prior)
+}
+
+// ValidFor validates the historical integer wire range 0…8 seconds, then limits reuse to six
+// seconds from the holder's monotonic request-send time. Missing or invalid validity is
+// ErrBrokerUnreachable. Fractional values fail JSON decoding before this call.
 func ValidFor(answer Introspection) (time.Duration, error) {
 	if answer.ValidFor == nil {
 		return 0, errNoValidity
 	}
 	seconds := *answer.ValidFor
-	if seconds < 0 || seconds > int64(oauthwire.MaxValidFor/time.Second) {
-		return 0, fmt.Errorf("%w: its answer's valid_for %d is not a count of seconds from 0 to %s", ErrBrokerUnreachable, seconds, oauthwire.MaxValidFor)
+	if seconds < 0 || seconds > int64(oauthwire.MaxAcceptedValidFor/time.Second) {
+		return 0, fmt.Errorf("%w: its answer's valid_for %d is not a count of seconds from 0 to %s", ErrBrokerUnreachable, seconds, oauthwire.MaxAcceptedValidFor)
 	}
-	return time.Duration(seconds) * time.Second, nil
+	return min(time.Duration(seconds)*time.Second, oauthwire.MaxValidFor), nil
 }
 
 var errNoValidity = fmt.Errorf("%w: its live answer names no valid_for", ErrBrokerUnreachable)
 
 var errRanOut = fmt.Errorf("%w: its answer ran out before the caller was admitted", ErrBrokerUnreachable)
+
+// RanOut reports whether err is Exhausted's of an answer that held for some time and is over.
+func RanOut(err error) bool { return errors.Is(err, errRanOut) }
 
 // Exhausted is what a holder answers for answer, a live answer whose deadline, the send of its
 // introspection plus ValidFor, is not after the holder's clock: the answer admits nobody, not
@@ -189,20 +221,22 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
-	var cancel context.CancelFunc
-	if v.arm != nil {
-		ctx, cancel = v.arm(ctx, introspectTimeout)
-	} else {
-		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
-	}
+	ctx, cancel := v.arm(ctx, introspectTimeout)
 	defer cancel()
-	form := url.Values{"token": []string{token}}.Encode()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form))
+	form := url.Values{"token": []string{token}}
+	if v.asksStoredPath {
+		form.Set(oauthwire.FormPath, oauthwire.FormPathStored)
+	}
+	if v.asksCurrentProjects {
+		form.Set(oauthwire.FormMailProjects, oauthwire.FormMailProjectsCurrent)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form.Encode()))
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: build the introspection request: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "Bearer "+account)
+	request.Header[sendableAgain] = nil
 	sent := v.elapsed()
 	response, err := v.http.Do(request)
 	if err != nil {

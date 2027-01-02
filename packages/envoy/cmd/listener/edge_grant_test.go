@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -57,7 +58,7 @@ func TestAnEdgeListenerLeavesTheAgentWakeToTheSharedListeners(t *testing.T) {
 	absent := "ses_edge_absent_" + id.New()
 	item := listenerTestEnvelope(contracts.LegacyAgentSubject(absent), "edge-wake-"+id.New())
 
-	coreNATSDeliveryHandler(edge)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	coreNATSDeliveryHandler(edge)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 	nothingHeardBefore(t, wakes, "a wake report from the edge, whose grant may not publish "+bus.LegionWakeTopic)
 	body := metricsBody(t, harness)
 	if got := counterValue(t, body, deliveredSeries("wake_left_to_shared")); got != 1 {
@@ -122,10 +123,15 @@ func TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver(t *testing.T) {
 	if cursor, err := harness.client.ReadKeptRoleCursor(ctx, role); err != nil || cursor.Sequence != 0 {
 		t.Fatalf("role %s's drain cursor after the handover of the edge's claim is %+v (%v), want none written", role, cursor, err)
 	}
-	select {
-	case <-startKeptRoleSweep(ctx, edge, time.Hour, 0):
-	default:
-		t.Fatal("the edge started a sweep of the kept role lanes")
+	for what, done := range map[string]<-chan struct{}{
+		"a sweep of the kept role lanes":           startKeptRoleSweep(ctx, edge),
+		"a loop of walks over the kept role lanes": startKeptRoleWalks(ctx, edge, time.Hour, 0),
+	} {
+		select {
+		case <-done:
+		default:
+			t.Fatalf("the edge started %s", what)
+		}
 	}
 	otherItem := listenerTestEnvelope(contracts.RoleTopicPrefix+other, "edge-kept-keep-"+id.New())
 	if _, err := keepForNextHolder(edge, other, otherItem, bus.Keep{}); !errors.Is(err, errEdgeKeepsNothing) {
@@ -206,15 +212,15 @@ func TestAnEdgeListenerPublishesNoDeliveryExceptionItsGrantDoesNotHold(t *testin
 	const recipient = "ses_edge_refused"
 
 	github := listenerTestEnvelope("notifications.github.acme.pub.pr.1.opened", "edge-github-"+id.New())
-	applyDeliveryOutcome(edge, github, fanoutRefusalOutcome(recipient, github, followedTopicModeUnreadable, "", false))
+	applyDeliveryOutcome(edge, github, fanoutRefusalOutcome(recipient, github, followedTopicModeUnreadable, "", dedupe.Attempt{}, false))
 	dispatch := listenerTestEnvelope("notifications.dispatch.issue.PRIV.PRIV-1.comment.created", "edge-dispatch-"+id.New())
-	applyDeliveryOutcome(edge, dispatch, fanoutRefusalOutcome(recipient, dispatch, followedTopicModeNotAdvertised, "bogus", false))
+	applyDeliveryOutcome(edge, dispatch, fanoutRefusalOutcome(recipient, dispatch, followedTopicModeNotAdvertised, "bogus", dedupe.Attempt{}, false))
 	agent := listenerTestEnvelope(contracts.LegacyAgentSubject(recipient), "edge-agent-"+id.New())
 	applyDeliveryOutcome(edge, agent, deliveryOutcome{sessionID: recipient, exceptionReason: "delivery_failed"})
 	role := listenerTestEnvelope(contracts.RoleTopicPrefix+"PRIV.reviewer", "edge-role-"+id.New())
 	applyDeliveryOutcome(edge, role, deliveryOutcome{sessionID: recipient, exceptionReason: "delivery_failed"})
 	shared := listenerTestEnvelope("notifications.github.acme.pub.pr.2.opened", "shared-github-"+id.New())
-	applyDeliveryOutcome(harness.config, shared, fanoutRefusalOutcome(recipient, shared, followedTopicModeUnreadable, "", false))
+	applyDeliveryOutcome(harness.config, shared, fanoutRefusalOutcome(recipient, shared, followedTopicModeUnreadable, "", dedupe.Attempt{}, false))
 
 	for _, want := range []string{bus.ExceptionTopicPrefix + role.Topic, bus.ExceptionTopicPrefix + shared.Topic} {
 		message, err := exceptions.NextMsgWithContext(testwait.Context(t))

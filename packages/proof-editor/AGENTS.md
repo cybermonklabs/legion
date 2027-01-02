@@ -2,20 +2,15 @@
 
 Dispatch's document editor.
 `ARCHITECTURE.md` holds its entries and why they are separate, its consumers, and the rules that keep the code copied from the fork apart from legion's own.
-`docs/copied-files.md` says which files are copies and how they may change;
-`docs/upstream.md` says how the fork's modules are pinned and resolved, and names each editor and parser patch with the rows that fail without it.
 
 ## Rules
 
 - Biome lints and formats every file under `packages/proof-editor/src`.
 
-- Bumping a package that one of the root `package.json`'s `patchedDependencies` patches means redoing its patch;
-  a new micromark must also keep the tokenizer's `_closeFlow` and `resolveAll`, which `src/directive-container.ts` relies on.
+- Bumping a package that one of the root `package.json`'s `patchedDependencies` patches means redoing its patch.
 
-- React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`) take one range each from the root `package.json`'s `catalog`, and every workspace declares them as `catalog:`:
-  a bump changes the catalog alone, and a new package of the stack joins the catalog before a workspace declares it.
-
-- `maxBlockNesting` in `src/block-nesting.ts` equals `maxNesting` in `packages/envoy/internal/dispatch/pmdoc/nesting.go`; change both together.
+- Change or add React and editor-stack version ranges in the root `package.json`'s `catalog` and use `catalog:` when declaring those dependencies in a workspace.
+  See [Decisions](ARCHITECTURE.md#decisions) for the shared dependency rules and [Invariants](ARCHITECTURE.md#invariants) for the document nesting bound.
 
 ## Tools run by hand
 
@@ -23,7 +18,7 @@ Dispatch's document editor.
 
 - `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle.
   The four patched dependencies must give the same HTML and mdast tree as the unpatched packages.
-  Go's `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse each document whose reading the block-nesting bound changes.
+  Go's `pmdoc.Parse` and `pmdoc.ParseWritten` must both refuse each document whose reading the block-nesting bound changes.
   `--documents <n>` is how many documents the mixed family generates (default 52,000).
   `--deep <n>` is how many documents the deep family generates (default 8,000).
   `--lazy <n>` is how many documents the lazy family generates (default 12,000).

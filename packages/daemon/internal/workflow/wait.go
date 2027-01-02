@@ -4,19 +4,21 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
-
-const MaxWaitAhead = 24 * time.Hour
 
 func StandingWait(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
 	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
@@ -54,7 +56,7 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if strings.TrimSpace(fact.WaitingOn) == "" {
 		return refused("WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for")
 	}
-	if fact.WakeAt.Sub(fact.At) > MaxWaitAhead {
+	if fact.WakeAt.Sub(fact.At) > wait.MaxWaitAhead {
 		return refused("WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration")
 	}
 	run, found, err := e.store.Run(ctx, tx, fact.Run)
@@ -88,6 +90,13 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	}
 	wait := record.RunWait{ID: fact.ID, WaitingOn: strings.TrimSpace(fact.WaitingOn), WakeAt: fact.WakeAt,
 		DeclaredAt: fact.At, Session: fact.Session, TakenEntry: fact.TakenEntry, TakenDelivery: fact.TakenDelivery}
+	rows, err := blockers.Load(ctx, tx, e.store, issue.Project, []string{issue.Key})
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if blocking := blockers.Unfinished(rows, issue.Key); len(blocking) > 0 {
+		wait.Blockers = blocking
+	}
 	if err := e.store.PutRunWait(ctx, tx, run.Ref, fact.Claim, wait); err != nil {
 		return intake.Result{}, err
 	}
@@ -100,7 +109,8 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	}
 	run.Wait = &wait
 	e.logOnCommit(ctx, "wait: declared", "issue", issue.Key, "task", run.Ref.Task().String(), "attempt", run.Ref.Starts(),
-		"claim", run.Claim, "wait", wait.ID, "wake_at", wait.WakeAt, "taken_entry", wait.TakenEntry, "taken_delivery", wait.TakenDelivery)
+		"claim", run.Claim, "wait", wait.ID, "wake_at", wait.WakeAt, "blockers", wait.Blockers,
+		"taken_entry", wait.TakenEntry, "taken_delivery", wait.TakenDelivery)
 	return intake.Result{Wait: &run}, nil
 }
 
@@ -136,30 +146,117 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if e.now().Before(run.Wait.WakeAt) {
 		return intake.Result{}, fmt.Errorf("wait %s is not due until %s", fact.ID, run.Wait.WakeAt)
 	}
-	ended, err := endRunWait(ctx, tx, e.store, run, "its time came", "wait-due:"+fact.ID, e.now())
-	if err != nil || !ended {
-		return intake.Result{}, err
-	}
-	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", fact.ID, run.Wait.WaitingOn)
-	project, err := claim.ProjectToken(issue.Project)
+	stopped, err := store.ClaimStopKeepsWait(ctx, tx, run.Claim)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	if stopped {
+		return intake.Result{}, wait.Routine(wait.Errorf("the time of wait %s came, and the wait stands while the stop of %s holds", fact.ID, run.Claim))
+	}
+	return intake.Result{}, e.endDueWait(ctx, tx, issue, run)
+}
+
+func (e *Engine) endDueWait(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run) error {
+	ended, err := endRunWait(ctx, tx, e.store, run, record.WaitTimeCame, "wait-due:"+run.Wait.ID, e.now())
+	if err != nil || !ended {
+		return err
+	}
+	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", run.Wait.ID, run.Wait.WaitingOn)
+	return e.wakeFromWait(ctx, tx, issue, run, text)
+}
+
+// endDueWaitBeforeStart ends a wait that a stop of its claim kept past its time, once a start that ends the stop is queued.
+// The wait's own row of the outbox would look again only after its next delay, and the start can wait for that.
+func (e *Engine) endDueWaitBeforeStart(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run) (bool, error) {
+	if e.now().Before(run.Wait.WakeAt) {
+		return false, nil
+	}
+	if stopped, err := store.ClaimStopHolds(ctx, tx, run.Claim); err != nil || !stopped {
+		return false, err
+	}
+	if keeps, err := store.ClaimStopKeepsWait(ctx, tx, run.Claim); err != nil || keeps {
+		return false, err
+	}
+	if pause, found, err := store.OpenOrLastPauseTx(ctx, tx, e.cfg.Project); err != nil || found && !pause.Ended() {
+		return false, err
+	}
+	return true, e.endDueWait(ctx, tx, issue, run)
+}
+
+func (e *Engine) wakeFromWait(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run, text string) error {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
 	}
 	named, err := record.SuperviseClaimNamed(project, issue.Key, run.Role, run.Claim)
 	if err != nil {
-		return intake.Result{}, err
+		return err
 	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree,
-		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: fact.ID}
+		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: run.Wait.ID}
 	if run.Branch != claim.IssueBranch(issue.Key) {
 		start.Branch = run.Branch
 	}
 	if retro, err := record.RetroOfNoPhase(ctx, e.store, tx, run); err != nil {
-		return intake.Result{}, err
+		return err
 	} else if retro {
 		start.RetroRun = run.Ref.Generation()
 	}
-	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, start)
+	return e.enqueue(ctx, tx, issue.Key, start)
+}
+
+type blockedWait struct {
+	issue *record.Issue
+	run   record.Run
+}
+
+func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits []blockedWait) error {
+	if len(waits) == 0 {
+		return nil
+	}
+	keys := make([]string, len(waits))
+	for i, wait := range waits {
+		keys[i] = wait.issue.Key
+	}
+	rows, err := blockers.Load(ctx, tx, e.store, e.cfg.Project, keys)
+	if err != nil {
+		return err
+	}
+	finished := slices.DeleteFunc(waits, func(wait blockedWait) bool {
+		return slices.ContainsFunc(blockers.Unfinished(rows, wait.issue.Key), func(blocker string) bool {
+			return slices.Contains(wait.run.Wait.Blockers, blocker)
+		})
+	})
+	if len(finished) == 0 {
+		return nil
+	}
+	if pause, found, err := store.OpenOrLastPauseTx(ctx, tx, e.cfg.Project); err != nil || found && !pause.Ended() {
+		return err
+	}
+	for _, wait := range finished {
+		stopped, err := store.ClaimStopKeepsWait(ctx, tx, wait.run.Claim)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			// The wait stands. The fact that queues a start after the stop comes here again (SettleFact).
+			continue
+		}
+		ended, err := endRunWait(ctx, tx, e.store, wait.run, record.WaitBlockersFinished, "blockers:"+wait.run.Wait.ID, e.now())
+		if err != nil {
+			return err
+		}
+		if !ended {
+			continue
+		}
+		text := fmt.Sprintf("Every issue that blocked yours when you declared your wait %s is done or no longer blocks it: %s.\n"+
+			"You waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.",
+			wait.run.Wait.ID, strings.Join(wait.run.Wait.Blockers, ", "), wait.run.Wait.WaitingOn)
+		if err := e.wakeFromWait(ctx, tx, wait.issue, wait.run, text); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type WaitReconciler struct{ Engine *Engine }
@@ -175,18 +272,23 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	causes, err := r.Engine.store.WaitEndCauses(ctx, tx, r.Engine.cfg.Project, runs)
+	causes, issues, err := r.Engine.store.WaitEndCauses(ctx, tx, r.Engine.cfg.Project, runs)
 	if err != nil {
 		return err
 	}
+	var blocked []blockedWait
 	for _, run := range runs {
 		if cause := causes[run.Ref]; cause != "" {
 			if _, err := endRunWait(ctx, tx, r.Engine.store, run, cause, "fact settlement", r.Engine.now()); err != nil {
 				return err
 			}
+		} else if ended, err := r.Engine.endDueWaitBeforeStart(ctx, tx, issues[run.Ref.Issue()], run); err != nil {
+			return err
+		} else if !ended && len(run.Wait.Blockers) > 0 {
+			blocked = append(blocked, blockedWait{issue: issues[run.Ref.Issue()], run: run})
 		}
 	}
-	return nil
+	return r.Engine.endFinishedBlockerWaits(ctx, tx, blocked)
 }
 
 func HandsNoNewWork(wait record.RunWait, entry int64, resume, interrupted bool) bool {
@@ -217,7 +319,7 @@ func (e *Engine) EndWaitAtSend(ctx context.Context, tx pgx.Tx, c supervise.Claim
 
 func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Claim, id string) (bool, error) {
 	run, found, err := e.store.RunOfWait(ctx, tx, c.Issue, id)
-	if err != nil || !found || run.Wait == nil || run.Claim != c.Token || run.Wait.Session != c.Session || run.Wait.EndCause != "its time came" {
+	if err != nil || !found || run.Wait == nil || run.Claim != c.Token || run.Wait.Session != c.Session || !record.WaitEndWakes(run.Wait.EndCause) {
 		return false, err
 	}
 	issue, err := e.store.Issue(ctx, tx, c.Issue)

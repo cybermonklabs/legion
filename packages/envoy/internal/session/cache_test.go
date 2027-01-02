@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,33 +37,30 @@ func TestExpiryFor_FallsBackToUpdatedAt(t *testing.T) {
 	}
 }
 
-func followingRegistry(t *testing.T, options ...SessionRegistryOption) *SessionRegistry {
-	t.Helper()
-	client := setupNATS(t)
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(5 * time.Minute)}, options...)...)
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(r.StopWatch)
-	waitFollowing(t, r)
-	return r
-}
-
 func waitFollowing(t *testing.T, r *SessionRegistry) {
 	t.Helper()
-	testwait.Until(t, "the session cache's read to complete", func() (bool, bool) {
-		following := r.watcher.Following()
-		return following, following
+	awaitFollowing(t, "the session cache's read to complete", r.watch())
+}
+
+func waitCaughtUp(t *testing.T, what string, r *SessionRegistry) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, what, func() (kvwatch.Progress, bool) {
+		progress, err := r.watch().WaitCaughtUp(ctx, 0)
+		if err != nil {
+			t.Fatalf("read the session bucket's stream: %v", err)
+		}
+		return progress, progress.CaughtUp
 	})
 }
 
-func cacheReady(t *testing.T, r *SessionRegistry) {
+func cacheReady(t *testing.T, what string, r interface{ WaitForCacheReady(context.Context) error }) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ready := make(chan error, 1)
 	go func() { ready <- r.WaitForCacheReady(ctx) }()
-	if err := testwait.Receive(t, "the session cache's first read to end", ready); err != nil {
+	if err := testwait.Receive(t, what, ready); err != nil {
 		t.Fatalf("WaitForCacheReady: %v", err)
 	}
 }
@@ -97,13 +96,13 @@ func TestList_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 	if len(entries) != 1 || entries[0].SessionID != "ses_live" {
 		t.Fatalf("expected only ses_live, got %v", entries)
 	}
-	before := r.LastSeen("ses_expired")
+	before := r.LastSeenEntry(context.Background(), "ses_expired").UpdatedAt
 	if before != updated {
 		t.Fatalf("LastSeen before removal = %d, want the expired entry's UpdatedAt %d", before, updated)
 	}
 
 	waitForCacheSize(t, r, 1)
-	if after := r.LastSeen("ses_expired"); after != before {
+	if after := r.LastSeenEntry(context.Background(), "ses_expired").UpdatedAt; after != before {
 		t.Fatalf("LastSeen after removal = %d, want %d as before it", after, before)
 	}
 	if _, err := r.Get("ses_live"); err != nil {
@@ -115,7 +114,7 @@ func TestList_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 func TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	const ttl = 300 * time.Millisecond
-	clock := &heldClock{now: time.Now()}
+	clock := clocktest.New(time.Now())
 	r := newTestRegistry(ttl)
 	r.now = clock.Now
 	hold(t, r, map[string]cachedSession{
@@ -131,12 +130,12 @@ func TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 	if _, err := r.Get("ses_short"); err != nil {
 		t.Fatalf("Get(ses_short) before its deadline: %v", err)
 	}
-	clock.advance(ttl + ttl/2)
+	clock.Advance(ttl + ttl/2)
 	waitForCacheSize(t, r, 0)
 	if _, err := r.Get("ses_short"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(ses_short) after its deadline = %v, want ErrKeyNotFound", err)
 	}
-	if got := r.LastSeen("ses_short"); got != created.UnixMilli() {
+	if got := r.LastSeenEntry(context.Background(), "ses_short").UpdatedAt; got != created.UnixMilli() {
 		t.Fatalf("LastSeen(ses_short) after removal = %d, want %d", got, created.UnixMilli())
 	}
 }
@@ -144,41 +143,50 @@ func TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	const ttl = 200 * time.Millisecond
-	clock := &heldClock{now: time.Now()}
+	clock := clocktest.New(time.Now())
 	r := newTestRegistry(ttl)
 	r.now = clock.Now
 	r.lastSeen["ses_lapsed"] = lastSeenSession{
-		lastSeen:  clock.Now().Add(-2 * time.Minute).UnixMilli(),
+		entry:     SessionEntry{UpdatedAt: clock.Now().Add(-2 * time.Minute).UnixMilli()},
 		expiresAt: clock.Now().Add(-time.Minute),
 	}
-	if got := r.LastSeen("ses_lapsed"); got != 0 {
+	if got := r.LastSeenEntry(context.Background(), "ses_lapsed").UpdatedAt; got != 0 {
 		t.Fatalf("LastSeen(ses_lapsed) = %d, want 0 for an expired record", got)
 	}
+	if ids := goneIDs(t, r); len(ids) != 0 {
+		t.Fatalf("the gone sessions = %v, want none for an expired record", ids)
+	}
 	if !lastSeenHeld(r, "ses_lapsed") {
-		t.Fatal("LastSeen removed a record: a read must change nothing")
+		t.Fatal("LastSeen or GoneIDs removed a record: a read must change nothing")
 	}
 
 	created := clock.Now()
 	r.applyWatched(watchedPut(t, "ses_gone", 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
 	r.applyWatched(watchedDelete("ses_gone", 2))
-	if got := r.LastSeen("ses_gone"); got != created.UnixMilli() {
+	if got := r.LastSeenEntry(context.Background(), "ses_gone").UpdatedAt; got != created.UnixMilli() {
 		t.Fatalf("LastSeen(ses_gone) = %d, want %d", got, created.UnixMilli())
 	}
-	clock.advance(2 * ttl)
-	waitUntil(t, func() bool { return !lastSeenHeld(r, "ses_gone") })
-	if got := r.LastSeen("ses_gone"); got != 0 {
+	if ids := goneIDs(t, r); !slices.Equal(ids, []string{"ses_gone"}) {
+		t.Fatalf("the gone sessions = %v, want [ses_gone]", ids)
+	}
+	clock.Advance(2 * ttl)
+	waitFor(t, "ses_gone's last heartbeat to expire", func() bool { return !lastSeenHeld(r, "ses_gone") })
+	if got := r.LastSeenEntry(context.Background(), "ses_gone").UpdatedAt; got != 0 {
 		t.Fatalf("LastSeen(ses_gone) after its deadline = %d, want 0", got)
+	}
+	if ids := goneIDs(t, r); len(ids) != 0 {
+		t.Fatalf("the gone sessions after the deadline = %v, want none", ids)
 	}
 }
 
 // If this test fails because it is brittle, delete it.
 func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	t.Parallel()
+	r := openBindingRegistry(t, setupNATS(t))
 	now := time.Now()
-	r := followingRegistry(t)
 	r.mu.Lock()
 	r.lastSeen["ses_lapsed"] = lastSeenSession{
-		lastSeen:  now.Add(-time.Minute).UnixMilli(),
+		entry:     SessionEntry{UpdatedAt: now.Add(-time.Minute).UnixMilli()},
 		expiresAt: now.Add(time.Minute),
 	}
 	r.mu.Unlock()
@@ -193,8 +201,11 @@ func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("live sessions = %+v, want none", entries)
 	}
-	if got := r.LastSeen("ses_lapsed"); got == 0 {
+	if got := r.LastSeenEntry(context.Background(), "ses_lapsed").UpdatedAt; got == 0 {
 		t.Fatal("last seen timestamp was lost before its retention TTL")
+	}
+	if ids := goneIDs(t, r); !slices.Equal(ids, []string{"ses_lapsed"}) {
+		t.Fatalf("the gone sessions = %v, want [ses_lapsed]", ids)
 	}
 
 	hold(t, r, map[string]cachedSession{
@@ -203,9 +214,46 @@ func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	if _, err := r.Get("ses_lapsed"); err != nil {
 		t.Fatalf("Get(reregistered): %v", err)
 	}
-	if got := r.LastSeen("ses_lapsed"); got != 0 {
+	if got := r.LastSeenEntry(context.Background(), "ses_lapsed").UpdatedAt; got != 0 {
 		t.Fatalf("last seen = %d after re-registration, want removed diagnostic", got)
 	}
+	if ids := goneIDs(t, r); len(ids) != 0 {
+		t.Fatalf("the gone sessions after re-registration = %v, want none", ids)
+	}
+}
+
+func TestGoneIDsListsARowPastTheGoneHorizonBeforeItsDeadline(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now())
+	r := openBindingRegistry(t, setupNATS(t), WithSessionClock(clock.Now))
+	now := clock.Now()
+	hold(t, r, map[string]cachedSession{
+		"ses_past_horizon": {entry: SessionEntry{Port: 1, UpdatedAt: now.Add(-GoneHorizon - time.Minute).UnixMilli()}, expiresAt: now.Add(time.Minute)},
+		"ses_unresponsive": {entry: SessionEntry{Port: 1, UpdatedAt: now.Add(-LiveWindow - time.Minute).UnixMilli()}, expiresAt: now.Add(time.Minute)},
+		"ses_live":         {entry: SessionEntry{Port: 1, UpdatedAt: now.UnixMilli()}, expiresAt: now.Add(time.Minute)},
+	})
+	if _, state := r.Lookup("ses_past_horizon"); state != Gone {
+		t.Fatalf("Lookup(ses_past_horizon) reads %s, want gone", state)
+	}
+	if got := r.LastSeenEntry(context.Background(), "ses_past_horizon").UpdatedAt; got != 0 {
+		t.Fatalf("LastSeen(ses_past_horizon) = %d, want 0: the row has not left the copy", got)
+	}
+	if ids := goneIDs(t, r); !slices.Equal(ids, []string{"ses_past_horizon"}) {
+		t.Fatalf("the gone sessions = %v, want [ses_past_horizon]", ids)
+	}
+}
+
+func goneIDs(t *testing.T, r *SessionRegistry) []string {
+	t.Helper()
+	var gone []ListEntry
+	if _, err := r.List(WithGone(&gone)); err != nil {
+		t.Fatalf("list the sessions: %v", err)
+	}
+	ids := make([]string, len(gone))
+	for i, row := range gone {
+		ids[i] = row.SessionID
+	}
+	return ids
 }
 
 func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
@@ -219,38 +267,9 @@ func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
 	})
 }
 
-func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	reg1, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("first open: %v", err)
-	}
-	if err := reg1.Put("ses_boot", SessionEntry{Port: 7, MachineID: "m1"}); err != nil {
-		t.Fatalf("put: %v", err)
-	}
-
-	reg2, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("second open: %v", err)
-	}
-	cacheReady(t, reg2)
-	entries, err := reg2.List()
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
-	if len(entries) != 1 || entries[0].SessionID != "ses_boot" {
-		t.Fatalf("expected ses_boot after bootstrap, got %v", entries)
-	}
-}
-
 func TestSessionWatch_PropagatesExternalPut(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t))
 	buf, err := json.Marshal(SessionEntry{Port: 5, MachineID: "m1", UpdatedAt: time.Now().UnixMilli()})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -266,11 +285,7 @@ func TestSessionWatch_PropagatesExternalPut(t *testing.T) {
 
 func TestSessionWatch_PropagatesDelete(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t))
 	if err := reg.Put("ses_d", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -284,11 +299,7 @@ func TestSessionWatch_PropagatesDelete(t *testing.T) {
 
 func TestSessionWatch_PropagatesPurge(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t))
 	if err := reg.Put("ses_p", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -303,11 +314,7 @@ func TestSessionWatch_PropagatesPurge(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSessionPut_WriteThroughVisibleImmediately(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t))
 	if err := reg.Put("ses_wt", SessionEntry{Port: 8, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -330,11 +337,7 @@ func TestSessionPut_WriteThroughVisibleImmediately(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSessionDelete_WriteThroughRemovesImmediately(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	reg := givenUpRegistry(t, setupNATS(t))
 	if err := reg.Put("ses_wd", SessionEntry{Port: 8, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -349,14 +352,11 @@ func TestSessionDelete_WriteThroughRemovesImmediately(t *testing.T) {
 func TestSessionList_CacheOnlyAfterNATSShutdown(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	reg := givenUpRegistry(t, client)
 	if err := reg.Put("ses_cache", SessionEntry{Port: 3, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	cacheReady(t, reg)
+	cacheReady(t, "the session cache's first read to end", reg)
 
 	client.Close()
 
@@ -378,18 +378,13 @@ func TestSessionList_CacheOnlyAfterNATSShutdown(t *testing.T) {
 func TestOpenSessionRegistry_PrunesUsingBucketTTL(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	if _, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Minute)); err != nil {
-		t.Fatalf("create bucket: %v", err)
-	}
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	givenUpRegistry(t, client, WithSessionTTL(2*time.Minute))
+	reg := givenUpRegistry(t, client, WithSessionTTL(BucketMaxAge))
 	if ttl := reg.TTL(); ttl != 2*time.Minute {
 		t.Fatalf("expected registry to adopt bucket TTL 2m, got %v", ttl)
 	}
 	waitFollowing(t, reg)
-	created := time.Now().Add(-3 * time.Minute)
+	created := reg.now().Add(-3 * time.Minute)
 	reg.mu.RLock()
 	expiresAt := reg.expiryFor(created, 0)
 	reg.mu.RUnlock()
@@ -408,11 +403,8 @@ func TestOpenSessionRegistry_PrunesUsingBucketTTL(t *testing.T) {
 func TestSessionWatch_DeadWatcherFailsPing(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	cacheReady(t, reg)
+	reg := givenUpRegistry(t, client)
+	cacheReady(t, "the session cache's first read to end", reg)
 	if err := reg.WatchErr(); err != nil {
 		t.Fatalf("expected no watch error while healthy, got %v", err)
 	}

@@ -105,6 +105,7 @@
     },
     "./block-nesting": "./src/block-nesting.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",
+    "./markdown-directives": "./src/lib-remark-directive-plugin.ts",
     "./task-check-outside-item": "./src/task-check-outside-item.ts",
     "./task-form-comment": "./src/task-form-comment.ts",
     "./textarea-history": "./src/textarea-history.ts",
@@ -117,7 +118,7 @@
     "test: Ordinary rows and hooks use the 47-second timeout. The parser cost tests use the ceiling in tests/cpu-time.ts."
   ],
   "scripts": {
-    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
+    "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
     "build-upstream-tarball": "bun scripts/build-upstream-tarball.ts",
     "parity-fuzz": "bun scripts/parity-fuzz.ts",
     "test": "bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline src/tests tests",
@@ -126,6 +127,7 @@
   "dependencies": {
     "@hocuspocus/provider": "^2.15.2",
     "@legion/contracts": "workspace:*",
+    "@legion/design": "workspace:*",
     "@milkdown/core": "catalog:",
     "@milkdown/ctx": "catalog:",
     "@milkdown/kit": "catalog:",
@@ -153,7 +155,7 @@
     "micromark-util-symbol": "^2.0.1",
     "micromark-util-types": "^2.0.2",
     "parse5": "^7.3.0",
-    "proof-sdk-upstream": "file:./proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz",
+    "proof-sdk-upstream": "file:./proof-sdk-f4ead63f4c1373bddbd66b854fa87e937f840910.tgz",
     "prosemirror-history": "catalog:",
     "prosemirror-model": "catalog:",
     "prosemirror-state": "catalog:",
@@ -172,7 +174,7 @@
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "1.4.2",
     "fake-indexeddb": "^6.2.5",
-    "happy-dom": "^20.14.0",
+    "happy-dom": "^20.14.6",
     "typescript": "^5.3.0"
   }
 }

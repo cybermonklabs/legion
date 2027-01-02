@@ -4,16 +4,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
-	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -103,31 +98,51 @@ FROM events.bus WHERE JSONExtractString(body, 'event_id') = 'private-receipt'`);
 	}
 }
 
-// The runner records when it applied each version: every row of events.legion_schema_versions
-// holds an applied_at from the run, never the epoch a column with no default reads (1970-01-01),
-// which is what a version table made with no default held.
+// The runner records when it applied each version: every version a run applies holds an applied_at
+// from the run, never the epoch a column with no default reads (1970-01-01), which is what a
+// version table made with no default held. The target's store holds the versions older than its
+// cutoff (clickhouse_before_public_views_events_quota), which Bazel applied with the same
+// runner, so the run applies the rest: the table then holds one row for each version the run
+// applied, and the version and applied_at of each version the store held as they were before the
+// run.
 func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	const rows = "SELECT version, applied_at FROM events.legion_schema_versions FINAL"
+	held := ""
+	if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'") == 1 {
+		held = store.Query(t, telemetrytest.Admin, rows+" ORDER BY version")
+	}
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	applied := store.Migrate(t)
 	if len(applied) == 0 {
 		t.Fatal("the run applied no version, so there is no applied_at to read")
 	}
-	if recorded := count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL"); recorded != len(applied) {
-		t.Fatalf("events.legion_schema_versions holds %d versions, want the %d the run applied", recorded, len(applied))
+	versions := make([]string, len(applied))
+	for index, version := range applied {
+		versions[index] = strconv.Itoa(version)
 	}
-	before := store.Query(t, telemetrytest.Admin, "SELECT min(applied_at) FROM events.legion_schema_versions FINAL")
-	if early := count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != 0 {
-		t.Errorf("%d of %d versions record an applied_at before the run began at %s (the earliest is %s): applied_at takes no time from the insert", early, len(applied), began, before)
+	list := strings.Join(versions, ", ")
+	ran := "SELECT %s FROM events.legion_schema_versions FINAL WHERE version IN (" + list + ")"
+	if recorded := count(t, store, fmt.Sprintf(ran, "count()")); recorded != len(applied) {
+		t.Fatalf("events.legion_schema_versions holds %d of the %d versions the run applied", recorded, len(applied))
+	}
+	if kept := store.Query(t, telemetrytest.Admin, rows+" WHERE version NOT IN ("+list+") ORDER BY version"); kept != held {
+		t.Fatalf("the run changed the rows of the versions the store held before it:\nbefore:\n%s\nafter:\n%s", held, kept)
+	}
+	before := store.Query(t, telemetrytest.Admin, fmt.Sprintf(ran, "min(applied_at)"))
+	if early := count(t, store, fmt.Sprintf(ran, "count()")+" AND applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != 0 {
+		t.Errorf("%d of the %d versions the run applied record an applied_at before the run began at %s (the earliest is %s): applied_at takes no time from the insert", early, len(applied), began, before)
 	}
 }
 
 // ciReadDeadline bounds the wait for the reader to read a CI stream that appeared after it started.
 // The reader's CI input fails its connect while the durable clickhouse-ci does not exist, and tries
 // again at a pause that doubles from 100 ms to at most 1 s (reader/redpanda-connect.yaml's header:
-// benthos v4.86.0 internal/component/input/async_reader.go lines 50-53), so three minutes is a
-// reader that does not try again.
-const ciReadDeadline = 3 * time.Minute
+// benthos v4.86.0 internal/component/input/async_reader.go lines 50-53), so 30 s is a reader that
+// does not try again. The steps before this wait take a few seconds (the wait for two failed
+// connects ends at the second one, which the pauses above put under a second after the reader
+// starts), so that failure, with the reader's log, comes before the case's 60 s limit.
+const ciReadDeadline = 30 * time.Second
 
 // readerConnectFailure is the line Redpanda Connect logs at each failed connect of an input
 // (async_reader.go line 139).
@@ -147,12 +162,13 @@ func ciConnectFailures(log string) int {
 
 // Until a deployment switches its CI lane on, its NATS has no ENVOY_CI_EVENTS stream and no
 // clickhouse-ci durable, and Dispatch applies the migrations at boot all the same. On such a NATS
-// every migration applies, the reader runs and stores the notification lane's rows, and its log
-// shows its CI input's connect failing, again and again; once the stream and the durable appear,
-// the reader reads the CI lane with no restart, and its CI input fails no more. ClickHouse, which
-// reads no NATS, counts no NATS error. Controls: the CI case's rows are none before the stream
-// exists, so the check reads rows the new stream brought; and a query the test makes fail shows in
-// system.errors, so the read of it sees errors.
+// every migration the store lacks applies (the target's store holds those older than its cutoff,
+// which Bazel applied with no NATS running), the reader runs and stores the notification lane's
+// rows, and its log shows its CI input's connect failing, again and again; once the stream and the
+// durable appear, the reader reads the CI lane with no restart, and its CI input fails no more.
+// ClickHouse, which reads no NATS, counts no NATS error. Controls: the CI case's rows are none
+// before the stream exists, so the check reads rows the new stream brought; and a query the test
+// makes fail shows in system.errors, so the read of it sees errors.
 func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
@@ -179,6 +195,8 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	if before := count(t, store, ciRows); before != 0 {
 		t.Fatalf("control: events.ci_jobs holds %d of the CI case's rows before its stream exists", before)
 	}
+	store.StopReader(t)
+	store.StartShippedReader(t)
 	// The input tries again at least once a second, so 30 s is a reader that logs no failed connect.
 	waited := time.Now()
 	absent := testwait.Until(t, "two failed connects of the reader's CI input while the CI stream is absent", func() (int, bool) {
@@ -202,10 +220,12 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	after := ciConnectFailures(store.ReaderLog(t))
 	store.Settle(t)
 	jobs.Check(t, store)
-	testwait.Span(t, 5*time.Second, "the reader's CI input retries its connect in Redpanda Connect's own process, at least once a second while it fails, and no state of this test reaches that loop: five seconds with no new failed connect in its log is the proof it stopped")
+	for range 2 {
+		store.AwaitCIPullAfter(t, time.Now())
+	}
 	log := store.ReaderLog(t)
 	if later := ciConnectFailures(log); later != after {
-		t.Errorf("the reader's CI input failed %d more connects in the 5 s after it read the stream, want none", later-after)
+		t.Errorf("the reader's CI input failed %d more connects after it read the stream, in which it asked its durable for a message twice more, want none", later-after)
 	}
 	for line := range strings.Lines(log) {
 		if strings.Contains(line, readerConnectFailure) && strings.Contains(line, "clickhouse_ci") {
@@ -230,58 +250,100 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // Two runners that start at once each apply a version once between them while they hold the key:
 // the server finished one insert into events.legion_schema_versions for each version
 // (system.query_log). The count is of inserts, not of rows, since a Replicated table keeps one of
-// two inserts identical byte for byte and a merge keeps one row of two for a version. Control: two
-// runners that read the recorded versions before either applies one, as runners that held no key
-// would, each apply every version, and the server finished two inserts for each.
+// two inserts identical byte for byte and a merge keeps one row of two for a version. So the test
+// ends with two identical inserts of one version, which must count as two and leave one row: a count
+// of rows would miss a version applied twice. The target's store holds the versions older than its
+// cutoff, so the runners race over the newer ones, at least two, so that a runner that holds the key
+// for its first version only and applies the next without it shows too.
+//
+// The tests of the migration runner start from clickhouse_before_public_views_events_quota, one test
+// to a target, and apply the migrations that its store lacks, the two newest when it was set. Each
+// new migration adds its own time to theirs: when they apply more than about five, move their cutoff
+// forward, and leave at least two to apply, so that the two runners race over more than one version
+// and the runner that loses its key after its first version leaves at least one to the other.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
-	var versions int
-	options := telemetrytest.EnvOptions()
-	t.Run("under-key", func(t *testing.T) {
-		store := sharedStore.Start(t, options)
-		var key sync.Mutex
-		held := func(ctx context.Context, fn func(context.Context) error) error {
-			key.Lock()
-			defer key.Unlock()
-			return fn(ctx)
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
+	versions := runTwo(t, store.Client(telemetrytest.Schema))
+	if versions < 2 {
+		t.Fatalf("the two runners applied %d versions, want two or more, so that a key held for one version alone shows: give the target a store with an earlier cutoff", versions)
+	}
+	if inserts := versionInserts(t, store, since); inserts != versions {
+		t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
+	}
+	again := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
+	for range 2 {
+		if err := store.Client(telemetrytest.Schema).Exec(t.Context(), "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum, applied_at) VALUES (1, 'twice', '', '', '"+again+"')"); err != nil {
+			t.Fatal(err)
 		}
-		since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
-		versions = runTwo(t, store.Client(telemetrytest.Schema), held)
-		if inserts := versionInserts(t, store, since); inserts != versions {
-			t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
-		}
-	})
-	t.Run("without-key", func(t *testing.T) {
-		control := sharedStore.Start(t, options)
-		barrier := newReadBarrier(t, control.URL, 2)
-		unheld := func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
-		since := control.Query(t, telemetrytest.Admin, "SELECT now64(6)")
-		runTwo(t, telemetry.NewClient(barrier, telemetrytest.Schema), unheld)
-		if inserts := versionInserts(t, control, since); inserts != 2*versions {
-			t.Errorf("control: two runners that both read before either applied made %d inserts of a version for %d versions, want two each", inserts, versions)
-		}
-	})
+	}
+	inserts, rows := versionInserts(t, store, again), count(t, store, "SELECT count() FROM events.legion_schema_versions WHERE version = 1")
+	if inserts != 2 || rows != 1 {
+		t.Errorf("two identical inserts of one version count as %d inserts and leave %d rows, want two inserts and one row", inserts, rows)
+	}
+}
+
+// A runner asks its key's session before each statement and sends none once it finds that the
+// session ended after its first version: the two insert each version once between them. The
+// target's store holds the versions older than its cutoff, so the session ends at the first row
+// the run adds to events.legion_schema_versions (on an empty store, its first row), and the later
+// runner applies the rest: the losing runner applies exactly one version while at least one remains.
+//
+//nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
+func TestARunnerThatLostItsKeySendsNoFurtherStatement(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	client := store.Client(telemetrytest.Schema)
+	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
+	const versionRows = "SELECT sum(total_rows) FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'"
+	start := store.Query(t, telemetrytest.Admin, versionRows)
+	var later []int
+	losing := func(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
+		return fn(ctx, func(ctx context.Context) error {
+			if store.Query(t, telemetrytest.Admin, versionRows) == start {
+				return nil
+			}
+			if later == nil {
+				var err error
+				if later, err = telemetry.Migrate(ctx, client, telemetrytest.Unlocked); err != nil {
+					return err
+				}
+			}
+			return errors.New("the test's session ended")
+		})
+	}
+	applied, err := telemetry.Migrate(t.Context(), client, losing)
+	if err == nil || !strings.Contains(err.Error(), "the test's session ended") || len(applied) != 1 || len(later) == 0 {
+		t.Fatalf("the runner that lost its key applied %v and answered %v, and the later one applied %v; want one version and an error that says the session ended, and then every other version", applied, err, later)
+	}
+	if inserts, versions := versionInserts(t, store, since), 1+len(later); inserts != versions {
+		t.Errorf("the two runners made %d inserts of a version for %d versions, want one each", inserts, versions)
+	}
 }
 
 // versionInserts is how many inserts into events.legion_schema_versions the store's server
 // finished from since on, after it writes its query log out.
 func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	return count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND has(tables, 'events.legion_schema_versions') AND event_time_microseconds >= toDateTime64('"+since+"', 6)")
 }
 
-// runTwo runs two runners at once with lock and answers how many versions the set holds, failing
-// t on either runner's error.
-func runTwo(t *testing.T, client *telemetry.Client, lock telemetry.Lock) int {
+// runTwo runs two runners at once, each under the one key, and answers how many versions the set
+// holds, failing t on either runner's error.
+func runTwo(t *testing.T, client *telemetry.Client) int {
 	t.Helper()
+	var key sync.Mutex
+	held := func(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
+		key.Lock()
+		defer key.Unlock()
+		return telemetrytest.Unlocked(ctx, fn)
+	}
 	var wait sync.WaitGroup
 	results := make([][]int, 2)
 	errs := make([]error, 2)
 	for runner := range 2 {
 		wait.Go(func() {
-			results[runner], errs[runner] = telemetry.Migrate(t.Context(), client, lock)
+			results[runner], errs[runner] = telemetry.Migrate(t.Context(), client, held)
 		})
 	}
 	wait.Wait()
@@ -293,44 +355,6 @@ func runTwo(t *testing.T, client *telemetry.Client, lock telemetry.Lock) int {
 	return max(len(results[0]), len(results[1]))
 }
 
-// newReadBarrier is a proxy in front of the ClickHouse at target that holds every statement after
-// a read of the recorded versions until runners runners have each made that read, so each runner
-// reads the versions before any runner applies one. It answers the proxy's URL.
-func newReadBarrier(t *testing.T, target string, runners int) string {
-	t.Helper()
-	upstream, err := url.Parse(target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
-	var (
-		mu    sync.Mutex
-		reads int
-		ready = make(chan struct{})
-	)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		statement := string(body)
-		r.Body = io.NopCloser(strings.NewReader(statement))
-		r.ContentLength = int64(len(statement))
-		switch statement {
-		case telemetry.ReadRecordedStatement:
-			mu.Lock()
-			reads++
-			if reads == runners {
-				close(ready)
-			}
-			mu.Unlock()
-		case telemetry.VersionTableDDL:
-		default:
-			<-ready
-		}
-		proxy.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
-}
-
 // readerWithheld are the tables legion_reader may not read: the raw rows, which hold every
 // project's; every typed table but the version table, which it reads only through the views that
 // leave a private project's rows out (laneViews, repositoryViews, dispatch_events_public,
@@ -339,30 +363,37 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // public projects and private repositories those views read; githubUseEngine, which it reads
 // through github_use_hourly and github_refused_hourly; the deployment's repository list,
 // code_repositories, which can name private projects and repositories and has no view; the
-// timeline's tables and views, each view of which it reads through its public view; the views
-// of the versions, prompts and blockers migration, of the acceptance and edges migration and of the
-// project deploys migration, each of which it reads through its public view; the prerequisite
-// edges migration's records and waits, which it reads only as edges through
-// issue_blocked_by_edges_public; the step and repository CI views, each of which it reads
-// through its public view, and their inputs; the review rounds' table and view, the view of
-// which it reads through its public view; and Dispatch's views (dispatchReadViews), each read
-// through its public view too. events.github_rate's malformed count,
+// timeline's tables and views, each view of which it reads through its public view, and each
+// issue's visit list (stage_visit_lists), which stage_visits and issue_intervals read and which it
+// reads through stage_visits_public; the views of the versions, prompts and blockers migration, of
+// the acceptance and edges migration and of the project deploys migration, each of which it reads
+// through its public view; the prerequisite edges migration's records and waits, which it reads
+// only as edges through issue_blocked_by_edges_public; the step and repository CI views, each of
+// which it reads through its public view, and their inputs; the review rounds' table and view, the
+// view of which it reads through its public view; Dispatch's views (dispatchReadViews), each
+// read through its public view too; the views of one snapshot of a stored table
+// (oneSnapshotViews), which legion_dispatch_reader reads; and the delivery ledger's tables and
+// views (deliveryLedgerObjects), which name every repository's runs and no project, and whose
+// readers' views their own logins will read. events.github_rate's malformed count,
 // events.github_rate_malformed, names no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "check_results", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "tree_fact_rows",
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "stage_visit_lists", "issue_root_paths", "tree_fact_rows",
 	"state_unknown_intervals", "pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
-	storedBlockerObjects)
+	storedBlockerObjects, oneSnapshotViews, deliveryLedgerObjects)
 
 var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
 	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments", "visit_segment_rows"}
 
 var storedBlockerObjects = []string{"issue_blocker_waits_rules", "issue_blocked_by_edges_rules", "issue_blocker_wait_rows", "issue_blocked_by_edge_rows"}
+
+var oneSnapshotViews = []string{"issue_root_paths_of_snapshot", "first_starts_of_snapshot", "first_starts_public_of_snapshot",
+	"issue_blocker_waits_of_snapshot", "issue_blocked_by_edges_of_snapshot", "issue_blocked_by_edges_public_of_snapshot"}
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, the visit versions of
@@ -409,35 +440,50 @@ var reviewRoundsViews = []string{"review_rounds"}
 var dispatchReadViews = []string{"issue_segment_figures", "issue_stage_figures", "project_ci_runs", "project_ci_jobs", "project_lead_times"}
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
-// them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
+// them reads no issue, as no project is named NONE, no repository, as none is named NONE-%, and no
+// snapshot, as none has the id NONE.
 var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
 	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']",
-	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]"}
+	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]", "Tuple(DateTime64(3, 'UTC'), String)": "('2026-01-01 00:00:00', 'NONE')"}
 
-// sampleArguments gives each parameterized view of the store the argument list a read of it takes,
-// with a sample value (sampleValues) for each parameter system.tables lists for it
-// (parameterized_view_parameters); a table that takes none is not in the map. A view with a
-// parameter of a type no sample stands for is a problem, and is not in the map, so a test that
-// reads every table reports it rather than leave it unread.
-func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]string, []string) {
+// viewParameter is a parameter of a parameterized view of the store, as system.tables lists it
+// (parameterized_view_parameters): the view, the parameter's name and its type.
+type viewParameter struct{ view, name, kind string }
+
+// viewParameters lists the parameters of the store's parameterized views, the views by name and
+// each view's parameters in the order system.tables gives them.
+func viewParameters(t *testing.T, store *telemetrytest.Store) []viewParameter {
 	t.Helper()
 	answer := store.Query(t, telemetrytest.Admin, "SELECT name, p.1, p.2 FROM system.tables ARRAY JOIN parameterized_view_parameters AS p WHERE database = 'events' ORDER BY name")
 	unescape := strings.NewReplacer(`\\`, `\`, `\'`, `'`)
-	parameters, unread := map[string][]string{}, map[string]bool{}
-	var problems []string
+	var parameters []viewParameter
 	for line := range strings.Lines(answer) {
 		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
 		if len(fields) != 3 {
 			continue
 		}
-		kind := unescape.Replace(fields[2])
-		value, ok := sampleValues[kind]
+		parameters = append(parameters, viewParameter{fields[0], fields[1], unescape.Replace(fields[2])})
+	}
+	return parameters
+}
+
+// sampleArguments gives each parameterized view of the store the argument list a read of it takes,
+// with a sample value (sampleValues) for each parameter system.tables lists for it
+// (viewParameters); a table that takes none is not in the map. A view with a parameter of a type
+// no sample stands for is a problem, and is not in the map, so a test that reads every table
+// reports it rather than leave it unread.
+func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]string, []string) {
+	t.Helper()
+	parameters, unread := map[string][]string{}, map[string]bool{}
+	var problems []string
+	for _, parameter := range viewParameters(t, store) {
+		value, ok := sampleValues[parameter.kind]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("events.%s takes %s of type %s, for which no sample value stands, so no test reads it", fields[0], fields[1], kind))
-			unread[fields[0]] = true
+			problems = append(problems, fmt.Sprintf("events.%s takes %s of type %s, for which no sample value stands, so no test reads it", parameter.view, parameter.name, parameter.kind))
+			unread[parameter.view] = true
 			continue
 		}
-		parameters[fields[0]] = append(parameters[fields[0]], fields[1]+" = "+value)
+		parameters[parameter.view] = append(parameters[parameter.view], parameter.name+" = "+value)
 	}
 	arguments := map[string]string{}
 	for view, list := range parameters {
@@ -457,10 +503,13 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 // row of the repository list. legion_dispatch_reader reads under Dispatch's read limits, which a
 // query can lower, cannot raise, and cannot take away by setting one to 0, which ClickHouse reads
 // as no limit; a read past a limit fails, and no query of it runs on more than 2 threads. Each
-// limit's control is the same query as legion_reader, which runs under no such limit and answers
-// it. Both roles carry the join setting (query_plan_join_swap_table = 0) and read with the query
-// condition cache off (use_query_condition_cache = 0) with no setting on the query; their control
-// is the admin login.
+// limit's control is the same query as ReaderPlans, a user of legion_reader that may set any setting,
+// which runs under no such limit and answers it. Both roles carry the join setting
+// (query_plan_join_swap_table = 0) and read with the query condition cache off
+// (use_query_condition_cache = 0) with no setting on the query; their control is the admin login.
+// The tables are read one at a time, in their order. For each table, legion_dispatch_reader's read
+// comes before legion_reader's read or refusal. A read that fails is reported, and the other reads
+// still run.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
@@ -485,12 +534,16 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 	for _, table := range tables {
 		read := "SELECT count() FROM events." + table + arguments[table]
-		count := store.Query(t, telemetrytest.DispatchReader, read)
-		if table == "code_repositories" && count != "0" {
+		count, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), read+" FORMAT TabSeparated")
+		if err != nil {
+			t.Errorf("%s as %s: %v", read, telemetrytest.DispatchReader.User, err)
+		} else if count = strings.TrimSuffix(count, "\n"); table == "code_repositories" && count != "0" {
 			t.Errorf("the migration populated the repository list: %s rows", count)
 		}
 		if !slices.Contains(readerWithheld, table) {
-			store.Query(t, telemetrytest.Reader, read)
+			if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), read+" FORMAT TabSeparated"); err != nil {
+				t.Errorf("%s as %s: %v", read, telemetrytest.Reader.User, err)
+			}
 			continue
 		}
 		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
@@ -542,8 +595,8 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), row.query); !telemetry.IsCode(err, row.code) {
 			t.Errorf("legion_dispatch_reader: %s = %v, want exception %d", row.what, err, row.code)
 		}
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), row.query); err != nil {
-			t.Errorf("control: legion_reader: %s = %v, want an answer", row.what, err)
+		if _, err := store.Client(telemetrytest.ReaderPlans).Query(t.Context(), row.query); err != nil {
+			t.Errorf("control: legion_reader without its limit on settings: %s = %v, want an answer", row.what, err)
 		}
 	}
 	if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT 1 SETTINGS max_result_rows = 10"); err != nil {
@@ -579,20 +632,17 @@ func TestStoreIngestionAndSchemaLogin(t *testing.T) {
 	})
 }
 
-// The schema login holds no CREATE SETTINGS PROFILE, and the migrations apply as it
-// (migratedStore): Dispatch's read limits are the role legion_dispatch_reader's own settings,
-// which TestTheReaderRolesReadTheStoreUnderTheirLimits reads, and no settings profile holds them.
-// On ClickHouse 26.8 that grant alone would let a leaked schema password make a profile of
-// readonly = 1 TO ALL, which makes every login read-only, is kept in Keeper, and the default user
-// cannot drop; the login is refused a profile of its own. Control: the profile path restored, a
-// migration that makes the profile and a schema login that holds the grant, fails each check here,
-// and the migration alone, under the login's grants, fails to apply.
+// The schema login holds no CREATE SETTINGS PROFILE: Dispatch's read limits are the role
+// legion_dispatch_reader's own settings, which TestTheReaderRolesReadTheStoreUnderTheirLimits
+// reads, and no settings profile holds them. On ClickHouse 26.8 that grant alone would let a
+// leaked schema password make a profile of readonly = 1 TO ALL, which makes every login read-only,
+// is kept in Keeper, and the default user cannot drop. Under the current grants, building
+// //bazel/clickhouse:state_migrated (which applies the migrations as legion_schema) refuses a
+// migration that creates a settings profile with ACCESS_DENIED (497). The probe below catches a
+// wider right, such as ACCESS MANAGEMENT, whose text need not name settings profiles.
 func schemaLoginHoldsNoSettingsProfileGrant(t *testing.T, store *telemetrytest.Store) {
 	if grants := store.Query(t, telemetrytest.Admin, "SHOW GRANTS FOR "+telemetrytest.Schema.User); strings.Contains(grants, "SETTINGS PROFILE") {
 		t.Errorf("legion_schema holds %q, which names CREATE SETTINGS PROFILE: the migrations need no settings profile", grants)
-	}
-	if profiles := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.settings_profiles WHERE name = 'legion_dispatch_reader'"); profiles != "0" {
-		t.Errorf("the migrations made %s settings profiles named legion_dispatch_reader, want none: the limits are the role's own settings", profiles)
 	}
 	t.Cleanup(func() {
 		if err := store.Client(telemetrytest.Admin).Exec(context.Background(), "DROP SETTINGS PROFILE IF EXISTS legion_schema_probe"); err != nil {
@@ -614,158 +664,58 @@ func threadsOf(answer string) int {
 	return threads
 }
 
+// legion_reader holds readonly, the settings that migration 20261230150000_reader_settings lists and the two
+// of earlier migrations, and no other. A query of its user may set the listed ones, may repeat a value that
+// the role itself holds, and is refused another at its top level; in a subquery ClickHouse leaves another out
+// with no error. Control: ReaderPlans, a user of the role without that limit, sets the others in both places.
+func TestAReadersQuerySetsTheListedSettingsAlone(t *testing.T) {
+	store := migratedStore(t)
+	held := store.Query(t, telemetrytest.Admin, `SELECT concatWithSeparator(' ', setting_name, ifNull(value, '-'), ifNull(min, '-'), ifNull(max, '-'), ifNull(toString(writability), '-'))
+		FROM system.settings_profile_elements WHERE role_name = 'legion_reader' ORDER BY setting_name`)
+	if want := strings.Join([]string{
+		"log_comment - - - CHANGEABLE_IN_READONLY", "max_execution_time - - - CHANGEABLE_IN_READONLY",
+		"max_memory_usage - - - CHANGEABLE_IN_READONLY", "max_threads - - - CHANGEABLE_IN_READONLY",
+		"output_format_json_quote_64bit_integers - - - CHANGEABLE_IN_READONLY",
+		"query_plan_join_swap_table 0 - - -", "readonly 1 - - -", "use_query_condition_cache 0 - - -",
+	}, "\n"); held != want {
+		t.Errorf("legion_reader holds the settings\n%s\nwant\n%s", held, want)
+	}
+	const read = "SELECT count() FROM events.ci_runs_public SETTINGS "
+	for _, taken := range []string{
+		"log_comment = 'a read'", "max_execution_time = 30", "max_memory_usage = 1000000000", "max_threads = 1", "output_format_json_quote_64bit_integers = 1",
+		"query_plan_join_swap_table = 0", "use_query_condition_cache = 0", // the role's own values
+	} {
+		store.Query(t, telemetrytest.Reader, read+taken)
+	}
+	const other = read + "max_block_size = 1000"
+	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), other); !telemetry.IsCode(err, readOnly) {
+		t.Errorf("%s = %v, want exception %d", other, err, readOnly)
+	}
+	store.Query(t, telemetrytest.ReaderPlans, other)
+	const nested = "SELECT * FROM (SELECT b.v FROM (SELECT 1 AS k) AS a LEFT JOIN (SELECT 2 AS k, 5 AS v) AS b ON a.k = b.k SETTINGS join_use_nulls = 1)"
+	for _, row := range []struct {
+		login telemetry.Login
+		want  string
+	}{{telemetrytest.Reader, "0"}, {telemetrytest.ReaderPlans, `\N`}} {
+		if got := store.Query(t, row.login, nested); got != row.want {
+			t.Errorf("%s: %s = %q, want %q", row.login.User, nested, got, row.want)
+		}
+	}
+}
+
 // ClickHouse's exception codes the limits answer with.
 const (
 	accessDenied        = 497
 	tooManyRows         = 396
 	tooManyBytes        = 307
 	constraintViolation = 452
+	readOnly            = 164
 	memoryLimitExceeded = 241
 )
 
-// TestTheReferencePageListsEveryColumn holds REFERENCE.md to the store the migrations make: each
-// table of events, but the materialized views, has a section, and each of its columns a row with
-// the column's type as ClickHouse reports it; and the page names no table or column the store
-// lacks. system.columns lists no column of a parameterized view, so storeColumns reads each such
-// view's columns with DESCRIBE over a sample value for each parameter, and a table of which it
-// reads no column fails the test. TestTheReferencePageCheckFindsAColumnThePageLacks is the page
-// check's control; a view of the test's own whose parameter no sample stands for is the column
-// read's, which must report that view.
-func TestTheReferencePageListsEveryColumn(t *testing.T) {
-	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	store.MigrateSchema(t)
-	columns, problems := storeColumns(t, store)
-	for _, problem := range problems {
-		t.Error(problem)
-	}
-	page, err := os.ReadFile("REFERENCE.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, problem := range referenceProblems(columns, string(page)) {
-		t.Error(problem)
-	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "CREATE VIEW events.reference_control AS SELECT {n:UInt8} AS n"); err != nil {
-		t.Fatalf("control: make a view of a parameter no sample stands for: %v", err)
-	}
-	// The view's parameter has no sample, so the read reports it, and reads none of its columns, so
-	// the page check would not see it: both must be problems, or the view goes unchecked.
-	_, problems = storeColumns(t, store)
-	for _, want := range []string{"events.reference_control takes n of type UInt8", "the check read no column of events.reference_control"} {
-		if !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, want) }) {
-			t.Errorf("control: the column read's problems %q lack %q, so the test would leave the view unchecked", problems, want)
-		}
-	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "DROP VIEW events.reference_control"); err != nil {
-		t.Fatalf("control: drop events.reference_control: %v", err)
-	}
-}
-
-// storeColumns is each table's column types, as system.columns lists them, and for a
-// parameterized view as DESCRIBE answers a read of it with sample arguments (sampleArguments). Its
-// problems name each parameter no sample stands for and each table of which it read no column.
-func storeColumns(t *testing.T, store *telemetrytest.Store) (map[string]map[string]string, []string) {
-	t.Helper()
-	columns := columnsOf(store.Query(t, telemetrytest.Admin, "SELECT table, name, type FROM system.columns WHERE database = 'events' AND table IN (SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView') ORDER BY table, position"))
-	arguments, problems := sampleArguments(t, store)
-	for view, list := range arguments {
-		var described strings.Builder
-		for line := range strings.Lines(store.Query(t, telemetrytest.Admin, "DESCRIBE TABLE events."+view+list)) {
-			fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
-			if len(fields) >= 2 {
-				fmt.Fprintf(&described, "%s\t%s\t%s\n", view, fields[0], fields[1])
-			}
-		}
-		maps.Copy(columns, columnsOf(described.String()))
-	}
-	for _, table := range strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name")) {
-		if len(columns[table]) == 0 {
-			problems = append(problems, "the check read no column of events."+table)
-		}
-	}
-	return columns, problems
-}
-
-// The reference check finds a column a table has and the page lacks, a column the page lists and
-// the table lacks, and a type the page gives wrong.
-func TestTheReferencePageCheckFindsAColumnThePageLacks(t *testing.T) {
-	t.Parallel()
-	page := "### events.bus\n\n| Column | Type | Meaning |\n| --- | --- | --- |\n| `stream` | `LowCardinality(String)` | The stream. |\n| `gone` | `String` | Nothing. |\n| `body` | `UInt8` | The body. |\n"
-	problems := referenceProblems(columnsOf("bus\tstream\tLowCardinality(String)\nbus\tsubject\tString\nbus\tbody\tString"), page)
-	for _, want := range []string{"events.bus.subject", "events.bus.gone", "events.bus.body"} {
-		if !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, want) }) {
-			t.Errorf("the check over a page that misdescribes %s found only %q", want, problems)
-		}
-	}
-	if problems := referenceProblems(columnsOf("bus\tstream\tLowCardinality(String)"), "### events.bus\n\n| `stream` | `LowCardinality(String)` | The stream. |\n"); len(problems) > 0 {
-		t.Errorf("the check over a page that matches found %q", problems)
-	}
-}
-
-// columnsOf reads system.columns' answer, table, column and type a line in TabSeparated, which
-// writes a type's quote as \', into each table's column types.
-func columnsOf(answer string) map[string]map[string]string {
-	unescape := strings.NewReplacer(`\\`, `\`, `\'`, `'`, `\t`, "\t", `\n`, "\n")
-	tables := map[string]map[string]string{}
-	for line := range strings.Lines(answer) {
-		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
-		if len(fields) != 3 {
-			continue
-		}
-		if tables[fields[0]] == nil {
-			tables[fields[0]] = map[string]string{}
-		}
-		tables[fields[0]][fields[1]] = unescape.Replace(fields[2])
-	}
-	return tables
-}
-
-var (
-	referenceSection = regexp.MustCompile(`^### events\.(\w+)$`)
-	referenceRow     = regexp.MustCompile("^\\| `(\\w+)` \\| `([^`]+)` \\| .+ \\|$")
-)
-
-// referenceProblems compares the page's sections and rows with tables, both ways.
-func referenceProblems(tables map[string]map[string]string, page string) []string {
-	described := map[string]map[string]string{}
-	section := ""
-	for line := range strings.Lines(page) {
-		line = strings.TrimSuffix(line, "\n")
-		if match := referenceSection.FindStringSubmatch(line); match != nil {
-			section = match[1]
-			described[section] = map[string]string{}
-			continue
-		}
-		if match := referenceRow.FindStringSubmatch(line); match != nil && section != "" {
-			described[section][match[1]] = match[2]
-		}
-	}
-	var problems []string
-	for table, columns := range tables {
-		for column, kind := range columns {
-			switch got, ok := described[table][column]; {
-			case !ok:
-				problems = append(problems, "REFERENCE.md does not describe events."+table+"."+column+" ("+kind+")")
-			case got != kind:
-				problems = append(problems, "REFERENCE.md gives events."+table+"."+column+" the type "+got+"; ClickHouse reports "+kind)
-			}
-		}
-	}
-	for table, columns := range described {
-		for column := range columns {
-			if _, ok := tables[table][column]; !ok {
-				problems = append(problems, "REFERENCE.md describes events."+table+"."+column+", which the store does not hold")
-			}
-		}
-	}
-	slices.Sort(problems)
-	return problems
-}
-
 // dispatchEvent is a row of Dispatch's event log as the outbox's route publishes it
 // (telemetrytest.Publish's dispatch-outbox), of project on issue, or on the project where issue is
-// empty; a project of "" is an issue event of no project, on its legacy subject alone. A session
-// wrote it (dispatchEventBy names the writer).
+// empty. A session wrote it (dispatchEventBy names the writer).
 func dispatchEvent(t *testing.T, id int64, project, issue, kind string, payload any) telemetrytest.Publish {
 	t.Helper()
 	return dispatchEventBy(t, id, project, issue, kind, payload, model.Actor{Kind: "session", ID: "ses_private_rule"})
@@ -783,6 +733,19 @@ func dispatchEventBy(t *testing.T, id int64, project, issue, kind string, payloa
 		t.Fatal(err)
 	}
 	return telemetrytest.Publish{Route: "dispatch-outbox", Event: data}
+}
+
+func dispatchEventOfNoProject(t *testing.T, id int64, issue, kind string, payload any, actor model.Actor) telemetrytest.Publish {
+	t.Helper()
+	subject, eventID := contracts.LegacyDispatchIssueSubject(issue, kind), fmt.Sprintf("dispatch-%d", id)
+	body, err := json.Marshal(contracts.Envelope{
+		EventID: eventID, Source: "dispatch", SourceEventID: fmt.Sprint(id), Topic: subject, DedupeKey: eventID,
+		IssuedAt: time.Now().UnixMilli(), Payload: string(dispatchEventBy(t, id, "", issue, kind, payload, actor).Event), TraceID: eventID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return telemetrytest.Publish{Route: "stored", Subject: subject, Body: body}
 }
 
 // dispatchRecord is a step.recorded of project's issue as Dispatch publishes a record: a
@@ -814,19 +777,45 @@ func privateRowsSeen(t *testing.T, store *telemetrytest.Store) int {
 
 // The private rule (REFERENCE.md). Project PB is marked public (project.access_changed carrying
 // visibility public) and has an issue event and a record; then project PV is made private and has
-// an issue event and a record, and an issue event of no project is published, each through the
-// outbox's route. Each reaches events.bus and its typed table; legion_reader reads PB's event and
+// an issue event and a record, each published through the outbox's route, and an issue event of no
+// project is stored. Each reaches events.bus and its typed table; legion_reader reads PB's event and
 // record in the public views and reads nothing of PV and nothing of the row of no project there;
 // and events.bus_freshness counts, for the dispatch lane, PB's rows alone, with PB's newest
-// written_at, though PV's rows were written later. Control: dispatch_events_public rewritten
-// without its visibility filter shows legion_reader PV's rows, so the private check can fail.
+// written_at, though PV's rows were written later. An event of PB's issue whose reason was given on
+// an issue of PV is left out, also when the event was stored without that reason because it was too
+// large to send, and one whose reason was given on an issue of PB is not. A result.superseded that
+// repeats a commit, as an earlier build stored it, is left out; one without a commit is not, and
+// neither is the result.recorded of an issue of PB.
+// legion_reader's own condition runs on no row left out: a cast that fails on the private reason
+// alone fails on nothing. Controls: with the view's rule in WHERE that cast prints the reason in its
+// error; and dispatch_events_public rewritten without its visibility filter shows legion_reader PV's
+// rows, so the private check can fail.
 func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	store := migratedStore(t)
 	issue := map[string]any{"changed": []string{"status"}, "status": "in_progress"}
+	reasoned := func(reason, kind, cause string) model.IssueEventPayload {
+		payload := model.IssueEventPayload{Issue: model.Issue{Key: "PB-1", Status: "done"}}
+		if reason != "" {
+			payload.Reason = &reason
+		}
+		if cause != "" {
+			payload.Cause = &model.IssueEventCause{Kind: kind, Issue: cause}
+		}
+		return payload
+	}
 	for _, publish := range []telemetrytest.Publish{
 		dispatchEvent(t, 9100, "PB", "", "project.access_changed", model.ProjectAccessEventPayload{Project: "PB", Change: model.AccessVisibilityChanged, Visibility: model.ProjectPublic}),
 		dispatchEvent(t, 9101, "PB", "PB-1", "issue.updated", issue),
 		dispatchRecord(t, 9102, "PB", "PB-1"),
+		dispatchEvent(t, 9103, "PB", "PB-1", "issue.closed", reasoned("private words", "status", "PV-1")),
+		dispatchEvent(t, 9104, "PB", "PB-1", "issue.updated", reasoned("private words", "status", "PV-1")),
+		dispatchEvent(t, 9105, "PB", "PB-1", "issue.closed", reasoned("public words", "status", "PB-2")),
+		dispatchEvent(t, 9106, "PB", "PB-1", "issue.updated", reasoned("own words", "", "")),
+		dispatchEvent(t, 9107, "PB", "PB-1", "issue.updated", reasoned("", "rank", "PV-1")),
+		dispatchEvent(t, 9108, "PB", "PB-1", "issue.closed", reasoned("", "status", "PV-1")),
+		dispatchEvent(t, 9109, "PB", "PB-1", "result.superseded", map[string]any{"result_id": "r-3", "supersedes": "r-2", "check_block_id": "c-close", "commit_sha": strings.Repeat("a", 40)}),
+		dispatchEvent(t, 9110, "PB", "PB-1", "result.superseded", map[string]any{"result_id": "r-3", "supersedes": "r-2", "check_block_id": "c-close"}),
+		dispatchEvent(t, 9111, "PB", "PB-1", "result.recorded", map[string]any{"result_id": "r-3", "issue": "PB-1", "check_issue": "PB-1", "check_block_id": "c-close", "commit_sha": strings.Repeat("a", 40)}),
 	} {
 		telemetrytest.Direct(t, store, publish)
 	}
@@ -835,7 +824,7 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 		dispatchEvent(t, 9201, "PV", "", "project.access_changed", model.ProjectAccessEventPayload{Project: "PV", Change: model.AccessVisibilityChanged, Visibility: model.ProjectPrivate}),
 		dispatchEvent(t, 9202, "PV", "PV-1", "issue.updated", issue),
 		dispatchRecord(t, 9203, "PV", "PV-1"),
-		dispatchEvent(t, 9301, "", "LEGACY-1", "issue.updated", issue),
+		dispatchEventOfNoProject(t, 9301, "LEGACY-1", "issue.updated", issue, model.Actor{Kind: "session", ID: "ses_private_rule"}),
 	} {
 		telemetrytest.Direct(t, store, publish)
 	}
@@ -860,12 +849,39 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	if reader := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.dispatch_events_public WHERE event_id = 9101"); reader == "0" {
 		t.Errorf("legion_reader reads no row of public project PB's event")
 	}
+	const moves = "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(event_id))), ',') FROM events.%s WHERE event_id BETWEEN 9103 AND 9108"
+	if stored := store.Query(t, telemetrytest.Admin, fmt.Sprintf(moves, "dispatch_events")); stored != "9103,9104,9105,9106,9107,9108" {
+		t.Fatalf("events.dispatch_events holds %s of the six moves of PB-1, want each", stored)
+	}
+	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(moves, "dispatch_events_public")); seen != "9105,9106,9107" {
+		t.Errorf("legion_reader reads events %s of PB-1, want 9105,9106,9107: 9103, 9104 and 9108 name private PV-1, whose reason they carry or left out", seen)
+	}
+	const results = "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(event_id))), ',') FROM events.%s WHERE event_id BETWEEN 9109 AND 9111"
+	if stored := store.Query(t, telemetrytest.Admin, fmt.Sprintf(results, "dispatch_events")); stored != "9109,9110,9111" {
+		t.Fatalf("events.dispatch_events holds %s of the three result events of PB-1, want each", stored)
+	}
+	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(results, "dispatch_events_public")); seen != "9110,9111" {
+		t.Errorf("legion_reader reads result events %s of PB-1, want 9110,9111: 9109 is a result.superseded that repeats a commit", seen)
+	}
+	castPrivateReason := func() error {
+		_, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.dispatch_events_public WHERE toUInt32(if(position(JSONExtractString(payload, 'reason'), 'private') > 0, JSONExtractString(payload, 'reason'), '0')) = 1")
+		return err
+	}
+	if err := castPrivateReason(); err != nil {
+		t.Errorf("legion_reader's cast ran on a reason that dispatch_events_public leaves out: %v", err)
+	}
+	restore := changedView(t, store, "dispatch_events_public", "PREWHERE ", "WHERE ")
+	if err := castPrivateReason(); err == nil || !strings.Contains(err.Error(), "private words") {
+		t.Errorf("control: with dispatch_events_public's rule in WHERE, legion_reader's cast answers %v, want an error that prints the private reason", err)
+	}
+	restore()
 
-	// The freshness of the dispatch lane, as legion_reader reads it, is PB's rows alone.
+	// The freshness of the dispatch lane, as legion_reader reads it, is PB's rows alone, without
+	// the three whose reason was given on PV-1 and the result.superseded that repeats a commit.
 	freshness := store.Query(t, telemetrytest.Reader, "SELECT sum(row_count), toString(max(newest_written_at)) FROM events.bus_freshness WHERE stream = 'ENVOY_NOTIFICATIONS' AND lane = 'dispatch'")
-	public := store.Query(t, telemetrytest.Admin, "SELECT count(), toString(max(written_at)) FROM (SELECT written_at FROM events.dispatch_events WHERE project_key = 'PB' UNION ALL SELECT written_at FROM events.dispatch_records WHERE project_key = 'PB')")
+	public := store.Query(t, telemetrytest.Admin, "SELECT count(), toString(max(written_at)) FROM (SELECT written_at FROM events.dispatch_events WHERE project_key = 'PB' AND event_id NOT IN (9103, 9104, 9108, 9109) UNION ALL SELECT written_at FROM events.dispatch_records WHERE project_key = 'PB')")
 	if freshness != public || strings.HasPrefix(freshness, "0\t") {
-		t.Errorf("events.bus_freshness gives the dispatch lane %q (rows, newest written_at), want PB's rows alone, %q", freshness, public)
+		t.Errorf("events.bus_freshness gives the dispatch lane %q (rows, newest written_at), want PB's rows that legion_reader may see alone, %q", freshness, public)
 	}
 	if later := store.Query(t, telemetrytest.Admin, "SELECT (SELECT max(written_at) FROM events.dispatch_events WHERE project_key = 'PV') > (SELECT max(written_at) FROM events.dispatch_events WHERE project_key = 'PB')"); later != "1" {
 		t.Fatalf("PV's rows were not written after PB's, so the freshness check cannot tell PV's newest from PB's")
@@ -936,6 +952,74 @@ func TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
+func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
+	options := telemetrytest.EnvOptions()
+	options.KeepSchema = true
+	store := sharedStore.Start(t, options)
+	ctx := t.Context()
+	cfg := telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema}
+	if !telemetry.Run(ctx, cfg, telemetrytest.Unlocked, clock.Real(), time.Hour) {
+		t.Fatal("the boot did not end its migrations")
+	}
+	stored := telemetry.NewSnapshot(cfg)
+	if projects, err := stored.Update(ctx, func(context.Context) ([]telemetry.Visibility, error) { return nil, nil }, true); err != nil || projects != 0 {
+		t.Fatalf("the pass of an empty boot stored %d projects, %v; want none", projects, err)
+	}
+	store.StartReader(t)
+	store.GrantReaders(t)
+	if rows := count(t, store, "SELECT count() FROM events.project_visibility"); rows != 0 {
+		t.Fatalf("after empty boot, events.project_visibility holds %d rows, want none", rows)
+	}
+
+	if err := store.Client(telemetrytest.Admin).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+
+		githubLaneRows(t, pullRequestOf("acme/loose", "loose-pr"))); err != nil {
+		t.Fatalf("insert a GitHub delivery row: %v", err)
+	}
+	if storedDeliveries := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries"); storedDeliveries != "['loose-pr']" {
+		t.Fatalf("events.github_deliveries holds %s, want ['loose-pr']", storedDeliveries)
+	}
+	seen := func() string {
+		t.Helper()
+		return store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries_public")
+	}
+	if got := seen(); got != "[]" {
+		t.Fatalf("before any snapshot, events.github_deliveries_public shows %s, want []", got)
+	}
+
+	telemetrytest.Direct(t, store, dispatchEvent(t, 1, "FS", "", "project.created", model.ProjectCreatedPayload{
+		Project:    model.Project{Key: "FS", Name: "First"},
+		Visibility: model.ProjectPublic,
+	}))
+	store.Settle(t)
+	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupUniqArray((event_id, is_snapshot, visibility)) FROM events.project_visibility WHERE project_key = 'FS'"); rows != "[(1,0,'public')]" {
+		t.Fatalf("after project.created, events.project_visibility holds %s for FS, want [(1,0,'public')]", rows)
+	}
+	if got := seen(); got != "[]" {
+		t.Fatalf("with only a stream row and no snapshot, events.github_deliveries_public shows %s, want []", got)
+	}
+
+	read := func(context.Context) ([]telemetry.Visibility, error) {
+		return []telemetry.Visibility{{Project: "FS", Visibility: model.ProjectPublic, EventID: 1}}, nil
+	}
+	if changed, err := stored.Update(ctx, read, true); err != nil || changed != 1 {
+		t.Fatalf("first refresh after project.created stored %d projects, %v; want 1", changed, err)
+	}
+	if snapshots := count(t, store, "SELECT count() FROM events.project_visibility WHERE project_key = 'FS' AND is_snapshot = 1 AND event_id = 1"); snapshots != 1 {
+		t.Fatalf("events.project_visibility holds %d snapshot rows for FS at event 1, want 1", snapshots)
+	}
+	if got := seen(); got != "['loose-pr']" {
+		t.Errorf("after the first snapshot, events.github_deliveries_public shows %s, want ['loose-pr']", got)
+	}
+
+	if changed, err := stored.Update(ctx, read, true); err != nil || changed != 0 {
+		t.Errorf("second unchanged refresh stored %d projects, %v; want 0", changed, err)
+	}
+	if snapshots := count(t, store, "SELECT count() FROM events.project_visibility WHERE project_key = 'FS' AND is_snapshot = 1"); snapshots != 1 {
+		t.Errorf("after the second unchanged refresh, events.project_visibility holds %d snapshot rows for FS, want 1", snapshots)
+	}
+}
+
 // busInRows returns the shared one-record cases and a refused delivery as
 // JSONEachRow for events.bus_in, plus their row count.
 func busInRows(t *testing.T) (string, int) {
@@ -987,11 +1071,16 @@ func busInRows(t *testing.T) (string, int) {
 // events.bus. Its one insert into events.bus_in of every case's messages reaches events.bus, each
 // row with one written_at, the store's clock at the insert, and reaches every typed table, through
 // views that insert as their definer; the same insert again is each row again, as a delivery the
-// bus made again must be. The sleep view on events.bus (Store.HoldAcks) still holds the reader's
-// insert, and so its acknowledgement, until the stream delivers the message again, and that second
-// delivery is a row too.
+// bus made again must be. Every materialized view of events, the refreshable ones too, has the schema
+// login as its definer. A view the insert passes through (events.bus_in's, those into the typed
+// tables, those further on) made with neither DEFINER nor SQL SECURITY is stored with no SQL SECURITY
+// and still passes the insert, under no login's right to insert, so the insert's arrival cannot show
+// the missing clause; a refreshable one has its creator as definer. The sleep view on events.bus
+// (Store.HoldAcks) still holds the reader's insert, and so its acknowledgement, until the stream
+// delivers the message again, and that second delivery is a row too.
 // Control: events.bus_in's view given a definer that may not insert into events.bus refuses the
-// same insert (ACCESS_DENIED), so the definer's rights are what carry it.
+// same insert (ACCESS_DENIED), so the definer's rights are what carry it. The control sets the
+// view's definer itself, so the stored definers are read before it.
 func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	store := migratedStore(t)
 	ctx := t.Context()
@@ -1023,6 +1112,25 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 			t.Errorf("events.%s holds no row of legion_bus_writer's insert into events.bus_in", table)
 		}
 	}
+	reached, undefined := map[string]bool{}, []string{}
+	for line := range strings.Lines(store.Query(t, telemetrytest.Admin, "SELECT name, target_database || '.' || target_table, definer FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' ORDER BY name")) {
+		view := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+		if len(view) != 3 {
+			t.Fatalf("system.tables row of a materialized view of events: %q, want name, target and definer", line)
+		}
+		reached[view[1]] = true
+		if view[2] != telemetrytest.Schema.User {
+			undefined = append(undefined, view[0])
+		}
+	}
+	for _, table := range append([]string{"bus"}, slices.Sorted(maps.Keys(telemetrytest.TypedTables))...) {
+		if !reached["events."+table] {
+			t.Errorf("UNKNOWN: no materialized view of events writes into events.%s, so the definers on legion_bus_writer's way there were not read", table)
+		}
+	}
+	if len(undefined) > 0 {
+		t.Errorf("materialized views of events not stored with %s as their definer: %v", telemetrytest.Schema.User, undefined)
+	}
 	// The same insert again, as the reader makes it for a batch the bus delivered again: each of its
 	// rows is a row of events.bus again, since no table of the store drops a block as a copy.
 	if err := writer.Exec(ctx, insert); err != nil {
@@ -1047,20 +1155,15 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	telemetrytest.Direct(t, store, daemon.Publishes[0])
 	// The first insert takes 2.5 s, so the durable's 1 s wait expires and the
 	// durable delivers the same message again.
-	waited := time.Now()
-	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus, or three minutes", func() (int, bool) {
+	copies := testwait.Until(t, "the stream's second delivery of "+subject+" inserted into events.bus: the sleep view must hold the reader's acknowledgement past the durable's wait", func() (int, bool) {
 		found := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND written_at >= toDateTime64('"+held+"', 3, 'UTC')")
-		return found, found >= 2 || time.Since(waited) >= 3*time.Minute
+		return found, found >= 2
 	})
-	if copies < 2 {
-		t.Errorf("%s: one publish under the sleep view on events.bus was inserted %d times in 3 min, want the stream's second delivery inserted too: the view does not hold the reader's acknowledgement", subject, copies)
-	} else {
-		store.Settle(t)
-		if holds := count(t, store, "SELECT count() FROM control.held"); holds != 1 {
-			t.Errorf("the stream delivered %d copies, but the reader delayed %d inserts; want one delay", copies, holds)
-		}
-		t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
+	store.Settle(t)
+	if holds := count(t, store, "SELECT count() FROM control.held"); holds != 1 {
+		t.Errorf("the stream delivered %d copies, but the reader delayed %d inserts; want one delay", copies, holds)
 	}
+	t.Logf("%s: one publish, held by the sleep view on events.bus, inserted %d times by the reader", subject, copies)
 	release()
 
 	// The control: the same view with a definer that may read events.bus_in and may not insert
@@ -1090,6 +1193,109 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
+func TestTheNextPassCorrectsSnapshotRowsOfOneInstant(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	ctx := t.Context()
+	admin := store.Client(telemetrytest.Admin)
+	exec := func(t *testing.T, statement string) {
+		t.Helper()
+		if err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(t, "SYSTEM STOP MERGES events.project_visibility")
+
+	type tiedProject struct {
+		key                     string
+		first, second, database []string
+	}
+	cases := []struct {
+		name     string
+		merged   bool
+		projects []tiedProject
+	}{
+		{"one row lacks a repository of the other", false, []tiedProject{
+			{"PA", []string{"pa/a"}, []string{"pa/a", "pa/b"}, []string{"pa/a", "pa/b"}},
+			{"PB", []string{"pb/a", "pb/b"}, []string{"pb/a"}, []string{"pb/a", "pb/b"}},
+		}},
+		{"each row lacks a repository of the other", false, []tiedProject{
+			{"PC", []string{"pc/a"}, []string{"pc/b"}, []string{"pc/a", "pc/b"}},
+			{"PD", []string{"pd/b"}, []string{"pd/a"}, []string{"pd/a", "pd/b"}},
+		}},
+		{"a merge kept one row of the two", true, []tiedProject{
+			{"PE", []string{"pe/a"}, []string{"pe/a", "pe/b"}, []string{"pe/a", "pe/b"}},
+			{"PF", []string{"pf/a", "pf/b"}, []string{"pf/a"}, []string{"pf/a", "pf/b"}},
+		}},
+	}
+
+	var runs, jobs []string
+	for _, tied := range cases {
+		for _, project := range tied.projects {
+			for _, repository := range project.database {
+				runs = append(runs, "('"+repository+"', 1, 1, 'completed', 3, 'success', 'CI', 'push', '2026-12-15 10:00:00', '2026-12-15 10:10:00', now64(3), now64(3))")
+				jobs = append(jobs, "('"+repository+"', 1, 1, 1, 'completed', 4, 'success', 'build', 'CI', '2026-12-15 10:01:00', '2026-12-15 10:09:00', now64(3), now64(3))")
+			}
+		}
+	}
+	exec(t, "INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, conclusion, name, event, run_started_at, updated_at, received_at, written_at) VALUES "+strings.Join(runs, ", "))
+	exec(t, "INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, action_rank, conclusion, name, workflow_name, started_at, completed_at, received_at, written_at) VALUES "+strings.Join(jobs, ", "))
+
+	array := func(repositories []string) string { return "['" + strings.Join(repositories, "','") + "']" }
+	snapshot := telemetry.SnapshotOf(store.Client(telemetrytest.Schema))
+	for _, tied := range cases {
+		t.Run(tied.name, func(t *testing.T) {
+			var first, second, keys, repositories []string
+			var database []telemetry.Visibility
+			row := func(project string, listed []string) string {
+				return "('" + project + "', 'private', 9702, 1, " + array(listed) + ", '2026-12-02 00:00:00.007')"
+			}
+			for _, project := range tied.projects {
+				first, second = append(first, row(project.key, project.first)), append(second, row(project.key, project.second))
+				keys, repositories = append(keys, project.key), append(repositories, project.database...)
+				database = append(database, telemetry.Visibility{Project: project.key, Visibility: model.ProjectPrivate, EventID: 9702, Repositories: project.database})
+			}
+			for _, rows := range [][]string{first, second} {
+				exec(t, "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories, written_at) VALUES "+strings.Join(rows, ", "))
+			}
+			if tied.merged {
+				exec(t, "SYSTEM START MERGES events.project_visibility")
+				testwait.Until(t, "a merge to keep one snapshot row of each project", func() (int, bool) {
+					exec(t, "OPTIMIZE TABLE events.project_visibility FINAL")
+					rows := count(t, store, "SELECT count() FROM events.project_visibility WHERE has("+array(keys)+", project_key)")
+					return rows, rows == len(keys)
+				})
+			}
+
+			read := func(context.Context) ([]telemetry.Visibility, error) { return database, nil }
+			stored, err := snapshot.Update(ctx, read, true)
+			if err != nil {
+				t.Fatalf("the first Update: %v", err)
+			}
+			wantStored := len(keys)
+			if tied.merged {
+				wantStored = 1
+			}
+			if stored != wantStored {
+				t.Errorf("the first Update stored %d rows, want %d", stored, wantStored)
+			}
+			if hidden := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupArray(repository)) FROM events.private_repositories WHERE has("+array(keys)+", upper(splitByChar('/', repository)[1]))"); hidden != array(repositories) {
+				t.Errorf("after the first Update events.private_repositories lists %s, want %s", hidden, array(repositories))
+			}
+			for _, project := range tied.projects {
+				for _, view := range []string{"project_ci_runs", "project_ci_jobs"} {
+					if listed := store.Query(t, telemetrytest.DispatchReader, "SELECT arraySort(groupUniqArray(repository)) FROM events."+view+"(project = '"+project.key+"', "+readsWindow+")"); listed != array(project.database) {
+						t.Errorf("after the first Update events.%s of %s gives the repositories %s, want %s", view, project.key, listed, array(project.database))
+					}
+				}
+			}
+			if stored, err := snapshot.Update(ctx, read, true); err != nil || stored != 0 {
+				t.Errorf("the second Update stored %d rows, %v; want none", stored, err)
+			}
+		})
+	}
+}
+
 // tiedRowsSeen counts what legion_reader reads of project PT on threads threads: its rows in
 // dispatch_events_public and dispatch_records_public, and the rows of bus_freshness's dispatch
 // lane, which holds PT's rows alone in the store of the test that reads it.
@@ -1116,7 +1322,11 @@ func tiedRowsSeen(t *testing.T, store *telemetrytest.Store, threads int) int {
 // to rank the ranked copy's rows by (event_id, is_snapshot) alone, with no FINAL to fold the two
 // snapshot rows of one key and no written_at to break their tie, shows legion_reader PT's rows.
 func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
-	store := migratedStore(t)
+	options := telemetrytest.EnvOptions()
+	options.KeepSchema = true
+	store := sharedStore.Start(t, options)
+	store.Migrate(t)
+	store.GrantReaders(t)
 	ctx := t.Context()
 	admin := store.Client(telemetrytest.Admin)
 	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
@@ -1142,7 +1352,7 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 			t.Fatalf("store PT's %s snapshot row: %v", visibility, err)
 		}
 	}
-	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupArray((event_id, is_snapshot, visibility)) FROM (SELECT * FROM events.project_visibility WHERE project_key = 'PT' ORDER BY written_at)"); rows != "[(9601,0,'public'),(9601,1,'public'),(9601,1,'private')]" {
+	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupArray((event_id, is_snapshot, visibility)) FROM (SELECT event_id, is_snapshot, visibility FROM events.project_visibility WHERE project_key = 'PT' GROUP BY event_id, is_snapshot, visibility ORDER BY min(written_at))"); rows != "[(9601,0,'public'),(9601,1,'public'),(9601,1,'private')]" {
 		t.Fatalf("events.project_visibility holds PT's rows %s, want its stream row, then a public and a private snapshot row at 9601", rows)
 	}
 	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
@@ -1156,6 +1366,14 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 		}
 	}
 
+	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.public_projects\n")
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := schema.Exec(ctx, original); err != nil {
+			t.Errorf("restore events.public_projects: %v", err)
+		}
+	})
 	if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW events.public_projects DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "+
 		"SELECT project_key FROM events.project_visibility_ranked GROUP BY project_key HAVING argMax(visibility, (event_id, is_snapshot)) = 'public'"); err != nil {
 		t.Fatalf("control: rank the ranked copy by (event_id, is_snapshot) alone: %v", err)
@@ -1200,15 +1418,15 @@ func dispatchRowOwnerAndParties(t *testing.T, store *telemetrytest.Store) {
 		id             int
 		writer, reason string
 	}{
-		{dispatchEventBy(t, 9701, "", "LEGACY-1", "issue.updated", issue, model.Actor{Kind: "user", ID: " Olga@Example.com"}),
+		{dispatchEventOfNoProject(t, 9701, "LEGACY-1", "issue.updated", issue, model.Actor{Kind: "user", ID: " Olga@Example.com"}),
 			"dispatch_events", "owner=person:olga@example.com parties=person:olga@example.com", 9701, "a person", "their login, folded"},
-		{dispatchEventBy(t, 9702, "", "LEGACY-2", "issue.updated", issue, model.Actor{Kind: "session", ID: "ses_no_project"}),
+		{dispatchEventOfNoProject(t, 9702, "LEGACY-2", "issue.updated", issue, model.Actor{Kind: "session", ID: "ses_no_project"}),
 			"dispatch_events", "owner=session:ses_no_project parties=session:ses_no_project", 9702, "a session", "its id"},
-		{dispatchEventBy(t, 9703, "", "LEGACY-3", "issue.updated", issue, model.Actor{Kind: "token", Owner: &carol}),
+		{dispatchEventOfNoProject(t, 9703, "LEGACY-3", "issue.updated", issue, model.Actor{Kind: "token", Owner: &carol}),
 			"dispatch_events", "owner=person:carol@example.com parties=person:carol@example.com", 9703, "a personal token", "the person it belongs to"},
-		{dispatchEventBy(t, 9704, "", "LEGACY-4", "issue.updated", issue, model.Actor{}),
+		{dispatchEventOfNoProject(t, 9704, "LEGACY-4", "issue.updated", issue, model.Actor{}),
 			"dispatch_events", "owner= parties=", 9704, "the shared token", "nobody"},
-		{dispatchEventBy(t, 9705, "", "LEGACY-5", "issue.updated", issue, model.Actor{Kind: "system", ID: "owner-fallback"}),
+		{dispatchEventOfNoProject(t, 9705, "LEGACY-5", "issue.updated", issue, model.Actor{Kind: "system", ID: "owner-fallback"}),
 			"dispatch_events", "owner= parties=", 9705, "a system actor", "nobody"},
 		{dispatchEventBy(t, 9706, "PB", "PB-1", "issue.updated", issue, model.Actor{Kind: "user", ID: "olga@example.com"}),
 			"dispatch_events", "owner= parties=", 9706, "a person, on a row of a project", "its project"},

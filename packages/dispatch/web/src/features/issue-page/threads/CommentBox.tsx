@@ -1,9 +1,8 @@
+import type { Actor } from "@legion/contracts";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-
 import { readAfterOwnEdit } from "../../../api/corrected-post";
 import { myRepliesKey } from "../../../api/queries";
-import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
 

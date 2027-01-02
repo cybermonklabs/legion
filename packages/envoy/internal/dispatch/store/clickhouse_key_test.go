@@ -26,7 +26,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	held := make(chan inside, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- store.WithClickHouseMigrationKey(ctx, func(context.Context) error {
+		done <- store.WithClickHouseMigrationKey(ctx, func(context.Context, func(context.Context) error) error {
 			close(ran)
 			held <- inside{clickHouseFree: keyFree(t, holder, clickHouseMigrationLockKey), migrationFree: keyFree(t, holder, migrationLockKey)}
 			return nil
@@ -50,6 +50,39 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	}
 	if !keyFree(t, holder, clickHouseMigrationLockKey) {
 		t.Error("after WithClickHouseMigrationKey returned, another session was refused the ClickHouse migration key")
+	}
+}
+
+func TestWithClickHouseMigrationKeysHeldEndsWithItsSession(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := testwait.Context(t)
+	other, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect another session: %v", err)
+	}
+	t.Cleanup(func() { _ = other.Close(context.WithoutCancel(ctx)) })
+	if err := store.WithClickHouseMigrationKey(ctx, func(ctx context.Context, held func(context.Context) error) error {
+		if err := held(ctx); err != nil {
+			t.Errorf("while its session holds the key, held = %v, want nil", err)
+		}
+		if _, err := other.Exec(ctx, `
+			select pg_terminate_backend(pid) from pg_locks
+			where locktype = 'advisory' and granted and (classid::bigint << 32) | objid::bigint = $1
+				and database = (select oid from pg_database where datname = current_database())
+		`, clickHouseMigrationLockKey); err != nil {
+			return err
+		}
+		testwait.Until(t, "another session to be granted the key", func() (bool, bool) {
+			free := keyFree(t, other, clickHouseMigrationLockKey)
+			return free, free
+		})
+		if err := held(ctx); err == nil {
+			t.Error("once another session can take the key, held = nil, want an error")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithClickHouseMigrationKey = %v, want nil", err)
 	}
 }
 

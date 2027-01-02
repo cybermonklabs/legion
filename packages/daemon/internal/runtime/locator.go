@@ -3,6 +3,7 @@ package runtime
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -13,24 +14,48 @@ const (
 )
 
 type Locator struct {
-	Runtime     string          `json:"runtime"`
-	Claim       claim.Token     `json:"claim"`
-	Incarnation string          `json:"incarnation"`
-	Tmux        *TmuxLocator    `json:"tmux,omitempty"`
-	Sandbox     *SandboxLocator `json:"sandbox,omitempty"`
+	Runtime     string              `json:"runtime"`
+	Claim       claim.Token         `json:"claim"`
+	Incarnation string              `json:"incarnation"`
+	OutsideTask bool                `json:"outsideTask,omitempty"`
+	Tmux        *TmuxLocator        `json:"tmux,omitempty"`
+	Sandbox     *SandboxLocator     `json:"sandbox,omitempty"`
+	PreparedOn  *LauncherConnection `json:"preparedOn,omitempty"`
 }
 
+type LauncherConnection struct {
+	LauncherID   string    `json:"launcherId"`
+	ConnectionID string    `json:"connectionId"`
+	PreparedAt   time.Time `json:"preparedAt,omitzero"`
+}
+
+// LauncherID is what the launcher of the process says hello as: its pod, or its pane's run. It is
+// empty for a pane without a launcher.
+func (l Locator) LauncherID() string {
+	switch {
+	case l.Sandbox != nil:
+		return l.Sandbox.PodUID
+	case l.Tmux != nil && l.Tmux.Generation != 0:
+		return string(l.Claim) + "." + strconv.FormatUint(l.Tmux.Generation, 10)
+	}
+	return ""
+}
+
+// TmuxLocator names a pane. Generation is set for a pane that runs a launcher, whose agent the
+// daemon starts and stops over the launcher's connection.
 type TmuxLocator struct {
-	Window string `json:"window"`
-	Pane   string `json:"pane"`
+	Window     string `json:"window"`
+	Pane       string `json:"pane"`
+	Generation uint64 `json:"generation,omitempty"`
 }
 
 type SandboxLocator struct {
-	Namespace  string `json:"namespace"`
-	Name       string `json:"name"`
-	PodUID     string `json:"podUid"`
-	Container  string `json:"container"`
-	Generation uint64 `json:"generation"`
+	Namespace      string `json:"namespace"`
+	Name           string `json:"name"`
+	PodUID         string `json:"podUid"`
+	Container      string `json:"container"`
+	Generation     uint64 `json:"generation"`
+	TaskRepository string `json:"taskRepository,omitempty"`
 }
 
 const (

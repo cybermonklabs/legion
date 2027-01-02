@@ -1,5 +1,5 @@
 {
-  "description": "The native subjects (src/envoy-native-subjects.ts and packages/envoy/listenerwire/native/subjects.go; the presence and position key subjects in src/envoy-native-records.ts): each builder's subject for its arguments, each refused argument, the native families subjectProject has a row for, the session ids of the native path (native: at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES, 1,905 bytes) and of the legacy path (legacy: at most ENVOY_SESSION_ID_MAX_BYTES, 253 bytes), each of -, /, _, = and ASCII letters and digits, the characters a NATS KV key token holds, and each project's wake lane (projectWakeSubject, listenerwire.ProjectWakeSubject), whose project goes through legionProjectToken: INFRA wakes on notifications.legion.infra.wake, never notifications.legion.INFRA.wake. A key subject is $KV.<bucket>. and its key builder's key, with that builder's refusals: subjectProject has a row for the transfer keys alone, so a presence or position key subject names no row. A project-less direct message's subject is agentSubject(NO_PROJECT, sid). A catch-up verb is at most 15 bytes. session_id_bound: native_max_bytes is the native session-id bound and legacy_max_bytes the legacy one; control_line_max_bytes is nats-server's max_control_line (NATS_MAX_CONTROL_LINE_BYTES), reply_suffix_max_bytes the most a native library writes after a session context's reply prefix (ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES), and size_field_max_digits and subscription_id_max_digits the widest size field of a PUB or HPUB line and the widest subscription id of a SUB line (NATS_SIZE_FIELD_MAX_DIGITS, NATS_SUBSCRIPTION_ID_MAX_DIGITS): the inputs from which both languages derive native_max_bytes. Each case names a builder whose arguments hold {sid}, a session id of fill repeated; each native case builds for a session id of 254 bytes and one at native_max_bytes, to its want with {sid} put back where it names one and to at most 4,032 bytes, and refuses one a byte longer, but for refuses false, today's agentSubject, which checks no session id. native_max_bytes is the largest session id for which every native case and every reply subject (sessionReplyPrefix and reply_suffix_max_bytes) fits 4,032 bytes and every PUB, HPUB and SUB line a session's client sends with them, measured whole with its verb, spaces and CRLF, each size field at size_field_max_digits and the subscription id at subscription_id_max_digits, fits control_line_max_bytes: the HPUB line of a request on the presence key subject of the longest instance id, 64 bytes whose base64url is 86 characters, with the longest reply subject sets it, and the service subject of a 15-byte verb is as long as that presence key subject. The legacy case builds at legacy_max_bytes and refuses a byte more. roleChainSubject and roleChainReplyPrefix are the role service's chain endpoint: a caller's request subject, envoy.roles.v1.successors.<caller>.<identity>, and its reply prefix, _INBOX_envoy.<caller>.<identity>, for the caller catchup and an identity of one subject token of at most ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES, 1,973 bytes. Each builds both for a short identity and for the identity at the bound written out, i0001-abcdefghijklm- and so on, and of three-byte € characters, whose bytes outnumber its characters, and refuses each a byte longer, an identity holding a dot, a star, a greater-than sign or white space, an empty identity and the callers dispatch and fanout, which are no chain callers. role_chain: identity_max_bytes is that bound, and subject_max_bytes (SUBJECT_MAX_BYTES), control_line_max_bytes, reply_suffix_max_bytes and size_field_max_digits are the inputs from which the TypeScript test derives it with the builders, for identities of fill repeated: the largest identity for which catchup's request subject and reply subject (its reply prefix and reply_suffix_max_bytes) fit subject_max_bytes and the PUB and HPUB lines that carry them, measured whole, fit control_line_max_bytes, which the HPUB line sets. parse holds request subjects that parseRoleChainSubject reads back to their caller and identity, and refused subjects it reads as none: a caller other than catchup, an extra token, a wildcard, white space, an empty identity, an identity past the bound, a reply prefix, a subject with no identity and the role catch-up subject.",
+  "description": "The native subjects (src/envoy-native-subjects.ts and packages/envoy/listenerwire/native/subjects.go; the presence key subjects in src/envoy-native-records.ts): each builder's subject for its arguments, each refused argument, the native families subjectProject has a row for, the session ids of the native path (native: at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES, 1,905 bytes), each of -, /, _, = and ASCII letters and digits, the characters a NATS KV key token holds, and each project's wake subject (projectWakeSubject, listenerwire.ProjectWakeSubject): a public project's goes through legionProjectToken, so INFRA wakes on notifications.legion.infra.wake, never notifications.legion.INFRA.wake, and a private project's is private., its key and a dot, then the shared notifications.legion.wake. A key subject is $KV.<bucket>. and its key builder's key, with that builder's refusals: subjectProject has a row for the transfer keys alone, so a presence key subject names no row. A project-less direct message's subject is agentSubject(NO_PROJECT, sid). A catch-up verb is at most 15 bytes. parsers: each parser of a per-session form (Go's native.Parse*Subject, and TypeScript's parseMergeStateSubject) with the tokens it reads back from its subject, in the order the Go parser returns them, or null for a subject it refuses. session_id_bound: native_max_bytes is the native session-id bound and legacy_max_bytes the legacy one; control_line_max_bytes is nats-server's max_control_line (NATS_MAX_CONTROL_LINE_BYTES), reply_suffix_max_bytes the most a native library writes after a session context's reply prefix (ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES), and size_field_max_digits and subscription_id_max_digits the widest size field of a PUB or HPUB line and the widest subscription id of a SUB line (NATS_SIZE_FIELD_MAX_DIGITS, NATS_SUBSCRIPTION_ID_MAX_DIGITS): the inputs from which both languages derive native_max_bytes. Each case names a builder whose arguments hold {sid}, a session id of fill repeated; each native case builds for a session id of 254 bytes and one at native_max_bytes, to its want with {sid} put back where it names one and to at most 4,032 bytes, and refuses one a byte longer, but for refuses false, today's agentSubject, which checks no session id. native_max_bytes is the largest session id for which every native case and every reply subject (sessionReplyPrefix and reply_suffix_max_bytes) fits 4,032 bytes and every PUB, HPUB and SUB line a session's client sends with them, measured whole with its verb, spaces and CRLF, each size field at size_field_max_digits and the subscription id at subscription_id_max_digits, fits control_line_max_bytes: the HPUB line of a request on the presence key subject of the longest instance id, 64 bytes whose base64url is 86 characters, with the longest reply subject sets it, and the service subject of a 15-byte verb is as long as that presence key subject. Each parsers case names a parser of the parsers section and a subject that holds {sid}: the parser reads the subject with a session id at native_max_bytes back to its want, {sid} put back, and refuses it with a session id a byte longer. roleChainSubject and roleChainReplyPrefix are the role service's chain endpoint: a caller's request subject, envoy.roles.v1.successors.<caller>.<identity>, and its reply prefix, _INBOX_envoy.<caller>.<identity>, for the caller catchup and an identity of one subject token of at most ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES, 1,973 bytes. Each builds both for a short identity and for the identity at the bound written out, i0001-abcdefghijklm- and so on, and of three-byte € characters, whose bytes outnumber its characters, and refuses each a byte longer, an identity holding a dot, a star, a greater-than sign or white space, an empty identity and the callers dispatch and fanout, which are no chain callers. role_chain: identity_max_bytes is that bound, and subject_max_bytes (SUBJECT_MAX_BYTES), control_line_max_bytes, reply_suffix_max_bytes and size_field_max_digits are the inputs from which the TypeScript test derives it with the builders, for identities of fill repeated: the largest identity for which catchup's request subject and reply subject (its reply prefix and reply_suffix_max_bytes) fit subject_max_bytes and the PUB and HPUB lines that carry them, measured whole, fit control_line_max_bytes, which the HPUB line sets. parse holds request subjects that parseRoleChainSubject reads back to their caller and identity, and refused subjects it reads as none: a caller other than catchup, an extra token, a wildcard, white space, an empty identity, an identity past the bound, a reply prefix, a subject with no identity and the role catch-up subject.",
   "families": [
     "notifications.envoy.mailbox.session.>",
     "notifications.envoy.mailbox.role.>",
@@ -56,6 +56,11 @@
       "want": "notifications.envoy.authority.repository.acme.a_b"
     },
     {
+      "fn": "repositoryAuthoritySubject",
+      "args": ["acme", "wid\u00a0gets"],
+      "want": "notifications.envoy.authority.repository.acme.wid_gets"
+    },
+    {
       "fn": "contextSubject",
       "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
       "want": "notifications.envoy.context.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
@@ -80,6 +85,11 @@
       "want": "_INBOX_envoy.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
     {
+      "fn": "sessionServiceReplyPrefix",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "_INBOX_envoy.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace.catchup"
+    },
+    {
       "fn": "copyFenceSubject",
       "args": [0],
       "want": "notifications.envoy.fanout.owner.0"
@@ -93,6 +103,26 @@
       "fn": "mailboxFenceSubject",
       "args": [3],
       "want": "notifications.envoy.mailbox.fence.3"
+    },
+    {
+      "fn": "contextSyncSubject",
+      "args": [],
+      "want": "notifications.envoy.context.sync"
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [0],
+      "want": "notifications.envoy.retire.0"
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [17],
+      "want": "notifications.envoy.retire.17"
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [4294967296],
+      "want": "notifications.envoy.retire.4294967296"
     },
     {
       "fn": "deadLetterSubject",
@@ -141,21 +171,6 @@
       "fn": "presenceKeySubject",
       "args": ["ses_a", ""],
       "want": "$KV.envoy_presence.ses_a._"
-    },
-    {
-      "fn": "legacyPositionKeySubject",
-      "args": ["ses_a"],
-      "want": "$KV.envoy_session_positions.ses_a.legacy"
-    },
-    {
-      "fn": "legacyPositionKeySubject",
-      "args": ["ses-a/b_c=d"],
-      "want": "$KV.envoy_session_positions.ses-a/b_c=d.legacy"
-    },
-    {
-      "fn": "nativePositionKeySubject",
-      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
-      "want": "$KV.envoy_session_positions.n.56057d224f214bd103499391561c51322ba4eb93dc719ece0c1dc55a874d36d6"
     },
     {
       "fn": "daemonReadSubject",
@@ -207,23 +222,119 @@
       "want": "envoy.catchup.v1.abcdefghijklmno.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
     {
-      "fn": "roleCatchupSubject",
-      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "fn": "roleCallSubject",
+      "args": [
+        "claim",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
+      "want": "envoy.roles.v1.claim.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": ["read", "ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "envoy.roles.v1.read.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": [
+        "catchup",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
       "want": "envoy.roles.v1.catchup.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
     {
-      "fn": "nativePositionDirectGetSubject",
-      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
-      "want": "$JS.API.DIRECT.GET.KV_envoy_session_positions.$KV.envoy_session_positions.n.56057d224f214bd103499391561c51322ba4eb93dc719ece0c1dc55a874d36d6"
+      "fn": "roleCallSubject",
+      "args": [
+        "receipt",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
+      "want": "envoy.roles.v1.receipt.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
     },
     {
-      "fn": "predecessorProgressKeySubject",
+      "fn": "roleCallSubject",
       "args": [
+        "refuse",
         "ses_a",
-        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
-        "ses_b"
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
       ],
-      "want": "$KV.envoy_session_positions.p.ebf4e69fcaf331e2d8d2b41f6b21dce8c76d5aa954075c3a21b1bf6688009711"
+      "want": "envoy.roles.v1.refuse.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": [
+        "release",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
+      "want": "envoy.roles.v1.release.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleHoldersSubject",
+      "args": ["dispatch"],
+      "want": "envoy.roles.v1.holders.dispatch.dispatch"
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": ["ses_a"],
+      "want": "notifications.envoy.brokerwake.ses_a"
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["INFRA", "ses_a"],
+      "want": "notifications.envoy.notice.INFRA.ses_a"
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["_", "ses_a"],
+      "want": "notifications.envoy.notice._.ses_a"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "ses_a"],
+      "want": "notifications.github._._.merge_state.ses_a.acme.widget.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["Acme", "site.io", "120", "ses_a"],
+      "want": "notifications.github._._.merge_state.ses_a.Acme.site_io.120"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "wid gets\u0001", "7", "ses_a"],
+      "want": "notifications.github._._.merge_state.ses_a.acme.wid_gets_.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "ci"],
+      "want": "notifications.github._._.merge_state.ci.acme.widget.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "stream"],
+      "want": "notifications.github._._.merge_state.stream.acme.widget.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "pr"],
+      "want": "notifications.github._._.merge_state.pr.acme.widget.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "a\ufffdb", "7", "ses_a"],
+      "want": "notifications.github._._.merge_state.ses_a.acme.a\ufffdb.7"
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", "ses_a"],
+      "want": "notifications.dispatch.agent.PRIV.ses_a"
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["_", "ses_a"],
+      "want": "notifications.dispatch.agent._.ses_a"
     },
     {
       "fn": "roleChainSubject",
@@ -231,44 +342,131 @@
       "want": "envoy.roles.v1.successors.catchup.worker-1"
     },
     {
+      "fn": "roleChainSubject",
+      "args": ["listener", "worker-1"],
+      "want": "envoy.roles.v1.successors.listener.worker-1"
+    },
+    {
       "fn": "roleChainReplyPrefix",
       "args": ["catchup", "worker-1"],
       "want": "_INBOX_envoy.catchup.worker-1"
     },
     {
-      "fn": "roleChainSubject",
-      "args": [
-        "catchup",
-        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
-      ],
-      "want": "envoy.roles.v1.successors.catchup.i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
-    },
-    {
       "fn": "roleChainReplyPrefix",
-      "args": [
-        "catchup",
-        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
-      ],
-      "want": "_INBOX_envoy.catchup.i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
+      "args": ["listener", "worker-1"],
+      "want": "_INBOX_envoy.listener.worker-1"
     },
     {
       "fn": "roleChainSubject",
       "args": [
         "catchup",
-        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdef"
       ],
-      "want": "envoy.roles.v1.successors.catchup.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
+      "want": "envoy.roles.v1.successors.catchup.i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdef"
+    },
+    {
+      "fn": "roleChainSubject",
+      "args": [
+        "listener",
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdef"
+      ],
+      "want": "envoy.roles.v1.successors.listener.i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdef"
     },
     {
       "fn": "roleChainReplyPrefix",
       "args": [
         "catchup",
-        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdef"
       ],
-      "want": "_INBOX_envoy.catchup.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
+      "want": "_INBOX_envoy.catchup.i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdef"
+    },
+    {
+      "fn": "roleChainReplyPrefix",
+      "args": [
+        "listener",
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdef"
+      ],
+      "want": "_INBOX_envoy.listener.i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdef"
+    },
+    {
+      "fn": "roleChainSubject",
+      "args": [
+        "catchup",
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
+      ],
+      "want": "envoy.roles.v1.successors.catchup.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
+    },
+    {
+      "fn": "roleChainSubject",
+      "args": [
+        "listener",
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
+      ],
+      "want": "envoy.roles.v1.successors.listener.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
+    },
+    {
+      "fn": "roleChainReplyPrefix",
+      "args": [
+        "catchup",
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
+      ],
+      "want": "_INBOX_envoy.catchup.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
+    },
+    {
+      "fn": "roleChainReplyPrefix",
+      "args": [
+        "listener",
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
+      ],
+      "want": "_INBOX_envoy.listener.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["interests_list", "example-dispatch"],
+      "want": "envoy.interests.v1.list.dispatch.example-dispatch"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["interests_unfollow", "example-dispatch"],
+      "want": "envoy.interests.v1.unfollow.dispatch.example-dispatch"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", "example-dispatch"],
+      "want": "envoy.sends.v1.resolve.dispatch.example-dispatch"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sessions_successors", "example-dispatch"],
+      "want": "envoy.sessions.v1.successors.dispatch.example-dispatch"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sessions_roles", "host%2Eexample"],
+      "want": "envoy.sessions.v1.roles.dispatch.host%2Eexample"
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": [
+        "sends_resolve",
+        "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"
+      ],
+      "want": "envoy.sends.v1.resolve.dispatch.iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"
     }
   ],
   "refused": [
+    {
+      "fn": "contextSubject",
+      "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [-1]
+    },
+    {
+      "fn": "retirementRequestSubject",
+      "args": [1.5]
+    },
     {
       "fn": "sessionMailboxSubject",
       "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
@@ -341,10 +539,6 @@
       "args": ["", "widgets"]
     },
     {
-      "fn": "repositoryAuthoritySubject",
-      "args": ["acme", "wid gets"]
-    },
-    {
       "fn": "sessionServiceSubject",
       "args": ["READ", "ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
     },
@@ -381,18 +575,6 @@
       "args": ["ses_a", "pi\u0001a"]
     },
     {
-      "fn": "legacyPositionKeySubject",
-      "args": ["ses>a"]
-    },
-    {
-      "fn": "nativePositionKeySubject",
-      "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
-    },
-    {
-      "fn": "nativePositionKeySubject",
-      "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
-    },
-    {
       "fn": "daemonReadSubject",
       "args": ["INFRA"]
     },
@@ -413,24 +595,60 @@
       ]
     },
     {
-      "fn": "roleCatchupSubject",
+      "fn": "sessionServiceReplyPrefix",
       "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
     },
     {
-      "fn": "roleCatchupSubject",
+      "fn": "sessionServiceReplyPrefix",
       "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
     },
     {
-      "fn": "nativePositionDirectGetSubject",
-      "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+      "fn": "roleCallSubject",
+      "args": [
+        "release",
+        "ses.a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
     },
     {
-      "fn": "predecessorProgressKeySubject",
-      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace", "ses.b"]
+      "fn": "roleCallSubject",
+      "args": [
+        "release",
+        "ses_a",
+        "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"
+      ]
     },
     {
-      "fn": "predecessorProgressKeySubject",
-      "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE", "ses_b"]
+      "fn": "roleCallSubject",
+      "args": [
+        "successors",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": ["", "ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+    },
+    {
+      "fn": "roleCallSubject",
+      "args": [
+        "claim.session",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
+    },
+    {
+      "fn": "roleHoldersSubject",
+      "args": [""]
+    },
+    {
+      "fn": "roleHoldersSubject",
+      "args": ["a.b"]
+    },
+    {
+      "fn": "roleHoldersSubject",
+      "args": ["*"]
     },
     {
       "fn": "roleChainSubject",
@@ -443,6 +661,10 @@
     {
       "fn": "roleChainSubject",
       "args": ["catchup", "*"]
+    },
+    {
+      "fn": "roleChainSubject",
+      "args": ["listener", "*"]
     },
     {
       "fn": "roleChainSubject",
@@ -464,14 +686,21 @@
       "fn": "roleChainSubject",
       "args": [
         "catchup",
-        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefgh"
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
+      ]
+    },
+    {
+      "fn": "roleChainSubject",
+      "args": [
+        "listener",
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
       ]
     },
     {
       "fn": "roleChainSubject",
       "args": [
         "fanout",
-        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefgh"
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
       ]
     },
     {
@@ -486,14 +715,14 @@
       "fn": "roleChainSubject",
       "args": [
         "fanout",
-        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdef"
       ]
     },
     {
       "fn": "roleChainSubject",
       "args": [
         "fanout",
-        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
       ]
     },
     {
@@ -507,6 +736,10 @@
     {
       "fn": "roleChainReplyPrefix",
       "args": ["catchup", "*"]
+    },
+    {
+      "fn": "roleChainReplyPrefix",
+      "args": ["listener", "*"]
     },
     {
       "fn": "roleChainReplyPrefix",
@@ -528,14 +761,21 @@
       "fn": "roleChainReplyPrefix",
       "args": [
         "catchup",
-        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefgh"
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
+      ]
+    },
+    {
+      "fn": "roleChainReplyPrefix",
+      "args": [
+        "listener",
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
       ]
     },
     {
       "fn": "roleChainReplyPrefix",
       "args": [
         "fanout",
-        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefgh"
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
       ]
     },
     {
@@ -550,7 +790,49 @@
       "fn": "roleChainReplyPrefix",
       "args": [
         "fanout",
-        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg"
+        "i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdef"
+      ]
+    },
+    {
+      "fn": "roleChainReplyPrefix",
+      "args": [
+        "fanout",
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
+      ]
+    },
+    {
+      "fn": "roleChainSubject",
+      "args": [
+        "catchup",
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
+      ]
+    },
+    {
+      "fn": "roleChainSubject",
+      "args": [
+        "listener",
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
+      ]
+    },
+    {
+      "fn": "roleChainSubject",
+      "args": [
+        "fanout",
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
+      ]
+    },
+    {
+      "fn": "roleChainReplyPrefix",
+      "args": [
+        "catchup",
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
+      ]
+    },
+    {
+      "fn": "roleChainReplyPrefix",
+      "args": [
+        "listener",
+        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
       ]
     },
     {
@@ -561,179 +843,458 @@
       ]
     },
     {
-      "fn": "roleChainSubject",
-      "args": [
-        "catchup",
-        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€iii"
-      ]
+      "fn": "brokerWakeSubject",
+      "args": ["ses.a"]
     },
     {
-      "fn": "roleChainSubject",
-      "args": [
-        "fanout",
-        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€iii"
-      ]
+      "fn": "brokerWakeSubject",
+      "args": [""]
     },
     {
-      "fn": "roleChainReplyPrefix",
-      "args": [
-        "catchup",
-        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€iii"
-      ]
+      "fn": "noticeSubject",
+      "args": ["infra", "ses_a"]
     },
     {
-      "fn": "roleChainReplyPrefix",
+      "fn": "noticeSubject",
+      "args": ["*", "ses_a"]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["INFRA", "ses.a"]
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": ["*"]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["INFRA", ""]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "0", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "07", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "1.5", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["", "widget", "7", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "", "7", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "ses.a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "*"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["priv", "ses_a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["*", "ses_a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["", "ses_a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", "ses.a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", ""]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", "*"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", ">"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", ""]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", "host.example"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", "*"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", ">"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_resolve", "host 1"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
+      "args": ["sends_release", "example-dispatch"]
+    },
+    {
+      "fn": "dispatchEndpointSubject",
       "args": [
-        "fanout",
-        "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€iii"
+        "sends_resolve",
+        "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"
       ]
     }
+  ],
+  "parsers": [
+    {
+      "fn": "parseBrokerWakeSubject",
+      "subject": "notifications.envoy.brokerwake.ses_a",
+      "want": ["ses_a"]
+    },
+    {
+      "fn": "parseBrokerWakeSubject",
+      "subject": "notifications.envoy.brokerwake.ses_a.x",
+      "want": null
+    },
+    { "fn": "parseBrokerWakeSubject", "subject": "notifications.envoy.brokerwake.", "want": null },
+    {
+      "fn": "parseBrokerWakeSubject",
+      "subject": "notifications.envoy.brokerwake.ses*a",
+      "want": null
+    },
+    { "fn": "parseBrokerWakeSubject", "subject": "notifications.envoy.brokerwake.*", "want": null },
+    { "fn": "parseBrokerWakeSubject", "subject": "notifications.envoy.brokerwake.>", "want": null },
+    { "fn": "parseBrokerWakeSubject", "subject": "notifications.envoy.notice.ses_a", "want": null },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.notice.INFRA.ses_a",
+      "want": ["INFRA", "ses_a"]
+    },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.notice._.ses_a",
+      "want": ["_", "ses_a"]
+    },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.notice.infra.ses_a",
+      "want": null
+    },
+    { "fn": "parseNoticeSubject", "subject": "notifications.envoy.notice.*.ses_a", "want": null },
+    { "fn": "parseNoticeSubject", "subject": "notifications.envoy.notice.INFRA", "want": null },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.notice.INFRA.ses_a.x",
+      "want": null
+    },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.notice.INFRA.ses*a",
+      "want": null
+    },
+    { "fn": "parseNoticeSubject", "subject": "notifications.envoy.notice.INFRA.>", "want": null },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.kept.session.INFRA.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.Acme.site_io.120",
+      "want": ["Acme", "site_io", "120", "ses_a"]
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget.7",
+      "want": ["acme", "widget", "7", "ses_a"]
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ci.acme.widget.7",
+      "want": ["acme", "widget", "7", "ci"]
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.stream.acme.widget.7",
+      "want": ["acme", "widget", "7", "stream"]
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.pr.acme.widget.7",
+      "want": ["acme", "widget", "7", "pr"]
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget.07",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget.0",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget.x",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget.7.x",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses*a.acme.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.*.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state..acme.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github.acme.widget.merge_state.ses_a.acme.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.review.ses_a.acme.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github.acme.widget.pr.7.merge_state.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github.acme.widget.push",
+      "want": null
+    },
+    { "fn": "parseMergeStateSubject", "subject": "notifications.github._._.push", "want": null },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.ci._._.merge_state.ses_a.acme.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.ses_a",
+      "want": ["PRIV", "ses_a"]
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent._.ses_a",
+      "want": ["_", "ses_a"]
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.priv.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.*.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.ses_a.x",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.ses*a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.*",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agents.PRIV.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.agent.PRIV.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.envoy.notice.PRIV.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
+      "want": null
+    }
+  ],
+  "merge_state_bound_description": "Each row puts fill repeated repeat times in the repository token of notifications.github._._.merge_state.ses_a.acme.<repo>.7. Both builders and parsers accept exactly the valid rows. bytes measures the whole subject in UTF-8, not characters.",
+  "merge_state_bound": [
+    { "fill": "x", "repeat": 3982, "bytes": 4032, "valid": true },
+    { "fill": "x", "repeat": 3983, "bytes": 4033, "valid": false },
+    { "fill": "é", "repeat": 1991, "bytes": 4032, "valid": true },
+    { "fill": "é", "repeat": 1992, "bytes": 4034, "valid": false }
   ],
   "sessionIds": [
     {
       "sid": "ses_a",
-      "native": true,
-      "legacy": true
+      "native": true
     },
     {
       "sid": "01a2672e-af01-788a-8b88-caa4ee824007",
-      "native": true,
-      "legacy": true
+      "native": true
     },
     {
       "sid": "ses-a/b_c=d",
-      "native": true,
-      "legacy": true
+      "native": true
     },
     {
       "sid": "SES_A",
-      "native": true,
-      "legacy": true
+      "native": true
     },
     {
       "sid": "séssion",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "\"quoted\"",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "a﻿b",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses_<a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses_&a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses_\\a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses+a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses:a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "native": true,
-      "legacy": true
+      "native": true
     },
     {
       "sid": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "native": true,
-      "legacy": false
+      "native": true
     },
     {
       "sid": "",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses.a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses*",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses>",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses\ta",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "sesa",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses　a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "ses\u0000a",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "sesa",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "sesa",
-      "native": false,
-      "legacy": false
+      "native": false
     },
     {
       "sid": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
-      "native": true,
-      "legacy": false
+      "native": true
     },
     {
       "sid": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
-      "native": false,
-      "legacy": false
+      "native": false
     }
   ],
   "wakes": [
@@ -750,16 +1311,21 @@
     {
       "project": "PRIV",
       "private": true,
-      "want": "private.PRIV.notifications.legion.priv.wake"
+      "want": "private.PRIV.notifications.legion.wake"
     },
     {
       "project": "cybermonklabs/legion",
       "private": true,
-      "want": "private.cybermonklabs/legion.notifications.legion.cybermonklabslegion.wake"
+      "want": "private.cybermonklabs/legion.notifications.legion.wake"
     },
     {
       "project": "-/_ ",
       "private": false,
+      "refused": true
+    },
+    {
+      "project": "-/_",
+      "private": true,
       "refused": true
     },
     {
@@ -808,6 +1374,11 @@
         "want": "_INBOX_envoy.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
       },
       {
+        "fn": "sessionServiceReplyPrefix",
+        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+        "want": "_INBOX_envoy.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace.catchup"
+      },
+      {
         "fn": "sessionServiceSubject",
         "args": [
           "abcdefghijklmno",
@@ -817,9 +1388,13 @@
         "want": "envoy.catchup.v1.abcdefghijklmno.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
       },
       {
-        "fn": "roleCatchupSubject",
-        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
-        "want": "envoy.roles.v1.catchup.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+        "fn": "roleCallSubject",
+        "args": [
+          "release",
+          "{sid}",
+          "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+        ],
+        "want": "envoy.roles.v1.release.session.{sid}.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
       },
       {
         "fn": "transferKeySubject",
@@ -837,30 +1412,6 @@
         "want": "$KV.envoy_presence.{sid}._"
       },
       {
-        "fn": "nativePositionKeySubject",
-        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
-      },
-      {
-        "fn": "nativePositionDirectGetSubject",
-        "args": ["{sid}", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
-      },
-      {
-        "fn": "predecessorProgressKeySubject",
-        "args": [
-          "{sid}",
-          "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
-          "{sid}"
-        ]
-      },
-      {
-        "fn": "predecessorProgressKeySubject",
-        "args": [
-          "ses_a",
-          "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
-          "{sid}"
-        ]
-      },
-      {
         "fn": "agentInputSubject",
         "args": ["a123456789", "{sid}", "instruction"],
         "want": "notifications.legion.a123456789.input.v1.{sid}.instruction"
@@ -870,18 +1421,53 @@
         "args": ["_", "{sid}"],
         "want": "notifications.agent._.{sid}",
         "refuses": false
+      },
+      {
+        "fn": "brokerWakeSubject",
+        "args": ["{sid}"],
+        "want": "notifications.envoy.brokerwake.{sid}"
+      },
+      {
+        "fn": "noticeSubject",
+        "args": ["INFRA", "{sid}"],
+        "want": "notifications.envoy.notice.INFRA.{sid}"
+      },
+      {
+        "fn": "mergeStateSubject",
+        "args": ["acme", "widget", "7", "{sid}"],
+        "want": "notifications.github._._.merge_state.{sid}.acme.widget.7"
+      },
+      {
+        "fn": "dispatchAgentSubject",
+        "args": ["INFRA", "{sid}"],
+        "want": "notifications.dispatch.agent.INFRA.{sid}"
       }
     ],
-    "legacy": [
+    "parsers": [
       {
-        "fn": "legacyPositionKeySubject",
-        "args": ["{sid}"],
-        "want": "$KV.envoy_session_positions.{sid}.legacy"
+        "fn": "parseBrokerWakeSubject",
+        "subject": "notifications.envoy.brokerwake.{sid}",
+        "want": ["{sid}"]
+      },
+      {
+        "fn": "parseNoticeSubject",
+        "subject": "notifications.envoy.notice.INFRA.{sid}",
+        "want": ["INFRA", "{sid}"]
+      },
+      {
+        "fn": "parseMergeStateSubject",
+        "subject": "notifications.github._._.merge_state.{sid}.acme.widget.7",
+        "want": ["acme", "widget", "7", "{sid}"]
+      },
+      {
+        "fn": "parseDispatchAgentSubject",
+        "subject": "notifications.dispatch.agent.INFRA.{sid}",
+        "want": ["INFRA", "{sid}"]
       }
     ]
   },
   "role_chain": {
-    "identity_max_bytes": 1973,
+    "identity_max_bytes": 1972,
     "subject_max_bytes": 4032,
     "control_line_max_bytes": 4096,
     "reply_suffix_max_bytes": 66,
@@ -894,16 +1480,21 @@
         "identity": "worker-1"
       },
       {
+        "subject": "envoy.roles.v1.successors.listener.worker-1",
+        "caller": "listener",
+        "identity": "worker-1"
+      },
+      {
         "subject": "envoy.roles.v1.successors.fanout.worker-1",
         "refused": true
       },
       {
-        "subject": "envoy.roles.v1.successors.catchup.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii",
+        "subject": "envoy.roles.v1.successors.catchup.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i",
         "caller": "catchup",
-        "identity": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii"
+        "identity": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i"
       },
       {
-        "subject": "envoy.roles.v1.successors.fanout.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii",
+        "subject": "envoy.roles.v1.successors.fanout.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€i",
         "refused": true
       },
       {
@@ -939,11 +1530,15 @@
         "refused": true
       },
       {
-        "subject": "envoy.roles.v1.successors.fanout.i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefgh",
+        "subject": "envoy.roles.v1.successors.listener.",
         "refused": true
       },
       {
-        "subject": "envoy.roles.v1.successors.catchup.i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefgh",
+        "subject": "envoy.roles.v1.successors.fanout.i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg",
+        "refused": true
+      },
+      {
+        "subject": "envoy.roles.v1.successors.catchup.i0001-abcdefghijklm-i0002-abcdefghijklm-i0003-abcdefghijklm-i0004-abcdefghijklm-i0005-abcdefghijklm-i0006-abcdefghijklm-i0007-abcdefghijklm-i0008-abcdefghijklm-i0009-abcdefghijklm-i0010-abcdefghijklm-i0011-abcdefghijklm-i0012-abcdefghijklm-i0013-abcdefghijklm-i0014-abcdefghijklm-i0015-abcdefghijklm-i0016-abcdefghijklm-i0017-abcdefghijklm-i0018-abcdefghijklm-i0019-abcdefghijklm-i0020-abcdefghijklm-i0021-abcdefghijklm-i0022-abcdefghijklm-i0023-abcdefghijklm-i0024-abcdefghijklm-i0025-abcdefghijklm-i0026-abcdefghijklm-i0027-abcdefghijklm-i0028-abcdefghijklm-i0029-abcdefghijklm-i0030-abcdefghijklm-i0031-abcdefghijklm-i0032-abcdefghijklm-i0033-abcdefghijklm-i0034-abcdefghijklm-i0035-abcdefghijklm-i0036-abcdefghijklm-i0037-abcdefghijklm-i0038-abcdefghijklm-i0039-abcdefghijklm-i0040-abcdefghijklm-i0041-abcdefghijklm-i0042-abcdefghijklm-i0043-abcdefghijklm-i0044-abcdefghijklm-i0045-abcdefghijklm-i0046-abcdefghijklm-i0047-abcdefghijklm-i0048-abcdefghijklm-i0049-abcdefghijklm-i0050-abcdefghijklm-i0051-abcdefghijklm-i0052-abcdefghijklm-i0053-abcdefghijklm-i0054-abcdefghijklm-i0055-abcdefghijklm-i0056-abcdefghijklm-i0057-abcdefghijklm-i0058-abcdefghijklm-i0059-abcdefghijklm-i0060-abcdefghijklm-i0061-abcdefghijklm-i0062-abcdefghijklm-i0063-abcdefghijklm-i0064-abcdefghijklm-i0065-abcdefghijklm-i0066-abcdefghijklm-i0067-abcdefghijklm-i0068-abcdefghijklm-i0069-abcdefghijklm-i0070-abcdefghijklm-i0071-abcdefghijklm-i0072-abcdefghijklm-i0073-abcdefghijklm-i0074-abcdefghijklm-i0075-abcdefghijklm-i0076-abcdefghijklm-i0077-abcdefghijklm-i0078-abcdefghijklm-i0079-abcdefghijklm-i0080-abcdefghijklm-i0081-abcdefghijklm-i0082-abcdefghijklm-i0083-abcdefghijklm-i0084-abcdefghijklm-i0085-abcdefghijklm-i0086-abcdefghijklm-i0087-abcdefghijklm-i0088-abcdefghijklm-i0089-abcdefghijklm-i0090-abcdefghijklm-i0091-abcdefghijklm-i0092-abcdefghijklm-i0093-abcdefghijklm-i0094-abcdefghijklm-i0095-abcdefghijklm-i0096-abcdefghijklm-i0097-abcdefghijklm-i0098-abcdefghijklm-i0099-abcdefg",
         "refused": true
       },
       {
@@ -955,15 +1550,19 @@
         "refused": true
       },
       {
+        "subject": "envoy.roles.v1.successors.listener",
+        "refused": true
+      },
+      {
         "subject": "envoy.roles.v1.catchup.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
         "refused": true
       },
       {
-        "subject": "envoy.roles.v1.successors.catchup.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€iii",
+        "subject": "envoy.roles.v1.successors.catchup.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii",
         "refused": true
       },
       {
-        "subject": "envoy.roles.v1.successors.fanout.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€iii",
+        "subject": "envoy.roles.v1.successors.fanout.€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€ii",
         "refused": true
       }
     ]

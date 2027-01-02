@@ -2,7 +2,7 @@
 # The live proof that every mention, direct message and broadcast Dispatch commits is delivered
 # exactly once, from the delivery intent its own write committed, however the server dies around
 # it. It runs the real stack in the pod: a NATS server of the run's own
-# (packages/envoy/internal/testnats/cmd/natsd), provisioned with the buckets a listener copies
+# (packages/envoy/internal/testnats/cmd/natsd), provisioned with the operator-managed buckets
 # (internal/testnats/cmd/fixturebuckets), the real Envoy listener built from this checkout
 # (packages/envoy/cmd/listener) rather than the harness's fake one, the dev OIDC issuer that gives
 # Dispatch the identity a listener takes a role-marked send from (lib/dispatch-identity.sh), and
@@ -45,9 +45,21 @@
 #                              (DISPATCH_TEST_DELIVERY_COMMIT=hold) with the server SIGKILLed once
 #                              it logs the hold: no copy, and no delivery intent
 #
+# Those run at DISPATCH_ROLE_DELIVERY=listener. The next five run at service, where Dispatch sends to
+# a role through Envoy's role service (packages/envoy/cmd/role-service), which the driver owns too:
+#
+#   mention-role-service       as mention-role
+#   mention-role-moved-service as mention-role-moved
+#   role-held                  a comment, a message and an event for a held role while the role
+#                              service is stopped: no copy until it runs, then one of each
+#   role-unheld                a comment and two events for a role that nobody holds: one copy of each
+#                              for the session that claims it, the events in their order
+#   controller-feed            an event of the controller feed while no controller runs: nothing in
+#                              the stream until a session claims the role, then one copy
+#
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
-# (`msg="dispatch: request"`, elapsed_ms). At this checkout's build it holds them to its bounds,
+# (`dispatch: request`, elapsed_ms). At this checkout's build it holds them to its bounds,
 # p95 at most 500 ms and p99 at most 2 s. It then sends a burst of 10 and a burst of 40 direct
 # messages at once to that session, each on a server started just before it (SIGTERM to the one
 # before, which hands the outbox's publisher hold back, and the new one's /healthz reporting
@@ -66,17 +78,17 @@
 #
 # Inputs, each with its default:
 #   LEGION_TEST_PG_DSN                 required: a loopback PostgreSQL with pgvector and with
-#                                      pg_textsearch in shared_preload_libraries, as Dispatch's
-#                                      migrations need. The run creates a database of its own
-#                                      there and drops it on exit
+#                                      pg_textsearch in shared_preload_libraries. The run creates
+#                                      two databases of its own there, Dispatch's and the broker's,
+#                                      and drops both on exit
 #   DELIVERY_INTENTS_E2E_BASE_REPO     this checkout, the repository --build-from takes its
 #                                      worktree from
 #   DELIVERY_INTENTS_E2E_BINARIES      unset, which builds every program from this checkout: a
-#                                      directory holding listener, natsd, fixturebuckets, dispatch
-#                                      and dev-oidc-issuer (//packages/envoy:delivery_intents_binaries),
-#                                      which the run takes and builds nothing; a relative path is
-#                                      read under TEST_SRCDIR, as a Bazel target's $(rlocationpath)
-#                                      names it
+#                                      directory holding listener, natsd, fixturebuckets, dispatch,
+#                                      dev-oidc-issuer, broker and role-service
+#                                      (//packages/envoy:delivery_intents_binaries), which the run
+#                                      takes and builds nothing; a relative path is read under
+#                                      TEST_SRCDIR, as a Bazel target's $(rlocationpath) names it
 #   DELIVERY_INTENTS_E2E_CASE          every case: one case's name above runs the setup and that
 #                                      case alone; a name that is no case runs nothing and fails
 #   DELIVERY_INTENTS_E2E_DECLARED_CASES unset: when set, the case names Bazel declares a target
@@ -87,8 +99,8 @@
 #                                      built in (//scripts:delivery_intents_driver_bundle); a
 #                                      relative path is read under TEST_SRCDIR
 #   DELIVERY_INTENTS_E2E_EVIDENCE_DIR  TEST_UNDECLARED_OUTPUTS_DIR under bazel test, else unset:
-#                                      when set, the directory the Dispatch server log is saved
-#                                      to as dispatch.log, on a pass or a failure
+#                                      when set, the directory each program writes its log in, the
+#                                      Dispatch server's as dispatch.log, on a pass or a failure
 #
 # The listener and the server each serve on a port the kernel chose, held from that choice until
 # the service serves on it (lib/rig.sh's start_held and keep_port): the server's is a keeper's for
@@ -105,15 +117,18 @@ check=setup
 
 begin() { check=$1; echo "== $check"; }
 note() { echo "   $*"; }
-pass() { echo "ok $check"; }
+pass() { echo "ok $check, $((SECONDS - started))s into the run"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 refuse() { echo "dispatch-delivery-intents: $*" >&2; exit 2; }
 
-prepare_database_url() {
+prepare_database_urls() {
   local -
   set +x
-  database_url=$(python3 "$root/scripts/e2e/lib/loopback-dsn.py" LEGION_TEST_PG_DSN \
-    "this run creates and drops a database there" --dbname "$database" 2>/dev/null)
+  database_url=$(database_url_of "$database") && broker_database_url=$(database_url_of "$broker_database")
+}
+database_url_of() {
+  python3 "$root/scripts/e2e/lib/loopback-dsn.py" LEGION_TEST_PG_DSN \
+    "this run creates and drops a database there" --dbname "$1" 2>/dev/null
 }
 
 evidence=''
@@ -169,42 +184,33 @@ esac
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
-    DISPATCH_* | ENVOY_* | NATS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+    BROKER_* | DISPATCH_* | ENVOY_* | NATS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
   esac
 done
 
-if [ -n "${TEST_SRCDIR:-}" ]; then
-  libpq_files=("${PGBIN:?the Bazel target declares the postgresql tool}"/../root/usr/lib/*/libpq.so.5)
-  [ "${#libpq_files[@]}" = 1 ] && [ -f "${libpq_files[0]}" ] ||
-    fail "the declared PostgreSQL client holds no single libpq.so.5"
-  libpq_dir=$(cd "${libpq_files[0]%/*}" && pwd -P) ||
-    fail "the declared PostgreSQL client library directory cannot be resolved"
-  export LOOPBACK_LIBPQ="$libpq_dir/libpq.so.5"
-  export LD_LIBRARY_PATH="$libpq_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-fi
-
 work=''
 database=''
-database_created=''
+broker_database=''
+databases_created=()
 base_tree=''
 nats_pid=''
+broker_pid=''
 listener_pid=''
 dispatch_keeper_pid=''
 envoy_port=''
 dispatch_port=''
 
-# cleanup stops what the run started - the server the driver owns among it, by the pid and the
-# start time the driver wrote of it (record_pid_file, lib/process-tree.sh), so a pid the kernel
-# has given to another process since gets no signal however late this runs - drops the run's
-# database, and prints the run's last line through lib/run-verdict.sh.
 cleanup() {
-  local rc=$1 dispatch_pid=''
+  local rc=$1 owned_pid='' owned name
   trap - EXIT INT TERM
   set +e
-  if [ -n "$work" ] && record_pid_file "$work/dispatch.pid" dispatch_pid; then
-    stop_pid "$dispatch_pid"
+  if [ -n "$work" ]; then
+    for owned in dispatch role-service; do
+      ! record_pid_file "$work/$owned.pid" owned_pid || stop_pid "$owned_pid"
+    done
   fi
   stop_pid "$listener_pid"
+  stop_pid "$broker_pid"
   stop_pid "$dispatch_keeper_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$nats_pid"
@@ -213,20 +219,14 @@ cleanup() {
       rm -rf "${base_tree:?}"
     git -C "$base_repo" worktree prune >/dev/null 2>&1
   fi
-  if [ -n "$database_created" ]; then
+  for name in "${databases_created[@]}"; do
     python3 "$root/scripts/e2e/lib/delivery-intents-db.py" env LEGION_TEST_PG_DSN \
-      -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
-      echo "the run's database $database was not dropped" >&2
-  fi
-  if [ -n "$work" ] && [ -n "$evidence_dir" ] && [ -f "$work/logs/dispatch.log" ]; then
-    if ! mkdir -p "$evidence_dir" ||
-      ! cp "$work/logs/dispatch.log" "$evidence_dir/dispatch.log"; then
-      echo "FAIL evidence: could not save the Dispatch server log" >&2
-      rc=1
-    fi
-  fi
+      -c "drop database if exists \"$name\" with (force)" >/dev/null 2>&1 ||
+      echo "the run's database $name was not dropped" >&2
+  done
   if [ -n "$work" ]; then
-    rm -f "$work/dispatch-env.json" "$work/dispatch-listener-token"
+    rm -f "$work/dispatch-env.json" "$work"/*-token
+    rm -rf "${work:?}/callout"
     if run_passed "$rc"; then
       rm -rf "$work"
     else
@@ -251,20 +251,28 @@ for tool in "${tools[@]}"; do
 done
 [ -z "$build_from" ] || command -v git >/dev/null || fail "git is not on PATH, and --build-from takes a worktree with it"
 database="dintents_$(date -u +%H%M%S)_$$"
+broker_database=${database}_broker
 database_url=''
-prepare_database_url ||
+broker_database_url=''
+prepare_database_urls ||
   fail "LEGION_TEST_PG_DSN refused. Use an explicit loopback host without hostaddr or service and check the libpq configuration"
-note "the run's database is $database on the server LEGION_TEST_PG_DSN names (the DSN is not printed)"
+note "the run's databases are $database and the broker's $broker_database, on the server LEGION_TEST_PG_DSN names (the DSN is not printed)"
 pass
 
 begin build
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-delivery-intents.XXXXXXXX")
 evidence=$work
 note "work directory $work"
-mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
+mkdir -p "$work/bin" "$work/web-dist"
+if [ -n "$evidence_dir" ]; then
+  { mkdir -p "$evidence_dir" && ln -s "$(cd -- "$evidence_dir" && pwd)" "$work/logs"; } ||
+    fail "could not save the programs' logs in $evidence_dir"
+else
+  mkdir "$work/logs"
+fi
 if [ -n "$binaries" ]; then
   for program in listener:envoy-listener natsd:natsd fixturebuckets:fixturebuckets \
-    dispatch:envoy-dispatch dev-oidc-issuer:dev-oidc-issuer; do
+    dispatch:envoy-dispatch dev-oidc-issuer:dev-oidc-issuer broker:broker role-service:role-service; do
     [ -x "$binaries/${program%%:*}" ] || fail "DELIVERY_INTENTS_E2E_BINARIES ($binaries) holds no program ${program%%:*}"
     ln -s "$binaries/${program%%:*}" "$work/bin/${program#*:}"
     note "${program#*:}: $binaries/${program%%:*}"
@@ -274,10 +282,14 @@ if [ -n "$binaries" ]; then
 else
   go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
     fail "./cmd/listener did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
     fail "./internal/testnats/cmd/natsd did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
     fail "./internal/testnats/cmd/fixturebuckets did not build"
+  go -C "$root/packages/envoy" build -o "$work/bin/broker" ./cmd/cipherd ||
+    fail "./cmd/cipherd did not build"
+  go -C "$root/packages/envoy" build -o "$work/bin/role-service" ./cmd/role-service ||
+    fail "./cmd/role-service did not build"
   # The server is built from this checkout, or from the commit --build-from names and from nothing
   # else: a run that measures another build's numbers never compiles this checkout's server.
   if [ -n "$build_from" ]; then
@@ -286,42 +298,83 @@ else
       fail "no worktree of $build_from could be made from $base_repo; see $work/logs/base-worktree.log (set DELIVERY_INTENTS_E2E_BASE_REPO to a repository that holds the commit)"
     dispatch_bin=$work/bin/envoy-dispatch-base
     dispatch_source="$base_tree/packages/envoy, the worktree of $build_from"
-    go -C "$base_tree/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+    go -C "$base_tree/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch ||
       fail "./cmd/dispatch of $build_from did not build"
   else
     dispatch_bin=$work/bin/envoy-dispatch
     dispatch_source="$root/packages/envoy"
-    go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+    go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch ||
       fail "./cmd/dispatch did not build"
   fi
-  note "envoy-listener, natsd and fixturebuckets built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
+  note "envoy-listener, natsd, fixturebuckets, broker and role-service built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
 fi
 pass
 
 begin database
-python3 "$root/scripts/e2e/lib/delivery-intents-db.py" env LEGION_TEST_PG_DSN -c "create database \"$database\"" >/dev/null ||
-  fail "could not create the database $database"
-database_created=1
+for name in "$database" "$broker_database"; do
+  python3 "$root/scripts/e2e/lib/delivery-intents-db.py" env LEGION_TEST_PG_DSN -c "create database \"$name\"" >/dev/null ||
+    fail "could not create the database $name"
+  databases_created+=("$name")
+done
 pass
 
 begin nats
 # The port is the kernel's pick (`-p -1`) and the address natsd's own, both read back from the line
 # the server logs once it listens.
-start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
+callout=$work/callout
+nats_static_seed=$callout/static.seed
+start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store" \
+  -callout-keys "$callout" -callout-static-seed "$nats_static_seed"
 await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/nats.log"
 nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
   fail "natsd logged no client address; see $work/logs/nats.log"
 nats_url=nats://$nats_address
-# No listener creates a bucket it copies: the run provisions its own server with them before the
-# listener starts, which otherwise waits for them and answers /healthz 503 "waiting" meanwhile.
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
-note "JetStream on $nats_url, holding the buckets a listener copies"
+# Provision the operator-managed buckets so the listener can start serving, and the role service's stores.
+FIXTUREBUCKETS_NKEY_SEED_FILE=$nats_static_seed \
+  provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log" -role-stores
+note "JetStream on $nats_url, holding the operator-managed buckets and the role service's stores"
 pass
 
 begin identity
 # Dispatch's own identity at the listener, which is what makes the listener take the role-marked
 # send of a mention of a role (lib/dispatch-identity.sh).
-dispatch_identity_start
+nats_audience=envoy-nats
+listener_account=system:serviceaccount:e2e:listener
+role_service_account=system:serviceaccount:e2e:role-service
+dispatch_identity_start \
+  --token "$nats_audience=$listener_account=$work/listener-nats-token" \
+  --token "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" \
+  --token "$nats_audience=$role_service_account=$work/role-service-nats-token"
+pass
+
+begin broker
+listener_machine_id=dispatch-delivery-intents
+dispatch_machine_id=dispatch-delivery-intents-server
+printf '{"secrets": []}\n' >"$work/broker-secrets.json"
+start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
+  BROKER_DATABASE_URL="$broker_database_url" \
+  BROKER_DRAIN_SECONDS=0 \
+  BROKER_K8S_OIDC_AUDIENCE=envoy-broker-e2e \
+  BROKER_K8S_OIDC_ISSUER="$dispatch_identity_issuer_url" \
+  BROKER_LISTEN_ADDR=127.0.0.1:0 \
+  BROKER_MEMORY_SECRETS_FILE="$work/broker-secrets.json" \
+  BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0 \
+  BROKER_NATS_ISSUER_SEED_FILE="$callout/issuer.seed" \
+  BROKER_NATS_K8S_AUDIENCE="$nats_audience" \
+  BROKER_NATS_LEGION_PROJECTS=DIN \
+  BROKER_NATS_LISTENER_MACHINE_IDS="$listener_machine_id $dispatch_machine_id" \
+  BROKER_NATS_SEED_FILE="$callout/service.seed" \
+  BROKER_NATS_SERVICES="listener/$listener_machine_id/*=$listener_account dispatch/$dispatch_machine_id/*=$dispatch_identity_principal role-service/-/*=$role_service_account role-storage/-/*=$role_service_account" \
+  BROKER_NATS_URLS="$nats_url" \
+  BROKER_NATS_XKEY_SEED_FILE="$callout/xkey.seed" \
+  BROKER_PUBLIC_URL=http://127.0.0.1:0 \
+  BROKER_SECRETS_PREFIX=e2e/agent-secrets/ \
+  BROKER_SECRETS_STORE=memory \
+  BROKER_SIGNIN=off \
+  -- "$work/bin/broker"
+await_start broker "$broker_pid" 60 "the broker to answer NATS's auth callout" \
+  grep -q 'the NATS auth service is answering' "$work/logs/broker.log"
+note "NATS admits the listener, Dispatch and the role service through the broker"
 pass
 
 begin listener
@@ -334,8 +387,9 @@ set +x
 listener_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 listener_settings=(PATH="$PATH" HOME=/nonexistent TMPDIR="$work"
   XDG_CACHE_HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
-  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=dispatch-delivery-intents
+  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="$listener_machine_id"
   ENVOY_API_TOKEN="$listener_token" NATS_URLS="$nats_url"
+  NATS_SERVICE_TOKEN_FILE="$work/listener-nats-token"
   "${dispatch_identity_listener_env[@]}")
 setting_flags "${listener_settings[@]}"
 start_held listener envoy_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
@@ -372,7 +426,8 @@ dispatch_url=http://127.0.0.1:$dispatch_port
       DINTENTS_WEB_DIST="$work/web-dist" \
       DINTENTS_ENVOY_URL="$listener_url" \
       DINTENTS_NATS_URLS="$nats_url" \
-      DINTENTS_IDENTITY_ENV="$(printf '%s\n' "${dispatch_identity_dispatch_env[@]}")" \
+      DINTENTS_IDENTITY_ENV="$(printf '%s\n' "${dispatch_identity_dispatch_env[@]}" \
+        ENVOY_MACHINE_ID="$dispatch_machine_id" NATS_SERVICE_TOKEN_FILE="$work/dispatch-nats-token")" \
       python3 -c '
 import json, os
 environment = {
@@ -392,12 +447,13 @@ environment = {
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
+    "ENVOY_MACHINE_ID": "dispatch-delivery-intents",
     "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
 }
-# The identity variables lib/dispatch-identity.sh gives Dispatch, whole: one NAME=VALUE a line, so
-# a second variable that file adds reaches the server too. No apostrophe may stand in this
-# program: the shell holds it in single quotes.
+# The identity variables lib/dispatch-identity.sh gives Dispatch, whole, and the ones of its NATS
+# connection: one NAME=VALUE a line, so a second variable that file adds reaches the server too.
+# No apostrophe may stand in this program: the shell holds it in single quotes.
 for entry in os.environ["DINTENTS_IDENTITY_ENV"].splitlines():
     name, separator, value = entry.partition("=")
     if separator:
@@ -420,11 +476,18 @@ status=0
     DELIVERY_INTENTS_E2E_HELD_PORT=$root/scripts/e2e/lib/held-port.py \
     DELIVERY_INTENTS_E2E_LISTENER_TOKEN=$listener_token \
     DELIVERY_INTENTS_E2E_MODE=$([ -n "$timing" ] && echo timing || echo cases) \
+    DELIVERY_INTENTS_E2E_NATS_SEED_FILE=$nats_static_seed \
     DELIVERY_INTENTS_E2E_PYTHON=$(command -v python3) \
+    DELIVERY_INTENTS_E2E_ROLE_SERVICE_ADDRESS=${nats_address%:*}:9040 \
+    DELIVERY_INTENTS_E2E_ROLE_SERVICE_BIN=$work/bin/role-service \
+    DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=$work/logs/role-service.log \
+    DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=$work/role-service.pid \
+    DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=$work/role-service-nats-token \
     DELIVERY_INTENTS_E2E_TIMING_BOUNDS=$([ -n "$timing" ] && [ -z "$build_from" ] && echo 1 || echo 0) \
     bun --no-env-file "$driver" "$dispatch_url" "$nats_url" "$listener_url"
 ) || status=$?
 kill -0 "$listener_pid" 2>/dev/null || fail "the Envoy listener exited during the run; see $work/logs/listener.log"
+kill -0 "$broker_pid" 2>/dev/null || fail "the broker exited during the run; see $work/logs/broker.log"
 kill -0 "$nats_pid" 2>/dev/null || fail "natsd exited during the run; see $work/logs/nats.log"
 case "$status" in
   0) ;;

@@ -3,12 +3,13 @@ import type { AgentStreamMessage } from "@legion/contracts";
 import {
   type AgentConversation,
   compareMessages,
+  isTruncatedBackgroundNotice,
   mergeHistory,
   mergeReplay,
   resetStreamedTurns,
   transcriptKey,
 } from "./conversation";
-import { isRenderableFrame } from "./renderable-frame";
+import { readRenderableFrame } from "./renderable-frame";
 
 interface GapBounds {
   readonly older: AgentStreamMessage;
@@ -71,6 +72,7 @@ export type HistoryPress = "top" | "line";
 interface HistoryRun {
   readonly read: ReadonlySet<string>;
   readonly next?: string;
+  readonly pressed: boolean;
   readonly top: boolean;
   readonly retry: boolean;
 }
@@ -83,6 +85,7 @@ export interface AgentHistory {
   readonly pendingGap: PendingGap | undefined;
   readonly predecessors?: Readonly<Record<string, string>>;
   readonly recordAfterCursor?: Readonly<Record<string, string>>;
+  readonly replayAsked?: true;
   readonly replayEarlier:
     | {
         readonly cursor: HistoryCursor | null;
@@ -194,8 +197,9 @@ function recordCoverage(
   let newest: AgentStreamMessage | undefined;
   let ids: Set<string> | undefined;
   let lastResultAt: number | undefined;
-  for (const frame of frames) {
-    if (!isRenderableFrame(frame)) {
+  for (const value of frames) {
+    const frame = readRenderableFrame(value);
+    if (frame === undefined) {
       complete = false;
       previous = undefined;
       continue;
@@ -571,6 +575,15 @@ export function acceptHistoryReplay(
     inline || gaps.some((gap) => gap.kind === "gap" && gap.replayBefore === earlier)
       ? undefined
       : issued;
+  const noticeCursor =
+    issued &&
+    kept.some(
+      (message) =>
+        isTruncatedBackgroundNotice(message) &&
+        (coverage === undefined || !reachesOlder(coverage, message))
+    )
+      ? issued
+      : undefined;
   const firstHeld = kept[0];
   let top = history.top.kind === "loading" ? history.top.page : history.top;
   const awaitingTop = top.kind === "error" && top.awaitingReplay;
@@ -590,7 +603,9 @@ export function acceptHistoryReplay(
       : priorReplay?.awaitingTurn === undefined
         ? priorReplay
         : { cursor: priorReplay.cursor, replay: priorReplay.replay };
-  if (firstHeld !== undefined && provesStart) {
+  if (noticeCursor !== undefined) {
+    top = topAt("page", noticeCursor, replay);
+  } else if (firstHeld !== undefined && provesStart) {
     top = { kind: "start" };
   } else if (
     firstHeld !== undefined &&
@@ -622,8 +637,12 @@ export function acceptHistoryReplay(
       gaps,
       loadingGap: undefined,
       pendingGap,
+      replayAsked: undefined,
       replayEarlier,
-      run: undefined,
+      run:
+        history.replayAsked && typeof earlier === "string"
+          ? { next: earlier, pressed: true, read: new Set(), retry: false, top: false }
+          : undefined,
       top,
       ...(records.links !== undefined && { predecessors: records.links }),
       recordAfterCursor: withRecordAfter(
@@ -669,6 +688,25 @@ function directTop(top: HistoryTop): PageableTop | undefined {
       : undefined;
 }
 
+export function rowsSince(
+  history: AgentHistory,
+  messages: readonly AgentStreamMessage[],
+  conversation: string | undefined,
+  sessionID: string
+): number | undefined {
+  if (history.beforeReplay !== undefined || history.pendingGap !== undefined) return undefined;
+  const first = conversation === `session:${sessionID}`;
+  if (!first && conversation?.startsWith("reset:") !== true) return undefined;
+  let since: number | undefined =
+    first && history.top.kind === "start" ? Number.NEGATIVE_INFINITY : undefined;
+  if (since === undefined) {
+    for (const { at } of messages) since = since === undefined ? at : Math.min(since, at);
+  }
+  if (since === undefined) return undefined;
+  for (const gap of history.gaps) since = Math.max(since, gap.newer.at);
+  return since;
+}
+
 export function historyTopControl(history: AgentHistory, hasTurns = false): HistoryTopControl {
   const { top, gaps, pendingGap } = history;
   if (top.kind === "start") return undefined;
@@ -709,9 +747,11 @@ function runOf(
 ): HistoryRun {
   const { before } = read.cursor;
   if (press === undefined && run?.next === before) {
-    return { read: new Set(run.read).add(before), retry: run.retry, top: run.top };
+    const { pressed, retry, top } = run;
+    return { pressed, read: new Set(run.read).add(before), retry, top };
   }
   return {
+    pressed: press !== undefined,
     read: new Set([before]),
     retry: press !== undefined && read.kind !== "top" && read.cursor.error,
     top: press === "top" || read.kind !== "gap",

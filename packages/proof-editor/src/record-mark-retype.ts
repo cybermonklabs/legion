@@ -4,8 +4,9 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { comment, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
 import type { RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { createAskMark } from "./dispatch-marks";
+import { createAskMark, markText } from "./dispatch-marks";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { oneRun, onSeveralCells, quoteOf, type TextRanges, textRanges } from "./selected-text";
 
 const MARK_TYPE_FOR_KIND: Record<SelectionBarActionKind, string> = {
   ask: "dispatchAsk",
@@ -16,7 +17,7 @@ export const RECORD_MARK_TYPES: ReadonlySet<string> = new Set(Object.values(MARK
 
 export interface RetypedMark {
   readonly markId: string;
-  readonly placement: RecordMarkPlacement | null;
+  readonly placement: RecordMarkPlacement | "apart" | null;
   readonly quote: string;
 }
 
@@ -41,26 +42,30 @@ export type RemarkOutcome = RetypedMark | RemarkRefusal;
 export function findRecordMark(
   doc: ProseMirrorNode,
   markId: string
-): { range: MarkRange; type: string } | null {
-  let from = -1;
-  let to = -1;
+): { ranges: TextRanges; type: string } | null {
+  const marked: MarkRange[] = [];
   let type = "";
   let sawText = false;
-  doc.descendants((node, pos) => {
-    if (!node.isInline) return true;
-    const held = node.marks.find(
-      (mark) => RECORD_MARK_TYPES.has(mark.type.name) && mark.attrs.id === markId
-    );
-    if (held === undefined) return true;
-    if (from === -1) {
-      from = pos;
-      type = held.type.name;
-    }
-    to = pos + node.nodeSize;
-    if (node.isText) sawText = true;
-    return true;
+  doc.descendants((block, blockPos) => {
+    if (!block.isTextblock) return true;
+    const index = marked.length;
+    block.descendants((node, offset) => {
+      const held = node.marks.find(
+        (mark) => RECORD_MARK_TYPES.has(mark.type.name) && mark.attrs.id === markId
+      );
+      if (held === undefined) return true;
+      const from = blockPos + 1 + offset;
+      const to = from + node.nodeSize;
+      if (index === marked.length) marked.push({ from, to });
+      else marked[index].to = to;
+      type ||= held.type.name;
+      if (node.isText) sawText = true;
+      return true;
+    });
+    return false;
   });
-  return from === -1 || !sawText ? null : { range: { from, to }, type };
+  const ranges = textRanges(marked);
+  return ranges === null || !sawText ? null : { ranges, type };
 }
 
 const recordMarkRemoval = new PluginKey("recordMarkRemoval");
@@ -86,16 +91,26 @@ export function removeRecordMark(view: EditorView, markId: string): boolean {
   return true;
 }
 
-function createRecordMark(
+export function createRecordMark(
   view: EditorView,
   kind: SelectionBarActionKind,
-  range: MarkRange,
+  ranges: TextRanges,
   quote: string,
   by: string
 ): string | null {
-  if (kind === "comment") return comment(view, quote, by, "", range).id;
-  if (kind === "suggest") return suggestReplace(view, quote, by, "", range)?.id ?? null;
-  return createAskMark(view, range, by)?.id ?? null;
+  if (kind === "ask") return createAskMark(view, ranges, by)?.id ?? null;
+  if (kind === "comment") {
+    if (ranges.length > 1) return markText(view, "proofComment", ranges, by)?.id ?? null;
+    return comment(view, quote, by, "", ranges[0]).id;
+  }
+  const run = oneRun(view.state.doc, ranges);
+  if (run === null) return null;
+  return suggestReplace(view, quote, by, "", run)?.id ?? null;
+}
+
+function markedQuote(doc: ProseMirrorNode, ranges: TextRanges): string {
+  const run = onSeveralCells(doc, ranges) ? null : oneRun(doc, ranges);
+  return quoteOf(doc, run === null ? ranges : [run]);
 }
 
 export function retypeMark(
@@ -106,10 +121,10 @@ export function retypeMark(
 ): RetypeOutcome {
   const held = findRecordMark(view.state.doc, markId);
   if (held === null) return { refused: "missing" };
-  const quote = view.state.doc.textBetween(held.range.from, held.range.to, "\n", "\n");
-  const placement = placementOf(view.state.doc, held.range, quote);
+  const quote = markedQuote(view.state.doc, held.ranges);
+  const placement = placementOf(view.state.doc, held.ranges, quote);
   if (held.type === MARK_TYPE_FOR_KIND[kind]) return { markId, placement, quote };
-  const created = createRecordMark(view, kind, held.range, quote, by);
+  const created = createRecordMark(view, kind, held.ranges, quote, by);
   if (created === null) return { refused: "unmarkable" };
   removeRecordMark(view, markId);
   return { markId: created, placement, quote };
@@ -234,15 +249,17 @@ export function blockWithId(
 
 export function placementOf(
   doc: ProseMirrorNode,
-  range: MarkRange,
+  ranges: TextRanges,
   quote: string
-): RecordMarkPlacement | null {
+): RecordMarkPlacement | "apart" | null {
+  if (onSeveralCells(doc, ranges)) return "apart";
   if (quote === "") return null;
-  const $start = doc.resolve(range.from);
+  const [{ from }] = ranges;
+  const $start = doc.resolve(from);
   if (!$start.parent.isTextblock) return null;
   const base = $start.start();
   const text = textOf($start.parent);
-  const offset = range.from - base;
+  const offset = from - base;
   if (text.slice(offset, offset + quote.length) !== quote) return null;
   const after = offset + quote.length;
   const blocks = [{ at: 0, base, length: text.length }];
@@ -254,14 +271,15 @@ export function placementOf(
   };
 }
 
-function remarkRange(
+export function resolveRecordMarkRange(
   state: EditorState,
   markId: string,
   quote: string,
-  placement: RecordMarkPlacement | null
-): MarkRange | RemarkRefusal {
+  placement: RecordMarkPlacement | "apart" | null
+): TextRanges | RemarkRefusal {
   const held = findRecordMark(state.doc, markId);
-  if (held !== null) return held.range;
+  if (held !== null) return held.ranges;
+  if (placement === "apart") return { refused: "unplaceable" };
   const surroundings: Surroundings =
     placement === null
       ? NO_SURROUNDINGS
@@ -281,15 +299,15 @@ function remarkRange(
       { at: 0, base: block.base, length: blockText.length },
     ]);
     if (readings.surrounded.length > 1) return { refused: "ambiguous" };
-    if (readings.surrounded.length === 1) return readings.surrounded[0];
+    if (readings.surrounded.length === 1) return [readings.surrounded[0]];
     if (readings.count === 1 && placement?.readings === 1 && readings.first !== undefined) {
-      return readings.first;
+      return [readings.first];
     }
     if (readings.count > 0) return { refused: "unsurrounded" };
   }
   const { blocks, text } = documentText(state.doc);
   const readings = readingsOf(text, quote, surroundings, blocks);
-  if (readings.surrounded.length === 1) return readings.surrounded[0];
+  if (readings.surrounded.length === 1) return [readings.surrounded[0]];
   if (readings.surrounded.length > 1 && placement !== null) return { refused: "ambiguous" };
   if (readings.surrounded.length > 1) return { refused: "unremembered" };
   return { refused: readings.count > 0 ? "unplaceable" : "gone" };
@@ -301,13 +319,13 @@ export function remarkRecordMark(
   kind: SelectionBarActionKind,
   by: string,
   quote: string,
-  placement: RecordMarkPlacement | null
+  placement: RecordMarkPlacement | "apart" | null
 ): RemarkOutcome {
-  const range = remarkRange(view.state, markId, quote, placement);
-  if ("refused" in range) return range;
-  const marked = view.state.doc.textBetween(range.from, range.to, "\n", "\n");
-  const placed = placementOf(view.state.doc, range, marked);
-  const created = createRecordMark(view, kind, range, marked, by);
+  const ranges = resolveRecordMarkRange(view.state, markId, quote, placement);
+  if ("refused" in ranges) return ranges;
+  const marked = markedQuote(view.state.doc, ranges);
+  const placed = placementOf(view.state.doc, ranges, marked);
+  const created = createRecordMark(view, kind, ranges, marked, by);
   if (created === null) return { refused: "unmarkable" };
   removeRecordMark(view, markId);
   return { markId: created, placement: placed, quote: marked };

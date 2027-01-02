@@ -1,11 +1,11 @@
+import type { CheckBlock } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
-import type { CheckBlock } from "../../../api/types";
-import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
+import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
@@ -78,7 +78,11 @@ export function useVerificationReads(issueKey: string): {
   reads: VerificationReads;
 } {
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
-  const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
+  const results = useQuery({
+    ...issueResultsQuery(issueKey),
+    ...EVENT_FRESH,
+    refetchOnMount: "always",
+  });
   const checks = useMemo(() => results.data?.checks ?? [], [results.data]);
   const documentId = checks.length === 0 ? undefined : results.data?.verification_artifact_id;
   const blocks = useQuery({ ...artifactBlocksQuery(documentId ?? ""), enabled: false });

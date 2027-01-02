@@ -38,7 +38,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	refreshCopy := !d.HasBranchStart(c.Role) && !d.NewsOnly && strings.HasPrefix(own, "Working copy: branch ") &&
 		(retro || (phaseEntry && d.Phase != ""))
 	var target *taskTextDelivery
-	if phaseEntry || refreshCopy {
+	if phaseEntry || retro {
 		target = &taskTextDelivery{claim: c.Token, role: cmp.Or(d.Role, c.Role), entry: entry,
 			phase: d.Phase, retro: retro, refreshCopy: refreshCopy}
 	}
@@ -75,6 +75,10 @@ func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store
 		if err != nil || plan == nil {
 			return err
 		}
+		if target != nil && target.retro {
+			rewritten, err = withCurrentRetroText(ctx, tx, records, stored, plan, planTask, *target, hasOwnerText, task)
+			return err
+		}
 		if hasOwnerText {
 			rewritten = workflow.SentTask(task, planTask, plan)
 		}
@@ -98,22 +102,34 @@ type taskTextDelivery struct {
 	refreshCopy bool
 }
 
-func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, stored *record.StoredPlan, taskID string, target taskTextDelivery, hasOwnerText bool, task string) (string, error) {
-	if target.retro {
-		generation := stored.Version.Generation
-		if taskID == "" {
-			taskID, _ = stored.MergingTask()
+func withCurrentRetroText(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, stored *record.StoredPlan, taskID string, target taskTextDelivery, hasOwnerText bool, task string) (string, error) {
+	retro, err := readTaskRetro(ctx, tx, records, record.TaskRetroKey{Issue: issue.Key, Generation: stored.Version.Generation, Task: taskID}, target.claim)
+	if err != nil || retro == nil || !retro.Open() || retro.Agent != target.claim || !record.TaskRetroHolds(*issue, stored, *retro) {
+		return task, err
+	}
+	taskID = cmp.Or(retro.Task, taskID)
+	if taskID == "" {
+		taskID, err = record.RetroTaskOf(ctx, tx, issue.Key, stored.Version.Generation)
+		if err != nil {
+			return "", err
 		}
-		if taskID == "" || !record.RetroTaskHolds(*issue, generation) {
-			return task, nil
-		}
-		retro, err := records.RunRetro(ctx, tx, issue.Key, generation)
-		if err != nil || retro == nil || !retro.AfterClose() || !retro.Open() || retro.Agent != target.claim {
-			return task, err
-		}
+	}
+	if taskID == "" {
+		taskID, _ = stored.MergingTask()
+	}
+	if taskID == "" {
+		return task, nil
+	}
+	if hasOwnerText {
+		task = workflow.SentTask(task, taskID, stored)
+	}
+	if target.refreshCopy {
 		return workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, record.TaskPlace{Kind: record.PlaceRetro}, nil, task)
 	}
+	return task, nil
+}
 
+func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, stored *record.StoredPlan, taskID string, target taskTextDelivery, hasOwnerText bool, task string) (string, error) {
 	active, ok := stored.TaskOf(taskID)
 	if !ok || !active.State.RunningOrHeld() {
 		return task, nil

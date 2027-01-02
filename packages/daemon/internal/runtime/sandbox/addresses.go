@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 )
 
 func addressesAnnotation(role claim.Role) string {
@@ -52,22 +53,18 @@ type recordedAddress struct {
 func (r *Runtime) environmentAddresses(role claim.Role, enrolled bool) []handedAddress {
 	addresses := slices.DeleteFunc(r.handedAddresses(enrolled), func(a handedAddress) bool { return a.name == connectFlag })
 	if role == claim.RoleController {
-		addresses = append(addresses,
-			handedAddress{slackChannelsVariable, r.slackChannelsValue()},
-			handedAddress{runtime.RoleProfileVariable, runtime.RebuiltRoleProfile})
+		addresses = append(addresses, handedAddress{runtime.RoleProfileVariable, runtime.RebuiltRoleProfile})
 	}
 	return addresses
-}
-
-func (r *Runtime) slackChannelsValue() string {
-	return strings.Join(r.controllerSlackChannels, ",")
 }
 
 func (r *Runtime) addressName(a handedAddress) string {
 	switch a.name {
 	case "ENVOY_NATS_URL":
 		return namedNATSURLs(r.natsURLs)
-	case slackChannelsVariable, runtime.RoleProfileVariable:
+	case "ENVOY_NATIVE_NATS_URL":
+		return namedNATSURLs(r.nativeNATSURLs)
+	case runtime.RoleProfileVariable:
 		if a.value == "" {
 			return "(none)"
 		}
@@ -223,6 +220,8 @@ func (r *Runtime) movedEnvironment(s *sandbox, pod *corev1.Pod, role claim.Role,
 		switch {
 		case i < 0 && a.name == runtime.RoleProfileVariable:
 			moved = append(moved, movedAddress{a.name, runtime.LegacyRoleProfile, r.addressName(a)})
+		case i < 0 && a.name == "ENVOY_NATIVE_NATS_URL" && a.value == "":
+			continue
 		case i < 0:
 			moved = append(moved, movedAddress{a.name, "(unrecorded)", r.addressName(a)})
 		case record.Addresses[i].SHA256 != addressDigest(a.value):
@@ -602,7 +601,7 @@ func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedA
 		for _, variant := range r.experimentVariants {
 			for _, file := range variant.ConfigFiles {
 				if held, want, moved := r.movedOverlay(seen, pod.Volumes, file); moved {
-					return movedAddress{where: armOverlaysField(variant) + " " + file, held: held, handed: want}, true
+					return movedAddress{where: rolestart.ArmOverlaysField(variant) + " " + file, held: held, handed: want}, true
 				}
 			}
 		}
@@ -610,7 +609,7 @@ func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedA
 	return movedAddress{}, false
 }
 
-const memoryOverlayField = "memory.config_files"
+const memoryOverlayField = rolestart.MemoryOverlaysField
 
 func carriesEnrollment(pod corev1.PodSpec, role claim.Role) bool {
 	token, key := false, false

@@ -1,11 +1,7 @@
-import {
-  type DispatchToolSpec,
-  dispatchToolSchema,
-  dispatchToolSpecs,
-  zodSchemaApi,
-} from "@legion/contracts";
-import { goBlankPattern } from "@legion/contracts/go-blank";
+import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
+import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import { ARCHITECT_COMMANDS } from "./dispatch-architect-command-list";
 import {
   type CommandFlagRow,
   renderCommandHelp,
@@ -25,13 +21,21 @@ import {
   envoyCredentialHelp,
 } from "./dispatch-envoy-credential-command";
 import { NotUtf8Error } from "./dispatch-file-text";
+import { LAUNCHER_COMMANDS } from "./dispatch-launcher-commands";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
+import {
+  type RetiredCommand,
+  retiredCommand,
+  retiredCommandCall,
+} from "./dispatch-retired-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 import { shellQuote } from "./shell-quote";
+import { realZodSchemaApi } from "./zod-schema-api";
 
 export type { CommandFlagRow } from "./dispatch-command-help";
+export { retiredCommand } from "./dispatch-retired-commands";
 
 export interface CommandOutsideTheSpecs {
   readonly name: string;
@@ -47,6 +51,8 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     sentence: ENVOY_CREDENTIAL_SENTENCE,
     help: envoyCredentialHelp,
   },
+  ...LAUNCHER_COMMANDS,
+  ...ARCHITECT_COMMANDS,
 ];
 
 const PREFIXED_FLAGS = [
@@ -58,14 +64,11 @@ const PREFIXED_FLAGS = [
     value: "<name>",
     names: "a role's name",
     text:
-      "A role the comment mentions, by its name alone, with no role: before it: sends " +
-      "role:<name> in mentions, in the order given among the --mention values. Dispatch " +
-      "delivers the comment to the session that holds the role, whichever session that is, " +
-      "retries a send that does not go through, and records every attempt on the comment. One " +
-      "role per flag, repeated; an empty name is refused before anything is sent. The result " +
-      "reports each attempt's recorded state, holder and kept copy. Its audience is a write-time " +
-      "snapshot, not a delivery receipt. Claims and routes can change before publication. " +
-      "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
+      "Pass one nonempty role name per flag, without role:. Mix with --mention to set the order. " +
+      "Dispatch can retry temporary delivery failures. Read the result for the recorded attempts and role holder. " +
+      "An attempt marked kept was queued by Envoy. The audience shows who matches when Dispatch answers, including on replay. " +
+      "Treat it as a snapshot, not a receipt. An unknown audience does not mean nobody. " +
+      "Older servers omit the audience.",
   },
   {
     tool: "dispatch_comment",
@@ -100,6 +103,7 @@ export type ParsedCommand =
       readonly dryRun: boolean;
     }
   | { readonly kind: "help"; readonly tool?: string }
+  | { readonly kind: "retired"; readonly command: RetiredCommand }
   | {
       readonly kind: "refused";
       readonly tool?: string;
@@ -120,8 +124,7 @@ const STDIN_PATHS: ReadonlySet<string> = new Set([
   "/dev/fd/0",
   "/proc/self/fd/0",
 ]);
-const FILE_BYTES_RULE =
-  "Bytes that are not UTF-8 are refused in Dispatch's own words, and nothing is sent.";
+const FILE_BYTES_RULE = "Use UTF-8. Invalid UTF-8 prevents the Dispatch request.";
 const OPTION_SEPARATOR = ": ";
 
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
@@ -156,14 +159,46 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     introduction:
       "list prints each setting and scope; without --project, project values are omitted.",
   },
+  dispatch_milestone: {
+    fields: ["action"],
+    literalFlags: [],
+    usage: [
+      "Usage: dispatch milestone list --issue KEY",
+      "       dispatch milestone set --issue KEY --id ID [--name NAME] [--order N] [--task TASK ... | --clear-tasks]",
+      "       dispatch milestone done --issue KEY --id ID",
+      "       dispatch milestone reopen --issue KEY --id ID",
+      "       dispatch milestone due --issue KEY --id ID --due-date DAY",
+      "       dispatch milestone remove --issue KEY --id ID",
+    ],
+    refusal: "Choose list, set, done, reopen, due or remove.",
+    introduction: "List, write or remove the milestones of an issue.",
+  },
 };
 
-const toolsByCommand = new Map(
-  dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name])
-);
+const USAGES: Readonly<Record<string, readonly string[]>> = {
+  dispatch_doc_read: [
+    "Usage: dispatch doc-read <reference> [flags]",
+    "       dispatch doc-read --ref <reference> [flags]",
+  ],
+  dispatch_read: [
+    "Usage: dispatch read <issue key or reference> [flags]",
+    "       dispatch read --issue <key> [flags]",
+    "       dispatch read --ref <reference> [flags]",
+  ],
+  dispatch_search: [
+    "Usage: dispatch search <words> [flags]",
+    "       dispatch search --query <text> [flags]",
+  ],
+};
+
+let toolsByCommand: ReadonlyMap<string, string> | undefined;
+function commandTools(): ReadonlyMap<string, string> {
+  toolsByCommand ??= new Map(dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name]));
+  return toolsByCommand;
+}
 
 export function toolForCommand(command: string): string | undefined {
-  return toolsByCommand.get(command);
+  return commandTools().get(command);
 }
 
 export interface CommandAt {
@@ -215,19 +250,28 @@ function surfaceFor(tool: string): CommandSurface {
   if (spec === undefined) throw new Error(`Unknown Dispatch tool: ${tool}`);
   const fields = fieldKinds(spec);
   const positional = POSITIONAL_SURFACES[tool];
+  const usage = USAGES[tool];
   const surface: CommandSurface = {
     spec,
     command: commandName(spec.name),
     fields,
     flags: flagTable(spec, fields, positional),
     ...(positional === undefined ? {} : { positional }),
+    ...(usage === undefined ? {} : { usage }),
   };
   surfaces.set(tool, surface);
   return surface;
 }
 
+function fileTwin(flags: ReadonlyMap<string, FlagEntry>, field: string): string | undefined {
+  for (const [flag, entry] of flags) {
+    if (entry.field === field && entry.action === "file") return flag;
+  }
+  return undefined;
+}
+
 function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {
-  const schema = z.toJSONSchema(dispatchToolSchema(spec, zodSchemaApi(z))) as JsonSchemaNode;
+  const schema = z.toJSONSchema(dispatchToolSchema(spec, realZodSchemaApi)) as JsonSchemaNode;
   const required = new Set(schema.required ?? []);
   const fields = new Map<string, FieldInfo>();
   for (const [field, node] of Object.entries(schema.properties ?? {})) {
@@ -339,6 +383,7 @@ function shapeLines(node: JsonSchemaNode, indent: string): string[] {
 }
 
 function singular(field: string): string {
+  if (field === "serves") return field;
   return field.endsWith("s") ? field.slice(0, -1) : field;
 }
 
@@ -350,7 +395,7 @@ function placeholder(info: FieldInfo): string {
 }
 
 export const DRY_RUN_HELP =
-  "Checks the arguments as the call would, then prints them as JSON and sends nothing.";
+  "Check the arguments and print them as JSON without sending the request.";
 
 function flagTable(
   spec: DispatchToolSpec,
@@ -376,27 +421,28 @@ function flagTable(
           field,
           action: "file",
           value: "<path>",
-          text: `--${name} read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
+          text: `Read --${name} from a file. Use - for stdin. ${FILE_BYTES_RULE}`,
         });
     } else if (kind === "number") {
       add(`--${name}`, { field, action: "set", value: "<n>", text: about });
     } else if (kind === "boolean") {
       add(`--${name}`, { field, action: "true", text: about });
-      add(`--no-${name}`, { field, action: "false", text: `Sends ${field} as false.` });
+      add(`--no-${name}`, { field, action: "false", text: `Send false for --${name}.` });
     } else if (kind === "options") {
       add(`--${singular(name)}`, {
         field,
         action: "append",
         value: '"<label>: <description>"',
-        text: `${about} One option per flag, repeated; split at the first ": " (without one, the whole value is the label). A label that holds ": " goes in --${name}-json.`.trim(),
+        text: `${about} Repeat the flag for each option. The first ": " separates the label from the description. Omit it for a label alone. Use --${name}-json if a label contains ": ".`.trim(),
       });
       add(`--${name}-json`, {
         field,
         action: "json",
         value: "<json>",
-        text: [`Every option as a JSON list, in place of --${singular(name)}.`, ...info.shape].join(
-          "\n"
-        ),
+        text: [
+          `Pass all options as a JSON list instead of --${singular(name)}.`,
+          ...info.shape,
+        ].join("\n"),
       });
     } else if (kind === "json") {
       add(`--${name}-json`, {
@@ -409,15 +455,15 @@ function flagTable(
         field,
         action: "json-file",
         value: "<path>",
-        text: `--${name}-json read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
+        text: `Read --${name}-json from a file. Use - for stdin. ${FILE_BYTES_RULE}`,
       });
     } else {
-      const none = kind.array === "number-or-null" ? " none is null." : "";
+      const none = kind.array === "number-or-null" ? " Use none or null for a null item." : "";
       add(`--${singular(name)}`, {
         field,
         action: "append",
         value: placeholder(info),
-        text: `${about} One item per flag, repeated.${none}`.trim(),
+        text: `${about} Repeat the flag for each item.${none}`.trim(),
       });
       for (const prefixed of PREFIXED_FLAGS) {
         if (prefixed.tool !== spec.name || prefixed.field !== field) continue;
@@ -435,10 +481,14 @@ function flagTable(
     }
     if (info.clears !== undefined) {
       const sent = info.clears === "null" ? "null" : "an empty list";
-      add(`--clear-${name}`, { field, action: "clear", text: `Sends ${field} as ${sent}.` });
+      add(`--clear-${name}`, {
+        field,
+        action: "clear",
+        text: `Clear the value by sending ${sent}.`,
+      });
     }
   }
-  add("--help", { action: "help", text: "Prints this help." });
+  add("--help", { action: "help", text: "" });
   add("--dry-run", {
     action: "dry-run",
     text: spec.dryRunHelp ?? DRY_RUN_HELP,
@@ -483,16 +533,32 @@ const RETIRED_FLAGS: readonly {
   },
 ];
 
+const DASH_OR_SHORT_FLAG = /^-[a-z]?$/i;
+
+function leadingSearchWords(tool: string, given: readonly string[]): readonly string[] {
+  if (tool !== "dispatch_search") return [];
+  const { flags } = surfaceFor(tool);
+  const end = given.findIndex(
+    (token) =>
+      token.startsWith("--") ||
+      DASH_OR_SHORT_FLAG.test(token) ||
+      flags.has(`-${token.split("=", 1)[0]}`)
+  );
+  return end === -1 ? given : given.slice(0, end);
+}
+
 export function parseCommand(
   argv: readonly string[],
   io: { readText(path: string): string }
 ): ParsedCommand {
   const [command] = argv;
   if (command === undefined || command === "--help") return { kind: "help" };
+  const retired = retiredCommand(command);
+  if (retired !== undefined) return { kind: "retired", command: retired };
   const named = commandAt(argv);
   if (named === undefined) {
     const commands = [
-      ...toolsByCommand.keys(),
+      ...commandTools().keys(),
       ...COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name),
     ].join(", ");
     return {
@@ -501,7 +567,10 @@ export function parseCommand(
     };
   }
   const { tool } = named;
-  const given = argv.slice(named.words);
+  const typed = argv.slice(named.words);
+  const words = leadingSearchWords(tool, typed);
+  const given =
+    words.length === 0 ? typed : [`--query=${words.join(" ")}`, ...typed.slice(words.length)];
   const surface = surfaceFor(tool);
   let positionalIndex = 0;
   let sawFlag = false;
@@ -514,7 +583,7 @@ export function parseCommand(
     if (!positionalRefused) problems.push(reason);
     positionalRefused = true;
   };
-  const bareDashes = new Set<string>();
+  const stdinLiterals = new Set<string>();
   let help = false;
   let dryRun = false;
   let stdinReader: string | undefined;
@@ -554,8 +623,10 @@ export function parseCommand(
       setBy.set(field, flag);
       return true;
     }
+    const first =
+      words.length > 0 && earlier === "--query" ? "the words before the first flag" : earlier;
     problems.push(
-      earlier === flag ? `${flag} is given twice` : `${earlier} and ${flag} both set ${field}`
+      first === flag ? `${flag} is given twice` : `${first} and ${flag} both set ${field}`
     );
     return false;
   };
@@ -581,12 +652,13 @@ export function parseCommand(
   for (let index = 0; index < given.length; index++) {
     const token = given[index] as string;
     if (!token.startsWith("--")) {
-      if (surface.positional !== undefined) {
-        const field = surface.positional.fields[positionalIndex];
-        if (sawFlag || field === undefined) {
-          refusePositional(surface.positional.refusal);
+      const positional = surface.positional;
+      const field = positional?.fields[positionalIndex];
+      if (positional !== undefined && field !== undefined) {
+        if (sawFlag) {
+          refusePositional(positional.refusal);
         } else if (token === "-") {
-          bareDashes.add(`<${field}>`);
+          stdinLiterals.add(`<${field}>`);
           problems.push(literalDashRefusal(`<${field}>`));
         } else {
           args[field] = token;
@@ -595,23 +667,37 @@ export function parseCommand(
         }
         continue;
       }
-      if (ISSUE_KEY.test(token) && surface.flags.has("--issue")) {
-        if (index === 0) {
-          // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          if (claim("issue", `the issue key ${token}`, false)) args["issue"] = token;
+      const bare = BARE_FIRST_ARGUMENTS.find(
+        ({ field, shape, tools }) =>
+          shape.test(token) && surface.flags.has(`--${field}`) && (tools?.includes(tool) ?? true)
+      );
+      if (bare !== undefined) {
+        const { field, noun } = bare;
+        const flag = `--${field}`;
+        if (index === (positional?.fields.length ?? 0)) {
+          if (claim(field, `the ${noun} ${shellQuote(token)}`, false)) args[field] = token;
         } else {
-          const earlier = setBy.get("issue");
-          // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          const current = shellQuote(String(args["issue"]));
-          let reason = `a bare issue key is the --issue only as the first argument; otherwise write --issue ${shellQuote(token)}`;
-          if (earlier === "--issue") reason = `--issue is already ${current}`;
+          const earlier = setBy.get(field);
+          const current = shellQuote(String(args[field]));
+          let reason = `a bare ${noun} is the ${flag} only as the first argument; otherwise write ${flag} ${shellQuote(token)}`;
+          if (earlier === flag) reason = `${flag} is already ${current}`;
           else if (earlier?.startsWith("--"))
-            reason = `${earlier} already set --issue to ${current}`;
+            reason = `${earlier} already set ${flag} to ${current}`;
           problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
         }
         continue;
       }
-      problems.push(`unexpected argument ${shellQuote(token)}: every value follows its flag`);
+      if (positional !== undefined) {
+        const word = token.replaceAll("'", "'\\''");
+        problems.push(`unexpected argument '${word}': put a value with spaces in quotes`);
+        continue;
+      }
+      const flagged = `-${token.split("=", 1)[0]}`;
+      const reason =
+        words.length > 0 && index === 1 && surface.flags.has(flagged)
+          ? `write ${flagged} for the flag, or --query ${shellQuote([...words, token].join(" "))} to exclude the word`
+          : "every value follows its flag";
+      problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
       continue;
     }
     if (surface.positional !== undefined && positionalIndex === 0 && token !== "--help")
@@ -664,13 +750,21 @@ export function parseCommand(
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
         if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
-        if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
-          bareDashes.add(flag);
+        if (info.kind === "string" && value === STDIN && !isLocalFile && !stdinLiterals.has(flag)) {
+          stdinLiterals.add(flag);
           problems.push(
             surface.positional?.literalFlags.includes(field)
               ? literalDashRefusal(flag)
               : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
           );
+        } else if (STDIN_PATHS.has(value) && !isLocalFile && !stdinLiterals.has(flag)) {
+          const twin = fileTwin(surface.flags, field);
+          if (twin !== undefined) {
+            stdinLiterals.add(flag);
+            problems.push(
+              `${flag} ${value} sends the text "${value}", not what stdin holds. ${twin} - reads ${flag} from stdin.`
+            );
+          }
         }
         break;
       }
@@ -737,7 +831,7 @@ export function parseCommand(
   }
   if (help) return { kind: "help", tool };
   if (problems.length > 0) {
-    return problems.length === bareDashes.size
+    return problems.length === stdinLiterals.size
       ? { kind: "refused", tool, problems, aboutAFlag: false }
       : { kind: "refused", tool, problems };
   }
@@ -768,7 +862,20 @@ function appendedItem(
   return parsed === undefined ? undefined : { value: parsed };
 }
 
-const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+const BARE_FIRST_ARGUMENTS: readonly {
+  readonly field: string;
+  readonly noun: string;
+  readonly shape: RegExp;
+  readonly tools?: readonly string[];
+}[] = [
+  { field: "issue", noun: "issue key", shape: /^[A-Z][A-Z0-9]*-\d+$/ },
+  {
+    field: "ref",
+    noun: "reference",
+    shape: /^(?:dispatch|https?):\/\//i,
+    tools: ["dispatch_read", "dispatch_doc_read"],
+  },
+];
 
 const IDENTIFIER_FIELDS: readonly {
   readonly field: string;
@@ -854,6 +961,34 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
     }
   }
   return words.join(" ");
+}
+
+type RetiredCommandCaller =
+  | { readonly sessionId: string | undefined }
+  | { readonly problem: string };
+
+function namedSession(caller: RetiredCommandCaller): string | undefined {
+  if ("problem" in caller || caller.sessionId === undefined) return undefined;
+  return goTrimSpace(caller.sessionId) === "" ? undefined : caller.sessionId;
+}
+
+function sessionFirst(command: RetiredCommand, caller: RetiredCommandCaller): string {
+  const again = `run \`dispatch ${command.name}\` again`;
+  if ("problem" in caller) {
+    const sentence = caller.problem.replace(/^dispatch: /, "").replace(/\.?$/, ".");
+    return `\`dispatch api\` is refused here too: ${sentence} Set that right first, and ${again}. `;
+  }
+  if (namedSession(caller) !== undefined || command.method === undefined) return "";
+  return `If you call with a token and not with your own sign-in, first set DISPATCH_SESSION_ID to the id of your session and ${again}: the call then names that session. `;
+}
+
+export function retiredCommandRefusal(
+  command: RetiredCommand,
+  caller: RetiredCommandCaller
+): string {
+  const call = commandLine("dispatch_api", retiredCommandCall(command, namedSession(caller)));
+  const rule = command.rule === undefined ? "" : `${command.rule} `;
+  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

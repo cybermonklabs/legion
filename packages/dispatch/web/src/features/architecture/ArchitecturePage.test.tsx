@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { Chip } from "@legion/design/ui";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -9,13 +10,18 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
+import { pressArms } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { issueSummary } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRequests } from "../../__tests__/network";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -31,7 +37,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ArchitecturePage } from "./ArchitecturePage";
 
 beforeAll(async () => {
@@ -228,9 +234,15 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
     expect(source).toHaveTextContent("legion/legion/main");
     expect(source).toHaveTextContent("at 3be61df5");
     expect(source).toHaveTextContent("checked 2 minutes ago");
-    expect(screen.getByTestId("architecture-scope").textContent).toBe(
-      "3/8 issues done·1 component with no tracked work·1 unassigned·2 not architectural"
-    );
+    expect(
+      [...screen.getByTestId("architecture-scope").children].map((part) => part.textContent)
+    ).toEqual([
+      "3/8 issues done",
+      "·",
+      "1 component with no tracked work",
+      "1 unassigned",
+      "2 not architectural",
+    ]);
     const rows = within(screen.getByRole("list", { name: "Components" })).getAllByRole("article");
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "Legion, 1/3 issues done",
@@ -245,6 +257,32 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
     expect(docs.querySelector("[data-tone]")?.getAttribute("data-tone")).toBe("done");
     expect(docs.querySelector('[data-testid="progress-fill"]')).toBeNull();
     expect(legion.classList.contains("border-dashed")).toBe(false);
+  } finally {
+    pane.restore();
+  }
+});
+
+test("the scope line's counts are the package's chips, with no dot between them, and a press marks one chosen", async () => {
+  const user = userEvent.setup();
+  const probe = render(<Chip label="Probe" selected={false} size="page" smallOnPhone />);
+  const resting = probe.getByRole("button").className;
+  probe.unmount();
+  const pane = renderPane(fixture());
+  try {
+    const scope = await screen.findByTestId("architecture-scope");
+    const counts = within(scope).getAllByRole("button");
+    expect(counts.map((count) => [count.textContent, count.className])).toEqual([
+      ["1 component with no tracked work", resting],
+      ["1 unassigned", resting],
+      ["2 not architectural", resting],
+    ]);
+    expect([...scope.children].filter((part) => part.textContent === "·")).toHaveLength(1);
+    await user.click(within(scope).getByRole("button", { name: "1 unassigned" }));
+    expect(counts.map((count) => count.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "true",
+      "false",
+    ]);
   } finally {
     pane.restore();
   }
@@ -380,7 +418,13 @@ test("the details list open work first by status then activity, fold the done is
     expect(within(screen.getByTestId("work-CORE-3")).getByText("inherited")).toBeTruthy();
     expect(within(screen.getByTestId("work-CORE-2")).getByText("In progress")).toBeTruthy();
     expect(screen.queryByTestId("work-CORE-1")).not.toBeInTheDocument();
-    await user.click(within(details).getByRole("button", { name: "Show 1 done" }));
+    const showDone = within(details).getByRole("button", { name: "Show 1 done" });
+    expect(showDone).toHaveAttribute("aria-expanded", "false");
+    expect(showDone).toHaveAttribute("data-design-dense", "");
+    expect(showDone.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+    await user.click(showDone);
+    const hideDone = within(details).getByRole("button", { name: "Hide 1 done" });
+    expect(hideDone).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("work-CORE-1")).toBeTruthy();
     expect(within(details).getByRole("link", { name: "CORE-1 · Title of CORE-1" })).toHaveAttribute(
       "href",
@@ -405,6 +449,54 @@ test("the details list open work first by status then activity, fold the done is
   }
 });
 
+test("a component note replaces a standalone issue query and keeps an inline query literal", async () => {
+  const standalone = "dispatch://issues?label=triage";
+  const sentence = "See dispatch://issues?label=example in the examples.";
+  const prose = `The **SPA**.\n\n${standalone}\n\n${sentence}`;
+  answerRequests(
+    http.get("/api/v1/me/state", () => Response.json({})),
+    http.get("/api/v2/issues", ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const items =
+        params.get("label") === "triage" ? [{ ...issueSummary, labels: ["triage"] }] : [];
+      return Response.json({
+        items,
+        limit: Number(params.get("limit")),
+        offset: Number(params.get("offset")),
+        total: items.length,
+      });
+    })
+  );
+  const tree = fixture({
+    components: [component({ id: "web", prose, prose_tree: displayTree(prose) })],
+  });
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.dataset.testid === "list1-scroll" ? 600 : (height?.get?.call(this) ?? 0);
+    },
+  });
+  const pane = renderPane(tree, "?component=web");
+  try {
+    const details = await screen.findByTestId("component-details");
+    const body = within(details);
+    const table = await body.findByRole("table");
+    const link = await within(table).findByRole("link", {
+      name: `${issueSummary.key} ${issueSummary.title}`,
+    });
+    expect(link).toBeVisible();
+    expect(link.closest("[data-issue-row]")).toHaveAttribute("data-issue-row", issueSummary.key);
+    expect(details).toHaveTextContent(sentence);
+    expect(details).not.toHaveTextContent(standalone);
+    expect(body.getAllByRole("table")).toHaveLength(1);
+  } finally {
+    pane.restore();
+    if (height === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    else Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
+  }
+});
+
 function dependencyFixture(): ArchitectureTree {
   const part = (id: string, title: string, overrides: Partial<ArchitectureComponentRead> = {}) =>
     component({ id, parent: "app", title, ...overrides });
@@ -426,17 +518,16 @@ function dependencyFixture(): ArchitectureTree {
   });
 }
 
-function expectDependencyLinks(list: HTMLElement): void {
-  for (const [name, id] of [
-    ["Contracts", "contracts"],
-    ["Docs", "docs"],
-    ["Server", "server"],
-  ]) {
-    expect(within(list).getByRole("link", { name })).toHaveAttribute(
-      "href",
-      `/projects/CORE/architecture?component=${id}`
-    );
-  }
+function expectDependencyLinks(diagram: HTMLElement): void {
+  expect(
+    within(diagram)
+      .getAllByRole("link")
+      .map((link) => [link.textContent, link.getAttribute("href")])
+  ).toEqual([
+    ["Contracts", "/projects/CORE/architecture?component=contracts"],
+    ["Docs", "/projects/CORE/architecture?component=docs"],
+    ["Server", "/projects/CORE/architecture?component=server"],
+  ]);
 }
 
 test("a component's details show each dependency with its kind, build or runtime, each a link to its component", async () => {
@@ -444,13 +535,19 @@ test("a component's details show each dependency with its kind, build or runtime
   const pane = renderPane(tree, "?component=web");
   try {
     const details = await screen.findByTestId("component-details");
-    const dependsOn = within(details).getByRole("list", { name: "Web depends on" });
-    expect(
-      within(dependsOn)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent)
-    ).toEqual(["Contracts build", "Docs", "Server runtime"]);
-    expectDependencyLinks(dependsOn);
+    const diagram = within(details).getByRole("figure", { name: "Web depends on" });
+    expect(within(diagram).getByRole("link", { name: "Contracts" })).toHaveAccessibleDescription(
+      "build"
+    );
+    expect(within(diagram).getByRole("link", { name: "Docs" })).toHaveAccessibleDescription(
+      "Kind unspecified"
+    );
+    expect(within(diagram).getByRole("link", { name: "Server" })).toHaveAccessibleDescription(
+      "runtime"
+    );
+    expect(within(diagram).getByText("build", { exact: true })).toBeVisible();
+    expect(within(diagram).getByText("runtime", { exact: true })).toBeVisible();
+    expectDependencyLinks(within(diagram).getByRole("list", { name: "Web depends on" }));
   } finally {
     pane.restore();
   }
@@ -465,13 +562,13 @@ test("an answer with no dependencies, from a Dispatch before the kinds, still li
   const pane = renderPane(before, "?component=web");
   try {
     const details = await screen.findByTestId("component-details");
-    const dependsOn = within(details).getByRole("list", { name: "Web depends on" });
-    expect(
-      within(dependsOn)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent)
-    ).toEqual(["Contracts", "Docs", "Server"]);
-    expectDependencyLinks(dependsOn);
+    const diagram = within(details).getByRole("figure", { name: "Web depends on" });
+    const dependencies = within(diagram).getByRole("list", { name: "Web depends on" });
+    expectDependencyLinks(dependencies);
+    for (const link of within(dependencies).getAllByRole("link")) {
+      expect(link).toHaveAccessibleDescription("Kind unspecified");
+    }
+    expect(within(dependencies).getAllByText("Kind unspecified")).toHaveLength(3);
   } finally {
     pane.restore();
   }
@@ -528,7 +625,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
     } as never);
     await screen.findByTestId("work-CORE-2");
     const chevron = screen.getByRole("button", { name: "Expand children of CORE-2" });
-    expect(chevron.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-right");
+    expect(chevron.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("triangle-right");
     await user.click(chevron);
     const children = await screen.findByRole("list", { name: "Children of CORE-2" });
     expect(
@@ -536,9 +633,10 @@ test("a work row's chevron expands the issue's children in place, dimming those 
         .getByRole("button", { name: "Collapse children of CORE-2" })
         .querySelector("[data-icon]")
         ?.getAttribute("data-icon")
-    ).toBe("chevron-down");
+    ).toBe("triangle-down");
     expect(pane.getIssue).toHaveBeenCalledWith("CORE-2", {
       artifacts: "documents",
+      referenced_by_count: "none",
       versions: "latest",
     });
     const placements = within(children)
@@ -673,6 +771,41 @@ test("Refresh whose tree read fails hands the focus to the error's Retry", async
     read.resolve(fixture());
     stopFixup();
     pane.restore();
+  }
+});
+
+test("Refresh hands the focus to the error's Retry when an earlier read of the tree was paused at its landing", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "", {
+    inMain: true,
+    queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+  });
+  const read = Promise.withResolvers<ArchitectureTree>();
+  pane.syncArchitectureSource.mockResolvedValue(undefined as never);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const refresh = await screen.findByRole("button", { name: "Refresh legion/legion" });
+    act(() => refresh.focus());
+    await pauseRead(pane.queryClient, ["architecture", "CORE"]);
+    pane.getArchitecture.mockResolvedValueOnce(fixture()).mockReturnValue(read.promise);
+    await user.keyboard("{Enter}");
+    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(refresh).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(pane.getArchitecture).toHaveBeenCalledTimes(3));
+    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    await waitFor(() => expect(refresh).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Retry" }));
+  } finally {
+    resumeReads();
+    read.resolve(fixture());
+    stopFixup();
+    pane.restore();
+    pane.queryClient.clear();
   }
 });
 
@@ -845,6 +978,35 @@ test("the header has one line per source, each with its own commit, check time a
   }
 });
 
+test("while one source refreshes, the other source's Refresh is held: it takes the focus, and a press of it asks for nothing", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(twoSources({}));
+  const answer = Promise.withResolvers<never>();
+  pane.syncArchitectureSource.mockReturnValue(answer.promise);
+  try {
+    await user.click(await screen.findByRole("button", { name: "Refresh acme/infra" }));
+    await screen.findByRole("button", { name: "Refreshing acme/infra…" });
+    const other = screen.getByRole("button", { name: "Refresh legion/legion" });
+    expect(heldNotDisabled(other as HTMLButtonElement, "Refresh legion/legion")).toBe(true);
+    expect(other).not.toHaveAttribute("aria-busy");
+    expect(other).toHaveAccessibleDescription("Another source is refreshing.");
+    expect(screen.getByRole("button", { name: "Refreshing acme/infra…" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+
+    act(() => other.focus());
+    await user.keyboard("{Enter}");
+    await user.click(other);
+    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    expect(other).toHaveFocus();
+    expect(other).toHaveTextContent("Refresh");
+  } finally {
+    await act(async () => answer.reject(new ApiError(409, { error: "Refresh refused" })));
+    pane.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a failed source hatches only its own rows and names its error and commit on its line; the healthy source's rows stay plain", async () => {
   const pane = renderPane(
@@ -992,6 +1154,7 @@ const ATTACHMENT_PRESSES = [
 
 async function attachmentWriteHandsOn(
   [label, view, list, key, controlName]: (typeof ATTACHMENT_PRESSES)[number],
+  by: "Enter" | "the mouse",
   ending: "lands" | "may have been made"
 ) {
   const user = userEvent.setup();
@@ -1026,11 +1189,20 @@ async function attachmentWriteHandsOn(
     }
     const pressed = row.getByRole("button", { name: controlName });
     act(() => pressed.focus());
-    await user.keyboard("{Enter}");
+    const armed = await pressArms(() =>
+      by === "Enter" ? user.keyboard("{Enter}") : user.click(pressed)
+    );
     if (label === "Attach to…" || label === "Re-attach to…") {
       const search = await screen.findByRole("combobox", { name: "Search components" });
-      await user.type(search, "dispatch server");
-      await user.keyboard("{ArrowDown}{Enter}{Escape}");
+      if (by === "Enter") {
+        await user.type(search, "dispatch server");
+        await user.keyboard("{ArrowDown}{Enter}{Escape}");
+      } else {
+        await user.click(screen.getByRole("option", { name: "server · Dispatch server" }));
+        await user.keyboard("{Escape}");
+      }
+    } else {
+      expect(armed, `the press of ${label} does not arm the hand-off of the focus`).toBe(true);
     }
     await waitFor(() => expect(pane.patchIssue).toHaveBeenCalledTimes(1));
     expect(document.activeElement === pressed, `Focus was ${document.activeElement?.tagName}`).toBe(
@@ -1063,11 +1235,61 @@ async function attachmentWriteHandsOn(
 }
 
 for (const press of ATTACHMENT_PRESSES) {
-  test(`${press[0]} hands the focus on at its press`, () => attachmentWriteHandsOn(press, "lands"));
+  test(`${press[0]}, pressed with Enter, hands the focus on at its press`, () =>
+    attachmentWriteHandsOn(press, "Enter", "lands"));
 
-  test(`${press[0]} that may have been made hands the focus on once the tree read again takes its row`, () =>
-    attachmentWriteHandsOn(press, "may have been made"));
+  test(`${press[0]}, pressed with the mouse and perhaps made, hands the focus on once the tree read again takes its row`, () =>
+    attachmentWriteHandsOn(press, "the mouse", "may have been made"));
 }
+
+test("while a reason is saved, Save reason and Not architectural… are held: a press of either sends nothing more and leaves the form open", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?view=unassigned");
+  const answer = Promise.withResolvers<never>();
+  pane.patchIssue.mockReturnValue(answer.promise);
+  try {
+    const list = within(await screen.findByTestId("unassigned-list"));
+    const disclosure = list.getByRole("button", { name: "Not architectural…" });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await user.click(disclosure);
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    const reason = list.getByRole("textbox", { name: "Why CORE-7 is not architectural" });
+    await user.type(reason, "Not code");
+    await pressHeld(user, list.getByRole("button", { name: "Save reason" }), {
+      name: "Save reason",
+      sent: () => pane.patchIssue.mock.calls.length,
+    });
+
+    expect(heldNotDisabled(disclosure as HTMLButtonElement, "Not architectural…")).toBe(true);
+    act(() => disclosure.focus());
+    await user.keyboard("{Enter}");
+    await user.click(disclosure);
+    expect(disclosure).toHaveFocus();
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(reason).toBeInTheDocument();
+    expect(pane.patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => answer.reject(new ApiError(409, { error: "refused" })));
+    pane.restore();
+  }
+});
+
+test("while Reconsider's write is out, Reconsider is held and a second press sends nothing more", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?view=none");
+  const answer = Promise.withResolvers<never>();
+  pane.patchIssue.mockReturnValue(answer.promise);
+  try {
+    const list = within(await screen.findByTestId("not-architectural-list"));
+    await pressHeld(user, list.getByRole("button", { name: "Reconsider" }), {
+      name: "Reconsider",
+      sent: () => pane.patchIssue.mock.calls.length,
+    });
+  } finally {
+    await act(async () => answer.reject(new ApiError(409, { error: "refused" })));
+    pane.restore();
+  }
+});
 
 test("a write that settles after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();

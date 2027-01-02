@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  While a project is private, the merge bot's pages give no issue key, check, test or cancelled job name of its pull requests to a person who does not see the project, also where the merge bot had not read the pull request's rank.
+  A pull request is the project's where one of its issues holds or links it or stands in its title or branch, and what belongs to a whole batch goes when the batch holds one.
+  The number, the head and the reason stay, and the words of a refusal become a fixed sentence.
+time: 2026-12-31T02:55:00Z
+custom:
+  Issue: INFRA-10020

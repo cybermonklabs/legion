@@ -47,7 +47,7 @@ const VIEWS: &str = "incremental views 3";
 const KEEPS: &str = "incremental keeps 1";
 const DIFFERS: &str = "incremental differs 3";
 const LAYERS: &str = "incremental layers 7";
-const STAMPS: &str = "incremental stamps 4";
+const STAMPS: &str = "incremental stamps 5";
 const SOUND: &str = "incremental sound 1";
 const LEFT: &str = "incremental left 1";
 
@@ -1434,9 +1434,10 @@ pub fn read_left(bytes: &[u8]) -> Result<HashMap<String, Vec<Had>>> {
     read().ok_or_else(|| Error::new("it is not written as this version says"))
 }
 
-/// These stamps as a file.
-pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
+/// These stamps as a file of this user ([`crate::world::user`]).
+pub fn write_stamps(stamps: &Stamps, user: &str) -> Vec<u8> {
     let mut to = Writer::default();
+    to.text(user);
     to.text(&stamps.whose);
     to.count(stamps.files.len());
     // They come in no order: a reader puts them into a map again, and to sort many paths takes longer than all the rest.
@@ -1470,10 +1471,15 @@ fn write_numbers(to: &mut Writer, stamp: &Stamp) {
 }
 
 /// Reads a file of stamps. Only this version is read: two older layouts had one name, so a file of any older version is
-/// refused, and the store takes it as none (each file is read once more).
-pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
+/// refused, and the store takes it as none (each file is read once more). So it does with what another user found: a digest says
+/// that somebody could read the file, its stamp is the same for each user, and this one may not be let to read it.
+pub fn read_stamps(bytes: &[u8], user: &str) -> Result<Stamps> {
     let mut from = Reader::open(STAMPS, None, bytes)?;
-    let whose = from.string();
+    let of = from.string();
+    if of.as_ref().is_some_and(|of| of.is_empty() || of != user) {
+        return Ok(Stamps::default());
+    }
+    let whose = of.and_then(|_| from.string());
     let files = from.all(|from| {
         let (path, stamp) = read_stamp(from)?;
         let (content, may, links) = (from.maybe(Reader::string)?, from.byte()?, from.number()?);
@@ -1609,11 +1615,16 @@ mod tests {
             ("incremental stamps 2", false, false),
             ("incremental stamps 3", true, false),
             ("incremental stamps 3", false, true),
+            ("incremental stamps 4", true, true),
         ];
         for (version, with_once, with_links) in older {
             let bytes = write_older(&stamps, version, with_once, with_links);
-            assert!(read_stamps(&bytes).is_err(), "{version}, once {with_once}, links {with_links} was read");
+            assert!(read_stamps(&bytes, "me").is_err(), "{version}, once {with_once}, links {with_links} was read");
         }
-        assert_eq!(read_stamps(&write_stamps(&stamps)).unwrap(), stamps);
+        assert_eq!(read_stamps(&write_stamps(&stamps, "me"), "me").unwrap(), stamps);
+        for (of, user) in [("me", "another"), ("me", ""), ("", "me"), ("", "")] {
+            let read = read_stamps(&write_stamps(&stamps, of), user).unwrap();
+            assert_eq!(read, Stamps::default(), "what {of:?} found, for {user:?}");
+        }
     }
 }

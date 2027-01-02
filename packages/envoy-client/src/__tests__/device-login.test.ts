@@ -342,10 +342,9 @@ test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, an
   }
   expect(stub.authorizations).toHaveLength(0);
   expect(DISPATCH_SIGN_IN_SCOPES).not.toContain("settings");
-  const scopeFlag = loginHelp().split("\n").indexOf("  --scope <list>");
-  expect(loginHelp().split("\n")[scopeFlag + 1]).toBe(
-    "      Create a Dispatch sign-in for the comma-separated scopes person, p0, issue-create, or none. Omit it for a machine login."
-  );
+  const scopeHelp = loginHelp().split("  --scope <list>\n")[1]?.split("\n  --reason")[0] ?? "";
+  const listedScopes = [...scopeHelp.matchAll(/^ {8}([a-z0-9-]+) {2,}/gm)].map((match) => match[1]);
+  expect(listedScopes).toEqual([...DISPATCH_SIGN_IN_SCOPES]);
 });
 
 test("dispatch login --device --scope says when the broker serves no Dispatch sign-in", async () => {
@@ -488,9 +487,9 @@ test("a laptop session's Dispatch credential is its device login's trade, naming
   if (!resolution.enabled) throw new Error(`Dispatch is off: ${resolution.error}`);
   expect(resolution.credential.scheme).toBe("DPoP");
   const headers = await resolution.credential.headers("GET", "http://dispatch.test/api/v1/whoami");
-  expect(headers.Authorization).toBe(`DPoP ${stub.tradeTokens[0]}`);
+  expect(headers["Authorization"]).toBe(`DPoP ${stub.tradeTokens[0]}`);
   const proof = JSON.parse(
-    Buffer.from((headers.DPoP ?? "").split(".")[0] ?? "", "base64url").toString("utf8")
+    Buffer.from((headers["DPoP"] ?? "").split(".")[0] ?? "", "base64url").toString("utf8")
   ) as { jwk: JsonWebKey };
   expect(await thumbprintOf(proof.jwk)).toBe(written.thumbprint);
   const trade = stub.trades[0];

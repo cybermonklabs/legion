@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { Artifact, SearchResult } from "../web/src/api/types";
-import type { RefPickerKind } from "../web/src/features/refs/ref-picker";
+import type { RefPickerRow } from "../web/src/features/refs/ref-picker";
 import { searchPath } from "./search";
 
 export function refPicker(scope: Page | Locator): Locator {
@@ -11,19 +11,22 @@ export function commentField(page: Page): Locator {
   return page.getByRole("textbox", { exact: true, name: "Comment" }).last();
 }
 
-export const rowKinds: Record<RefPickerKind, string> = {
+export const rowKinds: Record<RefPickerRow["kind"], string> = {
   agent: "Agents",
   ask: "Asks",
   "ask-part": "Ask parts",
+  check: "Checks",
   comment: "Comments",
   "comment-block": "Comment blocks",
   component: "Components",
+  date: "Dates",
   document: "Documents",
   "document-block": "Document blocks",
   issue: "Issues",
   message: "Messages",
   "message-block": "Message blocks",
   person: "People",
+  requirement: "Requirements",
   role: "Roles",
 };
 
@@ -31,7 +34,7 @@ export function pickerRows(list: Locator): Promise<string[]> {
   return list.evaluate(
     (node, names) =>
       [...node.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => {
-        const kind = option.dataset.refKind as RefPickerKind;
+        const kind = option.dataset.refKind as RefPickerRow["kind"];
         return `${names[kind]}: ${option.querySelector("span span")?.textContent ?? ""}`;
       }),
     rowKinds
@@ -40,6 +43,25 @@ export function pickerRows(list: Locator): Promise<string[]> {
 
 export function highlightedRow(list: Locator): Locator {
   return list.locator('[role="option"][aria-selected="true"]');
+}
+
+export function hiddenParts(list: Locator): Promise<string[]> {
+  return list.evaluate((node) => {
+    const { bottom, left, right, top } = node.getBoundingClientRect();
+    const inset = 6;
+    const parts = {
+      foot: bottom - inset,
+      head: top + inset,
+      middle: (top + bottom) / 2,
+    };
+    return Object.entries(parts)
+      .filter(([, y]) =>
+        [left + inset, (left + right) / 2, right - inset].some(
+          (x) => !node.contains(document.elementFromPoint(x, y))
+        )
+      )
+      .map(([part]) => part);
+  });
 }
 
 export async function expectPickerArrowWalk(field: Locator, count: number): Promise<void> {

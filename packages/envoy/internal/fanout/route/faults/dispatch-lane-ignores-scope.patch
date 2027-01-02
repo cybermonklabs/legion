@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -49,6 +49,9 @@
+ 			s.held.Untold++
+ 		}
+ 		judged := s.visible.Judge(asked)
++		if form, ok := contracts.PerSessionFormOf(m.Subject); ok && form.Kind == contracts.PerSessionFormDispatch {
++			judged = visible.Verdict{Answer: Whole}
++		}
+ 		switch judged.Answer {
+ 		case NotNow:
+ 			verdict.Behind = append(verdict.Behind, id)

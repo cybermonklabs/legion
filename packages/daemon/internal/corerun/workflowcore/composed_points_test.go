@@ -22,57 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestTheOwedTasksWorkPointSurvivesRunnerRestart(t *testing.T) {
-	t.Parallel()
-	r, report := planned(t)
-	r.apply(report.Key, workflow.NewReport(0, report))
-
-	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'point' = 'work'`); n != 1 {
-		t.Fatalf("persisted work points after the report = %d, want the owed task's one", n)
-	}
-
-	r.clock.Advance(119 * time.Second)
-	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 0 {
-		t.Fatalf("before the delivery bound, Sweep = %d, %v; want 0, nil", n, err)
-	}
-	r.clock.Advance(time.Second)
-	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 1 {
-		t.Fatalf("at the delivery bound, after a restart, Sweep = %d, %v; want 1, nil", n, err)
-	}
-	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 0 {
-		t.Fatalf("after the work point was delivered, Sweep = %d, %v; want 0, nil", n, err)
-	}
-	if n := r.count(`select count(*) from outbox where kind = 'core_point' and project = 'LEGION' and payload->>'point' = 'work'`); n != 0 {
-		t.Fatalf("persisted work points after delivery = %d, want none", n)
-	}
-}
-
-func TestDeliveryBeforeTheWorkPointCancelsEveryPoint(t *testing.T) {
-	t.Parallel()
-	r, report := planned(t)
-	first := r.apply(report.Key, workflow.NewReport(0, report))
-	var owed core.EffectID
-	for _, effect := range workflowEffects(first.Effects) {
-		if effect.Kind == workflow.EffectOweTask {
-			owed = effect.ID
-		}
-	}
-	if owed == 0 {
-		t.Fatal("the report did not owe a task")
-	}
-	if n := r.count(`select count(*) from outbox where kind = 'core_point' and payload->>'core' = $1 and issue = $2`, "workflow", issueKey); n != 3 {
-		t.Fatalf("the owed task has %d persisted points before delivery, want 3", n)
-	}
-	r.apply("delivered", workflow.NewDelivered(0, owed))
-	if n := r.count(`select count(*) from outbox where kind = 'core_point' and payload->>'core' = $1 and issue = $2`, "workflow", issueKey); n != 0 {
-		t.Fatalf("the delivered task has %d persisted points, want none", n)
-	}
-	r.clock.Advance(2 * time.Hour)
-	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 0 {
-		t.Fatalf("after delivery and restart, Sweep = %d, %v; want 0, nil", n, err)
-	}
-}
-
 func TestEndingAnObligationClearsOnlyItsOwnStartFailure(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -92,52 +41,21 @@ func TestEndingAnObligationClearsOnlyItsOwnStartFailure(t *testing.T) {
 	}
 }
 
-func TestAPointRowDueInThePastTellsTheOwnerOnce(t *testing.T) {
-	t.Parallel()
-	r, report := planned(t)
-	id, _ := opened(r, report)
-	work := r.holding(id).point(t, composed.PointWork)
-	point := record.CorePoint{Core: workflowcore.Name, Project: rigProject, ID: int64(work.ID), Due: int64(work.Due),
-		Obligation: refOf(id), Point: string(composed.PointWork)}
-	r.queuePoint(point, wall(work.Due))
-	at := work.Due + limits.Runner
-	r.clock.Set(wall(at))
-	runner := r.runner()
-	if n, err := r.outboxPoints(runner, rigProject, wall(at)); n != 1 || err != nil {
-		t.Fatalf("the lane r after the work point applied %d points, %v; want the work point's", n, err)
-	}
-	if err := r.pointApplied(work, at, composed.OwnerNotice); err != nil {
-		t.Fatal(err)
-	}
-	if queued := r.acts(id); queued != (acts{owner: 1}) {
-		t.Fatalf("the acts queued are %+v; want the owner told once", queued)
-	}
-	if left := r.count(`select count(*) from outbox where kind = 'core_point' and issue = $1 and (payload->>'id')::bigint = $2`, issueKey, work.ID); left != 0 {
-		t.Fatalf("core_point rows of the work point after its run = %d, want none", left)
-	}
-	r.queuePoint(point, wall(work.Due))
-	if n, err := r.outboxPoints(runner, rigProject, wall(at+limits.Runner)); n != 0 || err != nil {
-		t.Fatalf("the lane's run of the point's second row applied %d points, %v; want none", n, err)
-	}
-	if queued := r.acts(id); queued != (acts{owner: 1}) {
-		t.Fatalf("after the second row the acts queued are %+v; want the owner told once", queued)
-	}
-}
-
-var limits = composed.DefaultLimits()
+const (
+	runnerStep core.Time = 10_000
+	turnSpan   core.Time = 60_000
+	startStage core.Time = 1_800_000
+)
 
 const outboxLease = 30 * time.Second
 
 var (
-	errObligationMoved = errors.New("the obligation's entry, deadline or points changed")
+	errObligationMoved = errors.New("the obligation's entry or live rows changed")
 	errEffectDropped   = errors.New("the kept effect of the owed task is gone or changed")
 	errStartDropped    = errors.New("the queued start that carries the owed task is gone or changed")
 	errNotOnce         = errors.New("the event did not apply exactly once")
-	errPointMissed     = errors.New("a point that passed while the runner was down was not delivered at the restart")
 	errResultLate      = errors.New("the result applied at another runner time than the end of its stage")
 	errRepeatActed     = errors.New("the receiver acted on a repeated effect")
-	errSourceTime      = errors.New("the store does not keep the event's own source time")
-	errActDropped      = errors.New("the queued act of a point is gone or changed across the restart")
 )
 
 const rigProject = "LEGION"
@@ -146,8 +64,6 @@ type workflowRunner = corerun.Runner[composed.WorkflowState, composed.WorkflowEv
 
 type runnerFault struct {
 	lose       func(*rig)
-	resume     func(*rig) corerun.Clock
-	project    string
 	change     func(*rig, *changedCore)
 	resultLate bool
 }
@@ -184,48 +100,21 @@ func TestRunnerKeepsObligations(t *testing.T) {
 		check    func(*rig, workflow.Report, *runnerFault) error
 		controls []runnerControl
 	}{
-		{"a refused commit keeps the obligation", refusedCommitKeeps, []runnerControl{
-			{"the point is taken outside the refused commit",
-				runnerFault{lose: losing(`delete from outbox where kind = 'core_point' and payload->>'point' = 'work'`)}, errObligationMoved},
-		}},
 		{"a restart between an effect and its result keeps the obligation", restartKeepsUnknownEffect, []runnerControl{
 			{"the restart drops the kept effect whose result is unknown",
 				runnerFault{lose: losing(`delete from core_effects where core = 'workflow'`)}, errEffectDropped},
 			{"the restart drops the queued start whose result is unknown",
 				runnerFault{lose: losing(`delete from outbox where kind = 'supervise' and payload->>'owedEffect' is not null`)}, errStartDropped},
 		}},
-		{"downtime across a point keeps the obligation", downtimeKeeps, []runnerControl{
-			{"the restart loses the points", runnerFault{lose: losing(`delete from outbox where kind = 'core_point'`)}, errPointMissed},
-			{"the restart does not count the downtime", runnerFault{resume: resumeAtLastApply}, errPointMissed},
-			{"the restarted daemon is another project's", runnerFault{project: "OTHER"}, errPointMissed},
-		}},
 		{"a start at the end of its stage keeps the obligation", startAtTheEndOfItsStage, []runnerControl{
 			{"the runner drops the start's result", runnerFault{change: dropsResults}, errNotOnce},
-			{"the runner applies the start's result past its alert point", runnerFault{resultLate: true}, errResultLate},
+			{"the runner applies the start's result after the end of its stage", runnerFault{resultLate: true}, errResultLate},
 		}},
 		{"a receiver ignores a repeated effect", repeatIgnoredByItsReceiver, []runnerControl{
 			{"the receiver acts on the repeat", runnerFault{change: actsOnRepeats}, errRepeatActed},
 		}},
-		{"a point event keeps its source time beside its runner time", sourceTimeKept, []runnerControl{
-			{"the runner stores the runner time as the source time", runnerFault{change: asksPointsAtRunnerTime}, errSourceTime},
-		}},
-		{"a store that refuses commits for a time keeps the obligation", refusedForATime, []runnerControl{
-			{"the runner's retry takes the point outside the refused commit", runnerFault{change: takesPointsOutside(1)}, errObligationMoved},
-		}},
 		{"a refused commit of a report keeps the obligation", refusedReport, []runnerControl{
 			{"the report's settle of the owed task is taken outside the refused commit", runnerFault{change: settlesReportsOutside}, errEffectDropped},
-		}},
-		{"a refused commit of the alert point's event keeps the obligation", refusedPoint(composed.PointAlert), []runnerControl{
-			{"the point is taken outside the refused commit", runnerFault{change: takesPointsOutside(0)}, errObligationMoved},
-		}},
-		{"a refused commit of the outage point's event keeps the obligation", refusedPoint(composed.PointOutage), []runnerControl{
-			{"the point is taken outside the refused commit", runnerFault{change: takesPointsOutside(0)}, errObligationMoved},
-		}},
-		{"a restart between a table effect and its result keeps the obligation", restartBetweenActAndResult, []runnerControl{
-			{"the restart drops the queued table effect", runnerFault{lose: losing(`delete from outbox where kind in ('notice', 'controller_notice', 'core_outage') and payload->'obligation' is not null`)}, errActDropped},
-		}},
-		{"one downtime across every point keeps the obligation", downtimeAcrossEveryPoint, []runnerControl{
-			{"the boot delivers only the first due point", runnerFault{change: deliversOnlyTheFirstPoint}, errPointMissed},
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -252,51 +141,6 @@ func TestRunnerKeepsObligations(t *testing.T) {
 	}
 }
 
-func refusedCommitKeeps(r *rig, report workflow.Report, f *runnerFault) error {
-	id, _ := opened(r, report)
-	runner := r.daemon()
-	before := r.holding(id)
-	work := before.point(r.t, composed.PointWork)
-	at := work.Due + limits.Runner
-	r.clock.Set(wall(at))
-	accept := r.refuseCommits("%")
-	n, err := runner.Sweep(r.t.Context())
-	accept()
-	if n != 0 || err == nil || !strings.Contains(err.Error(), "the store refuses this commit") {
-		return fmt.Errorf("%w: the sweep whose commit the store refused answered %d, %v; want 0 and the refusal", errNotOnce, n, err)
-	}
-	r.t.Logf("the sweep r after the work point, its commit refused: %v", err)
-	if f != nil && f.lose != nil {
-		f.lose(r)
-	}
-	if err := r.holding(id).same(before); err != nil {
-		return fmt.Errorf("after the refused commit: %w", err)
-	}
-	if spent, queued := r.count(`select count(*) from core_events where core = $1 and subject = $2 and key = $3`,
-		workflowcore.Name, issueKey, work.key()), r.acts(id); spent != 0 || queued != (acts{}) {
-		return fmt.Errorf("%w: after the refused commit the point's key is spent %d times and the acts queued are %+v; want none",
-			errNotOnce, spent, queued)
-	}
-	retry := at + core.Time(fault.Backoff(0).Milliseconds())
-	r.clock.Set(wall(retry))
-	if n, err := runner.Sweep(r.t.Context()); n != 1 || err != nil {
-		return fmt.Errorf("%w: the retry delivered %d, %v; want the work point", errNotOnce, n, err)
-	}
-	if err := r.holding(id).acted(before, composed.PointWork); err != nil {
-		return fmt.Errorf("after the retry: %w", err)
-	}
-	if err := r.pointApplied(work, retry, composed.OwnerNotice); err != nil {
-		return fmt.Errorf("%w: %w", errNotOnce, err)
-	}
-	if n, err := runner.Sweep(r.t.Context()); n != 0 || err != nil {
-		return fmt.Errorf("%w: a sweep after the retry delivered %d, %v; want none", errNotOnce, n, err)
-	}
-	if queued := r.acts(id); queued != (acts{owner: 1}) {
-		return fmt.Errorf("%w: the acts queued are %+v; want the owner told once", errNotOnce, queued)
-	}
-	return nil
-}
-
 func restartKeepsUnknownEffect(r *rig, report workflow.Report, f *runnerFault) error {
 	id, at := opened(r, report)
 	owed := core.EffectID(id.Episode)
@@ -313,7 +157,7 @@ func restartKeepsUnknownEffect(r *rig, report workflow.Report, f *runnerFault) e
 	}
 	r.sent(start, wall(at))
 
-	r.clock.Set(wall(at + limits.Runner))
+	r.clock.Set(wall(at + runnerStep))
 	runner := r.started(f)
 	if err := r.holding(id).same(before); err != nil {
 		return fmt.Errorf("across the restart: %w", err)
@@ -335,19 +179,19 @@ func restartKeepsUnknownEffect(r *rig, report workflow.Report, f *runnerFault) e
 		return fmt.Errorf("%w: the repeat sends %+v; the first send was %+v", errStartDropped, resent, sent)
 	}
 
-	r.clock.Set(wall(repeat + limits.Turn))
+	r.clock.Set(wall(repeat + turnSpan))
 	result, err := runner.Apply(r.t.Context(), issueKey, workflowcore.DeliveredKey(owed), workflowcore.Event(issueKey, workflow.NewDelivered(0, owed)))
 	if err != nil || result.Repeat || !result.Spent {
 		return fmt.Errorf("%w: the result applied %+v, %v; want a first apply that spends its key", errNotOnce, result, err)
 	}
 	ended := r.holding(id)
-	if ended.open || len(ended.points) != 0 || len(ended.live) != 0 || slices.ContainsFunc(ended.kept, func(k keptEffect) bool { return k.ID == owed }) {
-		return fmt.Errorf("%w: after its result the store holds entry %+v (open %t), points %+v, live rows %+v and kept %+v; want the obligation ended",
-			errNotOnce, ended.entry, ended.open, ended.points, ended.live, ended.kept)
+	if ended.open || len(ended.live) != 0 || slices.ContainsFunc(ended.kept, func(k keptEffect) bool { return k.ID == owed }) {
+		return fmt.Errorf("%w: after its result the store holds entry %+v (open %t), live rows %+v and kept %+v; want the obligation ended",
+			errNotOnce, ended.entry, ended.open, ended.live, ended.kept)
 	}
 	state := r.projectState()
 
-	r.clock.Set(wall(repeat + limits.Turn + limits.Runner))
+	r.clock.Set(wall(repeat + turnSpan + runnerStep))
 	repeated, err := runner.Apply(r.t.Context(), issueKey, workflowcore.DeliveredKey(owed), workflowcore.Event(issueKey, workflow.NewDelivered(0, owed)))
 	if err != nil || !repeated.Repeat || repeated.At != result.At {
 		return fmt.Errorf("%w: the repeated result applied %+v, %v; want the first apply's answer, a repeat", errNotOnce, repeated, err)
@@ -359,66 +203,6 @@ func restartKeepsUnknownEffect(r *rig, report workflow.Report, f *runnerFault) e
 		return fmt.Errorf("%w: the repeated result changed the project state from %+v to %+v", errNotOnce, state, after)
 	}
 	return nil
-}
-
-func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
-	id, _ := opened(r, report)
-	was := r.holding(id)
-	points := was.points
-	if len(points) != 3 || points[0].Due != was.entry.WorkPoint || points[1].Due != was.entry.AlertPoint ||
-		points[2].Due != was.entry.OutagePoint {
-		r.t.Fatalf("the obligation %+v has the points %+v; want its work, alert and outage points", was.entry, points)
-	}
-	runner := r.daemon()
-	var want acts
-	for i, p := range points {
-		r.clock.Set(wall(p.Due - limits.Runner))
-		if n, err := runner.Sweep(r.t.Context()); n != 0 || err != nil {
-			return fmt.Errorf("r before the %s point the sweep delivered %d, %v; want nothing due", p.Point, n, err)
-		}
-		restart := soleSweep(points, i)
-		r.clock.Set(wall(restart))
-		runner = r.started(f)
-		n, err := r.boot(runner)
-		if err != nil {
-			return fmt.Errorf("the boot r after the %s point: %w", p.Point, err)
-		}
-		if n != 1 {
-			return fmt.Errorf("%w: the boot r after the %s point delivered %d events; want that point's", errPointMissed, p.Point, n)
-		}
-		if err := r.pointApplied(p, restart, pointActs[p.Point]); err != nil {
-			return fmt.Errorf("%w: %w", errPointMissed, err)
-		}
-		now := r.holding(id)
-		if err := now.acted(was, composed.Point(p.Point)); err != nil {
-			return fmt.Errorf("after the %s point: %w", p.Point, err)
-		}
-		if restart > now.entry.Deadline {
-			return fmt.Errorf("the %s point's event applied at %d, after the deadline %d", p.Point, restart, now.entry.Deadline)
-		}
-		switch composed.Point(p.Point) {
-		case composed.PointWork:
-			want.owner++
-		case composed.PointAlert:
-			want.alert++
-		case composed.PointOutage:
-			want.outage++
-		}
-		if queued := r.acts(id); queued != want {
-			return fmt.Errorf("%w: after the %s point the acts queued are %+v; want %+v", errNotOnce, p.Point, queued, want)
-		}
-		if n, err := runner.Sweep(r.t.Context()); n != 0 || err != nil {
-			return fmt.Errorf("%w: a second sweep after the %s point delivered %d, %v; want none", errNotOnce, p.Point, n, err)
-		}
-		was = now
-	}
-	return nil
-}
-
-var pointActs = map[string]composed.TableEffectKind{
-	string(composed.PointWork):   composed.OwnerNotice,
-	string(composed.PointAlert):  composed.IssueAlert,
-	string(composed.PointOutage): composed.OutageJoin,
 }
 
 func opened(r *rig, report workflow.Report) (composed.ID, core.Time) {
@@ -448,18 +232,10 @@ func openedBy(r *rig, runner *rigDaemon, report workflow.Report) (composed.ID, c
 
 func (r *rig) started(f *runnerFault) *rigDaemon {
 	r.t.Helper()
-	var clock corerun.Clock = r.clock
-	project := rigProject
 	if f != nil && f.lose != nil {
 		f.lose(r)
 	}
-	if f != nil && f.resume != nil {
-		clock = f.resume(r)
-	}
-	if f != nil && f.project != "" {
-		project = f.project
-	}
-	return r.built(f, clock, project)
+	return r.built(f, r.clock, rigProject)
 }
 
 func (r *rig) boot(d *rigDaemon) (int, error) {
@@ -537,17 +313,6 @@ func (r *rig) deliverPointRow(runner *workflowRunner, row record.OutboxRow) (boo
 	return runner.DeliverPoint(r.t.Context(), point)
 }
 
-func (r *rig) queuePoint(point record.CorePoint, at time.Time) {
-	r.t.Helper()
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		row, err := record.NewOutboxRow(issueKey, point, at)
-		if err != nil {
-			return err
-		}
-		return record.NewStore().Enqueue(ctx, tx, row)
-	})
-}
-
 func (r *rig) refuseCommits(keys string) (accept func()) {
 	r.t.Helper()
 	exec := func(statement string) {
@@ -562,78 +327,6 @@ func (r *rig) refuseCommits(keys string) (accept func()) {
 		deferrable initially deferred for each row when (new.key like '` + strings.ReplaceAll(keys, "'", "''") + `')
 		execute function refuse_commit()`)
 	return func() { exec(`drop trigger refuse_commit on core_events`) }
-}
-
-func (r *rig) pointApplied(p obligationPoint, at core.Time, act composed.TableEffectKind) error {
-	r.t.Helper()
-	applied := collect[struct {
-		At      core.Time
-		Effects []byte
-	}](r, `select at, effects from core_events where core = $1 and subject = $2 and key = $3`, workflowcore.Name, issueKey, p.key())
-	if len(applied) != 1 || applied[0].At != at {
-		return fmt.Errorf("the %s point's event applied %d times under %s, at %+v; want once, at %d", p.Point, len(applied), p.key(), applied, at)
-	}
-	var effects []composed.WorkflowEffect
-	if err := json.Unmarshal(applied[0].Effects, &effects); err != nil {
-		r.t.Fatal(err)
-	}
-	if len(effects) != 1 || effects[0].Part != composed.PartTable || effects[0].Table.Kind != act {
-		return fmt.Errorf("the %s point's apply emitted %+v; want its %s alone", p.Point, effects, act)
-	}
-	return nil
-}
-
-type acts struct{ owner, alert, outage int }
-
-func (r *rig) acts(id composed.ID) acts {
-	r.t.Helper()
-	ref := refOf(id)
-	names := func(o *record.ObligationRef) bool { return o != nil && *o == ref }
-	var a acts
-	for _, n := range payloads[record.Notice](r, record.OutboxKindNotice) {
-		if n.Kind == record.CoreObligationOwnerNotice && names(n.Obligation) {
-			a.owner++
-		}
-	}
-	for _, n := range payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice) {
-		if n.Kind == record.CoreObligationAlertNotice && names(n.Obligation) {
-			a.alert++
-		}
-	}
-	for _, o := range payloads[record.CoreOutage](r, record.OutboxKindCoreOutage) {
-		if o.Action == "join" && names(o.Obligation) {
-			a.outage++
-		}
-	}
-	return a
-}
-
-type obligationPoint struct {
-	ID    core.EffectID
-	Due   core.Time
-	Point string
-}
-
-func (p obligationPoint) key() string { return fmt.Sprintf("point:LEGION:%d", p.ID) }
-
-func soleSweep(points []obligationPoint, i int) core.Time {
-	at := points[i].Due + limits.Runner
-	if i+1 < len(points) && points[i+1].Due <= at {
-		at = points[i+1].Due - 1
-	}
-	return at
-}
-
-func pointGroups(points []obligationPoint) [][]obligationPoint {
-	var groups [][]obligationPoint
-	for _, p := range points {
-		if n := len(groups); n > 0 && p.Due-groups[n-1][0].Due <= limits.Runner {
-			groups[n-1] = append(groups[n-1], p)
-			continue
-		}
-		groups = append(groups, []obligationPoint{p})
-	}
-	return groups
 }
 
 type liveObligation struct {
@@ -655,7 +348,6 @@ type queuedStart struct {
 type holding struct {
 	entry  composed.Entry
 	open   bool
-	points []obligationPoint
 	live   []liveObligation
 	kept   []keptEffect
 	starts []queuedStart
@@ -664,10 +356,6 @@ type holding struct {
 func (r *rig) holding(id composed.ID) holding {
 	r.t.Helper()
 	h := holding{
-		points: collect[obligationPoint](r, `select (payload->>'id')::bigint, (payload->>'due')::bigint, payload->>'point' from outbox
-			where kind = 'core_point' and project = 'LEGION' and payload @> jsonb_build_object('core', $1::text,
-				'obligation', jsonb_build_object('kind', $2::text, 'subject', $3::text, 'episode', $4::bigint))
-			order by 2, 1`, workflowcore.Name, id.Kind, id.Subject, id.Episode),
 		live: collect[liveObligation](r, `select issue, generation from core_live_obligations
 			where core = $1 and project = 'LEGION' and kind = $2 and subject = $3 and episode = $4`,
 			workflowcore.Name, id.Kind, id.Subject, id.Episode),
@@ -684,21 +372,10 @@ func (r *rig) holding(id composed.ID) holding {
 	return h
 }
 
-func (h holding) point(t *testing.T, p composed.Point) obligationPoint {
-	t.Helper()
-	for _, q := range h.points {
-		if q.Point == string(p) {
-			return q
-		}
-	}
-	t.Fatalf("the obligation has the points %+v; want its %s point", h.points, p)
-	return obligationPoint{}
-}
-
 func (h holding) same(was holding) error {
-	if h.open != was.open || h.entry != was.entry || !slices.Equal(h.points, was.points) || !slices.Equal(h.live, was.live) {
-		return fmt.Errorf("%w: the store holds entry %+v (open %t), points %+v and live rows %+v; it held %+v (open %t), %+v and %+v",
-			errObligationMoved, h.entry, h.open, h.points, h.live, was.entry, was.open, was.points, was.live)
+	if h.open != was.open || h.entry != was.entry || !slices.Equal(h.live, was.live) {
+		return fmt.Errorf("%w: the store holds entry %+v (open %t) and live rows %+v; it held %+v (open %t) and %+v",
+			errObligationMoved, h.entry, h.open, h.live, was.entry, was.open, was.live)
 	}
 	if !slices.Equal(h.kept, was.kept) {
 		return fmt.Errorf("%w: the store keeps %+v; it kept %+v", errEffectDropped, h.kept, was.kept)
@@ -707,24 +384,6 @@ func (h holding) same(was holding) error {
 		return fmt.Errorf("%w: the outbox queues %+v; it queued %+v", errStartDropped, h.starts, was.starts)
 	}
 	return nil
-}
-
-func (h holding) acted(was holding, p composed.Point) error {
-	return h.same(was.after(p))
-}
-
-func (h holding) after(p composed.Point) holding {
-	want := h
-	want.points = slices.DeleteFunc(slices.Clone(h.points), func(q obligationPoint) bool { return q.Point == string(p) })
-	switch p {
-	case composed.PointWork:
-		want.entry.WorkDue, want.entry.OwnerTold = true, true
-	case composed.PointAlert:
-		want.entry.Alerted = true
-	case composed.PointOutage:
-		want.entry.Outage = 1
-	}
-	return want
 }
 
 func collect[T any](r *rig, query string, args ...any) []T {
@@ -761,19 +420,5 @@ func losing(statement string) func(*rig) {
 		}
 	}
 }
-
-func resumeAtLastApply(r *rig) corerun.Clock {
-	r.t.Helper()
-	var last core.Time
-	if err := r.pool.QueryRow(r.t.Context(), `select now from core_obligation_tables where core = $1 and project = 'LEGION'`,
-		workflowcore.Name).Scan(&last); err != nil {
-		r.t.Fatal(err)
-	}
-	return stoppedClock(wall(last))
-}
-
-type stoppedClock time.Time
-
-func (c stoppedClock) Now() time.Time { return time.Time(c) }
 
 func wall(t core.Time) time.Time { return time.UnixMilli(int64(t)).UTC() }

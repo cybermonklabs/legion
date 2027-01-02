@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-audit-reader` gives up on a `wss://` server that accepts its connection and never answers the
+  TLS handshake. After 5 seconds it tries its next server, and then starts a new attempt. Before, it
+  waited without end and connected to no server until it was restarted.
+time: 2026-12-28T18:55:00Z
+custom:
+    Issue: INFRA-9995

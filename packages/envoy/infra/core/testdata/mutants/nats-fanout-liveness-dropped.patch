@@ -1,0 +1,14 @@
+# nats-fanout-liveness-dropped: fan-out's liveness crossing is gone.
+# package: ./infra/core/
+# must fail: TestTheFanoutLivenessGetCrossesAlone/liveness
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -386,7 +386,7 @@
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
+ 	}
+ 	for _, entry := range natsgrant.Fanout().Publish {
+-		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") {
++		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") && entry != jsAPI+"STREAM.MSG.GET."+kvStream+topology.FanoutLivenessBucket {
+ 			b.service(holder(stream), FanoutAccount, entry, Response{})
+ 		}
+ 	}

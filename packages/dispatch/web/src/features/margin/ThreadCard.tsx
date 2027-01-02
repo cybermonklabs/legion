@@ -1,44 +1,39 @@
-import { hashKey, type MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { Button, TextButton } from "@legion/design/ui";
+import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
+import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import type { Actor, Suggestion } from "../../api/types";
+import { api } from "../../api/client";
+import type { Actor } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import {
-  calloutSuccessBorder,
-  dangerHoverText,
   inlineWarningText,
   quoteAccentBorder,
   quoteBodyText,
   selectedCardBg,
   selectedCardBorder,
-  successHoverText,
-  successText,
-  suggestionAddedBg,
-  suggestionAddedText,
-  suggestionRemovedBg,
-  suggestionRemovedText,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
   borderDefault,
-  calloutDangerBorder,
   card,
   dangerText,
-  linkHoverText,
-  linkText,
+  pressClearance,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { CommentDeliveryList, type MentionRetry } from "../conversation/CommentDeliveryList";
+import { commentReplyMentions } from "../conversation/composer-draft";
 import { composerNameOf } from "../conversation/composer-names";
 import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
+import type { CommentDeliveryAttempt } from "../conversation/delivery";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
@@ -46,23 +41,23 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
-import { AgentName } from "../refs/AgentName";
+import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostBody, PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { ReferenceHostIs } from "../refs/reference-host";
 import { issueArtifactItemPath, itemRoute, type PagedReferenceRoute } from "../refs/routes";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { sameDisplayTree } from "../refs/tree-fragment";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { useMargin } from "./margin-context";
-import type { CommentActionFailure } from "./useCommentActionQueue";
+import { marginReplySendKey, useMargin } from "./margin-context";
+import { SuggestionDiff } from "./SuggestionDiff";
+import { type CommentActionFailure, offeredActions } from "./useCommentActionQueue";
 import {
   composerOwner,
   type MarginItemAction,
@@ -70,58 +65,16 @@ import {
   type Thread,
   type ThreadComment,
 } from "./useMarginItems";
+import type { MarginReply } from "./useMarginReply";
 
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
-const suggestionActionButton =
-  "min-h-11 rounded-lg border px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed xl:min-h-8 xl:py-1";
-
-function SuggestionDiff({
-  clamp,
-  firstText = false,
-  quote,
-  suggestion,
-}: {
-  clamp: boolean;
-  firstText?: boolean;
-  quote: string | undefined;
-  suggestion: Suggestion;
-}): ReactNode {
-  const clampClass = clamp ? "line-clamp-2" : "";
-  const { elementtiming } = useTurnFirstScreen();
-  const mark = firstText ? elementtiming : undefined;
-  const quoteMark = mark !== undefined && quote?.trim() ? mark : undefined;
-  return (
-    <ReferenceHostIs host="diff">
-      {quote === undefined ? null : (
-        <del
-          className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
-          {...{ elementtiming: quoteMark }}
-        >
-          <MarkdownBody
-            markdown={quote}
-            surface="margin-suggestion-diff"
-            taskComments={EMPTY_CUT}
-            variant="inline"
-          />
-        </del>
-      )}
-      <ins
-        className={`block rounded px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
-        {...{ elementtiming: quoteMark === undefined ? mark : undefined }}
-      >
-        <MarkdownBody
-          taskComments={WHOLE_TEXT}
-          markdown={suggestion.replace_with}
-          surface="margin-suggestion-diff"
-          variant="inline"
-        />
-      </ins>
-    </ReferenceHostIs>
-  );
-}
-
 const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
+
+export interface ThreadDeliveries {
+  readonly of: (commentId: string) => readonly CommentDeliveryAttempt[];
+  readonly retry: MentionRetry;
+}
 
 export interface ThreadCardProps {
   actionFailure: CommentActionFailure | undefined;
@@ -129,6 +82,7 @@ export interface ThreadCardProps {
   className?: string;
   currentReplyId?: string;
   composerClassName?: string;
+  deliveries?: ThreadDeliveries;
   hideReplyComposer?: boolean;
   expanded: boolean;
   hovered: boolean;
@@ -137,12 +91,14 @@ export interface ThreadCardProps {
   onEdit: SaveCommentEdit;
   onRetryAction(): void;
   onSelect?(): void;
+  onOpenReply?(): void;
   onToggle(): void;
   onQuoteReply?: ((blocks: readonly string[]) => void) | null;
   owner: MarginOwner;
   pendingAction: boolean;
-  renderDeliveries?(comment: ThreadComment): ReactNode;
   reopenControl?: string;
+  reply?: MarginReply;
+  replyBoxRef?: RefCallback<HTMLElement>;
   replyMutationKey?: MutationKey;
   showReference?: boolean;
   pulseOrphanBlock?: boolean;
@@ -152,6 +108,25 @@ export interface ThreadCardProps {
   editingCommentId: string | undefined;
   savingCommentEditId: string | undefined;
   onEditingChange(id: string | undefined): void;
+}
+
+function DeliveriesOf({
+  comment,
+  deliveries,
+}: {
+  comment: ThreadComment;
+  deliveries: ThreadDeliveries | undefined;
+}): ReactNode {
+  const attempts = deliveries?.of(comment.id) ?? [];
+  return deliveries === undefined || attempts.length === 0 ? null : (
+    <CommentDeliveryList
+      comment={comment}
+      deleted={postDeletion(comment)}
+      deliveries={attempts}
+      onRetry={deliveries.retry.press}
+      retrying={deliveries.retry.retrying}
+    />
+  );
 }
 
 function CollapsedRootPreview({
@@ -242,7 +217,7 @@ function CommentBody({
   }
   return (
     <>
-      {anchor === null ? null : (
+      {anchor === null || suggestion !== null ? null : (
         <blockquote className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}>
           {}
           {anchor.quote}
@@ -289,25 +264,35 @@ function CommentBody({
 }
 
 function CommentByline({
+  above = false,
   comment,
   deleted,
+  edited = true,
   elementTiming,
+  name,
   reference,
   staticActor = false,
 }: {
+  above?: boolean;
   comment: ThreadComment;
   deleted: PostDeletion | null;
+  edited?: boolean;
   elementTiming?: string;
+  name?: string;
   reference?: PagedReferenceRoute;
   staticActor?: boolean;
 }): ReactNode {
   return (
-    <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
+    <p
+      className={`${above ? "mb-2" : "mt-2"} flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}
+    >
       {}
-      <span {...{ elementtiming: elementTiming }}>
-        <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} /> ·{" "}
-        <Timestamp at={comment.created_at} />
-        <EditedMark at={comment.edited_at} deleted={deleted} />
+      <span key={elementTiming ?? ""} {...{ elementtiming: elementTiming }}>
+        {name ?? (
+          <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} />
+        )}{" "}
+        · <Timestamp at={comment.created_at} />
+        {edited ? <EditedMark at={comment.edited_at} deleted={deleted} /> : null}
       </span>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
     </p>
@@ -341,24 +326,19 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
           </p>
         ) : null}
       </div>
-      <div className="flex flex-wrap gap-3">
-        <button
-          className={`text-sm font-medium ${linkText} ${linkHoverText}`}
-          onClick={() => copy(draft.body)}
-          type="button"
-        >
+      <div className="flex flex-wrap gap-3 xl:any-pointer-coarse:gap-y-6 xl:any-pointer-coarse:pb-3">
+        <Button onClick={() => copy(draft.body)} variant="link">
           Copy my edit
-        </button>
-        <button
-          className={`text-sm font-medium underline ${dangerText}`}
+        </Button>
+        <Button
           onClick={() => {
             if (refused !== undefined) store.discard(mutationKey);
             else unsent.forgetAway(name, { anchor: undefined, replyTo: null });
           }}
-          type="button"
+          variant="link-danger"
         >
           Discard my edit
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -374,18 +354,44 @@ function KeptReplyToDecided({
   mutationKey: MutationKey;
 }): ReactNode {
   return (
-    <KeptReplyOffer
-      lead={
-        <>
-          {DECIDED_REPLY_WORDS.before}
-          <AgentName actor={actor} inline />
-          {DECIDED_REPLY_WORDS.answered}
-          {DECIDED_REPLY_WORDS.decided[accepted ? "accepted" : "rejected"]}
-          {DECIDED_REPLY_WORDS.kept}
-        </>
-      }
-      mutationKey={mutationKey}
-    />
+    <KeptReplyOffer mutationKey={mutationKey}>
+      {DECIDED_REPLY_WORDS.before}
+      <AgentName actor={actor} inline />
+      {DECIDED_REPLY_WORDS.answered}
+      {DECIDED_REPLY_WORDS.decided[accepted ? "accepted" : "rejected"]}
+      {DECIDED_REPLY_WORDS.kept}
+    </KeptReplyOffer>
+  );
+}
+
+function OtherKeptReply({
+  decided,
+  onOpen,
+  post,
+}: {
+  readonly decided: { readonly accepted: boolean; readonly actor: Actor } | undefined;
+  readonly onOpen: (id: string) => void;
+  readonly post: ThreadComment;
+}): ReactNode {
+  const key = marginReplySendKey(post.id);
+  const held = useHeldSend(key);
+  const kept = useUnsentDrafts().useKept(composerNameOf(key));
+  if (held?.status !== "refused" && !kept) return null;
+  if (postDeletion(post) !== null) {
+    return <KeptReplyToDeleted actor={post.author} mutationKey={key} parentKind="comment" />;
+  }
+  if (decided !== undefined && held?.status !== "refused") {
+    return <KeptReplyToDecided {...decided} mutationKey={key} />;
+  }
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-3">
+      <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
+        <KeptReply actor={post.author} press="Continue reply" />
+      </p>
+      <Button onClick={() => onOpen(post.id)} variant="link">
+        Continue reply
+      </Button>
+    </div>
   );
 }
 
@@ -395,12 +401,14 @@ export function ThreadCard({
   className,
   currentReplyId,
   composerClassName,
+  deliveries,
   hideReplyComposer = false,
   expanded,
   hovered,
   isClosed,
   onAction,
   onEdit,
+  onOpenReply,
   onRetryAction,
   onSelect,
   onToggle,
@@ -410,9 +418,10 @@ export function ThreadCard({
   showReference = true,
   pendingAction,
   pulseOrphanBlock = true,
-  renderDeliveries,
   reopenControl,
-  replyMutationKey,
+  reply,
+  replyBoxRef,
+  replyMutationKey: callerReplyKey,
   thread,
   viewerLogin,
   editingCommentId: editingId,
@@ -430,7 +439,7 @@ export function ThreadCard({
     tree: ThreadComment["body_tree"];
   }>();
   const proseIsWordless =
-    wordlessProse?.body === root.body && wordlessProse.tree === root.body_tree;
+    wordlessProse?.body === root.body && sameDisplayTree(wordlessProse.tree, root.body_tree);
   const onTextPaint = (hasWords: boolean) => {
     if (hasWords) {
       if (wordlessProse !== undefined) setWordlessProse(undefined);
@@ -448,19 +457,32 @@ export function ThreadCard({
     (proseHasWords
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
+  const foldedWords = proseHasWords || showSuggestionDiff;
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
-  const actionableSuggestion =
-    !isClosed &&
-    rootSuggestion !== null &&
-    rootSuggestion.accepted === null &&
-    !thread.resolved &&
-    root.anchor?.orphaned !== true;
+  const offered = isClosed ? [] : offeredActions(root, actionFailure);
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"
       : rootSuggestion?.accepted === false
         ? "Rejected"
         : "Resolved";
+  const decisionRead = useQuery({
+    enabled: expanded && terminalSuggestion && rootDeleted === null && !pendingAction,
+    queryKey:
+      owner.kind === "issue"
+        ? ["comments", owner.key, "suggestion-decision", root.id]
+        : ["artifact", owner.artifactId, "comments", "suggestion-decision", root.id],
+    queryFn: async ({ signal }) =>
+      (await api.get("/api/v2/comments/{id}", { id: root.id }, undefined, { signal, trees: false }))
+        .suggestion_decision ?? null,
+    staleTime: (query) => (query.state.data ? "static" : 0),
+  });
+  const decision = decisionRead.data;
+  const resolutionIsDecision =
+    decision != null &&
+    decision.at === root.resolved_at &&
+    decision.actor.kind === root.resolved_by?.kind &&
+    decision.actor.id === root.resolved_by?.id;
   const newestReply = thread.replies.at(-1);
   const markRead = useMarkThreadRead({
     enabled: expanded,
@@ -512,90 +534,139 @@ export function ThreadCard({
     postDeletion(comment) === null &&
     comment.author.kind === "user" &&
     comment.author.id === viewerLogin ? (
-      <button
-        className={`font-medium ${linkText} ${linkHoverText}`}
+      <Button
         data-comment-edit={comment.id}
         onClick={() => setEditingId(comment.id)}
-        type="button"
+        variant="link"
       >
         Edit
-      </button>
+      </Button>
     ) : null;
+  const authorText = useCachedAgentText();
+  const replyParent = reply?.post ?? root;
+  const replyAuthor = replyParent.author;
+  const carriedMentions =
+    reply?.mentions === undefined
+      ? []
+      : commentReplyMentions(replyAuthor, reply.mentions, authorText.author);
+  const replyMentions = carriedMentions.length === 0 ? undefined : carriedMentions;
+  const replyMutationKey = reply?.mutationKey ?? callerReplyKey;
+  const replyOpen = reply?.isOpen ?? true;
+  const replyDeleted = postDeletion(replyParent);
+  const takesReply = rootDeleted === null || replyDeleted === null;
   const heldReply = useHeldSend(replyMutationKey);
   const unsentReply = useUnsentDrafts().useKept(
-    expanded || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
+    (expanded && replyOpen) || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
-  const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
+  const decided =
+    rootDeleted === null && rootSuggestion !== null && rootSuggestion.accepted !== null
+      ? { accepted: rootSuggestion.accepted, actor: root.author }
+      : undefined;
+  const decidedWithNoSend =
+    decided !== undefined && (heldReply === undefined || replyDeleted !== null);
+  const showsReplyComposer = expanded && replyOpen && replyDeleted === null && !decidedWithNoSend;
+  const focusTaken = showsReplyComposer ? reply?.focusTaken : undefined;
+  useEffect(() => focusTaken?.(), [focusTaken]);
+  const canOpenReply =
+    (!replyOpen || (onOpenReply !== undefined && decided === undefined)) &&
+    takesReply &&
+    !decidedWithNoSend;
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
+  const cardUnlessPressed = (left: HTMLElement) => stopUnlessPressed(left, articleRef.current);
+  const replyTaken = useFocusHandOff((left) => {
+    const formerParentId = left.getAttribute("data-thread-reply-editor");
+    const replaced = showsReplyComposer && formerParentId !== replyParent.id;
+    if (!replaced && expandButton.current === null) return cardUnlessPressed(left);
+    const former = [root, ...thread.replies].find((post) => post.id === formerParentId);
+    return postDeletion(former) === null ? undefined : cardUnlessPressed(left);
+  });
+  const failureLeft = useFocusHandOff(cardUnlessPressed);
   const closeReply = (byReader: boolean) => {
     replyClosed.current = byReader;
     onToggle();
   };
-  const replyComposer =
-    expanded && rootDeleted === null && !decidedWithNoSend ? (
+  const replyBox = showsReplyComposer ? (
+    <div
+      className="contents"
+      data-thread-reply-editor={replyParent.id}
+      key={replyParent.id}
+      ref={replyTaken}
+    >
       <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
         <MentionComposer
           box="margin-thread-reply"
           closed={isClosed}
           finishing={terminalSuggestion}
+          focusOnReply={reply === undefined || reply.focusTaken !== undefined}
           frame={composerClassName}
           inline
+          key={`${replyParent.id}:${replyMentions !== undefined}`}
           kind="comment"
           mutationKey={replyMutationKey}
           onCancelReply={() => closeReply(true)}
           onClose={closeReply}
           onSent={() => {}}
           owner={composerOwner(owner)}
-          replyParent={root}
+          replyParent={replyParent}
           replyTo={{
-            actor: root.author,
+            actor: replyAuthor,
             excerpt: "",
-            id: root.id,
+            id: replyParent.id,
             parentKind: "comment",
-            questionDocument: root.question_document,
+            questionDocument: replyParent.question_document,
+            mentions: replyMentions,
           }}
         />
       </div>
-    ) : null;
+    </div>
+  ) : null;
+  const replyComposer =
+    replyBox === null ? null : (
+      <div className="contents" ref={replyBoxRef}>
+        {replyBox}
+      </div>
+    );
   const keptReply =
-    rootDeleted === null &&
-    !expanded &&
+    replyDeleted === null &&
+    (!expanded || !replyOpen) &&
     !decidedWithNoSend &&
     (heldReply?.status === "refused" || unsentReply) ? (
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
-          <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
+          <KeptReply actor={replyParent.author} press={reopenControl ?? "Reply"} />
         </p>
-        {reopenControl === undefined ? (
-          <button
-            className={`font-medium ${linkText} ${linkHoverText}`}
-            onClick={onToggle}
-            type="button"
-          >
+        {!expanded && reopenControl === undefined ? (
+          <Button onClick={onToggle} variant="link">
             Reply
-          </button>
+          </Button>
         ) : null}
       </div>
     ) : null;
   const keptReplyToDeleted =
-    rootDeleted === null || replyMutationKey === undefined ? null : (
-      <KeptReplyToDeleted actor={root.author} mutationKey={replyMutationKey} parentKind="comment" />
-    );
-  const keptReplyToDecided =
-    !decidedWithNoSend || replyMutationKey === undefined ? null : (
-      <KeptReplyToDecided
-        accepted={rootSuggestion?.accepted === true}
-        actor={root.author}
+    replyDeleted === null || replyMutationKey === undefined ? null : (
+      <KeptReplyToDeleted
+        actor={replyParent.author}
         mutationKey={replyMutationKey}
+        parentKind="comment"
       />
     );
+  const keptReplyToDecided =
+    !decidedWithNoSend || replyDeleted !== null || replyMutationKey === undefined ? null : (
+      <KeptReplyToDecided {...decided} mutationKey={replyMutationKey} />
+    );
+  const otherKeptReply = (post: ThreadComment) =>
+    reply === undefined || post.id === replyParent.id ? null : (
+      <OtherKeptReply decided={decided} onOpen={reply.open} post={post} />
+    );
+  const roomBelow =
+    keptReply === null ? "xl:any-pointer-coarse:not-last:pb-1" : "xl:any-pointer-coarse:pb-3";
   const articleRef = useRef<HTMLElement>(null);
   const { sending: replySending } = useSending(replyMutationKey ?? NO_REPLY_SEND);
   useQuoteTarget(
     articleRef,
-    terminalSuggestion || rootDeleted !== null || replySending || onQuoteReply === null
+    terminalSuggestion || !takesReply || replySending || onQuoteReply === null
       ? null
       : onQuoteReply !== undefined
         ? { quote: onQuoteReply }
@@ -603,7 +674,7 @@ export function ThreadCard({
           ? null
           : {
               quote: (blocks) => {
-                if (!expanded) onToggle();
+                if (!expanded || !replyOpen) onToggle();
                 quoteInto(replyMutationKey, blocks);
               },
             }
@@ -616,7 +687,7 @@ export function ThreadCard({
         aria-current={active ? "true" : undefined}
         aria-busy={pendingAction || undefined}
         aria-expanded={expanded}
-        className={`rounded-xl border p-3 text-sm shadow-sm ${
+        className={`rounded-lg border p-3 text-sm shadow-sm ${
           active || hovered ? `${selectedCardBorder} ${selectedCardBg}` : card
         } ${className ?? ""}`}
         data-hovered={hovered ? "true" : undefined}
@@ -665,26 +736,32 @@ export function ThreadCard({
         {rootSuggestion === null ? null : (
           <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <Pill>Suggestion</Pill>
-            {actionableSuggestion ? (
+            {offered.includes("reject") ? (
               <span className="flex items-center gap-2">
-                {root.anchor === null ? null : (
-                  <button
+                {offered.includes("accept") ? (
+                  <Button
                     aria-label="Accept suggestion"
-                    className={`${suggestionActionButton} ${calloutSuccessBorder} ${successText} ${successHoverText}`}
-                    {...heldPress(pendingAction, () => onAction(root.id, "accept"))}
-                    type="button"
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onAction(root.id, "accept");
+                    }}
+                    pending={pendingAction}
+                    variant="success-outline"
                   >
                     Accept
-                  </button>
-                )}
-                <button
+                  </Button>
+                ) : null}
+                <Button
                   aria-label="Reject suggestion"
-                  className={`${suggestionActionButton} ${calloutDangerBorder} ${dangerText} ${dangerHoverText}`}
-                  {...heldPress(pendingAction, () => onAction(root.id, "reject"))}
-                  type="button"
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onAction(root.id, "reject");
+                  }}
+                  pending={pendingAction}
+                  variant="danger-outline"
                 >
                   Reject
-                </button>
+                </Button>
               </span>
             ) : null}
           </header>
@@ -713,39 +790,75 @@ export function ThreadCard({
                   showReference={showReference}
                 />
                 {rootDeleted === null ? null : <DeletedCommentEdit commentId={root.id} />}
-                {renderDeliveries?.(root)}
+                <DeliveriesOf comment={root} deliveries={deliveries} />
               </>
             )}
-            {isClosed ? null : (
-              <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
-                {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
-                  <button
-                    className={`font-medium ${linkText} ${linkHoverText}`}
-                    onClick={() => onAction(root.id, "reopen")}
-                    type="button"
+            {otherKeptReply(root)}
+            {isClosed && !canOpenReply ? null : (
+              <div
+                className={`mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3 ${pressClearance}`}
+              >
+                {offered.includes("reopen") ? (
+                  <Button
+                    key="reopen"
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onAction(root.id, "reopen");
+                    }}
+                    pending={pendingAction}
+                    variant="link"
                   >
                     Reopen
-                  </button>
-                ) : !thread.resolved ? (
-                  <button
-                    className={`font-medium ${linkText} ${linkHoverText}`}
-                    {...heldPress(pendingAction, () => onAction(root.id, "resolve"))}
-                    type="button"
+                  </Button>
+                ) : offered.includes("resolve") ? (
+                  <Button
+                    key="resolve"
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onAction(root.id, "resolve");
+                    }}
+                    pending={pendingAction}
+                    variant="link"
                   >
                     Resolve
-                  </button>
+                  </Button>
                 ) : null}
-                {editButton(root)}
-                {pendingAction ? (
+                {isClosed ? null : editButton(root)}
+                {canOpenReply ? (
+                  <Button
+                    data-thread-reply=""
+                    onClick={onOpenReply ?? onToggle}
+                    ref={expandButton}
+                    variant="link"
+                  >
+                    Reply
+                  </Button>
+                ) : null}
+                {!isClosed && pendingAction ? (
                   <span className={`text-xs ${textMutedOnSurfaceMuted}`} role="status">
                     Saving…
                   </span>
                 ) : null}
               </div>
             )}
-            {thread.resolved && root.resolved_by !== null && root.resolved_at !== null ? (
-              <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
-                {resolutionLabel} by <AgentName actor={root.resolved_by} inline /> ·{" "}
+            {terminalSuggestion ? (
+              <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
+                {resolutionLabel}
+                {decision == null ? null : (
+                  <>
+                    {" "}
+                    by <AgentName actor={decision.actor} inline /> · <Timestamp at={decision.at} />
+                  </>
+                )}
+              </p>
+            ) : null}
+            {root.resolved &&
+            (!terminalSuggestion || !decisionRead.isPending) &&
+            !resolutionIsDecision &&
+            root.resolved_by !== null &&
+            root.resolved_at !== null ? (
+              <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
+                Resolved by <AgentName actor={root.resolved_by} inline /> ·{" "}
                 <Timestamp at={root.resolved_at} />
               </p>
             ) : null}
@@ -797,11 +910,14 @@ export function ThreadCard({
                           {postDeletion(reply) === null ? null : (
                             <DeletedCommentEdit commentId={reply.id} />
                           )}
-                          {renderDeliveries?.(reply)}
+                          <DeliveriesOf comment={reply} deliveries={deliveries} />
                         </>
                       )}
+                      {otherKeptReply(reply)}
                       {editing(reply) ? null : (
-                        <div className="mt-2 flex gap-3 text-sm">{editButton(reply)}</div>
+                        <div className="mt-2 flex gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
+                          {editButton(reply)}
+                        </div>
                       )}
                     </li>
                   );
@@ -810,83 +926,95 @@ export function ThreadCard({
             )}
           </>
         ) : (
-          <button
-            aria-expanded={false}
-            className={`block w-full text-left ${textPrimaryOnSurface}`}
-            onClick={() => {
-              if (
-                pulseOrphanBlock &&
-                thread.anchor?.orphaned &&
-                typeof thread.anchor.block_id === "string"
-              ) {
-                focusBlock(thread.anchor.block_id);
-              }
-              onToggle();
-            }}
-            ref={expandButton}
-            type="button"
-          >
-            {}
-            <span className="block w-full">
-              {showSuggestionDiff ? (
-                <>
-                  {root.anchor?.orphaned ? (
-                    <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>Text changed.</p>
-                  ) : null}
-                  <span className="block space-y-1 font-mono text-xs">
-                    <SuggestionDiff
-                      clamp
-                      firstText={!proseHasWords}
-                      quote={root.anchor?.quote}
-                      suggestion={rootSuggestion}
-                    />
-                  </span>
-                </>
-              ) : root.anchor === null ? null : (
-                <blockquote
-                  className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}
-                >
-                  {}
-                  {root.anchor.quote}
-                </blockquote>
-              )}
-              {showProsePreview ? (
-                <CollapsedRootPreview
-                  className={
-                    showSuggestionDiff ? `mt-2 text-xs ${textSecondaryOnSurface}` : undefined
-                  }
-                  comment={root}
-                  deleted={rootDeleted}
-                  elementTiming={elementtiming}
-                  lines={showSuggestionDiff ? 1 : 2}
-                  onTextPaint={onTextPaint}
-                />
-              ) : null}
-              {proseHasWords || showSuggestionDiff ? null : (
+          <div className={`flex ${textPrimaryOnSurface} ${roomBelow}`}>
+            <TextButton
+              aria-expanded={false}
+              onClick={(event) => {
+                if (event.target instanceof Element && event.target.closest("a") !== null) return;
+                if (
+                  pulseOrphanBlock &&
+                  thread.anchor?.orphaned &&
+                  typeof thread.anchor.block_id === "string"
+                ) {
+                  focusBlock(thread.anchor.block_id);
+                }
+                onToggle();
+              }}
+              ref={expandButton}
+              tone="inherit"
+              wrap
+            >
+              {}
+              <span className="block">
                 <CommentByline
+                  above
                   comment={root}
                   deleted={rootDeleted}
-                  elementTiming={elementtiming}
+                  edited={!showProsePreview}
+                  elementTiming={foldedWords ? undefined : elementtiming}
+                  name={
+                    foldedWords && root.author.kind === "session"
+                      ? authorText.byline(root.author)
+                      : undefined
+                  }
                   staticActor
                 />
-              )}
-              {thread.replies.length === 0 ? null : (
-                <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
-                  {thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"} · last
-                  reply{" "}
-                  {thread.lastReplyAt === undefined ? null : <Timestamp at={thread.lastReplyAt} />}
-                </p>
-              )}
-            </span>
-          </button>
+                {showSuggestionDiff ? (
+                  <>
+                    {root.anchor?.orphaned ? (
+                      <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>
+                        Text changed.
+                      </p>
+                    ) : null}
+                    <span className="block space-y-1 font-mono text-xs">
+                      <SuggestionDiff
+                        clamp
+                        firstText={!proseHasWords}
+                        quote={root.anchor?.quote}
+                        suggestion={rootSuggestion}
+                      />
+                    </span>
+                  </>
+                ) : root.anchor === null ? null : (
+                  <blockquote
+                    className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}
+                  >
+                    {}
+                    {root.anchor.quote}
+                  </blockquote>
+                )}
+                {showProsePreview ? (
+                  <CollapsedRootPreview
+                    className={
+                      showSuggestionDiff ? `mt-2 text-xs ${textSecondaryOnSurface}` : undefined
+                    }
+                    comment={root}
+                    deleted={rootDeleted}
+                    elementTiming={elementtiming}
+                    lines={showSuggestionDiff ? 1 : 2}
+                    onTextPaint={onTextPaint}
+                  />
+                ) : null}
+                {thread.replies.length === 0 ? null : (
+                  <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
+                    {thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"} ·
+                    last reply{" "}
+                    {thread.lastReplyAt === undefined ? null : (
+                      <Timestamp at={thread.lastReplyAt} />
+                    )}
+                  </p>
+                )}
+              </span>
+            </TextButton>
+          </div>
         )}
         {keptReply}
         {keptReplyToDeleted}
         {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
-        {expanded ? null : renderDeliveries?.(root)}
+        {expanded ? null : <DeliveriesOf comment={root} deliveries={deliveries} />}
         {actionFailure === undefined ? null : (
-          <div className="mt-2">
+          <div className="mt-2" ref={failureLeft}>
             <QueryError
               message={actionFailure.message}
               onRetry={actionFailure.retryable ? onRetryAction : undefined}

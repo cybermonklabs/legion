@@ -1,0 +1,13 @@
+# nats-duties-renewed-list-has-no-topics: the renewal writes the list of a session without its topics.
+# package: ./internal/catchup/duties/
+# must fail: TestASessionStartsAgainWithTheTopicsThatItFollowed
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -107,6 +107,7 @@
+ 	if due = dueAt(state.Copy.Newest.LoggedAt, state.Mark); !due.write {
+ 		return "", unjudged
+ 	}
++	state.NewestList.Topics = []string{}
+ 	next := Next{List: state.NewestList, Kind: last.Kind, Why: Renewal, TopicsGone: due.topicsGone}
+ 	if _, err := k.write(ctx, c, state, next); err != nil {
+ 		if !errors.Is(err, ErrChanged) {

@@ -2,14 +2,17 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,13 +22,13 @@ import (
 )
 
 var routeCostRoutes = []string{
-	"GET /api/v1/issues/{key}/events",
-	"GET /api/v1/inbox",
-	"GET /api/v1/references?to=",
-	"GET /api/v1/search",
-	"GET /api/v1/issues/{key}/comments",
-	conditionalMethod + " /api/v1/issues/{key}/events",
-	conditionalMethod + " /api/v1/issues/{key}/comments",
+	"GET /api/v2/issues/{key}/events",
+	"GET /api/v2/me/inbox",
+	"GET /api/v2/references?to=",
+	"GET /api/v2/search-results",
+	"GET /api/v2/issues/{key}/comments",
+	conditionalMethod + " /api/v2/issues/{key}/events",
+	conditionalMethod + " /api/v2/issues/{key}/comments",
 }
 
 const routeCostLog = "dispatch.log"
@@ -36,20 +39,41 @@ const (
 )
 
 func routeCostTagReferences(req *http.Request) {
-	if req.Method != http.MethodGet || req.URL.Path != "/api/v1/references" {
+	if req.Method != http.MethodGet || req.URL.Path != "/api/v2/references" {
 		return
 	}
 	for field := range strings.SplitSeq(req.URL.RawQuery, "&") {
 		key, _, _ := strings.Cut(field, "=")
 		switch key {
 		case "to":
-			req.Header.Set("User-Agent", routeCostReferencesTo)
+			routeCostSetReferenceAgent(req, routeCostReferencesTo)
 			return
 		case "from":
-			req.Header.Set("User-Agent", routeCostReferencesFrom)
+			routeCostSetReferenceAgent(req, routeCostReferencesFrom)
 			return
 		}
 	}
+}
+
+func routeCostSetReferenceAgent(req *http.Request, agent string) {
+	current := req.Header.Get("User-Agent")
+	if current == "" {
+		req.Header.Set("User-Agent", agent)
+	} else if _, _, tag, ok := requestAgentParts(current); ok && tag == "" {
+		req.Header.Set("User-Agent", current+" "+strings.TrimPrefix(agent, "Go-http-client/1.1 "))
+	}
+}
+
+func routeCostAgent(agent string) string {
+	if _, _, tag, ok := requestAgentParts(agent); ok {
+		switch tag {
+		case "loadgen-route-cost/references-to", "loadgen-route-cost/references-from":
+			return "Go-http-client/1.1 " + tag
+		default:
+			return tag
+		}
+	}
+	return agent
 }
 
 type routeCostReport struct {
@@ -60,6 +84,7 @@ type routeCostReport struct {
 	WindowStart    time.Time        `json:"window_start"`
 	WindowEnd      time.Time        `json:"window_end"`
 	Routes         []routeCostRoute `json:"routes"`
+	NotRead        map[string]int   `json:"not_read,omitempty"`
 }
 
 type routeCostRoute struct {
@@ -85,10 +110,12 @@ type routeCostTally struct {
 }
 
 func runRouteCost(args []string) error {
-	fs := flag.NewFlagSet("route-cost", flag.ExitOnError)
-	step := fs.String("step", "", "the step directory (meta.json, dispatch.log)")
+	fs := newCommandFlagSet("route-cost", flag.ExitOnError)
+	step := fs.String("step", "", "the step directory (meta.json, dispatch.log; required)")
 	out := fs.String("out", "", "where to write the report (default <step>/route-cost.json)")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if *step == "" {
 		return errors.New("-step is required: the directory run-step.sh wrote")
 	}
@@ -118,9 +145,13 @@ func routeCost(dir string) (routeCostReport, error) {
 		return routeCostReport{}, err
 	}
 	if len(missing) > 0 {
-		return routeCostReport{}, fmt.Errorf("%s has no request that started in the window %s to %s on %s: a missing measurement, not a pass",
+		var notRead []string
+		for _, name := range slices.Sorted(maps.Keys(report.NotRead)) {
+			notRead = append(notRead, fmt.Sprintf("%s %d", name, report.NotRead[name]))
+		}
+		return routeCostReport{}, fmt.Errorf("%s has no request that started in the window %s to %s on %s: a missing measurement, not a pass; its request lines of routes this report does not read: %s",
 			filepath.Join(dir, routeCostLog), report.WindowStart.UTC().Format(time.RFC3339Nano), report.WindowEnd.UTC().Format(time.RFC3339Nano),
-			strings.Join(missing, ", "))
+			strings.Join(missing, ", "), cmp.Or(strings.Join(notRead, ", "), "none"))
 	}
 	return report, nil
 }
@@ -148,6 +179,7 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		}
 		rows[name] = t
 	}
+	notRead := make(map[string]int)
 	r := bufio.NewReader(f)
 	for n := 1; ; n++ {
 		line, err := r.ReadString('\n')
@@ -163,24 +195,30 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		if !strings.Contains(line, accesslog.Message) {
 			continue
 		}
-		fields := openDocsParseLogfmt(line)
+		fields, err := looseLineFields(line)
+		if err != nil {
+			return routeCostReport{}, nil, fmt.Errorf("%s line %d: %w", path, n, err)
+		}
 		if fields["msg"] != accesslog.Message {
 			continue
 		}
 		if fields["method"] == "" || fields["route"] == "" {
 			return routeCostReport{}, nil, fmt.Errorf("%s line %d is an access line with no method or route: it was cut, and may be a line of a route this report needs", path, n)
 		}
+		if fields["user_agent"] == "loadgen-preflight/1" {
+			continue
+		}
 		name := fields["method"] + " " + fields["route"]
 		unvalidated := false
-		switch agent := fields["user_agent"]; {
-		case name == "GET /api/v1/references":
+		switch agent := routeCostAgent(fields["user_agent"]); {
+		case name == "GET /api/v2/references":
 			switch agent {
 			case routeCostReferencesTo:
 				name += "?to="
 			case routeCostReferencesFrom:
 				continue
 			default:
-				return routeCostReport{}, nil, fmt.Errorf("%s line %d (GET /api/v1/references): missing or invalid references direction user_agent tag; use the same tagged loadgen driver for both commits", path, n)
+				return routeCostReport{}, nil, fmt.Errorf("%s line %d (GET /api/v2/references): missing or invalid references direction user_agent tag; use the same tagged loadgen driver for both commits", path, n)
 			}
 		case fields["method"] == http.MethodGet && (agent == conditionalAgent || agent == conditionalUnvalidatedAgent):
 			name = conditionalMethod + " " + fields["route"]
@@ -188,10 +226,13 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		}
 		row := rows[name]
 		if row == nil {
+			notRead[name]++
 			continue
 		}
-		if err := routeCostCheckLogfmt(line); err != nil {
-			return routeCostReport{}, nil, fmt.Errorf("%s line %d (%s): %w", path, n, name, err)
+		if !isJSONLine(line) {
+			if err := routeCostCheckLogfmt(line); err != nil {
+				return routeCostReport{}, nil, fmt.Errorf("%s line %d (%s): %w", path, n, name, err)
+			}
 		}
 		ended, err := time.Parse(time.RFC3339Nano, fields["time"])
 		if err != nil {
@@ -240,6 +281,7 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		BuildDirty:     meta.BuildDirty,
 		WindowStart:    meta.WindowStart,
 		WindowEnd:      meta.WindowEnd,
+		NotRead:        notRead,
 	}
 	var missing []string
 	for _, name := range routeCostRoutes {

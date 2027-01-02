@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -28,19 +32,16 @@ func newStoreLossRig(t *testing.T) *storeLossRig {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	logs := &logtest.Buffer{}
-	giveUp, _ := testwait.GiveUpAt(t)
-	reg, err := Open(testwait.Context(t), bustest.Fixture(client.Connection()), WithReplicas(1), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))), WithRequestWait(time.Until(giveUp)))
+	reg, err := openOnScanClock(t, testwait.Context(t), bustest.Fixture(client.Connection()), WithReplicas(1), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(reg.StopWatch)
-	testwait.Until(t, "the interest cache to finish its first read", func() (bool, bool) { return reg.watcher.Following(), reg.watcher.Following() })
+	testwait.Until(t, "the interest and role claim caches to finish their first reads", func() ([2]bool, bool) {
+		interests, roles := reg.watcher.Following(), reg.roleWatcher.Following()
+		return [2]bool{interests, roles}, interests && roles
+	})
 	reg.StopWatch()
 	return &storeLossRig{client: client, hold: hold, registry: reg, ctx: testwait.Context(t), logs: logs}
 }
@@ -76,7 +77,7 @@ func (r *storeLossRig) lose(t *testing.T, subject string, readBack bool, call fu
 // If this test fails because it is brittle, delete it.
 func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"ReapRoleClaims", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "readRoleRecordFromLeader", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim"} {
+	for _, name := range []string{"ReapRoleClaims", "ReapRoleClaims' scan", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "readRoleRecordFromLeader", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newStoreLossRig(t)
@@ -93,9 +94,12 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 			var interestRevision uint64
 			var row Interest
 			switch name {
-			case "ReapRoleClaims":
+			case "ReapRoleClaims", "ReapRoleClaims' scan":
 				keys := storeRoleClaimsUnderRefusedKeys(t, reg.roles().Legacy(), holder, []string{"x"})
 				prefix = "$KV." + bus.RoleClaimBucket + "." + keys[0]
+				if name == "ReapRoleClaims' scan" {
+					prefix = "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket
+				}
 				call = func() error {
 					var err error
 					sweep, err = reg.ReapRoleClaims(r.ctx, func(string) bool { return true }, 0, time.Minute)
@@ -123,12 +127,12 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				call = func() error { _, err := reg.releaseReadExpiredRoleClaim(r.ctx, role, claim, 0); return err }
 			case "releaseReadRoleClaim":
 				call = func() error {
-					_, err := reg.releaseReadRoleClaim(r.ctx, holder, role, claim, RoleReleaseAuthority{ClientInstanceID: instance})
+					_, err := reg.releaseReadRoleClaim(r.ctx, holder, role, claim, RoleReleaseAuthority{ClientInstanceID: instance}, roleEpochStatement{})
 					return err
 				}
 			case "renewRoleClaim":
 				call = func() error {
-					_, _, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0, roleEpochStatement{})
+					_, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0, roleEpochStatement{})
 					return err
 				}
 			case "deleteInterestAt", "putInterestAt":
@@ -159,6 +163,10 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 			case "ReapRoleClaims":
 				if err != nil || sweep.Skipped != 1 || !strings.Contains(r.logs.String(), bus.ErrRequestLostWithConnection.Error()) {
 					t.Fatalf("lost reaper delete: sweep %+v, error %v, log %s", sweep, err, r.logs)
+				}
+			case "ReapRoleClaims' scan":
+				if !errors.Is(err, bus.ErrRequestLostWithConnection) || !strings.Contains(err.Error(), "role claims: read the bucket's stream state") {
+					t.Fatalf("the reaper pass whose scan lost its read of the stream answered %v, want the loss naming that read", err)
 				}
 			default:
 				if !errors.Is(err, bus.ErrRequestLostWithConnection) {
@@ -205,66 +213,115 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 			if err := call(); err != nil {
 				t.Fatalf("next caller: %v", err)
 			}
+			if name == "ReapRoleClaims' scan" && sweep.Reaped != 1 {
+				t.Fatalf("the pass after the lost scan answered %+v, want the claim stored under the refused key reaped", sweep)
+			}
 		})
 	}
 }
 
-func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(t *testing.T) {
+// An adoption whose connection is lost can still land after its caller gave up on it, so a request's
+// next renewal knows the claim it tried to write whenever the loss came: while the adoption waited
+// for an epoch above the claim's, or with its write sent. Control: an adoption that raises its epoch
+// inside the bounded call leaves the caller no claim to know, which refuses the first row's second
+// renewal as superseded.
+func TestAnAdoptionLostWithItsConnectionRefusesNothingItsRequestStated(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"first read", "second read", "purged stream read", "purge"} {
+	for _, inTheWait := range []bool{true, false} {
+		name := "with its write sent"
+		if inTheWait {
+			name = "in the wait for its epoch"
+		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			proxy := testnats.StartProxy(t, testnats.URL(t))
-			t.Cleanup(proxy.Restore)
-			client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+			r := newStoreLossRig(t)
+			reg := r.registry
+			const role, holder = "adoption-loss", "ses_adoption_loss"
+			ahead := uint64(time.Now().Add(500 * time.Millisecond).UnixMicro())
+			data, err := encodeRoleClaim(RoleClaim{HolderSessionID: holder, ClaimedAt: time.Now().UnixMilli(), GrantID: formatEpochGrantID(ahead, "0123456789abcdef0123456789abcdef")})
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(client.Close)
-			reg := openRegistry(t, bustest.Fixture(client.Connection()))
-			reg.StopWatch()
-			kv := reg.interests()
-			seedMarkers(t, kv.Legacy(), 1)
-			seedLive(t, kv.Legacy(), 1)
-			collector := collectorOf(reg)
-			streamRead := "$JS.API.STREAM.INFO.KV_" + bus.InterestBucket
-			var gate *testnats.Withheld
-			var afterScan func(*interestPass)
-			gates := make(chan *testnats.Withheld, 1)
-			switch name {
-			case "first read":
-				gate = proxy.Withhold(streamRead, "")
-			case "purge":
-				gate = proxy.Withhold("$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket, "")
-			default:
-				afterScan = func(*interestPass) { gates <- proxy.Withhold(streamRead, "") }
+			if _, err := reg.roles().Legacy().Put(role, data); err != nil {
+				t.Fatal(err)
 			}
-			answered := make(chan error, 1)
-			go func() { _, err := collector.pass(client.JS(), afterScan); answered <- err }()
-			if gate == nil {
-				gate = testwait.Receive(t, "the pass's scan to end", gates)
+			var reached atomic.Bool
+			reached.Store(!inTheWait)
+			waiting := make(chan struct{})
+			var once sync.Once
+			reg.epochNow = func() time.Time {
+				if reached.Load() {
+					return time.UnixMicro(int64(ahead) + 1)
+				}
+				once.Do(func() { close(waiting) })
+				return time.UnixMicro(int64(ahead))
 			}
-			if name == "purged stream read" {
-				testwait.Receive(t, "the pass's second read of the stream", gate.Held())
-				next := proxy.Withhold(streamRead, "")
-				gate.Release()
-				gate = next
+			stated := NewHolderStatement(HolderEpochs{role: ahead}, nil)
+			following := Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}
+			var first RoleRenewal
+			renew := func() error {
+				var err error
+				first, err = reg.RenewRoleClaims(r.ctx, holder, roleClaimInstance, following, 0, nil, stated)
+				return err
 			}
-			testwait.Receive(t, "the selected collector request", gate.Held())
-			proxy.Cut()
-			gate.Release()
-			if err := testwait.Receive(t, "the collector pass to fail before reconnect", answered); !errors.Is(err, bus.ErrRequestLostWithConnection) {
-				t.Fatalf("collector answered %v, want the loss", err)
+			if inTheWait {
+				answered := make(chan error, 1)
+				go func() { answered <- renew() }()
+				testwait.Receive(t, "the adoption to wait for its epoch", waiting)
+				r.hold.Cut()
+				testwait.Until(t, "the store client to lose its connection", func() (string, bool) {
+					return r.client.Connection().Status().String(), !r.client.Connection().IsConnected()
+				})
+				r.hold.Restore()
+				testwait.Until(t, "the store client to reconnect", func() (string, bool) {
+					return r.client.Connection().Status().String(), r.client.Connection().IsConnected()
+				})
+				reached.Store(true)
+				err = testwait.Receive(t, "the first renewal to answer", answered)
+			} else {
+				err = r.lose(t, "$KV."+bus.RoleClaimBucket+"."+role, false, renew)
 			}
-			proxy.Restore()
-			testwait.Until(t, "the collector client to reconnect", func() (string, bool) { return client.Connection().Status().String(), client.Connection().IsConnected() })
-			if _, err := collector.pass(client.JS(), nil); err != nil {
-				t.Fatalf("next pass: %v", err)
+			if err != nil && !errors.Is(err, bus.ErrRequestLostWithConnection) {
+				t.Fatalf("UNKNOWN: the first renewal answered %+v with %v, want it landed or lost with its connection", first, err)
 			}
-			state, err := kv.ReadStreamState(context.Background())
-			if err != nil || state.Msgs != 1 {
-				t.Fatalf("after the next pass: %+v, %v; want the live key alone", state, err)
+			testwait.Until(t, "the adoption to land", func() (RoleClaim, bool) {
+				claim, err := reg.RoleClaimFromLeader(r.ctx, role)
+				return claim, err == nil && claim.HolderEpoch() == ahead+1 && claim.ClientInstanceID == roleClaimInstance
+			})
+
+			second, err := reg.RenewRoleClaims(r.ctx, holder, roleClaimInstance, following, 0, nil, stated.JudgedBy(first))
+
+			if err != nil || len(second.Superseded) != 0 || !slices.Equal(second.Renewed, []string{role}) {
+				t.Errorf("the request's second renewal answered %+v with %v, want %s renewed: its own adoption refuses nothing it stated", second, err, role)
 			}
 		})
+	}
+}
+
+func TestAStatementJudgedByALaterRenewalKeepsAnEarlierRenewalsWriteAndItsRolesOnRecord(t *testing.T) {
+	t.Parallel()
+	const role, other = "judged-twice", "judged-once"
+	claimOf := func(epoch uint64, grant string) RoleClaim {
+		return RoleClaim{HolderSessionID: "ses_judged_twice", ClientInstanceID: roleClaimInstance, ClaimedAt: 1, GrantID: formatEpochGrantID(epoch, grant)}
+	}
+	adopted, otherAdopted := claimOf(8, "0123456789abcdef0123456789abcdef"), claimOf(8, "fedcba9876543210fedcba9876543210")
+	regranted := claimOf(9, "00112233445566778899aabbccddeeff")
+	stated := NewHolderStatement(HolderEpochs{role: 7, other: 7}, nil).OnRecord([]string{role})
+	first := stated.JudgedBy(RoleRenewal{sent: map[string]RoleClaim{role: adopted, other: otherAdopted}})
+
+	judged := first.JudgedBy(RoleRenewal{})
+	if of := judged.of(role); !of.sent(adopted) || of.supersededBy(context.Background(), adopted) {
+		t.Errorf("after a later renewal that wrote nothing of %s, the statement refuses the earlier renewal's adoption %+v as superseded", role, adopted)
+	}
+	if !judged.of(role).onRecord {
+		t.Errorf("after two renewals the statement no longer keeps %s on record", role)
+	}
+
+	rewritten := first.JudgedBy(RoleRenewal{sent: map[string]RoleClaim{role: regranted}})
+	if of := rewritten.of(role); !of.sent(regranted) || of.sent(adopted) {
+		t.Errorf("after a later renewal wrote %+v for %s, the statement takes %+v as the request's own write, want the later write alone", regranted, role, of.own)
+	}
+	if !rewritten.of(other).sent(otherAdopted) {
+		t.Errorf("after a later renewal wrote only %s, the statement lost the earlier renewal's write %+v of %s", role, otherAdopted, other)
 	}
 }

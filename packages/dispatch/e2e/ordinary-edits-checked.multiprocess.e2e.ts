@@ -29,6 +29,7 @@ import {
   connectedDot,
   type DocumentTransport,
   documentEditor,
+  documentTexts,
   editorMemory,
   lastFrameIndex,
   mountedEditorHandle,
@@ -121,6 +122,10 @@ function expectNoServerClose(page: OnePage, what: string): void {
   expectNoStateless(page, what);
 }
 
+function expectTextOutsideCards(page: Page) {
+  return expect.poll(() => documentTexts(documentEditor(page)));
+}
+
 function blockIn(page: Page, blockId: string | null) {
   return documentEditor(page).evaluate((dom, blockId) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
@@ -155,7 +160,7 @@ async function storedBlock(artifactId: string, blockId: string) {
 }
 
 async function editKind(browser: Browser, kind: string): Promise<string[]> {
-  const issue = await kindIssue(browser, kind, {
+  const issue = await kindIssue(kind, {
     project: "ORDINARY",
     title: `Ordinary edits of ${kind}`,
   });
@@ -243,7 +248,10 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
         await b.page.keyboard.press("Backspace");
         await b.page.keyboard.press("Backspace");
       },
-      () => expect(documentEditor(a.page)).not.toContainText("Inserted paragraph."),
+      () =>
+        expectTextOutsideCards(a.page).toStrictEqual([
+          expect.not.stringContaining("Inserted paragraph."),
+        ]),
       markdown("Inserted paragraph.", false)
     );
     await edit(
@@ -251,7 +259,10 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
       b,
       a,
       () => b.page.keyboard.press("ControlOrMeta+z"),
-      () => expect(documentEditor(a.page)).toContainText("Inserted paragraph."),
+      () =>
+        expectTextOutsideCards(a.page).toStrictEqual([
+          expect.stringContaining("Inserted paragraph."),
+        ]),
       markdown("Inserted paragraph.")
     );
 
@@ -341,28 +352,22 @@ test.beforeEach(async () => {
   expect(reset.status, "POST /_proxy/reset").toBe(204);
 });
 
-// SLOW(>=2s): eleven documents, each edited by two pages on two processes through up to eight
-test("each kind the manifest reads takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(480_000);
-  testInfo.annotations.push({
-    description: JSON.stringify(await servingCommits()),
-    type: "serving commits",
+for (const kind of kinds) {
+  // SLOW(>=2s): two mounted editors exchange up to eight kinds of edit.
+  test(`${kind} takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes`, async ({
+    browser,
+  }, testInfo) => {
+    testInfo.annotations.push({
+      description: JSON.stringify(await servingCommits()),
+      type: "serving commits",
+    });
+    const expected = ["type", "paste", "insert-paragraph", "delete-paragraph", "undo-paragraph"];
+    if (kind !== "plain" && editorCreates(kind)) {
+      expected.push("insert-block", "delete-block", "undo-block");
+    }
+    expect(await editKind(browser, kind)).toEqual(expected);
   });
-  const paragraphs = ["type", "paste", "insert-paragraph", "delete-paragraph", "undo-paragraph"];
-  const blocks = ["insert-block", "delete-block", "undo-block"];
-  const covered: Record<string, string[]> = {};
-  for (const kind of kinds) covered[kind] = await editKind(browser, kind);
-  expect(covered).toEqual(
-    Object.fromEntries(
-      kinds.map((kind) => [
-        kind,
-        kind !== "plain" && editorCreates(kind) ? [...paragraphs, ...blocks] : paragraphs,
-      ])
-    )
-  );
-});
+}
 
 function tableOf(state: Uint8Array): { rows: string[]; cells: string[][] } | undefined {
   const table = readTree(state).tree.find(
@@ -1161,7 +1166,10 @@ test("reconnect after an unstored edit: a second page on A receives nothing of a
 
     await startProcess("a");
     expect(await textOn("a", id, "stored")).toContain("P-edit U-edit");
-    const onA = await openOn(browser, "a", issue.key, "Insertion slot. P-edit U-edit");
+    const onA = await openOn(browser, "a", issue.key, "Insertion slot. P-edit");
+    await expectTextOutsideCards(onA.page).toEqual([
+      expect.stringContaining("Insertion slot. P-edit U-edit"),
+    ]);
     await onA.context.close();
     await expectNothingRefused([author, receiver], "after the kill");
     for (const page of [author, receiver]) {

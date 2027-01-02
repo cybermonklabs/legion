@@ -25,6 +25,8 @@ const (
 	brokerCallerTokenFile = brokerCallerTokenDir + "/token"
 )
 
+const dispatchProbeRecoverySeconds = 2 * 60
+
 type dispatchTargetGroup struct {
 	arn, arnSuffix pulumi.StringOutput
 }
@@ -50,6 +52,9 @@ func (b *dispatchBuild) newService() error {
 		readArns = append(readArns, b.secrets.signInClientSecret)
 	}
 	readArns = append(readArns, b.secrets.agentToken, args.EnvoyApiTokenSecretArn)
+	if args.NatsSeedSecretArn != nil {
+		readArns = append(readArns, args.NatsSeedSecretArn)
+	}
 	if args.GithubAppPemSecretArn != nil {
 		readArns = append(readArns, b.secrets.appPem)
 	}
@@ -138,12 +143,13 @@ func (b *dispatchBuild) newService() error {
 	}
 
 	serviceArgs := &ecs.ServiceArgs{
-		Cluster:              b.cluster,
-		TaskDefinition:       task.Arn,
-		DesiredCount:         pulumi.Int(1),
-		LaunchType:           pulumi.String("FARGATE"),
-		EnableExecuteCommand: pulumi.Bool(args.EcsExec),
-		WaitForSteadyState:   pulumi.Bool(true),
+		Cluster:                       b.cluster,
+		TaskDefinition:                task.Arn,
+		DesiredCount:                  pulumi.Int(1),
+		LaunchType:                    pulumi.String("FARGATE"),
+		EnableExecuteCommand:          pulumi.Bool(args.EcsExec),
+		WaitForSteadyState:            pulumi.Bool(true),
+		HealthCheckGracePeriodSeconds: pulumi.Int(core.DispatchStartupBudgetSeconds + dispatchProbeRecoverySeconds),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
 			Subnets: b.subnetIds, SecurityGroups: pulumi.StringArray{b.taskGroup}, AssignPublicIp: pulumi.Bool(false),
 		},
@@ -151,7 +157,6 @@ func (b *dispatchBuild) newService() error {
 	}
 	serviceWaits := []pulumi.Resource{b.assetCopy, b.bootstrap}
 	if rule != nil {
-		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)
 		serviceArgs.LoadBalancers = ecs.ServiceLoadBalancerArray{ecs.ServiceLoadBalancerArgs{
 			TargetGroupArn: b.targetGroup.arn, ContainerName: pulumi.String(s.name), ContainerPort: pulumi.Int(dispatchPort),
 		}}
@@ -165,7 +170,7 @@ func (b *dispatchBuild) newService() error {
 	b.service, err = ecs.NewService(b.ctx, s.logical("service"), serviceArgs, withOpts(b.child,
 		pulumi.DependsOn(serviceWaits),
 		pulumi.IgnoreChanges([]string{"desiredCount"}),
-		pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}),
+		pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "45m", Update: "45m"}),
 	)...)
 	if err != nil {
 		return err
@@ -227,6 +232,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		"signingKey": b.secrets.signingKey, "agentToken": b.secrets.agentToken, "envoyUrl": args.EnvoyUrl,
 		"envoyToken": args.EnvoyApiTokenSecretArn, "filesBucket": b.files.Bucket, "region": b.region,
 	}
+	if args.NatsSeedSecretArn != nil {
+		inputs["natsSeed"] = args.NatsSeedSecretArn
+	}
 	if args.SignIn != nil {
 		inputs["issuer"] = args.SignIn.Issuer
 		inputs["clientId"] = b.signInClient.ID().ToStringOutput()
@@ -263,6 +271,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment("DISPATCH_PORT", strconv.Itoa(dispatchPort)),
 			environment("DISPATCH_IDENTITY", "cookie"),
 		}
+		if args.ProjectOwnerFallback != "" {
+			env = append(env, environment(core.EnvDispatchProjectOwnerFallback, args.ProjectOwnerFallback))
+		}
 		if args.SignIn != nil {
 			env = append(env,
 				environment("DISPATCH_SIGNIN_ISSUER", str("issuer")),
@@ -275,15 +286,18 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		if args.WebDist != "" {
 			env = append(env, environment("DISPATCH_WEB_DIST", args.WebDist))
 		}
-		config := core.PyJSON(core.Object{
-			{Key: "dispatch", Value: core.Object{{Key: "enabled", Value: true}, {Key: "serverUrl", Value: s.publicURL}}},
-			{Key: "envoy", Value: core.Object{{Key: "enabled", Value: true}, {Key: "natsUrls", Value: []string{str("natsUrl")}}}},
-		}, core.PyJSONOptions{EnsureASCII: true})
 		env = append(env,
 			environment("DISPATCH_FILE_STORE_BUCKET", str("filesBucket")),
-			environment("DISPATCH_LEGION_ENVOY_CONFIG", config),
+			environment(core.EnvDispatchServerURL, s.publicURL),
+			environment(core.EnvNATSURLs, strings.ReplaceAll(str("natsUrl"), ",", "%2C")),
 			environment("ENVOY_URL", str("envoyUrl")),
 			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
+		if s.nativeNATSURLs != "" {
+			env = append(env, environment(core.EnvDispatchNativeNATSURLs, s.nativeNATSURLs))
+		}
+		if args.OwnReplyInbox {
+			env = append(env, environment("ENVOY_MACHINE_ID", s.name))
+		}
 		reads := args.EventStore != nil && args.EventStore.ReadUser != nil
 		if args.EventStore != nil {
 			storeURL, storeUser := str("eventStoreUrl"), str("eventStoreUser")
@@ -317,6 +331,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			secrets = append(secrets, secretFrom("DISPATCH_SIGNIN_CLIENT_SECRET", str("clientSecret")))
 		}
 		secrets = append(secrets, secretFrom("DISPATCH_AGENT_TOKEN", str("agentToken")), secretFrom("ENVOY_TOKEN", str("envoyToken")))
+		if args.NatsSeedSecretArn != nil {
+			secrets = append(secrets, secretFrom(core.EnvNATSSeed, str("natsSeed")))
+		}
 		if args.GithubAppPemSecretArn != nil {
 			secrets = append(secrets, secretFrom("DISPATCH_APP_PEM_B64", str("appPem")))
 		}
@@ -330,15 +347,14 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			{Key: "name", Value: s.name},
 			{Key: "image", Value: args.Image},
 			{Key: "essential", Value: true},
-			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-			{Key: "command", Value: []string{dispatchConfigBootstrap}},
+			{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-dispatch"}},
 			{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: dispatchPort}, {Key: "protocol", Value: "tcp"}}}},
 			{Key: "environment", Value: env},
 			{Key: "mountPoints", Value: mounts},
 			{Key: "secrets", Value: secrets},
 			{Key: "healthCheck", Value: core.Object{
-				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/healthz || exit 1"}},
-				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 30},
+				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/livez || exit 1"}},
+				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 300},
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
 		}}
@@ -465,10 +481,13 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 		})
 	}
 	filters := rendering.DispatchMetricFilters(s.name, s.metricNamespace, b.args.Broker != nil)
-	for i, a := range alarms {
-		f := filters[i]
-		if err := newMetricFilter(b.ctx, f, logs.Name, b.child); err != nil {
-			return err
+	for _, a := range alarms {
+		f := filters[0]
+		for len(filters) > 0 && filters[0].MetricName == f.MetricName {
+			if err := newMetricFilter(b.ctx, filters[0], logs.Name, b.child); err != nil {
+				return err
+			}
+			filters = filters[1:]
 		}
 		args := &cloudwatch.MetricAlarmArgs{
 			Name: pulumi.String(s.physical(a.alarm)), AlarmDescription: pulumi.String(a.description),
@@ -498,7 +517,7 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	dimensions := pulumi.StringMap{"TargetGroup": b.targetGroup.arnSuffix, "LoadBalancer": l.LoadBalancerArnSuffix}
 	if err := b.alarm("unhealthy-targets", &cloudwatch.MetricAlarmArgs{
 		Name: pulumi.String(s.physical("unhealthy-targets")),
-		AlarmDescription: pulumi.String("The Dispatch target is failing its health check. `/healthz` reports the database as well as the process, so the usual causes are the database being unreachable (`\"db\":false`) or the task not serving; read " +
+		AlarmDescription: pulumi.String("The Dispatch target is failing its health check, `/healthz`, which answers 503 when the database is unreachable (`\"db\":false`), while the NATS server has not answered a starting task's subscription to the outbox's inbox (`\"outbox_inbox\":\"pending\"`), or when it refuses that subscription (`outbox_inbox_refused`: Dispatch's NATS grant lacks its reply-prefix row, and the outbox sends nothing), or the task is not serving; read " +
 			logGroup + " and the service events."),
 		Namespace: pulumi.String("AWS/ApplicationELB"), MetricName: pulumi.String("UnHealthyHostCount"), Dimensions: dimensions,
 		Statistic: pulumi.String("Maximum"), Period: pulumi.Int(60), EvaluationPeriods: pulumi.Int(2), DatapointsToAlarm: pulumi.Int(1),

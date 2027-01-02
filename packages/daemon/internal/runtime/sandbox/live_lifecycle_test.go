@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -455,7 +456,7 @@ func (r *liveRig) checkRoleIsolation() error {
 		}
 	}
 	note("operator", "inside %s: %s lists %v; %s is empty (the container's lists %v)", second.role, GHConfigDir, strings.Fields(own), RolesDir, strings.Fields(inContainer))
-	const processes = `for d in /proc/[0-9]*; do printf '%s\t%s\t%s\t%s\n' "${d#/proc/}" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 2p)" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 3p)" "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)"; done`
+	const processes = `l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; printf '%s\t%s\t%s\t%s\n' "${d#/proc/}" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 2p)" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 3p)" "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)"; done`
 	listing, err := r.exec(second, "sh", "-c", processes)
 	if err != nil {
 		return err
@@ -589,7 +590,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 		return err
 	}
 
-	dir := roleStateHome(claim.Agent(worker.role)) + "/stage4a-plugin-tarballs"
+	dir := launcher.RoleStateHome(string(worker.role)) + "/stage4a-plugin-tarballs"
 	if _, err := r.execPod(worker, "mkdir", "-p", dir); err != nil {
 		return err
 	}
@@ -635,7 +636,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 	note("runtime", "Resume(prev %s, Plugins) returned %s in the unchanged issue pod uid %s (created %s), Sandbox Running",
 		short(old.Incarnation), short(loc.Incarnation), after.UID, after.CreationTimestamp)
 
-	genDir := pluginGenDir(roleStateHome(claim.Agent(worker.role)), installedGen)
+	genDir := rolestart.PluginGenDir(launcher.RoleStateHome(string(worker.role)), installedGen)
 	envoyRoot, legionRoot := pluginRoots(genDir)
 	legionVersion, legionContract, err := r.pluginPackageInfo(worker, legionRoot+"/package.json")
 	if err != nil {
@@ -694,7 +695,7 @@ func (r *liveRig) checkStalePluginInstall() error {
 	}
 	note("operator", "pod %s is still uid %s after the negative control", name, final.UID)
 
-	oldGenDir := pluginGenDir(roleStateHome(claim.Agent(worker.role)), installedGen)
+	oldGenDir := rolestart.PluginGenDir(launcher.RoleStateHome(string(worker.role)), installedGen)
 	if _, err := r.execPod(worker, "sh", "-c", `test ! -e "$1"`, "sh", oldGenDir); err != nil {
 		return fmt.Errorf("%s still exists after the negative control's own install ran rm -rf .../g* first: %w", oldGenDir, err)
 	}
@@ -760,8 +761,9 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 const descendants = `want=" $1 "; found=1
 while [ -n "$found" ]; do
-  found=
+  found= last=
   for d in /proc/[0-9]*; do
+    [ "$d" != "$last" ] || continue; last=$d
     p=${d#/proc/}; case $want in *" $p "*) continue ;; esac
     parent=$(sed -n 's/^PPid:[[:space:]]*//p' "$d/status" 2>/dev/null) || continue
     case $want in *" $parent "*) want="$want$p "; found=1 ;; esac
@@ -1142,6 +1144,94 @@ func (r *liveRig) checkSecondOwner() error {
 		return fmt.Errorf("%s's GET %s.git/info/refs?service=git-receive-pack, with the credential its clone's helper gives for %s, answered %q; want 200 and an %s: a role of one owner's repository writes another owner's", c.name, url, r.env.repo, oneLine(answer), advertisement)
 	}
 	note("operator", "%s's agent: GET %s.git/info/refs?service=git-receive-pack with the credential the clone's helper gives for %s: %s (a read: the advertisement writes nothing)", c.name, url, r.env.repo, answer)
+	return nil
+}
+
+func (r *liveRig) checkOutsideSourceRepository() error {
+	team := r.claim("root2")
+	if err := r.ensureRunning(team); err != nil {
+		return err
+	}
+	teamRepo, sourceRepo := r.env.repo.String(), r.env.repoSecondOwner.String()
+	if strings.EqualFold(teamRepo, sourceRepo) {
+		return fmt.Errorf("the outside repository fixture must name two distinct repositories")
+	}
+	if read, err := r.asAgent(team, "gh api repos/"+teamRepo+" --jq .full_name"); err != nil || !strings.EqualFold(read, teamRepo) {
+		return fmt.Errorf("the live team worker reads %s as %q: %w", teamRepo, read, err)
+	}
+	const slot claim.Agent = claim.Agent(claim.RoleImplementer)
+	token, err := claim.AgentToken(r.env.claimProject, team.issue, slot)
+	if err != nil {
+		return err
+	}
+	worker := &liveClaim{token: token, tree: team.tree, issue: team.issue, name: "outside-source-repository",
+		role: claim.RoleImplementer, repo: r.env.repoSecondOwner, marker: team.marker + "-outside",
+		session: ompSessionsDir + "/" + SandboxName(token) + "-" + string(slot) + ".jsonl"}
+	worker.bootToken, worker.gen = r.reg.mint(token, true)
+	spec := r.spec(worker, "")
+	spec.TaskScope = true
+	spec.TaskPodUID = team.loc.Sandbox.PodUID
+	spec.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "implement", Profile: "implementer"}
+	since := time.Now()
+	loc, err := r.rt.Spawn(r.ctx, spec)
+	if err != nil {
+		return fmt.Errorf("start %s on the live team for source repository %s: %w", token, sourceRepo, err)
+	}
+	worker.loc, worker.last, worker.state = &loc, &loc, stateRunning
+	defer func() { _ = r.rt.StopTaskScope(r.ctx, loc, worker.gen) }()
+	if loc.Claim != token || loc.Sandbox == nil || loc.Sandbox.Name != team.loc.Sandbox.Name || loc.Sandbox.PodUID != team.loc.Sandbox.PodUID {
+		return fmt.Errorf("outside worker placement = %+v, want its own claim in the live team pod %+v", loc, team.loc)
+	}
+	if _, err := r.awaitRunning(worker, since); err != nil {
+		return err
+	}
+	pid, err := r.agentPid(worker)
+	if err != nil {
+		return err
+	}
+	cwd, err := r.exec(worker, "readlink", "/proc/"+pid+"/cwd")
+	if err != nil {
+		return fmt.Errorf("read the outside worker's actual working directory: %w", err)
+	}
+	env, err := r.agentEnviron(worker)
+	if err != nil || cwd != env["LEGION_WORKSPACE"] {
+		return fmt.Errorf("the outside worker runs in %q, workspace %q, error %v", cwd, env["LEGION_WORKSPACE"], err)
+	}
+	read, err := r.asAgent(worker, `set -eu
+cd "$LEGION_WORKSPACE"
+git remote get-url origin
+GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin HEAD`)
+	lines := strings.Split(read, "\n")
+	if err != nil || len(lines) != 2 || !strings.EqualFold(strings.TrimSuffix(lines[0], ".git"), "https://github.com/"+sourceRepo) || !strings.HasSuffix(lines[1], "\tHEAD") {
+		return fmt.Errorf("the outside worker did not read HEAD from its source checkout %s: %q, %v", sourceRepo, read, err)
+	}
+	if read, err := r.asAgent(worker, "gh api repos/"+sourceRepo+" --jq .full_name"); err != nil || !strings.EqualFold(read, sourceRepo) {
+		return fmt.Errorf("the outside worker reads its source repository %s as %q: %v", sourceRepo, read, err)
+	}
+	installation, err := r.asAgent(worker, `"$LEGION_GH_PATH" api --paginate installation/repositories --jq '.repositories[].full_name'`)
+	if err != nil || !strings.EqualFold(installation, sourceRepo) {
+		return fmt.Errorf("the outside worker's default token reaches %q, want only %s, error %v", installation, sourceRepo, err)
+	}
+	if read, err := r.asAgent(worker, "gh api repos/"+teamRepo+" --jq .full_name"); err == nil || !strings.Contains(read+err.Error(), "404") {
+		return fmt.Errorf("the outside worker reaches the team's private repository %s: %q, %v", teamRepo, read, err)
+	}
+	copied, err := r.asAgent(worker, `set -eu
+cd "$LEGION_WORKSPACE"
+branch=$LEGION_TASK_REPOSITORY_DEFAULT_BRANCH
+GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null
+copy=$(legion working-copy --branch "$branch")
+test "$copy" != "$LEGION_WORKSPACE"
+git -C "$copy" remote get-url origin`)
+	if err != nil || !strings.EqualFold(strings.TrimSuffix(copied, ".git"), "https://github.com/"+sourceRepo) {
+		return fmt.Errorf("the native task working copy has origin %q, want %s: %v", copied, sourceRepo, err)
+	}
+	if observed, err := r.rt.Probe(r.ctx, *team.loc); err != nil || observed.Kind != runtime.Alive {
+		return fmt.Errorf("the executing architect no longer owns its original generation: %v, %v", observed.Kind, err)
+	}
+	starts, err := r.markerLines(worker)
+	if err != nil || !slices.Equal(starts, []string{string(worker.role) + ":" + loc.Incarnation}) {
+		return fmt.Errorf("outside worker start markers = %v, want one for %s, error %v", starts, loc.Incarnation, err)
+	}
 	return nil
 }
 

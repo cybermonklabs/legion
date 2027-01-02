@@ -22,6 +22,7 @@ func TestTheStateReadsOverClaimsOfOpenAndLingeringTreesOnly(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	r.src.now = func() time.Time { return now }
+	r.showClaimsAsOf(t, now)
 	_, err := r.claims.Pool().Exec(ctx, `
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
  ('LEGION-99001', 'LEGION-99001', 'LEGION', 'open', 'implementing', 0, 'in_progress', '99001', 0, null),
@@ -44,33 +45,45 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 	if err := r.claims.Pool().QueryRow(ctx, `select count(*) from claims where token like 'shown-%' and over`).Scan(&over); err != nil || over != 4 {
 		t.Fatalf("%d of the four claims are over (%v), want each: the fixture stands for over claims", over, err)
 	}
-	for name, read := range map[string]func(context.Context, pgx.Tx) (api.State, []supervise.Claim, error){"state": r.src.State, "observed": r.src.ObservedState} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		read          func(context.Context, pgx.Tx) (api.State, []supervise.Claim, error)
+		answersClaims bool
+	}{
+		{name: "state", read: r.src.State, answersClaims: true},
+		{name: "observed", read: func(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
+			observed, err := r.src.ObservedState(ctx, tx)
+			return observed, nil, err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var claims []supervise.Claim
 			var view api.State
 			err := store.TransactWith(ctx, r.claims.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				view, claims, err = read(ctx, tx)
+				view, claims, err = tc.read(ctx, tx)
 				return err
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := make(map[claim.Token]supervise.Claim, len(claims))
-			for _, c := range claims {
-				got[c.Token] = c
-			}
-			for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
-				if _, ok := got[token]; !ok {
-					t.Errorf("missing %s", token)
+			if tc.answersClaims {
+				got := make(map[claim.Token]supervise.Claim, len(claims))
+				for _, c := range claims {
+					got[c.Token] = c
 				}
-			}
-			if got["shown-open"].Failure != "the recorded failure" {
-				t.Errorf("open tree's failure = %q", got["shown-open"].Failure)
-			}
-			for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
-				if _, ok := got[token]; ok {
-					t.Errorf("included %s after its linger ended", token)
+				for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
+					if _, ok := got[token]; !ok {
+						t.Errorf("missing %s", token)
+					}
+				}
+				if got["shown-open"].Failure != "the recorded failure" {
+					t.Errorf("open tree's failure = %q", got["shown-open"].Failure)
+				}
+				for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
+					if _, ok := got[token]; ok {
+						t.Errorf("included %s after its linger ended", token)
+					}
 				}
 			}
 			for _, issue := range []string{"LEGION-99005", "LEGION-99002"} {
@@ -138,5 +151,54 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 		if slices.Contains(all, token) {
 			t.Errorf("operator list included %s", token)
 		}
+	}
+}
+
+func TestEveryStateReadShowsClaimsAsOfTheLastPublication(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-99021"
+	r := newObservedRig(t)
+	ctx := t.Context()
+	lingerUntil := observedAt.Add(time.Hour)
+	if _, err := r.pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
+		values ($1, $1, 'LEGION', 'lingering', 'done', 1, 'done', '99021', 0, $2)`, issue, lingerUntil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.claims.PutClaim(ctx, observedClaim(t, issue, issue, claim.RoleTester, supervise.StateQueued)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		now, asOf time.Time
+		shown     bool
+	}{
+		{"the clock is past the linger and the publication is not", lingerUntil.Add(time.Hour), lingerUntil.Add(-time.Microsecond), true},
+		{"the publication is at the linger's end and the clock went back", observedAt, lingerUntil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r.src.now = func() time.Time { return tc.now }
+			r.showClaimsAsOf(t, tc.asOf)
+			r.readOnly(t, func(ctx context.Context, tx pgx.Tx) {
+				for _, read := range []struct {
+					name string
+					read func() (api.State, error)
+				}{
+					{"State", func() (api.State, error) {
+						state, _, err := r.src.State(ctx, tx)
+						return state, err
+					}},
+					{"ObservedState", func() (api.State, error) { return r.src.ObservedState(ctx, tx) }},
+					{"Record", func() (api.State, error) { return r.src.Record(ctx, tx, issue) }},
+				} {
+					state, err := read.read()
+					if err != nil {
+						t.Fatalf("%s: %v", read.name, err)
+					}
+					if _, shown := state.Issues[issue].Workers[claim.RoleTester]; shown != tc.shown {
+						t.Errorf("%s shows the tester of the lingering issue: %t, want %t", read.name, shown, tc.shown)
+					}
+				}
+			})
+		})
 	}
 }

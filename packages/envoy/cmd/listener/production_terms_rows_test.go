@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -146,7 +148,7 @@ func runTermWeight(t *testing.T, path string) {
 			}
 		}
 		r.deps.consumers.afterDeleteRepairFence = func(string) { repaired = true }
-		if !r.deps.consumers.deleteConsumer(ctx, r.deps, "ses_weights", nil) || !repaired {
+		if !r.deps.consumers.deleteConsumer(ctx, r.deps, "ses_weights", nil, nil) || !repaired {
 			t.Fatal("consumer delete did not reach its repair fence")
 		}
 		if _, err := r.deps.consumers.consumers.Info(ctx, "ses_weights"); err != nil {
@@ -178,7 +180,7 @@ func runTermWeight(t *testing.T, path string) {
 			t.Fatal(err)
 		}
 		hold := &edgeTopicHold{
-			sessionID: id, projects: []string{"WGT"}, logger: logging.NewWithWriter("test", io.Discard),
+			sessionID: id, tokenProjects: []string{"WGT"}, logger: logging.NewWithWriter("test", io.Discard),
 			checkCounters: r.counters,
 		}
 		relays := &sessionRelays{
@@ -200,7 +202,7 @@ func runTermWeight(t *testing.T, path string) {
 		r.stamp.Advance(time.Minute)
 		switch path {
 		case "edge renewal":
-			hold.renewThroughOutage(ctx, r.harness.sessions, "test-machine")
+			hold.renewThroughOutage(ctx, r.harness.sessions, nil, session.SessionEntry{MachineID: "test-machine"}, nil)
 		case "edge gap mark set":
 			var err error
 			mark, err = relays.noteRepositoryGap(ctx, id)

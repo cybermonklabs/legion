@@ -38,6 +38,9 @@ type Answer struct {
 	// Files are the files of the tests, and Code how many steps compile the code of the test program.
 	Files []string
 	Code  int
+	// Starts are the arguments with which Bazel starts the test, among them those that choose its tests. Lists are those of the step that writes
+	// the list of tests into the program, which name the package and its tags.
+	Starts, Lists []string
 	// Made are the files beside the tests that programs of this repository make, and Doubt says why the content of some of them is not known.
 	Made  []Made
 	Doubt string
@@ -119,7 +122,6 @@ var counted = regexp.MustCompile(`\+_repo_rules\d*\+`)
 
 type reader struct {
 	tree    Tree
-	label   string
 	actions []*action
 	names   map[uint64]string
 	sets    map[uint64]int
@@ -127,40 +129,65 @@ type reader struct {
 	makes   map[uint64]*action
 	content map[string]string
 	whole   map[*action]string
+	ways    map[*action]string
 }
 
 // Read reads a list for the target of this label.
 func Read(from io.Reader, label string, tree Tree) (*Answer, error) {
-	r := &reader{tree: tree, label: label, names: map[uint64]string{}, sets: map[uint64]int{}, list: &list{}, makes: map[uint64]*action{}, content: map[string]string{}, whole: map[*action]string{}}
+	all, err := ReadAll(from, []string{label}, tree)
+	if err != nil {
+		return nil, err
+	}
+	return all[label], nil
+}
+
+// ReadAll reads one list for the targets of these labels. A target that it can give no answer for is missing among the answers, and the error says
+// of each such one why. Where the list itself can't be read, there is no answer at all.
+func ReadAll(from io.Reader, labels []string, tree Tree) (map[string]*Answer, error) {
+	r := &reader{tree: tree, names: map[uint64]string{}, sets: map[uint64]int{}, list: &list{}, makes: map[uint64]*action{}, content: map[string]string{}, whole: map[*action]string{}, ways: map[*action]string{}}
 	if err := json.NewDecoder(from).Decode(r.list); err != nil {
 		return nil, fmt.Errorf("bazel's list of steps: %w", err)
 	}
 	if err := r.index(); err != nil {
 		return nil, err
 	}
-	var start, program *action
+	starts := map[string][]*action{}
 	for _, a := range r.actions {
-		if a.Mnemonic != "TestRunner" || a.label != label {
+		if a.Mnemonic == "TestRunner" {
+			starts[a.label] = append(starts[a.label], a)
+		}
+	}
+	all, missing := map[string]*Answer{}, []error(nil)
+	for _, label := range labels {
+		a, err := r.read(label, starts[label])
+		if err != nil {
+			missing = append(missing, err)
 			continue
 		}
-		if start != nil {
-			return nil, fmt.Errorf("bazel starts %s in more than one step, which this reader does not know", label)
-		}
-		start = a
+		all[label] = a
 	}
-	if start == nil {
+	return all, errors.Join(missing...)
+}
+
+// read gives the answer for the target of a label, which these steps start.
+func (r *reader) read(label string, starts []*action) (*Answer, error) {
+	if len(starts) > 1 {
+		return nil, fmt.Errorf("bazel starts %s in more than one step, which this reader does not know", label)
+	}
+	if len(starts) == 0 {
 		return nil, fmt.Errorf("bazel's list has no step that starts %s", label)
 	}
+	start, program := starts[0], (*action)(nil)
 	// The test program is the one that is linked with a list of tests.
 	around := r.reached(start, func(a *action) bool { return true })
-	tests := map[string]bool{}
+	tests := map[string]*action{}
 	for _, a := range around {
 		if a.Mnemonic == "GoTestGenTest" {
-			tests[a.label] = true
+			tests[a.label] = a
 		}
 	}
 	for _, a := range around {
-		if a.Mnemonic != "GoLink" || !tests[a.label] {
+		if a.Mnemonic != "GoLink" || tests[a.label] == nil {
 			continue
 		}
 		if program != nil {
@@ -171,7 +198,12 @@ func Read(from io.Reader, label string, tree Tree) (*Answer, error) {
 	if program == nil {
 		return nil, fmt.Errorf("no step links a Go test program for %s", label)
 	}
-	return r.answer(start, program)
+	a, err := r.answer(start, program)
+	if err != nil {
+		return nil, err
+	}
+	a.Lists = tests[program.label].Args
+	return a, nil
 }
 
 func (r *reader) index() error {
@@ -293,13 +325,13 @@ func (r *reader) ofRunner(file string) bool {
 }
 
 // ofTest says whether a step belongs to the rules that start the test: those of its own package whose names begin as that of its program.
-func (r *reader) ofTest(a, program *action) bool {
+func (r *reader) ofTest(a, start, program *action) bool {
 	base := strings.TrimSuffix(program.label, "_inner")
-	return a.label == r.label || a.label == base || strings.HasPrefix(a.label, base+"_")
+	return a.label == start.label || a.label == base || strings.HasPrefix(a.label, base+"_")
 }
 
 func (r *reader) answer(start, program *action) (*Answer, error) {
-	out := &Answer{}
+	out := &Answer{Starts: start.Args}
 	isMade := func(a *action) bool {
 		return a != program && a != start && ours(a.label) && len(a.Args) > 0 && !slices.Contains(structure, a.Mnemonic)
 	}
@@ -321,7 +353,7 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 			if r.makes[id] != nil || outside(file) || r.ofRunner(file) {
 				continue
 			}
-			if slices.Contains(trees, a.Mnemonic) && r.ofTest(a, program) && own[file] {
+			if slices.Contains(trees, a.Mnemonic) && r.ofTest(a, start, program) && own[file] {
 				only[file] = true
 			} else {
 				elsewhere[file] = true
@@ -356,9 +388,9 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 		var err error
 		if slices.Contains(goSteps, a.Mnemonic) && ours(a.label) {
 			out.Code++
-			line, err = r.way(a)
+			line, err = once(r.ways, a, r.way)
 		} else {
-			line, err = r.line(a, nil)
+			line, err = once(r.whole, a, r.all)
 		}
 		if err != nil {
 			return nil, err
@@ -406,13 +438,9 @@ func (r *reader) listed(program *action) map[string]bool {
 func (r *reader) made(a *action, files []string) (Made, error) {
 	var by []string
 	for _, a := range r.reached(a, func(*action) bool { return true }) {
-		line, ok := r.whole[a]
-		if !ok {
-			var err error
-			if line, err = r.line(a, nil); err != nil {
-				return Made{}, err
-			}
-			r.whole[a] = line
+		line, err := once(r.whole, a, r.all)
+		if err != nil {
+			return Made{}, err
 		}
 		by = append(by, line)
 	}
@@ -425,6 +453,21 @@ func (r *reader) made(a *action, files []string) (Made, error) {
 func (m Made) says(held string) string {
 	return counted.ReplaceAllString("made by "+m.Label+" "+path.Base(strings.Join(m.Files, " ")), "+_repo_rules+") + " " + held
 }
+
+// once keeps what was said of a step, since the targets of a list share most of their steps.
+func once(kept map[*action]string, a *action, say func(*action) (string, error)) (string, error) {
+	if line, ok := kept[a]; ok {
+		return line, nil
+	}
+	line, err := say(a)
+	if err == nil {
+		kept[a] = line
+	}
+	return line, err
+}
+
+// all is all that a step is.
+func (r *reader) all(a *action) (string, error) { return r.line(a, nil) }
 
 // line is all that a step is, but for the files that only the tests read.
 func (r *reader) line(a *action, only map[string]bool) (string, error) {

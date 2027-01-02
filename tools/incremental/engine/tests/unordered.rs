@@ -10,7 +10,7 @@ use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Question
 use incremental::place::Below;
 use incremental::reason::NotUsed;
 use serde_json::json;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Mutex;
@@ -1466,4 +1466,87 @@ fn of_a_unit_that_took_an_earlier_result_no_run_says_that_it_had_run() {
     let asked = format!("{{\"own\":[\"sees\",\"{name}\"]}}");
     let wanted = "changed after its earlier result was taken, and this run does not decide about it again: the next run starts it";
     assert_eq!(told, [format!("{name}: {asked} {wanted}")]);
+}
+
+/// Drives `a` and `m` twice, edits the input of `a`, and drives again. `m` sees a list with the output of `a`, and its run
+/// is kept on an answer of the host that rests on that list, as a module of Lean is on what is below it; the host reads that
+/// output from the disk when the question comes. In the third run, where `plant` names a text, somebody writes it into
+/// `a.out` after the engine settled `a` and right before the host reads it. Then a fourth run. Where `uses_no_key` is set,
+/// `m`'s run says that it used no key of its list, and the plug-in says that no key differs: only the answer holds it then.
+/// Gives how the units ended in the fourth run, what `m` read of `a.out` in its last run, and what is in `a.out` at the end.
+fn with_a_write_before_the_answer(plant: Option<&str>, uses_no_key: bool) -> (BTreeMap<String, End>, String, String) {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let below = own("below", "m");
+    let planted = Cell::new(None);
+    let read = RefCell::new(String::new());
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        _ if *asked == below => {
+            if let Some(text) = planted.take() {
+                scratch.write("a.out", text);
+            }
+            layer(&scratch.read("a.out"), &[Question::View("m".to_owned())])
+        }
+        Question::MayKeep(_) => layer("yes", &[]),
+        _ => yes(asked),
+    };
+    let run = |name: &str| match name {
+        "a" => {
+            scratch.write("a.out", &format!("a of {}", scratch.read("in")));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "out", "a.out")
+        }
+        _ => {
+            let now = scratch.read("a.out");
+            let ran = done(name, vec![got(below.clone(), &now)]);
+            *read.borrow_mut() = now;
+            if uses_no_key { Ran { used: Some(Used::default()), ..ran } } else { ran }
+        }
+    };
+    let mut m = needs("m", &["a"]);
+    m.sees = Some(vec![Seen::Asked(Question::View("m".to_owned()))]);
+    m.views = [("m".to_owned(), vec![Seen::Asked(Question::Output("a".to_owned(), "out".to_owned()))])].into();
+    let mut plugin = Closures::new(vec![unit("a"), m], answer, run);
+    if uses_no_key {
+        plugin.differs = Box::new(|_| Some(Vec::new()));
+    }
+    (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+    sleep(Duration::from_millis(60));
+    scratch.write("in", "2");
+    planted.set(plant);
+    let ends = scratch.drive(&mut plugin);
+    assert!(planted.get().is_none(), "the host was not asked for m in the run on the edit: {ends:?}");
+    sleep(Duration::from_millis(60));
+    let ends = scratch.drive(&mut plugin);
+    let read = read.borrow().clone();
+    (ends, read, scratch.read("a.out"))
+}
+
+/// Somebody writes a new file into `a.out` between the engine's settling of `a` and the host's read of it for the answer
+/// that `m` rests on. The next run puts back `a.out` as `a` left it, and `m` may not be kept on what it read of the other
+/// file. Without the write, the same runs are the control.
+#[test]
+fn an_answer_on_a_list_that_the_host_read_after_somebody_wrote_an_output_in_it_is_not_kept() {
+    for plant in [None, Some("somebody")] {
+        let (ends, read, there) = with_a_write_before_the_answer(plant, false);
+        assert_eq!(there, "a of 2", "{plant:?}: {ends:?}");
+        assert!(
+            ends["m"] != KEPT || read == there,
+            "{plant:?}: m is kept on what it read of a.out, {read:?}: {ends:?}"
+        );
+    }
+}
+
+/// The same, but somebody puts back the output that `a` left before, and only the answer holds `m`: it is kept in that run
+/// on the answer for the old file, which lies at its place then. The next run puts back `a.out` as `a` left it last, and
+/// `m` may not be kept on what it read of the old one.
+#[test]
+fn an_answer_on_a_list_that_the_host_read_after_somebody_put_back_an_old_output_is_not_kept() {
+    for plant in [None, Some("a of 1")] {
+        let (ends, read, there) = with_a_write_before_the_answer(plant, true);
+        assert_eq!(there, "a of 2", "{plant:?}: {ends:?}");
+        assert!(
+            ends["m"] != KEPT || read == there,
+            "{plant:?}: m is kept on what it read of a.out, {read:?}: {ends:?}"
+        );
+    }
 }

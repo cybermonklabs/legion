@@ -36,6 +36,8 @@ func (r *Runtime) join(loc runtime.Locator) {
 func (r *Runtime) launcherReported(token claim.Token) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	close(r.launcherChanged)
+	r.launcherChanged = make(chan struct{})
 	if r.observer != nil {
 		r.observer.mark(token)
 	}
@@ -110,7 +112,7 @@ func (r *Runtime) nameSession(loc runtime.Locator, l launch) {
 	case r.agentSecrets == nil || r.agentSecrets.ExchangeAudience == "":
 	case l.runsClaude():
 		session = l.claude.session
-	default:
+	case l.runsOMP():
 		session = l.omp.session
 	}
 	if session == "" {

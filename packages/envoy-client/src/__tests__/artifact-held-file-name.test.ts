@@ -53,6 +53,10 @@ let statesTokens = true;
 let held: StoredArtifact[] = [];
 const uploads: Array<{ readonly name: string; readonly precondition: unknown }> = [];
 let stateDir = "";
+let projectOwner = false;
+let declaresReference = true;
+let beforeListPage: (offset: number) => void;
+const requests: string[] = [];
 
 const versionOf = (artifact: StoredArtifact, version: StoredVersion) => ({
   number: version.number,
@@ -70,7 +74,7 @@ const versionOf = (artifact: StoredArtifact, version: StoredVersion) => ({
 
 const artifactOf = (artifact: StoredArtifact) => ({
   id: artifact.id,
-  issue_key: "DSP-1",
+  issue_key: projectOwner ? null : "DSP-1",
   project: "DSP",
   session_id: null,
   slug: artifact.slug,
@@ -98,7 +102,12 @@ function kindOf(mime: string, bytes: Uint8Array): Kind {
 const refusal = (status: number, code: string, error: string) =>
   Response.json({ code, error }, { status });
 
-const UPLOAD = "POST /api/v1/issues/{key}/artifacts";
+const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
+
+function uploadedOf(artifact: StoredArtifact) {
+  const { versions: _versions, ...document } = artifactOf(artifact);
+  return document;
+}
 
 const ROLE_SLUGS: readonly string[] = ["plan-md", "verification-md"];
 
@@ -122,7 +131,7 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
       routeAnswer(
         UPLOAD,
         {
-          artifact: artifactOf(created),
+          artifact: uploadedOf(created),
           version: versionOf(created, created.versions[0] as StoredVersion),
         },
         201
@@ -154,7 +163,7 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
       return Response.json(
         routeAnswer(
           UPLOAD,
-          { artifact: artifactOf(converted), version: versionOf(converted, next) },
+          { artifact: uploadedOf(converted), version: versionOf(converted, next) },
           201
         ),
         { status: 201 }
@@ -189,19 +198,82 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
   const next: StoredVersion = { number: (standing?.number ?? 0) + 1, bytes, mime, hashed: true };
   target.versions.push(next);
   return Response.json(
-    routeAnswer(UPLOAD, { artifact: artifactOf(target), version: versionOf(target, next) }, 201),
+    routeAnswer(UPLOAD, { artifact: uploadedOf(target), version: versionOf(target, next) }, 201),
     { status: 201 }
   );
 }
 
 const answerDispatch = async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
-  const { pathname } = new URL(request.url);
+  const url = new URL(request.url);
+  const { pathname } = url;
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
+  requests.push(`${request.method} ${pathname}${url.search}`);
+  if (request.method === "GET" && pathname === "/api/v2/projects/DSP/artifacts") {
+    const reference = url.searchParams.get("reference");
+    const offset = Number(url.searchParams.get("offset"));
+    if (reference !== null && !declaresReference) {
+      return Response.json(
+        {
+          code: "QUERY_KEY_UNKNOWN",
+          error: 'this route does not declare the query key "reference"; it declares issue',
+          key: "reference",
+          declared: ["issue"],
+        },
+        { status: 400 }
+      );
+    }
+    beforeListPage(offset);
+    const matches = held.filter(
+      (artifact) =>
+        reference === null ||
+        artifact.id === reference ||
+        artifact.slug === reference ||
+        artifact.name === reference
+    );
+    const limit = Number(url.searchParams.get("limit"));
+    return Response.json({
+      items: matches.slice(offset, offset + limit).map((artifact) => {
+        const { versions, ...row } = artifactOf(artifact);
+        return {
+          ...row,
+          latest_version: versions.at(-1)?.number ?? null,
+          latest_version_at: versions.at(-1)?.created_at ?? null,
+          latest_version_size: versions.at(-1)?.size ?? null,
+          version_count: versions.length,
+          unsettled: null,
+        };
+      }),
+      limit,
+      offset,
+      total: matches.length,
+    });
+  }
+  if (request.method === "GET" && pathname === "/api/v1/projects/DSP/artifacts") {
+    return Response.json(held.map(artifactOf));
+  }
+  const detail = pathname.match(/^\/api\/v1\/artifacts\/([^/]+)$/);
+  if (request.method === "GET" && detail?.[1] !== undefined) {
+    const artifact = held.find((candidate) => candidate.id === detail[1]);
+    return artifact === undefined
+      ? refusal(404, "ARTIFACT_NOT_FOUND", "not found")
+      : Response.json(artifactOf(artifact));
+  }
+  if (request.method === "POST" && pathname === "/api/v2/markdown-round-trips") {
+    return Response.json({ markdown: (await request.json()).markdown });
+  }
+  if (request.method === "GET" && pathname.endsWith("/text")) {
+    return Response.json({
+      markdown: "# Plan\n",
+      token: "sha256:live",
+      version: 1,
+      delete_count: 2,
+    });
+  }
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
     return Response.json(held.map(artifactOf));
   }
-  if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
+  if (request.method === "GET" && pathname === "/api/v2/issues/DSP-1") {
     return Response.json({
       key: "DSP-1",
       primary_artifact_id: null,
@@ -218,7 +290,10 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
       headers: { "Content-Type": version.mime },
     });
   }
-  if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/artifacts") {
+  if (
+    request.method === "POST" &&
+    (pathname === "/api/v2/issues/DSP-1/artifacts" || pathname === "/api/v2/projects/DSP/artifacts")
+  ) {
     if (request.headers.get("content-type")?.startsWith("application/json") === true) {
       const body = (await request.json()) as {
         name: string;
@@ -252,6 +327,10 @@ const stubDispatch = keyedLayer(answerDispatch, {
 
 beforeEach(() => {
   statesTokens = true;
+  projectOwner = false;
+  declaresReference = true;
+  beforeListPage = () => {};
+  requests.length = 0;
   held = [
     {
       id: "doc-1",
@@ -332,12 +411,148 @@ async function readToken(slug: string): Promise<string> {
 }
 
 function advisedFlags(text: string, ownToken: string | undefined): string[] {
-  if (text.includes("(--force) alone")) return ["--force"];
-  expect(text).toContain("--precondition-json");
+  expect(text).toContain("--force");
+  if (!text.includes("--precondition-json")) return ["--force"];
   return ["--force", "--precondition-json", JSON.stringify({ document: ownToken })];
 }
 
 describe("dispatch artifact under a name the owner holds", () => {
+  test.each([
+    ["a document", "plan.md", ["--content", "# Plan\n"]],
+    ["a file", "notes", ["--path", "notes.txt"]],
+  ] as const)(
+    "a project upload under %s's name refuses detail once and preserves --force",
+    async (_kind, name, source) => {
+      projectOwner = true;
+      if (source[0] === "--path") pathOf("notes.txt", textOf("second"));
+      const refused = await run(["artifact", "--project", "DSP", "--name", name, ...source]);
+      expect(refused.code, refused.stdout).toBe(2);
+      expect(refused.stdout).toContain(`project DSP already holds ${name}`);
+      expect(
+        requests.filter((request) => /^GET \/api\/v1\/artifacts\/[^/]+$/.test(request))
+      ).toHaveLength(1);
+      requests.length = 0;
+      const forced = await run([
+        "artifact",
+        "--project",
+        "DSP",
+        "--name",
+        name,
+        ...source,
+        "--force",
+      ]);
+      expect(forced.code, forced.stdout).toBe(0);
+      expect(forced.stdout).toContain("as version 2");
+      expect(
+        requests.filter((request) => /^GET \/api\/v1\/artifacts\/[^/]+$/.test(request))
+      ).toEqual([]);
+    }
+  );
+
+  test("a project upload reads all normalized-name matches before preferring a held slug", async () => {
+    projectOwner = true;
+    held = [
+      ...Array.from({ length: 200 }, (_, index) => ({
+        id: `named-${index}`,
+        name: "shared",
+        slug: `shared-${index}`,
+        kind: "file" as const,
+        versions: [{ number: 1, bytes: textOf("first"), mime: "text/plain", hashed: true }],
+      })),
+      {
+        id: "slug-holder",
+        name: "Held slug",
+        slug: "shared",
+        kind: "file",
+        versions: [{ number: 1, bytes: textOf("first"), mime: "text/plain", hashed: true }],
+      },
+    ];
+    const refused = await run([
+      "artifact",
+      "--project",
+      "DSP",
+      "--name",
+      " shared ",
+      "--path",
+      pathOf("shared.txt", textOf("second")),
+    ]);
+    expect(refused.code, refused.stdout).toBe(2);
+    expect(refused.stdout).toContain(
+      "project DSP already holds Held slug (slug shared, kind file)"
+    );
+    expect(requests).toEqual([
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=0",
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=199",
+      "GET /api/v1/artifacts/slug-holder",
+    ]);
+  });
+
+  test("a project upload on a server without reference= checks the name in one v1 list", async () => {
+    projectOwner = true;
+    declaresReference = false;
+    const refused = await run([
+      "artifact",
+      "--project",
+      "DSP",
+      "--name",
+      "notes",
+      "--path",
+      pathOf("notes.txt", textOf("second")),
+    ]);
+    expect(refused.code, refused.stdout).toBe(2);
+    expect(refused.stdout).toContain("project DSP already holds notes");
+    expect(requests).toEqual([
+      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=notes&limit=200&offset=0",
+      "GET /api/v1/projects/DSP/artifacts?unlinked=true",
+    ]);
+  });
+
+  test("a project upload sends nothing when the list of its name's holders never stands still", async () => {
+    projectOwner = true;
+    held = Array.from({ length: 210 }, (_, index) => ({
+      id: `doc-${index + 1}`,
+      name: "held.md",
+      slug: `held-${index + 1}-md`,
+      kind: "doc" as const,
+      versions: [{ number: 1, bytes: textOf("# Held"), mime: "text/markdown", hashed: false }],
+    }));
+    beforeListPage = (offset) => {
+      if (offset > 0) held.shift();
+    };
+    const failed = await run([
+      "artifact",
+      "--project",
+      "DSP",
+      "--name",
+      "held.md",
+      "--content",
+      "# Mine\n",
+    ]);
+    expect(failed.code).not.toBe(0);
+    expect(failed.stdout).toContain("documents changed during each of 3 readings");
+    expect(uploads).toEqual([]);
+  });
+
+  test.each([false, true])("a new project name uploads with force=%s", async (force) => {
+    projectOwner = true;
+    const result = await run([
+      "artifact",
+      "--project",
+      "DSP",
+      "--name",
+      "new.md",
+      "--content",
+      "# New\n",
+      ...(force ? ["--force"] : []),
+    ]);
+    expect(result.code, result.stdout).toBe(0);
+    expect(result.stdout).toContain("Uploaded new.md as version 1");
+    expect(held.find((artifact) => artifact.name === "new.md")?.versions).toHaveLength(1);
+    expect(requests.some((request) => /^GET \/api\/v1\/artifacts\/[^/]+$/.test(request))).toBe(
+      false
+    );
+  });
+
   test.each([
     ["a file", "notes", "notes.txt", textOf],
     ["a picture", "chart", "chart.png", pictureOf],
@@ -402,7 +617,7 @@ describe("dispatch artifact under a name the owner holds", () => {
       const refused = await upload("notes", ["--path", pathOf("n.txt", textOf("second"))]);
       expect(refused.code, refused.stdout).toBe(2);
       const text = refusalOf(refused.stdout, "notes");
-      expect(text).toContain("(--force) alone");
+      expect(text).toContain("--force");
       expect(text).not.toContain("--precondition-json");
 
       const taken = await upload(
@@ -441,7 +656,7 @@ describe("dispatch artifact under a name the owner holds", () => {
     const refused = await upload(name, source);
     expect(refused.code, refused.stdout).toBe(2);
     const text = refusalOf(refused.stdout, name === "plan-md" ? "plan.md" : name);
-    expect(text).toContain("Give the upload another name.");
+    expect(text).toMatch(/\b(?:another|different|new) name\b/i);
     expect(text).not.toContain("--force");
     expect(text).not.toContain("--precondition-json");
     expect(uploads).toEqual([]);

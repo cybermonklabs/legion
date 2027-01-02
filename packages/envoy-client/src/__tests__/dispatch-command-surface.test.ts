@@ -2,7 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
+import { partsAskedIn } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
+import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -18,30 +20,21 @@ import {
   checkResultRecordedBody,
   commentBody,
   commentFollowersBody,
-  constraintBody,
   coverageBody,
   deployBody,
-  findingBody,
+  finishedIssueBody,
   handoffBody,
   ISSUE,
   issueBody,
+  issueReadBody,
   issueResultsBody,
-  LENS,
-  lensBody,
-  lensesBody,
   messageBody,
   needsChangeBody,
-  nodeStateBody,
   OTHER_UUID,
   planReviewBody,
-  plansBody,
-  pointerBody,
-  premortemReportBody,
   prioritiesBody,
   projectBody,
-  proposedBody,
   reviewBody,
-  riskBody,
   SESSION,
   specSourceBody,
   stepsBody,
@@ -51,16 +44,16 @@ import {
 import { fakeSearchResponse } from "./fake-search-response";
 
 const GOLDEN = path.resolve(import.meta.dir, "fixtures/command-surface.json");
-const UPDATE = process.env.UPDATE_COMMAND_SURFACE === "1";
+const UPDATE = process.env["UPDATE_COMMAND_SURFACE"] === "1";
 
 const MACHINE = "test-machine";
-const MACHINE_BEFORE = process.env.ENVOY_MACHINE_ID;
+const MACHINE_BEFORE = process.env["ENVOY_MACHINE_ID"];
 beforeAll(() => {
-  process.env.ENVOY_MACHINE_ID = MACHINE;
+  process.env["ENVOY_MACHINE_ID"] = MACHINE;
 });
 afterAll(() => {
-  if (MACHINE_BEFORE === undefined) delete process.env.ENVOY_MACHINE_ID;
-  else process.env.ENVOY_MACHINE_ID = MACHINE_BEFORE;
+  if (MACHINE_BEFORE === undefined) delete process.env["ENVOY_MACHINE_ID"];
+  else process.env["ENVOY_MACHINE_ID"] = MACHINE_BEFORE;
 });
 
 const config = { url: "http://dispatch.test", credential: bearerCredential("secret") };
@@ -77,6 +70,10 @@ function response(body: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+function page(...items: readonly unknown[]): Response {
+  return response({ items, total: items.length, limit: 200, offset: 0 });
 }
 
 function writeRetry(): DispatchWriteRetry {
@@ -111,18 +108,21 @@ function answerFor(
   const segments = pathname.split("/").filter((segment) => segment !== "");
   const rest = segments.slice(4).join("/");
   switch (route) {
-    case "POST /api/v1/markdown/round-trip": {
+    case "POST /api/v2/markdown-round-trips": {
       const sent = typeof body === "string" ? (JSON.parse(body) as { markdown?: unknown }) : {};
       return response({ markdown: typeof sent.markdown === "string" ? sent.markdown : "" });
     }
-    case "GET /api/v1/issues/resolve":
-      return response({ key: ISSUE });
-    case "POST /api/v1/issues":
+    case "POST /api/v2/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
     case "GET /api/v1/issues":
       return query.has("limit")
         ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
         : response([{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
+    case "GET /api/v2/projects/CORE/issues":
+      return response({
+        items: [{ key: "CORE-1", eligible: true, blocked_by: [], open_asks: 0 }],
+        total: 1,
+      });
     case "POST /api/v1/delivery-rank":
       return response({
         order: [
@@ -137,24 +137,24 @@ function answerFor(
         stack_lending: [],
         read_at: AT,
       });
-    case "GET /api/v1/projects":
-      return response([{ key: "DSP", name: "Dispatch", created_at: AT }]);
-    case "POST /api/v1/projects":
+    case "GET /api/v2/projects":
+      return page({ key: "DSP", name: "Dispatch", created_at: AT });
+    case "POST /api/v2/projects":
       return response({ key: "CORE", name: "Core", created_at: AT }, 201);
-    case "POST /api/v1/priorities":
+    case "POST /api/v2/priorities":
       return response({ id: "priority", title: "A priority" }, 201);
-    case "GET /api/v1/priorities":
+    case "GET /api/v2/priorities":
       return response(prioritiesBody());
     case "GET /api/v1/search":
       return response(fakeSearchResponse([]));
     case "GET /api/v1/whoami":
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
-    case "GET /api/v1/agents":
-      return response([]);
-    case "POST /api/v1/deploys":
-      return response({ deploy: deployBody() }, 201);
-    case "GET /api/v1/deploys":
-      return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    case "GET /api/v2/agents/states":
+      return page();
+    case "POST /api/v2/deploys":
+      return response(deployBody(), 201);
+    case "GET /api/v2/deploys":
+      return response({ items: [deployBody()], total: 1, limit: 200, offset: 0 });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
     case "GET /api/v2/merge-bot/shadow":
@@ -167,31 +167,35 @@ function answerFor(
         failures: [],
         diagnostics: [],
       });
-    case "GET /api/v1/limits":
-      return response({
-        block_units: 32000,
-        item_blocks: 32768,
-        ask_options: 8,
-        ask_units: 32000,
-        ask_question_units: 1000,
-        approval_summary_units: 1000,
-        event_body_units: 32000,
-        request_bytes: 1048576,
-        document_bytes: 1048576,
-        handoff_bytes: 262144,
-      });
+    case "GET /api/v2/schema":
+      return response(
+        routeAnswer("GET /api/v2/schema", {
+          limits: {
+            block_units: 32000,
+            item_blocks: 32768,
+            ask_options: 8,
+            ask_units: 32000,
+            ask_question_units: 1000,
+            approval_summary_units: 1000,
+            event_body_units: 32000,
+            request_bytes: 1048576,
+            document_bytes: 1048576,
+            handoff_bytes: 262144,
+          },
+        })
+      );
     case "GET /api/v1/references":
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
-    case "GET /api/v1/lenses":
-      return response(lensesBody());
+    case "GET /api/v2/references":
+      return response({ node: { kind: "issue", id: ISSUE }, items: [], total: 0 });
     case "GET /api/v2/me/inbox":
       return response({
         items: [],
         counts: { asks_waiting: 0, threads_unread: 0, needs_you: 0, by_type: {} },
         total: 0,
       });
-    case "GET /api/v1/credential-requests":
-      return response({ pending: [] });
+    case "GET /api/v2/credential-requests":
+      return page();
     case "GET /api/v1/asks/open":
       return response({
         session_id: SESSION,
@@ -203,8 +207,34 @@ function answerFor(
         asks: [],
       });
   }
-  if (segments[2] === "results" && rest === "retract") {
-    return response({ result_id: UUID, reason: "Superseded.", created_at: AT, actor }, 201);
+  if (
+    segments[1] === "v2" &&
+    segments[2] === "issues" &&
+    rest === "" &&
+    method === "PATCH" &&
+    "milestones" in JSON.parse(String(body))
+  ) {
+    const milestone = {
+      id: "first-eval",
+      name: "First evaluation available",
+      order: 0,
+      tasks: [],
+      missing_tasks: [],
+      done_at: null,
+      due_date: null,
+      due_date_by: null,
+      due_date_set_at: null,
+      updated_at: AT,
+      updated_by: actor,
+    };
+    return response({
+      key: ISSUE,
+      milestones: [milestone],
+      milestones_change: { [milestone.id]: { ...milestone, created: true } },
+    });
+  }
+  if (segments[2] === "results" && rest === "state") {
+    return response({ id: UUID, retracted: { reason: "Superseded.", created_at: AT, actor } });
   }
   if (segments[2] === "agents" && segments.length >= 4) {
     if (rest === "open-asks") {
@@ -221,12 +251,29 @@ function answerFor(
     if (rest === "answers") {
       return response({ session_id: SESSION, since: AT, total: 0, items: [] });
     }
-    if (rest === "messages" && method === "POST") {
+    if (segments[1] === "v2" && rest === "messages" && method === "POST") {
       return response(
         { ...messageBody(), issue_key: null, deliveries: [{ delivery: "aside", state: "sent" }] },
         201
       );
     }
+  }
+  if (
+    segments[1] === "v2" &&
+    segments[2] === "issues" &&
+    rest === "node-operations" &&
+    method === "POST"
+  ) {
+    const sent = JSON.parse(String(body)) as {
+      ops: { op: string; kind?: string; node?: string }[];
+    };
+    return response({
+      nodes: sent.ops.map((operation, index) => ({
+        address: operation.node ?? `dispatch://${operation.kind}/${UUID}`,
+        state: operation.op === "delete" ? "gone" : "proposed",
+        revision: String(41 + index),
+      })),
+    });
   }
   if (segments[2] === "issues" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "parent-approvals" && method === "POST") {
@@ -236,21 +283,26 @@ function answerFor(
       );
     }
     if (rest === "" && method === "PATCH") {
-      const sent: { needs_add?: string[]; needs_remove?: string[] } =
-        typeof body === "string" ? JSON.parse(body) : {};
+      const sent: {
+        status?: string;
+        include_children?: true;
+        unlink_children?: true;
+        needs_add?: string[];
+        needs_remove?: string[];
+      } = typeof body === "string" ? JSON.parse(body) : {};
+      if (sent.include_children === true || sent.unlink_children === true) {
+        return response({
+          changed: [{ key: segments[3], status: sent.status, parent: null }],
+          issue: { ...issueBody(segments[3]), status: sent.status },
+        });
+      }
       if (sent.needs_add !== undefined || sent.needs_remove !== undefined) {
         return response(needsChangeBody(segments[3] ?? ISSUE, sent));
       }
     }
-    if (rest === "" && (method === "GET" || method === "PATCH")) {
-      return response(issueBody(segments[3]));
-    }
-    if (rest === "status-change" && method === "POST") {
-      const sent = JSON.parse(String(body)) as { status: string };
-      return response({
-        changed: [{ key: segments[3], status: sent.status, parent: null }],
-        issue: { ...issueBody(segments[3]), status: sent.status },
-      });
+    if (rest === "" && method === "PATCH") return response(issueBody(segments[3]));
+    if (segments[1] === "v2" && rest === "" && method === "GET") {
+      return response(issueReadBody(segments[3], partsAskedIn(query)));
     }
     if (rest === "claim") {
       return response({
@@ -260,11 +312,14 @@ function answerFor(
       });
     }
     if (rest === "events") return response([]);
+    if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
     if (rest === "comments" && method === "POST") return response(commentBody(), 201);
     if (rest === "comments") return response([]);
-    if (rest === "messages" && method === "POST") return response(messageBody(), 201);
+    if (segments[1] === "v2" && rest === "messages" && method === "POST") {
+      return response(messageBody(), 201);
+    }
     if (rest === "artifacts" && method === "POST") {
       return response({ artifact: artifactBody(), version: versionBody() }, 201);
     }
@@ -276,33 +331,26 @@ function answerFor(
     }
     if (rest === "artifacts") return response([artifactBody("spec.md")]);
     if (rest === "references") return response({ members: [], truncated: false });
+    if (rest === "reference-summary") {
+      const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
+      return response({ links: none, linked_from: none });
+    }
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
     if (rest === "results") return response(issueResultsBody());
     if (rest === "coverage") return response(coverageBody());
-    if (rest === "handoffs") return response([]);
-    if (segments[4] === "handoffs" && method === "POST") return response(handoffBody(), 201);
-    if (segments[4] === "handoffs") return response(handoffBody());
-    if (rest === "lenses" && method === "POST") return response(lensBody(), 201);
-    if (rest === "risks" && method === "POST") return response(riskBody(), 201);
-    if (rest === "constraints" && method === "POST") return response(constraintBody(), 201);
-    if (rest === "constraints") return response({ issue: ISSUE, constraints: [constraintBody()] });
-    if (segments[4] === "nodes" && segments[6] === "findings") {
-      return response(findingBody("The cache doubles the write path's cost."), 201);
+    if (rest === "handoffs" && method === "POST") return response(handoffBody(), 201);
+    if (rest === "handoffs" && query.has("phase")) {
+      return response({ items: [handoffBody()], total: 1, limit: 1, offset: 0 });
     }
-    if (segments[4] === "nodes" && segments[6] === "pointers") return response(pointerBody());
-    if (segments[4] === "nodes" && segments[6] === "state") {
-      return response(nodeStateBody("live", "proposed"));
+    if (rest === "handoffs") return response({ items: [], total: 0, limit: 200, offset: 0 });
+    if (rest === "step-tasks") {
+      const items = stepsBody().tasks;
+      return response({ items, limit: 200, offset: 0, total: items.length });
     }
-    if (segments[4] === "nodes" && segments[6] === "settle") {
-      return response(nodeStateBody("proposed", "settled"));
-    }
-    if (rest === "proposed") return response(proposedBody());
-    if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
-      return response(premortemReportBody());
-    }
-    if (rest === "steps") return response(stepsBody());
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
+    if (segments[1] === "v2" && rest === "" && method === "GET")
+      return response({ ...artifactBody("spec.md"), blocks: [] });
     if (rest === "" && method === "GET")
       return response(
         segments[3] === PROJECT_DOCUMENT_ID ? projectDocumentBody() : artifactBody("spec.md")
@@ -318,7 +366,6 @@ function answerFor(
       });
     }
     if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
-    if (rest === "blocks") return response([]);
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
     if (rest === "spec-form") {
       return response({
@@ -350,7 +397,7 @@ function answerFor(
     if (rest === "asks" && method === "POST")
       return response({ ...askBody(), issue_key: null, artifact_id: PROJECT_DOCUMENT_ID }, 201);
     if (rest === "plan-reviews") return response(planReviewBody(), 201);
-    if (rest === "versions/2/reviews" && method === "POST") return response(reviewBody(), 201);
+    if (rest === "reviews" && method === "POST") return response(reviewBody(), 201);
     if (rest === "suggestions") {
       return response({ ...commentBody(), artifact_id: ARTIFACT_ID }, 201);
     }
@@ -366,25 +413,30 @@ function answerFor(
       );
     }
     if (rest === "comments" || rest === "asks" || rest === "events") return response([]);
-    if (rest === "references") return response({ artifact_id: ARTIFACT_ID, items: [] });
   }
   if (segments[2] === "asks" && segments.length >= 4) {
     if (rest === "") return response(method === "GET" ? askReadBody() : askBody());
-    if (rest === "resolve") {
-      return response({
-        ...askBody(),
-        state: "resolved",
-        resolution: { kind: "retracted", reason: "A newer question supersedes this one.", actor },
-      });
+    if (rest === "state") {
+      const { state } = JSON.parse(String(body)) as { state: string };
+      return response(
+        state === "answered"
+          ? {
+              ...askBody(),
+              state,
+              answer: { user: "alice@example.com", selected: ["Ship"], text: null, at: AT },
+            }
+          : {
+              ...askBody(),
+              state: "resolved",
+              resolution: { kind: state, reason: "A newer question supersedes this one.", actor },
+            }
+      );
     }
-    if (rest === "answer") {
-      return response({
-        ...askBody(),
-        state: "answered",
-        answer: { user: "alice@example.com", selected: ["Ship"], text: null, at: AT },
-      });
+    if (rest.startsWith("followers")) {
+      return method === "PUT"
+        ? response({ session_id: SESSION, since: AT })
+        : new Response(null, { status: 204 });
     }
-    if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
     if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {
@@ -402,29 +454,34 @@ function answerFor(
         201
       );
     }
-    if (rest === "") return response(messageBody());
+    if (rest === "") {
+      return response(method === "GET" ? { message: messageBody(), replies: [] } : messageBody());
+    }
   }
   if (segments[2] === "projects" && segments.length >= 4) {
+    if (segments[1] === "v2" && rest === "artifacts" && method === "GET") {
+      return response({ items: [], limit: 200, offset: 0, total: 0 });
+    }
     if (rest === "artifacts/guide") return response(projectDocumentBody(segments[3]));
     if (rest === "artifacts" && method === "POST")
       return response(
         { artifact: projectDocumentBody(segments[3], "new-guide.md"), version: versionBody() },
         201
       );
-    if (rest === "results" && method === "POST")
+    if (rest === "spec-check-results" && method === "POST")
       return response(
         { id: UUID, seq: 1, attestation: { predicate: { check: "ci/one", verdict: "pass" } } },
         201
       );
-    if (rest === "related") {
+    if (rest === "related-searches") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
     if (rest === "legion/daemon")
       return response({ project: segments[3], state_url: "https://daemon.internal.example" });
-    if (rest === "architecture-sources") return response([architectureSource()]);
+    if (segments[1] === "v2" && rest === "architecture-sources") return page(architectureSource());
     if (rest === "spec-sources") return response([specSourceBody(segments[3], "acme/app", "main")]);
-    if (rest === "architecture-sources/sync" && method === "POST")
-      return response([architectureSource()]);
+    if (segments[1] === "v2" && rest === "architecture-syncs" && method === "POST")
+      return page(architectureSource());
     if (rest.startsWith("architecture-sources/") && method === "DELETE")
       return new Response(null, { status: 204 });
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
@@ -441,7 +498,7 @@ function answerFor(
     if (rest.startsWith("spec-sources/") && method === "DELETE")
       return new Response(null, { status: 204 });
     if (rest === "artifacts") return response([]);
-    if (rest === "plans") return response(plansBody());
+    if (segments[1] === "v2" && rest === "plans") return page(finishedIssueBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
   }
   throw new Error(`unexpected request: ${route}`);
@@ -513,6 +570,7 @@ function recordRequest(url: string, init: RequestInit | undefined): RecordedRequ
 const writeCommands = [
   "dispatch_issue",
   "dispatch_issue_update",
+  "dispatch_milestone",
   "dispatch_issue_blocker_add",
   "dispatch_issue_blocker_remove",
   "dispatch_claim",
@@ -549,16 +607,36 @@ const writeCommands = [
   "dispatch_artifact_restore",
   "dispatch_artifact_rename",
   "dispatch_handoff_write",
-  "dispatch_lens",
-  "dispatch_finding",
-  "dispatch_risk",
-  "dispatch_constraint",
-  "dispatch_pointer",
-  "dispatch_state",
-  "dispatch_settle",
-  "dispatch_premortem_convert",
+  "dispatch_requirement",
+  "dispatch_check",
   "dispatch_api",
 ] as const;
+
+const requirementRef = `dispatch://requirement/${UUID}`;
+const checkRef = `dispatch://check/${OTHER_UUID}`;
+const askSource = `dispatch://${ISSUE}/ask/${UUID}`;
+
+const conversationEdits = [
+  {
+    tool: "dispatch_requirement",
+    args: { issue: ISSUE, node: requirementRef, revision: "41", text: "Keep each row." },
+  },
+  { tool: "dispatch_requirement", args: { issue: ISSUE, node: requirementRef, under: askSource } },
+  { tool: "dispatch_requirement", args: { issue: ISSUE, node: requirementRef, delete: true } },
+  {
+    tool: "dispatch_check",
+    args: {
+      issue: ISSUE,
+      node: checkRef,
+      revision: "41",
+      serves: [requirementRef],
+      under: requirementRef,
+      when: "after_merge",
+      text: "Count the rows after the merge.",
+    },
+  },
+  { tool: "dispatch_check", args: { issue: ISSUE, node: checkRef, delete: true } },
+];
 
 const writeVariants = [
   { tool: "dispatch_claim", args: { issue: ISSUE, release: true } },
@@ -606,6 +684,10 @@ const writeVariants = [
       ops: [{ op: "replace", find: "Spec", with: "Guide" }],
     },
   },
+  {
+    tool: "dispatch_review",
+    args: { project: "DSP", artifact: "guide", version: 2, verdict: "approved" },
+  },
   { tool: "dispatch_result", args: { retract: UUID, reason: "Superseded." } },
   {
     tool: "dispatch_result",
@@ -618,11 +700,12 @@ const writeVariants = [
   {
     tool: "dispatch_api",
     args: {
-      path: "/api/v1/priorities",
+      path: "/api/v2/priorities",
       method: "POST",
-      body: JSON.stringify({ kind: "company", title: "A priority" }),
+      body: JSON.stringify({ title: "A priority" }),
     },
   },
+  ...conversationEdits,
 ];
 
 // If this test fails because it is brittle, delete it.
@@ -642,8 +725,8 @@ test("every write reports recipients", async () => {
         const answer = answerFor(method, pathname, init?.body, target.searchParams);
         const records =
           method !== "GET" &&
-          !pathname.includes("/markdown/") &&
-          !pathname.endsWith("/related") &&
+          !pathname.includes("/markdown-") &&
+          !pathname.endsWith("/related-searches") &&
           !pathname.endsWith("/delivery-rank") &&
           !pathname.endsWith("/dry-run");
         if (!records) return answer;
@@ -746,6 +829,82 @@ const askRef = `dispatch://${ISSUE}/ask/${UUID}`;
 const commentRef = `dispatch://${ISSUE}/comment/${UUID}`;
 
 const refusals: readonly RefusalCase[] = [
+  {
+    tool: "dispatch_requirement",
+    call: "create with no source",
+    args: { issue: ISSUE, text: "Keep each row." },
+  },
+  {
+    tool: "dispatch_requirement",
+    call: "source that is no exchange of the issue",
+    args: { issue: ISSUE, under: `dispatch://${ISSUE}/spec#b-r1`, text: "Keep each row." },
+  },
+  {
+    tool: "dispatch_requirement",
+    call: "revision with no node",
+    args: { issue: ISSUE, under: askSource, text: "Keep each row.", revision: "41" },
+  },
+  {
+    tool: "dispatch_requirement",
+    call: "node that is a check",
+    args: { issue: ISSUE, node: checkRef, text: "Keep each row." },
+  },
+  {
+    tool: "dispatch_requirement",
+    call: "node with no edit",
+    args: { issue: ISSUE, node: requirementRef },
+  },
+  {
+    tool: "dispatch_requirement",
+    call: "delete beside an edit",
+    args: { issue: ISSUE, node: requirementRef, delete: true, text: "Keep each row." },
+  },
+  {
+    tool: "dispatch_check",
+    call: "before_merge with no negative control",
+    args: { issue: ISSUE, serves: [requirementRef], text: "Count the rows." },
+  },
+  {
+    tool: "dispatch_check",
+    call: "create with no served requirement",
+    args: {
+      issue: ISSUE,
+      under: askSource,
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
+  },
+  {
+    tool: "dispatch_check",
+    call: "served address that is no requirement",
+    args: {
+      issue: ISSUE,
+      serves: [checkRef],
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
+  },
+  {
+    tool: "dispatch_check",
+    call: "under a requirement it does not serve",
+    args: {
+      issue: ISSUE,
+      serves: [requirementRef],
+      under: `dispatch://requirement/${OTHER_UUID}`,
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
+  },
+  {
+    tool: "dispatch_check",
+    call: "a requirement served twice",
+    args: {
+      issue: ISSUE,
+      serves: [requirementRef, requirementRef],
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
+  },
   {
     tool: "dispatch_ask",
     call: "artifact with no anchor",
@@ -892,6 +1051,16 @@ const refusals: readonly RefusalCase[] = [
     args: { ref: versionRef, body: "Looks good.", quote: "old wording" },
   },
   {
+    tool: "dispatch_comment",
+    call: "reply_to that is no whole id, and no issue",
+    args: { reply_to: "01234567", body: "Looks good." },
+  },
+  {
+    tool: "dispatch_comment",
+    call: "whole reply_to beside a document's quote, and no issue",
+    args: { reply_to: UUID, body: "Looks good.", artifact: "spec", quote: "old wording" },
+  },
+  {
     tool: "dispatch_message",
     call: "in_reply_to that is no message id",
     args: { issue: ISSUE, body: "Implementation started.", in_reply_to: "not-a-message" },
@@ -905,6 +1074,11 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_read",
     call: "message that is no message id",
     args: { message: "not-a-message" },
+  },
+  {
+    tool: "dispatch_read",
+    call: "comment that is no whole comment id",
+    args: { comment: "01234567" },
   },
   {
     tool: "dispatch_read",
@@ -961,26 +1135,14 @@ const refusals: readonly RefusalCase[] = [
     args: { ref: versionRef, version: 3 },
   },
   {
+    tool: "dispatch_review",
+    call: "project with no artifact",
+    args: { project: "CORE", version: 2, verdict: "approved" },
+  },
+  {
     tool: "dispatch_issues",
     call: "all beside limit and offset",
     args: { project: "PROJ", all: true, limit: 50, offset: 100 },
-  },
-  {
-    tool: "dispatch_pointer",
-    call: "retarget with no from",
-    args: { issue: ISSUE, node: LENS, kind: "has_kind", action: "retarget", to: "botec" },
-  },
-  {
-    tool: "dispatch_pointer",
-    call: "from beside an append",
-    args: {
-      issue: ISSUE,
-      node: LENS,
-      kind: "has_kind",
-      action: "append",
-      from: "trade-off",
-      to: "botec",
-    },
   },
 ];
 
@@ -998,6 +1160,10 @@ describe("the Dispatch command surface", () => {
     }
     for (const refusal of refusals) {
       runs.push(await runCommand(refusal.tool, `refusal: ${refusal.call}`, refusal.args));
+    }
+    for (const edit of conversationEdits) {
+      const changes = Object.keys(edit.args).filter((name) => name !== "issue" && name !== "node");
+      runs.push(await runCommand(edit.tool, `edit: ${changes.join(" ")}`, edit.args));
     }
     runs.sort(compare);
     const record = { runs };

@@ -1,31 +1,32 @@
-import {
-  INBOX_DISMISS_ROW_PREFIXES,
-  inboxThreadRow,
-} from "@legion/contracts/dispatch-api-constants";
-import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-
-import { inboxDismissByTypeRequest, inboxDismissRequest } from "../../api/client";
-import {
-  dismissedThreadsQuery,
-  inboxThreadsQuery,
-  myRepliesCountQuery,
-  myRepliesKey,
-  userAgentStateQuery,
-} from "../../api/queries";
 import type {
   InboxDismissRequest,
   InboxDismissResponse,
   InboxDismissSeen,
   MyRepliesResponse,
   MyReplyRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import {
+  INBOX_DISMISS_ROW_PREFIXES,
+  inboxThreadRow,
+} from "@legion/contracts/dispatch-api-constants";
+import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { inboxDismissByTypeRequest, inboxDismissRequest } from "../../api/client";
+import { withUnreadTaken } from "../../api/inbox-one-read";
+import {
+  dismissedThreadsQuery,
+  inboxThreadsQuery,
+  myInboxCountQuery,
+  myRepliesKey,
+  userAgentStateQuery,
+} from "../../api/queries";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import type { KeptNote } from "../writes/KeptWriteNotice";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { doubtedNote, endedWithoutVerdict } from "../writes/keyed-write";
+import { type KeptEnding, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
@@ -98,7 +99,7 @@ export function dismissRefusalText(count: number, restore: boolean, reason: stri
   const what = restore
     ? `move ${threadsOf(count)} back to the Inbox`
     : `dismiss ${threadsOf(count)}`;
-  return `Could not ${what}: ${reason}.`;
+  return `Could not ${what}: ${reason.replace(/\.$/u, "")}.`;
 }
 
 const DISMISS_MADE = "made";
@@ -110,23 +111,25 @@ function dismissalOf(count: number | undefined, restore: boolean): string {
     : `the dismissal of ${threadsOf(count)}`;
 }
 
-export function dismissStoppedText(
+function dismissDoubt(
   count: number | undefined,
   restore: boolean,
-  stopped: SendStoppedError
-): string {
+  refusal: Error
+): string | undefined {
   const them = count === 1 ? "it" : "them";
-  return stoppedWriteNote(dismissalOf(count, restore), DISMISS_MADE, {
-    anew: restore
+  return doubtedNote(
+    refusal,
+    dismissalOf(count, restore),
+    DISMISS_MADE,
+    restore
       ? `Moving ${them} back again sends a new write.`
-      : `Dismissing ${them} again sends a new write.`,
-    stopped,
-  });
+      : `Dismissing ${them} again sends a new write.`
+  );
 }
 
 export function dismissKeptText(
   body: Partial<InboxDismissRequest> | undefined,
-  kept: Pick<KeptSurfaceWrite, "method" | "refusal" | "refused">
+  kept: KeptEnding
 ): string {
   return keptNote(kept, dismissalOf(body?.threads?.length, body?.restore === true), DISMISS_MADE);
 }
@@ -173,7 +176,7 @@ function withRows(answer: MyRepliesResponse, dropped: readonly DroppedRow[]): My
 }
 
 interface DismissRollback {
-  readonly count: number | undefined;
+  readonly count: MeInboxCounts | undefined;
   readonly inbox: readonly DroppedRow[];
   readonly dismissed: readonly (readonly DroppedRow[])[];
 }
@@ -206,7 +209,11 @@ export function useInboxDismiss({
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
-  const countKey = myRepliesCountQuery().queryKey;
+  const countKey = myInboxCountQuery().queryKey;
+  const readAgain = () => {
+    void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+    void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
+  };
 
   const live = (rows: readonly string[], out: boolean) => {
     setPending((current) => {
@@ -228,14 +235,14 @@ export function useInboxDismiss({
     onError: (error, input, rollback) => {
       const named = "rows" in input ? input.rows.length : undefined;
       setRefusal(
-        error instanceof SendStoppedError
-          ? dismissStoppedText(named, input.restore === true, error)
-          : dismissRefusalText(
-              named ?? droppedRows(rollback).length,
-              input.restore === true,
-              error.message
-            )
+        dismissDoubt(named, input.restore === true, error) ??
+          dismissRefusalText(
+            named ?? droppedRows(rollback).length,
+            input.restore === true,
+            error.message
+          )
       );
+      if (endedWithoutVerdict(error)) readAgain();
       if (rollback === undefined) return;
       queryClient.setQueryData<MyRepliesResponse>(inboxKey, (current) =>
         current === undefined ? current : withRows(current, rollback.inbox)
@@ -281,17 +288,14 @@ export function useInboxDismiss({
           queryClient.setQueryData(inboxKey, applied.answer);
         }
       }
-      const count = queryClient.getQueryData<number>(countKey);
+      const count = queryClient.getQueryData(countKey);
       const unread = inbox.filter(({ row }) => row.unread).length;
       if (count !== undefined && unread > 0) {
-        queryClient.setQueryData(countKey, Math.max(0, count - unread));
+        queryClient.setQueryData(countKey, withUnreadTaken(count, unread));
       }
       return { count: unread > 0 ? count : undefined, dismissed, inbox };
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-      void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
-    },
+    onSuccess: readAgain,
     onSettled: (_data, error, input, context) => {
       const refused = error !== null;
       if ("rows" in input) {

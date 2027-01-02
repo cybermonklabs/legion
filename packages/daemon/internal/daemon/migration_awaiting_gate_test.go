@@ -18,20 +18,21 @@ func TestTheMigrationLeavesTheGateOfARootWaitingOnItsFirstApprovalUnopened(t *te
 	ctx := context.Background()
 	st := preReleaseStore(t)
 	pool := st.Pool()
-	records := record.NewStore()
+	predecessor := preReleaseGateRecords{}
 	waiting := bootProject + "-1"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		root := bootIssue(waiting, waiting, "in_progress", phase.AwaitingPerson)
+		root.OwnState = record.IssueAdmitted
 		root.Awaiting = &record.Awaiting{GateVersion: 1, Artifact: "spec",
 			Since: record.EventMark{Seq: 3, At: time.Now().UTC()}}
-		if _, err := seedIssueAt(ctx, tx, records, root, phase.AwaitingPerson); err != nil {
+		if err := predecessor.PutStanding(ctx, tx, root, record.PhaseCopy{Phase: root.Phase}); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version, approved_version)
 			values ($1, 'spec', 1, null)`, waiting); err != nil {
 			return err
 		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: waiting, Index: 0, AdmittedAt: time.Now().UTC()})
+		return putPreReleaseSlot(ctx, tx, record.Slot{Issue: waiting, Index: 0, AdmittedAt: time.Now().UTC()})
 	}); err != nil {
 		t.Fatalf("seed the pre-release records: %v", err)
 	}
@@ -54,13 +55,13 @@ func TestTheMigrationReadsAMemberInAPhaseAsAGateThatOpened(t *testing.T) {
 	ctx := context.Background()
 	st := preReleaseStore(t)
 	pool := st.Pool()
-	records := record.NewStore()
+	predecessor := preReleaseGateRecords{}
 	root, child := bootProject+"-3", bootProject+"-4"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, predecessor, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, bootIssue(child, root, "in_progress", phase.Implementing), phase.Implementing); err != nil {
+		if err := seedLegacyBootIssue(ctx, tx, predecessor, bootIssue(child, root, "in_progress", phase.Implementing)); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version, approved_version)

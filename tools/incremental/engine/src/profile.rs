@@ -266,14 +266,14 @@ pub fn line(began: Instant) -> Value {
 
 /// Writes the line on standard error where `INCREMENTAL_PROFILE` is `1`, and else adds it to the file that it names.
 pub fn write(began: Instant) {
-    let line = format!("{}\n", line(began));
+    let line = line(began);
     let path = std::env::var_os("INCREMENTAL_PROFILE").unwrap_or_default();
     LAST.set(None);
     if path == "1" {
-        return eprint!("{line}");
+        return crate::out::warn(line);
     }
     let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
-    let _ = file.and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()));
+    let _ = file.and_then(|mut file| std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()));
 }
 
 #[cfg(test)]

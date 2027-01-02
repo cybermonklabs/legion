@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A Codex worker can send and follow Envoy messages. Legion's Codex configuration now approves
+    the Envoy tools the worker's role uses: `envoy_send`, `envoy_publish`, `envoy_subscribe`,
+    `envoy_unsubscribe`, `envoy_list`, `envoy_inbox`, `envoy_sessions`, `envoy_role_get` and
+    `envoy_whoami`. Before, Codex refused each call that needs an approval with "MCP tool call
+    requires approval, but approval policy is never". Codex still refuses `envoy_role_set` and
+    `slack_post` in a worker, and a Codex session outside Legion is unchanged.
+time: 2026-12-27T19:32:30Z
+custom:
+    Issue: INFRA-8609

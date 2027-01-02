@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -229,6 +230,120 @@ func TestOnlyWhatTheCodeOfTheTestDoesNotSayCounts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// second is another test in another package, which shares the clock, the library and the tool with the first.
+func second() (steps []step, files map[string]string) {
+	other := strings.NewReplacer("app/bus", "app/kv", "bus_test", "kv_test", "-test.skip", "-test.run")
+	for _, s := range target() {
+		if !strings.HasPrefix(s.label, "//app/bus") {
+			continue
+		}
+		s.label, s.out, s.contents, s.key = other.Replace(s.label), other.Replace(s.out), other.Replace(s.contents), other.Replace(s.key)
+		s.inputs, s.args = slices.Clone(s.inputs), slices.Clone(s.args)
+		for i := range s.inputs {
+			s.inputs[i] = other.Replace(s.inputs[i])
+		}
+		for i := range s.args {
+			s.args[i] = other.Replace(s.args[i])
+		}
+		steps = append(steps, s)
+	}
+	files = map[string]string{}
+	for _, name := range given {
+		if strings.HasPrefix(name, "app/bus") {
+			files[other.Replace(name)] = "of the second: " + name
+		}
+	}
+	return steps, files
+}
+
+func TestEachTargetOfALongListHasTheAnswerThatItHasAlone(t *testing.T) {
+	const other = "//app/kv:kv_test"
+	more, files := second()
+	shared := slices.DeleteFunc(target(), func(s step) bool { return strings.HasPrefix(s.label, "//app/bus") })
+	text, tree := write(t, slices.Concat(target(), more), files)
+	all, err := ReadAll(strings.NewReader(text), []string{test, other}, tree)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("%d answers, %v", len(all), err)
+	}
+	for label, steps := range map[string][]step{test: target(), other: slices.Concat(shared, more)} {
+		text, tree := write(t, steps, files)
+		alone, err := Read(strings.NewReader(text), label, tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(all[label], alone) {
+			t.Errorf("in the list of both %s has\n%+v\nand alone\n%+v", label, all[label], alone)
+		}
+	}
+	if all[test].Steps == all[other].Steps || all[test].Data == all[other].Data {
+		t.Error("both targets have the same answer")
+	}
+	if want := "-test.run"; !slices.Contains(all[other].Starts, want) || slices.Contains(all[test].Starts, want) {
+		t.Errorf("the arguments of the second are %q and of the first %q, and only the second has %s", all[other].Starts, all[test].Starts, want)
+	}
+}
+
+// A package can be in the test program and in a tool that makes a file for the tests. An edit of it is another tool, and no other way to compile.
+func TestAPackageOfTheTestAndOfAToolCountsForTheToolOnly(t *testing.T) {
+	both := target()
+	i := slices.IndexFunc(both, func(s step) bool { return s.kind == "GoCompilePkg" && s.label == "//tools/names:names" })
+	both[i].inputs = append(both[i].inputs, "bazel-out/bin/app/clock/clock.a")
+	split := func(a *Answer) (program, rest []string) {
+		for _, line := range a.Lines {
+			if strings.Contains(line, " of the test program ") {
+				program = append(program, line)
+			} else {
+				rest = append(rest, line)
+			}
+		}
+		return program, rest
+	}
+	apart, _ := split(ask(t, target(), nil))
+	was, tool := split(ask(t, both, nil))
+	now, edited := split(ask(t, both, map[string]string{"app/clock/clock.go": "new"}))
+	if len(apart) == 0 || !slices.Equal(was, apart) || !slices.Equal(now, apart) {
+		t.Errorf("the steps of the test program are\n%q\nwith the package in the tool\n%q\nand after its edit\n%q", apart, was, now)
+	}
+	if slices.Equal(tool, edited) {
+		t.Error("an edit of a package of the tool does not count")
+	}
+}
+
+// A part of a test is a target with a name of its own, which starts the program of the test that it is a part of.
+func TestAPartOfATestIsReadLikeTheWhole(t *testing.T) {
+	const part = "//app/bus:words_test"
+	steps := target()
+	for i, s := range steps {
+		if s.label == test && s.kind != "GoLink" {
+			steps[i].label = part
+		}
+	}
+	text, tree := write(t, steps, nil)
+	got, err := Read(strings.NewReader(text), part, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := ask(t, target(), nil)
+	if !slices.Equal(got.Files, whole.Files) || got.Data != whole.Data {
+		t.Errorf("the tests of the part read %q, and those of the whole %q", got.Files, whole.Files)
+	}
+	if want := "gentestmain"; !slices.Contains(got.Lists, want) {
+		t.Errorf("the step that lists the tests has the arguments %q, and not %s", got.Lists, want)
+	}
+}
+
+func TestATargetThatTheListDoesNotHoldIsAnErrorAndNoEmptyAnswer(t *testing.T) {
+	const missing = "//app/bus:gone_test"
+	text, tree := write(t, target(), nil)
+	all, err := ReadAll(strings.NewReader(text), []string{missing, test}, tree)
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("the error does not name %s: %v", missing, err)
+	}
+	if _, has := all[missing]; has || all[test] == nil {
+		t.Errorf("the missing target has an answer: %t; the other one has one: %t", has, all[test] != nil)
 	}
 }
 

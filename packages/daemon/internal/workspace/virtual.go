@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient"
@@ -120,6 +122,14 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	if fresh {
 		defer func() { _ = rolefile.RemoveTree(dir) }()
 	}
+	clone := workspace
+	clone.Clone = dir
+	if fresh {
+		clone.Bookmark = ""
+	}
+	if err := migrateIssueAgentMaintenance(ctx, run, clone); err != nil {
+		return "", err
+	}
 	deepen := fresh
 	if !fresh {
 		if deepen, err = pathExists(filepath.Join(dir, ".git", "shallow")); err != nil {
@@ -130,7 +140,15 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	if err != nil {
 		return "", err
 	}
-	if err := configureIssueOrigin(ctx, run, dir, fetch.url, issuePodRefspecs(fetch.defaults[0], workspace.Bookmark)); err != nil {
+	if format := commitid.FormatName(branches["refs/heads/"+fetch.defaultBranch]); format != "" && format != commitid.SHA1 {
+		return "virtual workspaces do not support the origin's object format " + format, nil
+	}
+	refs, err := repositoryRefs(ctx, run, filepath.Join(dir, ".git"))
+	if err != nil {
+		return "", err
+	}
+	fetch.refspecs = issuePodRefspecsFor(refs, fetch.defaults, workspace.Bookmark)
+	if err := configureIssueOrigin(ctx, run, dir, fetch.url, fetch.refspecs); err != nil {
 		return "", err
 	}
 	if err := replaceCloneConfig(ctx, run, dir, [][2]string{{"remote.origin.promisor", "true"}, {"remote.origin.partialclonefilter", "blob:none"}}); err != nil {
@@ -190,9 +208,10 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	}
 
 	steps.Begin("vws-mount")
+	sha1Hex, ok := commitid.HexLength(commitid.SHA1)
 	commit, err := hex.DecodeString(fork)
-	if err != nil || len(commit) != 20 {
-		return "", fmt.Errorf("the fork point %q is no 40-hex commit id", fork)
+	if err != nil || !ok || len(fork) != sha1Hex || len(commit) != sha1Hex/2 {
+		return "", fmt.Errorf("the fork point %q is no whole %s commit id", fork, commitid.SHA1)
 	}
 	_, err = vws.Mount(ctx, &vwsv1.MountRequest{
 		WorkspacePath: workspace.Dir, Repo: request.Repo.String(), CommitId: commit, Listing: cmp.Or(request.Listing, vwsv1.Listing_WHOLE),
@@ -206,7 +225,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 				return "", statusErr
 			}
 			for _, mounted := range status.GetMounts() {
-				if mounted.GetWorkspacePath() == workspace.Dir && len(mounted.GetCommitId()) == 20 {
+				if mounted.GetWorkspacePath() == workspace.Dir && len(mounted.GetCommitId()) == sha1Hex/2 {
 					fork = hex.EncodeToString(mounted.GetCommitId())
 					err = nil
 					break
@@ -238,7 +257,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		if _, err := guardWorkspace(workspace.Dir, workspace.Clone, true); err != nil {
 			return "", err
 		}
-		_, recorded, err := Created(workspace.Dir)
+		recorded, err := creationRecorded(workspace.Dir)
 		if err != nil {
 			return "", err
 		}
@@ -253,7 +272,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 				return "", fmt.Errorf("remove the interrupted workspace registration in %s: %w", workspace.Dir, err)
 			}
 		}
-		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), env: opened.env}); err != nil {
+		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), held: fetch.held}); err != nil {
 			return "", err
 		}
 	}
@@ -268,7 +287,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		func(ctx context.Context, run Runner, clone string) error {
 			return configureRepositoryCredential(ctx, run, clone, request.CredentialHelper)
 		},
-		configureCloneReads, configureIssueCloneMaintenance, configurePackWindows, configureCloneDefaultRepository, removeRepositoryIdentity,
+		configureCloneReads, configurePackWindows, configureCloneDefaultRepository, removeRepositoryIdentity,
 	} {
 		if err := configure(ctx, run, workspace.Clone); err != nil {
 			return "", err
@@ -304,7 +323,8 @@ func checkOutInstead(ctx context.Context, run Runner, request Request, virtual, 
 	if err != nil {
 		return Workspace{}, err
 	}
-	if err := clearVirtualPath(virtual, clone, checkout.Dir); err != nil {
+	_, issuePod := request.Source.(issuePodSource)
+	if err := clearVirtualPath(ctx, run, virtual, clone, checkout, issuePod); err != nil {
 		return Workspace{}, err
 	}
 	request.Log("virtual workspace unavailable (" + reason + "); checking out")
@@ -324,7 +344,7 @@ func checkOutInstead(ctx context.Context, run Runner, request Request, virtual, 
 	return working, nil
 }
 
-func clearVirtualPath(virtual, clone, checkout string) error {
+func clearVirtualPath(ctx context.Context, run Runner, virtual, clone string, checkout Workspace, issuePod bool) error {
 	info, err := os.Lstat(virtual)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -332,8 +352,8 @@ func clearVirtualPath(virtual, clone, checkout string) error {
 	case err != nil:
 		return fmt.Errorf("read the virtual workspace %s before checking out instead: %w", virtual, err)
 	case info.Mode()&os.ModeSymlink != 0:
-		if target, err := os.Readlink(virtual); err != nil || target != checkout {
-			return fmt.Errorf("virtual workspace %s links to %s, not its checkout %s", virtual, target, checkout)
+		if target, err := os.Readlink(virtual); err != nil || target != checkout.Dir {
+			return fmt.Errorf("virtual workspace %s links to %s, not its checkout %s", virtual, target, checkout.Dir)
 		}
 		return nil
 	case !info.IsDir():
@@ -353,6 +373,11 @@ func clearVirtualPath(virtual, clone, checkout string) error {
 	if len(entries) > 0 {
 		if _, err := guardWorkspace(virtual, clone, true); err != nil {
 			return fmt.Errorf("virtual workspace %s is no workspace of the issue's clone %s, so it is not taken away: %w", virtual, clone, err)
+		}
+		if issuePod {
+			if err := migrateIssueAgentMaintenance(ctx, run, checkout, virtual); err != nil {
+				return err
+			}
 		}
 	}
 	if err := rolefile.RemoveTree(virtual); err != nil {

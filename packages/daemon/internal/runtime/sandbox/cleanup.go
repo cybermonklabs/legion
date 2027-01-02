@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
@@ -21,8 +22,15 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 		if len(sandboxes) == 0 {
 			return nil
 		}
+		retained := 0
 		for _, object := range sandboxes {
-			err := r.deleteSandbox(ctx, object)
+			kept, err := r.cleanupTreeSandbox(ctx, tree, object)
+			if err == nil {
+				if kept {
+					retained++
+				}
+				continue
+			}
 			if fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
 				select {
 				case <-ctx.Done():
@@ -31,11 +39,85 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 				}
 				break
 			}
-			if err != nil {
-				return err
-			}
+			return err
+		}
+		if retained == len(sandboxes) {
+			return nil
 		}
 	}
+}
+
+func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *unstructured.Unstructured) (bool, error) {
+	release, err := r.lockPod(ctx, object.GetName())
+	if err != nil {
+		return false, err
+	}
+	defer release()
+
+	s, err := decodeSandbox(object)
+	if err != nil {
+		return false, err
+	}
+	issue, provisioned := provisionedIssue(s.Spec.PodTemplate.Spec)
+	if !provisioned {
+		issue = s.Labels[labelIssue]
+	}
+	home, held, waits, err := r.sandboxHome(ctx, issue, s.Labels[labelTree])
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case home == "" || labelValue(home) == s.Labels[labelTree] && !waits:
+		return false, r.deleteSandbox(ctx, object)
+	case labelValue(home) == s.Labels[labelTree]:
+		// The tree's root was moved back to todo after its cleanup was reserved: it waits for its slot to open
+		// the tree again, and the tree's Sandboxes stay for it, as the orphan sweep keeps them once the cleanup
+		// is confirmed.
+		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while the tree's root waits for its slot",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree)
+		return true, nil
+	case held != "":
+		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while a role of its issue still runs outside the tree the issue is in",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home, "running", held)
+		return true, nil
+	}
+	return true, r.relabelForHome(ctx, s, home)
+}
+
+// sandboxHome reads the tree whose Sandboxes the Sandbox of issue, labelled with tree label, belongs to (home,
+// "" for none), a role of the issue that still runs outside that tree (held), and whether that tree's root waits
+// for its slot to open the tree again (waits), in one snapshot of the store (ReadIssueHome).
+func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, waits bool, err error) {
+	read, err := r.store.ReadIssueHome(ctx, r.project, issue)
+	if err != nil || read.Tree == "" || labelValue(read.Tree) == label {
+		return read.Tree, "", read.TreeWaits, err
+	}
+	// A root that waits for its slot opens its tree again when it is admitted; until then its tree is not live,
+	// and the Sandboxes of its issues stay for it.
+	if read.Tree != issue && !read.TreeLive && !read.TreeWaits {
+		return "", "", false, nil
+	}
+	if label == labelValue(issue) && !read.OwnTreeLive {
+		return read.Tree, "", read.TreeWaits, nil
+	}
+	return read.Tree, read.RunsElsewhere, read.TreeWaits, nil
+}
+
+func (r *Runtime) relabelForHome(ctx context.Context, s *sandbox, home string) error {
+	tree := s.Labels[labelTree]
+	_, err := r.patch(ctx, s, jsonPatchOp{Op: "test", Path: labelPatchPath(labelTree), Value: tree},
+		jsonPatchOp{Op: "add", Path: labelPatchPath(labelTree), Value: labelValue(home)})
+	switch {
+	case err == nil:
+		r.log.Info("sandbox runtime: relabelled a sandbox for the tree its issue is in, keeping its pod",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home)
+	case fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient():
+		r.log.Info("sandbox runtime: did not relabel a sandbox for the tree its issue is in; the orphan sweep decides it again",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home, "error", err)
+	default:
+		return fmt.Errorf("relabel Sandbox %s for tree %s: %w", s.Name, home, err)
+	}
+	return nil
 }
 
 func (r *Runtime) treeSandboxes(ctx context.Context, tree string) ([]*unstructured.Unstructured, error) {
@@ -79,7 +161,7 @@ func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstru
 	}
 	r.forgetLauncherCredentials(s)
 	r.noteTaken(name, sandboxTaken{uid: uid})
-	return r.awaitSandboxDeleted(ctx, name)
+	return r.awaitSandboxDeleted(ctx, name, uid)
 }
 
 type sandboxTaken struct {
@@ -127,36 +209,49 @@ func recordsRelease(u *unstructured.Unstructured, uid types.UID) bool {
 	return record != "" && record == string(uid)
 }
 
-func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string) error {
+func (r *Runtime) deleteStoredSandbox(ctx context.Context, s *sandbox, authorize func(context.Context) (bool, error)) (bool, error) {
+	name := s.Name
+	for {
+		object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
+			return true, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read sandbox %s: %w", name, err)
+		}
+		if object.GetUID() != s.UID || object.GetGeneration() != s.Generation {
+			return false, runtime.ErrSandboxChanged
+		}
+		if authorize != nil {
+			act, err := authorize(ctx)
+			if err != nil || !act {
+				return false, err
+			}
+		}
+		if err := r.deleteSandbox(ctx, object); !fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
+			return err == nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(recheckInterval):
+		}
+	}
+}
+
+func (r *Runtime) awaitSandboxDeleted(ctx context.Context, name string, uid types.UID) error {
+	deadline := time.NewTimer(r.bootTimeout)
+	defer deadline.Stop()
 	for {
 		object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
 		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("read sandbox %s: %w", name, err)
-		}
-		if err := r.deleteSandbox(ctx, object); !fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(recheckInterval):
-		}
-	}
-}
-
-func (r *Runtime) awaitSandboxDeleted(ctx context.Context, name string) error {
-	deadline := time.NewTimer(r.bootTimeout)
-	defer deadline.Stop()
-	for {
-		_, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
-			return nil
-		}
-		if err != nil {
 			return fmt.Errorf("confirm Sandbox %s deletion: %w", name, err)
+		}
+		if object.GetUID() != uid {
+			return nil
 		}
 		select {
 		case <-ctx.Done():

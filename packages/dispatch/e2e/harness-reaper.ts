@@ -9,15 +9,19 @@ import {
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface Cleanup {
   readonly group?: number;
+  readonly reapGroupAfterLeaderExit?: true;
   readonly awaits?: number;
   readonly start?: string;
   readonly needs?: string;
   readonly commands?: readonly (readonly string[])[];
+  // A path the commands read, such as the data directory `pg_ctl -D` stops. The harness leaves it
+  // on disk while the entry is held (keptWithin); e2e/reaper.ts does not read it.
+  readonly keeps?: string;
 }
 
 export interface ProcStat {
@@ -76,9 +80,9 @@ function writeList(list: string): void {
   renameSync(next, list);
 }
 
-function ensureReaper(): Reaper {
+function ensureReaper(base = tmpdir()): Reaper {
   if (reaper !== undefined) return reaper;
-  const list = join(mkdtempSync(join(tmpdir(), "dispatch-e2e-reaper-")), "list.json");
+  const list = join(mkdtempSync(join(base, "dispatch-e2e-reaper-")), "list.json");
   writeList(list);
   const child = spawn("bun", [reaperScript, list, String(process.pid)], {
     detached: true,
@@ -131,8 +135,8 @@ function ensureReaper(): Reaper {
   return own;
 }
 
-export function reaperStarted(): Promise<number> {
-  return ensureReaper().started;
+export function reaperStarted(base?: string): Promise<number> {
+  return ensureReaper(base).started;
 }
 
 export function reapIfAbandoned(key: string, cleanup: Cleanup): void {
@@ -147,10 +151,29 @@ export function stopReaping(key: string): void {
   if (reaper.failed === undefined && existsSync(dirname(reaper.list))) writeList(reaper.list);
 }
 
+// Gives the held entry `key` new commands. The entry keeps its place in the list, so the reaper
+// still runs them after the commands of every entry registered after it (it runs the list in
+// reverse). Does nothing when `key` is not held: a new entry would run before those.
+export function replaceReaping(key: string, cleanup: Cleanup): void {
+  if (reaper === undefined || !held.has(key)) return;
+  held.set(key, cleanup);
+  if (reaper.failed === undefined && existsSync(dirname(reaper.list))) writeList(reaper.list);
+}
+
 export function groupKey(pgid: number): string {
   return `process group ${pgid}`;
 }
 
 export function directoryKey(path: string): string {
   return `directory ${path}`;
+}
+
+// Each path at or below `path` that a held entry's commands still read, with that entry's key.
+export function keptWithin(path: string): { readonly key: string; readonly path: string }[] {
+  return [...held].flatMap(([key, { keeps }]) => {
+    if (keeps === undefined) return [];
+    const below = relative(path, keeps);
+    const outside = below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below);
+    return outside ? [] : [{ key, path: keeps }];
+  });
 }

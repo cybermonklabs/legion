@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,18 +17,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -54,7 +50,6 @@ const doneByChecksVerification = "# Verification\n\n:::check{#" + doneByChecksCh
 type doneByChecksOptions struct {
 	production          claim.Role
 	controllerWake      time.Duration
-	natsURL             string
 	issues              []doneByChecksIssueSpec
 	tune                func(*overrides)
 	dispatchURL         func(scratch string) string
@@ -76,96 +71,9 @@ type doneByChecksIssueSpec struct {
 
 type doneByChecksRig struct {
 	*stepRecordsRig
-	standIn                             *doneByChecksGitHub
-	controllerSession, controllerSecret string
-	readAfterDispatchMerge              bool
-}
-
-func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByChecksRig {
-	t.Helper()
-	natsURL := options.natsURL
-	if natsURL == "" {
-		natsURL = workflowNATS(t)
-	}
-	proof := newLiveProofOn(t, natsURL)
-	proof.cfg.Project = doneByChecksProject
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {ProductionCheck: options.production}}
-	proof.cfg.AdmissionCap = 8
-	if options.controllerWake > 0 {
-		proof.cfg.ControllerWakeInterval = options.controllerWake
-	}
-	var err error
-	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
-		t.Fatal(err)
-	}
-	standIn := newDoneByChecksGitHub(t)
-	githubURL := standIn.url
-	if options.githubURL != nil {
-		githubURL = options.githubURL(githubURL)
-	}
-	var dispatchEnv []string
-	if options.seedStagedDocuments {
-		dispatchEnv = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
-	}
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: githubURL, env: dispatchEnv})
-	r := &doneByChecksRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: scratch,
-		github: &stepRecordsGitHub{t: t, url: githubURL}, claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)},
-		standIn: standIn}
-	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the Dispatch token file: %v", err)
-	}
-	r.cfg.DispatchURL = r.dispatch.base
-	if options.dispatchURL != nil {
-		r.cfg.DispatchURL = options.dispatchURL(r.dispatch.base)
-		if r.cfg.DispatchURL != r.dispatch.base {
-			r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
-		}
-	}
-	r.tune = options.tune
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Done by checks"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	if r.dispatch.github != "" {
-		r.person(http.MethodPut, "/api/v1/settings/delivery", map[string]any{
-			"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
-			"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
-		}, http.StatusOK, nil)
-		t.Logf("Dispatch reads GitHub at %s: delivery settings saved for %s", standIn.url, liveRepo)
-	}
-	made := make([]madeIssue, len(options.issues))
-	for place, issue := range options.issues {
-		made[place] = r.makeIssue(issue)
-	}
-	if options.seedStagedDocuments {
-		r.dispatch.stop()
-		r.dispatch.env = slices.DeleteFunc(r.dispatch.env, func(entry string) bool {
-			return entry == "DISPATCH_TEST_HOOKS=1" || entry == "DISPATCH_TEST_CREATE_STAGED=1"
-		})
-		r.dispatch.start()
-	}
-	if made[0].Key != doneByChecksIssue {
-		t.Fatalf("Dispatch made the project's first issue %q, want %s", made[0].Key, doneByChecksIssue)
-	}
-	for place, issue := range options.issues {
-		r.on(made[place].Key)
-		r.standIn.open(issue.number, claim.IssueBranch(r.key), issue.head)
-		r.seedIssue(issue, made[place])
-		opened := r.publishPull(issue.number, "opened")
-		t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", issue.number, liveRepo, claim.IssueBranch(r.key), issue.head, opened)
-		if issue.mergedAs != "" {
-			r.mergedBeforeTheBoot(issue)
-		}
-	}
-	if options.beforeBoot != nil {
-		options.beforeBoot(r, made)
-	}
-	r.boot()
-	for _, issue := range made {
-		r.on(issue.Key)
-		r.worker(claim.RoleArchitect)
-	}
-	r.registerController()
-	r.on(made[0].Key)
-	return r
+	standIn                *doneByChecksGitHub
+	controllerSession      string
+	readAfterDispatchMerge bool
 }
 
 func (r *doneByChecksRig) mergedBeforeTheBoot(issue doneByChecksIssueSpec) {
@@ -207,7 +115,6 @@ func (r *doneByChecksRig) registerController() {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
-	r.controllerSecret = registered.Secret
 	r.notices.holds(string(claim.ControllerToken(r.project)), r.controllerSession)
 	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", r.controllerSession, registered.ClaimToken)
 }
@@ -281,23 +188,6 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 	writePrompt(t, r.cfg, reviewer)
 }
 
-func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
-	t := r.t
-	t.Helper()
-	root := r.key
-	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": child.title, "parent": root}, http.StatusCreated, &created)
-	r.documents(created.Key, child)
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.issues = append(r.issues, walkIssue{key: created.Key, title: child.title, number: child.number})
-	r.waitPhaseOf(created.Key, phase.Planning)
-	r.standIn.open(child.number, claim.IssueBranch(created.Key), child.head)
-	opened := r.publishPull(child.number, "opened")
-	t.Logf("%s filed under %s as a person files a child; the daemon admitted it and it stands in planning. GitHub opened pull request #%d from %s at %s: envelope %s",
-		created.Key, root, child.number, claim.IssueBranch(created.Key), child.head, opened)
-	return created.Key
-}
-
 func (r *doneByChecksRig) stepOf(issue string, role claim.Role, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -313,32 +203,11 @@ func (r *doneByChecksRig) walk(step string, run func()) {
 	r.t.Logf("the walk: %s done; the daemon's state route shows %s in %s", step, r.key, r.d.state().Issues[r.key].Phase)
 }
 
-func (r *doneByChecksRig) walkToMerging(number int, head string) {
-	r.t.Helper()
-	r.walkToReview(head)
-	r.walkReviewToMerging(number, head)
-}
-
-func (r *doneByChecksRig) walkToMergingPassingBefore(number int, head string) string {
-	r.t.Helper()
-	r.walkToReview(head)
-	result := r.recordCheck(doneByChecksBeforeCheck, "pass", head)
-	r.walkReviewToMerging(number, head)
-	return result
-}
-
 func (r *doneByChecksRig) walkToReview(head string) {
 	r.t.Helper()
 	r.walkPlanning()
 	r.walkImplementing(head)
 	r.walkTesting(head)
-}
-
-func (r *doneByChecksRig) walkReviewToMerging(number int, head string) {
-	r.t.Helper()
-	r.walkReview(number, head)
-	r.walkSignOff()
-	r.walkRetro(head)
 }
 
 func (r *doneByChecksRig) walkPlanning() {
@@ -368,25 +237,6 @@ func (r *doneByChecksRig) testedInto(issue string) phase.Phase {
 	return phase.Reviewing
 }
 
-func (r *doneByChecksRig) walkReview(number int, head string) {
-	r.t.Helper()
-	r.walk(fmt.Sprintf("an approving review of #%d at %s", number, head), func() { r.reviewOf(r.key, number, head, phase.Accepting) })
-}
-
-func (r *doneByChecksRig) walkReviewMerged(head string) {
-	r.t.Helper()
-	r.walk("the reviewer's round on the merged pull request", func() { r.reviewMerged(head, phase.Accepting) })
-}
-
-func (r *doneByChecksRig) reviewMerged(head string, next phase.Phase) {
-	r.t.Helper()
-	c := r.worker(claim.RoleReviewer)
-	r.taskOf(c)
-	c.endTurn()
-	r.publishReview(r.number, "APPROVED")
-	r.finish(c, "review", api.HandoffCompleteRequest{Summary: "reviewed", Commit: head}, next)
-}
-
 func (r *doneByChecksRig) walkSignOff() {
 	r.t.Helper()
 	r.walk("the architect's sign-off", r.accept)
@@ -408,15 +258,6 @@ func (r *doneByChecksRig) retroAt(head string) api.HandoffCompleteRequest {
 	req := r.retroCompletion(&record.PlanRating{Rating: 4, Reason: "The plan fit the work."})
 	req.Commit = head
 	return req
-}
-
-func (r *doneByChecksRig) reviewOf(issue string, number int, head string, next phase.Phase) {
-	r.t.Helper()
-	c := r.workerOf(issue, claim.RoleReviewer)
-	r.taskOf(c)
-	c.endTurn()
-	r.approveAt(c, number, head)
-	r.waitPhaseOf(issue, next)
 }
 
 func (r *doneByChecksRig) taskOf(c *stepClaimant) shimwire.Prompt {
@@ -443,62 +284,6 @@ func (r *doneByChecksRig) relaunched(c *stepClaimant) {
 	launch := lastLaunch(t, r.rt, c.token)
 	c.attach(launch)
 	t.Logf("the daemon launched %s again (%q resumed); its pane comes up in session %s", c.token, launch.ResumeSessionFile, c.session)
-}
-
-func (r *doneByChecksRig) merge() string {
-	r.t.Helper()
-	r.mergeOf(r.key, r.number, doneByChecksMergeCommit)
-	return doneByChecksMergeCommit
-}
-
-func (r *doneByChecksRig) mergeOf(issue string, number int, commit string) time.Time {
-	t := r.t
-	t.Helper()
-	merger := r.tokenOf(issue, claim.RoleMerger)
-	r.awaitLaunch(merger)
-	t.Logf("the merger launched: the fake runtime's launch of %s", merger)
-	r.standIn.merge(number, commit)
-	return r.mergeFact(number)
-}
-
-func (r *doneByChecksRig) mergeAndComplete(number int, commit string) (time.Time, int, string) {
-	r.t.Helper()
-	return r.mergeAndCompleteAfter(number, commit, func() {})
-}
-
-func (r *doneByChecksRig) mergeAndCompleteAfter(number int, commit string, beforeFact func()) (time.Time, int, string) {
-	t := r.t
-	t.Helper()
-	merger := r.worker(claim.RoleMerger)
-	r.taskOf(merger)
-	t.Logf("the merger took its task: %s in session %s", merger.token, merger.session)
-	r.standIn.merge(number, commit)
-	beforeFact()
-	at := r.mergeFact(number)
-	pull, _ := r.standIn.pullRequest(number)
-	status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "merged #" + strconv.Itoa(number), Commit: pull.head})
-	merger.endTurn()
-	t.Logf("the merger's completion of #%d at %s after the merge = %d %s", number, pull.head, status, body)
-	return at, status, body
-}
-
-func (r *doneByChecksRig) mergeFact(number int) time.Time {
-	t := r.t
-	t.Helper()
-	pull, _ := r.standIn.pullRequest(number)
-	if r.readAfterDispatchMerge {
-		issue := r.key
-		r.heldOutbox.hold(issue, record.OutboxKindCloseRead)
-		defer r.heldOutbox.releaseKind(issue, record.OutboxKindCloseRead)
-	}
-	event := r.publishPull(number, "closed")
-	processedAt := r.awaitProcessed("github", event)
-	if r.readAfterDispatchMerge {
-		r.awaitDispatchMerge(number, pull.merge)
-	}
-	t.Logf("the merge fact applied: processed_events row (source github, event_id %s, processed_at %s) of GitHub's merge of #%d at %s, head %s, onto %s",
-		event, processedAt.UTC().Format(time.RFC3339Nano), number, pull.merge, pull.head, pull.base)
-	return processedAt
 }
 
 func (r *doneByChecksRig) awaitDispatchMerge(number int, commit string) {
@@ -537,24 +322,6 @@ func (r *doneByChecksRig) awaitProcessed(source, event string) time.Time {
 	return processedAt
 }
 
-func (r *doneByChecksRig) publishPull(number int, action string) string {
-	r.t.Helper()
-	return r.publishPullAs(number, action, fmt.Sprintf("pr-%d-%s", number, action))
-}
-
-func (r *doneByChecksRig) publishPullAs(number int, action, event string) string {
-	r.t.Helper()
-	pull, held := r.standIn.pullRequest(number)
-	if !held {
-		r.t.Fatalf("GitHub holds no pull request #%d to publish %s of", number, action)
-	}
-	title, body := doneByChecksTitle, ""
-	if pull.prose != nil {
-		title, body = pull.prose.title, pull.prose.body
-	}
-	return publishRigPull(&r.liveProof, pull.rigGitHubPull, title, body, action, event)
-}
-
 func (r *doneByChecksRig) record(verdict, commit string) string {
 	r.t.Helper()
 	return r.recordCheck(doneByChecksCheck, verdict, commit)
@@ -568,7 +335,7 @@ func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 		t.Fatalf("no tester of %s registered before its result", r.key)
 	}
 	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]any{
-		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check, "role": "tester",
+		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check,
 		"verdict": verdict, "commit": commit, "surface": "cli", "run": "go test ./internal/widgets/", "observed": "the widgets reported " + verdict,
 		"negative_control": "a widget built broken fails go test ./internal/widgets/",
 	})
@@ -901,15 +668,15 @@ func (r *doneByChecksRig) awaitIssue(issue, what string, hold func(api.Issue) er
 	t.Helper()
 	var got api.Issue
 	var why error
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		shown, ok := r.d.state().Issues[issue]
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, r.d.stateMeets(func(s api.State) bool {
+		shown, ok := s.Issues[issue]
 		if !ok {
 			why = fmt.Errorf("the state shows no %s", issue)
 			return false
 		}
 		got, why = shown, hold(shown)
 		return why == nil
-	}) {
+	})) {
 		t.Fatalf("%s at %s does not hold within %s: %v; the state shows %s", issue, what, stepRecordsWait, why, stateOf(got))
 	}
 	t.Logf("the state route at %s: %s", what, stateOf(got))
@@ -939,82 +706,6 @@ func (r *doneByChecksRig) storedWait(issue string) record.StoredWait {
 		}
 	}
 	return wait
-}
-
-func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration) (time.Time, string, string) {
-	t := r.t
-	t.Helper()
-	prompt := r.taskWithin(c, bound)
-	opened, err := checkOpenedAt(prompt.Message)
-	if err != nil {
-		t.Fatalf("the task of look %d of %s's production check %v", look, r.key, err)
-	}
-	lookID, err := lookIDOf(prompt.Message)
-	if err != nil {
-		t.Fatalf("the task of look %d of %s's production check %v: %s", look, r.key, err, prompt.Message)
-	}
-	check := readProductionCheck(t, r.st.Pool(), r.records, r.key)
-	if check.Looks != look || !check.LookOpen || !check.Open() || !check.OpenedAt.Equal(opened) {
-		t.Fatalf("%s's production check at its task is %+v, want look %d open of the check opened at %s", r.key, check, look, opened)
-	}
-	var starts int
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
-			and (payload->>'checkLook')::int = $2`, r.key, look).Scan(&starts); err != nil {
-			t.Fatalf("count the start rows of look %d of %s: %v", look, r.key, err)
-		}
-		return starts == 0
-	}) {
-		t.Fatalf("%d start rows of look %d of %s stand in the outbox %s after its task reached %s, want none", starts, look, r.key, stepRecordsWait, c.token)
-	}
-	t.Logf("look %d of %s's production check (generation %d, merge %s, opened %s) started: its start row done, its task delivered to %s",
-		look, r.key, check.Generation, check.MergeSHA, opened.UTC().Format(time.RFC3339Nano), c.token)
-	return opened, lookID, prompt.Message
-}
-
-func (r *doneByChecksRig) reportLook(c *stepClaimant, opened time.Time, look int, lookID, verdict string, wake *time.Time) time.Time {
-	t := r.t
-	t.Helper()
-	if status, body := r.complete(c, api.HandoffCompleteRequest{Summary: "production reads " + verdict, Verdict: verdict, CheckOpenedAt: &opened, LookID: lookID, WakeAt: wake}); status != http.StatusOK {
-		t.Fatalf("the report of %s on look %d of %s's production check = %d %s, want 200", verdict, look, r.key, status, body)
-	}
-	event := fmt.Sprintf("check:%s:%d:%d:%s", r.key, opened.UnixMicro(), look, verdict)
-	at := r.awaitProcessed("api", event)
-	t.Logf("the report applied: processed_events row (source api, event_id %s, processed_at %s)", event, at.UTC().Format(time.RFC3339Nano))
-	return at
-}
-
-func (r *doneByChecksRig) wakeComesDue(look int, named time.Time) {
-	t := r.t
-	t.Helper()
-	var check record.ProductionCheck
-	var queued []time.Time
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		check = readProductionCheck(t, r.st.Pool(), r.records, r.key)
-		rows, err := r.st.Pool().Query(t.Context(), `select next_at from outbox where issue = $1 and kind = $2`, r.key, string(record.OutboxKindCheckWake))
-		if err != nil {
-			t.Fatalf("read the check_wake rows of %s: %v", r.key, err)
-		}
-		if queued, err = pgx.CollectRows(rows, pgx.RowTo[time.Time]); err != nil {
-			t.Fatalf("read the check_wake rows of %s: %v", r.key, err)
-		}
-		return check.WakeAt != nil && len(queued) == 1 && queued[0].Equal(*check.WakeAt)
-	}) {
-		t.Fatalf("%s's production check after the pending of look %d is %+v with the check_wake rows due at %v, want one row due at the check's wake", r.key, look, check, queued)
-	}
-	floor := named.Add(workflow.CheckWakeFloor - time.Second).Truncate(time.Microsecond)
-	ceiling := named.Add(workflow.CheckWakeFloor + stepRecordsWait)
-	if check.Looks != look || check.LookOpen || check.WakeAt.Before(floor) || check.WakeAt.After(ceiling) {
-		t.Fatalf("%s's production check after the pending of look %d is %+v, want look %d ended and its wake between %s and %s, the floor after the wake %s the report named",
-			r.key, look, check, look, floor.UTC().Format(time.RFC3339Nano), ceiling.UTC().Format(time.RFC3339Nano), named.UTC().Format(time.RFC3339Nano))
-	}
-	tag, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now() where issue = $1 and kind = $2 and next_at = $3`,
-		r.key, string(record.OutboxKindCheckWake), *check.WakeAt)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("bring the check_wake row of %s due now: %d rows, %v", r.key, tag.RowsAffected(), err)
-	}
-	t.Logf("the wake of %s's production check after the pending of look %d stood at %s, %s after the wake the report named; its check_wake row is due now",
-		r.key, look, check.WakeAt.UTC().Format(time.RFC3339Nano), check.WakeAt.Sub(named).Round(time.Millisecond))
 }
 
 func (r *doneByChecksRig) reportRefused(c *stepClaimant, opened time.Time, look int, verdict string) string {
@@ -1152,42 +843,6 @@ func (r *doneByChecksRig) controllerNotices(kind string) []listenerPublish {
 		}
 	}
 	return got
-}
-
-func (r *doneByChecksRig) sessionStatus(issue string, c *stepClaimant, status string) int64 {
-	t := r.t
-	t.Helper()
-	r.awaitHolds(c)
-	code, body := r.agent(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
-		"status": status, "actor": map[string]string{"kind": "session", "id": c.session},
-	})
-	if code != http.StatusOK {
-		t.Fatalf("%s's write of %s on %s = %d %s, want 200", c.token, status, issue, code, body)
-	}
-	var written createdIssue
-	if err := json.Unmarshal(body, &written); err != nil {
-		t.Fatalf("decode %s's write of %s on %s: %v", c.token, status, issue, err)
-	}
-	t.Logf("%s (session %s) wrote %s on %s in Dispatch: seq %d", c.token, c.session, status, issue, written.LastSeq)
-	return written.LastSeq
-}
-
-func (r *doneByChecksRig) awaitHolds(c *stepClaimant) {
-	t := r.t
-	t.Helper()
-	want := dispatch.RoleHolder{Role: string(c.role), Session: c.session}
-	began := time.Now()
-	var held struct {
-		Holders []dispatch.RoleHolder `json:"holders"`
-	}
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, fmt.Sprintf("Dispatch to name %s the %s of %s", c.session, c.role, c.issue), func() bool {
-		held.Holders = nil
-		if err := r.personRead("/api/v1/issues/"+c.issue+"/role-holders", &held); err != nil {
-			return false
-		}
-		return slices.Contains(held.Holders, want)
-	})
-	t.Logf("Dispatch names %s the %s of %s %s after the wait began", c.session, c.role, c.issue, time.Since(began).Round(time.Millisecond))
 }
 
 func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, content string) (int, []byte) {
@@ -1345,6 +1000,10 @@ func (g *doneByChecksGitHub) open(number int, branch, head string) {
 }
 
 func (g *doneByChecksGitHub) openOn(number int, branch, head, base string) {
+	g.putRigPull(number, branch, head, base, false)
+}
+
+func (g *doneByChecksGitHub) putRigPull(number int, branch, head, base string, closed bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now().Add(-g.options.pullAge)
@@ -1357,15 +1016,19 @@ func (g *doneByChecksGitHub) openOn(number int, branch, head, base string) {
 	}
 	g.parents[head] = []string{parent}
 	g.refs[branch] = head
-	g.pulls[number] = &doneByChecksPullRequest{rigGitHubPull: rigGitHubPull{number: number, branch: branch, head: head, base: base, openedAt: now, updatedAt: now, repository: g.options.repository}}
+	g.pulls[number] = &doneByChecksPullRequest{rigGitHubPull: rigGitHubPull{number: number, branch: branch, head: head, base: base, openedAt: now, updatedAt: now, repository: g.options.repository, closed: closed}}
 	g.opened = append(g.opened, number)
+}
+
+func (g *doneByChecksGitHub) seedRigBasePull(base record.PullRequest) {
+	g.putRigPull(base.Number, base.Branch, base.HeadSHA, base.Base, base.State == record.PullRequestClosed)
 }
 
 func (g *doneByChecksGitHub) merge(number int, commit string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	pull, held := g.pulls[number]
-	if !held || pull.merged {
+	if !held || pull.merged || pull.closed {
 		g.t.Fatalf("GitHub merged pull request #%d, which is not open", number)
 	}
 	now := time.Now()
@@ -1454,7 +1117,8 @@ func (g *doneByChecksGitHub) pullsRoute(w http.ResponseWriter, r *http.Request) 
 	listed := []any{}
 	for _, number := range g.opened {
 		pull := g.pulls[number]
-		if state == "open" && pull.merged || state == "closed" && !pull.merged || named && pull.branch != branch {
+		closed := pull.closed || pull.merged
+		if state == "open" && closed || state == "closed" && !closed || named && pull.branch != branch {
 			continue
 		}
 		listed = append(listed, g.pullAnswer(pull))
@@ -1628,77 +1292,4 @@ func (g *doneByChecksGitHub) updateRefsMove(ref, before, after string, force boo
 	}
 	g.setRef(branch, after, "updateRefs", "daemon")
 	return ""
-}
-
-func (r *doneByChecksRig) seedProductionRepair() record.Defect {
-	t := r.t
-	t.Helper()
-	r.publishPull(doneByChecksPull, "closed")
-	r.awaitAnswer("the predecessor merge before boot", func(answer doneByChecksAnswer) error {
-		for _, basis := range answer.ComparedWith {
-			if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) &&
-				basis.MergeCommit == doneByChecksMergeCommit {
-				return nil
-			}
-		}
-		return fmt.Errorf("compared_with names no entry of branch main at merge_commit %s", doneByChecksMergeCommit)
-	})
-	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	pull, _ := r.standIn.pullRequest(doneByChecksPull)
-	merge := record.Merge{Repo: liveRepo, Number: doneByChecksPull, Head: stepRecordsHead,
-		SHA: doneByChecksMergeCommit, Base: "main", MergedAt: pull.mergedAt.UTC()}
-	issue := r.issueRow(r.key)
-	issue.Generation, issue.NextChange, issue.NextChanges = 2, 2, 1
-	issue.NextChangeFollows, issue.NextChangeFollowsRepo = merge.Number, merge.Repo
-	issue.CloseWaitSince = &merge.MergedAt
-	issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: issue.Generation})
-	failure := record.Defect{Issue: r.key, Generation: 1, Kind: record.DefectKindProduction,
-		Text: "The widget cache still serves stale pages in production.", Head: merge.SHA, ReportedAt: now, CarriedBy: 2}
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if err = recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
-			return err
-		}
-		if _, err = r.records.PutMergeSnapshot(ctx, tx, r.key, merge); err != nil {
-			return err
-		}
-		if err = r.records.PutNextChangeStart(ctx, tx, r.key, merge); err != nil {
-			return err
-		}
-		if err = r.records.DeletePullRequest(ctx, tx, liveRepo, doneByChecksPull); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, "delete from design_gates where issue = $1", r.key); err != nil {
-			return err
-		}
-		version := record.PlanVersion{Issue: r.key, Generation: 2, Source: record.PlanSourceDefault, GivenAt: now}
-		task := record.PlanTask{Issue: r.key, Generation: 2, Task: "default", BlockText: "Repair the widget cache in the repository.",
-			State: record.TaskWaiting, StepsByDefault: true}
-		defaults := (config.Project{}).RunsByDefault()
-		steps := make([]record.PlanStep, len(defaults))
-		for at, step := range defaults {
-			steps[at] = record.PlanStep{Issue: r.key, Generation: 2, Task: "default", Position: at + 1,
-				Role: step.Role, AgentKey: step.Key, Type: record.BuiltinDeployment.Roles[step.Role].Type}
-		}
-		if err = r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		failure.ID, err = r.records.PutDefect(ctx, tx, failure)
-		if err != nil {
-			return err
-		}
-		return r.records.PutProductionCheck(ctx, tx, record.ProductionCheck{Issue: r.key, Project: r.cfg.Project, Tree: r.key,
-			Repo: liveRepo, Number: merge.Number, MergeSHA: merge.SHA, Role: claim.RoleTester, Generation: 1, OpenedGeneration: 1,
-			OpenedAt: now.Add(-time.Minute), BoundAt: now.Add(time.Hour), ClosedAt: &now, Outcome: record.CheckDefect, Looks: 1})
-	}); err != nil {
-		t.Fatalf("seed the production repair of %s: %v", r.key, err)
-	}
-	tester := r.token(claim.RoleTester)
-	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: tester, Project: r.project, Tree: r.key, Issue: r.key,
-		Role: claim.RoleTester, Generation: 1, State: supervise.StateLaunching,
-		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
-		t.Fatalf("record the preceding tester of %s: %v", r.key, err)
-	}
-	writePrompt(t, r.cfg, tester)
-	return failure
 }

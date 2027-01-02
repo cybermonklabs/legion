@@ -54,6 +54,30 @@ var (
 	}
 )
 
+// SendFault is the case of a fault of the role service's setup that role messages have waited an hour for.
+// Each fault is a case of its own, since one fault stops every role of the project at once.
+func SendFault(fault string) Case {
+	return Case{
+		Word: "role_send_" + fault,
+		Sentence: "messages to the project's roles have waited an hour, since the role service refuses the daemon's sends for a fault of the setup; " +
+			"each waits, and is tried again once a person has put the setup right",
+	}
+}
+
+// SendUndecided is the case of an answer that decides nothing, which role messages have waited 15 minutes past.
+var SendUndecided = Case{
+	Word: "role_send_undecided",
+	Sentence: "messages to the project's roles have waited 15 minutes without a decision, since the role service does not answer, or does not say what became of a message or who holds a role; " +
+		"each is tried again until it gets a decision, and a person must look at the role service and at the releases of the listeners",
+}
+
+// SendOverdue is the case of a message past its hour that the listener has decided nothing about.
+var SendOverdue = Case{
+	Word: "role_send_overdue",
+	Sentence: "messages to the project's roles are more than an hour old, and the Envoy listener has not said what became of them; " +
+		"each is tried again until it does, and a person must look at the Envoy listener and its NATS server",
+}
+
 func controllerUnreachableSentence(bound time.Duration) string {
 	return "the project's controller is out of reach of Envoy and the daemon's one relaunch of it in " + timewords.Words(bound) + " is spent; nobody else holds that role, so a person must start it"
 }

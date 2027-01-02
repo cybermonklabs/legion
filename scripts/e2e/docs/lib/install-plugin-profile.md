@@ -1,6 +1,6 @@
 # lib/install-plugin-profile.sh
 
-Installs one of this checkout's two plugins, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`, into a named OMP profile, packed the way the release packs it, so a stage proof runs the branch-built plugins and the user's own profiles are never touched.
+Installs `@sjawhar/pi-envoy` or `@sjawhar/pi-legion` into a named OMP profile, packed the way the release packs it, so a stage proof runs the branch-built plugins and the user's own profiles are never touched.
 A Legion pane needs both — the daemon's boot gate refuses `pi-legion` without `pi-envoy` — so every stage calls it twice, with a `--dest` of its own each time.
 
 ```sh
@@ -16,7 +16,7 @@ Each item below names a flag, then what it means.
 
 - `--package <pi-envoy|pi-legion>`
 
-  the plugin to install, by its directory under `packages/`; any other value is refused, since the other workspace packages are not plugins.
+  the plugin to install, by its directory under `packages/`; any other value is refused.
   The listing below is checked by that package's npm name.
 
 - `--profile <name>`
@@ -47,12 +47,19 @@ Each item below names a flag, then what it means.
   [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) passes `LEGION_OMP_PATH` here where it is set, as a Legion issue pod sets it to its own Oh My Pi: mise has no build of the pin there, and an install would download one for these two steps alone.
   Refused when empty, beside `--omp`, when it is not an absolute path, and when it is not an executable file.
 
+- `--tarball <file>`
+
+  optional: a tarball made by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), installed without packing again.
+  The skill-scenario rig passes the current checkout's `rig_plugins` archives through `SKILL_SCENARIOS_PREBUILT_PLUGINS` only with a matching source-tree key.
+  An empty value, a missing file or a manifest naming another package than `packages/<package>/package.json` is refused.
+
 The first four flags are required; each refusal names its flag and exits 2.
 Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PROFILE=<name> omp plugin list --json` reports the plugin;
 for `pi-legion` that is the manifest the daemon's contract gate reads under the same profile (`pluginManifestPath`, `packages/daemon/internal/daemon/bootgate.go`).
 Every step's own output goes to stderr.
 
-The plugin is packed by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), the release's pack steps run in a staged copy of the checkout, into the run's `mktemp -d` directory (never beside `package.json`, so an interrupted run strands no `.tgz` in the checkout).
+Without `--tarball`, the plugin is packed by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), the release's pack steps run in a staged copy of the checkout, into the run's `mktemp -d` directory (never beside `package.json`, so an interrupted run strands no `.tgz` in the checkout).
+A supplied archive goes through the same package-name check and the same steps as a packed one.
 Then:
 
 1. unpack the tarball into `<dir>` (`worker.Dockerfile`'s `mkdir -p /out/<package>` and `tar xzf ./*.tgz -C /out/<package> --strip-components=1`);

@@ -119,7 +119,7 @@ func startPeerAnswer(t *testing.T, e *Engine) <-chan Reply {
 
 func TestAnswerEndsWhereOMPDoesNotExitOnceItsOutputEnded(t *testing.T) {
 	t.Parallel()
-	const within = exitWait + omprpc.DefaultGrace + 20*time.Second
+	const within = exitWait + omprpc.DefaultGrace + omprpc.DefaultExitGrace + 20*time.Second
 	t.Run("the time bound", func(t *testing.T) {
 		t.Parallel()
 		const bound = 3 * time.Second

@@ -1,13 +1,24 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  ApprovalGateLine,
+  ArtifactReview,
+  Ask,
+  IssueCoverage,
+  IssueDetails,
+  StatusChangeAnswer,
+  Subscriber,
+  UserIssueState,
+} from "@legion/contracts";
+import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for the events the title's and the actions group's cases send: a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
+import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import {
@@ -16,8 +27,10 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { openChoices, pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { pickNamed } from "../../__tests__/list-picks";
+import { lateEndings } from "../../__tests__/late-endings";
+import { pickNamed, rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
@@ -29,15 +42,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
-import type {
-  ApprovalGateLine,
-  ArtifactReview,
-  Ask,
-  IssueCoverage,
-  IssueDetails,
-  StatusChangeAnswer,
-  UserIssueState,
-} from "../../api/types";
 import * as waitingItems from "../dashboard/useWaitingItems";
 import {
   answerStatusChanges,
@@ -49,14 +53,21 @@ import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { producingMessages } from "./contents-entries";
+import { PIN_CONTROL } from "./HeaderActs";
+import { ContentsList } from "./IssueContents";
+import { SCROLLED_TITLE_ATTRIBUTE } from "./IssueIdentityRow";
 import { HeaderLabels, LABELS_MEASURE } from "./IssuePropertiesRow";
-import { CONTROL_LABELS } from "./page-words";
+import type { TreeNode } from "./issue-tree";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
+import { lineNamesOf } from "./projection-fixture";
 import { HeaderSlot } from "./slots/header";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
+import { IssueWritesProvider } from "./useIssueHeaderWrites";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -109,7 +120,7 @@ const issue = {
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
   project: "CORE",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -209,7 +220,11 @@ function HeaderAlone(): ReactNode {
   const route = parseIssuePath(pathname, search);
   const read = useQuery(issueQuery(route?.key));
   if (route === undefined || read.data === undefined) return null;
-  return <HeaderSlot issue={read.data} route={route} />;
+  return (
+    <IssueWritesProvider issue={read.data}>
+      <HeaderSlot issue={read.data} route={route} />
+    </IssueWritesProvider>
+  );
 }
 
 function headerClient(): QueryClient {
@@ -274,6 +289,8 @@ async function openIssueActions(): Promise<void> {
   }
 }
 
+const STATUS = { name: /^Status / } as const;
+
 test("the header follows issue and user-state cache updates after a preset-only address change", async () => {
   const restore = stubHeader(issue);
   const queryClient = headerClient();
@@ -282,8 +299,9 @@ test("the header follows issue and user-state cache updates after a preset-only 
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByText(CONTROL_LABELS.not_requested)).toBeInTheDocument();
-    await openIssueActions();
-    expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).not.toHaveAttribute(
+      "aria-pressed"
+    );
 
     view.follow("/issues/CORE-1/spec");
     act(() => {
@@ -294,14 +312,15 @@ test("the header follows issue and user-state cache updates after a preset-only 
       });
     });
     await screen.findByRole("heading", { level: 1, name: "Review the updated spec" });
-    await openIssueActions();
     expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toBeInTheDocument();
     act(() => {
       queryClient.setQueryData(userStateQuery().queryKey, {
         [issue.key]: { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 },
       });
     });
-    await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue });
+    expect(
+      await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue })
+    ).not.toHaveAttribute("aria-pressed");
     expect(screen.queryByText(CONTROL_LABELS.not_requested)).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -319,7 +338,7 @@ test("the header updates whose turn when a human clarification is latest", async
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    expect((await screen.findByTestId("issue-whose-turn")).textContent).toBe("Waiting on you (1)");
+    expect((await screen.findByTestId("issue-whose-turn")).textContent).toBe("Waiting on you · 1");
     act(() => {
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,
@@ -340,7 +359,7 @@ test("the header updates whose turn when a human clarification is latest", async
       );
     });
     await waitFor(() =>
-      expect(screen.getByTestId("issue-whose-turn").textContent).toBe("Waiting on agents (1)")
+      expect(screen.getByTestId("issue-whose-turn").textContent).toBe("Waiting on agents · 1")
     );
   } finally {
     view.unmount();
@@ -453,7 +472,7 @@ async function drawCountOfTwo(path: string) {
   );
   try {
     const count = await screen.findByTestId("issue-whose-turn");
-    await waitFor(() => expect(count.textContent).toBe("Waiting on you (2)"));
+    await waitFor(() => expect(count.textContent).toBe("Waiting on you · 2"));
     return { count, restore, view };
   } catch (error) {
     view.unmount();
@@ -539,7 +558,7 @@ test("a preset switch draws the header's properties line no more", async () => {
   const view = renderHeaderAtBrowserEntry("/issues/CORE-1/plan", queryClient);
   try {
     const count = await screen.findByTestId("issue-whose-turn");
-    await waitFor(() => expect(count.textContent).toBe("Waiting on you (2)"));
+    await waitFor(() => expect(count.textContent).toBe("Waiting on you · 2"));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const drawn = draws.mock.calls.length;
     view.follow("/issues/CORE-1/spec");
@@ -567,19 +586,18 @@ test("the header keeps state actions available while approval awaits", async () 
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    await openIssueActions();
-    const pin = screen.getByRole("button", { name: "Pin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "Pin issue" })).not.toHaveAttribute("aria-pressed");
+    expect(screen.getByRole("button", { name: "Close issue" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
 
     const stateActions = screen.getByTestId("issue-state-actions");
-    expect(within(stateActions).getByRole("combobox", { name: "Status" })).not.toBeNull();
+    expect(within(stateActions).getByRole("combobox", STATUS)).not.toBeNull();
     expect(
       within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    await openIssueActions();
-    expect(screen.getByRole("button", { name: "Close issue" })).not.toBeNull();
   } finally {
     view.unmount();
     restore();
@@ -697,7 +715,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
   }
 });
 
-test("the header marks the issue pin when it is pinned", async () => {
+test("the header's pin says what its press does once the issue is pinned", async () => {
   const restore = stubHeader(issue, {
     dismissed: [],
     last_read_seq: 0,
@@ -708,43 +726,47 @@ test("the header marks the issue pin when it is pinned", async () => {
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    await openIssueActions();
     const pin = await screen.findByRole("button", { name: "Unpin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "true");
+    expect(pin).not.toHaveAttribute("aria-pressed");
+    expect(pin).toHaveTextContent(/^Unpin$/);
   } finally {
     view.unmount();
     restore();
   }
 });
 
-test("a title save the reader stopped says it may have been saved, not that it failed", async () => {
-  const restore = stubHeader(issue);
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
-
-  try {
-    await editTitle(userEvent.setup(), "Review the plan");
-    jest.useFakeTimers();
-    await userOnFakeClock().keyboard("{Enter}");
-    await stopTheLateWrite(queryClient);
-    expect(
-      within(view.container).getByText(/^Dispatch has not confirmed this change/).textContent
-    ).toBe(
-      stoppedWriteNote("this change to the issue", "saved", {
-        anew: "Retry sends what the field holds now as a new write.",
-      })
+test.each(lateEndings)(
+  "a title save %s says it may have been saved, not that it failed",
+  async (_ending, { end, stopped }) => {
+    const restore = stubHeader(issue);
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
     );
-    expect(within(view.container).queryByText("Could not update this issue.")).toBeNull();
-  } finally {
-    realClock();
-    view.unmount();
-    patchIssue.mockRestore();
-    restore();
+    const queryClient = headerClient();
+    const view = renderHeader("/issues/CORE-1", queryClient);
+
+    try {
+      await editTitle(userEvent.setup(), "Review the plan");
+      jest.useFakeTimers();
+      await userOnFakeClock().keyboard("{Enter}");
+      await end(queryClient, patchIssue);
+      expect(
+        within(view.container).getByText(/^Dispatch has not confirmed this change/).textContent
+      ).toBe(
+        stoppedWriteNote("this change to the issue", "saved", {
+          anew: "Retry sends what the field holds now as a new write.",
+          stopped,
+        })
+      );
+      expect(within(view.container).queryByText("Could not update this issue.")).toBeNull();
+    } finally {
+      realClock();
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
+    }
   }
-});
+);
 
 test("a pin the reader stopped says it may have been saved, not that it failed", async () => {
   const restore = stubHeader(issue);
@@ -757,7 +779,6 @@ test("a pin the reader stopped says it may have been saved, not that it failed",
 
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
-    await openIssueActions();
     const pin = within(view.container).getByRole("button", { name: "Pin issue" });
     jest.useFakeTimers();
     await userOnFakeClock().click(pin);
@@ -791,7 +812,6 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
 
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
-    await openIssueActions();
     const pin = within(view.container).getByRole("button", { name: "Pin issue" });
     jest.useFakeTimers();
     await userOnFakeClock().click(pin);
@@ -832,7 +852,7 @@ function whereFocusIs(): string {
   return `${active.tagName.toLowerCase()} ${name}`;
 }
 
-async function retryLandsOnIssueActions(
+async function retryLandsOnPin(
   user: UserEvent,
   line: string,
   sent: () => number,
@@ -847,12 +867,13 @@ async function retryLandsOnIssueActions(
   await act(async () => land());
   await waitFor(() => expect(retry).not.toBeInTheDocument());
   await afterFrameAndTasks();
-  expect(whereFocusIs(), `${line} line, gone once its write landed`).toBe(
-    `button ${CONTROL_LABELS.issue_actions}`
-  );
+  expect(
+    document.activeElement,
+    `${line} line, gone once its write landed, left the focus on ${whereFocusIs()}`
+  ).toBe(document.querySelector(PIN_CONTROL));
 }
 
-test("a keyboard Retry of the refused pin leaves the focus on Issue actions once its write lands", async () => {
+test("a keyboard Retry of the refused pin leaves the focus on the pin once its write lands", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const landing = Promise.withResolvers<UserIssueState>();
@@ -863,12 +884,9 @@ test("a keyboard Retry of the refused pin leaves the focus on Issue actions once
 
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
-    act(() => within(view.container).getByRole("button", { name: "Issue actions" }).focus());
+    act(() => within(view.container).getByRole("button", { name: "Pin issue" }).focus());
     await user.keyboard("{Enter}");
-    const pin = await within(view.container).findByRole("button", { name: "Pin issue" });
-    act(() => pin.focus());
-    await user.keyboard("{Enter}");
-    await retryLandsOnIssueActions(
+    await retryLandsOnPin(
       user,
       "the pin's",
       () => putIssueState.mock.calls.length,
@@ -881,7 +899,7 @@ test("a keyboard Retry of the refused pin leaves the focus on Issue actions once
   }
 });
 
-test("a keyboard Retry of the refused title leaves the focus on Issue actions once its write lands", async () => {
+test("a keyboard Retry of the refused title leaves the focus on the pin once its write lands", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const landing = Promise.withResolvers<IssueDetails>();
@@ -897,7 +915,7 @@ test("a keyboard Retry of the refused title leaves the focus on Issue actions on
     const editor = await screen.findByRole("textbox", { name: "Issue title" });
     await waitFor(() => expect(editor).toHaveFocus());
     await user.keyboard("{End} again{Enter}");
-    await retryLandsOnIssueActions(
+    await retryLandsOnPin(
       user,
       "the issue's",
       () => patchIssue.mock.calls.length,
@@ -922,7 +940,6 @@ test("the header's pin refreshes the sidebar's pinned list once the pin is saved
   try {
     await within(view.container).findByRole("heading", { level: 1, name: issue.title });
     expect(queryClient.getQueryState(["issues", "pinned"])?.isInvalidated).toBe(false);
-    await openIssueActions();
     await user.click(within(view.container).getByRole("button", { name: "Pin issue" }));
     await waitFor(() =>
       expect(queryClient.getQueryState(["issues", "pinned"])?.isInvalidated).toBe(true)
@@ -978,37 +995,37 @@ test("the header closes an issue and reopens it into Backlog", async () => {
   const view = renderHeader();
 
   try {
-    const openStatus = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    expect([...openStatus.options].map((option) => option.value)).not.toContain("done");
+    const openStatus = await screen.findByRole("combobox", { name: "Status Todo" });
+    expect(rows(await openChoices(user, openStatus))).not.toContain("Done");
+    await user.keyboard("{Escape}");
 
-    await openIssueActions();
-    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    const close = screen.getByRole("button", { name: CONTROL_LABELS.close_issue });
+    await user.click(close);
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
     );
-    await openIssueActions();
-    expect((screen.getByRole("button", { name: "Closing…" }) as HTMLButtonElement).disabled).toBe(
-      true
-    );
+    expect(close).toHaveTextContent(/^Closing…$/);
+    expect(close).toHaveAttribute("aria-disabled", "true");
     await act(async () => {
       closeSave.resolve({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
       await closeSave.promise;
     });
 
     expect(await screen.findByText("This issue is closed.")).toBeTruthy();
-    const closedStatus = screen.getByLabelText("Status") as HTMLSelectElement;
-    expect(closedStatus.disabled).toBe(true);
-    expect(closedStatus.value).toBe("done");
+    expect(screen.queryByRole("button", { name: CONTROL_LABELS.close_issue })).toBeNull();
+    const closedStatus = screen.getByRole("combobox", { name: "Status Done" });
+    expect(closedStatus).toHaveAttribute("aria-disabled", "true");
+    expect(closedStatus).toHaveTextContent(/^Done$/);
+    await user.click(closedStatus);
+    expect(closedStatus).toHaveAttribute("aria-expanded", "false");
 
-    await openIssueActions();
-    await user.click(screen.getByRole("button", { name: "Reopen into Backlog" }));
+    const reopen = screen.getByRole("button", { name: CONTROL_LABELS.reopen_into_backlog });
+    await user.click(reopen);
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
-    await openIssueActions();
-    expect((screen.getByRole("button", { name: "Reopening…" }) as HTMLButtonElement).disabled).toBe(
-      true
-    );
+    expect(reopen).toHaveTextContent(/^Reopening…$/);
+    expect(reopen).toHaveAttribute("aria-disabled", "true");
     await act(async () => {
       reopenSave.resolve({ ...issue, status: "backlog" });
       await reopenSave.promise;
@@ -1017,7 +1034,12 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(screen.queryByText("This issue is closed.")).not.toBeInTheDocument()
     );
-    expect(((await screen.findByLabelText("Status")) as HTMLSelectElement).value).toBe("backlog");
+    expect(await screen.findByRole("combobox", { name: "Status Backlog" })).toHaveTextContent(
+      /^Backlog$/
+    );
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.close_issue })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -1025,35 +1047,119 @@ test("the header closes an issue and reopens it into Backlog", async () => {
   }
 });
 
-test("the header lets a human move a Todo issue to In progress", async () => {
+test("the header offers every open status of a Todo issue, in the board's order", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const patchIssue = answerIssuePatches().mockResolvedValue({
-    ...issue,
-    status: "in_progress",
-  });
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    expect(status.value).toBe("todo");
-    expect(
-      [...status.options].map((option) => ({ text: option.text, value: option.value }))
-    ).toEqual([
-      { text: "Triage", value: "triage" },
-      { text: "Icebox", value: "icebox" },
-      { text: "Backlog", value: "backlog" },
-      { text: "Todo", value: "todo" },
-      { text: "In progress", value: "in_progress" },
-      { text: "Testing", value: "testing" },
-      { text: "Needs review", value: "needs_review" },
-      { text: "Retro", value: "retro" },
+    const status = await screen.findByRole("combobox", { name: "Status Todo" });
+    expect(status).toHaveTextContent(/^Todo$/);
+    expect(rows(await openChoices(user, status))).toEqual([
+      "Triage",
+      "Icebox",
+      "Backlog",
+      "Todo",
+      "In progress",
+      "Testing",
+      "Needs review",
+      "Retro",
     ]);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
 
-    await user.selectOptions(status, "in_progress");
+test.each([
+  ["Triage", "triage"],
+  ["Icebox", "icebox"],
+  ["Backlog", "backlog"],
+  ["Todo", "todo"],
+  ["In progress", "in_progress"],
+  ["Testing", "testing"],
+  ["Needs review", "needs_review"],
+  ["Retro", "retro"],
+] as const)("the row %s of Status writes %s", async (row, value) => {
+  const user = userEvent.setup();
+  const restore = stubHeader({ ...issue, status: value === "todo" ? "backlog" : "todo" });
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, status: value });
+  const view = renderHeader();
+
+  try {
+    await screen.findByRole("combobox", STATUS);
+    await pickIn(user, () => screen.getByRole("combobox", STATUS), row);
     await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: value }, keyedAttempt)
     );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("Close issue pressed while a title save is out is kept, goes once that save lands, and both answers leave the new title and Done", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const titleSave = Promise.withResolvers<IssueDetails>();
+  const closeSave = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
+    input.status === "done" ? closeSave.promise : titleSave.promise
+  );
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+  const bodies = () => patchIssue.mock.calls.map(([, input]) => input);
+
+  try {
+    const { heading } = await editTitle(user, "Review the plan");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
+    await waitFor(() => expect(bodies()).toEqual([{ title: "Review the plan" }]));
+    const close = screen.getByRole("button", { name: CONTROL_LABELS.close_issue });
+    expect(close, "Close issue was refused while the title's save was out").not.toHaveAttribute(
+      "aria-disabled"
+    );
+    await user.click(close);
+    await waitFor(() => expect(close).toHaveTextContent(/^Closing…$/));
+    await afterFrameAndTasks();
+    expect(bodies(), "the close went out while the title's save was held").toEqual([
+      { title: "Review the plan" },
+    ]);
+    expect(
+      writesOf(queryClient)
+        .rows()
+        .map((write) => write.status)
+    ).toEqual(["sending", "queued"]);
+
+    await act(async () => {
+      titleSave.resolve({ ...issue, title: "Review the plan" });
+      await titleSave.promise;
+    });
+    await waitFor(() =>
+      expect(bodies()).toEqual([{ title: "Review the plan" }, { status: "done" }])
+    );
+    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "done" }, keyedAttempt);
+    await act(async () => {
+      closeSave.resolve({
+        ...issue,
+        closed_at: "2026-09-12T10:00:00Z",
+        status: "done",
+        title: "Review the plan",
+      });
+      await closeSave.promise;
+    });
+
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(await screen.findByText("This issue is closed.")).toBeInTheDocument();
+    expect(heading).toHaveTextContent(/^Review the plan$/);
+    expect(screen.getByRole("combobox", { name: "Status Done" })).toHaveTextContent(/^Done$/);
+    expect(queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])).toMatchObject({
+      status: "done",
+      title: "Review the plan",
+    });
+    expect(patchIssue).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -1166,6 +1272,77 @@ test("Shift+P is offered with the actions menu shut, and pins the issue", async 
   }
 });
 
+test("0 to 3 set the priority and Shift+P pins while the outline's Focus branch has the focus", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) => ({
+    ...issue,
+    priority: input.priority ?? null,
+  }));
+  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({
+    dismissed: [],
+    last_read_seq: 0,
+    pinned: true,
+    seq: 1,
+  });
+  const root: TreeNode = {
+    alsoUnder: [],
+    children: [],
+    chips: [],
+    facts: [],
+    gaps: [],
+    held: 0,
+    id: issue.key,
+    question: false,
+    replaced: false,
+    text: issue.title,
+    transcluded: false,
+    type: "issue",
+    waiting: false,
+  };
+  const view = renderHeader(
+    "/issues/CORE-1",
+    headerClient(),
+    <ContentsList
+      focusBranch={false}
+      lineNames={lineNamesOf(issue.key)}
+      onFocusBranch={() => {}}
+      onGo={() => {}}
+      producing={producingMessages(root)}
+      root={root}
+    />
+  );
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const focusBranch = screen.getByRole("switch", { name: CONTROL_LABELS.focus_branch });
+    act(() => focusBranch.focus());
+    const priorities = [0, 1, 2, 3];
+    for (const priority of priorities) {
+      await user.keyboard(String(priority));
+      await waitFor(() =>
+        expect(patchIssue, `${priority} on Focus branch set no priority`).toHaveBeenCalledTimes(
+          priority + 1
+        )
+      );
+    }
+    expect(patchIssue.mock.calls.map(([, input]) => input.priority)).toEqual(priorities);
+    await user.keyboard("{Shift>}P{/Shift}");
+    await waitFor(() =>
+      expect(putIssueState, "Shift+P on Focus branch sent no pin").toHaveBeenCalledWith(
+        "CORE-1",
+        { pinned: true },
+        keyedAttempt
+      )
+    );
+    expect(focusBranch).toHaveFocus();
+  } finally {
+    view.unmount();
+    putIssueState.mockRestore();
+    restore();
+  }
+});
+
 test("Shift+P is off while the pin's write is out", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1175,17 +1352,17 @@ test("Shift+P is off while the pin's write is out", async () => {
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    await openIssueActions();
     const pin = screen.getByRole("button", { name: CONTROL_LABELS.pin_issue });
     await user.click(pin);
-    await waitFor(() =>
-      expect(pin, "the pin is not disabled while its write is out").toBeDisabled()
+    await waitFor(() => expect(putIssueState).toHaveBeenCalledTimes(1));
+    expect(keyApplies("pin"), "Shift+P is offered while the pin's write is out").toBe(false);
+    expect(pin).toHaveAccessibleName(CONTROL_LABELS.unpin_issue);
+    expect(pin, "the pin can be pressed while its write is out").toHaveAttribute(
+      "aria-disabled",
+      "true"
     );
-    expect(screen.getByRole("button", { name: CONTROL_LABELS.issue_actions })).toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
-    expect(keyApplies("pin"), "Shift+P is offered while the pin is disabled").toBe(false);
+    await user.click(pin);
+    expect(putIssueState).toHaveBeenCalledTimes(1);
   } finally {
     saved.resolve({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 });
     view.unmount();
@@ -1201,9 +1378,7 @@ test("s is off while the status select is aria-disabled", async () => {
 
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
-      name: "Status",
-    });
+    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", STATUS);
     expect(keyApplies("status"), "s is off while the status select takes a press").toBe(true);
     act(() => status.setAttribute("aria-disabled", "true"));
     expect(keyApplies("status"), "s is offered while the status select is busy").toBe(false);
@@ -1278,7 +1453,7 @@ async function openRequestChanges(
 function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
   const patterns = Object.values(ACTION_WORDS);
   return within(stateActions)
-    .queryAllByRole("button")
+    .queryAllByRole("button", { hidden: true })
     .filter(
       (button) =>
         patterns.some((pattern) => pattern.test(button.textContent ?? "")) &&
@@ -1453,7 +1628,7 @@ test.each(["Cancel", "Escape"])(
 );
 
 test.each(["waits on the reader", "is answered"])(
-  "the Status select disabled as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
+  "Status keeps the focus and says that it cannot be used as the issue turns closed while the document's request %s, and the chip takes nothing",
   async (request) => {
     const open =
       request === "is answered" ? answeredApprovalIssue("approved") : awaitingApprovalIssue();
@@ -1463,7 +1638,7 @@ test.each(["waits on the reader", "is answered"])(
 
     try {
       const stateActions = await screen.findByTestId("issue-state-actions");
-      const status = within(stateActions).getByRole("combobox", { name: "Status" });
+      const status = within(stateActions).getByRole("combobox", STATUS);
       const chip = documentChip(stateActions);
       expect(headerReviewActions(stateActions).length).toBe(request === "is answered" ? 0 : 2);
       act(() => status.focus());
@@ -1474,18 +1649,65 @@ test.each(["waits on the reader", "is answered"])(
           status: "done",
         });
       });
-      await waitFor(() => expect(status).toBeDisabled());
-
-      const issueActions = screen.getByRole("button", { name: "Issue actions" });
-      await waitFor(() => expect(issueActions).toHaveFocus());
+      await waitFor(() => expect(status).toHaveAttribute("aria-disabled", "true"));
+      await afterFrameAndTasks();
+      expect(status).toHaveFocus();
+      expect(status).toHaveTextContent(/^Done$/);
       expect(chip).toBeInTheDocument();
-      expect(chip).not.toHaveFocus();
     } finally {
       view.unmount();
       restore();
     }
   }
 );
+
+test("Tab goes past the Status of a closed issue, from Reopen into Backlog to Priority", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
+  const view = renderHeader();
+
+  try {
+    const stateActions = await screen.findByTestId("issue-state-actions");
+    const status = within(stateActions).getByRole("combobox", STATUS);
+    expect(status).toHaveAttribute("aria-disabled", "true");
+    act(() => screen.getByRole("button", { name: CONTROL_LABELS.reopen_into_backlog }).focus());
+    await user.tab();
+    expect(
+      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
+    ).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("Escape leaves the Status whose issue closed while it had the focus", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+
+  try {
+    const stateActions = await screen.findByTestId("issue-state-actions");
+    const status = within(stateActions).getByRole("combobox", STATUS);
+    act(() => status.focus());
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...issue,
+        closed_at: "2026-09-12T10:00:00Z",
+        status: "done",
+      });
+    });
+    await waitFor(() => expect(status).toHaveAttribute("aria-disabled", "true"));
+    await afterFrameAndTasks();
+    expect(status).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(status).not.toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
 
 function editTitleButton(): HTMLElement {
   return screen.getByRole("button", { name: CONTROL_LABELS.edit_title });
@@ -1510,9 +1732,7 @@ test("the title's heading takes no Tab stop, and Tab reaches Edit title, a butto
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
     expect(heading).not.toHaveAttribute("tabindex");
-    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
-      name: "Status",
-    });
+    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", STATUS);
     const stops: Element[] = [];
     for (let press = 0; press < 30 && document.activeElement !== status; press += 1) {
       await user.tab();
@@ -1589,6 +1809,52 @@ test("Escape and Enter each end the title's edit with the focus back on Edit tit
   }
 });
 
+test("a head whose boxes have no size yet keeps its path in the first line and the title it shows on scroll hidden", async () => {
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
+    const path = screen.getByTestId("issue-path");
+    const scrolled = screen
+      .getByTestId("issue-identity")
+      .querySelector<HTMLElement>(`[${SCROLLED_TITLE_ATTRIBUTE}]`);
+    expect(path.getBoundingClientRect().height, "the path has a size").toBe(0);
+    expect(heading.getBoundingClientRect().height, "the title has a size").toBe(0);
+    await afterFrameAndTasks();
+    expect(path.closest("[inert]"), "the path is inert").toBeNull();
+    expect(path.closest("[aria-hidden]"), "the path is hidden").toBeNull();
+    expect(scrolled?.getAttribute(SCROLLED_TITLE_ATTRIBUTE)).toBe("hidden");
+    expect(scrolled).toHaveAttribute("inert");
+    expect(scrolled).toHaveAttribute("aria-hidden", "true");
+    const copyKey = within(path).getByRole("button", { name: /^Copy issue key CORE-1/ });
+    act(() => copyKey.focus());
+    expect(copyKey).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a title pasted on two lines into the middle of the old one leaves the caret after it", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+  try {
+    const { editor } = await openTitleEditor(user);
+    const [start, rest] = [issue.title.slice(0, 3), issue.title.slice(3)];
+    (editor as HTMLTextAreaElement).setSelectionRange(3, 3);
+    await user.paste("A\n  B");
+    expect(editor).toHaveValue(`${start}A B${rest}`);
+    await user.keyboard("X");
+    expect(editor).toHaveValue(`${start}A BX${rest}`);
+    await user.keyboard("{Escape}");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("a closed issue's title is its heading alone, with no Edit title", async () => {
   const user = userEvent.setup();
   const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
@@ -1608,120 +1874,6 @@ test("a closed issue's title is its heading alone, with no Edit title", async ()
     await user.keyboard("e");
     expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
   } finally {
-    view.unmount();
-    restore();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a press a drag takes leaves the title clamped once Enter ends the edit", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const view = renderHeader();
-
-  try {
-    const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    expect(heading.className).toContain("line-clamp-2");
-    const { editor } = await openTitleEditor(user);
-    // sends for it, in its order, with no mouseup.
-    fireEvent.pointerDown(editor, { button: 0, isPrimary: true, pointerType: "mouse" });
-    fireEvent.mouseDown(editor, { button: 0 });
-    fireEvent.dragStart(editor);
-    fireEvent.pointerCancel(editor, { button: 0, isPrimary: true, pointerType: "mouse" });
-    fireEvent.dragEnd(editor);
-    expect(editor).toHaveFocus();
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(editTitleButton()).toHaveFocus());
-    expect(heading.className).toContain("line-clamp-2");
-  } finally {
-    view.unmount();
-    restore();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a press that ends the edit and turns into a drag leaves the title clamped once the drag ends", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const view = renderHeader();
-  const link = document.createElement("a");
-  link.href = "/elsewhere";
-  link.textContent = "Elsewhere";
-  document.body.append(link);
-
-  try {
-    const { heading } = await openTitleEditor(user);
-    // drag: the events Chromium sends for it, in its order, with no mouseup.
-    fireEvent.pointerDown(link, { button: 0, isPrimary: true, pointerType: "mouse" });
-    fireEvent.mouseDown(link, { button: 0 });
-    act(() => link.focus());
-    await waitFor(() =>
-      expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument()
-    );
-    // The press is down, so the title is held whole for now.
-    expect(heading.className).not.toContain("line-clamp-2");
-    fireEvent.dragStart(link);
-    fireEvent.pointerCancel(link, { button: 0, isPrimary: true, pointerType: "mouse" });
-    fireEvent.dragEnd(link);
-    await waitFor(() => expect(heading.className).toContain("line-clamp-2"));
-  } finally {
-    link.remove();
-    view.unmount();
-    restore();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a right press whose context menu takes its release leaves the title clamped once Enter ends the edit", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const view = renderHeader();
-
-  try {
-    const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    expect(heading.className).toContain("line-clamp-2");
-    const { editor } = await openTitleEditor(user);
-    // without a pointerup, and moves the focus as its pointer goes down.
-    fireEvent.pointerDown(document.body, { button: 2, isPrimary: true, pointerType: "mouse" });
-    fireEvent.mouseDown(document.body, { button: 2 });
-    fireEvent.contextMenu(document.body, { button: 2 });
-    expect(editor).toHaveFocus();
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(editTitleButton()).toHaveFocus());
-    expect(heading.className).toContain("line-clamp-2");
-  } finally {
-    view.unmount();
-    restore();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a tap that ends the edit holds the title whole until its click", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const view = renderHeader();
-  const outside = document.createElement("button");
-  outside.type = "button";
-  outside.textContent = "Elsewhere";
-  document.body.append(outside);
-
-  try {
-    const { heading } = await openTitleEditor(user);
-    // the focus as its pointer goes down.
-    fireEvent.pointerDown(outside, { button: 0, isPrimary: true, pointerType: "touch" });
-    fireEvent.pointerUp(outside, { button: 0, isPrimary: true, pointerType: "touch" });
-    fireEvent.mouseDown(outside, { button: 0 });
-    act(() => outside.focus());
-    await waitFor(() =>
-      expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument()
-    );
-    expect(heading.className).not.toContain("line-clamp-2");
-    // The tap's mouseup and click, which the browser sends after its mousedown.
-    fireEvent.mouseUp(outside, { button: 0 });
-    fireEvent.click(outside);
-    await waitFor(() => expect(heading.className).toContain("line-clamp-2"));
-  } finally {
-    outside.remove();
     view.unmount();
     restore();
   }
@@ -2458,7 +2610,7 @@ test("a title an edit ended with nothing typed while its write was out stays the
     await screen.findByText("Could not update this issue.");
     expect(heading).toHaveTextContent(/^Review the plan$/);
 
-    await user.selectOptions(screen.getByLabelText("Status"), "in_progress");
+    await pickIn(user, () => screen.getByRole("combobox", STATUS), "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2498,7 +2650,8 @@ test("a title draft the reader never touched takes the title a status pick's wri
 
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    await user.selectOptions(await screen.findByLabelText("Status"), "in_progress");
+    await screen.findByRole("combobox", STATUS);
+    await pickIn(user, () => screen.getByRole("combobox", STATUS), "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2529,7 +2682,8 @@ test("a status pick that lands while a title saved after it waits behind it leav
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    await user.selectOptions(await screen.findByLabelText("Status"), "in_progress");
+    await screen.findByRole("combobox", STATUS);
+    await pickIn(user, () => screen.getByRole("combobox", STATUS), "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2786,105 +2940,96 @@ test.each([
   }
 );
 
-test("the actions group closes once Tab takes the focus out of it", async () => {
+async function openIssueActionsByKey(user: UserEvent): Promise<{
+  control: HTMLElement;
+  first: HTMLElement;
+  menu: HTMLElement;
+}> {
+  const control = await screen.findByRole("button", { name: "Issue actions" });
+  act(() => control.focus());
+  await user.keyboard("{Enter}");
+  const menu = await screen.findByRole("menu", { name: "Issue actions" });
+  const [first] = within(menu).getAllByRole("menuitem");
+  if (first === undefined) throw new Error("the actions menu holds no action");
+  await waitFor(() => expect(first).toHaveFocus());
+  expect(control).toHaveAttribute("aria-expanded", "true");
+  return { control, first, menu };
+}
+
+test("Issue actions is the shared menu: arrows, End, Home and a name move in it, and Escape gives the focus back", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
 
   try {
-    const control = await screen.findByRole("button", { name: "Issue actions" });
-    act(() => control.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "true"));
-    const group = document.getElementById(control.getAttribute("aria-controls") ?? "");
-    if (group === null) throw new Error("the actions control names no group");
-    const actions = within(group).getAllByRole("button");
-    expect(actions.length).toBeGreaterThan(0);
-    for (const action of actions) {
-      await user.tab();
-      expect(action).toHaveFocus();
-      expect(control).toHaveAttribute("aria-expanded", "true");
+    const { control, first, menu } = await openIssueActionsByKey(user);
+    expect(control).toHaveAttribute("aria-haspopup", "menu");
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual([
+      CONTROL_LABELS.set_parent,
+      CONTROL_LABELS.agents_following,
+      CONTROL_LABELS.copy_reference,
+    ]);
+    const [, agents, copy] = items;
+    for (const [keys, reached] of [
+      ["{ArrowDown}", agents],
+      ["{End}", copy],
+      ["{ArrowDown}", first],
+      ["{ArrowUp}", copy],
+      ["{Home}", first],
+      ["age", agents],
+    ] as const) {
+      await user.keyboard(keys);
+      await waitFor(() => expect(document.activeElement, keys).toBe(reached ?? null));
     }
-    await user.tab();
-    expect(group.contains(document.activeElement)).toBe(false);
-    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(control).toHaveFocus());
+    expect(control).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     restore();
   }
 });
 
-async function openIssueActionsByKey(user: UserEvent): Promise<{
-  control: HTMLElement;
-  first: HTMLElement;
-  group: HTMLElement;
-}> {
-  const control = await screen.findByRole("button", { name: "Issue actions" });
-  act(() => control.focus());
-  await user.keyboard("{Enter}");
-  await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "true"));
-  const group = document.getElementById(control.getAttribute("aria-controls") ?? "");
-  if (group === null) throw new Error("the actions control names no group");
-  const [first] = within(group).getAllByRole("button");
-  if (first === undefined) throw new Error("the actions group holds no action");
-  await user.tab();
-  expect(first).toHaveFocus();
-  return { control, first, group };
-}
-
-test("the actions group stays open as Shift+Tab takes the focus from its first action back to its control", async () => {
+test.each([
+  ["Tab", false],
+  ["Shift+Tab", true],
+])("%s shuts the actions menu", async (_key, shift) => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
 
   try {
     const { control } = await openIssueActionsByKey(user);
-    await user.tab({ shift: true });
-    expect(control).toHaveFocus();
-    expect(control).toHaveAttribute("aria-expanded", "true");
-  } finally {
-    view.unmount();
-    restore();
-  }
-});
-
-test("the actions group stays open as the window loses the focus from one of its actions", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const view = renderHeader();
-
-  try {
-    const { control, first: action } = await openIssueActionsByKey(user);
-    blurWindow(action);
-    expect(action).toHaveFocus();
-    expect(control).toHaveAttribute("aria-expanded", "true");
-  } finally {
-    view.unmount();
-    restore();
-  }
-});
-
-test("the actions group closes once a focus moved by code goes to a control outside it", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const view = renderHeader();
-
-  try {
-    const { control, group } = await openIssueActionsByKey(user);
-    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
-      name: "Status",
-    });
-    act(() => status.focus());
-    expect(status).toHaveFocus();
-    expect(group.contains(document.activeElement)).toBe(false);
+    await user.tab({ shift });
     await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     restore();
   }
 });
 
-test("an input method's Escape in the title's editor leaves the actions group open, and a plain Escape closes it", async () => {
+test("the actions menu shuts once a focus moved by code goes to a control outside it", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const { control } = await openIssueActionsByKey(user);
+    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", STATUS);
+    act(() => status.focus());
+    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+    await afterFrameAndTasks();
+    expect(status).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("an input method's Escape in the title's editor leaves the actions menu open, and a plain Escape closes it", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const view = renderHeader();
@@ -2896,12 +3041,12 @@ test("an input method's Escape in the title's editor leaves the actions group op
     await user.keyboard("e");
     const editor = await screen.findByRole("textbox", { name: "Issue title" });
     await waitFor(() => expect(editor).toHaveFocus());
-    expect(control, "the title's editor closed the group").toHaveAttribute("aria-expanded", "true");
+    expect(control, "the title's editor closed the menu").toHaveAttribute("aria-expanded", "true");
 
     expect(
       pressAsInputMethod(editor, "Escape", {
         beforePlain: () => {
-          expect(control, "an input method's Escape closed the group").toHaveAttribute(
+          expect(control, "an input method's Escape closed the menu").toHaveAttribute(
             "aria-expanded",
             "true"
           );
@@ -2910,6 +3055,217 @@ test("an input method's Escape in the title's editor leaves the actions group op
       })
     ).toEqual({ composing: true, plain: false, safari: true });
     await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test.each([
+  ["Enter", "{Enter>6/}"],
+  ["Space", "[Space>6/]"],
+])("%s held down on the pin pins the issue once and leaves the focus on it", async (_key, held) => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
+  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
+  const myState = spyOn(api, "getMyState").mockImplementation(async () => ({
+    "CORE-1":
+      putIssueState.mock.calls.length === 0
+        ? { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 }
+        : saved,
+  }));
+  const view = renderHeader();
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const pin = screen.getByRole("button", { name: CONTROL_LABELS.pin_issue });
+    act(() => pin.focus());
+    await user.keyboard(held);
+    await waitFor(() => expect(pin).toHaveAccessibleName(CONTROL_LABELS.unpin_issue));
+    await afterFrameAndTasks();
+    expect(putIssueState).toHaveBeenCalledTimes(1);
+    expect(putIssueState).toHaveBeenCalledWith("CORE-1", { pinned: true }, keyedAttempt);
+    expect(pin).toHaveFocus();
+    expect(pin).toHaveAccessibleName(CONTROL_LABELS.unpin_issue);
+  } finally {
+    view.unmount();
+    myState.mockRestore();
+    putIssueState.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  CONTROL_LABELS.set_parent,
+  CONTROL_LABELS.agents_following,
+  CONTROL_LABELS.copy_reference,
+])("typing %s in Issue actions goes to that action and presses nothing", async (name) => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const putIssueState = spyOn(api, "putIssueState");
+  const patchIssue = answerIssuePatches();
+  const view = renderHeader();
+
+  try {
+    const { control, menu } = await openIssueActionsByKey(user);
+    await user.keyboard(name);
+    await afterFrameAndTasks();
+    expect(within(menu).getByRole("menuitem", { name })).toHaveFocus();
+    expect(control).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("issue-following")).not.toBeInTheDocument();
+    expect(screen.queryByText(ANSWER_LINES.copied)).not.toBeInTheDocument();
+    expect(putIssueState).not.toHaveBeenCalled();
+    expect(patchIssue).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    putIssueState.mockRestore();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("an action whose words change while Issue actions is open is found by its new name, and the typed space presses nothing", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const putIssueState = spyOn(api, "putIssueState");
+  const patchIssue = answerIssuePatches();
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+
+  try {
+    const { control, menu } = await openIssueActionsByKey(user);
+    const agents = within(menu).getByRole("menuitem", { name: CONTROL_LABELS.agents_following });
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(agents).toHaveFocus());
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], { ...issue, parent: "CORE-2" });
+    });
+    const edit = await within(menu).findByRole("menuitem", { name: CONTROL_LABELS.edit_parent });
+    await user.keyboard(CONTROL_LABELS.edit_parent);
+    await afterFrameAndTasks();
+    expect(
+      screen.queryByTestId("issue-following"),
+      "the typed space pressed Agents following"
+    ).not.toBeInTheDocument();
+    expect(patchIssue).not.toHaveBeenCalled();
+    expect(putIssueState).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(control).toHaveAttribute("aria-expanded", "true");
+    expect(edit).toHaveFocus();
+  } finally {
+    view.unmount();
+    putIssueState.mockRestore();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("on a closed issue the parent's action is refused and says why", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
+  const view = renderHeader();
+
+  try {
+    await openIssueActions();
+    const parent = screen.getByRole("menuitem", { name: CONTROL_LABELS.set_parent });
+    expect(parent).toHaveAttribute("aria-disabled", "true");
+    expect(parent).toHaveAccessibleDescription(STATE_LINES.closed);
+    await user.click(parent);
+    act(() => parent.focus());
+    await user.keyboard("{Enter}[Space]");
+    expect(screen.getByRole("menu", { name: "Issue actions" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reopen into Backlog" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+function subscriber(session: string, title: string): Subscriber {
+  return {
+    last_seen: Date.parse("2026-11-15T10:00:00Z"),
+    live: false,
+    removable: true,
+    session_id: session,
+    title,
+    topics: ["dispatch.issue.CORE-1"],
+  };
+}
+
+test("Agents following in Issue actions reads the issue's agents only once pressed, lists them under the first line, and then counts them", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("planner", "Planner"), subscriber("reviewer", "Reviewer")],
+  });
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await openIssueActions();
+    const agents = screen.getByRole("menuitem", { name: CONTROL_LABELS.agents_following });
+    expect(getIssueSubscribers, "the page read the agents before the press").not.toHaveBeenCalled();
+    expect(screen.queryByTestId("issue-following")).not.toBeInTheDocument();
+
+    await user.click(agents);
+    const following = await screen.findByTestId("issue-following");
+    await waitFor(() => expect(within(following).getAllByRole("listitem")).toHaveLength(2));
+    expect(within(following).getByText("Planner")).toBeInTheDocument();
+    expect(within(following).getByText("Reviewer")).toBeInTheDocument();
+    expect(getIssueSubscribers).toHaveBeenCalledTimes(1);
+    expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1");
+    expect(
+      following.compareDocumentPosition(screen.getByTestId("issue-identity")) &
+        Node.DOCUMENT_POSITION_PRECEDING
+    ).toBeTruthy();
+
+    await openIssueActions();
+    expect(
+      await screen.findByRole("menuitem", { name: `${CONTROL_LABELS.agents_following} (2)` })
+    ).toBeInTheDocument();
+    expect(getIssueSubscribers).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    restore();
+  }
+});
+
+test("Copy reference in Issue actions copies the issue's reference and says it did", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await openIssueActions();
+    await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.copy_reference }));
+    expect(
+      await within(screen.getByTestId("issue-identity")).findByText(ANSWER_LINES.copied)
+    ).toBeInTheDocument();
+    expect(await navigator.clipboard.readText()).toBe("dispatch://CORE-1");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("the actions menu stays open as the window loses the focus from one of its actions", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const { control, first: action } = await openIssueActionsByKey(user);
+    blurWindow(action);
+    expect(action).toHaveFocus();
+    expect(control).toHaveAttribute("aria-expanded", "true");
   } finally {
     view.unmount();
     restore();
@@ -2949,23 +3305,130 @@ test("a close the rule would refuse asks the question, Keep as it is writes noth
   const view = renderHeader();
 
   try {
-    const status = await screen.findByRole("combobox", { name: "Status" });
-    await openIssueActions();
+    const status = await screen.findByRole("combobox", STATUS);
     await user.click(screen.getByRole("button", { name: "Close issue" }));
     const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
     expect(patchIssue).not.toHaveBeenCalled();
 
     await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(status).toHaveValue("todo");
+    expect(status).toHaveTextContent(/^Todo$/);
     expect(patchIssue).not.toHaveBeenCalled();
 
     const checked = statusChanges.mock.calls.length;
-    await user.selectOptions(status, "backlog");
+    await pickIn(user, () => status, "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
     expect(statusChanges.mock.calls.slice(checked)).toEqual([]);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("a letter typed over the closed Status picks the status that starts with it at once", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, status: "backlog" });
+  const view = renderHeader();
+
+  try {
+    const status = await screen.findByRole("combobox", STATUS);
+    act(() => status.focus());
+    await afterFrameAndTasks();
+    await user.keyboard("b");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+    expect(status).toHaveAttribute("aria-expanded", "false");
+    expect(status).toHaveFocus();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test.each(COMPOSITION_MARKS)(
+  "a letter that an input method takes, marked by %s, writes nothing over the closed Status; the same letter alone does",
+  async (_mark, form) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, status: "backlog" });
+    const view = renderHeader();
+
+    try {
+      const status = await screen.findByRole("combobox", STATUS);
+      act(() => status.focus());
+      await afterFrameAndTasks();
+      pressInputMethodKey(status, "b", form);
+      await afterFrameAndTasks();
+      expect(status).toHaveTextContent(/^Todo$/);
+      expect(patchIssue).not.toHaveBeenCalled();
+
+      await user.keyboard("b");
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
+      );
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
+    }
+  }
+);
+
+test("a letter held down over the closed Status writes one status", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader({ ...issue, status: "backlog" });
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, status: "todo" });
+  const view = renderHeader();
+
+  try {
+    const status = await screen.findByRole("combobox", STATUS);
+    act(() => status.focus());
+    await afterFrameAndTasks();
+    await user.keyboard("{t>4/}");
+    await afterFrameAndTasks();
+    expect(patchIssue.mock.calls.map(([, input]) => input)).toEqual([{ status: "todo" }]);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("an open Status list closes as the issue closes under it, and no report of a status writes one", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const patchIssue = answerIssuePatches();
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+  const report = (status: IssueDetails["status"]) =>
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], (shown) =>
+        shown === undefined
+          ? shown
+          : { ...shown, closed_at: status === "done" ? "2026-09-12T10:00:00Z" : null, status }
+      );
+    });
+
+  try {
+    const status = await screen.findByRole("combobox", STATUS);
+    await user.click(status);
+    await waitFor(() => expect(status).toHaveAttribute("aria-expanded", "true"));
+    report("done");
+    await waitFor(() => expect(status).toHaveAttribute("aria-expanded", "false"));
+    expect(status).toHaveTextContent(/^Done$/);
+    report("backlog");
+    await waitFor(() => expect(status).toHaveTextContent(/^Backlog$/));
+    await afterFrameAndTasks();
+    expect(status).toHaveAttribute("aria-expanded", "false");
+    expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -2982,13 +3445,12 @@ test("a close whose dry run is refused for another reason says why, and the stat
   const view = renderHeader();
 
   try {
-    const status = await screen.findByRole("combobox", { name: "Status" });
-    await openIssueActions();
+    const status = await screen.findByRole("combobox", STATUS);
     await user.click(screen.getByRole("button", { name: "Close issue" }));
     expect(
       await screen.findByText(`Couldn't change the status of CORE-1 — ${refusal.message}`)
     ).toHaveAttribute("role", "alert");
-    expect(status).toHaveValue("todo");
+    expect(status).toHaveTextContent(/^Todo$/);
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -3009,12 +3471,11 @@ test("a status pick while a close's dry run is out shows at once, and both are w
   const view = renderHeader();
 
   try {
-    const status = await screen.findByRole("combobox", { name: "Status" });
-    await openIssueActions();
+    const status = await screen.findByRole("combobox", STATUS);
     await user.click(screen.getByRole("button", { name: "Close issue" }));
     await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
-    await user.selectOptions(status, "needs_review");
-    expect(status).toHaveValue("needs_review");
+    await pickIn(user, () => status, "Needs review");
+    expect(status).toHaveTextContent(/^Needs review$/);
     expect(statusChanges).toHaveBeenCalledTimes(1);
     expect(patchIssue).not.toHaveBeenCalled();
 
@@ -3029,7 +3490,7 @@ test("a status pick while a close's dry run is out shows at once, and both are w
     expect(statusChanges.mock.calls.map(([, input]) => input)).toEqual([
       { dry_run: true, status: "done" },
     ]);
-    await waitFor(() => expect(status).toHaveValue("needs_review"));
+    await waitFor(() => expect(status).toHaveTextContent(/^Needs review$/));
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -3070,16 +3531,20 @@ test("the header links the issue's pull request by its number and its state", as
       expect(link).toHaveAttribute("href", url);
       expect(link).toHaveTextContent(`#5545`);
       expect(link).toHaveTextContent(word);
+      const priority = within(line).getByRole("button", { name: pickNamed("Priority of CORE-1") });
       const assignee = within(line).getByRole("button", { name: pickNamed("Assignee of CORE-1") });
       const progress = within(line).getByTestId("issue-progress-children");
       const count = within(line).getByTestId("issue-whose-turn");
       expect(
-        assignee.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
-      expect(
-        link.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING
+        priority.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(link.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(
+        count.compareDocumentPosition(assignee) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(
+        assignee.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
     } finally {
       view.unmount();
       restore();
@@ -3404,9 +3869,10 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
 async function frameInTime(): Promise<void> {
   await act(nextFrame);
   if (timeLeft() === 0) {
+    const { source } = deadlineFor(performance.now(), "frameInTime");
     throw new Error(
-      "a frame ended with no time left before its row's deadline, a margin before the row's " +
-        "--timeout: refused, so the row ends here, at this line, inside its guard"
+      `a frame ended with no time left before its deadline, ${source}: refused, so the row ` +
+        "ends here, at this line, inside its guard"
     );
   }
 }

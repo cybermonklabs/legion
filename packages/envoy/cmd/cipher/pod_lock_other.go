@@ -2,6 +2,6 @@
 
 package main
 
-func lockEnrollDir(string) (func(), error) {
+func lockEnrollDir(string, func()) (func(), error) {
 	return nil, errNoEnrollLock
 }

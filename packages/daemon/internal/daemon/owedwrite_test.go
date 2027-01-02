@@ -32,7 +32,7 @@ const (
 	owedIssue           = "LEGION-1132"
 	owedPod             = "0f2d4a6b-8c1e-4f33-9a57-1d2b3c4e5f60"
 	owedWriteFailedLine = "supervise: a claim write the database did not take"
-	owedWriteMadeLine   = "supervise: a claim write the database did not take was made"
+	owedWriteMadeLine   = "supervise: a claim write landed, so the claim write the database did not take is owed no longer"
 )
 
 const unmeasuredClaimWrite = 250 * time.Millisecond
@@ -103,6 +103,10 @@ func (s *switchStore) ReleasePodReplacement(ctx context.Context, token claim.Tok
 
 func (s *switchStore) HoldSessions(ctx context.Context, project string, token claim.Token, holds []supervise.Hold) ([]claim.Token, error) {
 	return s.now().HoldSessions(ctx, project, token, holds)
+}
+
+func (s *switchStore) HighestRoleEpoch(ctx context.Context, role string) (uint64, error) {
+	return s.now().HighestRoleEpoch(ctx, role)
 }
 
 func (s *switchStore) ClaimHolds(ctx context.Context, project string, token claim.Token) ([]supervise.Hold, error) {

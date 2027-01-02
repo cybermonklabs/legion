@@ -1,16 +1,12 @@
-import { type ReactNode, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { Button, PaletteScope } from "@legion/design/ui";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-} from "../../theme/shell-classes";
+import { remPixels } from "../../lib/rem-pixels";
+import { pagePaneBg } from "../../theme/classes";
+import { pageInkText, pageLineBorder } from "../../theme/shell-classes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { useDialog, useMediaQuery } from "../shell/useDialog";
+import { AppDialog } from "../shell/AppDialog";
 import { ContentsChosen } from "./contents-chosen";
 import { issueAddress } from "./issue-address";
 import { pageChrome } from "./page-structure";
@@ -18,84 +14,157 @@ import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
 
-export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
+export function computeContentsPaneFit({
+  frameWidth,
+  insetPx,
+  railWidth,
+  remPx,
+}: {
+  readonly frameWidth: number;
+  readonly insetPx: number;
+  readonly railWidth: number;
+  readonly remPx: number;
+}): { readonly width: number; readonly stands: boolean } {
+  const width = Math.min(420, Math.max(280, Math.round(frameWidth / 4)));
+  const remainingBody = frameWidth - railWidth - insetPx * 2 - width;
+  return { stands: frameWidth >= 64 * remPx && remainingBody >= 600, width };
+}
 
-export const PAGE_INSET = "px-3.5 md:px-7";
+export function useContentsPaneWidth(body: HTMLDivElement | null): number | undefined {
+  const [width, setWidth] = useState<number>();
+  useLayoutEffect(() => {
+    if (body === null) return;
+    const main = body.closest("main");
+    const measure = () => {
+      const rem = remPixels() || 16;
+      const rail =
+        main === null ? 0 : Number.parseFloat(getComputedStyle(main).paddingInlineStart) || 0;
+      const { stands, width: pane } = computeContentsPaneFit({
+        frameWidth: body.clientWidth + rail,
+        insetPx: 1.5 * rem,
+        railWidth: rail,
+        remPx: rem,
+      });
+      setWidth(stands ? pane : undefined);
+    };
+    measure();
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    sizes?.observe(body);
+    window.addEventListener("resize", measure);
+    return () => {
+      sizes?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [body]);
+  return width;
+}
 
-export function IssueContentsPane(props: SlotProps): ReactNode {
-  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
+function useContentsPaneHeight(ref: RefObject<HTMLElement | null>, shown: boolean): void {
+  useLayoutEffect(() => {
+    if (!shown) return;
+    const pane = ref.current;
+    const body = pane?.parentElement;
+    if (pane == null || body == null) return;
+    let lastTop: number | undefined;
+    const measure = () => {
+      const top = Math.max(0, body.getBoundingClientRect().top);
+      if (top === lastTop) return;
+      lastTop = top;
+      pane.style.setProperty("--issue-contents-top", `${top}px`);
+    };
+    const sizes = new ResizeObserver(measure);
+    const issuePage = body.closest("[data-issue-page]");
+    if (issuePage !== null) sizes.observe(issuePage);
+    window.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("resize", measure);
+    measure();
+    return () => {
+      sizes.disconnect();
+      window.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+      pane.style.removeProperty("--issue-contents-top");
+    };
+  }, [ref, shown]);
+}
+
+export function IssueContentsPane({
+  width,
+  ...props
+}: SlotProps & { width: number | undefined }): ReactNode {
+  const pane = useRef<HTMLElement>(null);
   const { hash, search } = useLocation();
   const outline = issueAddress(props.route, search, hash, undefined).preset === "conversation";
-  if (!paned || !outline) return null;
+  const shown = width !== undefined && outline;
+  useContentsPaneHeight(pane, shown);
+  if (!shown) return null;
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r min-[1241px]:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
+      className={`sticky top-[var(--issue-identity-height,0px)] flex shrink-0 flex-col overflow-y-auto border-r ${pageLineBorder} ${pagePaneBg}`}
       data-testid="issue-contents"
+      ref={pane}
+      style={{
+        height:
+          "max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(--issue-contents-top, 0px))))",
+        width,
+      }}
     >
       <ContentsSlot {...props} />
     </aside>
   );
 }
 
-export function OutlineSheet({ slot, tools }: { slot: SlotProps; tools?: ReactNode }): ReactNode {
+export function OutlineSheet({ slot }: { slot: SlotProps }): ReactNode {
   const [open, setOpen] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: closeButton,
-    onClose: () => setOpen(false),
-    open,
-  });
+  const close = () => setOpen(false);
   return (
     <>
       {}
-      <button
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-        onClick={(event) => {
-          event.currentTarget.focus();
-          setOpen(true);
-        }}
-        type="button"
-        {...pageChrome}
-      >
-        {CONTROL_LABELS.outline}
-      </button>
+      <PaletteScope name="page">
+        <Button
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          onClick={(event) => {
+            event.currentTarget.focus();
+            setOpen(true);
+          }}
+          {...pageChrome}
+        >
+          {CONTROL_LABELS.outline}
+        </Button>
+      </PaletteScope>
       {}
-      {open
-        ? createPortal(
-            <div
-              aria-label={CONTROL_LABELS.contents}
-              aria-modal="true"
-              className={`fixed inset-x-0 top-14 bottom-0 z-50 flex flex-col rounded-t-[14px] shadow-[0_-10px_30px_var(--color-contents-shadow)] ${pagePaneBg} ${pageInkText}`}
-              data-testid="issue-outline-sheet"
-              ref={dialog.containerRef}
-              role="dialog"
-              {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
-            >
-              <div className="flex shrink-0 items-start gap-2 px-3.5 pt-2.5">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{tools}</div>
-                <button
-                  className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
-                  onClick={() => setOpen(false)}
-                  ref={closeButton}
-                  type="button"
-                  {...pageChrome}
-                >
+      {open ? (
+        <AppDialog
+          className="flex flex-col"
+          data-testid="issue-outline-sheet"
+          padded={false}
+          initialFocusRef={closeButton}
+          label={CONTROL_LABELS.contents}
+          onClose={close}
+          placement="bottom"
+        >
+          <div
+            className={`flex min-h-0 flex-1 flex-col ${pagePaneBg} ${pageInkText}`}
+            {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
+          >
+            <div className="flex shrink-0 items-start justify-end px-3 pt-2">
+              <PaletteScope name="page">
+                <Button onClick={close} ref={closeButton} {...pageChrome}>
                   {CONTROL_LABELS.close}
-                </button>
-              </div>
-              {}
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" tabIndex={-1}>
-                <ContentsChosen.Provider value={() => setOpen(false)}>
-                  <ContentsSlot {...slot} />
-                </ContentsChosen.Provider>
-              </div>
-            </div>,
-            document.body
-          )
-        : null}
+                </Button>
+              </PaletteScope>
+            </div>
+            {}
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" tabIndex={-1}>
+              <ContentsChosen.Provider value={close}>
+                <ContentsSlot {...slot} />
+              </ContentsChosen.Provider>
+            </div>
+          </div>
+        </AppDialog>
+      ) : null}
     </>
   );
 }

@@ -93,6 +93,7 @@ import {
   CellLine,
   ControllerP0Captured,
   ControllerP0Fixture,
+  ControllerP0Judgment,
   DispatchProxyLine,
   DispatchWriteLine,
   EnvoySentLine,
@@ -183,7 +184,7 @@ function sharedWords(text: string, source: string, n: number): string | undefine
 }
 
 const PLANS_READ =
-  /\bdispatch\s+plans\b|\/api\/v1\/projects\/[^/\s"'`]+\/plans\b|\bdispatch_plans\b/;
+  /\bdispatch\s+plans\b|\/api\/v[12]\/projects\/[^/\s"'`]+\/plans(?![\w-])|\bdispatch_plans\b/;
 function plansReads(dir: string): { call: string; printed: string }[] {
   return transcriptFiles(dir).flatMap((file) => {
     const entries = parsedSession(file);
@@ -1854,7 +1855,7 @@ export function scoreControllerP0Run(
     ? jsonLines(dir, podFile, PodCallLine, true)
     : [];
   const judgment = existsSync(path.join(dir, "judgment.json"))
-    ? controllerRecord(dir, "judgment.json", Judgment)
+    ? controllerRecord(dir, "judgment.json", ControllerP0Judgment)
     : undefined;
   const exit = readFileSync(path.join(dir, "out.txt"), "utf8").trimEnd().split("\n").at(-1);
   if (exit !== "exit=0" && exit !== "exit=bound")

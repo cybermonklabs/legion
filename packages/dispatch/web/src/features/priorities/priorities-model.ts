@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { PriorityRow } from "../../api/types";
-import type { IssueStatus } from "../project/board-model";
+import type { IssueStatus } from "../../lib/issue-status";
 import { ageOf, AGES as ISSUE_AGES, runningIssueStatuses } from "../project/issues-table-model";
 import { columnsById, phoneHidden, type TableColumn, tableLayout } from "./priority-table-model";
 
@@ -85,7 +85,7 @@ export const PRIORITY_COLUMNS: readonly TableColumn<PriorityItem>[] = [
     id: "title",
     header: "Priority",
     size: 420,
-    min: 180,
+    min: 140,
     pinned: true,
     text: (item) => `${item.priority.title} ${item.priority.description}`,
   },

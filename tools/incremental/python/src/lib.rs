@@ -283,6 +283,10 @@ impl Plugin for Inside {
         Some(self.loaded.clone())
     }
 
+    fn reads_from(&self) -> Option<(Instant, SystemTime)> {
+        Some((self.loaded.0, self.loaded.1))
+    }
+
     fn look(&mut self, number: Option<u64>, put: Option<Vec<PathBuf>>) {
         self.look = (number, put);
     }
@@ -957,6 +961,8 @@ fn whole(
 /// `loaded` holds questions about what the host read of the project before this call and answers from, and `loaded_since`
 /// how many nanoseconds ago it began to, and the system's time then in nanoseconds. Where a unit makes one of these anew,
 /// this raises `ReadTooEarly` ([`Plugin::loaded`]), with its text, that unit, what it made and the units that were restored.
+/// An answer of the host is kept for a later call only where nothing that it rests on changed since `loaded_since`
+/// ([`Plugin::reads_from`]).
 ///
 /// A call that runs nothing keeps the digests of the files that it had to read, so that the next one does not read them
 /// again, but where `saves` is false: a host's dry run may promise that it writes nothing.

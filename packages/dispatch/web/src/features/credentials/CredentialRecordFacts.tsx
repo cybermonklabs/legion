@@ -1,20 +1,16 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
+import { Checkbox } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { RecordResponse } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import {
-  checkboxAccent,
-  quoteAccentBorder,
-  quoteBodyText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
-import {
   ACT_AS_YOU,
   BOX_SIGN_IN_APPROVE,
   signInScopeChoice,
-} from "../settings/dispatch-scope-choices";
+} from "../../lib/dispatch-scope-choices";
+import { quoteAccentBorder, quoteBodyText, textMutedOnCanvas } from "../../theme/classes";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { machineName } from "./logic/machineLogins";
 import { shortThumbprint } from "./logic/signins";
 
@@ -61,15 +57,7 @@ function ScopeCheckbox({
 }): ReactNode {
   return (
     <div>
-      <label className={`flex items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
-        <input
-          checked={checked}
-          className={`size-4 shrink-0 rounded ${checkboxAccent}`}
-          onChange={(event) => onCheckedChange(event.target.checked)}
-          type="checkbox"
-        />
-        {label}
-      </label>
+      <Checkbox checked={checked} label={label} onCheckedChange={onCheckedChange} />
       <p className={`ml-6 text-xs ${textMutedOnCanvas}`}>{allows}</p>
     </div>
   );

@@ -26,8 +26,8 @@ type linked struct {
 	runtimes map[uint64]bool
 	// text, types and rodata are where the parts begin from which the program counts a distance, and tables where the tables beside functions begin.
 	text, types, rodata, tables uint64
-	// typesEnd is where the types end.
-	typesEnd uint64
+	// textEnd and typesEnd are where the instructions and the types end.
+	textEnd, typesEnd uint64
 	// Where a place names what nothing else in the program uses, the linker leaves that out. An address then leads to absent, and a call to nothing.
 	absent, nothing uint64
 	// thread is how far that stands which Go has for each thread, as the program's own header says it, or 0 where it does not say so: on amd64 from the end
@@ -103,7 +103,7 @@ func open(file string) (l *linked, err error) {
 			l.runtimes[s.Value] = true
 		}
 	}
-	for name, at := range map[string]*uint64{"runtime.text": &l.text, "runtime.types": &l.types, "runtime.etypes": &l.typesEnd, "runtime.rodata": &l.rodata, "go:func.*": &l.tables} {
+	for name, at := range map[string]*uint64{"runtime.text": &l.text, "runtime.etext": &l.textEnd, "runtime.types": &l.types, "runtime.etypes": &l.typesEnd, "runtime.rodata": &l.rodata, "go:func.*": &l.tables} {
 		one, is := l.names[name]
 		if !is {
 			return nil, fmt.Errorf("it does not say where its %s is, as where it was linked without its names", name)

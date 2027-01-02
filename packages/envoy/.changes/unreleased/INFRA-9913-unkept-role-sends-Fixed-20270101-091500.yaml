@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A listener passes a role message with `keep: false` on to the role service if the request names no
+  session, as a Legion daemon without a sign-in of its own sends it. Before, it refused the message with
+  `400` for each role that the service serves, and the daemon did not send it again. With `keep: false`
+  from a session it still answers `400`. Where nobody lives who holds the role, a message without a
+  session gets `404` with the holder and its state, so a daemon waits for a holder that only does not
+  answer.
+  Where the listener cannot read the registration of a holder at the role service, neither this answer
+  nor that of `GET /v1/roles/<role>` names the holder's session in its error any more.
+time: 2027-01-01T09:15:00Z
+custom:
+  Issue: INFRA-9913

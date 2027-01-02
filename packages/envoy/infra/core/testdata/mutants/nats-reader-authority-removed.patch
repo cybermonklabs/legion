@@ -1,0 +1,17 @@
+# nats-reader-authority-removed: no reader account imports a read or a step-down.
+# package: ./infra/core/
+# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/jetstream
+# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -418,9 +418,7 @@
+ 			if account == JetStreamAccount {
+ 				reads = append(reads, StepDownCalls(b.at(account).JetStream.Streams)...)
+ 			}
+-			for _, read := range reads {
+-				b.service(account, ReaderAccount(account), read, readResponse)
+-			}
++			_ = reads
+ 		}
+ 	}
+ 	if b.err != nil {

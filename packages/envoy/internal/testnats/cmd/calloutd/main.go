@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -18,11 +21,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -41,10 +47,15 @@ func run(args []string) error {
 	introspect := flags.String("introspect", "", "the broker's introspection route, which every session's token is asked of; without it every session is refused")
 	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
+	daemonProjects := flags.String("daemon-projects", "", "the verified daemon account's exchange row, account=PROJECT[,PROJECT]")
 	refuseFor := flags.Duration("refuse-services-for", 0, "how long after its first service request every service is refused")
+	operatorMade := flags.Bool("streams-operator-made", false, "answer every client but the operator and the topology service without a stream create, update, delete or restore, except that the two audit drills keep the delete of audit/drill, a stream that cannot exist")
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
 	clickHouseGrant := flags.String("clickhouse-grant", "", "a JSON file of the grant ClickHouse's reader is answered with in place of its own, for a negative control")
+	serviceGrants := flags.String("service-grants", "", "a directory whose file <kind>.json holds the grant a user named <kind>/… is answered with in place of its own, read at each decision")
+	holdPhase := flags.String("hold-phase", "", "the phase of the writer hold row the service reads, released, prepare or held; without it the service reads no row")
+	wakeReaders := flags.String("wake-readers", "", "the wake readers the wake-advisories subscriber's grant enrolls, as BROKER_NATS_WAKE_READERS lists them")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -63,12 +74,47 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	var projectLookup func(account, issuer string) ([]string, bool)
+	if *daemonProjects != "" {
+		daemonAccount, projectList, ok := strings.Cut(*daemonProjects, "=")
+		if !ok || daemonAccount == "" {
+			return errors.New("-daemon-projects must be account=PROJECT[,PROJECT]")
+		}
+		projects := strings.Split(projectList, ",")
+		for _, project := range projects {
+			if _, err := natsgrant.DaemonConsumers(project); err != nil {
+				return fmt.Errorf("-daemon-projects: %w", err)
+			}
+		}
+		projectLookup = func(caller, _ string) ([]string, bool) {
+			if caller != daemonAccount {
+				return nil, false
+			}
+			return projects, true
+		}
+	}
+	protected, err := calloutinventory.Of(services, projectLookup)
+	if err != nil {
+		return fmt.Errorf("-services protected consumers: %w", err)
+	}
+	readers, err := config.ParseNATSWakeReaders(*wakeReaders, protected.Projects(), services)
+	if err != nil {
+		return fmt.Errorf("-wake-readers: %w", err)
+	}
 	tokens := &serviceTokens{accounts: accounts, refuseFor: *refuseFor}
 	sessions := noIntrospection
 	if *introspect != "" {
 		sessions = introspector(*introspect)
 	}
 	decide, err := clickHouseDecision(*clickHouseGrant)
+	if err != nil {
+		return err
+	}
+	decide, err = serviceGrantsDecision(*serviceGrants, decide)
+	if err != nil {
+		return err
+	}
+	hold, err := holdView(*holdPhase)
 	if err != nil {
 		return err
 	}
@@ -81,11 +127,16 @@ func run(args []string) error {
 		XKeySeedFile:   filepath.Join(*keys, "xkey.seed"),
 		Services:       services,
 		Account:        *account,
+		Protected:      protected,
+		WakeReaders:    readers,
 	}, natscallout.Deps{
-		Introspect:       sessions,
-		ServiceToken:     tokens.caller,
-		Log:              slog.New(slog.NewTextHandler(os.Stdout, nil)),
-		ClickHouseIssuer: clickHouseIssuer,
+		Introspect:          sessions,
+		ServiceToken:        tokens.caller,
+		Log:                 slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		StreamsOperatorMade: *operatorMade,
+		ClickHouseIssuer:    clickHouseIssuer,
+		DaemonProjects:      projectLookup,
+		Hold:                hold,
 	}, decide)
 	if err != nil {
 		return err
@@ -97,6 +148,30 @@ func run(args []string) error {
 	fmt.Println("calloutd: ready")
 	<-ctx.Done()
 	return nil
+}
+
+const holdID = "calloutd"
+
+func holdView(phase string) (*natscallout.HoldView, error) {
+	switch natsgrant.OperatorPhase(phase) {
+	case "":
+		return nil, nil
+	case natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld:
+	default:
+		return nil, fmt.Errorf("-hold-phase %q is no phase of the hold row: released, prepare or held", phase)
+	}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("-hold-phase: make the row's key: %w", err)
+	}
+	signedAt := time.Now().UTC().Truncate(time.Microsecond)
+	sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, phase, holdID, signedAt))
+	if err != nil {
+		return nil, fmt.Errorf("-hold-phase: sign the row: %w", err)
+	}
+	row := natshold.Reading{Gen: 1, Phase: phase, HoldID: holdID, SignedAt: signedAt, Sig: sig}
+	read := func(context.Context) (natshold.Reading, bool, error) { return row, true, nil }
+	return natscallout.NewHoldView(read, []ed25519.PublicKey{public}, nil, nil), nil
 }
 
 func clickHouseDecision(path string) (natscallout.DecideFunc, error) {
@@ -117,6 +192,36 @@ func clickHouseDecision(path string) (natscallout.DecideFunc, error) {
 			decision.Grant = grant
 		}
 		return decision, err
+	}, nil
+}
+
+func serviceGrantsDecision(dir string, decide natscallout.DecideFunc) (natscallout.DecideFunc, error) {
+	if dir == "" {
+		return decide, nil
+	}
+	if _, err := os.ReadDir(dir); err != nil {
+		return nil, fmt.Errorf("-service-grants: %w", err)
+	}
+	return func(ctx context.Context, deps natscallout.Deps, services []config.NATSService, req natscallout.Request) (natscallout.Decision, error) {
+		decision, err := decide(ctx, deps, services, req)
+		if err != nil {
+			return decision, err
+		}
+		kind, _, _ := strings.Cut(decision.Name, "/")
+		path := filepath.Join(dir, kind+".json")
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return decision, nil
+		}
+		if err != nil {
+			return natscallout.Decision{}, fmt.Errorf("-service-grants: %w", err)
+		}
+		var grant natsgrant.Permissions
+		if err := json.Unmarshal(raw, &grant); err != nil {
+			return natscallout.Decision{}, fmt.Errorf("-service-grants %s: %w", path, err)
+		}
+		decision.Grant = grant
+		return decision, nil
 	}, nil
 }
 

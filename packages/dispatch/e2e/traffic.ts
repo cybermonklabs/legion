@@ -2,12 +2,14 @@ import {
   type BrowserContext,
   expect,
   type Frame,
+  type Locator,
   type Page,
   type Request,
   test,
 } from "@playwright/test";
 
 import type { QueryActivity } from "../web/src/api/query-activity";
+import { chunkHolding, webDistOf } from "./harness-processes";
 
 export interface Traffic {
   readonly gets: string[];
@@ -18,6 +20,24 @@ export interface Traffic {
 
 export function isLiveSocket(url: URL): boolean {
   return url.pathname.startsWith("/ws/");
+}
+
+export function issueAskReads(key: string) {
+  const path = `/api/v1/issues/${encodeURIComponent(key)}/asks`;
+  const any = (url: URL) => url.pathname === path;
+  const isList = (url: URL) =>
+    any(url) &&
+    (url.searchParams.get("state") ?? "all") === "all" &&
+    !url.searchParams.has("thread");
+  return {
+    any,
+    document: (id: string | null | undefined) => (url: URL) =>
+      id != null &&
+      isList(url) &&
+      url.searchParams.get("document") === id &&
+      url.searchParams.get("include_issue_open") === "1",
+    whole: (url: URL) => isList(url) && !url.searchParams.has("document"),
+  };
 }
 
 export function loadsDocument(page: Page, request: Request): boolean {
@@ -40,6 +60,7 @@ function frameOf(request: Request): Frame | null {
 function watchInFlight(page: Page): {
   count(): number;
   quietFor(ms: number): boolean;
+  restartQuiet(): void;
   started(): number;
 } {
   const inFlight = new Map<Request, Frame | null>();
@@ -88,6 +109,9 @@ function watchInFlight(page: Page): {
   return {
     count: () => inFlight.size,
     quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
+    restartQuiet: () => {
+      lastSettledAt = Date.now();
+    },
     started: () => started,
   };
 }
@@ -95,7 +119,7 @@ function watchInFlight(page: Page): {
 export function watchTraffic(page: Page): Traffic {
   const gets: string[] = [];
   const issueReads = new Map<string, number>();
-  const { quietFor } = watchInFlight(page);
+  const { quietFor, restartQuiet } = watchInFlight(page);
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
@@ -112,6 +136,7 @@ export function watchTraffic(page: Page): Traffic {
     quietFor,
     reset: () => {
       gets.length = 0;
+      restartQuiet();
     },
   };
 }
@@ -177,6 +202,7 @@ export function watchApiRequests(page: Page): ApiRequests {
     requests,
     reset: () => {
       requests.length = 0;
+      inFlight.restartQuiet();
     },
     started: inFlight.started,
     total: () => requests.length,
@@ -200,6 +226,10 @@ export async function watchLoad(page: Page): Promise<ApiRequests> {
 }
 
 export const LOAD_QUIET_MS = 1_500;
+
+export async function expectLoadSettled(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
+  await quietWindow(traffic);
+}
 
 interface LoadActivity extends QueryActivity {
   inFlight: number;
@@ -230,8 +260,8 @@ export async function expectQueriesSettled(
   await untilSettled(page, traffic);
 }
 
-async function quietWindow(traffic: ApiRequests): Promise<void> {
-  await test.step(`no query activity on this build: wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
+async function quietWindow(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
+  await test.step(`wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
     await expect
       .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
         message: "the page never went quiet, so its load has no settled cost",
@@ -288,4 +318,47 @@ export async function expectNothingLater(
       }
     }
   });
+}
+
+const tableSource = "packages/dispatch/web/src/components/DataTable.tsx";
+
+export function watchTableChunk(page: Page) {
+  const chunk = chunkHolding(webDistOf("a"), tableSource);
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === chunk) requests.push(request.url());
+  });
+  return {
+    chunk,
+    requests,
+    async clickList(list: Locator) {
+      await list.evaluate((button) => {
+        button.addEventListener("click", () => performance.mark("activate-list"), {
+          capture: true,
+          once: true,
+        });
+      });
+      await list.click();
+    },
+    async expectAfterListClick() {
+      expect(requests, `requests for ${chunk}, the script that holds ${tableSource}`).toHaveLength(
+        1
+      );
+      const [request] = requests;
+      if (request === undefined) throw new Error(`${chunk} was not requested`);
+      const { click, start } = await page.evaluate(
+        (url) => ({
+          click: performance.getEntriesByName("activate-list", "mark")[0]?.startTime,
+          start: performance.getEntriesByName(url, "resource")[0]?.startTime,
+        }),
+        request
+      );
+      if (click === undefined || start === undefined) {
+        throw new Error(`Missing click or request timing: click=${click}, request=${start}`);
+      }
+      expect(start, "the table request started after List was clicked").toBeGreaterThanOrEqual(
+        click
+      );
+    },
+  };
 }

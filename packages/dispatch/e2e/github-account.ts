@@ -334,6 +334,16 @@ export async function linkThroughSettings(
   return result;
 }
 
+export function snippetPath(
+  version: 1 | 2,
+  repo: string,
+  lines: Readonly<Record<string, string>>
+): string {
+  return version === 1
+    ? `/api/v1/repositories/${repo}/snippet?${new URLSearchParams(lines)}`
+    : `/api/v2/snippets?${new URLSearchParams({ repo, ...lines })}`;
+}
+
 export async function readSnippet(
   context: BrowserContext,
   repo: string,
@@ -344,11 +354,13 @@ export async function readSnippet(
     readonly origin?: string;
   } = {}
 ): Promise<SnippetRead> {
-  const params = new URLSearchParams({ blob: query.blob, from: String(query.from) });
-  if (query.to !== undefined) params.set("to", String(query.to));
-  const url = `${options.origin ?? dispatchOrigin()}/api/v${options.version ?? 1}/repositories/${repo}/snippet?${params}`;
+  const path = snippetPath(options.version ?? 2, repo, {
+    blob: query.blob,
+    from: String(query.from),
+    ...(query.to === undefined ? {} : { to: String(query.to) }),
+  });
   const started = Date.now();
-  const response = await context.request.get(url, {
+  const response = await context.request.get(`${options.origin ?? dispatchOrigin()}${path}`, {
     headers: options.process === undefined ? {} : pinnedTo(options.process),
   });
   return snippetReadOf(response, started);
@@ -464,7 +476,7 @@ export type GithubAging =
     }
   | { readonly kind: "token"; readonly githubUserId: number; readonly expiresInMs: number }
   | { readonly kind: "pending_link"; readonly person: string; readonly ageMs: number }
-  | { readonly kind: "read_claim"; readonly repository: string };
+  | { readonly kind: "read_claim" };
 
 export async function ageGithubState(
   aging: GithubAging,

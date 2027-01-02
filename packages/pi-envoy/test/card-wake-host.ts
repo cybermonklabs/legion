@@ -1,7 +1,12 @@
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 
-import { type CardDelivery, CardWake, type CardWakeContext } from "../src/card-wake";
+import {
+  type CardDelivery,
+  CardWake,
+  type CardWakeContext,
+  type CardWakeStep,
+} from "../src/card-wake";
 
 type HostMessage = { readonly role: string } & Record<string, unknown>;
 
@@ -32,11 +37,14 @@ export function cardWakeHarness(
   options: {
     readonly reportsIdle?: boolean;
     readonly mode?: NonNullable<SessionContext["mode"]> | null;
+    readonly record?: boolean;
+    readonly startupTurnCapMs?: number;
   } = {}
 ) {
   let clock = 1_000;
   let idle = false;
   const sent: Sent[] = [];
+  const records: CardWakeStep[] = [];
   let mark: EnvoyPluginInterface["startupTurn"];
   const wake = new CardWake({
     now: () => clock,
@@ -45,8 +53,11 @@ export function cardWakeHarness(
     },
     startupTurn: () => mark,
     isOwnSession: (session) => session === OWN_SESSION,
+    startupTurnCapMs: options.startupTurnCapMs,
+    record: options.record ? (record) => records.push(record) : undefined,
   });
   const branch: unknown[] = [];
+  let isUnreadable = false;
   const timers: (() => void | Promise<void>)[] = [];
   const delays: number[] = [];
   const mode = options.mode === undefined ? "rpc" : options.mode;
@@ -57,7 +68,12 @@ export function cardWakeHarness(
       timers.push(callback);
       delays.push(delayMs);
     },
-    sessionManager: { getBranch: () => branch },
+    sessionManager: {
+      getBranch: () => {
+        if (isUnreadable) throw new Error("the session store is closed");
+        return branch;
+      },
+    },
   };
   let step = 0;
   const card = (label: string, targeted = false): SentCard => {
@@ -107,8 +123,12 @@ export function cardWakeHarness(
     fire,
     message,
     reply,
+    records,
     sent,
     wake,
+    setUnreadable: (value: boolean) => {
+      isUnreadable = value;
+    },
     setIdle: (value: boolean) => {
       idle = value;
     },

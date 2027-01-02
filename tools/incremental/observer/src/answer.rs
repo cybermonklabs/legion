@@ -3,7 +3,7 @@
 //! The recorder asks while the work runs and the engine asks again later, so the two must give the same text for the same
 //! thing. The forms here are the engine's (`tools/incremental/engine/src/world.rs`): the content of a file is the digest of
 //! its bytes with ` x` where it may be run, the content of a directory is the digest of a list of its names and kinds, and a
-//! path that cannot be read is `not readable`.
+//! path that nobody gets to is `not readable`. What is there and may not be read is that with its stamp ([`unread`]).
 
 use crate::looks::{self, look};
 use crate::nobody::stands_after;
@@ -19,8 +19,8 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 
-/// What a path that exists and cannot be read comes to. A path that is not there is [`Got::Absent`], and one that cannot be
-/// read for any other reason is [`Got::Unknown`], which never equals anything.
+/// What a path comes to that nobody gets to, so that no look says what is there. A path that is not there is [`Got::Absent`], and one that
+/// cannot be read for any other reason is [`Got::Unknown`], which never equals anything.
 pub const REFUSED: &str = "not readable";
 
 /// What a path comes to that leads through something that is no directory, and a directory where something else is. A program
@@ -291,9 +291,37 @@ pub fn from(error: i32) -> Got {
     match error {
         ENOENT => Got::Absent,
         ENOTDIR => Got::Found(NO_DIRECTORY.to_owned()),
-        EACCES | EPERM => Got::Found(REFUSED.to_owned()),
+        EACCES => Got::Found(REFUSED.to_owned()),
         _ => Got::Unknown,
     }
+}
+
+/// What a file or a directory comes to that is there, as a look says, and that the kernel does not let this user read.
+///
+/// It is another answer than that of a path that nobody gets to: a look at it says that it is there, and how large it is. Nobody here can
+/// say what it holds, and a program can rest on that all the same: one that may run a file and not read it, or that gives it another name.
+/// So its stamp is in the answer, which changes with its content, its size and its rights. Who copies the tree has another one, and runs
+/// the unit again. Whether it may be read is what the read came to, and neither its rights nor `access` say that: a rule of the kernel
+/// beside them can refuse it too.
+fn unread(path: &[u8], there: &stat64) -> Got {
+    let what = format!("{REFUSED}: {}", kind(there.st_mode));
+    // The kernel makes these up at each look, and gives them a time of then.
+    if is_made_up(path) || is_on_made_up(path, there) {
+        return Got::Found(what);
+    }
+    let was = stamp(there);
+    // What changes within the same tick of the clock would leave the stamp.
+    mem::outlast(was.ctime);
+    if !tells(path, was.ctime) || !stat(path, true).is_ok_and(|there| stamp(&there) == was) {
+        return Got::Unknown;
+    }
+    let Stamp { ino, size, ctime: (seconds, parts), .. } = was;
+    Got::Found(format!("{what} {ino} of {size} bytes, changed at {seconds}.{parts:09}"))
+}
+
+/// What a read comes to that gave this error, of what a look had found right before.
+pub fn from_read(path: &[u8], there: &stat64, error: i32) -> Got {
+    if matches!(error, EACCES | EPERM) { unread(path, there) } else { from(error) }
 }
 
 /// Whether this process may do this with what is at a path: the answer to [`Ask::May`].
@@ -704,7 +732,7 @@ pub fn file(path: &[u8], there: &Result<stat64, i32>) -> Got {
     match hash(path) {
         Ok((sum, _)) if runs(there.st_mode) => Got::Found(sum + " x"),
         Ok((sum, _)) => Got::Found(sum),
-        Err(error) => from(error),
+        Err(error) => from_read(path, there, error),
     }
 }
 
@@ -720,6 +748,8 @@ pub fn link(path: &[u8], there: &Result<stat64, i32>) -> Got {
     match target(path, there).map(String::from_utf8) {
         Ok(Ok(to)) => Got::Found(format!("link {to}")),
         Ok(Err(_)) => Got::Unknown,
+        // It is there, so this is not what a link comes to that nobody gets to.
+        Err(EACCES) => Got::Unknown,
         Err(error) => from(error),
     }
 }
@@ -798,7 +828,12 @@ fn target(path: &[u8], there: &stat64) -> Result<Vec<u8>, i32> {
 pub fn dir(path: &[u8], without: &[Vec<u8>]) -> Got {
     let mut names = match names(path) {
         Ok(names) => names,
-        Err(error) => return from(error),
+        Err(error) => {
+            return match stat(path, true) {
+                Ok(there) if there.st_mode & S_IFMT == S_IFDIR => from_read(path, &there, error),
+                _ => from(error),
+            };
+        }
     };
     names.sort_unstable();
     names.retain(|(name, _)| !without.contains(name));
@@ -1084,6 +1119,64 @@ pub(crate) mod tests {
             assert!(middle(changed).was_away_since(&was), "{what}: alone it looks like a move");
             assert_eq!(middle(changed).is_in_the_middle_of(&next), is, "{what}");
         }
+    }
+
+    /// Nobody can say what it holds, so whatever can change that has to be another answer, and so has a way there that is shut.
+    #[test]
+    fn what_may_not_be_read_is_another_answer_once_it_or_the_way_to_it_changes() {
+        use std::fs::{Permissions, create_dir, rename, set_permissions, write};
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { geteuid() } == 0 {
+            return println!("NOT CHECKED: root may read everything");
+        }
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("observer-unread-{}", std::process::id()));
+        let (way, other) = (d.join("way"), d.join("other"));
+        [&d, &way].into_iter().for_each(|dir| create_dir(dir).unwrap());
+        let may = |at: &PathBuf, mode: u32| set_permissions(at, Permissions::from_mode(mode)).unwrap();
+        let (is_file, is_dir) = (way.join("f"), way.join("d"));
+        write(&is_file, "a").unwrap();
+        create_dir(&is_dir).unwrap();
+        let changes = |at: &PathBuf, does: &dyn Fn()| {
+            may(at, 0o755);
+            does();
+            may(at, 0);
+        };
+        let file = || now(&Ask::File(is_file.display().to_string()));
+        let dir = || now(&Ask::Dir(is_dir.display().to_string(), Vec::new()));
+        let mut said = Vec::new();
+        let mut says = |what: &str, got: &dyn Fn() -> Got| {
+            let (one, again) = (got(), got());
+            assert!(matches!(&one, Got::Found(text) if text.starts_with(REFUSED)), "{what}: {one:?}");
+            assert_eq!(one, again, "{what}: nothing changed");
+            assert!(!said.contains(&one), "{what}: {one:?} was there before: {said:?}");
+            said.push(one);
+        };
+        changes(&is_file, &|| {});
+        says("the file", &file);
+        changes(&is_file, &|| write(&is_file, "b").unwrap());
+        says("other bytes", &file);
+        changes(&is_file, &|| write(&is_file, "bb").unwrap());
+        says("more bytes", &file);
+        let looks = || stat(is_file.as_os_str().as_bytes(), true).unwrap();
+        let had = looks();
+        may(&is_file, 0o200);
+        let has = looks();
+        assert_eq!((had.st_size, had.st_mtime, had.st_mtime_nsec), (has.st_size, has.st_mtime, has.st_mtime_nsec));
+        says("other rights, and nobody may read it all the same", &file);
+        write(&other, "bb").unwrap();
+        may(&other, 0);
+        rename(&other, &is_file).unwrap();
+        says("another file in its place", &file);
+        changes(&is_dir, &|| {});
+        says("the directory", &dir);
+        changes(&is_dir, &|| write(is_dir.join("x"), "").unwrap());
+        says("one more name", &dir);
+        may(&way, 0);
+        says("the way is shut", &file);
+        assert_eq!((file(), dir()), (Got::Found(REFUSED.to_owned()), Got::Found(REFUSED.to_owned())));
+        may(&way, 0o755);
+        may(&is_dir, 0o755);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     thread_local! {

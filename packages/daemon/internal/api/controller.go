@@ -23,7 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const ControllerCredentialCaller = "controller_credential"
+const (
+	ControllerCredentialCaller  = "controller_credential"
+	invalidControllerCapability = "INVALID_CONTROLLER_CAPABILITY"
+)
 
 type ControllerStore interface {
 	MintControllerThen(ctx context.Context, project string, capabilityHash []byte, onCommit func(generation uint64)) (uint64, error)
@@ -38,7 +41,6 @@ type ControllerSecretRequest struct {
 type ControllerSecretResponse struct {
 	Secret           string                `json:"secret"`
 	DesignGateSteps  []record.DesignStep   `json:"designGateSteps"`
-	WatchedWorkflows []WatchedWorkflow     `json:"watchedWorkflows"`
 	RoleProfile      string                `json:"roleProfile,omitempty"`
 	RepositoryRole   string                `json:"repositoryRole,omitempty"`
 	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
@@ -57,6 +59,9 @@ type ControllerRepository struct {
 	Skills []RepositorySkillFile
 }
 
+// WatchedWorkflow is an entry of the controller registration's `watchedWorkflows`, which no daemon
+// fills: shapeAnswer serves the key only to a caller between the watched-workflows entry and the
+// daemon-slack-and-watched-workflows-gone entry, whose records describe it.
 type WatchedWorkflow struct {
 	Owner    string   `json:"owner"`
 	Repo     string   `json:"repo"`
@@ -144,7 +149,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "controller secret failed: the daemon could not record it")
 		return
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: []WatchedWorkflow{},
+	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps,
 		RoleProfile: runtime.RebuiltRoleProfile, RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
 }
 
@@ -174,8 +179,8 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !matched {
-		s.log.Warn("api: refused a controller GitHub credential: INVALID_CONTROLLER_CAPABILITY")
-		s.writeFailure(w, r, http.StatusForbidden, "INVALID_CONTROLLER_CAPABILITY",
+		s.log.Warn("api: refused a controller GitHub credential: " + invalidControllerCapability)
+		s.writeFailure(w, r, http.StatusForbidden, invalidControllerCapability,
 			"the controller capability is not the current one: a later legion controller start replaced it")
 		return
 	}
@@ -362,6 +367,55 @@ func (s *server) controllerSessionGrant(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	s.writeControllerGrant(w, r, grant, err)
+}
+
+// controllerStartGrant is the login of the controller's own commands. The secret is the one that the
+// controller was started with: the capability of legion controller start, or the boot token of the
+// daemon's own launch. A later start replaces it.
+func (s *server) controllerStartGrant(w http.ResponseWriter, r *http.Request, secret string) {
+	s.controllerMu.Lock()
+	defer s.controllerMu.Unlock()
+	stored, current, err := s.controllerStartedWith(r.Context(), secret)
+	switch {
+	case err != nil:
+		s.logRequestFailure(r, err, "api: read the controller record for a login")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
+		return
+	case !current:
+		s.writeFailure(w, r, http.StatusForbidden, invalidControllerCapability,
+			"this is not the secret of the project's present controller: a later start of the controller replaced it, or the controller was stopped")
+		return
+	}
+	// The grant is the controller's, whatever session it registered, and ends when a later start replaces it.
+	grant, err := s.grants.MintController(string(claim.ControllerToken(s.project)), stored.Generation)
+	s.writeControllerGrant(w, r, grant, err)
+}
+
+// controllerStartedWith answers the controller's record, and whether secret is the one that the present
+// controller was started with.
+func (s *server) controllerStartedWith(ctx context.Context, secret string) (controller.Record, bool, error) {
+	stored, found, err := s.controller.Controller(ctx, s.project)
+	if err != nil || s.controllerLaunched {
+		current := false
+		if err == nil {
+			current, err = s.controllersBootToken(ctx, secret)
+		}
+		return stored, current, err
+	}
+	return stored, found && subtle.ConstantTimeCompare(stored.CapabilityHash, capabilityHash(secret)) == 1, nil
+}
+
+func (s *server) controllersBootToken(ctx context.Context, token string) (bool, error) {
+	launch, known, err := s.bootTokens.Resolve(ctx, token)
+	if err != nil || !known || launch.Claim != claim.ControllerToken(s.project) {
+		return false, err
+	}
+	m, found := s.supervisor.Machine(launch.Claim)
+	if !found {
+		return false, nil
+	}
+	c := m.Claim()
+	return c.Generation == launch.Generation && supervise.HoldsCapability(c.State), nil
 }
 
 func controllerSessionRegistered(stored controller.Record, session, secret string) bool {

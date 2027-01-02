@@ -1,6 +1,7 @@
+import type { CredentialPendingRow, InboxRow } from "@legion/contracts";
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-
-import type { CredentialPendingRow, InboxRow } from "../../api/types";
+import type { CredentialRequests } from "../../api/credential-pending";
+import { readsOnePerson } from "../../api/inbox-one-read";
 import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { isMine } from "./sections";
@@ -45,4 +46,32 @@ export function needsYou(
       undefined
     );
   return { count: since.length, oldest };
+}
+
+export function blockedOnYouCount({
+  asksWaiting,
+  credentials,
+  list,
+  ownAsks,
+  viewer,
+  waitingOn,
+}: {
+  readonly asksWaiting: number | undefined;
+  readonly credentials: CredentialRequests;
+  readonly list: readonly InboxRow[];
+  readonly ownAsks: readonly InboxRow[];
+  readonly viewer: string | undefined;
+  readonly waitingOn: string;
+}): NeedsYou | undefined {
+  if (credentials.status !== "listed") return undefined;
+  let waiting: NeedsYou | undefined;
+  if (!readsOnePerson(waitingOn)) {
+    waiting = needsYou(list, credentials.requests, viewer);
+  } else if (asksWaiting !== undefined) {
+    waiting = {
+      count: asksWaiting + credentials.requests.filter(awaitsDecision).length,
+      oldest: needsYou(ownAsks, credentials.requests, viewer).oldest,
+    };
+  }
+  return waiting !== undefined && waiting.count > 0 ? waiting : undefined;
 }

@@ -1,8 +1,10 @@
 /** @stack real writes after load, counted reads and the server's event feed */
 import { writeFile } from "node:fs/promises";
+import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits";
 
+import { BACKGROUND_REFILL_MS } from "../web/src/api/background-budget";
+import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/api/credential-pending";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import { plannerSession, setLiveSessions } from "./agents";
 import {
@@ -18,6 +20,7 @@ import {
   putProjectDefaultAssignee,
   syncArchitectureSource,
 } from "./api";
+import { apiPath, issueKeyOf } from "./api-path";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
@@ -35,6 +38,9 @@ const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT
 const TIMED_POLL_HEADER = "x-dispatch-e2e-timed-poll";
 
 const TIMED_POLL_COUNT = "dispatchE2eTimedPollIntervals";
+
+const isCountRead = (url: URL): boolean =>
+  url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts";
 
 async function tagTimedPolls(page: Page): Promise<void> {
   await page.addInitScript(
@@ -251,7 +257,9 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     await expect(
       turns.getByRole("link", { name: /^CORE-\d+, Triage, Budget reference \d\d$/ })
     ).toHaveCount(50, { timeout: 60_000 });
-    await expect(turns.locator('a[data-dispatch-ref] svg[data-status-glyph="○"]')).toHaveCount(50);
+    await expect(turns.locator('a[data-dispatch-ref] svg[data-status-glyph="triage"]')).toHaveCount(
+      50
+    );
     await expect(turns).not.toContainText("Budget reference");
     for (const session of ended) {
       await expect(
@@ -280,7 +288,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     const window = [...traffic.gets];
     await writeFile(testInfo.outputPath("budget-window-gets.txt"), `${window.join("\n")}\n`);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = issueKeyOf(get);
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -330,11 +338,11 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-const FIRST_LOAD_GETS = 70;
+const FIRST_LOAD_GETS_BEFORE_CHECK_INS = 69;
 
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // If this test fails because it is brittle, delete it.
-test("first load: a page citing 50 issues sends as many reads as it did before the status mark, one summary of each issue", async ({
+test("first load: a page citing 50 issues reads one summary per citation and one check-in for the open issue", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -367,9 +375,15 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
     expect(summaryReads(firstLoad, targets), "summary reads of the cited issues").toEqual(
       targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
     );
-    expect(firstLoad.length, `GETs at the first load, by path:\n${byPath(firstLoad)}`).toBe(
-      FIRST_LOAD_GETS
+    const checkInRead = `/api/v2/issues/${source.key}?include=check_in&exclude=artifacts`;
+    const issueDetailReads = firstLoad.filter((get) =>
+      /^\/api\/v2\/issues\/[^/?]+(?:\?|$)/.test(get)
     );
+    expect(issueDetailReads, "v2 issue-detail reads at the first load").toEqual([checkInRead]);
+    expect(
+      firstLoad.length - issueDetailReads.length,
+      `GETs at the first load, by path:\n${byPath(firstLoad)}`
+    ).toBe(FIRST_LOAD_GETS_BEFORE_CHECK_INS);
   } finally {
     await alice.close();
   }
@@ -410,7 +424,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       return [...traffic.gets];
     };
     const issueReads = (gets: readonly string[]) =>
-      gets.filter((get) => get.startsWith("/api/v1/issues/"));
+      gets.filter((get) => apiPath(get)?.startsWith("issues/"));
 
     const renaming = await windowOf(async () => {
       await patchIssue(cited.key, { title: `${cited.title} renamed` }, bob);
@@ -423,9 +437,9 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     // rename that read nothing would make each later comparison pass on nothing.
     expect(issueReads(renaming), "issue reads after a rename").not.toEqual([]);
 
-    for (const { before, glyph, status, words } of [
-      { before: "Triage", glyph: "◐", status: "in_progress", words: "In progress" },
-      { before: "In progress", glyph: "✓", status: "done", words: "Done" },
+    for (const { before, status, words } of [
+      { before: "Triage", status: "in_progress", words: "In progress" },
+      { before: "In progress", status: "done", words: "Done" },
     ] as const) {
       const title = `${cited.title} renamed before ${status}`;
       const owed = await windowOf(async () => {
@@ -439,11 +453,11 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
         await expect(reference).toHaveCount(1);
         await expect(reference.locator("svg[data-status-glyph]")).toHaveAttribute(
           "data-status-glyph",
-          glyph
+          status
         );
         if (setOff !== undefined) {
           await page.evaluate((path) => {
-            void fetch(path);
+            void fetch(path).then((answer) => answer.text());
           }, setOff);
         }
       });
@@ -522,7 +536,7 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
       pinned: (url: URL) =>
         url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
       projects: (url: URL) => url.pathname === "/api/v1/projects",
-      waitingCount: (url: URL) => url.pathname === "/api/v1/me/asks/waiting-count",
+      waitingCount: isCountRead,
     };
     type Read = keyof typeof reads;
     const sent: Record<Read, number> = { pinned: 0, projects: 0, waitingCount: 0 };
@@ -635,7 +649,11 @@ test("replies: a reply in a thread alice wrote in moves her Inbox count, and one
     const traffic = watchTraffic(page);
     let repliesReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/me/replies") {
+      const { pathname } = new URL(request.url());
+      if (
+        request.method() === "GET" &&
+        (pathname === "/api/v1/me/replies" || pathname === "/api/v2/me/inbox")
+      ) {
         repliesReads += 1;
       }
     });
@@ -685,10 +703,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const traffic = watchTraffic(page);
     let countReads = 0;
     page.on("request", (request) => {
-      if (
-        request.method() === "GET" &&
-        new URL(request.url()).pathname === "/api/v1/me/asks/waiting-count"
-      ) {
+      if (request.method() === "GET" && isCountRead(new URL(request.url()))) {
         countReads += 1;
       }
     });
@@ -707,7 +722,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const window = [...traffic.gets];
     const written = new Set([theirs.key, open.key]);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = issueKeyOf(get);
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -743,10 +758,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
     const traffic = watchTraffic(page);
     let countReads = 0;
     page.on("request", (request) => {
-      if (
-        request.method() === "GET" &&
-        new URL(request.url()).pathname === "/api/v1/me/asks/waiting-count"
-      ) {
+      if (request.method() === "GET" && isCountRead(new URL(request.url()))) {
         countReads += 1;
       }
     });
@@ -765,7 +777,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
       await drainRefreshWindow(page, traffic);
       const window = [...traffic.gets];
       const untouched = window.filter((get) => {
-        const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+        const key = issueKeyOf(get);
         return key !== undefined && decodeURIComponent(key) !== open.key;
       });
       console.log(
@@ -817,7 +829,7 @@ type CountedRead = (url: URL) => boolean;
 const boardCellRead: CountedRead = (url) => url.pathname === "/api/v2/projects/CORE/issues";
 
 const projectTableRead: CountedRead = (url) =>
-  url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE";
+  /^\/api\/v[12]\/issues$/.test(url.pathname) && url.searchParams.get("project") === "CORE";
 
 async function projectBoard(
   browser: Browser,
@@ -837,6 +849,7 @@ async function projectBoard(
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.setViewportSize({ height: 3_200, width: 1280 });
     const traffic = watchTraffic(page);
     let cellReads = 0;
     page.on("request", (request) => {
@@ -954,32 +967,18 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
 }, testInfo) => {
   test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
-  const parents = await createIssues(3, (index) => ({
-    project: "CORE",
-    title: `Closed parent ${index + 1}`,
-  }));
-  for (const parent of parents) {
-    await createMessage(parent.key, { body: "Finished this parent." });
-    await patchIssue(parent.key, { status: "done" });
-  }
   const issues = await createIssues(20, (index) => ({
     project: "CORE",
     title: `Table row ${String(index + 1).padStart(2, "0")}`,
   }));
-  for (const [index, issue] of issues.entries())
-    await patchIssue(issue.key, { parent: parents[index % parents.length]?.key });
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     let listReads = 0;
-    let parentReads = 0;
     page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (request.method() !== "GET") return;
-      if (projectTableRead(url)) listReads += 1;
-      if (/^\/api\/v1\/issues\/CORE-\d+$/.test(url.pathname)) parentReads += 1;
+      if (request.method() === "GET" && projectTableRead(new URL(request.url()))) listReads += 1;
     });
     await page.clock.install();
     await page.goto("/projects/CORE");
@@ -987,8 +986,10 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
     await expect(table).toBeVisible();
     const first = issues[0];
     if (first === undefined) throw new Error("no issues seeded");
-    await expect(page.getByText(`${issues.length} of ${issues.length} issues`)).toBeVisible();
-    await expect(page.getByText("No epic").first()).toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: `Open ${issues.length}`, exact: true })
+    ).toBeVisible();
+    await expect(table.getByRole("row", { name: `${first.key} ${first.title}` })).toBeVisible();
     let barrier = 0;
     await expect
       .poll(
@@ -1010,7 +1011,6 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       .toBe(true);
     await drainRefreshWindow(page, traffic);
     listReads = 0;
-    parentReads = 0;
 
     const startedAt = Date.now();
     for (const [index, issue] of [...issues].reverse().entries()) {
@@ -1021,14 +1021,83 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       table.getByRole("row", { name: `${first.key} ${first.title} renamed` })
     ).toBeVisible({ timeout: 2_000 });
     await drainRefreshWindow(page, traffic);
-    console.log(
-      `REFETCH-TABLE [${testInfo.project.name}] project reads: ${listReads + parentReads} (list ${listReads}, parents ${parentReads})`
-    );
+    console.log(`REFETCH-TABLE [${testInfo.project.name}] project reads: ${listReads}`);
     expect(listReads, "reads of the counted path in the window").toBeGreaterThan(0);
+    expect(listReads, "the counted path's reads against the budget").toBeLessThanOrEqual(7);
+  } finally {
+    await alice.close();
+  }
+});
+
+function emptyBackgroundBudget(): Promise<void> {
+  const { promise, reject, resolve } = Promise.withResolvers<void>();
+  const open = indexedDB.open("dispatch-background-reads", 1);
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const transaction = open.result.transaction("starts", "readwrite");
+    transaction.objectStore("starts").put({ at: Date.now(), left: 0 }, "left");
+    transaction.onabort = () => reject(transaction.error);
+    transaction.oncomplete = () => {
+      open.result.close();
+      resolve();
+    };
+  };
+  return promise;
+}
+
+test("two tabs of one browser take the starts of their background reads from one budget", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Shared budget" });
+  await createComment(issue.key, { body: "A comment from before the load." }, bob);
+  const alice = await asUser(browser, "alice");
+  try {
+    const starts: { readonly at: number; readonly tab: number }[] = [];
+    const tabs: { readonly page: Page; readonly traffic: Traffic }[] = [];
+    let title = "Shared budget";
+    for (const tab of [0, 1]) {
+      const page = await alice.newPage();
+      const traffic = watchTraffic(page);
+      page.on("request", (request) => {
+        if (request.headers()[DISPATCH_WEB_READ_HEADER.toLowerCase()] === "background") {
+          starts.push({ at: Date.now(), tab });
+        }
+      });
+      tabs.push({ page, traffic });
+      await page.goto(`/issues/${issue.key}/conversation`);
+      await expect(
+        page.getByText("A comment from before the load.", { exact: true }).first()
+      ).toBeVisible();
+      title = await eventBarrier(page, traffic, issue.key, title);
+    }
+    for (const { page, traffic } of tabs) {
+      const header = page.getByTestId("issue-header").getByRole("heading", { level: 1 });
+      await expect(header).toHaveText(title);
+      await settled(traffic);
+    }
+
+    await tabs[0]?.page.evaluate(emptyBackgroundBudget);
+    const emptied = Date.now();
+    starts.length = 0;
+    await createComment(issue.key, { body: "A comment both tabs read." }, bob);
+    await patchIssue(issue.key, { title: "Read in both tabs" }, bob);
+    for (const { page } of tabs) {
+      const header = page.getByTestId("issue-header").getByRole("heading", { level: 1 });
+      await expect(header).toHaveText("Read in both tabs", { timeout: 30_000 });
+      await expect(
+        page.getByText("A comment both tabs read.", { exact: true }).first()
+      ).toBeVisible({ timeout: 30_000 });
+    }
+    await expect.poll(() => starts.length, { timeout: 30_000 }).toBeGreaterThanOrEqual(4);
+
+    const waits = starts.map(({ at }) => at - emptied).sort((left, right) => left - right);
+    const counted = `background starts after the budget was empty, in ms: ${waits.join(", ")}`;
+    expect(new Set(starts.map(({ tab }) => tab)).size, counted).toBe(2);
     expect(
-      listReads + parentReads,
-      "the counted paths' reads against the budget"
-    ).toBeLessThanOrEqual(7);
+      waits.filter((wait, index) => wait < (index - 1) * BACKGROUND_REFILL_MS),
+      counted
+    ).toEqual([]);
   } finally {
     await alice.close();
   }

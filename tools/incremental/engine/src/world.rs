@@ -14,7 +14,8 @@ use crate::message::{Answer, Own, Question};
 use crate::place::{Below, Places, lexical, said};
 use crate::profile::{self, Class, Span};
 use crate::start::{
-    ACCEPTED, arguments, environment, host, is_open_for_writing, may, nobody_stands_after, read_link, variables,
+    ACCEPTED, arguments, environment, host, is_open_for_writing, may, nobody_stands_after, read_link, refused,
+    variables,
 };
 use crate::stays::Stays;
 use crate::store::millis;
@@ -37,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-/// The answer for something that is there and may not be read.
+/// The answer for a path that nobody lets this user get to, and how the one begins for what is there and may not be read.
 pub const REFUSED: &str = "not readable";
 
 /// The answer for a path that leads through something that is no directory, or for a directory where something else is. A
@@ -778,6 +779,9 @@ impl Stamps {
                 later.files.get(path).is_none_or(|known| known.stamp != once.stamp || known.content.is_none())
             };
             self.once.retain(is_open);
+        }
+        if !later.whose.is_empty() && self.whose != later.whose {
+            self.files.values_mut().for_each(|known| known.may = 0);
         }
         // A store knows many files, and to put each into another map takes longer than to read them.
         if self.files.is_empty() {
@@ -2044,13 +2048,13 @@ impl World {
             Ok(text) => Answer::Found(text),
             Err(error) if error.kind() == ErrorKind::NotFound => Answer::Absent,
             Err(error) if error.kind() == ErrorKind::NotADirectory => Answer::Found(NO_DIRECTORY.to_owned()),
-            // It is there, and whoever asks is refused. A tree or a program is refused where any part of it is, and then
-            // nothing would show that another part changed.
+            // Whoever asks is refused. A tree or a program is refused where any part of it is, and then nothing would show that
+            // another part changed.
             Err(error)
                 if error.kind() == ErrorKind::PermissionDenied
                     && !matches!(question, Question::Tree(_) | Question::Program(_)) =>
             {
-                Answer::Found(REFUSED.to_owned())
+                path_of(question).map_or(Answer::Unknown, |path| refused(question, &self.place(path)))
             }
             Err(error) => {
                 if error.kind() == ErrorKind::ResourceBusy {
@@ -2767,7 +2771,7 @@ impl World {
         }
         match self.answer(&self.question(output, content)) {
             Some(Answer::Found(found)) if found == content => return Ok(true),
-            Some(Answer::Found(found)) if found != REFUSED => return Ok(false),
+            Some(Answer::Found(found)) if !found.starts_with(REFUSED) => return Ok(false),
             Some(Answer::Absent) => return Ok(false),
             _ => {}
         }
@@ -4123,18 +4127,32 @@ fn letters(said: &[u8]) -> String {
     said.iter().copied().map(char::from).collect()
 }
 
+fn of_thread(name: &str) -> Option<String> {
+    fs::read(Path::new("/proc/thread-self").join(name)).ok().map(|said| letters(&said))
+}
+
+/// The user, with its groups, its capabilities and the numbers that its namespace has for others.
+fn user_lines() -> Option<String> {
+    let status = of_thread("status")?;
+    let is_of_user = |line: &&str| ["Uid:", "Gid:", "Groups:", "CapEff:"].iter().any(|word| line.starts_with(word));
+    let user: Vec<&str> = status.lines().filter(is_of_user).collect();
+    Some([user.join("\n"), of_thread("uid_map")?, of_thread("gid_map")?].join("\n\n"))
+}
+
+/// For whom what was read of a file holds, as a digest: another user may not be let to read it. Empty where nobody can say.
+///
+/// Named limit: a rule of the kernel beside the rights (Landlock) that keeps the same user from a file in a later run.
+pub fn user() -> String {
+    user_lines().map_or_else(String::new, |user| digest(user.as_bytes()))
+}
+
 /// For whom and where the kernel's answer about a right holds: the user with its groups and capabilities, and each mount
 /// with its options, as one digest. `None` where nobody can say.
 fn whose_rights() -> Option<String> {
-    let read = |name: &str| fs::read(Path::new("/proc/thread-self").join(name)).ok().map(|said| letters(&said));
-    let status = read("status")?;
-    let is_of_user = |line: &&str| ["Uid:", "Gid:", "Groups:", "CapEff:"].iter().any(|word| line.starts_with(word));
-    let user: Vec<&str> = status.lines().filter(is_of_user).collect();
     // The numbers of a mount and of the one above it are others in each container.
-    let mounts = read("mountinfo")?;
+    let mounts = of_thread("mountinfo")?;
     let mounts: Vec<&str> = mounts.lines().filter_map(|line| line.splitn(3, ' ').nth(2)).collect();
-    let all = [user.join("\n"), read("uid_map")?, read("gid_map")?, mounts.join("\n")];
-    Some(digest(all.join("\n\n").as_bytes()))
+    Some(digest([user_lines()?, mounts.join("\n")].join("\n\n").as_bytes()))
 }
 
 #[cfg(test)]
