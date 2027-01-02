@@ -98,6 +98,9 @@ func FirstDesignApprovalStands(ctx context.Context, q store.Queryer, issue strin
 	if err != nil {
 		return false, err
 	}
+	if opening, err := ReadOpeningGitHubReference(ctx, q, issue, nil); err == nil && opening != nil && opening.PullRequest() != nil {
+		return true, nil
+	}
 	for _, artifact := range documents {
 		if artifact == "" {
 			return false, nil
