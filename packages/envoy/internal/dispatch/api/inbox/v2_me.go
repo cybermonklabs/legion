@@ -80,7 +80,8 @@ const markWriteText = "issue: each field replaces the stored " +
 	"later writes, and an ask waiting on the caller takes no mute; muted false ends the mute and leaves the thread " +
 	"dismissed, dismissed false ends it too, and muted true beside dismissed false is 400 INVALID_STATE. " +
 	"message: dismissed true, which takes the newest session reply and the " +
-	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
+	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's, " +
+	"and covers the replies that the caller may read; " +
 	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
 	"an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person or a Legion daemon's, 403 " +
