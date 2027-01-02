@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -1347,5 +1348,106 @@ func TestARunningRolesGitHubFilesAreRefreshedAfterADaemonRestart(t *testing.T) {
 	case files := <-sent[claim.RoleImplementer]:
 		t.Errorf("the implementer, whose stored process is of generation 2 while its launcher runs generation 1, was sent gh files %v", files)
 	default:
+	}
+}
+
+// INFRA-9495 R3 and C3, the actor's store credential: each role start carries the session store's
+// login that the daemon's own file holds at that start (runtime.actors.daemon_session_dsn_file),
+// with the start's OMP_SESSION_SQL_DSN_FILE naming where the launcher writes it, so a rotated file
+// reaches the next start. The controls: a runtime that sends no login, and one that reads the file
+// only once.
+func TestAnActorsRoleStartCarriesTheDaemonsCurrentSessionLogin(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	first := g.spec(testIssue, claim.RoleTester, 1)
+	if _, err := g.r.Spawn(g.ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	start, ok := g.launcherStart(first.Claim, 1)
+	if !ok {
+		t.Fatal("the role was sent no start")
+	}
+	if string(start.SessionDSN) != testSessionLogin || shimwire.EnvValue(start.Env, "OMP_SESSION_SQL_DSN_FILE") != g.options.Start.SessionDSNFile {
+		t.Errorf("the start carries the login %t and tells OMP_SESSION_SQL_DSN_FILE=%q; want the daemon file's login and %s",
+			string(start.SessionDSN) == testSessionLogin, shimwire.EnvValue(start.Env, "OMP_SESSION_SQL_DSN_FILE"), g.options.Start.SessionDSNFile)
+	}
+	const rotated = "postgres://legion_actor:rotated-session-password@sessions.legion.example:6432/legion_sessions?sslmode=verify-full"
+	g.setSessionLogin(rotated)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if next, ok := g.launcherStart(first.Claim, 2); !ok || string(next.SessionDSN) != rotated {
+		t.Errorf("the start after the daemon's file was rotated carries the rotated login %t (sent %t); want the file's login at that start",
+			string(next.SessionDSN) == rotated, ok)
+	}
+}
+
+// INFRA-9495 R3: a start whose daemon file of the session store's login is missing, empty or more
+// than one line is refused before its launcher gets a start, and the refusal holds no part of the
+// file. The control is a runtime that starts the role with no login when it cannot read the file.
+func TestAnActorsRoleStartWithNoSessionLoginIsRefused(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	for generation, tc := range []struct {
+		name, file, want string
+	}{
+		{"a missing file", "", "no such file"},
+		{"an empty file", "\n", "is empty"},
+		{"a file of two lines", "postgres://legion_actor:two-line-password@sessions.legion.example/legion_sessions\nsecond", "more than one line"},
+	} {
+		if tc.file == "" {
+			if err := os.Remove(g.actors.DaemonDSNFile); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(g.actors.DaemonDSNFile, []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		spec := g.spec(testIssue, claim.RoleTester, uint64(generation+1))
+		_, err := g.r.Spawn(g.ctx, spec)
+		if err == nil || !strings.Contains(err.Error(), "session store's login") || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: the spawn = %v; want it refused naming the session store's login and %q", tc.name, err, tc.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "two-line-password") {
+			t.Errorf("%s: the refusal holds the file's login: %v", tc.name, err)
+		}
+		if _, started := g.launcherStart(spec.Claim, spec.Generation); started {
+			t.Errorf("%s: the role was sent a start", tc.name)
+		}
+	}
+}
+
+// INFRA-9495 R3: the session store's login appears in no log line of the runtime across starts and
+// a refused start, and a start frame printed by fmt or slog shows it only as [redacted]. The
+// controls: a runtime that logs the login it sends, and a Secret that fmt prints.
+func TestTheSessionLoginIsInNoLogOfTheRuntime(t *testing.T) {
+	t.Parallel()
+	logs := &lockedLog{}
+	g := newRig(t, func(o *Options) {
+		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	})
+	spec := g.spec(testIssue, claim.RoleTester, 1)
+	if _, err := g.r.Spawn(g.ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	start, ok := g.launcherStart(spec.Claim, 1)
+	if !ok || string(start.SessionDSN) != testSessionLogin {
+		t.Fatalf("the start carries the login %t (sent %t); want it sent, so the checks below see it", string(start.SessionDSN) == testSessionLogin, ok)
+	}
+	if err := os.WriteFile(g.actors.DaemonDSNFile, []byte(testSessionLogin+"\nsecond"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 2)); err == nil {
+		t.Fatal("a start with a login file of two lines was not refused")
+	}
+	printed := &bytes.Buffer{}
+	slog.New(slog.NewTextHandler(printed, nil)).Info("start", "frame", start, "login", start.SessionDSN)
+	fmt.Fprintf(printed, "%v %+v %#v %s %q", start, start, start, start.SessionDSN, start.SessionDSN)
+	for what, text := range map[string]string{"the runtime's log": logs.String(), "the start printed by fmt and slog": printed.String()} {
+		if strings.Contains(text, "rig-session-password") {
+			t.Errorf("%s holds the session store's login's password: %s", what, text)
+		}
+	}
+	if !strings.Contains(printed.String(), "[redacted]") {
+		t.Errorf("the start printed by fmt and slog shows no [redacted] login: %s", printed.String())
 	}
 }

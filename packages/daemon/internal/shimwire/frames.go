@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -523,7 +524,30 @@ type LauncherStart struct {
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
+	SessionDSN       Secret                    `json:"sessionDsn,omitempty"`
 }
+
+// Secret is a credential a frame carries to the launcher, such as the session store's login. The
+// frame's JSON holds it; fmt and slog show it as [redacted], so a log or an error that prints the
+// frame shows no part of it.
+type Secret string
+
+const redactedSecret = "[redacted]"
+
+// MaxSessionDSN is the longest session store login a launcher_start carries, in bytes.
+const MaxSessionDSN = 4096
+
+// String is [redacted].
+func (Secret) String() string { return redactedSecret }
+
+// GoString is [redacted].
+func (Secret) GoString() string { return redactedSecret }
+
+// Format writes [redacted] for every verb.
+func (Secret) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(redactedSecret)) }
+
+// LogValue is [redacted].
+func (Secret) LogValue() slog.Value { return slog.StringValue(redactedSecret) }
 
 type LauncherGitHubCredential struct {
 	HostsFile   string `json:"hostsFile"`
@@ -1384,6 +1408,9 @@ func (f LauncherStart) Validate() error {
 		if name == "." || strings.ContainsRune(name, 0) || !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name {
 			return fmt.Errorf("%w: launcher_start file name %q is no path under the generation's directory", ErrMalformedFrame, name)
 		}
+	}
+	if dsn := string(f.SessionDSN); len(dsn) > MaxSessionDSN || strings.ContainsAny(dsn, "\r\n\x00") {
+		return fmt.Errorf("%w: launcher_start sessionDsn is not one line of at most %d bytes", ErrMalformedFrame, MaxSessionDSN)
 	}
 	if credential := f.GitHubCredential; credential != nil {
 		if credential.WaitMs <= 0 {

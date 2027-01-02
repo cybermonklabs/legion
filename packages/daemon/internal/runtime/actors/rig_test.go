@@ -54,7 +54,15 @@ const (
 	streamHost         = "legion.legion.example"
 	testStopGrace      = 2 * time.Second
 	testHead           = "0123456789abcdef0123456789abcdef01234567"
+	testSessionLogin   = "postgres://legion_actor:rig-session-password@sessions.legion.example:6432/legion_sessions?sslmode=verify-full"
 )
+
+func (g *rig) setSessionLogin(login string) {
+	g.t.Helper()
+	if err := os.WriteFile(g.actors.DaemonDSNFile, []byte(login+"\n"), 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+}
 
 func testActorsConfig() *config.Actors {
 	endpoint := func(host string) config.ActorEndpoint { return config.ActorEndpoint{Host: host, Port: 443} }
@@ -289,6 +297,8 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	}
 	g.owners.addIssue(testIssue, testTree)
 	g.owners.addIssue(otherIssue, "LEGION-209")
+	g.actors.DaemonDSNFile = filepath.Join(t.TempDir(), "actor-store-dsn")
+	g.setSessionLogin(testSessionLogin)
 	verifier, err := actortoken.New([]actortoken.Issuer{{URL: g.issuer.url, CAFile: g.issuer.caFile}})
 	if err != nil {
 		t.Fatal(err)

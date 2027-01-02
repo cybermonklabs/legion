@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -168,6 +169,11 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if err != nil {
 		return fail("compose its start", err)
 	}
+	if runtime.Of(spec.Backend) != runtime.BackendCodex {
+		if frame.SessionDSN, err = readSessionLogin(r.actors.DaemonDSNFile); err != nil {
+			return fail("read the session store's login it starts with", err)
+		}
+	}
 	if gh.owner != "" && session.CredentialWait {
 		frame.GitHubCredential, err = gh.credential(starting, r.now())
 		if err != nil {
@@ -264,6 +270,24 @@ func (r *Runtime) serveLeakCheck(ctx context.Context, token claim.Token, uid str
 		return nil
 	}
 	return refuse(fmt.Sprintf("the actor's launcher took every slice of %s without installing it", tag), nil)
+}
+
+func readSessionLogin(file string) (shimwire.Secret, error) {
+	if file == "" {
+		return "", errors.New("the runtime names no file of the session store's login (runtime.actors.daemon_session_dsn_file)")
+	}
+	body, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("read the session store's login: %w", err)
+	}
+	login := strings.TrimSpace(string(body))
+	switch {
+	case login == "":
+		return "", fmt.Errorf("the session store's login file %s is empty", file)
+	case len(login) > shimwire.MaxSessionDSN || strings.ContainsAny(login, "\r\n\x00"):
+		return "", fmt.Errorf("the session store's login file %s holds more than one line of at most %d bytes", file, shimwire.MaxSessionDSN)
+	}
+	return shimwire.Secret(login), nil
 }
 
 // slots are the launcher slots of an actor of kind: the controller's alone, or every issue role.

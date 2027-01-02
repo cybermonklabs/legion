@@ -1165,6 +1165,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.logf("launcher: refuse the start of generation %d of role %s: %v", command.Generation, m.role, err)
 		return refuse(err)
 	}
+	if err := m.checkSessionLogin(command); err != nil {
+		err = fmt.Errorf("%w; the launcher wrote no file of generation %d and started no process", err, command.Generation)
+		m.logf("launcher: refuse the start of generation %d of role %s: %v", command.Generation, m.role, err)
+		return refuse(err)
+	}
 	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
 	if err != nil {
 		return refuse(err)
@@ -1188,6 +1193,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		env = mergeEnv(shimwire.WithoutEnv(env, "TMUX", "TMUX_PANE"), []string{"TMUX_TMPDIR=" + m.private})
 	}
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
+	if clientURL == "" && command.SessionDSN != "" {
+		clientURL = string(command.SessionDSN)
+	}
 	var keeper *claudeKeeper
 	var login *AgentLogin
 	abandon := func(cause error) shimwire.LauncherStartResult {
@@ -1329,6 +1337,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			_ = process.status.Close()
 			_ = process.write.Close()
 		}
+		if process.login != nil {
+			_ = process.login.Close()
+		}
 		return abandon(refusal)
 	}
 	if err := process.start(); err != nil {
@@ -1464,13 +1475,20 @@ func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 }
 
 func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProcess, error) {
+	if err := m.checkSessionLogin(start); err != nil {
+		return nil, err
+	}
 	if m.namespaced {
-		stdout, stderr := m.log.writers(m.role)
-		process, err := newRoleProcess(RoleInitConfig{
+		cfg := RoleInitConfig{
 			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
 			launch:  m.cfg.roleInitLaunch,
 			MicroVM: m.cfg.MicroVM,
-		}, env, stdout, stderr)
+		}
+		if start.SessionDSN != "" {
+			cfg.DSNFile, cfg.login = shimwire.EnvValue(start.Env, ompsessions.DSNFileVariable), start.SessionDSN
+		}
+		stdout, stderr := m.log.writers(m.role)
+		process, err := newRoleProcess(cfg, env, stdout, stderr)
 		if err != nil {
 			return nil, err
 		}
@@ -1483,6 +1501,16 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 	cmd.Stdout, cmd.Stderr = m.cfg.Stdout, m.cfg.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return &roleProcess{cmd: cmd}, nil
+}
+
+func (m *manager) checkSessionLogin(start shimwire.LauncherStart) error {
+	switch {
+	case start.SessionDSN == "":
+		return nil
+	case !m.namespaced:
+		return errors.New("the session store's login goes only into the role's own memory filesystem, which role-init mounts, and this launcher starts the role without role-init")
+	}
+	return m.cfg.cover().checkLoginFile("launcher", shimwire.EnvValue(start.Env, ompsessions.DSNFileVariable))
 }
 
 const reapOrphansFlag = "--" + shimwire.ReapOrphansFlag

@@ -630,6 +630,37 @@ func TestALauncherStartNamingACredentialNamesAHostsFileUnderTheRolesGhDirectory(
 	}
 }
 
+// INFRA-9495 R3: a launcher_start carries the session store's login on the wire, refuses one that
+// is not one line of at most MaxSessionDSN bytes without naming it, and fmt shows it as [redacted].
+func TestALauncherStartCarriesTheSessionLoginAsOneRedactedLine(t *testing.T) {
+	const login = "postgres://legion_actor:frame-password@sessions.legion.example:6432/legion_sessions"
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}, SessionDSN: login}
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start with a login of one line was refused: %v", err)
+	}
+	line, err := json.Marshal(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got LauncherStart
+	if err := json.Unmarshal(line, &got); err != nil || string(got.SessionDSN) != login {
+		t.Errorf("the start's JSON carries the login %t (%v); want it on the wire", string(got.SessionDSN) == login, err)
+	}
+	for _, bad := range []Secret{login + "\nsecond", login + "\r", login + "\x00", Secret(login + strings.Repeat("a", MaxSessionDSN))} {
+		start.SessionDSN = bad
+		err := start.Validate()
+		if !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "sessionDsn") {
+			t.Errorf("a start with a login of %d bytes validated as %v, want ErrMalformedFrame naming sessionDsn", len(bad), err)
+		}
+		if err != nil && strings.Contains(err.Error(), "frame-password") {
+			t.Errorf("the refusal holds the login: %v", err)
+		}
+	}
+	if printed := fmt.Sprintf("%v %+v %#v %s %q", start, start, start, start.SessionDSN, start.SessionDSN); strings.Contains(printed, "frame-password") || !strings.Contains(printed, "[redacted]") {
+		t.Errorf("fmt prints the start as %s; want its login only as [redacted]", printed)
+	}
+}
+
 func TestHello2RoundTripsWithAndWithoutAnIdentity(t *testing.T) {
 	identity := &AgentSecretsHello{Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: "eyJhbGciOiJSUzI1NiJ9.e30.sig"}
 	for name, frame := range map[string]Hello2{

@@ -34,6 +34,7 @@ const (
 	defaultModelGatewayHost = "model-gateway.internal.theorem.dev"
 	defaultGitHubHost       = "github.com"
 	actorTLSPort            = 443
+	actorFixedRoot          = "/var/run/legion"
 )
 
 // Actors is the `runtime: actors:` block. APIAddress is the HTTPS origin `https://<host>[:port]`
@@ -41,10 +42,16 @@ const (
 // the origin names no port; APIAudience, the audience of the Google ID token the daemon presents to
 // that API, is APIAddress where the block names none. IssueTemplate and ControllerTemplate name the
 // actor templates CI wrote. WorkerStreamHost is the DNS name of the project's worker stream, which
-// the egress gateway passes through. WorkerStreamCAFile and SessionDSNFile are paths inside an
-// actor, which its template provides: the CA bundle each role's worker shim trusts for the worker
-// stream, and the file of the session store's DSN, the actor database login. TokenRoutes are the
-// HTTPS origins of the actor-token routes, one for each audience, which the gateway inspects, and
+// the egress gateway passes through. WorkerStreamCAFile is a path inside an actor, which its
+// template provides: the CA bundle each role's worker shim trusts for the worker stream.
+// SessionDSNFile is where each role reads the session store's login, the actor database login's
+// `postgres://` URL: the actor's launcher has role-init write it there, mode 0400, at each start, in
+// a memory filesystem of the role's own over the file's directory, which the actor's image makes
+// (the worker image makes /var/run/legion/session-store). The file is owned by the role's user: the
+// launcher's uid, which every role of the actor maps its own user to. DaemonDSNFile is the file in
+// the daemon's own pod that holds that login for the project's own session database: the daemon
+// reads it at each role start and sends it with the start. TokenRoutes are the HTTPS origins of the
+// actor-token routes, one for each audience, which the gateway inspects, and
 // Egress names the other hosts an actor reaches. Env is the operator's plain variables that every
 // role of an actor is told, the model route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env
 // is a pod's.
@@ -56,6 +63,7 @@ type Actors struct {
 	WorkerStreamHost   string
 	WorkerStreamCAFile string
 	SessionDSNFile     string
+	DaemonDSNFile      string
 	ActorTokenIssuers  []ActorTokenIssuer
 	TokenRoutes        ActorTokenRoutes
 	Egress             ActorEgress
@@ -188,19 +196,27 @@ func readActors(value *yaml.Node) (*Actors, error) {
 		return nil, fmt.Errorf("%s is %q, which is not a DNS name in lowercase with no scheme, port or path: the launcher's audience is https:// and this name", key, block.WorkerStreamHost)
 	}
 	for _, file := range []struct {
-		name, why string
-		target    *string
+		name, why, place string
+		target           *string
 	}{
-		{"worker_stream_ca_file", "each role's worker shim trusts only this bundle for the worker stream", &block.WorkerStreamCAFile},
-		{"session_dsn_file", "each Oh My Pi and Claude Code start keeps its session in the session store this file names", &block.SessionDSNFile},
+		{"worker_stream_ca_file", ": it is a path inside the actor, which its template provides, and each role's worker shim trusts only this bundle for the worker stream",
+			"inside the actor", &block.WorkerStreamCAFile},
+		{"session_dsn_file", ": it is the path inside the actor where the launcher writes the session store's login at each start, and each Oh My Pi and Claude Code start keeps its session in the session store it names",
+			"inside the actor", &block.SessionDSNFile},
+		{"daemon_session_dsn_file", ": it is the file in the daemon's own pod that holds the actor database login for the project's own session database, which the daemon reads at each role start and sends with it",
+			"in the daemon's pod", &block.DaemonDSNFile},
 	} {
 		key := actorsKey + "." + file.name
-		if *file.target, err = requiredString(fields[file.name], key, ": it is a path inside the actor, which its template provides, and "+file.why); err != nil {
+		if *file.target, err = requiredString(fields[file.name], key, file.why); err != nil {
 			return nil, err
 		}
 		if !filepath.IsAbs(*file.target) || filepath.Clean(*file.target) != *file.target {
-			return nil, fmt.Errorf("%s is %q, which is not a clean absolute path inside the actor", key, *file.target)
+			return nil, fmt.Errorf("%s is %q, which is not a clean absolute path %s", key, *file.target, file.place)
 		}
+	}
+	if dir := filepath.Dir(block.SessionDSNFile); filepath.Dir(dir) != actorFixedRoot {
+		return nil, fmt.Errorf("%s.session_dsn_file is %q, which is not a file in a directory of its own directly under %s: role-init mounts a memory filesystem of the role's own over that directory",
+			actorsKey, block.SessionDSNFile, actorFixedRoot)
 	}
 	if block.Env, err = readOperatorEnv(fields["env"], actorsKey+".env",
 		"an actor's roles sign in with its actor token, and the block's env carries no credential"); err != nil {
