@@ -255,6 +255,7 @@ Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-comp
 The listeners default to production's sizes (`--listener-cpu`, `--listener-memory`, `--dispatch-listener-cpu`, `--dispatch-listener-memory`): `dispatch-listener` requests and limits 500m CPU and 1Gi memory.
 The runner takes 8 CPU and 16 Gi, or `up --runner-cpu`, `--runner-memory` and `--runner-compute-class`: a neighbour load at ten times receives some 80 GB a minute, more than a shared node gives one pod with room to spare.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
+Postgres's own log has a claim of its own that goes with the pod, 64Gi or `--pg-log-volume`: a window at ten times writes about 100 MB of log a minute.
 `--nats-image` sets the hub's NATS image, and `--nats-volume` each hub claim; a persistent disk's speed grows with its size (`cluster.sh -h`, "The hub's data volumes").
 With `up --database cloudsql`, the run's database is one outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and the login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy.

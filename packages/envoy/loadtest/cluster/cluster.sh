@@ -9,6 +9,7 @@
 #
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi | --source-size-gib G --claim-multiple M]
+#                 [--pg-log-volume 64Gi]
 #                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|none]
 #                 [--runner-cpu 8] [--runner-memory 16Gi] [--runner-compute-class none]
 #                 [--listener-image REF] [--nats-image REF] [--nats-volume 31Gi]
@@ -35,7 +36,7 @@
 #       -person flag (below), a loadgen that does not build or whose oidc-mint -h lists no
 #       -sub <subject>=<file>, a prebuilt one's too (Dispatch's identity at the copy's listener,
 #       and Prebuilt binaries, below), a
-#       --pg-volume that is not a whole number of Gi, a --nats-volume that is not one or is below
+#       --pg-volume or --pg-log-volume that is not a whole number of Gi, a --nats-volume that is not one or is below
 #       20Gi (The hub's data volumes, below), a --nats-image with no sha256 digest,
 #       a --pg-cpu, --pg-memory or --pg-compute-class, or one of the runner's, that is no CPU count, Gi
 #       or ComputeClass name, a --dispatch-cpu, --listener-cpu or --dispatch-listener-cpu that is not
@@ -43,8 +44,8 @@
 #       --dispatch-listener-memory that is not a whole number of Gi from 1 to 96, and a session id
 #       that is no Kubernetes label value (The session label, below).
 #       Last before it takes the lock, it reads the namespace's claims and ResourceQuotas: the
-#       run's claims not in the namespace yet (data-postgres-0, the Postgres claim; the hub's
-#       nats-js-nats-0 to -2), whose sum is above the room
+#       run's claims not in the namespace yet (data-postgres-0, the Postgres claim;
+#       postgres-0-private-log, its log's; the hub's nats-js-nats-0 to -2), whose sum is above the room
 #       (hard less used) of a quota that sets requests.storage or
 #       <storage class>.storageclass.storage.k8s.io/requests.storage, are refused, naming each
 #       claim, its size and that quota's hard, used and free; a claim already in the namespace is
@@ -76,6 +77,10 @@
 #       at multiple M with 30% free: ceil(G × M / 0.7) Gi, G the source's size on disk in GiB
 #       (production's dispatch database, 642.6 GiB on 2026-12-18, until a restored dump's size is
 #       known); state.json keeps M, and copy refuses a chosen multiple above it.
+#       Postgres's own log has a claim of its own, --pg-log-volume (default 64Gi), made and deleted
+#       with the pod: a window at ten times production's load writes about 100 MB of it a minute,
+#       most of it statement texts beside log_temp_files' lines, and nothing empties it while the
+#       pod runs.
 #       As in production, dispatch-listener serves Dispatch alone and runs Dispatch's own image
 #       (--dispatch-image, or --dispatch-commit's), through every redeploy, rollout and rollback;
 #       listener serves sessions, webhooks and the generator, and runs --listener-image.
@@ -85,9 +90,9 @@
 #       the pprof sidecar and the reloader on each of the three NATS pods. The 10 pods count
 #       Postgres, Dispatch, the two listeners, the issuer, three NATS pods, nats-box and the runner.
 #       up creates 13 Services, stub-chat, stub-broker, stub-identity and storage among them.
-#       replay-mix adds dispatch-pods, stub-legion and stub-embed. The 4 claims request
-#       193Gi on --storage-class by default: three NATS claims at 31Gi each (--nats-volume), one
-#       run's writes, and Postgres at 100Gi.
+#       replay-mix adds dispatch-pods, stub-legion and stub-embed. The 5 claims request
+#       257Gi on --storage-class by default: three NATS claims at 31Gi each (--nats-volume), one
+#       run's writes, Postgres at 100Gi and its own log at 64Gi.
 #       Changing the Postgres claim changes only the Postgres claim. db-size 4 15Gi resizes the
 #       Postgres requests to 4 CPUs and 15Gi without changing its claim or its ComputeClass.
 #       The layout: --layout all (the default) is the one Deployment dispatch of every role, as
@@ -2912,6 +2917,7 @@ PG_DATA_MOUNT=/var/lib/postgresql/copy
 PRODUCTION_MAX_CONNECTIONS=2000
 PG_POD_PSQL=(env "PGOPTIONS=-c statement_timeout=0" psql -X -U dispatch)
 PG_VOLUME_DEFAULT=100Gi
+PG_LOG_VOLUME_DEFAULT=64Gi
 PG_CPU_DEFAULT=32
 PG_MEMORY_DEFAULT=208Gi
 PG_COMPUTE_CLASS_DEFAULT=dispatch-scratch-db
@@ -3629,7 +3635,7 @@ production_file() {
 declare -A PLACEHOLDER_KIND=(
   [NAMESPACE]=namespace [RUN_ID]=run [STORAGE_CLASS]=storage_class [OIDC_ISSUER]=issuer
   [ENVOY_IMAGE]=image [LOADGEN_IMAGE]=image [LOG_RUN]=log_run [LISTENER_IMAGE]=image [PG_IMAGE]=image [PG_EXTENSIONS_IMAGE]=image [SOCAT_IMAGE]=image [RUNNER_IMAGE]=image [NATS_IMAGE]=image
-  [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume [PG_DATA_SNAPSHOT]=pod [NATS_CLAIM]=volume
+  [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume [PG_LOG_VOLUME]=volume [PG_DATA_SNAPSHOT]=pod [NATS_CLAIM]=volume
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [PUSH_VAPID_KEY]=vapid_key [ACCOUNT_JWT]=jwt
@@ -3819,7 +3825,7 @@ manifest_values() {
     ($listener_sizes + . | "LISTENER_CPU=\(.listener_cpu)", "LISTENER_MEMORY=\(.listener_memory)",
       "DISPATCH_LISTENER_CPU=\(.dispatch_listener_cpu)", "DISPATCH_LISTENER_MEMORY=\(.dispatch_listener_memory)"),
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
-    "PG_VOLUME=\(.postgres.volume)", "PG_DATA_SNAPSHOT=\(.from_snapshot // "")", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
+    "PG_VOLUME=\(.postgres.volume)", "PG_LOG_VOLUME=\(.postgres.log_volume // $pg_log_volume)", "PG_DATA_SNAPSHOT=\(.from_snapshot // "")", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
     "RUNNER_CPU=\(.runner.cpu // $runner_cpu)", "RUNNER_MEMORY=\(.runner.memory // $runner_memory)", "RUNNER_COMPUTE_CLASS=\(.runner.compute_class // "")",
     "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi", "RUNNER_DEADLINE=\(.runner_deadline_seconds // $runner_deadline)",
     "PG_MAX_CONNECTIONS=\(.postgres.settings.max_connections)",
@@ -3864,7 +3870,7 @@ manifest_values() {
     (if .stub_embed != null then "STUB_EMBED_KEY=\(.secrets.stub_embed_key)" else empty end),
     (if .stub_embed_ip != null then "STUB_EMBED_HOST=\(.stub_embed_host)", "STUB_EMBED_ALIAS=\(.stub_embed_host | sub(":[0-9]+$"; ""))",
        "STUB_EMBED_DEPLOYMENT=\(.stub_embed_deployment)", "STUB_EMBED_IP=\(.stub_embed_ip)" else empty end)' \
-    --arg billing_key "$billing_key" --arg pg_extensions "$PG_EXTENSIONS_IMAGE" --argjson listener_sizes "$LISTENER_SIZES_DEFAULT" --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
+    --arg billing_key "$billing_key" --arg pg_extensions "$PG_EXTENSIONS_IMAGE" --arg pg_log_volume "$PG_LOG_VOLUME_DEFAULT" --argjson listener_sizes "$LISTENER_SIZES_DEFAULT" --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
     --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI" --arg p "$P" \
     --arg runner_deadline "$RUNNER_DEADLINE_SECONDS" --arg runner_cpu "$RUNNER_CPU_DEFAULT" --arg runner_memory "$RUNNER_MEMORY_DEFAULT"
 }
@@ -5130,7 +5136,7 @@ bus_remove() {
 }
 
 hub_claims_wait() {
-  local pg_gi=$1 cmd=${2:-up} deadline=$(($(now) + HUB_CLAIM_WAIT_SECONDS)) have pod missing
+  local pg_gi=$1 pg_log_gi=$2 cmd=${3:-up} deadline=$(($(now) + HUB_CLAIM_WAIT_SECONDS)) have pod missing
   while :; do
     have=$(kube_read get pvc -l "$RUN_LABEL=$RUN" -o name) || have=""
     missing=""
@@ -5142,8 +5148,8 @@ hub_claims_wait() {
     sleep "$HUB_CLAIM_POLL_SECONDS"
   done
   local hub_gi=$((${#HUB_PODS[@]} * HUB_CLAIM_GI)) pg_words=""
-  ((pg_gi == 0)) || pg_words="the Postgres claim of ${pg_gi}Gi and "
-  die "$cmd: the hub's claims $missing (${HUB_CLAIM_GI}Gi each) did not exist within $HUB_CLAIM_WAIT_SECONDS s of its apply; the run's claims sum to $((pg_gi + hub_gi))Gi (${pg_words}the hub's ${#HUB_PODS[@]} × ${HUB_CLAIM_GI}Gi), and a namespace quota (requests.storage) that other claims have taken since $cmd read it is the likely cause${HUB_CLAIM_WHY}"
+  ((pg_gi == 0)) || pg_words="the Postgres claim of ${pg_gi}Gi, its log's of ${pg_log_gi}Gi and "
+  die "$cmd: the hub's claims $missing (${HUB_CLAIM_GI}Gi each) did not exist within $HUB_CLAIM_WAIT_SECONDS s of its apply; the run's claims sum to $((pg_gi + pg_log_gi + hub_gi))Gi (${pg_words}the hub's ${#HUB_PODS[@]} × ${HUB_CLAIM_GI}Gi), and a namespace quota (requests.storage) that other claims have taken since $cmd read it is the likely cause${HUB_CLAIM_WHY}"
 }
 
 nats_box() {
@@ -9024,7 +9030,7 @@ resize_postgres() {
   local cpu=$1 gi=$2 tier got want
   tier=$(pg_tier "$cpu" "$gi")
   # shellcheck disable=SC2016 # $tier is jq's variable
-  state_set '.postgres = $tier + {volume: .postgres.volume, compute_class: .postgres.compute_class, claim_multiple: .postgres.claim_multiple}' --argjson tier "$tier"
+  state_set '.postgres = $tier + {volume: .postgres.volume, log_volume: .postgres.log_volume, compute_class: .postgres.compute_class, claim_multiple: .postgres.claim_multiple}' --argjson tier "$tier"
   stop_copy
   apply_manifest postgres.yaml
   kube_for $((POD_WAIT_SECONDS + 60)) rollout status "statefulset/${P}postgres" --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
@@ -9627,7 +9633,7 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout dispatch-replicas api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline unindexed-documents file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume pg-log-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline unindexed-documents file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers production-tables stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup"
@@ -9729,7 +9735,7 @@ cloudsql_opts() {
 up_run() {
   local sc=${OPT[storage-class]:-} commit=${OPT[dispatch-commit]:-} major=${OPT[pg-major]:-}
   local so_source=${OPT[stored-order-source]:-} so_checker=${OPT[stored-order-checker-commit]:-} bt_commit=${OPT[browsertype-commit]:-}
-  local pg_volume=${OPT[pg-volume]:-$PG_VOLUME_DEFAULT} dispatch_memory=${OPT[dispatch-memory]:-$DISPATCH_MEMORY_DEFAULT}
+  local pg_volume=${OPT[pg-volume]:-$PG_VOLUME_DEFAULT} pg_log_volume=${OPT[pg-log-volume]:-$PG_LOG_VOLUME_DEFAULT} dispatch_memory=${OPT[dispatch-memory]:-$DISPATCH_MEMORY_DEFAULT}
   local pg_cpu=${OPT[pg-cpu]:-$PG_CPU_DEFAULT} pg_memory=${OPT[pg-memory]:-$PG_MEMORY_DEFAULT}
   local pg_class=${OPT[pg-compute-class]:-$PG_COMPUTE_CLASS_DEFAULT}
   [ "$pg_class" != none ] || pg_class=""
@@ -9761,6 +9767,8 @@ up_run() {
     pg_volume=$(snapshot_volume "${OPT[from-snapshot]}") || exit 1
     valid volume "$pg_volume" || die "up: the size '$pg_volume' of VolumeSnapshot ${OPT[from-snapshot]} is not a whole number of Gi"
   fi
+  valid volume "$pg_log_volume" ||
+    die "up: --pg-log-volume '$pg_log_volume' is not a whole number of Gi (default $PG_LOG_VOLUME_DEFAULT): the claim that holds Postgres's own log while its pod runs"
   nats_image_check up
   hub_claim_given up "$HUB_CLAIM_FLOOR_GI" "the hub's own state, its KV buckets and its Raft logs take that much before a run's writes"
   valid cpu "$pg_cpu" || die "up: --pg-cpu '$pg_cpu' is not a whole number of CPUs from 1 to 99 (default $PG_CPU_DEFAULT): the Postgres pod's tier"
@@ -9916,7 +9924,7 @@ up_run() {
 
   [ -z "${UP_CHECK_ONLY:-}" ] || return 0
   local claims=() hub_pod
-  [ "$DATABASE" = cloudsql ] || claims+=("${P}data-${P}postgres-0 ${pg_volume%Gi}")
+  [ "$DATABASE" = cloudsql ] || claims+=("${P}data-${P}postgres-0 ${pg_volume%Gi}" "${P}postgres-0-private-log ${pg_log_volume%Gi}")
   for hub_pod in "${HUB_PODS[@]}"; do claims+=("${P}nats-js-$P$hub_pod $HUB_CLAIM_GI"); done
   claims_fit up "$sc" "$HUB_CLAIM_WHY" "${claims[@]}"
 
@@ -9937,8 +9945,8 @@ up_run() {
   local oidc_issuer=http://${P}oidc-issuer.$NS.svc:8080
   local tier
   tier=$(pg_tier "$pg_cpu" "${pg_memory%Gi}")
-  tier=$(jq -c --arg v "$pg_volume" --arg c "$pg_class" --arg m "${UP_CLAIM_MULTIPLE:-}" \
-    '. + {volume: $v, compute_class: (if $c == "" then null else $c end), claim_multiple: (if $m == "" then null else ($m | tonumber) end)}' <<<"$tier")
+  tier=$(jq -c --arg v "$pg_volume" --arg lv "$pg_log_volume" --arg c "$pg_class" --arg m "${UP_CLAIM_MULTIPLE:-}" \
+    '. + {volume: $v, log_volume: $lv, compute_class: (if $c == "" then null else $c end), claim_multiple: (if $m == "" then null else ($m | tonumber) end)}' <<<"$tier")
   (umask 077 && jq -n --arg ns "$NS" --arg run "$RUN" --arg sc "$sc" --arg commit "$commit" --arg major "$major" \
     --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
@@ -10045,7 +10053,7 @@ up_run() {
   file_store_place
   apply_dispatch
   apply_runner
-  if [ "$DATABASE" = cloudsql ]; then hub_claims_wait 0; else hub_claims_wait "${pg_volume%Gi}"; fi
+  if [ "$DATABASE" = cloudsql ]; then hub_claims_wait 0 0; else hub_claims_wait "${pg_volume%Gi}" "${pg_log_volume%Gi}"; fi
   [ "$DATABASE" = cloudsql ] || kube_for $((POD_WAIT_SECONDS + 60)) rollout status "statefulset/${P}postgres" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "Postgres was not ready within $((POD_WAIT_SECONDS / 60)) min"
   bus_ready
   kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/${P}nats-box" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "nats-box was not ready within $((POD_WAIT_SECONDS / 60)) min"
@@ -12955,7 +12963,7 @@ end_run_ids() {
   done
   for name in runner restore migrate-probe; do names+=("job/$1-$name"); done
   for name in dispatch dispatch-rank; do names+=("job/migrate-$1-$name"); done
-  names+=("statefulset/$1-postgres" "persistentvolumeclaim/$1-data-$1-postgres-0" "statefulset/$1-nats" "persistentvolumeclaim/$1-nats-js-$1-nats-0"
+  names+=("statefulset/$1-postgres" "persistentvolumeclaim/$1-data-$1-postgres-0" "persistentvolumeclaim/$1-postgres-0-private-log" "statefulset/$1-nats" "persistentvolumeclaim/$1-nats-js-$1-nats-0"
     "persistentvolumeclaim/$1-nats-js-$1-nats-1" "persistentvolumeclaim/$1-nats-js-$1-nats-2")
   got=$(kube get "${names[@]}" --ignore-not-found -o json) || return 1
   jq -rs --arg l "$RUN_LABEL" '[.[] | if .kind == "List" then .items[] else . end | .metadata.labels[$l] // empty] | unique | .[]' <<<"$got"
@@ -13060,7 +13068,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds migrate-deadline chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume pg-log-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds migrate-deadline chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-} why
   case ${OPT[profile]:-} in

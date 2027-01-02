@@ -6649,7 +6649,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest" "NATS_IMAGE=registry.example.com/hub/nats@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | del(.max_wal_size) | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
-  values+=(PG_VOLUME=100Gi PG_DATA_SNAPSHOT= NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi RUNNER_COMPUTE_CLASS= LISTENER_CPU=2 LISTENER_MEMORY=3Gi DISPATCH_LISTENER_CPU=500m DISPATCH_LISTENER_MEMORY=1Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
+  values+=(PG_VOLUME=100Gi PG_LOG_VOLUME=64Gi PG_DATA_SNAPSHOT= NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi RUNNER_COMPUTE_CLASS= LISTENER_CPU=2 LISTENER_MEMORY=3Gi DISPATCH_LISTENER_CPU=500m DISPATCH_LISTENER_MEMORY=1Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "PUSH_VAPID_KEY=$(printf 'v%.0s' {1..43})"
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 FILE_STORE_IP=10.96.0.78 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
@@ -14313,6 +14313,7 @@ mkdir -p "$dir/home" "$dir/private-log" "$dir/bin"
   printf '#!/bin/bash\necho $$ >"$NATIVE_DIR/pid"\necho "%s out"\necho "%s err" >&2\n[ "$1" = migrate ] || exit 9\neval "$NATIVE_COMMAND"\n' "$mark" "$mark" >"$dir/bin/envoy-dispatch"
   printf '#!/bin/bash\necho "%s out $*"\necho "%s err" >&2\ntrap "echo INT >\\"$NATIVE_DIR/signal\\"; exit 0" INT\ntrap "echo TERM >\\"$NATIVE_DIR/signal\\"; exit 0" TERM\n: >"$NATIVE_DIR/ready"\neval "$NATIVE_COMMAND"\n' "$mark" "$mark" >"$dir/bin/docker-entrypoint.sh"
   printf '#!/bin/bash\necho "Database cluster state:               $NATIVE_STATE"\n' >"$dir/bin/pg_controldata"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>"$NATIVE_DIR/chowns"\n' >"$dir/bin/chown"
 }
 chmod +x "$dir"/bin/*
 export NATIVE_DIR=$dir NATIVE_COMMAND NATIVE_STATE PGDATA=$dir/data
@@ -14431,8 +14432,12 @@ pg_doc=$(doc_of StatefulSet postgres)
 for want in logging_collector=on log_destination=stderr log_directory=/private-log log_filename=postgres.log log_rotation_age=0 log_rotation_size=0; do
   grep -qxF "            - $want" <<<"$pg_doc" || fail "the Postgres container does not set $want"
 done
-[ "$(grep -A2 -x '        - name: private-log' <<<"$pg_doc")" = $'        - name: private-log\n          emptyDir:\n            sizeLimit: 1Gi' ] ||
-  fail "Postgres's private log is not on a pod volume of its own"
+PATH=$real_path python3 -c 'import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin)))' <<<"$pg_doc" |
+  jq -e --arg run "$run" '[.spec.template.spec.volumes[] | select(.name == "private-log")] | length == 1 and (.[0] | .emptyDir == null
+    and .ephemeral.volumeClaimTemplate.metadata.labels["dispatch-loadtest/run"] == $run
+    and .ephemeral.volumeClaimTemplate.spec == {accessModes: ["ReadWriteOnce"], storageClassName: "premium-rwo", resources: {requests: {storage: "64Gi"}}})' >/dev/null ||
+  fail "Postgres's private log is not on a claim of 64Gi that goes with its pod and carries the run's label: $(grep -A14 -x '        - name: private-log' <<<"$pg_doc")"
+chmod 755 "$dir/private-log"
 for signal in INT TERM; do
   NATIVE_COMMAND='while :; do sleep 0.1; done' NATIVE_STATE='shut down'
   rm -f -- "$dir/ready" "$dir/signal"
@@ -14446,6 +14451,8 @@ for signal in INT TERM; do
     fail "the Postgres container on $signal ended with $RC, gave its server '$(cat "$dir/signal" 2>/dev/null)' and said: $(cat "$dir/said")"
   ! grep -qF -- "$mark" "$dir/said" || fail "the Postgres container's log holds its entrypoint's text: $(cat "$dir/said")"
 done
+{ [ "$(sort -u "$dir/chowns")" = "postgres $dir/private-log" ] && [ "$(stat -c %a "$dir/private-log")" = 700 ]; } ||
+  fail "the Postgres container does not give its private volume, root's own when it is new, to Postgres's user alone: chown $(cat "$dir/chowns" 2>/dev/null), mode $(stat -c %a "$dir/private-log")"
 : >"$dir/private-log/startup.log"
 NATIVE_COMMAND='exit 3' NATIVE_STATE='in production' RC=0
 PATH=$dir/bin:$PATH sh -c "$postgres" postgres -c a=b >"$dir/said" 2>&1 || RC=$?
@@ -14456,7 +14463,7 @@ unset NATIVE_DIR NATIVE_COMMAND NATIVE_STATE PGDATA
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
 unset FAKE_MIGRATE
-pass "the Postgres container keeps its server's log and its entrypoint's output, an early failure's included, on a volume that is not the data claim, forwards INT and TERM, keeps the exit status and says whether the data directory shut down"
+pass "the Postgres container keeps its server's log and its entrypoint's output, an early failure's included, on a claim of its own that goes with the pod and only Postgres's user can read, forwards INT and TERM, keeps the exit status and says whether the data directory shut down"
 }
 
 part_copy_private_logs() {
@@ -15360,7 +15367,7 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-hub-claims FAKE_FAST_SLEEP=10 FAKE_HUB_PVCS=nats-0
 run_cluster_fake_clock up "${up_args[@]}" --dispatch-commit "$commit_ok"
 claims_run=$(jq -r .data.run "$fake/lock.json")
-{ ((RC == 1)) && grep -qF "up: the hub's claims nats-js-nats-1, nats-js-nats-2 (31Gi each) did not exist within 120 s of its apply; the run's claims sum to 193Gi (the Postgres claim of 100Gi and the hub's 3 × 31Gi), and a namespace quota (requests.storage) that other claims have taken since up read it is the likely cause" "$tmp/out"; } ||
+{ ((RC == 1)) && grep -qF "up: the hub's claims nats-js-nats-1, nats-js-nats-2 (31Gi each) did not exist within 120 s of its apply; the run's claims sum to 257Gi (the Postgres claim of 100Gi, its log's of 64Gi and the hub's 3 × 31Gi), and a namespace quota (requests.storage) that other claims have taken since up read it is the likely cause" "$tmp/out"; } ||
   fail "up with the claims of nats-1 and nats-2 missing did not die naming them, their size, the run's sum of claims and the quota (exit $RC): $(cat "$tmp/out")"
 ! grep -q ' rollout status ' "$fake/kubectl.log" || fail "up waited on a rollout with the hub's claims missing: $(grep ' rollout status ' "$fake/kubectl.log")"
 [ "$(grep -cF -- "-n $ns get pvc -l dispatch-loadtest/run=$claims_run -o name" "$fake/kubectl.log")" = 13 ] && [ "$(grep -cx 10 "$fake/sleep.log")" = 12 ] ||
@@ -15372,7 +15379,7 @@ unset FAKE_HUB_PVCS
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --nats-volume 1467Gi
 ((RC == 0)) || fail "up with every hub claim there exited $RC: $(cat "$tmp/out")"
 { [ "$(jq -r .hub_claim_gi "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json")" = 1467 ] && [ "$(grep -c '^ *storage: 1467Gi$' "$fake/applied.yaml")" = 1 ] &&
-  grep -qF 'nats-js-nats-0 1467Gi, nats-js-nats-1 1467Gi, nats-js-nats-2 1467Gi: 4501Gi' "$tmp/out"; } ||
+  grep -qF 'nats-js-nats-0 1467Gi, nats-js-nats-1 1467Gi, nats-js-nats-2 1467Gi: 4565Gi' "$tmp/out"; } ||
   fail "up --nats-volume 1467Gi did not size the hub's three claims, hold them to the quota and record the size: $(grep -n 'storage:' "$fake/applied.yaml"), $(grep -F "the run's claims" "$tmp/out")"
 { [ "$(grep -c ' get pvc -l ' "$fake/kubectl.log")" = 1 ] && ! grep -qx 10 "$fake/sleep.log" 2>/dev/null; } ||
   fail "up with every hub claim there did not read them once and go on: $(grep -c ' get pvc -l ' "$fake/kubectl.log") reads, sleeps $(tr '\n' ' ' <"$fake/sleep.log" 2>/dev/null)"
@@ -15392,17 +15399,17 @@ jq -n '{apiVersion: "v1", kind: "List", items: [
     used: {"requests.storage": "2265595248640", persistentvolumeclaims: "3"}}}]}' >"$quota"
 jq -n '{apiVersion: "v1", kind: "List", items: [{metadata: {name: "ssd"}, status: {
   hard: {"premium-rwo.storageclass.storage.k8s.io/requests.storage": "1Ti", "standard.storageclass.storage.k8s.io/requests.storage": "1Gi"},
-  used: {"premium-rwo.storageclass.storage.k8s.io/requests.storage": "832Gi"}}}]}' >"$class_quota"
-FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4830Gi
-{ ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 4830Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 4923Gi) do not fit quota dispatch-scratch's requests.storage: 7032Gi hard, 2110Gi used, 4922Gi free; nothing was created" "$tmp/out"; } ||
+  used: {"premium-rwo.storageclass.storage.k8s.io/requests.storage": "768Gi"}}}]}' >"$class_quota"
+FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4766Gi
+{ ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 4766Gi, postgres-0-private-log 64Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 4923Gi) do not fit quota dispatch-scratch's requests.storage: 7032Gi hard, 2110Gi used, 4922Gi free; nothing was created" "$tmp/out"; } ||
   fail "up took claims a Gi past the quota's room, or did not name each claim and the quota's hard, used and free (exit $RC): $(cat "$tmp/out")"
-FAKE_PVCS="other-copy" FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4830Gi
+FAKE_PVCS="other-copy" FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4766Gi
 { ((RC == 1)) && grep -qF "$ns holds now: other-copy 100Gi" "$tmp/out"; } || fail "up did not name the claims that take the quota's room (exit $RC): $(cat "$tmp/out")"
 FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 1000 --claim-multiple 7
-{ ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 10000Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 10093Gi) do not fit quota dispatch-scratch's" "$tmp/out"; } ||
+{ ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 10000Gi, postgres-0-private-log 64Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 10157Gi) do not fit quota dispatch-scratch's" "$tmp/out"; } ||
   fail "up took a claim of 10000Gi for a 1000 GiB source at multiple 7 beside a quota with 4922Gi free (exit $RC): $(cat "$tmp/out")"
 FAKE_QUOTA_JSON=$class_quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-{ ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 100Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 193Gi) do not fit quota ssd's premium-rwo.storageclass.storage.k8s.io/requests.storage: 1024Gi hard, 832Gi used, 192Gi free; nothing was created" "$tmp/out" &&
+{ ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 100Gi, postgres-0-private-log 64Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 257Gi) do not fit quota ssd's premium-rwo.storageclass.storage.k8s.io/requests.storage: 1024Gi hard, 768Gi used, 256Gi free; nothing was created" "$tmp/out" &&
   ! grep -qF standard.storageclass "$tmp/out"; } ||
   fail "up did not hold the run's claims to its storage class's quota alone (exit $RC): $(cat "$tmp/out")"
 FAKE_QUOTA_FORBIDDEN=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
@@ -15414,25 +15421,28 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 150Gi --source-size-gib 10 --claim-multiple 7
 { ((RC != 0)) && grep -q -- '--pg-volume and --source-size-gib/--claim-multiple both size the Postgres claim' "$tmp/out"; } ||
   fail "up accepted --pg-volume beside --source-size-gib and --claim-multiple: $(cat "$tmp/out")"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-log-volume 64GB
+{ ((RC != 0)) && grep -qF "up: --pg-log-volume '64GB' is not a whole number of Gi (default 64Gi)" "$tmp/out"; } ||
+  fail "up accepted a --pg-log-volume of 64GB (exit $RC): $(cat "$tmp/out")"
 { no_create && [ ! -f "$fake/lock.json" ]; } || fail "up created something or took the lock before refusing the run's claims"
 pass "up refuses, before it creates anything, claims whose sum is above the room left by a quota on requests.storage or on its storage class's, naming each claim, its size and the quota's hard, used and free; a namespace whose quotas it cannot read; and either claim flag alone or beside --pg-volume"
 
-FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4829Gi
-{ ((RC == 0)) && grep -qF "up: the run's claims (data-postgres-0 4829Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 4922Gi) fit quota dispatch-scratch's requests.storage: 7032Gi hard, 2110Gi used, 4922Gi free" "$tmp/out" &&
-  grep -q '^ *storage: 4829Gi$' "$fake/applied.yaml"; } ||
+FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4765Gi
+{ ((RC == 0)) && grep -qF "up: the run's claims (data-postgres-0 4765Gi, postgres-0-private-log 64Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 4922Gi) fit quota dispatch-scratch's requests.storage: 7032Gi hard, 2110Gi used, 4922Gi free" "$tmp/out" &&
+  grep -q '^ *storage: 4765Gi$' "$fake/applied.yaml" && grep -q '^ *storage: 64Gi$' "$fake/applied.yaml"; } ||
   fail "up did not go on with claims whose sum is the quota's room (exit $RC): $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
 reset_fake
-FAKE_QUOTA_JSON=$quota FAKE_PVCS=data-postgres-0 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4830Gi
-{ ((RC == 0)) && grep -qF "up: the run's claims (nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 93Gi; already in $ns and so in used: data-postgres-0) fit quota dispatch-scratch's" "$tmp/out"; } ||
+FAKE_QUOTA_JSON=$quota FAKE_PVCS=data-postgres-0 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4830Gi --pg-log-volume 80Gi
+{ ((RC == 0)) && grep -q '^ *storage: 80Gi$' "$fake/applied.yaml" && grep -qF "up: the run's claims (postgres-0-private-log 80Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 173Gi; already in $ns and so in used: data-postgres-0) fit quota dispatch-scratch's" "$tmp/out"; } ||
   fail "up counted the Postgres claim already in the namespace against the quota again (exit $RC): $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
 reset_fake
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 { ((RC == 0)) && [ "$(grep -cF 'up: no ResourceQuota' "$tmp/out")" = 1 ] &&
-  grep -qF "up: no ResourceQuota of $ns sets requests.storage or premium-rwo.storageclass.storage.k8s.io/requests.storage, so the run's claims (data-postgres-0 100Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 193Gi) meet no storage limit" "$tmp/out"; } ||
+  grep -qF "up: no ResourceQuota of $ns sets requests.storage or premium-rwo.storageclass.storage.k8s.io/requests.storage, so the run's claims (data-postgres-0 100Gi, postgres-0-private-log 64Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 257Gi) meet no storage limit" "$tmp/out"; } ||
   fail "up in a namespace with no storage quota did not say so once and go on (exit $RC): $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
@@ -15445,7 +15455,7 @@ jq -n '{apiVersion: "v1", kind: "List", items: [{metadata: {name: "dispatch-scra
   status: {hard: {"requests.storage": "7032Gi"}, used: {"requests.storage": "0"}}}]}' >"$tmp/quota-tenfold.json"
 FAKE_QUOTA_JSON=$tmp/quota-tenfold.json run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
   --private-projects none --public-projects "$public_projects" "${fake_args[@]}" "${big_args[@]}"
-{ ((RC != 0)) && grep -qF "up: the run's claims (data-postgres-0 6426Gi, nats-js-nats-0 214Gi, nats-js-nats-1 214Gi, nats-js-nats-2 214Gi: 7068Gi) do not fit quota dispatch-scratch's requests.storage: 7032Gi hard, 0Gi used, 7032Gi free; nothing was created; its window of 30 + 50400 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 364140 B/s × (10 × (30 + 50400) + 0 × 0) = 183635802000 B (171.0 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 214Gi" "$tmp/out"; } ||
+{ ((RC != 0)) && grep -qF "up: the run's claims (data-postgres-0 6426Gi, postgres-0-private-log 64Gi, nats-js-nats-0 214Gi, nats-js-nats-1 214Gi, nats-js-nats-2 214Gi: 7132Gi) do not fit quota dispatch-scratch's requests.storage: 7032Gi hard, 0Gi used, 7032Gi free; nothing was created; its window of 30 + 50400 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 364140 B/s × (10 × (30 + 50400) + 0 × 0) = 183635802000 B (171.0 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 214Gi" "$tmp/out"; } ||
   fail "tenfold took hub claims for a 14 h window that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
 no_create || fail "tenfold created something before refusing hub claims the quota cannot hold"
 pass "tenfold refuses, before it creates anything, hub claims for its window that the quota cannot hold beside its Postgres claim"
