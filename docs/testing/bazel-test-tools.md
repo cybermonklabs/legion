@@ -16,6 +16,8 @@ A wrapped Go test's inner is an executable, not a second test.
 Run attributes belong to the public test; the inner also keeps the original user's `env`, its arguments, data, build constraints and visibility for source collectors.
 The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
 rules_go's generated test main unsets it before any test runs, so a test that must know Bazel runs it reads `TEST_SRCDIR`, as `testdb.RequireUnderBazel` does.
+A Go test that reads a file only Bazel builds, such as a bun bundle that its target names in `env` as `$(rlocationpath <label>)`, resolves it with `testcheckout.BazelBuilt` (`//packages/envoy/testcheckout`).
+Outside Bazel, where `TEST_SRCDIR` is unset, the test skips, and the reason names the variable and says to run the target with `--bazel` (`"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`); under Bazel it fails at once when the variable is unset, names a path outside the runfiles, or names a file that is missing.
 A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, not the parent's generated tool variables; it takes its other run attributes and tags from `of`.
 When `data` is omitted, a part takes the data of its base Go test.
 Explicit `data` replaces the base's data for a non-shared part or tagged test.
