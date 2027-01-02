@@ -231,14 +231,6 @@ func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *tes
 				return !viewer.Open && made.filters == `{}` && (viewer.Session != "" && (made.kind == "session" && made.caller == viewer.Session || made.acting == viewer.Session) ||
 					viewer.Session == "" && slices.Contains([]string{"user", "token", "broker-token"}, made.kind) && made.caller == viewer.Person)
 			}},
-		{name: "a full member does not read a search whose filter names a project that does not exist",
-			holds: func(hiddenPrivate bool, viewer model.Viewer, made search) bool {
-				return hiddenPrivate && viewer.Open && made.filters == inNope
-			}},
-		{name: "a full member does not read the search of an agent recorded after it",
-			holds: func(hiddenPrivate bool, viewer model.Viewer, made search) bool {
-				return hiddenPrivate && viewer.Open && made.caller == recordedLate
-			}},
 		{name: "a service-account token does not read, for a hit it opened, its own search without a project filter", only: ofAnOpenedHit,
 			holds: func(hiddenPrivate bool, _ model.Viewer, made search) bool {
 				return hiddenPrivate && made.kind == "service" && made.filters == `{}`

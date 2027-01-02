@@ -395,6 +395,10 @@ func TestRealTmuxTheLauncherOfAPaneHasTheOneDispatchLoginOfItsAgent(t *testing.T
 			t.Errorf("%s is %q for the launcher and %q for the agent, want %q for both: they must take one login", name, launcher[name], agent[name], want)
 		}
 	}
+	key := agent[shimwire.ProcessKeyFileVariable]
+	if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0o600 || filepath.Dir(key) != agent["CLAUDE_CONFIG_DIR"] {
+		t.Errorf("the agent's key is %q (%v, %v), want a file in its own directory %q that only its user reads", key, info, err, agent["CLAUDE_CONFIG_DIR"])
+	}
 	if err := l.rt.Stop(testwait.Context(t), loc); err != nil {
 		t.Fatal(err)
 	}
