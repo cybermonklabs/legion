@@ -1,9 +1,9 @@
 /** @stack real
  * Enter's answer time in a document of 4,392 blocks, in WebKit on an iPhone 13 and in Chromium on
  * a desktop: ten presses at the end of `Sample 3`, its third block, after the document has loaded,
- * each read from its keydown to the rendering step whose intersection reading first puts the new
- * paragraph in the viewport. Then a hit test at the paragraph's centre must find it, it must be
- * visible by `checkVisibility`, and it must hold the caret. The first press, the reader's first
+ * each read from its keydown to the first frame, after that frame's layout and before its paint,
+ * in which the new paragraph is in the viewport, a hit test at its centre finds it,
+ * `checkVisibility` calls it visible, and it holds the caret. The first press, the reader's first
  * Enter in the document, is held to the bound, and at most one of the ten may pass it, since a
  * busy host delays a single press at random. The first blocks of the document stand where its
  * first frame drew them, on the page, until it has loaded. In WebKit the style of one block put
@@ -27,7 +27,6 @@ import { firstPaintFaults, type TreeFrame, takeTreeFrames } from "./tree-still";
 declare global {
   interface Window {
     __enterAnswers?: number[];
-    __enterShown?: boolean[];
     __firstBlocksRead?: boolean;
   }
 }
@@ -103,9 +102,7 @@ async function watchEnter(paragraph: Locator): Promise<void> {
     const id = target.getAttribute("data-block-id");
     if (root === null || id === null) throw new Error("the paragraph is no block of the document");
     const answers: number[] = [];
-    const shown: boolean[] = [];
     window.__enterAnswers = answers;
-    window.__enterShown = shown;
     let pressedAt: number | undefined;
     let sentAt: number | undefined;
     root.addEventListener(
@@ -135,25 +132,30 @@ async function watchEnter(paragraph: Locator): Promise<void> {
       return (
         box.width > 0 &&
         box.height > 0 &&
+        box.bottom > 0 &&
+        box.top < window.innerHeight &&
         drawn.contains(hit) &&
         drawn.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
         selection?.isCollapsed === true &&
         drawn.contains(selection.anchorNode)
       );
     };
-    const drawing = new IntersectionObserver((entries) => {
+    let watched: Element | null = null;
+    const drawing = new ResizeObserver(() => {
       const startedAt = sentAt;
       const drawn = newParagraph();
-      if (startedAt === undefined || drawn === null) return;
-      let drawnAt: number | undefined;
-      for (const entry of entries) {
-        if (entry.target === drawn) drawnAt = entry.isIntersecting ? entry.time : undefined;
+      if (startedAt === undefined || drawn === null || drawn !== watched) return;
+      if (!isShown(drawn)) {
+        drawing.unobserve(drawn);
+        requestAnimationFrame(() => {
+          if (watched === drawn) drawing.observe(drawn);
+        });
+        return;
       }
-      if (drawnAt === undefined) return;
       drawing.disconnect();
+      watched = null;
       sentAt = undefined;
-      answers.push(drawnAt - startedAt);
-      shown.push(isShown(drawn));
+      answers.push(performance.now() - startedAt);
     });
     new MutationObserver(() => {
       if (pressedAt !== undefined) {
@@ -161,7 +163,10 @@ async function watchEnter(paragraph: Locator): Promise<void> {
         pressedAt = undefined;
       }
       const drawn = sentAt === undefined ? null : newParagraph();
-      if (drawn !== null) drawing.observe(drawn);
+      if (drawn === null || drawn === watched) return;
+      if (watched !== null) drawing.unobserve(watched);
+      watched = drawn;
+      drawing.observe(drawn);
     }).observe(root, {
       attributeFilter: ["data-block-id"],
       childList: true,
@@ -225,7 +230,7 @@ test(`Enter in a 4,392-block document, in WebKit on an iPhone 13 and in Chromium
     await page.keyboard.press("Enter");
     await expect
       .poll(() => page.evaluate(() => window.__enterAnswers?.length ?? 0), {
-        message: `press ${press} drew a new paragraph in the viewport after the split one`,
+        message: `press ${press} showed a new paragraph after the split one: in the viewport, found by a hit test at its centre, visible, and holding the caret`,
       })
       .toBe(press);
     await expect(blocks).toHaveCount(BLOCKS + 1);
@@ -233,18 +238,11 @@ test(`Enter in a 4,392-block document, in WebKit on an iPhone 13 and in Chromium
     await expect(blocks).toHaveCount(BLOCKS);
     await expect(paragraph).toHaveText("Sample 3");
   }
-  const { answers, shown } = await page.evaluate(() => ({
-    answers: window.__enterAnswers ?? [],
-    shown: window.__enterShown ?? [],
-  }));
+  const answers = await page.evaluate(() => window.__enterAnswers ?? []);
   await info.attach("Enter answers in ms", {
     body: JSON.stringify(answers),
     contentType: "application/json",
   });
-  expect(
-    shown,
-    "at each answer a hit test found the new paragraph at its centre, it was visible, and it held the caret"
-  ).toEqual(Array.from({ length: PRESSES }, () => true));
   const pressed = `${answers.map(Math.round).join(", ")} ms`;
   expect
     .soft(answers[0], `the first Enter showed its paragraph within ${ANSWER_MS} ms: ${pressed}`)
