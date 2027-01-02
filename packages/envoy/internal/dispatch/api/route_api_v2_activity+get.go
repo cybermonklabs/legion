@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 ISSUE_NOT_FOUND with the same words. " +
 			"state=open answers every open issue of the scope, each in the first group it fits, in this order: " +
 			"late (its due date passed), person (an open ask whose turn is a person's), blocked (a blocker that is " +
-			"not done, in a project the caller reads; a blocker in another project is no blocker of the row, and " +
+			"not done, in a project the caller reads; a blocker in a project the caller cannot read is no blocker of the row, and " +
 			"nothing in the answer names or counts it), moving (a record on the issue, on a pull request credited to " +
 			"it, or of an agent session that holds its claim or one of its roles within " +
 			fmt.Sprintf("%g hours", activity.MovingWithin.Hours()) + " of the cut, unless it is close), close (every " +
