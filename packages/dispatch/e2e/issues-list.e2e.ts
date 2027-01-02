@@ -407,3 +407,65 @@ test("the shortcut help from a focused Issues row pairs the move keys, and Shift
   expect((await control).status()).toBe(200);
   expect(patches).toEqual([{ rank: { after: keys[1] } }]);
 });
+
+// SLOW(>=2s): it holds one move's answer while the reader queues a second move, opens an issue and comes back.
+test("a move queued behind a held move is still sent after the reader opens an issue and comes back, or the page says it was not sent", async ({
+  page,
+}) => {
+  await createProject({ key: "AA", name: "Alpha" });
+  const [a, b, c, d] = await seedInOrder("AA", [
+    "Write the release notes",
+    "Rotate the signing keys",
+    "Prune the stale branches",
+    "Measure the cold start",
+  ]);
+  if (a === undefined || b === undefined || c === undefined || d === undefined) {
+    throw new Error("The seed is too short.");
+  }
+  const patches: { body: unknown; key: string }[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "PATCH" && path.startsWith("/api/v1/issues/")) {
+      patches.push({ body: request.postDataJSON(), key: path.slice("/api/v1/issues/".length) });
+    }
+  });
+  const shown = shownOn(page);
+  await page.goto("/issues");
+  await expect.poll(shown).toEqual([a, b, c, d]);
+  const held = await holdRequests(page, "PATCH", /\/api\/v1\/issues\//);
+  await rowsOf(page).nth(0).focus();
+  await page.keyboard.press("Shift+J");
+  await expect.poll(() => held.count()).toBe(1);
+  await expect.poll(shown).toEqual([b, a, c, d]);
+  await page.locator(`tr[data-issue-row="${c}"]`).focus();
+  await page.keyboard.press("Shift+J");
+  await expect.poll(shown, "the queued move is drawn").toEqual([b, a, d, c]);
+  expect(patches).toEqual([{ body: { rank: { after: b } }, key: a }]);
+
+  await page.locator(`tr[data-issue-row="${d}"] [data-issue-link]`).click();
+  await expect(page).toHaveURL(new RegExp(`/${d}(?:[?#].*)?$`));
+  await expect(page.getByText("Measure the cold start").first()).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/issues$/);
+  await expect(rowsOf(page)).toHaveCount(4);
+  await held.release();
+
+  const unsent = page.getByText(/\b1 (?:\w+ )?move was not sent\b/);
+  await expect
+    .poll(async () => patches.length > 1 || (await unsent.count()) > 0, {
+      message: "the second move is sent, or the page says one accepted move was not sent",
+      timeout: 15_000,
+    })
+    .toBe(true);
+  if (patches.length > 1) {
+    expect(patches).toEqual([
+      { body: { rank: { after: b } }, key: a },
+      { body: { rank: { after: d } }, key: c },
+    ]);
+    await expect.poll(boardOrder).toEqual([b, a, d, c]);
+  } else {
+    await expect(unsent).toBeVisible();
+    await expect.poll(boardOrder).toEqual([b, a, c, d]);
+  }
+  await expect.poll(shown).toEqual(await boardOrder());
+});

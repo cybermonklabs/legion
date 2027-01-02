@@ -723,6 +723,7 @@ function queriesReached(
       if (isSourceBindingQuery(query)) {
         continue;
       }
+      if (query.meta?.namedRefreshOnly === true) continue;
       reached.set(query, true);
     }
   } else {

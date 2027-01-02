@@ -18,7 +18,7 @@ import {
   lostConnectionReads,
   unknownEventTargets,
 } from "./event-refresh";
-import { issuesAcrossKey } from "./issue-query";
+import { issuesAcrossKey, issuesAcrossRowsKey } from "./issue-query";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import { issueReferenceCountsQuery, issueReferencesPageQuery } from "./reference-reads";
@@ -326,8 +326,8 @@ test.each([
   ["ask.resolved", { kind: "question" }],
 ] as const)("%s refreshes visible issue row details", (type, payload) => {
   const client = new QueryClient();
-  const visible = [...issuesAcrossKey, VIEWER, "open-rank"];
-  client.setQueryData(visible, { pages: [{ items: [{ key: "CORE-1" }] }] });
+  const visible = [...issuesAcrossRowsKey, "CORE-1", VIEWER];
+  client.setQueryData(visible, null);
   expect(
     refreshes(
       client,
@@ -347,10 +347,14 @@ test.each(["route", "title", "labels", "assignee", "parent", "claim"])(
       eventOf("issue.updated", { ...PAYLOAD_BASE, changed: [change] }),
       VIEWER
     );
-    client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-2" }] }] });
+    const changedRow = [...issuesAcrossRowsKey, "CORE-1", VIEWER];
+    const otherRow = [...issuesAcrossRowsKey, "CORE-2", VIEWER];
+    client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-1" }, { key: "CORE-2" }] }] });
+    client.setQueryData(changedRow, null);
+    client.setQueryData(otherRow, null);
     expect(refreshes(client, targets, queryKey)).toBe(false);
-    client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-1" }] }] });
-    expect(refreshes(client, targets, queryKey)).toBe(true);
+    expect(refreshes(client, targets, otherRow)).toBe(false);
+    expect(refreshes(client, targets, changedRow)).toBe(true);
     client.clear();
   }
 );

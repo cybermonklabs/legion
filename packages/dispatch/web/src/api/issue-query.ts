@@ -6,6 +6,7 @@ import { everyIssue } from "./issue-pages";
 export const issueQueryListKey = ["issues", "query"] as const;
 
 export const issuesAcrossKey = ["issues-across"] as const;
+export const issuesAcrossRowsKey = ["issues-across-row"] as const;
 
 export function documentIssueQuery({ projects, labels, statuses, priorities }: IssueListQuery) {
   const filters = {

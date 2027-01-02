@@ -14,7 +14,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { StrictMode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { issueSummary } from "../../__tests__/issue-picks";
@@ -22,11 +22,13 @@ import { layRowsOut } from "../../__tests__/laid-out-rows";
 import { answerRequests } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { issuesAcrossRowsKey } from "../../api/issue-query";
 import { userStateQuery, whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
+import { AgentRegistryPoller } from "../refs/agent-registry";
 import { IssuesAcrossPage } from "./IssuesAcrossPage";
 import { issuesAcrossListKey } from "./issues-across-model";
 
@@ -62,7 +64,8 @@ function issue(key: string): IssueSummary {
 
 function renderPage(
   items: IssueSummary[],
-  readPage: (offset: number) => Response | Promise<Response> = (offset) => pageOf(items, offset),
+  readPage: (offset: number, key: string | null) => Response | Promise<Response> = (offset) =>
+    pageOf(items, offset),
   strict = false
 ) {
   const reads: string[] = [];
@@ -70,7 +73,10 @@ function renderPage(
     http.get("/api/v2/issues", ({ request }) => {
       const params = new URL(request.url);
       reads.push(params.search);
-      return readPage(Number(params.searchParams.get("page_token") ?? 0));
+      return readPage(
+        Number(params.searchParams.get("page_token") ?? 0),
+        params.searchParams.get("key")
+      );
     })
   );
   const client = new QueryClient({
@@ -84,13 +90,26 @@ function renderPage(
     <MemoryRouter initialEntries={["/issues"]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <IssuesAcrossPage />
+          <AgentRegistryPoller />
+          <Routes>
+            <Route path="/issues" element={<IssuesAcrossPage />} />
+            <Route path="/issues/:key/*" element={<BackToIssues />} />
+          </Routes>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
   render(strict ? <StrictMode>{page}</StrictMode> : page);
   return { client, reads };
+}
+
+function BackToIssues() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => navigate(-1)}>
+      Back to Issues
+    </button>
+  );
 }
 
 const shownKeys = () =>
@@ -309,6 +328,42 @@ test("a drop below every row writes nothing", async () => {
   expect(shownKeys()).toEqual(["AA-1", "BB-1", "CC-1"]);
 });
 
+test("a drop over the sticky heading clears the target and writes nothing", async () => {
+  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+  const writes: unknown[] = [];
+  answerRequests(
+    http.patch("/api/v1/issues/CC-1", async ({ request }) => {
+      writes.push(await request.json());
+      return Response.json({});
+    })
+  );
+  const restoreLayout = layRowsOut("[data-issue-row]", 0);
+  const { client } = renderPage(items);
+  try {
+    const row = await screen.findByRole("row", { name: "CC-1 Work CC-1" });
+    const heading = screen.getByRole("columnheader", { name: "Key" });
+    Object.defineProperty(heading, "getBoundingClientRect", {
+      value: () => new DOMRect(0, 0, 88, 75),
+    });
+    await act(async () => fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 250 }));
+    try {
+      await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 235 }));
+      await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 90 }));
+      expect(screen.getByText("Over AA-1.")).toBeTruthy();
+      await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 50 }));
+      await nextFrame();
+      expect(screen.getByText("No issue at the drop point.")).toBeTruthy();
+    } finally {
+      await act(async () => fireEvent.mouseUp(document, { clientX: 10, clientY: 50 }));
+    }
+    expect(screen.getByText("CC-1 was not moved.")).toBeTruthy();
+    expect(client.isMutating()).toBe(0);
+    expect(writes).toEqual([]);
+  } finally {
+    restoreLayout();
+  }
+});
+
 test("two Shift+J presses while a write is pending send two successive drawn neighbours", async () => {
   const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
   const writes: unknown[] = [];
@@ -337,6 +392,134 @@ test("two Shift+J presses while a write is pending send two successive drawn nei
   } finally {
     await act(async () => first.resolve());
   }
+});
+
+test("an accepted queued move still sends after the reader opens an issue and comes back", async () => {
+  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+  const writes: unknown[] = [];
+  const first = Promise.withResolvers<void>();
+  answerRequests(
+    http.patch("/api/v1/issues/AA-1", async ({ request }) => {
+      writes.push(await request.json());
+      await first.promise;
+      return Response.json({});
+    })
+  );
+  renderPage(items);
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  focusIssue("AA-1");
+  const user = userEvent.setup();
+  try {
+    await user.keyboard("{Shift>}JJ{/Shift}");
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1" } }]));
+    await user.click(screen.getByRole("link", { name: "AA-1 Work AA-1" }));
+    await user.click(await screen.findByRole("button", { name: "Back to Issues" }));
+    await act(async () => first.resolve());
+    await waitFor(() =>
+      expect(writes).toEqual([{ rank: { after: "BB-1" } }, { rank: { after: "CC-1" } }])
+    );
+  } finally {
+    await act(async () => first.resolve());
+  }
+});
+
+test("renaming a loaded issue takes one key read with two pages loaded", async () => {
+  const first = issue("AA-1");
+  const items = [first, issue("AA-2"), issue("AA-3"), issue("AA-4")];
+  const { client, reads } = renderPage(items, (offset, key) =>
+    key === null
+      ? pageOf(items, offset, 2)
+      : pageOf(
+          items.filter((row) => row.key === key),
+          0
+        )
+  );
+  const untouched = await screen.findByRole("row", { name: "AA-4 Work AA-4" });
+  expect(reads).toHaveLength(2);
+  items[0] = { ...first, title: "Renamed", last_seq: 5 };
+  act(() =>
+    refreshQueries(
+      client,
+      eventRefreshTargets(
+        {
+          id: 1,
+          type: "issue.updated",
+          issue_key: "AA-1",
+          project: "AA",
+          payload: { changed: ["title"] },
+        } as DispatchEvent,
+        "alice"
+      )
+    )
+  );
+  await screen.findByRole("row", { name: "AA-1 Renamed" });
+  expect(reads.slice(2).map((read) => new URLSearchParams(read).get("key"))).toEqual(["AA-1"]);
+  expect(screen.getByRole("row", { name: "AA-4 Work AA-4" })).toBe(untouched);
+});
+
+test("an overlapping ranked read cannot erase a newer exact-key answer", async () => {
+  const first = issue("AA-1");
+  const renamed = { ...first, title: "Renamed", last_seq: 5 };
+  const exactReply = Promise.withResolvers<void>();
+  const fullReply = Promise.withResolvers<void>();
+  let holdList = false;
+  const { client, reads } = renderPage([first], async (offset, key) => {
+    if (key !== null) {
+      await exactReply.promise;
+      return pageOf([renamed], 0);
+    }
+    if (holdList) await fullReply.promise;
+    return pageOf([first], offset);
+  });
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  const rowKey = [...issuesAcrossRowsKey, first.key, "alice"];
+  const listKey = issuesAcrossListKey("alice");
+  try {
+    act(() => refreshQueries(client, [{ queryKey: rowKey }]));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    holdList = true;
+    act(() => refreshQueries(client, [{ queryKey: listKey }]));
+    await waitFor(() => expect(reads).toHaveLength(3));
+    await act(async () => {
+      exactReply.resolve();
+      await nextFrame();
+    });
+    await act(async () => fullReply.resolve());
+    await waitFor(() => {
+      expect(client.getQueryState(listKey)?.fetchStatus).toBe("idle");
+      expect(client.getQueryState(rowKey)?.fetchStatus).toBe("idle");
+    });
+    await screen.findByRole("row", { name: "AA-1 Renamed" });
+  } finally {
+    await act(async () => {
+      exactReply.resolve();
+      fullReply.resolve();
+    });
+  }
+});
+
+test("an idle ranked list with a session holder makes no polling requests", async () => {
+  let agentReads = 0;
+  answerRequests(
+    http.get("/api/v2/agents/states", () => {
+      agentReads += 1;
+      return Response.json({ items: [], total: 0, limit: 100, offset: 0 });
+    })
+  );
+  const row = issue("AA-1");
+  await onFakeClock(async () => {
+    const { reads } = renderPage([
+      {
+        ...row,
+        claim: { actor: { kind: "session", id: "0123456789abcdef" }, at: row.created_at },
+        claim_liveness: { holder_state: "live", last_seen: null, takeable_at: null },
+      },
+    ]);
+    await screen.findByTestId("issue-claim");
+    await tick(47_000);
+    expect(reads).toHaveLength(1);
+    expect(agentReads).toBe(0);
+  });
 });
 
 test("a rank event during a move preserves the pending order and reads after settlement", async () => {
@@ -471,6 +654,7 @@ test("an access change drops queued moves and keeps the in-flight refusal's reas
     act(() => refreshRank(client, "project.access_changed"));
     await waitFor(() => expect(shownKeys()).toEqual([]));
     expect(screen.queryByText(/3 open issues/)).toBeNull();
+    expect(await screen.findByRole("alert")).toHaveTextContent("1 later move was not sent.");
     await act(async () => reply.resolve());
     await waitFor(() => expect(client.isMutating()).toBe(0));
     expect(await screen.findByRole("alert")).toHaveTextContent("This issue can no longer be moved");
@@ -805,39 +989,56 @@ test("a terminal continuation with a mismatched total shows an error instead of 
   expect(shownKeys()).toEqual([]);
 });
 
-test("a move waiting for an expired page explains why it stopped", async () => {
-  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
-  const page = Promise.withResolvers<void>();
-  const writes: unknown[] = [];
-  let expired = false;
-  answerRequests(
-    http.patch("/api/v1/issues/BB-1", async ({ request }) => {
-      writes.push(await request.json());
-      return Response.json({});
-    })
-  );
-  renderPage(items, async (offset) => {
-    if (offset > 0 && !expired) {
-      await page.promise;
-      expired = true;
-      return Response.json({ code: "PAGE_TOKEN_EXPIRED", error: "Read again" }, { status: 410 });
-    }
-    return pageOf(items, offset, 2);
-  });
-  await screen.findByRole("row", { name: "BB-1 Work BB-1" });
-  focusIssue("BB-1");
-  try {
-    await userEvent.setup().keyboard("{Shift>}J{/Shift}");
-    await act(async () => page.resolve());
-    await screen.findByRole("row", { name: "CC-1 Work CC-1" });
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      /could not load the next page.*try again/i
+test.each(["same row", "missing row", "focus left"] as const)(
+  "a move waiting for an expired page handles recovery focus when %s",
+  async (scenario) => {
+    const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+    const page = Promise.withResolvers<void>();
+    const writes: unknown[] = [];
+    let expired = false;
+    answerRequests(
+      http.patch("/api/v1/issues/BB-1", async ({ request }) => {
+        writes.push(await request.json());
+        return Response.json({});
+      })
     );
-    expect(writes).toEqual([]);
-  } finally {
-    await act(async () => page.resolve());
+    renderPage(items, async (offset) => {
+      if (offset > 0 && !expired) {
+        await page.promise;
+        expired = true;
+        return Response.json({ code: "PAGE_TOKEN_EXPIRED", error: "Read again" }, { status: 410 });
+      }
+      return pageOf(
+        expired && scenario === "missing row" ? items.filter((row) => row.key !== "BB-1") : items,
+        offset,
+        2
+      );
+    });
+    render(<button type="button">Outside the ranked list</button>);
+    await screen.findByRole("row", { name: "BB-1 Work BB-1" });
+    focusIssue("BB-1");
+    try {
+      await userEvent.setup().keyboard("{Shift>}J{/Shift}");
+      const outside = screen.getByRole("button", { name: "Outside the ranked list" });
+      if (scenario === "focus left") act(() => outside.focus());
+      await act(async () => page.resolve());
+      await screen.findByRole("row", { name: "CC-1 Work CC-1" });
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /could not load the next page.*try again/i
+      );
+      const target =
+        scenario === "same row"
+          ? screen.getByRole("row", { name: "BB-1 Work BB-1" })
+          : scenario === "missing row"
+            ? screen.getByRole("heading", { name: "Issues" })
+            : outside;
+      expect(target).toHaveFocus();
+      expect(writes).toEqual([]);
+    } finally {
+      await act(async () => page.resolve());
+    }
   }
-});
+);
 
 test.each([false, true])(
   "a malformed third-page link restarts the list once (repeats: %s)",

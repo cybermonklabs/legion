@@ -14,6 +14,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import {
   type ComponentProps,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -52,12 +53,14 @@ import {
 } from "../project/issues-table-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import {
+  type IssuesAcrossData,
   type IssuesAcrossPage as IssuesPage,
   issuesAcrossList,
   listedIssues,
   type NeighbourRank,
 } from "./issues-across-model";
 import { RankedIssueRow } from "./RankedIssueRow";
+import { useRankedRowRefreshes } from "./ranked-row-refresh";
 import { lostListAccess, useListMoves } from "./useListMoves";
 
 const PAGE_SIZE = 100;
@@ -129,7 +132,13 @@ function issuesPageOf(
   return { items, next, total: answer.total };
 }
 
-type LoadMore = (reason?: "move") => Promise<void>;
+type LoadMore = (pressedOn?: string) => Promise<void>;
+
+interface PageRecoveryFocus {
+  readonly key: string;
+  readonly from: IssuesAcrossData;
+  readonly landing: AbortController;
+}
 
 function IssuesAcrossTable({
   hasMore,
@@ -139,6 +148,9 @@ function IssuesAcrossTable({
   refreshing,
   moreError,
   onLoadMore,
+  fallbackFocus,
+  recoveryFocus,
+  pageCount,
   pending,
   total,
 }: {
@@ -149,6 +161,9 @@ function IssuesAcrossTable({
   refreshing: boolean;
   moreError: Error | undefined;
   onLoadMore: LoadMore;
+  fallbackFocus: RefObject<HTMLHeadingElement | null>;
+  recoveryFocus: PageRecoveryFocus | undefined;
+  pageCount: number;
   pending: boolean;
   total: number;
 }): ReactNode {
@@ -160,7 +175,7 @@ function IssuesAcrossTable({
     layout.responsive.compact,
     ignoreTableChange,
     COLUMN_LAYOUT,
-    {}
+    { holdClaimReads: true }
   );
   const columns = useMemo(
     () =>
@@ -205,7 +220,7 @@ function IssuesAcrossTable({
     if (from < 0) return;
     const neighbour = issues[from + step];
     if (neighbour === undefined) {
-      if (step === 1 && hasMore) void onLoadMore("move");
+      if (step === 1 && hasMore) void onLoadMore(key);
       return;
     }
     if (move(key, step < 0 ? { before: neighbour.key } : { after: neighbour.key })) {
@@ -254,7 +269,8 @@ function IssuesAcrossTable({
     },
     announcements: {
       onDragStart: ({ active }) => `Picked up ${active.id}.`,
-      onDragOver: ({ over }) => (over === null ? undefined : `Over ${over.id}.`),
+      onDragOver: ({ over }) =>
+        over === null ? "No issue at the drop point." : `Over ${over.id}.`,
       onDragEnd: ({ active, over }) => {
         const rank =
           over === null ? undefined : dragRank(dragKeys, String(active.id), String(over.id));
@@ -268,17 +284,18 @@ function IssuesAcrossTable({
   };
   const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
   const pagingBusy = refreshing || pending;
+  const recoveryPending = recoveryFocus !== undefined && !recoveryFocus.landing.signal.aborted;
+  const canSeekFocus = recoveryPending && recoveryFocus.from.pages.length > pageCount;
   useEffect(() => {
     if (
       hasMore &&
       !pagingBusy &&
       moreError === undefined &&
-      lastDrawn !== undefined &&
-      lastDrawn >= rows.length - NEAR_END_ROWS
+      (canSeekFocus || (lastDrawn !== undefined && lastDrawn >= rows.length - NEAR_END_ROWS))
     ) {
       void readingAs(backgroundRead(), onLoadMore);
     }
-  }, [hasMore, lastDrawn, moreError, onLoadMore, pagingBusy, rows.length]);
+  }, [canSeekFocus, hasMore, lastDrawn, moreError, onLoadMore, pagingBusy, rows.length]);
   const allIn = issues.length === total;
   const { onPagePress, pageControlRef, section } = useNextPageFocus({
     hasMore,
@@ -286,6 +303,16 @@ function IssuesAcrossTable({
     rowAttribute: ISSUE_ROW_ATTRIBUTE,
     stopIn: (row) => (row instanceof HTMLElement ? row : undefined),
   });
+  useLayoutEffect(() => {
+    if (recoveryFocus === undefined || recoveryFocus.landing.signal.aborted) return;
+    if (issues.some(({ key }) => key === recoveryFocus.key)) {
+      recoveryFocus.landing.abort();
+      focusRow(recoveryFocus.key, undefined, "nearest");
+    } else if (!hasMore || !canSeekFocus || moreError !== undefined) {
+      recoveryFocus.landing.abort();
+      fallbackFocus.current?.focus({ preventScroll: true });
+    }
+  }, [canSeekFocus, fallbackFocus, focusRow, hasMore, issues, moreError, recoveryFocus]);
   const watchPagePress = useDelayedFocus();
   const pagePress = useRef<
     | {
@@ -319,7 +346,18 @@ function IssuesAcrossTable({
         </div>
         <DndContext
           accessibility={accessibility}
-          collisionDetection={pointerWithin}
+          collisionDetection={(args) => {
+            const heading = layout.scrollRef.current?.querySelector("thead th");
+            const point = args.pointerCoordinates;
+            if (
+              heading != null &&
+              point !== null &&
+              point.y < heading.getBoundingClientRect().bottom
+            ) {
+              return [];
+            }
+            return pointerWithin(args);
+          }}
           onDragCancel={() => setDraggedKey(undefined)}
           onDragStart={({ active }) => setDraggedKey(String(active.id))}
           onDragEnd={({ active, over }) => {
@@ -423,7 +461,13 @@ function IssuesAcrossTable({
   );
 }
 
-function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
+function IssuesAcross({
+  viewer,
+  fallbackFocus,
+}: {
+  viewer: string;
+  fallbackFocus: RefObject<HTMLHeadingElement | null>;
+}): ReactNode {
   const list = useMemo(() => issuesAcrossList(viewer), [viewer]);
   const listKey = list.queryKey;
   const {
@@ -438,10 +482,8 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
   } = useListMoves(listKey, viewer);
   const client = useQueryClient();
   const [pagingMoveStopped, setPagingMoveStopped] = useState(false);
-  useEffect(
-    () => () => client.removeQueries({ exact: true, queryKey: listKey }),
-    [client, listKey]
-  );
+  const watchPageRecovery = useDelayedFocus();
+  const [recoveryFocus, setRecoveryFocus] = useState<PageRecoveryFocus>();
   const issues = useInfiniteQuery({
     ...list,
     queryFn: async ({ pageParam, signal }): Promise<IssuesPage> => {
@@ -481,19 +523,23 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
   };
   const { fetchNextPage, refetch } = issues;
   const loadMore = useCallback<LoadMore>(
-    async (reason) => {
+    async (pressedOn) => {
       const read = sameRead();
+      const landing = pressedOn === undefined ? undefined : watchPageRecovery(() => false);
       const moving = waitForMoves();
       if (moving !== undefined) await moving;
       const state = client.getQueryState(listKey);
-      if (!isViewer() || state?.data === undefined) return;
-      if (reason === "move") setPagingMoveStopped(false);
+      if (!isViewer() || state?.data === undefined) {
+        landing?.abort();
+        return;
+      }
+      if (pressedOn !== undefined) setPagingMoveStopped(false);
       const nextPage = () =>
         read(() => fetchNextPage({ cancelRefetch: false, throwOnError: true }));
       try {
         const result = await nextPage();
-        if (!isViewer()) return;
         if (
+          isViewer() &&
           state.fetchStatus !== "idle" &&
           result.hasNextPage &&
           (result.data?.pages.length ?? 0) <= state.data.pages.length
@@ -501,15 +547,21 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
           await nextPage();
         }
       } catch (cause) {
-        if (reason === "move" && isViewer() && continuationRefused(cause)) {
+        if (pressedOn !== undefined && isViewer() && continuationRefused(cause)) {
           setPagingMoveStopped(true);
+          if (landing !== undefined && !landing.signal.aborted) {
+            setRecoveryFocus({ key: pressedOn, from: state.data, landing });
+            return;
+          }
         }
       }
+      landing?.abort();
     },
-    [client, fetchNextPage, isViewer, listKey, waitForMoves]
+    [client, fetchNextPage, isViewer, listKey, waitForMoves, watchPageRecovery]
   );
   const keptRows = useMemo(() => listedIssues(issues.data?.pages ?? []), [issues.data]);
   const rows = useMemo(() => keptRows.filter(({ closed_at }) => closed_at == null), [keptRows]);
+  useRankedRowRefreshes(listKey, rows, accessEpoch, isViewer, waitForMoves);
   const tokenRefused = continuationRefused(issues.error);
   const callerRefused =
     issues.error instanceof ApiError && issues.error.code === "PAGE_TOKEN_CALLER";
@@ -602,7 +654,10 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
             moreError={moreError}
             move={move}
             onLoadMore={loadMore}
+            fallbackFocus={fallbackFocus}
             pending={pending}
+            pageCount={issues.data?.pages.length ?? 0}
+            recoveryFocus={issues.data !== recoveryFocus?.from ? recoveryFocus : undefined}
             total={visibleTotal}
           />
         </>
@@ -612,18 +667,21 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
 }
 
 export function IssuesAcrossPage(): ReactNode {
+  const heading = useRef<HTMLHeadingElement>(null);
   useDocumentTitle("Issues · Dispatch");
   const identity = useQuery(whoAmIQuery());
   const viewer = isUnauthorized(identity.error) ? undefined : identity.data?.login;
   return (
     <section className="min-w-0">
       <header className="mb-3 flex min-h-12 items-center">
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Issues</h1>
+        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} ref={heading} tabIndex={-1}>
+          Issues
+        </h1>
       </header>
       {viewer === undefined ? (
         <LoadingSkeleton label="Loading open issues" />
       ) : (
-        <IssuesAcross key={viewer} viewer={viewer} />
+        <IssuesAcross key={viewer} viewer={viewer} fallbackFocus={heading} />
       )}
     </section>
   );

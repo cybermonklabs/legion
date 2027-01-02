@@ -78,7 +78,7 @@ test("a project the reader loses leaves the open page, and an answer read before
         )
       );
     });
-    await patchIssue(pubFirst.key, { title: "Public first issue, renamed" });
+    await patchIssue(privLast.key, { rank: { before: pubFirst.key } });
     const oldAnswer = await fetched.promise;
     expect(oldAnswer).toContain(privFirst.key);
     expect(oldAnswer).toContain(privLast.title);

@@ -28,6 +28,7 @@ import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { FACT_COLUMNS, type FactColumnId } from "./done-issues-columns";
 import type { IssueListing } from "./issues-table-data";
@@ -77,7 +78,8 @@ const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
   wrapTitles: boolean,
-  showTitleDetails: boolean
+  showTitleDetails: boolean,
+  holdClaimReads: boolean
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
@@ -255,11 +257,13 @@ const renderings = (
     header: "Claimed by",
     accessorFn: (item) => item.claimedBy,
     cell: ({ row }) => (
-      <ClaimChip
-        claim={row.original.issue.claim}
-        wraps={wrapTitles}
-        liveness={row.original.issue.claim_liveness ?? undefined}
-      />
+      <ReferenceReadsHeld.Provider value={holdClaimReads}>
+        <ClaimChip
+          claim={row.original.issue.claim}
+          wraps={wrapTitles}
+          liveness={row.original.issue.claim_liveness ?? undefined}
+        />
+      </ReferenceReadsHeld.Provider>
     ),
   },
   asks: {
@@ -445,18 +449,21 @@ export function useIssueTableColumns(
   layout: LayoutColumns,
   {
     cells,
+    holdClaimReads = false,
     priorityTitles,
     wrapTitles = false,
     showTitleDetails = true,
   }: {
     readonly cells?: Readonly<Partial<Record<ColumnId, ColumnDef<Item>["cell"]>>>;
+    readonly holdClaimReads?: boolean;
     readonly priorityTitles?: ReadonlyMap<string, string>;
     readonly wrapTitles?: boolean;
     readonly showTitleDetails?: boolean;
   }
 ): ColumnDef<Item>[] {
+  const claimReadsHeld = useContext(ReferenceReadsHeld) || holdClaimReads;
   return useMemo<ColumnDef<Item>[]>(() => {
-    const rendering = renderings(userState, onMark, wrapTitles, showTitleDetails);
+    const rendering = renderings(userState, onMark, wrapTitles, showTitleDetails, claimReadsHeld);
     const places = new Map([...(priorityTitles?.keys() ?? [])].map((id, at) => [id, at + 1]));
     const priorityOf: PriorityOf = (id) => ({
       place: places.get(id),
@@ -508,5 +515,15 @@ export function useIssueTableColumns(
     );
     const after = registered.findIndex(({ id }) => id === "closed") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, onMark, layout, cells, priorityTitles, wrapTitles, showTitleDetails]);
+  }, [
+    userState,
+    compact,
+    onMark,
+    layout,
+    cells,
+    claimReadsHeld,
+    priorityTitles,
+    wrapTitles,
+    showTitleDetails,
+  ]);
 }

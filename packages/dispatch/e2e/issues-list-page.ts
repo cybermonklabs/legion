@@ -115,6 +115,44 @@ export function listReads(page: Page): ListRead[] {
   return reads;
 }
 
+export function listRequests(page: Page): URL[] {
+  const sent: URL[] = [];
+  page.on("request", (request: Request) => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && isListRead(url)) sent.push(url);
+  });
+  return sent;
+}
+
+export const described = (urls: readonly URL[]) =>
+  urls.map((url) => `${url.pathname}${url.search}`);
+
+export async function untilQuiet(count: () => number, quietMs: number): Promise<void> {
+  let seen = -1;
+  await expect
+    .poll(
+      () => {
+        const now = count();
+        const still = now === seen;
+        seen = now;
+        return still;
+      },
+      { intervals: [quietMs], message: `${quietMs} ms with no new request`, timeout: 30_000 }
+    )
+    .toBe(true);
+}
+
+export function focusedRowKey(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    const row = active?.closest("[data-issue-row]");
+    if (row != null) return row.getAttribute("data-issue-row") ?? "";
+    if (active == null) return "no element";
+    const name = active.getAttribute("aria-label") ?? active.textContent?.trim().slice(0, 60);
+    return `${active.tagName.toLowerCase()} ${name ?? ""}`.trim();
+  });
+}
+
 export async function expectContinued(reads: readonly ListRead[], count: number): Promise<void> {
   expect(reads.map(({ url }) => url.searchParams.get("offset"))).toEqual(
     Array.from({ length: count }, () => null)

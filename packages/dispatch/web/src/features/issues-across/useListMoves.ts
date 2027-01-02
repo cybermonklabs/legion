@@ -1,6 +1,6 @@
 import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
-import { hashKey, useIsMutating, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { hashKey, type QueryClient, useIsMutating, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
 import {
   ApiError,
   api,
@@ -28,6 +28,8 @@ interface MoveBatch {
   readonly done: Promise<void>;
   readonly finish: () => void;
   pending: number;
+  sending: boolean;
+  unsent?: number;
   stopped: boolean;
 }
 
@@ -64,14 +66,112 @@ function withUnsentMoves(reason: string, unsent: number): string {
   return `${reason}${separation}${count} not sent.`;
 }
 
+interface MoveNotice {
+  readonly text: string;
+  readonly keepOnDiscard: boolean;
+}
+
+interface MoveQueue {
+  readonly accessEpoch: { current: number };
+  readonly batch: { current: MoveBatch | undefined };
+  readonly identityRead: { current: Promise<boolean> | undefined };
+  readonly hold: () => () => void;
+  readonly idle: () => void;
+  readonly setNotice: (notice: MoveNotice | undefined) => void;
+  readonly snapshot: () => MoveNotice | undefined;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+const queues = new WeakMap<QueryClient, Map<string, MoveQueue>>();
+
+function makeMoveQueue(client: QueryClient, listKey: IssuesAcrossListKey): MoveQueue {
+  const batch: { current: MoveBatch | undefined } = { current: undefined };
+  const accessEpoch = { current: 0 };
+  const identityRead: { current: Promise<boolean> | undefined } = { current: undefined };
+  const listeners = new Set<() => void>();
+  let notice: MoveNotice | undefined;
+  const setNotice = (next: MoveNotice | undefined) => {
+    if (next === notice) return;
+    notice = next;
+    for (const listener of listeners) listener();
+  };
+  const hash = hashKey(listKey);
+  let following: (() => void) | undefined;
+  let mounted = 0;
+  const idle = () => {
+    if (mounted > 0 || batch.current !== undefined) return;
+    following?.();
+    following = undefined;
+  };
+  const hold = () => {
+    mounted += 1;
+    following ??= client.getQueryCache().subscribe((event) => {
+      if (event.query.queryHash !== hash) return;
+      const dropped =
+        event.type === "removed" ||
+        (event.type === "updated" &&
+          ((event.action.type === "setState" && event.query.state.data === undefined) ||
+            lostListAccess(event.query.state.error)));
+      if (!dropped) return;
+      accessEpoch.current += 1;
+      const moving = batch.current;
+      if (moving !== undefined) {
+        moving.unsent = moving.pending - Number(moving.sending);
+        moving.stopped = true;
+        moving.finish();
+        batch.current = undefined;
+        if (moving.unsent > 0) {
+          setNotice({
+            text: withUnsentMoves("Access to the list changed.", moving.unsent),
+            keepOnDiscard: true,
+          });
+        }
+      }
+      if (!notice?.keepOnDiscard) setNotice(undefined);
+      idle();
+    });
+    return () => {
+      mounted -= 1;
+      idle();
+    };
+  };
+  return {
+    accessEpoch,
+    batch,
+    hold,
+    identityRead,
+    idle,
+    setNotice,
+    snapshot: () => notice,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+function moveQueueFor(client: QueryClient, viewer: string, listKey: IssuesAcrossListKey) {
+  let byViewer = queues.get(client);
+  if (byViewer === undefined) {
+    byViewer = new Map();
+    queues.set(client, byViewer);
+  }
+  let queue = byViewer.get(viewer);
+  if (queue === undefined) {
+    queue = makeMoveQueue(client, listKey);
+    byViewer.set(viewer, queue);
+  }
+  return queue;
+}
+
 export function useListMoves(listKey: IssuesAcrossListKey, viewer: string) {
   const client = useQueryClient();
-  const [notice, setNotice] = useState<{ text: string; keepOnDiscard: boolean }>();
+  const queue = moveQueueFor(client, viewer, listKey);
+  const { accessEpoch, batch, identityRead, setNotice } = queue;
+  const notice = useSyncExternalStore(queue.subscribe, queue.snapshot, queue.snapshot);
+  useLayoutEffect(() => queue.hold(), [queue]);
   const mutationKey = ["issues-across-moves", viewer] as const;
   const pending = useIsMutating({ mutationKey }) > 0;
-  const batch = useRef<MoveBatch | undefined>(undefined);
-  const accessEpoch = useRef(0);
-  const identityRead = useRef<Promise<boolean> | undefined>(undefined);
   const checkIdentity = useCallback(() => {
     const check = client.fetchQuery({ ...whoAmIQuery(), staleTime: 0 }).then(
       (identity) => identity.login === viewer,
@@ -82,9 +182,9 @@ export function useListMoves(listKey: IssuesAcrossListKey, viewer: string) {
       if (confirmed && identityRead.current === check) identityRead.current = undefined;
     });
     return check;
-  }, [client, viewer]);
-  const waitForIdentity = useCallback(() => identityRead.current, []);
-  const waitForMoves = useCallback(() => batch.current?.done, []);
+  }, [client, identityRead, viewer]);
+  const waitForIdentity = useCallback(() => identityRead.current, [identityRead]);
+  const waitForMoves = useCallback(() => batch.current?.done, [batch]);
   const isViewer = useCallback(() => {
     const identity = client.getQueryState(whoAmIQuery().queryKey);
     return (
@@ -92,32 +192,7 @@ export function useListMoves(listKey: IssuesAcrossListKey, viewer: string) {
       identity?.data?.login === viewer &&
       !isUnauthorized(identity.error)
     );
-  }, [client, viewer]);
-  useLayoutEffect(() => {
-    const hash = hashKey(listKey);
-    const forget = () => {
-      if (batch.current === undefined) return;
-      batch.current.stopped = true;
-      batch.current.finish();
-      batch.current = undefined;
-    };
-    const stop = client.getQueryCache().subscribe((event) => {
-      if (event.query.queryHash !== hash) return;
-      const dropped =
-        event.type === "removed" ||
-        (event.type === "updated" &&
-          ((event.action.type === "setState" && event.query.state.data === undefined) ||
-            lostListAccess(event.query.state.error)));
-      if (!dropped) return;
-      accessEpoch.current += 1;
-      forget();
-      setNotice((value) => (value?.keepOnDiscard ? value : undefined));
-    });
-    return () => {
-      stop();
-      forget();
-    };
-  }, [client, listKey]);
+  }, [client, identityRead, viewer]);
   const { mutateAsync } = useKeyedWrite({
     inline: true,
     label: () => "Move an issue in the Issues list",
@@ -129,6 +204,7 @@ export function useListMoves(listKey: IssuesAcrossListKey, viewer: string) {
       if (batch.stopped || !isViewer()) {
         return Promise.reject(new ListChangedError("The list changed before the move was sent."));
       }
+      batch.sending = true;
       return api.send(issuePatchRequest(key, input), { ...bounds, login: viewer });
     },
     scope: { id: hashKey(mutationKey) },
@@ -136,13 +212,14 @@ export function useListMoves(listKey: IssuesAcrossListKey, viewer: string) {
       if (batch.current !== moving) {
         if (cause instanceof ApiError && isReadRefusal(cause) && isViewer()) {
           setNotice({
-            text: withUnsentMoves(cause.message, moving.pending - 1),
+            text: withUnsentMoves(cause.message, moving.unsent ?? 0),
             keepOnDiscard: true,
           });
         }
         return;
       }
       moving.pending -= 1;
+      moving.sending = false;
       if (cause !== null && !moving.stopped) {
         moving.stopped = true;
         const reason = withUnsentMoves(moveFailure(cause, key), moving.pending);
@@ -175,6 +252,7 @@ export function useListMoves(listKey: IssuesAcrossListKey, viewer: string) {
       if (moving.pending === 0) {
         batch.current = undefined;
         moving.finish();
+        queue.idle();
         void readingAs(backgroundRead(), () =>
           client.invalidateQueries({ exact: true, queryKey: listKey })
         );
@@ -201,7 +279,7 @@ export function useListMoves(listKey: IssuesAcrossListKey, viewer: string) {
       const planned = planListMove(rows, key, rank);
       if (batch.current === undefined) {
         const { promise: done, resolve: finish } = Promise.withResolvers<void>();
-        batch.current = { done, finish, pending: 0, stopped: false };
+        batch.current = { done, finish, pending: 0, sending: false, stopped: false };
         void client.cancelQueries({ exact: true, queryKey: listKey });
         setNotice(undefined);
       }
@@ -215,7 +293,7 @@ export function useListMoves(listKey: IssuesAcrossListKey, viewer: string) {
       }).catch(() => undefined);
       return true;
     },
-    [client, isViewer, listKey, mutateAsync]
+    [accessEpoch, batch, client, isViewer, listKey, mutateAsync, setNotice]
   );
   return {
     accessEpoch,

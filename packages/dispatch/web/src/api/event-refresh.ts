@@ -37,7 +37,7 @@ import { issueProject } from "../lib/issue-key";
 import { checkInsKey, checkInThreadsKey, issueCheckInQuery } from "./check-ins";
 import { isArtifactDeleted } from "./client";
 import { doneIssuesKey } from "./done-issues";
-import { issueQueryListKey, issuesAcrossKey } from "./issue-query";
+import { issueQueryListKey, issuesAcrossKey, issuesAcrossRowsKey } from "./issue-query";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentCommentsQuery,
@@ -231,13 +231,7 @@ function pinnedRow(key: string): RefreshTarget {
 }
 
 function acrossRowsOf(key: string): RefreshTarget {
-  return {
-    queryKey: issuesAcrossKey,
-    when: (data) =>
-      rowsOf<unknown>(field(data, "pages")).some((page) =>
-        rowsOf<unknown>(field(page, "items")).some((issue) => field(issue, "key") === key)
-      ),
-  };
+  return { queryKey: [...issuesAcrossRowsKey, key] };
 }
 
 function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
