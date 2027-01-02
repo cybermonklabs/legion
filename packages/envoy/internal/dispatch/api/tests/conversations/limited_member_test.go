@@ -812,7 +812,7 @@ func TestALimitedMembersAgentFollowsOnlyWithALoginThatNamesTheProject(t *testing
 }
 
 // TestALimitedMemberSetsAFollowerOfAQuestionOfNoProjectByTheProjectsThatTheySee asks on a file of the conversation with the
-// member's own agent, which no project holds.
+// member's own agent, which no project holds. No event is written on such a file, so the permitted agent follows already.
 func TestALimitedMemberSetsAFollowerOfAQuestionOfNoProjectByTheProjectsThatTheySee(t *testing.T) {
 	t.Parallel()
 	const guest, project, own = "bob@example.com", "TEST", "01a0e090-4848-7473-acc5-0000000000dd"
@@ -842,6 +842,7 @@ func TestALimitedMemberSetsAFollowerOfAQuestionOfNoProjectByTheProjectsThatTheyS
 	testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
 	seedLogins(t, rig.Database, "s1", "{OTHER,TEST}")
 	seedLogins(t, rig.Database, "s3", "{OTHER}")
+	apitest.SeedExec(t, rig.Database, "a follower of the question", `insert into ask_followers (ask_id, session_id) values ($1, 's1')`, ask)
 	for session, taken := range map[string]bool{"s1": true, "s3": false, "s7": false} {
 		for _, version := range []string{"v1", "v2"} {
 			path := "/api/" + version + "/asks/" + ask
