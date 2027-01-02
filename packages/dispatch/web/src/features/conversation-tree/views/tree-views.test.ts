@@ -228,6 +228,72 @@ test("the decisions a statement does not stand under leave out every row above i
   expect(decisionsNotAbove(fixture, rowIn(fixture, VIEW_ROWS.r3))).toEqual([VIEW_ROWS.constraint]);
 });
 
+function citingTree(): {
+  readonly tree: AssembledTree;
+  readonly cited: string;
+  readonly named: string;
+} {
+  const cited = answered(
+    treeNode({ id: "a-cited", kind: "ask", made_at: "2026-12-20T10:00:00Z", text: "Which store?" }),
+    { selected: ["The log"] }
+  );
+  const named = answered(
+    treeNode({ id: "a-named", kind: "ask", made_at: "2026-12-20T10:05:00Z", text: "How long?" }),
+    { selected: ["A week"] }
+  );
+  const open = treeNode({
+    id: "a-open",
+    kind: "ask",
+    made_at: "2026-12-20T10:10:00Z",
+    text: "Which page?",
+  });
+  const person = treeNode({
+    author: [READER],
+    id: VIEW_IDS.post,
+    kind: "comment",
+    made_at: "2026-12-20T09:00:00Z",
+    text: "Keep it short.",
+  });
+  const said = treeNode({
+    author: [READER],
+    id: "c-said",
+    kind: "comment",
+    made_at: "2026-12-20T09:20:00Z",
+    text: "Nothing is lost.",
+  });
+  const citing = statement(STATEMENT_IDS.a, person, {
+    informed_by: [`dispatch://${KEY}/ask/a-named`],
+    text: [
+      `Keep each write, as dispatch://${KEY}/ask/a-cited says,`,
+      `for [a week](dispatch://${KEY}/ask/a-named),`,
+      `not as dispatch://${KEY}/ask/a-open or dispatch://${KEY}/ask/a-elsewhere asks;`,
+      `see dispatch://${KEY}/comment/c-said and dispatch://${KEY}/ask/a-cited again.`,
+    ].join(" "),
+  });
+  const under = statement(STATEMENT_IDS.b, cited, {
+    text: `The log first, as dispatch://${KEY}/ask/a-cited says.`,
+  });
+  return {
+    cited: answerRowId(rowIdOf("ask", "a-cited")),
+    named: answerRowId(rowIdOf("ask", "a-named")),
+    tree: assembleTree([cited, named, open, person, said, citing, under]),
+  };
+}
+
+test("a statement's decisions take in each answered ask it cites in its own words, after the one above it and the ones it names, each once; an open ask, an ask of no row here and a cited post give none", () => {
+  const { cited, named, tree } = citingTree();
+  const row = rowIn(tree, statementRow(STATEMENT_IDS.a));
+  expect(decisionsOf(tree, row)).toEqual([VIEW_ROWS.post, named, cited]);
+  expect(besideOf(tree, row)).toEqual([VIEW_ROWS.post, named, cited]);
+  expect(decisionsOf(tree, rowIn(tree, statementRow(STATEMENT_IDS.b)))).toEqual([cited]);
+});
+
+test("in Conversation an ask that a statement only cites gets no line under it, as its link stands in the statement's own words", () => {
+  const { named, tree } = citingTree();
+  expect(decisionsNotAbove(tree, rowIn(tree, statementRow(STATEMENT_IDS.a)))).toEqual([named]);
+  expect(decisionsNotAbove(tree, rowIn(tree, statementRow(STATEMENT_IDS.b)))).toEqual([]);
+});
+
 test("the Spec groups each run of statements with the same decisions, and a statement with a further source starts its own group", () => {
   const question = answered(
     treeNode({ id: "a-one", kind: "ask", made_at: "2026-12-20T10:00:00Z", text: "Which way?" }),
