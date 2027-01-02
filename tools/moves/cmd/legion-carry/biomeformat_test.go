@@ -18,11 +18,12 @@ import (
 )
 
 func setupBiomeTool() {
+	root := os.Getenv("TEST_SRCDIR")
 	rloc := os.Getenv("LEGION_CARRY_BIOME")
-	if rloc == "" {
+	if root == "" || rloc == "" {
 		return
 	}
-	biome := filepath.Join(os.Getenv("TEST_SRCDIR"), rloc)
+	biome := filepath.Join(root, rloc)
 	if _, err := os.Stat(biome); err != nil {
 		fmt.Fprintf(os.Stderr, "LEGION_CARRY_BIOME declared but missing: %v\n", err)
 		os.Exit(1)
