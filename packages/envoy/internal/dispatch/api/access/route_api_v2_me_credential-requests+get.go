@@ -34,6 +34,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Refusals: BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, core.LimitRefusal},
 			myPendingPageCall, myPendingCountCall),
-		RefusalForm: routing.RefusalProblem,
 	}
 })

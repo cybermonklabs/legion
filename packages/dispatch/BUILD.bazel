@@ -852,6 +852,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck_test",
+    size = "small",
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -870,6 +871,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck_e2e",
+    size = "small",
     before = _WITH_DECLARATIONS,
     command = [
         "bun",

@@ -12,11 +12,12 @@ import (
 )
 
 type checkInstall struct {
-	pin, dir string
-	buildDir string
-	start    procgroup.Starter
-	done     atomic.Bool
-	bytecode atomic.Pointer[string]
+	pin, dir            string
+	buildDir            string
+	start               procgroup.Starter
+	freshOnGroupRefusal bool
+	done                atomic.Bool
+	bytecode            atomic.Pointer[string]
 
 	mu              sync.Mutex
 	sequence        string
@@ -26,14 +27,14 @@ type checkInstall struct {
 	installedDigest string
 }
 
-func newCheckInstall(pin, dir, buildDir string, start procgroup.Starter) *checkInstall {
+func newCheckInstall(pin, dir, buildDir string, start procgroup.Starter, freshOnGroupRefusal bool) *checkInstall {
 	if start == nil {
 		panic("launcher: the leak-check install was given no starter")
 	}
 	if dir == "" {
 		dir = leakguard.InstallDir
 	}
-	return &checkInstall{pin: pin, dir: dir, buildDir: buildDir, start: start}
+	return &checkInstall{pin: pin, dir: dir, buildDir: buildDir, start: start, freshOnGroupRefusal: freshOnGroupRefusal}
 }
 
 func (c *checkInstall) hello() (tag string, installed bool) {
@@ -81,7 +82,7 @@ func (c *checkInstall) receive(ctx context.Context, frame shimwire.LauncherLeakC
 			got, frame.SHA256), nil))
 	}
 	bytecode, err := leakguard.InstallServed(ctx, leakguard.ServedInstall{
-		Dir: c.dir, BuildDir: c.buildDir, Tag: frame.Tag, Body: body, Start: c.start,
+		Dir: c.dir, BuildDir: c.buildDir, Tag: frame.Tag, Body: body, Start: c.start, FreshOnGroupRefusal: c.freshOnGroupRefusal,
 		Log: func(format string, args ...any) { logf("launcher: "+format, args...) },
 	})
 	if err != nil {
