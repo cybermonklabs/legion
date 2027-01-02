@@ -334,12 +334,8 @@ type orderModelReplay struct {
 }
 
 func newOrderModelReplay(t *testing.T, seen map[string]int, recorded bool) *orderModelReplay {
-	broker := events.NewBroker()
-	if recorded {
-		broker = broker.RecordRecipients()
-	}
 	r := &orderModelReplay{
-		t: t, database: storetest.Open(t), broker: broker, recorded: recorded, seen: seen,
+		t: t, database: storetest.Open(t), broker: brokerThat(recorded), recorded: recorded, seen: seen,
 		ids: map[int]int64{}, events: map[int]model.Event{}, messages: map[string]orderModelCopy{}, copies: map[orderModelCopy]string{},
 		processes: map[string]*orderModelOutbox{}, landing: map[orderModelCopy]bool{}, modes: map[orderModelCopy]uint8{},
 	}
