@@ -984,8 +984,15 @@ func (e *Engine) spareProvenRuns(ctx context.Context, tx pgx.Tx, root record.Iss
 		return nil, err
 	}
 	stop, walked := ctx.Value(dispatchStopKey{}).(dispatchStop)
+	operator := false
+	if walked {
+		operator, err = record.OperatorHoldsTree(ctx, e.store, tx, root)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, member := range members {
-		if member.Key != root.Key && (member.Readmitted() != nil || walked && !stop.members[member.Key]) {
+		if member.Key != root.Key && (member.Readmitted() != nil || walked && (operator || !stop.members[member.Key])) {
 			if fenced == nil {
 				fenced = map[string]bool{}
 			}
@@ -1121,9 +1128,9 @@ func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput,
 		if err != nil {
 			return nil, nil, err
 		}
-		if !won {
+		if !won || !stopNeedsRelease(ctx, issue) {
 			fenced[issue.Key] = true
-		} else if stopNeedsRelease(ctx, issue) {
+		} else {
 			open = append(open, issue)
 		}
 	}
@@ -1288,7 +1295,7 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 }
 
 func (e *Engine) dispatchStopTrees(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput, targets []string) (record.Issue, []record.Issue, []treeStop, []string, error) {
-	rows, err := e.store.IssuesOf(ctx, tx, issue.Project, targets)
+	rows, err := record.LocalStopTargets(ctx, e.store, tx, issue.Project, issue.Key, targets)
 	if err != nil {
 		return record.Issue{}, nil, nil, nil, err
 	}
@@ -1310,14 +1317,11 @@ func (e *Engine) dispatchStopTrees(ctx context.Context, tx pgx.Tx, issue record.
 		if err != nil {
 			return record.Issue{}, nil, nil, nil, err
 		}
-		if !won {
+		if !won || !stopNeedsRelease(ctx, row) {
 			if fenced == nil {
 				fenced = map[string]bool{}
 			}
 			fenced[row.Key] = true
-			continue
-		}
-		if !stopNeedsRelease(ctx, row) {
 			continue
 		}
 		i, found := index[row.Tree]

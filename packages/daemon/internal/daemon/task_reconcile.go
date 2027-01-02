@@ -2508,7 +2508,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 				return errTaskStopOutdated
 			}
 			var marking []string
-			if marking, err = stopNotTakenYet(ctx, tx, preparedStop.targets, hint.Issue, stopAt); err != nil {
+			if marking, err = stopNotTakenYet(ctx, tx, preparedStop.targets, q.work.dispatchProject, hint.Issue, stopAt); err != nil {
 				return err
 			}
 			changed, err = records.MarkStoppedBy(ctx, tx, marking, hint.Issue, change.Actor)
@@ -3035,16 +3035,17 @@ func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
 // took the stop from its notice and has run again since on its own authorized move is new work, so
 // source's move arriving after it must not mark it. This only reads the fence: the workflow's stop
 // in the same transaction may still claim it. source itself is never fenced: its own move marks it.
-func stopNotTakenYet(ctx context.Context, tx pgx.Tx, targets []string, source string, seq int64) (marking []string, err error) {
+func stopNotTakenYet(ctx context.Context, tx pgx.Tx, targets []string, project, source string, seq int64) (marking []string, err error) {
 	records := record.NewStore()
-	marking = make([]string, 0, len(targets))
-	for _, key := range targets {
+	issues, err := record.LocalStopTargets(ctx, records, tx, project, source, targets)
+	if err != nil {
+		return nil, err
+	}
+	marking = make([]string, 0, len(issues))
+	for _, issue := range issues {
+		key := issue.Key
 		if key != source {
-			issue, err := records.Issue(ctx, tx, key)
-			if err != nil {
-				return nil, err
-			}
-			if issue != nil && issue.Readmitted() != nil {
+			if issue.Readmitted() != nil {
 				continue
 			}
 			if seq > 0 {
