@@ -22,6 +22,7 @@ type AgentState struct {
 	EndsUnsent   bool
 	Compacting   bool
 	Unasked      bool
+	LastUnasked  string
 	Thumbprint   string
 	PodToken     string
 }
