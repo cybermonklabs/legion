@@ -89,9 +89,11 @@ func (t *ticketCloses) takeAttempt(session, attempt uuid.UUID) (ticketClose, boo
 // closeLaunch closes one launch right now, and keeps the close to try again when the log or the
 // reaper cannot take it yet.
 func (e *Executor) closeLaunch(ctx context.Context, c ticketClose) {
+	diagT := time.Now()
 	if err := e.tryClose(ctx, c); err != nil {
 		e.closeFailed(c, err)
 	}
+	diagPhase("close.launch", diagT)
 }
 
 // closeFailed keeps a close that may succeed later. A right the log says it has no open ticket
