@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -53,6 +54,7 @@ type Command struct {
 	Stdin       string
 	Timeout     time.Duration
 	stdoutLimit int64
+	readStdout  func(io.Reader) error
 	Clone       string
 }
 
@@ -236,10 +238,25 @@ func (r execRunner) runOnce(ctx context.Context, command Command, env []string) 
 	}
 	var stdout, stderr bytes.Buffer
 	var limited *boundedStdout
-	if command.stdoutLimit > 0 {
+	var pipe *io.PipeWriter
+	var readDone chan error
+	switch {
+	case command.readStdout != nil:
+		reader, writer := io.Pipe()
+		pipe, child.Stdout = writer, writer
+		readDone = make(chan error, 1)
+		go func() {
+			err := command.readStdout(reader)
+			if err != nil {
+				cancelDeadline()
+			}
+			_ = reader.CloseWithError(err)
+			readDone <- err
+		}()
+	case command.stdoutLimit > 0:
 		limited = &boundedStdout{limit: command.stdoutLimit, cancel: cancelDeadline}
 		child.Stdout = limited
-	} else {
+	default:
 		child.Stdout = &stdout
 	}
 	child.Stderr = &stderr
@@ -248,6 +265,12 @@ func (r execRunner) runOnce(ctx context.Context, command Command, env []string) 
 		(*hook)(command, child.ProcessState)
 	}
 	result := Result{Stderr: stderr.String(), trace: traced.trace()}
+	if pipe != nil {
+		_ = pipe.Close()
+		if err := <-readDone; err != nil {
+			return result, err
+		}
+	}
 	if limited != nil {
 		if limited.tooLarge {
 			return result, errCommandStdoutTooLarge

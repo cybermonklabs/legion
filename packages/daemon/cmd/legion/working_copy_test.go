@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -72,6 +73,104 @@ func taskVolume(t *testing.T) (v *issueVolume, ws, branch, task, head string) {
 	ws = v.issueCopy(t)
 	task = filepath.Join(filepath.Dir(ws), strings.ToLower(workingCopyIssue)+".a")
 	return v, ws, branch, task, head
+}
+
+func TestManagedWorkingCopyReopensWithItsUnpublishedWork(t *testing.T) {
+	t.Parallel()
+	v, issue, branch, task, _ := taskVolume(t)
+	if code, _, stderr := v.workingCopy("--branch", branch); code != 0 {
+		t.Fatalf("provision the separate copy: exit %d: %s", code, stderr)
+	}
+	v.jj(t, "commit", "-m", "unpublished task parent", "-R", task)
+	parent := v.commitAt(t, task, "@-")
+	writer := filepath.Join(t.TempDir(), "writer")
+	v.jj(t, "workspace", "add", "--name", "parent-writer", "-r", parent, writer, "-R", task)
+	v.jj(t, "edit", parent, "-R", writer)
+	if err := os.WriteFile(filepath.Join(writer, "task.txt"), []byte("conflicting parent file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v.jj(t, "describe", "-m", "rewritten task parent", "-R", writer)
+	const edit = "unpublished task edit\n"
+	if err := os.WriteFile(filepath.Join(task, "task.txt"), []byte(edit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v.commitAt(t, task, "@-") == parent {
+		t.Fatal("the sibling did not rewrite the task parent")
+	}
+	view := t.TempDir()
+	if err := writeCodexWorkingCopyGit(view, filepath.Join(v.clone(), ".git"), v.env["WINIT_REAL_GIT"], os.Args[0], "https://github.com/acme/widgets", workspace.GitOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	run := v.process().runner(15*time.Second, map[string]string{"git": filepath.Join(view, "git"), "jj": v.realJJ})
+	reopened, err := workspace.ProvisionTask(t.Context(), t.Context(), run, issue, branch, func(line string) { t.Log(line) })
+	if err != nil || reopened.Dir != task {
+		t.Fatalf("reopen through the managed Git wrapper = %s, %v, want %s", reopened.Dir, err, task)
+	}
+	if got := v.commitAt(t, task, "@-"); got != parent {
+		t.Errorf("the managed working copy moved from %s to %s", parent, got)
+	}
+	if got, err := os.ReadFile(filepath.Join(task, "task.txt")); err != nil || string(got) != edit {
+		t.Errorf("the retained task.txt on disk = %q (%v), want %q", got, err, edit)
+	}
+}
+
+func TestManagedWorkingCopyCommandKeepsItsRecordedRevisionAndFiles(t *testing.T) {
+	t.Parallel()
+	v, _, branch, task, _ := taskVolume(t)
+	if code, _, stderr := v.workingCopy("--branch", branch); code != 0 {
+		t.Fatalf("provision the separate copy: exit %d: %s", code, stderr)
+	}
+	v.jj(t, "commit", "-m", "unpublished task parent", "-R", task)
+	before, parent := v.commitAt(t, task, "@"), v.commitAt(t, task, "@-")
+	writer := filepath.Join(t.TempDir(), "writer")
+	v.jj(t, "workspace", "add", "--name", "parent-writer", "-r", parent, writer, "-R", task)
+	v.jj(t, "edit", parent, "-R", writer)
+	if err := os.WriteFile(filepath.Join(writer, "upstream.txt"), []byte("a file from the rewrite\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v.jj(t, "describe", "-m", "rewritten task parent", "-R", writer)
+	if got := v.commitAt(t, task, "@"); got == before {
+		t.Fatal("the sibling did not rewrite the task revision")
+	}
+	const edit = "unpublished task edit\n"
+	if err := os.WriteFile(filepath.Join(task, "task.txt"), []byte(edit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origin := fixturegit.NewHTTPOrigin(t, v.env["WINIT_REMOTE"], winitRepo, provisionToken)
+	view := t.TempDir()
+	ca := filepath.Join(view, "origin-ca.pem")
+	if err := os.WriteFile(ca, origin.CA, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	askpass := filepath.Join(view, "askpass")
+	if err := execfile.Write(askpass, []byte("#!/bin/sh\ncase \"$1\" in Username*) echo x-access-token ;; Password*) echo "+provisionToken+" ;; *) exit 1 ;; esac\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitOrigin := workspace.GitOrigin{Base: origin.Base, CAFile: ca}
+	if err := writeCodexWorkingCopyGit(view, filepath.Join(v.clone(), ".git"), v.env["WINIT_REAL_GIT"], os.Args[0], origin.Base+"/"+winitRepo, gitOrigin); err != nil {
+		t.Fatal(err)
+	}
+	v.proc.environ = v.runner(t).Env
+	v.env[codexCopyRepository] = winitRepo
+	v.env[codexCopyView] = view
+	v.env[workspace.GitBaseURLVariable] = origin.Base
+	v.env[workspace.GitOriginCAFileVariable] = ca
+	v.env["GIT_ASKPASS"] = askpass
+	v.env["GIT_TERMINAL_PROMPT"] = "0"
+	code, stdout, stderr := v.workingCopy("--branch", branch)
+	if code != 0 || stdout != task+"\n" {
+		t.Fatalf("managed legion working-copy: exit %d, stdout %q, stderr %q; want the task directory %s", code, stdout, stderr, task)
+	}
+	if got := v.commitAt(t, task, "@"); got != before {
+		t.Errorf("the managed command reopened at %s, want the recorded revision %s", got, before)
+	}
+	if body, err := os.ReadFile(filepath.Join(task, "task.txt")); err != nil || string(body) != edit {
+		t.Errorf("task.txt on disk = %q (%v), want %q", body, err, edit)
+	}
+	if _, err := os.Lstat(filepath.Join(task, "upstream.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the rewritten parent's file appeared in the retained copy: %v", err)
+	}
 }
 
 func TestWorkingCopyMakesATaskCopyAndAgainChangesNothing(t *testing.T) {

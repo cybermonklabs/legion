@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -24,29 +25,40 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const returnLifecycleCheck = "return-proof"
 
 type returnLifecycle struct {
 	*composedOutside
-	issue     string
-	main      string
-	listener  *statesListener
-	prompts   *returnLifecyclePrompts
-	snapshots *atomic.Pointer[swapPullSnapshot]
-	pull      *composedPull
-	selected  bool
-	starts    []composedWorkerStart
-	reports   []report.Receipt
+	issue      string
+	main       string
+	listener   *statesListener
+	prompts    *returnLifecyclePrompts
+	snapshots  *atomic.Pointer[swapPullSnapshot]
+	supervisor atomic.Pointer[supervisor]
+	pull       *composedPull
+	selected   bool
+	starts     []composedWorkerStart
+	reports    []report.Receipt
 }
 
 func newReturnLifecycle(t *testing.T, name string, checks bool, noticeRecorder ...*noticeListener) *returnLifecycle {
+	t.Helper()
+	return newConfiguredReturnLifecycle(t, name, checks, nil, noticeRecorder...)
+}
+
+func newConfiguredReturnLifecycle(t *testing.T, name string, checks bool, configure func(*returnLifecycle), noticeRecorder ...*noticeListener) *returnLifecycle {
 	t.Helper()
 	github := new(swapPullGitHub)
 	f := newComposedOutsideWithGitHub(t, "return-"+name, github.serve)
@@ -64,6 +76,14 @@ The selected revision passes the independent test.
 :::
 `)
 		f.home.approve(verification)
+	}
+	tune := f.home.tune
+	f.home.tune = func(o *overrides) {
+		tune(o)
+		o.bootSupervisor = r.supervisor.Store
+	}
+	if configure != nil {
+		configure(r)
 	}
 	f.workerRuntimes[f.home].ScriptPodRepository(f.home.architectToken(r.issue), composedSourceRepo)
 	f.home.boot()
@@ -419,10 +439,11 @@ func TestComposedWorkflowReturnLifecycleLive(t *testing.T) {
 		"acceptance-returns-tester": testReturnAcceptance,
 		"prerequisite-tester":       testReturnPrerequisiteTester,
 		"standalone-planner":        testReturnStandalonePlanner,
+		"parallel-copy-replacement": testReturnParallelCopyReplacement,
 	}
 	selected := os.Getenv("LEGION_E2E_COMPOSED_CASES")
 	if selected == "" {
-		selected = "failed-review,standalone-tester,six-rounds,acceptance-returns-tester,prerequisite-tester,standalone-planner"
+		selected = "failed-review,standalone-tester,six-rounds,acceptance-returns-tester,prerequisite-tester,standalone-planner,parallel-copy-replacement"
 	}
 	names := strings.Split(selected, ",")
 	seen := make(map[string]bool, len(names))
@@ -545,8 +566,18 @@ func (r *returnLifecycle) waitForCorrectedPull(pull composedPull) {
 func (r *returnLifecycle) correctPull(pull composedPull, round int) composedPull {
 	t := r.t
 	t.Helper()
+	head := r.gitHome.Commit(t, pull.branch, map[string]string{"change.txt": fmt.Sprintf("Implementation correction %d\n", round)}, fmt.Sprintf("Correct round %d", round))
+	return r.observeCorrectedPull(pull, head)
+}
+
+func (r *returnLifecycle) observeCorrectedPull(pull composedPull, revision string) composedPull {
+	t := r.t
+	t.Helper()
 	previous := pull.head
-	pull.head = r.gitHome.Commit(t, pull.branch, map[string]string{"change.txt": fmt.Sprintf("Implementation correction %d\n", round)}, fmt.Sprintf("Correct round %d", round))
+	pull.head = revision
+	if head := r.gitHome.Head(t, pull.branch); head != revision {
+		t.Fatalf("the source branch %s has %s, want the observed correction %s", pull.branch, head, revision)
+	}
 	if commits, err := r.gitHome.PullCommits(previous, pull.head); err != nil || len(commits) != 1 || commits[0]["sha"] != pull.head {
 		t.Fatalf("the correction did not move the original branch %s by one commit: %s..%s, %+v (%v)", pull.branch, previous, pull.head, commits, err)
 	}
@@ -703,6 +734,306 @@ func testReturnFailedReview(t *testing.T) {
 	r.requireReturnCount(view, "work", 1)
 	r.requireReturnCount(view, "test", 0)
 	r.requireReturnCount(view, "review", 0)
+	r.finish(r.starts, r.reports)
+}
+
+func provisionReturnTaskCopies(r *returnLifecycle) {
+	t := r.t
+	t.Helper()
+	issue, err := workspace.Location(r.home.cfg.StateDir, ghrepo.MustParse(composedSourceRepo), r.issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue.DefaultBranch = "main"
+	for _, parent := range []string{filepath.Dir(issue.Clone), filepath.Dir(issue.Dir)} {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := fixturegit.Isolated(t, t.TempDir())
+	jj := fixturegit.CompiledJJ(t)
+	git.Run(filepath.Dir(issue.Clone), jj, "git", "clone", "--colocate", r.gitHome.Dir(), issue.Clone)
+	git.Run(issue.Clone, jj, "config", "set", "--repo", "git.abandon-unreachable-commits", "false")
+	git.Run(issue.Clone, jj, "workspace", "add", issue.Dir, "--name", filepath.Base(issue.Dir), "-r", "main", "--sparse-patterns", "empty")
+	git.Run(issue.Dir, jj, "sparse", "reset")
+	runner := workspace.NewRunnerIn(procgroup.NoReaper, git.Env, workspace.CommandTimeout,
+		map[string]string{"git": fixturegit.CompiledGit(t), "jj": jj})
+	r.workerRuntimes[r.home].openTaskCopy = func(spec runtime.SpawnSpec) string {
+		t.Helper()
+		if spec.TaskWorktree == nil || spec.Repository != issue.Repo || spec.Issue != r.issue {
+			t.Fatalf("the worker launch did not name its assigned worktree: %+v", spec.TaskWorktree)
+		}
+		git.Run(issue.Clone, "git", "fetch", "--quiet", "origin")
+		copy, err := workspace.ProvisionTaskAt(t.Context(), runner, issue, spec.TaskWorktree.Name, spec.TaskWorktree.Revision,
+			func(line string) { t.Log(line) }, nil, workspace.ReviewOrigin{})
+		if err != nil {
+			t.Fatalf("open the actual worktree of %s at %s: %v", spec.TaskWorktree.Name, spec.TaskWorktree.Revision, err)
+		}
+		return copy.Dir
+	}
+}
+
+func testReturnParallelCopyReplacement(t *testing.T) {
+	r := newConfiguredReturnLifecycle(t, "parallel-copy-replacement", false, provisionReturnTaskCopies)
+	r.name = "parallel-copy-replacement"
+	pullA := r.openPull()
+	pullB := r.openDeliveryPull(r.listener, r.issue, claim.TaskBranch(r.issue, "b"), "main")
+	if pullA.head == pullB.head {
+		t.Fatal("the two task branches need different commits")
+	}
+	task := func(id string, pull composedPull) map[string]any {
+		work := composedOutsideTask(id)
+		work["repository"], work["pull_request"], work["workspace"] = composedSourceRepo, pull.number, "worktree"
+		return work
+	}
+	r.selectTasks(task("a", pullA), task("b", pullB), returnLifecycleAttester("review-a", "reviewer", "a"),
+		returnLifecycleAttester("review-b", "reviewer", "b"))
+	a := r.startSelected("a", claim.RoleImplementer, true)
+	b := r.startSelected("b", claim.RoleImplementer, true)
+	for _, row := range []struct {
+		worker composedWorker
+		head   string
+	}{{a, pullA.head}, {b, pullB.head}} {
+		if got := r.placement(row.worker); got.Workspace != "worktree" || got.Revision != row.head || row.worker.start.Checkout != row.head {
+			t.Fatalf("worker %s: placement %+v and checkout %s, want its own copy at %s", row.worker.start.Task, got, row.worker.start.Checkout, row.head)
+		}
+	}
+	cwd := func(w composedWorker) string {
+		t.Helper()
+		ticks, running, err := startTicks(w.start.PID)
+		if err != nil || !running || ticks != w.start.StartTicks {
+			t.Fatalf("worker %+v: /proc start ticks %d, running %t, error %v", w.start, ticks, running, err)
+		}
+		dir, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", w.start.PID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	dirA, dirB := cwd(a), cwd(b)
+	if dirA == dirB || a.start.PID == b.start.PID || a.start.Claim == b.start.Claim {
+		t.Fatal("A and B did not overlap in different processes and checkouts")
+	}
+	submit := func(w composedWorker, pull composedPull, next, held bool) report.Receipt {
+		t.Helper()
+		return r.submit(w, composedWorkerReportInput{AwaitNextTask: next, WaitForStop: held, ReportCheckout: true,
+			Facts: report.Facts{Summary: "Report the revision checked out by the worker", PullRequest: pull.result(), Body: `{}`}})
+	}
+	original := submit(a, pullA, true, false)
+	unchanged := submit(b, pullB, false, true)
+	const fileB, kept = "b-local.txt", "B's local commit\n"
+	localB := b.editCheckout(t, fileB, kept, true)
+	const dirty = "B's unsaved edit\n"
+	b.editCheckout(t, fileB, dirty, false)
+	git := fixturegit.Isolated(t, t.TempDir())
+	checkB := func(progress ...string) {
+		t.Helper()
+		dir := cwd(b)
+		body, err := os.ReadFile(filepath.Join(dir, fileB))
+		wantStatus := "M " + fileB
+		for _, path := range progress {
+			wantStatus += "\n?? " + path
+		}
+		if dir != dirB || err != nil || string(body) != dirty ||
+			git.Run(dir, "git", "rev-parse", "HEAD") != localB || git.Run(dir, "git", "rev-parse", "HEAD^") != pullB.head ||
+			git.Run(dir, "git", "show", "HEAD:"+fileB) != strings.TrimSpace(kept) || git.Run(dir, "git", "status", "--porcelain", "--untracked-files=all") != wantStatus ||
+			r.gitHome.Head(t, pullB.branch) != pullB.head {
+			t.Fatalf("B did not keep its unpublished commit and unsaved file: process %+v, cwd %q, file %q (%v)", b.start, dir, body, err)
+		}
+	}
+	checkB()
+	reviewer := r.startSelected("review-a", claim.RoleReviewer, false)
+	failure := r.submit(reviewer, composedWorkerReportInput{AwaitNextTask: true,
+		Facts: report.Facts{Summary: "Request another revision of A only", Verdict: "fail", Commit: pullA.head, Body: `{}`}})
+	r.requireDecision(failure, "fail", 0)
+	returned := r.firstReturn("a", a, failure, 1)
+	const correctionFile, correction = "change.txt", "A addressed the review\n"
+	advanced := returned.changeCheckout(t, composedCheckoutEdit{
+		Path: correctionFile, Contents: correction, Commit: true, PushBranch: pullA.branch,
+	})
+	if dir := cwd(returned); dir != dirA || git.Run(dir, "git", "rev-parse", "HEAD") != advanced {
+		t.Fatalf("A did not advance its own checkout %s to %s before replacement: %s", dirA, advanced, dir)
+	}
+	nextPull := r.observeCorrectedPull(pullA, advanced)
+	const draftA, pendingA = "a-uncommitted.txt", "A left a local edit in its original copy\n"
+	if head := returned.editCheckout(t, draftA, pendingA, false); head != nextPull.head ||
+		git.Run(dirA, "git", "status", "--porcelain", "--", draftA) != "?? "+draftA {
+		t.Fatalf("A did not leave an uncommitted file in its own copy at %s", nextPull.head)
+	}
+	const progressB, progressed = "other-work.txt", "B kept writing while A was replaced\n"
+	if got := b.editCheckout(t, progressB, progressed, false); got != localB {
+		t.Fatalf("B wrote at %s, want its unpublished %s", got, localB)
+	}
+	checkB(progressB)
+
+	pods := r.workerRuntimes[r.home]
+	locator := func(w composedWorker) runtime.Locator {
+		t.Helper()
+		var found []runtime.Locator
+		for _, launch := range pods.launchesFor(r.issue) {
+			if launch.spec.Claim == w.start.Claim && launch.spec.Generation == w.start.Generation && launch.locator.Incarnation != "" {
+				found = append(found, launch.locator)
+			}
+		}
+		if len(found) != 1 {
+			t.Fatalf("worker %+v has %d matching process locators, want one", w.start, len(found))
+		}
+		return found[0]
+	}
+	prior := locator(returned)
+	sup := r.supervisor.Load()
+	if sup == nil {
+		t.Fatal("the daemon did not expose its running supervisor")
+	}
+	ctx := t.Context()
+	m, unpin, found, err := sup.MachineOf(ctx, returned.start.Claim)
+	if err != nil || !found {
+		t.Fatalf("lookup of A's running claim: found %t (%v)", found, err)
+	}
+	defer unpin()
+	if live := m.View().Claim; live.Generation != returned.start.Generation || live.Locator == nil ||
+		composedProcessOf(*live.Locator) != composedProcessOf(prior) {
+		t.Fatalf("A's live claim %+v did not name predecessor locator %+v", live, prior)
+	}
+	requireReplacementStarts := func(want int, generation uint64) {
+		t.Helper()
+		starts := 0
+		for _, call := range pods.Calls() {
+			if call.Spec.Claim != returned.start.Claim || call.Spec.Generation <= returned.start.Generation ||
+				(call.Method != "Spawn" && call.Method != "Resume") {
+				continue
+			}
+			if call.Spec.Generation != generation || call.Method != "Resume" {
+				t.Fatalf("A's replacement used %s at generation %d, want Resume at %d", call.Method, call.Spec.Generation, generation)
+			}
+			starts++
+		}
+		if starts != want {
+			t.Fatalf("A's claim made %d later starts, want %d", starts, want)
+		}
+	}
+	requireReplacementStarts(0, 0)
+	composedCapture(t, "parallel-copy-no-successor-before-exit.json", true)
+	if err := pods.StopTaskScope(ctx, prior, returned.start.Generation); err != nil {
+		t.Fatalf("end the exact predecessor process: %v", err)
+	}
+	if ticks, live, err := startTicks(returned.start.PID); err != nil || live && ticks == returned.start.StartTicks {
+		t.Fatalf("A's predecessor PID %d at %d ticks still answers: live %t, ticks %d, error %v",
+			returned.start.PID, returned.start.StartTicks, live, ticks, err)
+	}
+	ended, err := pods.Probe(ctx, prior)
+	if err != nil || ended.Kind != runtime.Gone || composedProcessOf(ended.Locator) != composedProcessOf(prior) {
+		t.Fatalf("the runtime did not observe the predecessor exit: %+v (%v)", ended, err)
+	}
+	pods.Emit(ended)
+	composedCapture(t, "parallel-copy-predecessor-observed.json", true)
+	replacement := r.workerForTaskAfter(r.home, r.issue, claim.RoleImplementer, a.start.Task, true, a.start.Generation)
+	composedCapture(t, "parallel-copy-replacement-connected.json", true)
+	r.observeStart("a", replacement.start)
+	if replacement.start.Attempt != returned.start.Attempt || replacement.start.Claim != returned.start.Claim ||
+		replacement.start.Session != returned.start.Session || replacement.start.Launch != returned.start.Launch+1 ||
+		replacement.start.PID == returned.start.PID || replacement.start.Generation <= returned.start.Generation ||
+		replacement.start.BindingID == returned.start.BindingID {
+		t.Fatalf("A did not resume the returned task in a new process: initial %+v, returned %+v, replacement %+v", a.start, returned.start, replacement.start)
+	}
+	if got := r.placement(replacement); got.Revision != nextPull.head || replacement.start.Checkout != nextPull.head {
+		t.Fatalf("replacement placement names %s and its physical checkout has %s, want the changed assignment %s", got.Revision, replacement.start.Checkout, nextPull.head)
+	}
+	dirReplacement := cwd(replacement)
+	if dirReplacement != dirA || dirReplacement == dirB {
+		t.Fatalf("replacement must reopen A's copy %q, not B's %q or a new one: %q", dirA, dirB, dirReplacement)
+	}
+	if head := git.Run(dirReplacement, "git", "rev-parse", "--verify", "HEAD"); head != nextPull.head {
+		t.Fatalf("the observer read replacement A's actual head %s, want %s", head, nextPull.head)
+	}
+	if body, err := os.ReadFile(filepath.Join(dirReplacement, draftA)); err != nil || string(body) != pendingA {
+		t.Fatalf("A's replacement did not keep its predecessor's unpublished file: %q (%v)", body, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(dirReplacement, correctionFile)); err != nil || string(body) != correction {
+		t.Fatalf("A's replacement did not open the file written by its predecessor: %q (%v)", body, err)
+	}
+	replacementLoc := locator(replacement)
+	if live := m.View().Claim; live.Generation != replacement.start.Generation || live.Locator == nil ||
+		composedProcessOf(*live.Locator) != composedProcessOf(replacementLoc) {
+		t.Fatalf("A's live claim %+v did not name replacement locator %+v", live, replacementLoc)
+	}
+	stops := len(pods.CallsOf("Stop"))
+	if err := m.StopTaskProcess(ctx, returned.start.Generation); err == nil || len(pods.CallsOf("Stop")) != stops {
+		t.Fatalf("stale stop of A's generation %d reached the replacement: error %v", returned.start.Generation, err)
+	}
+	if err := pods.StopTaskScope(t.Context(), prior, returned.start.Generation); err != nil {
+		t.Fatalf("a repeated stop of the ended process: %v", err)
+	}
+	const afterStop, written = "after-stop.txt", "Replacement still writes\n"
+	if head := replacement.editCheckout(t, afterStop, written, false); head != nextPull.head {
+		t.Fatalf("replacement wrote after the stale stop at %s, want %s", head, nextPull.head)
+	}
+	if body, err := os.ReadFile(filepath.Join(cwd(replacement), afterStop)); err != nil || string(body) != written {
+		t.Fatalf("replacement's post-stop file = %q (%v), want %q", body, err, written)
+	}
+	if body, err := os.ReadFile(filepath.Join(cwd(b), progressB)); err != nil || string(body) != progressed {
+		t.Fatalf("B's independent progress file = %q (%v), want %q", body, err, progressed)
+	}
+	const progressAfter, wroteAfter = "other-work-after-replacement.txt", "B wrote after A was replaced\n"
+	if got := b.editCheckout(t, progressAfter, wroteAfter, false); got != localB {
+		t.Fatalf("B wrote after A's replacement at %s, want its unpublished %s", got, localB)
+	}
+	if body, err := os.ReadFile(filepath.Join(cwd(b), progressAfter)); err != nil || string(body) != wroteAfter {
+		t.Fatalf("B's post-replacement progress = %q (%v), want %q", body, err, wroteAfter)
+	}
+	checkB(progressAfter, progressB)
+
+	if original.Commit != pullA.head || unchanged.Commit != pullB.head {
+		t.Fatalf("the original reports must match their separate checkouts: A %s, B %s", original.Commit, unchanged.Commit)
+	}
+	r.assertSingleWorkerReport("workspace-receipt-"+original.ID, original)
+	changed := submit(replacement, nextPull, false, true)
+	if changed.Commit != nextPull.head {
+		t.Fatalf("the replacement reported %s, want %s", changed.Commit, nextPull.head)
+	}
+	r.assertSingleWorkerReport("workspace-receipt-"+changed.ID, changed)
+	r.assertSingleWorkerReport("workspace-receipt-"+unchanged.ID, unchanged)
+	checker := r.restartedWorker(r.home, reviewer, nextPull.head)
+	r.observeStart("review-a", checker.start)
+	r.requireChecker(checker, changed, nextPull)
+	currentReview := report.Facts{Summary: "Review the replacement's reported revision", Verdict: "pass", Commit: nextPull.head, Body: `{}`}
+	staleReview, swappedReview := currentReview, currentReview
+	staleReview.Commit, swappedReview.Commit = original.Commit, unchanged.Commit
+	r.submit(checker, composedWorkerReportInput{Facts: currentReview, RefusalProbes: []report.Facts{staleReview, swappedReview}})
+	view := r.snapshot("parallel-checkout-reports")
+	for _, row := range []struct {
+		worker  composedWorker
+		receipt report.Receipt
+	}{{replacement, changed}, {b, unchanged}} {
+		a := attestationAttempt(t, view, row.worker.start.Attempt)
+		if !a.Current || a.Report == nil || a.Report.ID != row.receipt.ID || a.Report.Commit != row.receipt.Commit {
+			t.Fatalf("attempt %s did not retain report %s at %s: %+v", row.worker.start.Attempt, row.receipt.ID, row.receipt.Commit, a)
+		}
+		t.Logf("receiver kept report %s at %s from attempt %s/launch %d generation %d PID %d start ticks %d",
+			row.receipt.ID, row.receipt.Commit, row.worker.start.Attempt, row.worker.start.Launch,
+			row.worker.start.Generation, row.worker.start.PID, row.worker.start.StartTicks)
+	}
+	requireReplacementStarts(1, replacement.start.Generation)
+	attempt := attestationAttempt(t, view, returned.start.Attempt)
+	if !slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return launch.Number == returned.start.Launch && launch.Retired && launch.EndedAt != nil
+	}) || slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return launch.Number > replacement.start.Launch
+	}) {
+		t.Fatalf("Dispatch did not retire A's predecessor and keep exactly one successor: %+v", attempt.Launches)
+	}
+	t.Logf("B kept unpublished commit %s and %s in %s", localB, fileB, dirB)
+	composedCapture(t, "parallel-copy-verdict.json", map[string]any{
+		"original_a": a.start, "replacement_a": replacement.start, "b": b.start,
+		"a_previous_report": original.ID, "a_report": changed.ID, "b_report": unchanged.ID,
+		"previous_a_checkout": dirA, "replacement_checkout": dirReplacement, "b_checkout": dirB,
+		"a_uncommitted_file_kept": true, "replacement_head_read_independently": true,
+		"b_unpushed": localB, "b_dirty": fileB, "b_progress": progressB,
+		"b_wrote_after_replacement": true,
+		"replacement_still_writes":  true, "stale_stop_refused": true,
+		"stale_revision_refused": true, "swapped_revision_refused": true,
+		"one_replacement_start": true,
+	})
 	r.finish(r.starts, r.reports)
 }
 

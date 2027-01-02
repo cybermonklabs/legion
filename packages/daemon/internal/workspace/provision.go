@@ -127,34 +127,97 @@ func updateCopyAndClone(ctx context.Context, run Runner, request Request, worksp
 	if !exists {
 		return updateClone(ctx, run, request, workspace, steps, false)
 	}
-	stale := updateStale(ctx, run, workspace, steps)
-	if stale == nil {
-		return updateClone(ctx, run, request, workspace, steps, false)
+	beforeJoin := func() error {
+		if _, ok := request.Source.(issuePodSource); ok {
+			return migrateIssueAgentMaintenance(ctx, run, workspace)
+		}
+		return nil
 	}
-	if cloned, err := pathExists(filepath.Join(workspace.Clone, ".jj")); err != nil || !cloned {
-		return stale
+	problem := updateRetainedWorkspace(ctx, run, workspace, steps, request.Log, beforeJoin)
+	repairFailed := problem != nil
+	if !repairFailed {
+		problem = updateClone(ctx, run, request, workspace, steps, false)
 	}
-	request.Log("update-stale failed; bringing the clone up to date and trying it once more: " + flatLine(stale))
-	if err := updateClone(ctx, run, request, workspace, steps, lacksObject(stale.Error())); err != nil {
-		return fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", stale, err)
+	if problem == nil {
+		return nil
 	}
-	if err := updateStale(ctx, run, workspace, steps); err != nil {
-		return fmt.Errorf("%w\nthe second try, with the clone up to date, failed: %w", stale, err)
+	refetched, err := refetchCloneAfterMissingObject(ctx, run, request, workspace, steps, problem)
+	if refetched {
+		if err != nil {
+			return err
+		}
+		err := updateRetainedWorkspace(ctx, run, workspace, steps, request.Log, beforeJoin)
+		if err == nil {
+			return nil
+		}
+		problem = fmt.Errorf("%w\nthe second try, with the clone up to date, failed: %w", problem, err)
+		repairFailed = true
 	}
-	return nil
-}
-
-func updateStale(ctx context.Context, run Runner, workspace Workspace, steps Steps) error {
-	steps.Begin("update-stale")
-	_, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "workspace", "update-stale"})
+	if !repairFailed || ctx.Err() != nil || errors.Is(problem, ErrAgentMaintenanceMigration) {
+		return problem
+	}
+	if err := reopenIssueCopyAfterRepair(ctx, run, request, workspace, problem); err != nil || refetched {
+		return err
+	}
+	problem = updateClone(ctx, run, request, workspace, steps, false)
+	_, err = refetchCloneAfterMissingObject(ctx, run, request, workspace, steps, problem)
 	return err
 }
 
-var objectLacked = regexp.MustCompile(`Object ([0-9a-f]+) of type \w+ not found`)
+func refetchCloneAfterMissingObject(ctx context.Context, run Runner, request Request, workspace Workspace, steps Steps, problem error) (bool, error) {
+	if problem == nil || errors.Is(problem, ErrAgentMaintenanceMigration) || !lacksObject(problem.Error()) {
+		return false, problem
+	}
+	if cloned, err := pathExists(filepath.Join(workspace.Clone, ".jj")); err != nil || !cloned {
+		return false, problem
+	}
+	request.Log("the shared clone lacks an object; fetching its history and trying once more: " + flatLine(problem))
+	if err := updateClone(ctx, run, request, workspace, steps, true); err != nil {
+		return true, fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", problem, err)
+	}
+	return true, nil
+}
+
+func reopenIssueCopyAfterRepair(ctx context.Context, run Runner, request Request, workspace Workspace, problem error) error {
+	mismatch := func(err error) error {
+		return fmt.Errorf("checkout mismatch for issue %s in %s: %w", request.Issue, workspace.Dir, err)
+	}
+	if taskCheckoutLayoutMismatch(problem) {
+		return mismatch(problem)
+	}
+	if _, err := CheckedOut(ctx, run, workspace); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return mismatch(errors.Join(err, problem))
+	}
+	copy := staleWorkspace{ctx, run, workspace}
+	revision := ""
+	if recorded, err := copy.checkoutOperation(); err == nil {
+		revision, _ = copy.commitAt(recorded)
+	}
+	if !commitid.Valid(revision) {
+		revision, _ = copy.read("log", "--no-graph", "-r", "present(@)", "-T", "commit_id")
+	}
+	if !commitid.Valid(revision) {
+		revision, _ = copy.worktreeGit("rev-parse", "--verify", "HEAD")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	at := " at commit " + revision
+	if !commitid.Valid(revision) {
+		at = " with its recorded revision unavailable"
+	}
+	request.Log(fmt.Sprintf("%s: reopening working copy %s%s after a Jujutsu repair failed: %s", request.Issue, workspace.Dir, at, flatLine(problem)))
+	return nil
+}
+
+var objectLacked = regexp.MustCompile(`(?m)Object ([0-9a-f]+) of type \w+ not found|^error: could not parse commit ([0-9a-f]+)$`)
 
 func lacksObject(said string) bool {
 	return slices.ContainsFunc(objectLacked.FindAllStringSubmatch(said, -1), func(match []string) bool {
-		return commitid.Valid(match[1])
+		return commitid.Valid(match[1]) || commitid.Valid(match[2])
 	})
 }
 
@@ -710,13 +773,14 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 		if err != nil {
 			return Workspace{}, start.openError(ctx, err)
 		}
-		if start.restore && checkedOut {
-			return task, removeCheckoutMarker(task.Dir)
-		}
-		if !checkedOut || start.revision == "" && !start.existingOnly {
-			if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
+		if err := updateRetainedWorkspace(ctx, run, task, StepsOf(nil), log, nil); err != nil {
+			if ctx.Err() != nil || taskCheckoutLayoutMismatch(err) {
 				return Workspace{}, start.openError(ctx, err)
 			}
+			log(fmt.Sprintf("Reopening %s with its existing work; could not refresh its Jujutsu metadata: %v", task.Dir, err))
+		}
+		if start.restore && checkedOut {
+			return task, removeCheckoutMarker(task.Dir)
 		}
 	}
 

@@ -250,7 +250,8 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 		output = cmd.Output
 	}
 	err := h.m.Run(ctx, roleCommand{
-		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: output, Stderr: said,
+		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd),
+		Stdout: output, Stderr: said,
 	})
 	if err == nil {
 		return nil
@@ -277,6 +278,20 @@ func roleCommandStartDir(cmd agentrun.Command) string {
 		return shimwire.EnvValue(cmd.Environment, "LEGION_WORKSPACE")
 	}
 	return cmd.Directory
+}
+
+func taskWorktreeDir(env []string) (string, error) {
+	name := shimwire.EnvValue(env, workspace.TaskWorktreeNameVariable)
+	if name == "" {
+		return "", nil
+	}
+	dir, err := workspace.TaskDir(filepath.Clean(shimwire.EnvValue(env, "LEGION_WORKSPACE")), name)
+	if err != nil {
+		return "", &workspace.TaskCheckoutUnavailable{
+			Revision: shimwire.EnvValue(env, workspace.TaskWorktreeHeadVariable), Err: err,
+		}
+	}
+	return dir, nil
 }
 
 const volumeCommandBound = 30 * time.Second
@@ -681,11 +696,19 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	if err != nil {
 		return agentrun.Settings{}, nil, err
 	}
+	directory := order.Directory
+	if m.namespaced {
+		taskDir, err := taskWorktreeDir(env)
+		if err != nil {
+			return agentrun.Settings{}, nil, err
+		}
+		directory = cmp.Or(taskDir, directory)
+	}
 	settings := agentrun.Settings{
 		Agent:          agentrun.Agent{Issue: order.Issue, Role: order.Role},
 		Run:            shimwire.GenerationDir(command.Generation),
 		Conversation:   order.Conversation,
-		Directory:      order.Directory,
+		Directory:      directory,
 		Environment:    env,
 		SkillInstaller: order.SkillInstaller,
 		RoleType:       order.RoleType,
@@ -728,7 +751,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Adapter:     command.Argv,
 			Claude:      order.Executable,
 			Environment: env,
-			Directory:   order.Directory,
+			Directory:   directory,
 			ConfigDir:   agentConfig(command, env),
 			Temporary:   roleDir,
 			Socket:      roleSocket,
@@ -746,7 +769,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Adapter:     command.Argv,
 			Codex:       order.Executable,
 			Environment: shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable),
-			Directory:   order.Directory,
+			Directory:   directory,
 			Home:        filepath.Join(state, codexHomeDir),
 			Socket:      roleSocket,
 			RoleText:    order.RoleTextFile,
@@ -759,7 +782,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		program, err = ohmypi.Prepare(ohmypi.Settings{
 			Program:     command.Argv,
 			Environment: env,
-			Directory:   order.Directory,
+			Directory:   directory,
 			Socket:      roleSocket,
 			RoleText:    order.RoleTextFile,
 			Model:       order.Model,
@@ -932,7 +955,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	if warm {
-		daemon.beside = func() { host.warmCodegraph(life, env, command.Agent.Directory) }
+		daemon.beside = func() { host.warmCodegraph(life, env, settings.Directory) }
 	}
 	started := make(chan error, 1)
 	running = true

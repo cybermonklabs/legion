@@ -3,6 +3,7 @@ package launcher
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,10 +18,12 @@ import (
 
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func agentManager(t *testing.T) *manager {
@@ -101,6 +104,40 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 	if temporary := shimwire.EnvValue(environment, "CLAUDE_CODE_TMPDIR"); temporary != role {
 		t.Errorf("the program's temporary directory is %s, want the path the role sees, %s", temporary, role)
 	}
+}
+
+func TestASandboxOrderOpensItsACPSessionInTheTaskWorkingCopy(t *testing.T) {
+	t.Parallel()
+	m, order, env, dir, _ := agentOrder(t)
+	m.namespaced = true
+	m.cfg.roleFixedRoot = "/var/run/legion"
+	const issue = "/state/workspaces/acme/widgets/acme-1"
+	const worktree = "/state/workspaces/acme/widgets/acme-1.task-example"
+	order.Agent.Directory = issue
+	order.Agent.RoleTextFile = filepath.Join(m.roleDir(order.Generation, dir), "role.md")
+	env = append(env, "LEGION_WORKSPACE="+issue, workspace.TaskWorktreeNameVariable+"=legion/ACME-1.task-example")
+	_, program, err := m.agentSettings(order, env, dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &agentruntest.Agent{ConfigDir: agentConfig(order, env)}
+	conn := agentruntest.Connect(t, agent)
+	if _, err := program.Open(t.Context(), conn, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range agent.Requests() {
+		if request.Method == "session/new" {
+			var params struct{ Cwd string }
+			if err := json.Unmarshal(request.Params, &params); err != nil {
+				t.Fatal(err)
+			}
+			if params.Cwd != worktree {
+				t.Fatalf("session/new working directory = %q, want %s", params.Cwd, worktree)
+			}
+			return
+		}
+	}
+	t.Fatal("the backend got no session/new request")
 }
 
 func TestTheOrderNamesTheProgram(t *testing.T) {

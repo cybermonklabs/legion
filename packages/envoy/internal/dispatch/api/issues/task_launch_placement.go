@@ -237,6 +237,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	input.Repository = requested
 	var currentHead, currentRepository string
+	var currentOpen bool
 	if assigned != nil {
 		currentRepository = assigned.Repository
 		pull := delivery
@@ -272,6 +273,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if pull != nil && strings.EqualFold(pull.HeadRepository, currentRepository) &&
 			(pull.State == "open" || pull.State == "merged") {
 			currentHead = pull.Head
+			currentOpen = pull.State == "open"
 		}
 		if production {
 			currentHead = merge
@@ -320,6 +322,14 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		retainedIdentity := assigned != nil && assigned.RepositoryID > 0 && assigned.PullID > 0 &&
 			assigned.MatchesIdentity(p.RepositoryID, p.PullID)
+		if turn.Next && latest.EndedAt != nil && latest.EndResult == "" && p.Workspace == "worktree" &&
+			plannedPull && task.ProducesWork() && !task.Checking() && retainedIdentity &&
+			strings.EqualFold(p.Repository, currentRepository) && currentOpen &&
+			p.Revision != currentHead && commitid.Valid(currentHead) && !commitid.Zero(currentHead) {
+			next := *p
+			next.Revision = currentHead
+			p = &next
+		}
 		if assigned == nil && !launchRepositoryMatches(input.Repository, p.Repository, "", "") ||
 			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
 			return nil, core.ErrReportStale

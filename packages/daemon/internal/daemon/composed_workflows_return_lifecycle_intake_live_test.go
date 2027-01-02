@@ -251,7 +251,7 @@ func observeSwapPullAttribution(t *testing.T, f *composedOutside, pull composedP
 	composedCapture(t, f.name+"-opened-listener-envelope.json", envelope)
 	subject := "notifications.dispatch.issue." + f.home.cfg.Project + "." + pull.issue + "." + swapPullAttribution
 	message := testwait.Until(t, "the Dispatch attribution on "+subject, func() (*jetstream.RawStreamMsg, bool) {
-		message, err := stream.GetLastMsgForSubject(ctx, subject)
+		message, err := stream.GetMsg(ctx, provider.Sequence+1, jetstream.WithGetMsgSubject(subject))
 		return message, err == nil
 	})
 	var event scratchEvent

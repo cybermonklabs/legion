@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Legion keeps an existing working copy's files and unpublished work when it reopens the copy.
+  A rewrite in another workspace leaves the recorded revision in place when it changes the files.
+time: 2027-01-01T10:29:31Z
+custom:
+    Issue: INFRA-7946

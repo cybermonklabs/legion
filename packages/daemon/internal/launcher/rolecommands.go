@@ -140,6 +140,21 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		env = os.Environ()
 	}
 	env = commandEnvironment(env)
+	if m.namespaced && active != nil && active.generation == generation {
+		select {
+		case <-active.agentSpawned:
+			directory, err := taskWorktreeDir(env)
+			if err != nil {
+				return err
+			}
+			if directory != "" {
+				env = shimwire.WithoutEnv(env, workspace.TaskWorktreeNameVariable, workspace.TaskWorktreeHeadVariable)
+				env = mergeEnv(env, []string{"LEGION_WORKSPACE=" + directory})
+				command.Directory = directory
+			}
+		default:
+		}
+	}
 	if home != "" {
 		env = append(env, roleCommandHomeEnv+"="+home)
 	}

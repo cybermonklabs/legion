@@ -570,9 +570,11 @@ func TestProvisionWritesTheTokenFileAfterUpdatingAStaleWorkspace(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
-	if _, err := Provision(context.Background(), run, req); err != nil {
+	working, err := Provision(context.Background(), run, req)
+	if err != nil {
 		t.Fatalf("first provision: %v", err)
 	}
+	rewriteWorkspaceParent(t, parentWriter(t, working))
 	probe := &tokenProbe{Runner: run, dir: req.StateDir}
 	if _, err := Provision(context.Background(), probe, req); err != nil {
 		t.Fatalf("second provision: %v", err)
@@ -580,7 +582,7 @@ func TestProvisionWritesTheTokenFileAfterUpdatingAStaleWorkspace(t *testing.T) {
 	var updated, fetched bool
 	for _, ran := range probe.ran {
 		switch {
-		case strings.HasPrefix(ran, "jj workspace update-stale "):
+		case strings.HasPrefix(ran, "jj --ignore-working-copy --color=never edit "):
 			updated = true
 			if !strings.HasSuffix(ran, "token=false") {
 				t.Errorf("%s: the token file already existed", ran)
@@ -593,7 +595,7 @@ func TestProvisionWritesTheTokenFileAfterUpdatingAStaleWorkspace(t *testing.T) {
 		}
 	}
 	if !updated || !fetched {
-		t.Fatalf("the second provision ran no update-stale or no fetch: %q", probe.ran)
+		t.Fatalf("the second provision did not edit the working-copy revision and fetch: %q", probe.ran)
 	}
 }
 

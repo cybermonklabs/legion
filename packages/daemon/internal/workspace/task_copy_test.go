@@ -1299,7 +1299,7 @@ func TestASecondProvisionOfATasksWorkingCopyWaitsOutTheFirstsCheckoutAndHoldsUpN
 	}
 }
 
-func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t *testing.T) {
+func TestAProvisionHoldsOnlyTheCopyLockWhileItRepairsTheWorkingCopy(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
@@ -1313,36 +1313,32 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
-	h := newHelperRun(t, issue.Dir)
-	first := h.start(t, "hold-working-copy", "first", branch)
-	waitForLog(t, h.log, "the first holding the working copy's lock", func(lines []string) bool { return slices.Contains(lines, "first holds") })
-	requireJJWaits(t, h, task.Dir)
-	second := h.start(t, "provision", "second", branch)
-	waitForLog(t, h.log, "the second running jj workspace update-stale or ended", func(lines []string) bool {
-		return slices.ContainsFunc(lines, isUpdateStale) || ended(lines, "second")
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	clone := CloneLock(task.Clone)
-	if err := clone.LockContext(ctx); err != nil {
-		t.Errorf("the clone's lock while the second's update-stale waits for the working copy's lock: %v, want it free", err)
-	} else {
-		appendLine(t, h.log, "the test holds the clone's lock")
-		clone.Unlock()
+	rewriteWorkspaceParent(t, parentWriter(t, task))
+	edited := false
+	probe := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+		if !slices.Contains(command.Argv, "--ignore-working-copy") || !slices.Contains(command.Argv, "edit") {
+			return Result{}, false
+		}
+		edited = true
+		lock := CloneLock(task.Clone)
+		if lock.TryLock() {
+			lock.Unlock()
+		} else {
+			t.Error("the clone's lock was held during the working copy's metadata edit")
+		}
+		if unlock, err := tryLockTaskCopy(task.Dir); err == nil {
+			unlock()
+			t.Error("the metadata edit ran without the working copy's lock")
+		} else if !strings.Contains(err.Error(), "is locked") {
+			t.Errorf("trying the working copy's lock during the metadata edit: %v", err)
+		}
+		return Result{}, false
+	}}
+	if _, err := ProvisionTask(context.Background(), context.Background(), probe, issue.Dir, branch, req.Log); err != nil {
+		t.Fatalf("reopen the stale working copy: %v", err)
 	}
-	h.letGo(t)
-	if err := exited(t, "the process that held the working copy's lock", first); err != nil {
-		t.Errorf("the process that held the working copy's lock: %v", err)
-	}
-	if err := exited(t, "the process that provisioned", second); err != nil {
-		t.Errorf("the process that provisioned: %v", err)
-	}
-	lines := h.lines(t)
-	if got, want := slices.DeleteFunc(slices.Clone(lines), isToolRun), []string{"first holds", jjStatusWaits, "second asks", "the test holds the clone's lock", "first lets go", "second added"}; !slices.Equal(got, want) {
-		t.Errorf("the two processes and the test logged %q, want %q: the test takes the clone's lock while the first holds the working copy's, and the second ends after the first lets go", got, want)
-	}
-	if stale, held := slices.IndexFunc(lines, isUpdateStale), slices.Index(lines, "the test holds the clone's lock"); stale < 0 || held < stale {
-		t.Errorf("the second's update-stale is line %d of %q, want one before the test held the clone's lock (line %d)", stale, lines, held)
+	if !edited {
+		t.Fatal("the second provision ran no working-copy metadata edit")
 	}
 	if _, err := os.Stat(filepath.Join(task.Dir, "d.txt")); err != nil {
 		t.Errorf("the working copy after the second's provision holds no checkout of its branch: %v", err)
@@ -1411,7 +1407,7 @@ func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 	}
 }
 
-func TestAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewrittenCommit(t *testing.T) {
+func TestAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedKeepsItsRecordedCommit(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
@@ -1429,10 +1425,10 @@ func TestAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewritten
 	if _, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log); err != nil {
 		t.Fatalf("ProvisionTask of the stale working copy whose git worktree entry went: %v", err)
 	}
-	pruned.requireOnItsRewrittenCommit(t)
+	pruned.requireRecordedCommit(t)
 }
 
-func TestAStaleIssuesWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewrittenCommit(t *testing.T) {
+func TestAStaleIssuesWorkingCopyWhoseGitWorktreeEntryWasPrunedKeepsItsRecordedCommit(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
@@ -1451,11 +1447,11 @@ func TestAStaleIssuesWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewritte
 	if _, err := Provision(context.Background(), run, req); err != nil {
 		t.Fatalf("Provision of the stale working copy whose git worktree entry went: %v", err)
 	}
-	pruned.requireOnItsRewrittenCommit(t)
+	pruned.requireRecordedCommit(t)
 }
 
 type prunedWorkingCopy struct {
-	dir, rewritten, base, head string
+	dir, recorded, rewritten, base, head string
 }
 
 func rewriteAndPrune(t *testing.T, dir, from string) prunedWorkingCopy {
@@ -1464,10 +1460,16 @@ func rewriteAndPrune(t *testing.T, dir, from string) prunedWorkingCopy {
 		t.Fatal(err)
 	}
 	runSetup(t, dir, "jj", "describe", "-m", "the working copy's change")
+	head := commitOf(t, dir, "@-")
+	runSetup(t, dir, "jj", "bookmark", "create", "legion/work", "-r", head)
+	runSetup(t, dir, "jj", "bookmark", "create", "legion/deleted", "-r", head)
+	recorded := commitOf(t, dir, "@")
 	change := strings.TrimSpace(runSetup(t, dir, "jj", "log", "-r", "@", "--no-graph", "-T", "change_id", "--ignore-working-copy"))
 	runSetup(t, from, "jj", "rebase", "-r", change, "-d", "main@origin")
-	pruned := prunedWorkingCopy{dir: dir, rewritten: commitOf(t, from, change), base: commitOf(t, from, "main@origin"),
-		head: strings.TrimSpace(runSetup(t, dir, "git", "rev-parse", "HEAD"))}
+	runSetup(t, from, "jj", "bookmark", "set", "legion/work", "-r", "main@origin", "--allow-backwards")
+	runSetup(t, from, "jj", "bookmark", "delete", "legion/deleted")
+	pruned := prunedWorkingCopy{dir: dir, recorded: recorded, rewritten: commitOf(t, from, change),
+		base: commitOf(t, from, "main@origin"), head: head}
 	if pruned.head == pruned.base {
 		t.Fatalf("git HEAD in %s is main@origin %s before the prune, want the parent the rebase moved the change off: the row's own premise", dir, pruned.base)
 	}
@@ -1477,28 +1479,38 @@ func rewriteAndPrune(t *testing.T, dir, from string) prunedWorkingCopy {
 	return pruned
 }
 
-func (p prunedWorkingCopy) requireOnItsRewrittenCommit(t *testing.T) {
+func (p prunedWorkingCopy) requireRecordedCommit(t *testing.T) {
 	t.Helper()
 	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.head {
 		t.Errorf("git HEAD immediately after restoring the worktree = %s, want %s, where jj left it and its view records it", git, p.head)
 	}
 	runSetup(t, p.dir, fixturegit.PinnedJJ(t), "status")
-	if at := commitOf(t, p.dir, "@"); at != p.rewritten {
-		t.Errorf("the working copy's @ is %s after one more jj command, want the rebased commit of its change %s", at, p.rewritten)
+	if at := commitOf(t, p.dir, "@"); at != p.recorded {
+		t.Errorf("the working copy's @ after jj status is %s, want its recorded commit %s", at, p.recorded)
 	}
-	if parent := commitOf(t, p.dir, "@-"); parent != p.base {
-		t.Errorf("the working copy's @- is %s, want main@origin %s, where its change was rebased", parent, p.base)
+	if parent := commitOf(t, p.dir, "@-"); parent != p.head {
+		t.Errorf("the working copy's @- is %s, want its original parent %s", parent, p.head)
+	}
+	if commit := commitOf(t, p.dir, "commit_id("+p.rewritten+")"); commit != p.rewritten || commit == p.recorded {
+		t.Errorf("the other workspace's rewritten commit = %s, want the distinct commit %s", commit, p.rewritten)
+	}
+	if parent := commitOf(t, p.dir, "parents(commit_id("+p.rewritten+"))"); parent != p.base {
+		t.Errorf("the rewritten commit's parent is %s, want %s", parent, p.base)
+	}
+	if got := commitOf(t, p.dir, "legion/work"); got != p.base {
+		t.Errorf("the shared legion/work bookmark points at %q, want the single target %s", got, p.base)
+	}
+	if got := commitOf(t, p.dir, "present(legion/deleted)"); got != "" {
+		t.Errorf("the deleted legion/deleted bookmark was restored at %s", got)
+	}
+	if body, err := os.ReadFile(filepath.Join(p.dir, "change.txt")); err != nil || string(body) != "the working copy's change\n" {
+		t.Errorf("the reopened file = %q (%v), want the working copy's change", body, err)
 	}
 	if diff := strings.TrimSpace(runSetup(t, p.dir, "jj", "diff", "-r", "@", "--summary", "--ignore-working-copy")); diff != "A change.txt" {
 		t.Errorf("the working copy's @ changes %q, want its change alone, A change.txt", diff)
 	}
-	// The restore writes the Git HEAD jj's view records for the workspace (p.head, recordedGitHead),
-	// and the jj command above updates the stale working copy onto its rebased change. jj 0.46 left
-	// Git HEAD where the restore wrote it. jj 0.48 exports Git HEAD when it imports and snapshots a
-	// colocated working copy (jj ef15b1280, "cli: don't export Git HEAD and refs from non-head
-	// operations"), so Git HEAD ends at @-, main@origin, not at the parent the rebase moved off.
-	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.base {
-		t.Errorf("git HEAD in the restored working copy = %s, want its @-, main@origin %s, which jj exports once the working copy is updated (it stood at %s before the prune)", git, p.base, p.head)
+	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.head {
+		t.Errorf("git HEAD after jj status = %s, want the recorded parent %s", git, p.head)
 	}
 }
 
@@ -1595,10 +1607,6 @@ func isToolRun(line string) bool {
 
 func runBy(who string) func(line string) bool {
 	return func(line string) bool { return strings.HasPrefix(line, who+" runs ") }
-}
-
-func isUpdateStale(line string) bool {
-	return strings.HasPrefix(line, "second runs jj ") && strings.Contains(line, " workspace update-stale ")
 }
 
 func ended(lines []string, who string) bool {
