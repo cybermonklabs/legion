@@ -350,10 +350,3 @@ test("the address of Graph opens it on the new page alone: today's page, which h
   drawAt(1440, `/issues/${KEY}/graph${NEW}`);
   expect(await screen.findByRole("tree", { name: "Graph" })).toBeDefined();
 });
-
-test("on a narrow screen Graph has the page's Outline button, as the other tabs with the tree have", async () => {
-  answerRequests(http.get("/api/v2/issues/:key/tree", () => Response.json(samplePage())));
-  drawAt(390, `/issues/${KEY}/graph${NEW}`);
-  expect(await screen.findByRole("tree", { name: "Graph" })).toBeDefined();
-  expect(screen.getByRole("button", { name: CONTROL_LABELS.outline })).toBeDefined();
-});

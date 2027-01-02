@@ -138,6 +138,7 @@ test("under the issue too, what the conversation already draws is taken off the 
   expect(rootLeft(at("three", "11"), { ...at("four", "12"), parent: null })).toBe(1);
   expect(rootLeft(at("three", "11"), at("three", "11"))).toBe(2);
   expect(rootLeft(at("earlier", "08"))).toBe(3);
+  expect(rootLeft({ ...at("three", "11"), state: "deleted" })).toBe(3);
   const later = ["11", "12", "13"].map((hour) => at(`at-${hour}`, hour));
   expect(placesLeft(KEY, pages, later).has(KEY)).toBe(false);
 });

@@ -135,7 +135,7 @@ test("a press that failed is not read again with the next one, and a second pres
   const server: Server = {
     branch: async (branch) => {
       asked.push(branch);
-      if (refuse) throw new ApiError(400, { code: "BAD_REQUEST" });
+      if (refuse) throw new Error("the read of the graph failed");
       await held.promise;
       return conversationPage(branch === "wide" ? MORE : [post("under-second", "15", second)]);
     },
@@ -160,7 +160,7 @@ test("when the search for the node of an address fails, the rows that are there 
   let refuse = true;
   const server: Server = {
     branch: async () => {
-      if (refuse) throw new ApiError(400, { code: "BAD_REQUEST" });
+      if (refuse) throw new Error("the read of the graph failed");
       return conversationPage(MORE);
     },
     first: FIRST,
