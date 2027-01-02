@@ -27,6 +27,7 @@ GO_DIAGNOSTIC = re.compile(r"^\s+\S+\.go:[0-9]+:\s+\S")
 GO_CONTINUATION = " " * 8
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
+BUN_MATCHER_DIFF = re.compile(r"(?m)^- Expected +- [0-9]+\n\+ Received +\+ [0-9]+\n?\Z")
 ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
 CASE_NAME_LIMIT = 300
 
@@ -190,6 +191,21 @@ def go_cases(log):
     return cases, package_end
 
 
+def bun_failure_details(failure, assertion_count):
+    message = failure.get("message", "")
+    body = "".join(failure.itertext())
+    words = f"{message}\n{body}"
+    if CRASH.search(words):
+        return (), True
+    if (failure.get("type") == "Error" and re.fullmatch(r"[1-9][0-9]*", assertion_count)
+            and BUN_MATCHER_DIFF.search(message) and body.startswith(f"Error: {message}")):
+        return (message.split("\n", 1)[0],), False
+    assertion = BUN_ASSERTION.search(words)
+    if assertion:
+        return (words[assertion.start():].splitlines()[0],), False
+    return (), False
+
+
 def xml_cases(xml):
     if not xml:
         return {}, False, None
@@ -212,11 +228,9 @@ def xml_cases(xml):
             crashed = True
             result = ("fail", ())
         elif failure is not None:
-            words = "\n".join([failure.get("message", ""), "".join(failure.itertext())])
-            assertion = BUN_ASSERTION.search(words)
-            crash = bool(CRASH.search(words))
+            messages, crash = bun_failure_details(failure, node.get("assertions", ""))
             crashed |= crash
-            result = ("fail", (words[assertion.start():].splitlines()[0],) if assertion and not crash else ())
+            result = ("fail", messages)
         elif node.find("skipped") is not None or node.get("status") in {"notrun", "skipped", "disabled"}:
             result = ("skip", ())
         else:
