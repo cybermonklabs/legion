@@ -70,7 +70,7 @@
       "replace": "within N ms"
     }
   ],
-  "maxElapsedMs": 1000,
+  "maxElapsedMs": 800,
   "note": "C13; AHT \"with Dispatch hanging and no list ever read, the failure line names the wait\" (answers-hook.test.ts:155).",
   "recorded": {
     "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: people's answers from the last 72 hours could not be read (Dispatch did not answer within N ms); run `dispatch answers`.]\"}}",

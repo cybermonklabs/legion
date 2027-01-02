@@ -12,12 +12,14 @@ import (
 )
 
 const (
-	answersByMs        = 800
-	answersLeastWaitMs = 150
-	answersSettleMs    = 50
-	answersTimingFile  = "ENVOY_ANSWERS_TIMING_FILE"
-	answersBangWhat    = `a "!" command in envoy.json`
-	answersOldRelease  = "the refresher's list came from an earlier release and could not be checked against this session's takes"
+	answersByMs         = 800
+	answersLeastWaitMs  = 150
+	answersStopBeforeMs = 130
+	answersSaveBeforeMs = 80
+	answersLeastReadMs  = 80
+	answersTimingFile   = "ENVOY_ANSWERS_TIMING_FILE"
+	answersBangWhat     = `a "!" command in envoy.json`
+	answersOldRelease   = "the refresher's list came from an earlier release and could not be checked against this session's takes"
 )
 
 func init() {
@@ -87,13 +89,30 @@ func (t *answersTiming) write(fields hookkit.Object) {
 	_ = answersWriteAtomically(t.file, hookkit.StringifyValue(timing))
 }
 
+type answersDeadlines struct {
+	by   float64
+	stop float64
+	save float64
+}
+
+func answersDeadlinesFor(began float64) answersDeadlines {
+	by := math.Max(answersByMs, began+answersLeastWaitMs)
+	stop := math.Max(by-answersStopBeforeMs, began+answersLeastReadMs)
+	return answersDeadlines{by: by, stop: stop, save: math.Max(by-answersSaveBeforeMs, stop)}
+}
+
+func answersReadDeadline(by, now float64) float64 {
+	return math.Max(answersLeastWaitMs, answersRound(by-now))
+}
+
 func runAnswers(ctx context.Context, run *Run) int {
 	timing := newAnswersTiming(run)
 	began := timing.now()
-	by := math.Max(answersByMs, began+answersLeastWaitMs)
+	deadlines := answersDeadlinesFor(began)
+	by := deadlines.by
 	process := &answersProcess{run: run}
 	var printed any
-	if err := answersHook(ctx, run, process, timing, by, &printed); err != nil {
+	if err := answersHook(ctx, run, process, timing, deadlines, &printed); err != nil {
 		run.Err("envoy: people's answers were not added — " + run.Held.MessageFor(err) + "\n")
 	}
 	process.close()
@@ -106,7 +125,7 @@ func runAnswers(ctx context.Context, run *Run) int {
 	return 0
 }
 
-func answersHook(ctx context.Context, run *Run, process *answersProcess, timing *answersTiming, by float64, printed *any) error {
+func answersHook(ctx context.Context, run *Run, process *answersProcess, timing *answersTiming, deadlines answersDeadlines, printed *any) error {
 	value, err := run.ParseInput()
 	if err != nil {
 		return err
@@ -125,7 +144,7 @@ func answersHook(ctx context.Context, run *Run, process *answersProcess, timing 
 		session = pod
 	}
 	directory := run.projectDirectory(run.cwdOr(cwd))
-	message := answersMessage(ctx, run, process, timing, session, directory, by)
+	message := answersMessage(ctx, run, process, timing, session, directory, deadlines)
 	if message.notice != nil {
 		run.Err("envoy: " + *message.notice + "\n")
 	}
@@ -136,7 +155,7 @@ func answersHook(ctx context.Context, run *Run, process *answersProcess, timing 
 		}}}))
 	}
 	*printed = timing.now()
-	settle := timing.armed("settle", by+answersSettleMs, math.Inf(1), 0, timing.now())
+	settle := timing.armed("settle", deadlines.save, math.Inf(1), 0, timing.now())
 	timer := time.NewTimer(answersDuration(settle))
 	defer timer.Stop()
 	select {
@@ -152,7 +171,7 @@ type answersLeft struct {
 	deviceLogin bool
 }
 
-func answersMessage(ctx context.Context, run *Run, process *answersProcess, timing *answersTiming, session, directory string, by float64) answersRead {
+func answersMessage(ctx context.Context, run *Run, process *answersProcess, timing *answersTiming, session, directory string, deadlines answersDeadlines) answersRead {
 	env := run.SettingsEnv()
 	file := dispatchsettings.SessionConfigFile(string(run.Host), env)
 	result := dispatchsettings.Resolve(ctx, file, env, dispatchsettings.Options{
@@ -182,35 +201,39 @@ func answersMessage(ctx context.Context, run *Run, process *answersProcess, timi
 	var leftURL *string
 	if left != nil {
 		leftURL = &left.url
-		refreshed, reason := answersRefreshed(ctx, run, timing, session, directory, left, by)
+		refreshed, reason := answersRefreshed(ctx, run, timing, session, directory, left, deadlines)
 		if reason == "" {
 			return answersAfterTakes(run, refreshed, session)
 		}
 		dispatch = dispatchsettings.Settings{Error: &reason}
 	}
-	deadline := timing.armed("read", by, math.Inf(1), answersLeastWaitMs, timing.now())
+	now := timing.now()
+	deadline := answersReadDeadline(deadlines.by, now)
+	wait := timing.armed("read", deadlines.stop, math.Inf(1), 0, now)
 	read := process.readSessionAnswers(ctx, answersReadOptions{
 		session:         session,
 		dispatch:        dispatch,
 		dispatchURL:     leftURL,
 		deadlineMs:      deadline,
+		waitMs:          wait,
 		includeSnapshot: true,
 	})
 	return answersAfterTakes(run, read, session)
 }
 
-func answersRefreshed(ctx context.Context, run *Run, timing *answersTiming, session, directory string, left *answersLeft, by float64) (answersRead, string) {
+func answersRefreshed(ctx context.Context, run *Run, timing *answersTiming, session, directory string, left *answersLeft, deadlines answersDeadlines) (answersRead, string) {
 	outcome, reason := AwaitReader(ctx, run, ReaderRequest{
 		Session:     session,
 		Cwd:         directory,
 		DispatchURL: left.url,
 		What:        left.what,
 		DeviceLogin: left.deviceLogin,
-		By:          answersDuration(by),
+		By:          answersDuration(deadlines.by),
+		Until:       answersDuration(deadlines.stop),
 		Since:       ProcessStarted(),
 		Started:     timing.nameRefresher,
 		Pause: func(now time.Duration) time.Duration {
-			return answersDuration(timing.armed("refresher", by, readerPollMs, 0, answersMs(now)))
+			return answersDuration(timing.armed("refresher", deadlines.stop, readerPollMs, 0, answersMs(now)))
 		},
 	})
 	if outcome == nil {

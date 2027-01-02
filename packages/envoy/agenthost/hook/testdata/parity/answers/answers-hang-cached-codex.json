@@ -81,7 +81,7 @@
       "replace": "within N ms"
     }
   ],
-  "maxElapsedMs": 1000,
+  "maxElapsedMs": 800,
   "note": "D2; D1 for codex (answers-hook.test.ts:100).",
   "recorded": {
     "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\\nAs read at 2026-12-31T11:58:00.000Z; this read failed: Dispatch did not answer within N ms.\\n\\n2026-12-31T11:55:00.000Z · user alice@example.com · answered your ask\\ndispatch://LEGION-1/ask/ask-1 · LEGION-1: The work\\nQuestion: Which way should the fix go?\\nSelected: The second way\\nDISTINCTIVE-ANSWER-7141\"}}",

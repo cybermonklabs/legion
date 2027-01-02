@@ -28,10 +28,11 @@ const (
 )
 
 // ReaderRequest is a read that a hook leaves to the detached answers-refresh process. By is the end
-// of the wait, counted from this process's start. Since is the earliest finished_at (and, with
-// OpenAsks, open_asks.started_at) that counts. Started, when set, is told the pid of the reader this
-// hook started; Pause, when set, gives the pause before the next look at the outcome, from the time
-// since this process's start.
+// of the wait that the texts name, counted from this process's start; Until, when set, is the
+// earlier moment the wait really stops, so the hook can exit by By. Since is the earliest
+// finished_at (and, with OpenAsks, open_asks.started_at) that counts. Started, when set, is told the
+// pid of the reader this hook started; Pause, when set, gives the pause before the next look at the
+// outcome, from the time since this process's start.
 type ReaderRequest struct {
 	Session     string
 	Cwd         string
@@ -39,6 +40,7 @@ type ReaderRequest struct {
 	What        string
 	DeviceLogin bool
 	By          time.Duration
+	Until       time.Duration
 	Since       time.Time
 	OpenAsks    bool
 	Started     func(pid int)
@@ -78,6 +80,10 @@ func AwaitReader(ctx context.Context, run *Run, request ReaderRequest) (*ReaderO
 	file := filepath.Join(directory, readerOutcomeFile)
 	since := answersEpochMs(request.Since)
 	byMs := answersMs(request.By)
+	untilMs := byMs
+	if request.Until > 0 {
+		untilMs = answersMs(request.Until)
+	}
 	ownStarted := false
 	for {
 		if !ownStarted {
@@ -87,7 +93,7 @@ func AwaitReader(ctx context.Context, run *Run, request ReaderRequest) (*ReaderO
 			}
 			if !held {
 				ownStarted = true
-				pid, started, err := readerStartWithin(ctx, run, request, byMs)
+				pid, started, err := readerStartWithin(ctx, run, request, untilMs)
 				if err != nil {
 					return nil, run.Held.MessageFor(err)
 				}
@@ -112,10 +118,10 @@ func AwaitReader(ctx context.Context, run *Run, request ReaderRequest) (*ReaderO
 			}
 		}
 		now := run.SinceStart()
-		if answersRound(byMs-answersMs(now)) <= 0 {
+		if answersRound(untilMs-answersMs(now)) <= 0 {
 			return nil, request.What + " had not finished " + hookkit.FormatJSNumber(answersRound(byMs)) + " ms after the hook started"
 		}
-		pause := time.Duration(math.Min(readerPollMs, byMs-answersMs(now)) * float64(time.Millisecond))
+		pause := time.Duration(math.Min(readerPollMs, untilMs-answersMs(now)) * float64(time.Millisecond))
 		if request.Pause != nil {
 			pause = request.Pause(now)
 		}
