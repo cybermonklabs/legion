@@ -29,6 +29,7 @@ go_library(
         "left_sessions.go",
         "merged_heads.go",
         "p0_bound.go",
+        "parked_task_ends.go",
         "pause.go",
         "pause_stops.go",
         "phase_work.go",

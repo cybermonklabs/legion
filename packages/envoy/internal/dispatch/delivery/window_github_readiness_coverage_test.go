@@ -1,15 +1,21 @@
 package delivery
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T) {
@@ -472,6 +478,190 @@ func TestGitHubReadinessCensusRejectsIncompleteMembership(t *testing.T) {
 			if err := r.pool.QueryRow(ctx, `select github_readiness_complete_at is not null from merge_window_repositories
 				where repo='acme/widgets'`).Scan(&complete); err != nil || complete {
 				t.Fatal(fmt.Errorf("%s membership stamped coverage=%t: %v", kind, complete, err))
+			}
+		})
+	}
+}
+
+// TestGitHubReadinessKeepsTheErrorOfAConfirmingList: GitHub answers a page of a confirming list
+// with 502 on every try, so that list fails and the next one runs. The read returns the 502, and
+// its census log line names it. In "fails_then_confirms" the next list confirms the open pull
+// requests: #900, ready from an earlier read and named by no list, stays ready, and the completion
+// is renewed. In "moves_then_fails" the first list sees a pull request open and the two lists
+// after it fail: the completion is renewed and #900 is made unread.
+//
+// Fails where the read drops the error of a confirming list that failed.
+func TestGitHubReadinessKeepsTheErrorOfAConfirmingList(t *testing.T) {
+	t.Parallel()
+	const canary = "confirming-list-canary"
+	for _, tc := range []struct {
+		name      string
+		fails     func(request int) bool
+		confirmed bool
+	}{
+		{"fails_then_confirms", func(request int) bool { return request <= githubPageAttempts }, true},
+		{"moves_then_fails", func(request int) bool { return request > 2 }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			const repo = "acme/widgets"
+			r, fake := newReadinessTestReconcileWithClock(t, censusPacingClock{clocktest.New(windowTestStart)})
+			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base"), readyReadinessPull(900)}
+			fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+			seedWindowHead(t, ctx, r.pool, repo, 900, "main")
+			primeReadiness(t, r)
+			if _, _, got := readinessVerdicts(t, r); !got[900].Ready {
+				t.Fatalf("control: before the read #900 is %+v; want it ready", got[900])
+			}
+			before := seedReadinessCoverage(t, r)
+			bases := make([]string, 0, 102)
+			fake.mu.Lock()
+			fake.pulls = nil
+			for n := 1; n <= 102; n++ {
+				fake.pulls = append(fake.pulls, readinessCensusTestPull(n))
+				bases = append(bases, "main")
+			}
+			requests := 0
+			fake.reply = func(w http.ResponseWriter, _, query string) bool {
+				if !strings.Contains(query, "pullRequests(states:OPEN") || strings.Contains(query, "potentialMergeCommit") {
+					return false
+				}
+				requests++
+				if !tc.confirmed && requests == 2 {
+					opened := readinessCensusTestPull(103)
+					fake.pulls = append(fake.pulls, opened)
+					fake.direct[103] = opened
+					fake.rest[103] = windowRESTPullAt(103, "the work", "main", "head-103")
+				}
+				if !tc.fails(requests) {
+					return false
+				}
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`{"message":"` + canary + `"}`))
+				return true
+			}
+			fake.mu.Unlock()
+			seedCensusHeads(t, r, repo, bases)
+			err := r.sweepGitHubReadiness(ctx)
+			var status *githubapp.StatusError
+			if !errors.As(err, &status) || status.Status != http.StatusBadGateway || !strings.Contains(err.Error(), canary) {
+				t.Errorf("the read returned %v; want the 502 of the confirming list that failed", err)
+			}
+			if !readinessCoverageRenewed(t, r, before) {
+				t.Fatalf("the read left the completion clock at %v, want one after %v", readinessCoverage(t, r), before)
+			}
+			if _, _, got := readinessVerdicts(t, r); got[900].Ready != tc.confirmed {
+				t.Errorf("#900 is %+v; want it ready only where a confirming list confirmed the open pull requests", got[900])
+			}
+		})
+	}
+}
+
+// TestGitHubReadinessBoundLogsAFailedCount: a read's bound counts the open pull requests Dispatch
+// holds of the repository. Where that count fails, the read takes the fixed bound and logs why. The
+// control counts the open pull requests and logs nothing.
+//
+// Fails where a failed count leaves no log line.
+func TestGitHubReadinessBoundLogsAFailedCount(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const message = "dispatch: merge window readiness read could not count its open pull requests and takes the fixed bound"
+	r, _ := newReadinessTestReconcile(t)
+	logs := &lockedBuffer{}
+	r.logger = slog.New(slog.NewJSONHandler(logs, nil))
+	seedCensusHeads(t, r, repo, []string{"main", "main", "main"})
+	var open int64
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_heads where lower(repo) = lower($1) and state = 'open'`,
+		repo).Scan(&open); err != nil || open < 3 {
+		t.Fatalf("control: %d open pull requests, %v; want at least 3", open, err)
+	}
+	logged := func() bool {
+		return slices.ContainsFunc(loggedRecords(logs), func(record map[string]any) bool { return record["msg"] == message })
+	}
+	if got, want := r.readinessSweepTimeout(t.Context(), repo), windowReadinessSweepTimeout+time.Duration(open)*windowReadinessSweepPullTime; got != want || logged() {
+		t.Fatalf("control: the bound is %v, logged=%t; want %v and no log line", got, logged(), want)
+	}
+	failed, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := r.readinessSweepTimeout(failed, repo); got != windowReadinessSweepTimeout {
+		t.Errorf("with a failed count the bound is %v; want %v", got, windowReadinessSweepTimeout)
+	}
+	if !slices.ContainsFunc(loggedRecords(logs), func(record map[string]any) bool {
+		return record["msg"] == message && record["repo"] == repo && record["error"] != nil && record["bound"] != nil
+	}) {
+		t.Errorf("a failed count logged %q; want %q with the repository, the error and the bound", logs.String(), message)
+	}
+}
+
+// TestGitHubReadinessStampOutlastsTheBound: another transaction holds the repository row while the
+// read stamps its completion. In "bound" the read's bound runs out during that wait: the stamp has
+// a limit of its own, waits for the row and renews the completion. In the control "shutdown" the
+// read is cancelled for another reason during the wait: the read ends while the row is still held.
+//
+// Fails where the stamp shares the read's bound, so a bound that runs out while the stamp waits for
+// a lock loses the completion.
+func TestGitHubReadinessStampOutlastsTheBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		cause error
+		waits bool
+	}{
+		{"bound", context.DeadlineExceeded, true},
+		{"shutdown", context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+			fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+			primeReadiness(t, r)
+			before := seedReadinessCoverage(t, r)
+			repo, err := settingRepo("acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			holder, err := r.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
+			if _, err := holder.Exec(ctx, `select from merge_window_repositories where repo = $1 for share`, repo.full); err != nil {
+				t.Fatal(err)
+			}
+			read, stop := context.WithCancelCause(ctx)
+			defer stop(nil)
+			done := make(chan error, 1)
+			go func() {
+				done <- r.sweepGitHubReadinessRepository(read, repo, &windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare})
+			}()
+			testwait.Until(t, "the completion stamp waiting for the repository row", func() (any, bool) {
+				var waiting bool
+				err := r.pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
+					and wait_event_type = 'Lock' and query like '%set github_readiness_complete_at = $2%')`).Scan(&waiting)
+				return err, err == nil && waiting
+			})
+			stop(tc.cause)
+			if tc.waits {
+				select {
+				case err := <-done:
+					t.Fatalf("the read ended with %v while its stamp waited for the row; want the stamp to wait", err)
+				case <-time.After(time.Second):
+				}
+			} else {
+				testwait.Receive(t, "the end of the cancelled read while the row is held", done)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.waits {
+				return
+			}
+			if err := testwait.Receive(t, "the end of the read", done); err != nil {
+				t.Errorf("the read returned %v; want its stamp to succeed", err)
+			}
+			if !readinessCoverageRenewed(t, r, before) {
+				t.Errorf("the completion clock is %v after %v; want it renewed", readinessCoverage(t, r), before)
 			}
 		})
 	}

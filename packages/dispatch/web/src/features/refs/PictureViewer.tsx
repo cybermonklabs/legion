@@ -1,6 +1,8 @@
 import { type ReactNode, useEffect, useSyncExternalStore } from "react";
 
+import { valueStore } from "../../lib/value-store";
 import { AppDialog } from "../shell/AppDialog";
+import { ErrorBoundary } from "../shell/ErrorBoundary";
 
 export interface PictureLightbox {
   readonly close: () => void;
@@ -11,43 +13,21 @@ interface ShownPicture extends PictureLightbox {
   readonly src: string;
 }
 
-let shown: ShownPicture | undefined;
-const subscribers = new Set<() => void>();
+const shown = valueStore<ShownPicture | undefined>(undefined);
 
-function setShown(next: ShownPicture | undefined): void {
-  shown = next;
-  for (const notify of subscribers) {
-    notify();
-  }
-}
-
-function subscribe(notify: () => void): () => void {
-  subscribers.add(notify);
-  return () => {
-    subscribers.delete(notify);
-  };
-}
-
-export function openPictureLightbox(src: string, caption: string): PictureLightbox | undefined {
-  if (shown !== undefined || subscribers.size === 0) return undefined;
+export function openPictureLightbox(src: string, caption: string): PictureLightbox {
   const picture: ShownPicture = {
     caption,
     close: () => {
-      if (shown === picture) setShown(undefined);
+      if (shown.get() === picture) shown.set(undefined);
     },
     src,
   };
-  setShown(picture);
+  shown.set(picture);
   return picture;
 }
 
-export function PictureViewerHost(): ReactNode {
-  const picture = useSyncExternalStore(subscribe, () => shown);
-  useEffect(() => () => setShown(undefined), []);
-  if (picture === undefined) {
-    return null;
-  }
-  const { caption, close, src } = picture;
+function PictureViewer({ caption, close, src }: ShownPicture): ReactNode {
   return (
     <AppDialog
       backdrop={80}
@@ -59,5 +39,15 @@ export function PictureViewerHost(): ReactNode {
     >
       <img alt={caption} className="max-h-full max-w-full object-contain" src={src} />
     </AppDialog>
+  );
+}
+
+export function PictureViewerHost(): ReactNode {
+  const picture = useSyncExternalStore(shown.subscribe, shown.get);
+  useEffect(() => () => shown.set(undefined), []);
+  return (
+    <ErrorBoundary onDismiss={picture?.close} region="the picture" resetKey={picture}>
+      {picture === undefined ? null : <PictureViewer {...picture} />}
+    </ErrorBoundary>
   );
 }

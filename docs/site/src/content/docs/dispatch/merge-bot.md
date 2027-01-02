@@ -376,24 +376,27 @@ asks GitHub again 5 seconds later. An observation on another head or target
 branch cannot authorize work. A complete
 sweep can be of any age. Events keep each pull request’s facts current.
 A sweep of one repository may run for 6m30s and 0.5 s more for each open pull
-request Dispatch holds of it. Where pull requests open or close while the sweep
+request Dispatch holds of it; where Dispatch cannot count them, the sweep takes
+6m30s and logs `dispatch: merge window readiness read could not count its open
+pull requests and takes the fixed bound`. Where pull requests open or close while the sweep
 lists them again to confirm its full read, it lists them again, up to three
 times, and keeps the full read; a list that fails is tried again in the same
-way. It then reads on its own each pull request that any list names at another
+way, and the sweep returns the error of each list that failed. It then reads on its own each pull request that any list names at another
 head or target branch, and each one only the full read names where the count
 still moves. Where a confirming list names a pull request that the full read did
 not answer at that head, and Dispatch holds no open record of it, the sweep
 records it. Each sweep that ends its full read renews the repository's
 completion: also where GitHub leaves a pull request out of its answer, where
 the count still moves, or where the sweep reaches its bound after its full
-read. Each open pull request whose
+read. The write of the completion has its own limit of 30 seconds, so a bound
+that runs out while the write waits for a lock does not stop it. Each open pull request whose
 facts are older than the sweep and that the sweep did not answer then has its
 facts made unread and its draft flag unknown, and the sweep wakes the readiness
 repair, which reads both again. Where a confirming list sees the count hold,
 only the pull requests GitHub left out are made unread. The log line
 `dispatch: merge window readiness census` names whether the sweep renewed the
-completion (`renewed`) and how many pull requests it made unread
-(`made_unread`).
+completion (`renewed`), how many pull requests it made unread
+(`made_unread`), and the error of each confirming list that failed (`error`).
 
 ## Exact groups and staging refs
 
@@ -751,11 +754,40 @@ where the bot has no build tester or the manager gives no answer: it stays in fl
 tests nothing else in that repository. So leave `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` unset or
 `github`.
 
+A staging tested on the build service has one more stall, [buildStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go).
+Each pass of any bot whose read of the push's build gives no error stamps the push with the
+database time (`merge_bot_staging_pushes.build_read_at`); the store keeps a stamp less than a
+minute old. A read that is not due counts: it gives no error only while that process's last due
+read gave none, and its watch saw no change. A pass that fails, on a push that is sent and that no
+bot stamped for **30 minutes** after the send or the last stamp, ends the staging stalled. So the
+end comes at the first such failed pass after those 30 minutes, which the staging interval and the
+longer claim below can put a few minutes later. Where the manager stops answering just after a good
+read of a Job that waits for admission, with no change for the watch to see, the stamps go on until
+that Job's next due read, at its admission limit, and the 30 minutes count from there. A bot whose
+every read fails, because it has no build tester or no worker reader, its Job template does not
+decode or the manager does not answer it, so does not end a build that another bot reads. While
+that bot's last pass on the staging failed, it waits two step intervals longer than the staging
+interval before it claims the next staging step (4 minutes at the defaults), so a bot that can read
+the build, and that reaches the repository in each of its steps, claims the step first and keeps
+stamping it. This is a priority, not a promise: a bot whose steps run long can still come after the
+failing one. The longer wait ends with the staging. The stamp and the end have one order: a stamp
+takes the staging's row until its write commits, and the end holds the row while it compares the
+stamp, so the end refuses a stamp that committed first, and a stamp that waited for an end that
+ended the staging stamps nothing. The end refuses a push whose build
+journal holds a start of a Job: the manager's admission (`job_admitted`), a worker's copy of the Job
+(`job_worker`) or a pod of it (`pod_seen`, `pod_end`). The store writes such a start of a staging
+in flight only while no end holds the staging's row, and holds the row until the write commits, so
+a start that another bot writes after the read that judged the stall still refuses the end. A start
+that a bot sees on the build service while the end holds the row is written after the end: no
+lock of the store holds the build service back. A Job that is only intended or created has not
+started. This rule does not end a started build whose reads fail.
+
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
-SHA, push number, run, send time, completion time, and the number of the push's stored lost works
-and whether it holds a stored timeout. Another process's progress, a recovery or a timeout it stored
-included, prevents a stale stall result. Other transitions compare their expected phase. A lost conditional build
-write requests a fresh state read instead of ending the old snapshot stalled.
+SHA, push number, run, send time, completion time, the last good read of its build, and the number
+of the push's stored lost works and whether it holds a stored timeout. Another process's progress,
+a recovery, a timeout or a good read it stored included, prevents a stale stall result. Other
+transitions compare their expected phase. A lost conditional build write requests a fresh state
+read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
 

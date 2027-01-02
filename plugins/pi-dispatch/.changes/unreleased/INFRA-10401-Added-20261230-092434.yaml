@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `dispatch ask` compares a question with the questions that a person already answered before it
+  creates it. Where an earlier answer may settle it, the command prints `Not asked:` with up to five
+  earlier questions, their answers and links, creates nothing and exits 1. `--force` creates the
+  question without a comparison, and `--force --refusal <id>` also records which refusal the agent
+  read. Where no comparison was made within 15 seconds, or it failed, the question is created and the
+  command says why. When more than 11 seconds have passed since the command started, it prints the
+  related items of the create itself and does not search for them again. The comparison needs a
+  Dispatch server that has it and has its model group set; with an older server the command creates
+  the question and says that it was not compared.
+time: 2026-12-30T09:24:34Z
+custom:
+  Issue: INFRA-10401

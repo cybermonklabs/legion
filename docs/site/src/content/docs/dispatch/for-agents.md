@@ -168,6 +168,7 @@ It lists tasks after their prerequisites, groups cycles, and marks unscheduled t
 | Steps | `dispatch steps --issue <KEY>` prints each task of an issue and each step that ran on it, as the Legion daemon recorded it at the step's start and at its end: a line `<KEY>: <n> steps in <m> tasks`, where `<m>` counts each task listed, a task of the plan with no run included; where the records of the issue's newest run name an experiment, a line `Experiment <experiment>: variant <variant>.`, and no such line where they name none; then, task by task, the tasks of the issue's plan first, a line `task <task> needs <needs>: <place> <step> <state>, …` for a task of the plan (its needs as a list, `[a,b]`, `[]` where it needs none, or `-` where its plan node recorded none, and each planned step at the state Dispatch answers: `not started`, `running`, or its newest run's result), and one line per run, naming its task, step, kind, role, type, attempt, agent, model, start, end and result. The model is the one that answered the agent last. After the result, the line prints `set` and the model the role was set to, or `-` for none. Then it prints `answered` and each model that answered, with its calls and its share of the step's calls in whole percent. The models are in the record's order, as `anthropic/claude-opus-5-5=41(93%),anthropic/claude-opus-5=3(7%)`. It prints `running` for a run not yet ended, `unknown` where Legion does not know the counts, and `none` for no call. A record that Legion wrote before it recorded set models prints `set - answered unknown`. A run whose record names the role profile its agent's launch ran then prints `profile <profile>`, and one whose record names the pull request the run worked on then prints `pr <owner>/<name>#<number>`; a record that names neither prints nothing of them. A run whose record holds a commit then prints `at <start>..<end>`: the commits its task's head was at when it started and when it ended, each its first 10 characters, or `-` for one not recorded yet. A fix of a failed CI check then prints `fix of <check>`, the check's id, which is the rest of the line: as it stands where it is a plain word, and otherwise as one JSON string, so that an id holding a space or a line break neither hides where it begins nor prints a line of a run nobody ran. A field with no value prints `-`, and a run that has not ended prints `running` for its end and its result. An issue that has no plan and that no step ran on prints `<KEY>: 0 steps in 0 tasks`, and a key Dispatch does not hold fails with `ISSUE_NOT_FOUND: no issue <KEY>`, exit 1. |
 | Plans | `dispatch plans --project <PROJECT>` prints the 20 newest finished issues of a project that have a plan or a rating, newest close first, under a line `<PROJECT>: <n> of <m> finished issues with a plan or a rating; <total> finished in all; --since <RFC 3339 time> prints every finished issue closed since then`. With `--since`, an RFC 3339 time, it prints every finished issue closed at or after it, under a line `<PROJECT>: <n> finished issues`; `--until`, also an RFC 3339 time, keeps the issues closed before it. Each issue prints one line, `<KEY> closed <closed_at> plan <source> (<n> tasks: <steps of the first task>) ratings <rating>/5 "<reason>", … time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n> fixes <n>`, which ends with `variant <experiment>/<variant>` where the records of the issue's newest run name an experiment. The plan is the one of the issue's newest run, each rating is the one a retro gave the plan, 1 to 5, with its reason as a JSON string, the time runs from the first start of a step to the last end, and failed steps counts the runs of a step that failed. The three counts after it take the issue's step records that name an agent. `on set model` counts those that name a set model, know their counts and name no other model. `off` counts those that name a set model, know their counts and name another model. `unknown` counts every other record with an agent. Each of the three prints `-` where the Dispatch server is older than these counts. `fixes` counts the runs of a step that ran as a fix of a failed CI check; a Dispatch server older than that count sends none, and the line then leaves `fixes <n>` out. An issue with no plan prints `plan none`, one with no rating `ratings none`, one whose time is not known `time -`, and one whose newest run's records name no experiment nothing after `fixes <n>`, or after `unknown <n>` where the line leaves `fixes <n>` out. |
 | Architecture | `dispatch config set architecture-sources/<owner>/<repo> <branch> --project <KEY>` adds a source repository or moves it to that branch; `dispatch config unset architecture-sources/<owner>/<repo> --project <KEY>` removes it with the components it projected. `dispatch architecture-source --action list --project <KEY>` prints each source with its last imported commit, component count and last error. `dispatch architecture-sync` imports a project's architecture model now, from every source repository with a line for each, or from one with `--repo <owner/name>`. |
+| Milestones | `dispatch milestone list\|set\|done\|reopen\|due\|remove` reads and writes the milestones of an issue. While Legion holds the plan, its architect writes the name, order, tasks and completion and can remove the milestone. Set a due date only when a person gave it and you can set the issue's due date. Create a milestone with `set --name` before setting a due date. |
 | Settings | `dispatch config list --project <KEY>` reads the deployment and project settings. |
 
 `dispatch config list` prints each setting with its scope.
@@ -328,6 +329,27 @@ shows the picture, which is how an agent gets one back after compaction.
 Write every ask so that a person who has not read the code answers it with no other reading. Put
 the problem, what constrains the answer, and your recommendation in the question, and what each
 option costs in its description.
+
+### When `dispatch ask` refuses a question
+
+Before it creates your question, `dispatch ask` has Dispatch compare it with the questions that a person already answered in the project and on the parent issue.
+If an earlier answer may settle yours, the command creates no question, notifies nobody and exits 1.
+It prints up to five earlier questions with their answers, dates and links, and the person's own answers first.
+A line that starts with `|` goes on with the question or the answer above it, whatever it says.
+
+1. Read each answer.
+   It allows only what it names: an approval of one pull request, file or run approves no other, unless the answer states a rule for them all.
+
+2. If an answer settles your question, act on it and do not ask.
+
+3. If none does, say in the question what is different, and run the same command with `--force --refusal <id>`, as the refusal prints it.
+   That is right where your question is about another thing, where your case needs an approval of its own, or where something newer changes the answer.
+
+`--refusal` records which answers you had read.
+Do not send `--force` before a refusal, because the comparison then does not run.
+
+The comparison takes some seconds and at most 15.
+Where it cannot be made, the command creates the question and prints `Not compared with earlier answers:` with the reason, and there is nothing for you to do.
 
 ## Documents
 
@@ -491,7 +513,8 @@ A comment that was never edited has no edit time.
 Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue but `check_in.changed` (below).
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
 The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.
-A Legion run's records, `step.recorded` and `plan.recorded`, are no events of the issue: they go out on `notifications.dispatch.record.<PROJECT>.<KEY>.>`, and your plugin shows them only to a Legion controller.
+`step.recorded`, `plan.recorded` and `milestone.recorded` go out on `notifications.dispatch.record.<PROJECT>.<KEY>.>`, separately from the issue's events.
+The plugin shows the step and plan records only to a Legion controller.
 A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null, `payload.issue` names the issue, and Dispatch publishes it on no topic.
 A `check_in.changed` event reaches only the sessions that its payload names (`session_id`, `previous_session_id`), on each one's own inbox topic and on no topic of the issue.
 Your plugin shows you no card for it and starts no turn.
@@ -814,6 +837,7 @@ The check an upload runs first of a Markdown `--path` file has its own bound, wh
 size: it asks once, within five seconds, and the file goes up unchecked when that ask gets no
 answer.
 The related-item check that `dispatch issue`, `dispatch ask` and `dispatch doc-edit` run again when the write's search by meaning ran out of time has the same bound: it asks once, within five seconds, and the write's own list stays when that ask gets no answer by meaning.
+`dispatch ask` leaves that second check out when more than 11 seconds have passed since it started, because comparing the question with earlier answers can take 15 seconds.
 Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH` routes,
 except read-only computations declared `NoRequestKey`, such as delivery rank.
 The command asks nothing before it repeats a keyed call.
