@@ -41,6 +41,8 @@ type fakeManager struct {
 	beforeWorkload   func()
 	beforeGet        func()
 	getError         error
+	deleteError      error
+	workloadError    error
 }
 
 func newFakeManager() *fakeManager {
@@ -170,6 +172,10 @@ func (m *fakeManager) DeleteJob(_ context.Context, name, uid string) error {
 	}
 	m.mu.Lock()
 	m.deletes = append(m.deletes, name+"/"+uid)
+	if m.deleteError != nil {
+		m.mu.Unlock()
+		return m.deleteError
+	}
 	j, ok := m.jobs[name]
 	if !ok {
 		m.mu.Unlock()
@@ -192,6 +198,10 @@ func (m *fakeManager) Workload(_ context.Context, uid string) (BuildWorkload, bo
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reads++
+	if err := m.workloadError; err != nil {
+		m.workloadError = nil
+		return BuildWorkload{}, false, err
+	}
 	for _, j := range m.jobs {
 		if j.job.UID == uid {
 			return j.workload, j.workload != (BuildWorkload{}), nil
