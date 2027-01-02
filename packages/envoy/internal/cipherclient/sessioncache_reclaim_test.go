@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // Not parallel: captures the process's standard error.
@@ -362,7 +363,7 @@ func TestSessionCredentialDeviceLockAttempt(t *testing.T) {
 	watchdog := time.AfterFunc(12*budget, cancel)
 	defer watchdog.Stop()
 	started := time.Now()
-	status, err := credentialCall(ctx, c.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+	status, err := credentialCall(ctx, c.Transport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Error("the service saw a request while the device lock was held")
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})), cfg.Origin+"/service")
@@ -399,7 +400,7 @@ func TestTheTradeAttemptBudgetIsReadThroughGetenvAlone(t *testing.T) {
 			if err != nil {
 				t.Fatal("construct session credential")
 			}
-			_, err = credentialCall(ctx, c.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			_, err = credentialCall(ctx, c.Transport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				t.Error("the service saw a request while another process held the device-login lock")
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			})), cfg.Origin+"/service")

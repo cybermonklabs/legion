@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/jws"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestDeviceLoginFileEnvironment(t *testing.T) {
@@ -221,7 +222,7 @@ func TestDeviceLoginSpend(t *testing.T) {
 			client := server.Client()
 			if row.loseRequest {
 				base := client.Transport
-				client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				client.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					if r.Header.Get("DPoP") != "" && missed.Add(1) == 1 {
 						r.Body.Close()
 						return nil, errors.New(oldRefresh)

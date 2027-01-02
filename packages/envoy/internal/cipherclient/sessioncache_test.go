@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func requireSessionCacheOS(t *testing.T) {
@@ -485,7 +487,7 @@ func TestSessionCredentialTokenFileIsReadOnEveryRequestAndNeverCached(t *testing
 		return &SessionClient{Client: client, TokenFile: true}, err
 	}
 	seen := ""
-	rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	rt := c.Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		seen = r.Header.Get("Authorization")
 		assertCredentialProof(t, seen, r.Header.Get("DPoP"), "GET", origin+"/service", key)
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
@@ -542,7 +544,7 @@ func TestSessionCacheAuditRuntimeTokenFileReplaysOnce(t *testing.T) {
 				t.Fatal("construct token-file credential")
 			}
 			var presented []string
-			rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rt := c.Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				presented = append(presented, r.Header.Get("Authorization"))
 				if len(presented) == 1 {
 					writeToken("file-example-two")
@@ -655,7 +657,7 @@ func TestSessionCredentialEndsEveryLockWaitWithinOneAttemptBudget(t *testing.T) 
 			}
 
 			started := time.Now()
-			status, err := credentialCall(watchdogContext(t, 3*budget, "the request behind "+row.name), waiting.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			status, err := credentialCall(watchdogContext(t, 3*budget, "the request behind "+row.name), waiting.Transport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				t.Error("the service saw a request while another holder had the lock")
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			})), cfg.Origin+"/service")
@@ -732,7 +734,7 @@ func sessionCacheFixtureConfig(broker, runtimeDir string) SessionCredentialConfi
 func cacheFixtureRequest(t *testing.T, cfg SessionCredentialConfig) [2]string {
 	t.Helper()
 	var seen [2]string
-	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		seen = [2]string{r.Header.Get("Authorization"), r.Header.Get("DPoP")}
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})

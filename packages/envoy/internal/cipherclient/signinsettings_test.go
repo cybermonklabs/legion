@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -310,7 +311,7 @@ func fileSettingRows() []fileSettingRow {
 				t.Fatal("construct the session credential")
 			}
 			var sent atomic.Int64
-			transport := credential.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			transport := credential.Transport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				sent.Add(1)
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			}))
@@ -502,7 +503,7 @@ func dispatchFileSetting(t *testing.T, pick func(TokenFiles) string) fileSetting
 	credentialFileWrite(t, files.TokenFile, []byte("example-one\n"))
 	credentialFileWrite(t, files.KeyFile, credentialPEM(t, testKey(t)))
 	var sent atomic.Int64
-	transport, err := NewTokenFilesTransport(files, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	transport, err := NewTokenFilesTransport(files, roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		sent.Add(1)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}))

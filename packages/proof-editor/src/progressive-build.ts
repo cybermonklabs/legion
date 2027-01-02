@@ -41,6 +41,8 @@ const MAX_BATCH_GROWTH = 4;
 
 const SMALLEST_BATCH_SHARE = 1 / 16;
 
+const LARGEST_TAIL_SHARE = 1 / 4;
+
 function windowOnto(fragment: Y.XmlFragment, blocks: readonly Block[]): Y.XmlFragment {
   const window: Y.XmlFragment = Object.create(fragment);
   window.toArray = () => [...blocks];
@@ -71,6 +73,10 @@ function idsOf(blocks: readonly Block[]): string[] {
 function nextBatch(blocks: number, costMs: number): number {
   const scaled = costMs <= 0 ? blocks * MAX_BATCH_GROWTH : (blocks * BATCH_BUDGET_MS) / costMs;
   return Math.max(1, Math.min(Math.round(scaled), blocks * MAX_BATCH_GROWTH, MAX_BATCH_BLOCKS));
+}
+
+function withTheTail(count: number, left: number): number {
+  return left - count <= count * LARGEST_TAIL_SHARE ? left : count;
 }
 
 function sizeOf(block: Block): number {
@@ -471,7 +477,10 @@ export async function buildTheDocumentInBatches({
         live();
       }
       landed?.();
-      take = nextBatch(batch.length, performance.now() - began);
+      take = withTheTail(
+        nextBatch(batch.length, performance.now() - began),
+        fragment.length - built
+      );
     };
     do {
       if (view.composing && !view.isDestroyed) await afterTheComposition(view);

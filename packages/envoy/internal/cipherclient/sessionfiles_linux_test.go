@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestSessionCredentialRejectsNonRegularIdentityFile(t *testing.T) {
@@ -26,7 +28,7 @@ func TestSessionCredentialRejectsNonRegularIdentityFile(t *testing.T) {
 		t.Fatal("construct session credential")
 	}
 	var sent atomic.Int32
-	transport := credential.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+	transport := credential.Transport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		sent.Add(1)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}))

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // Not parallel: the credential uses the shared HTTP client transport.
@@ -68,7 +69,7 @@ func TestHeldTokenDuringLauncherEnrollment(t *testing.T) {
 		t.Fatal("construct session credential")
 	}
 	var sent []string
-	transport := credential.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	transport := credential.Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		sent = append(sent, r.Header.Get("Authorization"))
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}))

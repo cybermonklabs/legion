@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
@@ -70,7 +71,7 @@ func TestSignedTransportsWithholdBaseErrorText(t *testing.T) {
 			t.Parallel()
 			for _, want := range []error{errors.New("fixture network failure"), context.Canceled, context.DeadlineExceeded} {
 				var proof string
-				base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					auth := r.Header.Get("Authorization")
 					proof = r.Header.Get("DPoP")
 					if auth != "DPoP "+signedFixtureToken || proof == "" {
@@ -111,7 +112,7 @@ func TestSignedTransportsKeepTheTimeoutOfAWithheldError(t *testing.T) {
 				}, false, false},
 			} {
 				var proof string
-				base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					proof = r.Header.Get("DPoP")
 					resp, err := tc.fail(r)
 					if resp != nil {

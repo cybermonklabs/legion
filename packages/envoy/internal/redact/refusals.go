@@ -98,6 +98,7 @@ type refusalTemplate struct {
 var refusalTemplates = []refusalTemplate{
 	{text: "The Google account this token was minted for no longer holds {person}: another account holds that address now, and the broker takes no sign-in of the account it replaced.", general: true},
 	{text: sessionHeld + ": the one the broker's configuration fixes it for" + ownName, general: true},
+	{text: sessionHeld + ": one the broker's configuration fixes it for, or one that has written under it within the last {days} days" + ownName, general: true, olderBroker: true},
 	{text: sessionHeld + " of {person}: one of their Dispatch sign-ins, which holds" + untilExpiry + ". Trade under it with that sign-in" + orOwnName, general: true},
 	{text: sessionHeld + " of {person}: their sign-in on a machine or their machine login, which holds" + untilExpiry + ". Trade under it as that identity" + orOwnName, general: true},
 	{text: sessionHeld + ": another person, who holds" + untilExpiry + ownName, general: true},

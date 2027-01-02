@@ -20,12 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // Not parallel: the credential uses the shared HTTP client transport.
 func TestSessionCacheAuditRotatingMachineIdentity(t *testing.T) {
 	requireSessionCacheOS(t)
-	for _, kind := range []string{"projected", "pane", "enrolled"} {
+	for _, kind := range []string{"projected", "pane", "enrolled", "oidc"} {
 		t.Run(kind, func(t *testing.T) {
 			broker, trades := cacheAuditBroker(t, nil)
 			env := sessionPodEnv(t, broker)
@@ -35,6 +36,8 @@ func TestSessionCacheAuditRotatingMachineIdentity(t *testing.T) {
 			switch kind {
 			case "pane":
 				env[IdentityVar], env[PaneRegistrarVar] = "pane", "account:system:serviceaccount:example-ns:legion-daemon"
+			case "oidc":
+				env[IdentityVar] = IdentityOIDC
 			case "enrolled":
 				const account, audience = "fixture-box@example.iam.gserviceaccount.com", "https://broker.example"
 				env[IdentityVar], env[MachineAudienceVar] = "metadata", audience
@@ -228,7 +231,7 @@ func TestSessionCacheAuditFailedUnlinkCannotResurrectRefusedToken(t *testing.T) 
 	if err != nil {
 		t.Fatal("construct session credential")
 	}
-	rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	rt := c.Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
 		if r.Header.Get("Authorization") != rejected {
 			t.Error("the refusing service did not receive the seeded cached token")
@@ -292,7 +295,7 @@ func cacheAuditRequest(t *testing.T, cfg SessionCredentialConfig) string {
 		t.Fatal("construct session credential")
 	}
 	var seen string
-	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		seen = r.Header.Get("Authorization")
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})

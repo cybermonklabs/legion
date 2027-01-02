@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func credentialFixture(t *testing.T, cfg SessionCredentialConfig) *SessionCredential {
@@ -149,7 +150,7 @@ func TestSessionCredentialRefusesForeignOriginBeforeTradeOrSend(t *testing.T) {
 		t.Error("client constructed for a foreign origin")
 		return nil, nil
 	}
-	base := roundTripFunc(func(*http.Request) (*http.Response, error) {
+	base := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Error("request was sent to a foreign origin")
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})
@@ -172,7 +173,7 @@ func TestSessionCredentialSharesColdTradeAmongGoroutines(t *testing.T) {
 		return ""
 	}})
 	var sent atomic.Int64
-	rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	rt := c.Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		sent.Add(1)
 		assertCredentialProof(t, r.Header.Get("Authorization"), r.Header.Get("DPoP"), "GET", target+"/resource", nil)
 		if r.Header.Get("Authorization") != "DPoP fixture-0" {
@@ -207,7 +208,7 @@ func TestSessionCredentialRetriesWithServerNonce(t *testing.T) {
 		return ""
 	}})
 	calls := 0
-	rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	rt := c.Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		calls++
 		_, claims, err := decodeProof(r.Header.Get("DPoP"))
 		if err != nil {
@@ -241,7 +242,7 @@ func TestRuntimeTokenFileCarriesOriginNonceAcrossRequests(t *testing.T) {
 	}
 	sent := 0
 	want := []string{"", nonce, ""}
-	transport := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	transport := c.Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		assertCredentialProof(t, r.Header.Get("Authorization"), r.Header.Get("DPoP"), http.MethodPost, target, key)
 		_, claims, err := decodeProof(r.Header.Get("DPoP"))
@@ -291,14 +292,14 @@ func TestSessionCredentialReplaysOnlyAnInactiveTokenAndReplayableBody(t *testing
 			requireSessionCacheOS(t)
 			const target = "https://example.test"
 			cfg := SessionCredentialConfig{Origin: target, Getenv: func(name string) string { return env[name] }}
-			warm := credentialFixture(t, cfg).Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			warm := credentialFixture(t, cfg).Transport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 			}))
 			if _, err := credentialCall(t.Context(), warm, target); err != nil {
 				t.Error("could not warm the credential")
 			}
 			var seen []string
-			base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				seen = append(seen, r.Header.Get("Authorization"))
 				body, err := io.ReadAll(r.Body)
 				r.Body.Close()
@@ -342,7 +343,7 @@ func TestSessionCredentialReplaysOnlyAnInactiveTokenAndReplayableBody(t *testing
 			if tc.wantStatus == 200 {
 				wantNext--
 			}
-			if _, err := credentialCall(t.Context(), credentialFixture(t, cfg).Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if _, err := credentialCall(t.Context(), credentialFixture(t, cfg).Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.Header.Get("Authorization") != "DPoP fixture-"+strconv.Itoa(wantNext) {
 					t.Error("a later process would load a refused token or miss the fresh one")
 				}
@@ -430,7 +431,7 @@ func TestAShortTradeBudgetDoesNotTakeOverAHeartbeatingDeviceLoginLock(t *testing
 	waiting := mustSessionCredential(t, SessionCredentialConfig{Origin: origin, Session: sessionTradeName,
 		Getenv: getenvOf(map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: login, tradeAttemptVar: "2000"})})
 	started := time.Now()
-	status, err := credentialCall(watchdogContext(t, 3*budget, "the request behind another process's device-login lock"), waiting.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+	status, err := credentialCall(watchdogContext(t, 3*budget, "the request behind another process's device-login lock"), waiting.Transport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Error("the service saw a request while another process held the device-login lock")
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})), origin+"/service")
@@ -456,7 +457,7 @@ func TestSessionCredentialEndsTheEnrollmentWaitWithinTheAttemptBudget(t *testing
 		KeyDirVar: dir, EnrollWaitVar: "1h", SignInDirVar: t.TempDir(), tradeAttemptVar: "100",
 	})})
 	started := time.Now()
-	status, err := credentialCall(watchdogContext(t, 3*time.Second, "the request behind a pending enrollment"), waiting.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+	status, err := credentialCall(watchdogContext(t, 3*time.Second, "the request behind a pending enrollment"), waiting.Transport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Error("the service saw a request while the launcher's enrollment was pending")
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})), origin+"/service")
@@ -501,7 +502,7 @@ func TestHeldTokenIsNotServedAfterARouteSettingChanges(t *testing.T) {
 			const origin = "https://example.test"
 			credential := mustSessionCredential(t, SessionCredentialConfig{Origin: origin, Getenv: getenvOf(r.env)})
 			var sent []string
-			transport := credential.Transport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			transport := credential.Transport(roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				sent = append(sent, req.Header.Get("Authorization"))
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			}))
@@ -557,7 +558,7 @@ func watchdogContext(t *testing.T, limit time.Duration, what string) context.Con
 }
 
 func acceptingService() http.RoundTripper {
-	return roundTripFunc(func(*http.Request) (*http.Response, error) {
+	return roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})
 }
