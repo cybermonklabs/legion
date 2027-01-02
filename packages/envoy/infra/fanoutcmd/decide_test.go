@@ -84,12 +84,25 @@ func TestWhatThreeServersProveOfANote(t *testing.T) {
 				shown.At = hubTime
 				n.answers[server] = signkey.Judge(n.store, n.sign, shown)
 			}
-			require.Equal(t, c.stays, n.stays(hubNames, c.lacking))
+			require.Equal(t, c.stays, n.stays(hubServers, hubNames, c.lacking))
 		})
 	}
 
 	two := note{answers: map[string]signkey.Answer{"n1": signkey.Right, "n2": signkey.Right}}
-	require.Equal(t, "the check needs 3 servers, and the hub declares 2", two.stays(hubNames[:2], nil))
+	require.Equal(t, "the check needs 3 servers, and the hub declares 2", two.stays(hubServers, hubNames[:2], nil))
+}
+
+func TestWhatOneServerProvesOfANote(t *testing.T) {
+	t.Parallel()
+	for answer, stays := range map[signkey.Answer]string{
+		signkey.Right:      "",
+		signkey.EndedByAge: "",
+		signkey.Wrong:      "no server has the noted messages, so the way on is a recovery without a restore, under new identities",
+		signkey.Unknown:    "nothing is known of n1",
+	} {
+		alone := note{answers: map[string]signkey.Answer{"n1": answer}}
+		require.Equal(t, stays, alone.stays(1, hubNames[:1], nil), "of a server that stands alone and shows %s", answer)
+	}
 }
 
 func TestWhichWrongServersGetAnEntry(t *testing.T) {
@@ -109,12 +122,15 @@ func TestWhichWrongServersGetAnEntry(t *testing.T) {
 	}{
 		{"none-wrong", [3]signkey.Answer{right, right, right}, [3]signkey.Answer{right, aged, silent}, nil, nil},
 		{"one-wrong", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{right, right, right}, []topology.LackingEntry{entry("n2", logNumber+"n1, n3", logAlone)}, nil},
-		{"one-alone-right", [3]signkey.Answer{wrong, right, wrong}, [3]signkey.Answer{}, []topology.LackingEntry{entry("n1", logNumber+"n2", logAlone), entry("n3", logNumber+"n2", logAlone)}, nil},
+		{"one-alone-right", [3]signkey.Answer{wrong, right, wrong}, [3]signkey.Answer{silent, right, silent}, []topology.LackingEntry{entry("n1", logNumber+"n2", logAlone), entry("n3", logNumber+"n2", logAlone)}, nil},
 		{"wrong-in-both-stores", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{right, wrong, silent}, []topology.LackingEntry{entry("n2", logNumber+"n1, n3; "+mailNumber+"n1", both)}, nil},
 		{"all-wrong", [3]signkey.Answer{wrong, wrong, wrong}, [3]signkey.Answer{right, right, right}, nil, []string{"n1", "n2", "n3"}},
 		{"nobody-known-to-be-right", [3]signkey.Answer{wrong, silent, silent}, [3]signkey.Answer{}, nil, []string{"n1"}},
 		{"ended-by-age-elsewhere", [3]signkey.Answer{aged, wrong, aged}, [3]signkey.Answer{}, nil, []string{"n2"}},
 		{"each-wrong-in-one-store", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{wrong, right, wrong}, nil, []string{"n1", "n2", "n3"}},
+		{"no-answer-for-a-message-that-nobody-showed", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{wrong, silent, wrong}, nil, []string{"n1", "n2", "n3"}},
+		{"no-answer-for-a-message-that-ended-by-age", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{aged, silent, silent}, []topology.LackingEntry{entry("n2", logNumber+"n1, n3", logAlone)}, nil},
+		{"alone-with-another-message", [3]signkey.Answer{wrong, right, silent}, [3]signkey.Answer{right, silent, silent}, nil, []string{"n1"}},
 		{"each-that-answers-wrong-in-one-store", [3]signkey.Answer{right, wrong, silent}, [3]signkey.Answer{wrong, right, silent}, nil, []string{"n1", "n2"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -123,8 +139,15 @@ func TestWhichWrongServersGetAnEntry(t *testing.T) {
 			for i, server := range hubNames {
 				log.answers[server], mail.answers[server] = c.log[i], c.mail[i]
 			}
-			wrong, unnamed := wrongServers([]note{log, mail}, hubNames, now)
+			wrong, unnamed := wrongServers([]note{log, mail}, true, hubNames, now)
 			require.Equal(t, c.wrong, wrong)
+			require.Equal(t, c.unnamed, unnamed)
+
+			for _, entry := range c.wrong {
+				c.unnamed = append(c.unnamed, entry.Server)
+			}
+			wrong, unnamed = wrongServers([]note{log, mail}, false, hubNames, now)
+			require.Empty(t, wrong, "a server was named although it can hold the last message of a note that nobody could read")
 			require.Equal(t, c.unnamed, unnamed)
 		})
 	}

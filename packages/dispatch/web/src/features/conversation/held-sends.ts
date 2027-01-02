@@ -37,8 +37,9 @@ import {
   type Unseen,
 } from "../writes/keyed-write";
 import { useWriteSelection, writesOf } from "../writes/useWrites";
+import { defineWriteKind, type IndicatorRow, ofKind } from "../writes/write-kind";
 import type { Write } from "../writes/write-rows";
-import { defineWriteKind, type IndicatorRow, ofKind, type Writes } from "../writes/write-store";
+import type { Writes } from "../writes/write-store";
 import { SEND_KIND_WORDS } from "../writes/write-words";
 import { commentListKey, type ReplyTarget } from "./composer-model";
 import { KEPT_EDIT_WORDS } from "./composer-words";

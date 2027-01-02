@@ -25,6 +25,9 @@ export const UNREAD = "";
 
 export const PUT_OFF_MS = 5_000;
 export const UNANSWERED_MS = 5_000;
+
+/** @internal How long the library waits at least for the answer to the call of this `callKey`. */
+export const unansweredMs = (key: string): number => (key === "list" ? 10_000 : UNANSWERED_MS);
 /** @internal A read without an answer for so long is given up, and its page counts as one that got lost. */
 export const GIVEN_UP_MS = 2 * 60_000;
 

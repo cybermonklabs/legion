@@ -1047,11 +1047,12 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			var sent []map[string]any
 			listener := apitest.SessionListener(t, &live, &sent)
 			testcleanup.Add(t, listener.Close)
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			trace := &apitest.StatementTrace{}
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: trace})
 			root, sessionReply := apitest.AgentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
 			body := row.draw(t, database, root.ID)
 			agentHandler, agentPID := testserver.OneConnectionHandler(t, deps)
-			dismissHandler, dismissPID := heldDismissalHandler(t, deps)
+			dismissHandler, _ := heldDismissalHandler(t, deps)
 
 			hold := apitest.HoldGateRow(t, database, "the session reply alice answers",
 				"select 1 from messages where id = $1 for update", sessionReply.ID)
@@ -1062,8 +1063,9 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			}
 			var marks []string
 			dismiss := apitest.ServeRequest(t, dismissHandler, row.method, row.route, body(t, &marks), "alice")
-			if response, early := storetest.WaitForQueuedBehind(t, hold.Tx, dismissPID, dismiss); early {
-				t.Fatalf("the Dismiss answered %d %s before it queued behind the reply", response.Code, response.Body.String())
+			dismissPID := apitest.AwaitInboxRowAttempt(t, trace, inbox.InboxDismissLockAgentRootsForTest)
+			if queued, err := storetest.QueuedBehind(t.Context(), hold.Tx, dismissPID); err != nil || queued {
+				t.Fatalf("the Dismiss's backend waits behind the reply: %t, error: %v; want a nonblocking attempt", queued, err)
 			}
 			hold.Release()
 
@@ -1094,20 +1096,14 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 		inbox.InboxDismissReplyPrefixForTest + seed.Document, inbox.InboxDismissAgentPrefixForTest + seed.Agent,
 	})
 	second := testserver.DismissBody(t, seed.Database, "alice", []string{inbox.InboxDismissAgentPrefixForTest + seed.Agent})
-	held := apitest.HoldGateThread(t, seed.Database, seed.Document)
+	held := apitest.HoldGateThread(t, seed.Database)
 	logged := apitest.CaptureLog(t)
 	firstAnswer := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss", first, "alice")
-	storetest.WaitForStatementBehind(t, seed.Database, held.Tx, inbox.InboxReadLockThreadsForTest)
+	storetest.WaitForStatementBehind(t, seed.Database, held.Tx, inbox.InboxReadLockThreadsForTest+" nowait")
 	secondAnswer := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
-	apitest.AwaitWaitersBehind(t, held.Tx, 2, "both Dismisses", "the Reply thread's row", func() {
-		select {
-		case response := <-firstAnswer:
-			t.Fatalf("the first Dismiss answered %d %s before the second queued behind it", response.Code, response.Body.String())
-		case response := <-secondAnswer:
-			t.Fatalf("the second Dismiss answered %d %s without queuing at the root the first holds", response.Code, response.Body.String())
-		default:
-		}
-	})
+	if response, early := storetest.AwaitWriterInMemory(t, seed.Database, "the second Dismiss", secondAnswer); early {
+		t.Fatalf("the second Dismiss answered %d %s before the first released the root", response.Code, response.Body.String())
+	}
 	held.Release()
 
 	for _, answer := range []struct {
@@ -1291,7 +1287,7 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 	}
 	q := strings.TrimSpace(query.Get("q"))
 	normalized, _ := json.Marshal([]any{q, query.Get("project"), query.Get("number_project"), query.Get("status"),
-		query.Get("author"), "", 0, searchkit.SearchDefaultLimitForTest, 0, query.Get("keywords_only") == "true", false, asOf})
+		query.Get("author"), "", 0, searchkit.SearchDefaultLimit, 0, query.Get("keywords_only") == "true", false, asOf})
 	textSum := sha256.Sum256([]byte(q))
 	requestSum := sha256.Sum256(normalized)
 	emptyKey := hmac.New(sha256.New, nil)
@@ -1529,13 +1525,13 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "kind": {"document", "issue", "issue"}}},
 		{"every kind named explicitly",
 			base(),
-			url.Values{"q": {"lighthouse"}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {"lighthouse"}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"every kind named for a number of nine digits",
 			url.Values{"q": {nineDigitNumber}},
-			url.Values{"q": {nineDigitNumber}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {nineDigitNumber}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"every kind named for a run ID at a cut",
 			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}},
-			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"as_of sent twice",
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}},
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}}},
@@ -1552,7 +1548,7 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 
 	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
 		_, unnamed := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}}, false)
-		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKindsForTest[:]}, false)
+		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKinds[:]}, false)
 		if unnamed == named {
 			t.Errorf("%s named a run ID's search %s both with no kind and with every kind, which list its results in different orders; want two keys", path, named)
 		}

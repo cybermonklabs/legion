@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"golang.org/x/sync/semaphore"
@@ -46,7 +45,6 @@ type Config struct {
 	Clock        clock.Clock
 	Logger       *slog.Logger
 	OnHourFailed func(delivery.Lane)
-	Backlog      backlog.Report
 }
 
 // Reader takes stored deliveries for the lifetime of the listener.
@@ -343,7 +341,6 @@ func (r *Reader) confirm(ctx context.Context, lane delivery.Lane, item queue.Tak
 	defer cancel()
 	switch err := item.Confirm(call); {
 	case err == nil:
-		r.config.Backlog.Record(backlog.Acknowledged, lane, r.config.Clock.Now())
 		return true
 	case errors.Is(err, queue.ErrLeaseLost):
 		r.config.Logger.Warn("intake lease lost", "lane", lane, "id", id)

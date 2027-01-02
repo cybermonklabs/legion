@@ -388,6 +388,10 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	)
 
 	// The write phase: the statements from here on run back to back.
+	if err := rankOrdersBefore.feedBeside(input.Project).LockProjects(r.Context(), tx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var written int
 	var projectDefaultAssignee string
 	if err := tx.QueryRow(r.Context(), `
@@ -448,7 +452,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if trees != nil {
 		trees.Created(key)
 	}
-	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil); err != nil {
+	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, waits.Targets, nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -637,7 +641,7 @@ func (s *Server) openIssueCreate(
 			return opened, err
 		}
 		repo, number, _ := strings.Cut(reference, "#")
-		if err := lockGitHubIssueLink(ctx, tx, githubIssueLockKey(repo, number)); err != nil {
+		if err := lockGitHubIssueLinks(ctx, tx, []string{githubIssueLockKey(repo, number)}); err != nil {
 			return opened, err
 		}
 		_, err := externalIssueForImport(ctx, tx, input.External, input.Project, repo, number)
@@ -677,19 +681,7 @@ func (s *Server) openIssueCreate(
 		return opened, err
 	}
 	store.ClaimNewOwner(tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number)))
-	if err := lockFedProject(ctx, tx, input.Project); err != nil {
-		return opened, err
-	}
-	return opened, boardrank.LockLast(ctx, tx, input.Project)
-}
-
-func lockFedProject(ctx context.Context, tx pgx.Tx, project string) error {
-	_, err := store.LockRows(ctx, tx, `
-		select 1 from projects p
-		where p.key = $1
-			and exists (select 1 from project_controllers c where c.project_key = p.key and c.publication_revision is not null)
-		for no key update of p`, project)
-	return err
+	return opened, boardrank.Lock(ctx, tx, input.Project)
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project

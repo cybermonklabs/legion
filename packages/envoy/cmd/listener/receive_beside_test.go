@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -69,6 +71,11 @@ func (rig *besideRig) startHolder(t *testing.T) time.Time {
 	t.Helper()
 	rig.b.lease.Start(context.Background(), nil)
 	rig.b.receiver.Start(nil)
+	return rig.holderReceiving(t)
+}
+
+func (rig *besideRig) holderReceiving(t *testing.T) time.Time {
+	t.Helper()
 	if receiving := rig.b.logRecord(t, "durable receiving", 10*time.Second); receiving["settle"] != true {
 		t.Fatalf("pod-b receives the durable %v, want a term that must settle", receiving)
 	}
@@ -126,7 +133,10 @@ const deadSubscribedHolderRecord = `{"holder":"pod-dead","boot":"0123456789abcde
 //     read pod-a's mark, and pod-a, whose first read found the dead holder, logs no
 //     leaseJoinedBesideReceiverLine.
 //   - The control, no pod standing by: pod-a never joins, so no mark comes, as beside a lost node's
-//     lingering binding, and pod-b's relay restarts at its cap, not before and not much after.
+//     lingering binding, and pod-b's relay restarts at its cap and not before. The cap is read on
+//     pod-b's lease clock, which the row moves. The row gives pod-b a lease that one renewal keeps
+//     valid past the cap, as production's does: on a shorter one each late renewal begins the wait
+//     anew.
 //   - The configuration the grant rule excludes: pod-b holds the lease and receives beside pod-a
 //     before pod-a's join reads the bucket, which no wait of pod-b's covers, and pod-a's decision
 //     logs leaseJoinedBesideReceiverLine at ERROR (lease.StoodByForAnEarlierReceiver).
@@ -171,14 +181,28 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 	t.Run("no pod standing by", func(t *testing.T) {
 		const machineID = "box-beside-never"
 		rig := startBesideRig(t, machineID)
-		putLeaseRecord(t, rig.url, machineID, deadSubscribedHolderRecord)
-		acquired := rig.startHolder(t)
-		sent := rig.holderFrame(t, 10*time.Second)
-		limit := rig.b.lease.besideCap()
-		if after := sent.Sub(acquired); after < limit-20*time.Millisecond || after > limit+3*time.Second {
-			t.Fatalf("pod-b's relay sent the session its frame %s after pod-b took the lease, want at its %s cap: nothing stood by beside it",
-				after.Round(time.Millisecond), limit)
+		leaseClock := clocktest.New(time.Now())
+		rig.b.lease.now, rig.b.lease.cfg = leaseClock.Now, patientLeaseTiming()
+		reached := make(chan time.Duration, 1)
+		var first sync.Once
+		rig.b.receiver.relays.restartWait = func() time.Duration {
+			wait := relayRestartWait(rig.b.lease)
+			first.Do(func() { reached <- wait })
+			return wait
 		}
+		putLeaseRecord(t, rig.url, machineID, deadSubscribedHolderRecord)
+		rig.b.lease.Start(context.Background(), nil)
+		rig.b.receiver.Start(nil)
+		rig.b.takeExpiredRecord(t, leaseClock, "pod-b to take the dead holder's record")
+		rig.holderReceiving(t)
+		limit := rig.b.lease.besideCap()
+		if wait := testwait.Receive(t, "pod-b's relay to reach its first restart", reached); wait != limit {
+			t.Fatalf("pod-b's relay waits %s before its first restart, want its %s cap: nothing stood by beside it", wait, limit)
+		}
+		leaseClock.Advance(limit - time.Millisecond)
+		rig.standIn.none(t, 2*settlePoll)
+		leaseClock.Advance(time.Millisecond)
+		rig.holderFrame(t, 10*time.Second)
 	})
 
 	t.Run("a holder that received before the join read the bucket", func(t *testing.T) {

@@ -30,7 +30,10 @@ const (
 	day            = 24 * time.Hour
 )
 
-var pauses = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+var (
+	pauses       = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+	unheardLists = []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second}
+)
 
 type numbered struct {
 	seq, logSeq uint64
@@ -567,7 +570,9 @@ func wait(r *rand.Rand, d time.Duration) time.Duration {
 	return min(d+time.Duration(r.Int64N(int64(d)/4+1)), day)
 }
 
-func (a *asking) failed(r *rand.Rand) {
+func (a *asking) failed(r *rand.Rand) { a.failedAfter(r, pauses) }
+
+func (a *asking) failedAfter(r *rand.Rand, pauses []time.Duration) {
 	p := pauses[min(a.tries, len(pauses)-1)]
 	if a.long {
 		p = 5 * time.Minute
@@ -722,14 +727,17 @@ func (c *sample) send(a *asking, verb string, body []byte, err error, take func(
 		c.wakeAt(a.notYet)
 		c.act()
 	})
-	within := answerWithin
-	if verb == "heartbeat" {
+	within, unheard := answerWithin, pauses
+	switch {
+	case verb == "heartbeat":
 		within = 2 * answerWithin
+	case a == &c.list && !isEnd && !c.is(givesAListFiveSeconds):
+		within, unheard = 2*answerWithin+time.Millisecond, unheardLists
 	}
 	c.later(within, func() {
 		if a.open && a.number == number && c.conn == conn && c.up && !(a == &c.mail && c.readTaken && c.is(waitsForGoodForTheNewerTry)) {
-			if a.failed(c.rand); !a.named && a != &c.beat && c.countsFromTheSending() {
-				if a.notYet = a.notYet.Add(-answerWithin); a.held.After(a.notYet) {
+			if a.failedAfter(c.rand, unheard); !a.named && a != &c.beat && c.countsFromTheSending() {
+				if a.notYet = a.notYet.Add(-within); a.held.After(a.notYet) {
 					a.notYet, a.named = a.held, true
 				}
 			}
@@ -765,7 +773,9 @@ func (c *sample) keepsTheWait(r *native.SessionCallRefusal) {
 }
 
 // countsFromTheSending says that the pause after a call without an answer counts from when it went out, and not from when it was given up.
-func (c *sample) countsFromTheSending() bool { return c.waitsForNewer() || c.waitsForItsPlace() }
+func (c *sample) countsFromTheSending() bool {
+	return c.waitsForNewer() || c.waitsForItsPlace() || c.is(givesAListFiveSeconds)
+}
 
 // waitsForItsPlace is a client whose first read of a connection waits for a not now, so that a page without a place can come first.
 func (c *sample) waitsForItsPlace() bool {

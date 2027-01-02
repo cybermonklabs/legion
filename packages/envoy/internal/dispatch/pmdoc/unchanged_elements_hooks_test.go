@@ -3,6 +3,7 @@
 package pmdoc
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -68,13 +69,51 @@ func childrenListedBy(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, 
 	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(edited)
 	from := UpdateWork()
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		return UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
+		_, err := UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	listed := UpdateWork() - from
 	requireUpdateReadBack(t, fragment, edited)
 	return listed
+}
+
+//nolint:paralleltest // it installs another block schema, which the whole process reads (useTestBlockSchema).
+func TestAWriteAnswersNoTreeThatHoldsBlocksReadUnderOtherRules(t *testing.T) {
+	tree, err := ParseWithBlockIDs("First.\n\nSecond.\n", counterBlockIDs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
+	before, err := ReadUnshared(fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := cloneNode(before.Node())
+	edited.Children[0].Children[0].Text = "Changed."
+	want, err := ValidateDocument(edited, "a test's edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var older BlockSchema
+	if err := json.Unmarshal(manifestAsOf(t, 2), &older); err != nil {
+		t.Fatal(err)
+	}
+	useTestBlockSchema(t, older)
+
+	var written ValidDocument
+	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(edited)
+	if err := doc.TransactE(func(txn *crdt.Transaction) (err error) {
+		written, err = UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if written.Node() != nil {
+		t.Errorf("the write answers %s, whose second block was read under the earlier rules", described(written.Node()))
+	}
+	requireUpdateReadBack(t, fragment, edited)
 }
 
 //nolint:paralleltest // it counts the children that the writes of the whole process list (UpdateWork).

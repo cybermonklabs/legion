@@ -513,3 +513,26 @@ func TestAFirstListWriteHidesAnUnreadableSubjectDuringRecovery(t *testing.T) {
 	require.NotErrorIs(t, err, bus.ErrUnreadableSubject)
 	require.Zero(t, got)
 }
+
+func TestARecoveryCountsOnlyWithTheStoreBeforeItAndItsTime(t *testing.T) {
+	t.Parallel()
+	const at = "2027-01-01T08:00:00.25Z"
+	for _, row := range []struct {
+		name     string
+		metadata map[string]string
+		want     Recovery
+	}{
+		{"both", map[string]string{"envoy_recovery.before": "records-a", "envoy_recovery.at": at}, Recovery{Before: "records-a", At: time.Date(2027, 1, 1, 8, 0, 0, 250_000_000, time.UTC)}},
+		{"no time", map[string]string{"envoy_recovery.before": "records-a", "envoy_recovery.through": "7"}, Recovery{}},
+		{"no time that can be read", map[string]string{"envoy_recovery.before": "records-a", "envoy_recovery.at": "yesterday"}, Recovery{}},
+		{"no store before it", map[string]string{"envoy_recovery.at": at}, Recovery{}},
+		{"none", nil, Recovery{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var info bus.StreamInfo
+			info.Config.Metadata = row.metadata
+			require.Equal(t, row.want, RecoveryOf(info))
+		})
+	}
+}

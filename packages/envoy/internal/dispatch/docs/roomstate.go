@@ -212,6 +212,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	maps.Copy(successor.writers, state.writers)
 	maps.Copy(successor.issueAdmissions, state.issueAdmissions)
 	successor.closed, successor.closedRead, successor.opened = state.closed, state.closedRead, state.opened
+	successor.keptUntil = state.keptUntil
 	successor.updateClasses = carried
 	successor.pendingUpdates = state.pendingUpdates
 	successor.queuedBytes = carriedBytes
@@ -254,7 +255,7 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 		state.recordRepairLocked(class)
 	}
 	state.queuedBytes += len(class.update)
-	s.countTakenUpdates(room, class.resident, class.update)
+	s.countTakenUpdates(class.resident, class.update)
 	if len(state.updateClasses) >= roomAppendBatchUpdates || state.queuedBytes >= roomAppendBatchBytes {
 		state.appendLinger.wake()
 	}
@@ -475,7 +476,9 @@ type roomSlot struct {
 type residentLoad struct {
 	oldest   int64
 	bytes    int64
-	content  stateContent
+	taken    int64
+	kept     int64
+	reload   int64
 	charge   int64
 	uncapped int64
 	used     time.Time
@@ -535,7 +538,8 @@ func (slots *roomSlots) loadingLocked() <-chan struct{} {
 	return nil
 }
 
-func (s *Service) chargeLoaded(load *residentLoad, stored int64, content stateContent, clients int64) {
+func (s *Service) chargeLoaded(load *residentLoad, doc *crdt.Doc, stored, clients int64) {
+	charge := openCharge(doc, stored, clients)
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	if load.ended {
@@ -543,8 +547,8 @@ func (s *Service) chargeLoaded(load *residentLoad, stored int64, content stateCo
 	}
 	load.bytes += stored
 	s.residentBytes.Add(stored)
-	load.content = content
-	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, content.charge(stored)+clients*roomHeapPerClient))
+	s.roomSlots.chargeLoadLocked(load, charge)
+	s.closeOverLimitLocked()
 }
 
 func (s *Service) roomLoadSucceeded(load *residentLoad) {
@@ -554,36 +558,26 @@ func (s *Service) roomLoadSucceeded(load *residentLoad) {
 	s.roomSlots.wakeWaitingLocked()
 }
 
-func (s *Service) countTakenUpdates(room string, load *residentLoad, updates ...[]byte) {
+func (s *Service) countTakenUpdates(load *residentLoad, updates ...[]byte) {
 	if load == nil {
 		return
 	}
 	var n, charge int64
-	var content stateContent
 	for _, update := range updates {
-		taken, price := takenUpdate(update)
 		n += int64(len(update))
-		charge += price
-		content.add(taken)
+		charge += takenCharge(update)
 	}
-	s.logUnreadContent(room, content)
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	if load.ended {
 		return
 	}
-	load.content.add(content)
 	load.bytes += n
+	load.taken += charge
+	load.reload += n * roomHeapPerStoredByte
 	s.residentBytes.Add(n)
 	s.roomSlots.chargeLoadLocked(load, load.uncapped+charge)
 	s.closeOverLimitLocked()
-}
-
-func (s *Service) logUnreadContent(room string, content stateContent) {
-	if content.unread > 0 {
-		s.log().Warn("dispatch: a document took an update that its charge cannot count; each byte is charged at the highest price",
-			"room", room, "update_bytes", content.unread)
-	}
 }
 
 func (s *Service) raiseCharge(load *residentLoad, by int64) {
@@ -595,7 +589,24 @@ func (s *Service) raiseCharge(load *residentLoad, by int64) {
 	if load.ended {
 		return
 	}
+	load.taken += by
+	load.reload += by
 	s.roomSlots.chargeLoadLocked(load, load.uncapped+by)
+	s.closeOverLimitLocked()
+}
+
+func (s *Service) chargeKept(load *residentLoad, kept int64) {
+	if load == nil {
+		return
+	}
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	if load.ended {
+		return
+	}
+	charge := load.uncapped + kept - load.kept
+	load.kept = kept
+	s.roomSlots.chargeLoadLocked(load, charge)
 	s.closeOverLimitLocked()
 }
 
@@ -641,7 +652,7 @@ func (s *Service) releaseRoom(room string) {
 func (s *Service) roomLoaded(room string, stored storedLog) *residentLoad {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	load := &residentLoad{oldest: stored.oldest, used: s.roomIdleClock.Now()}
+	load := &residentLoad{oldest: stored.oldest, used: s.roomIdleClock.Now(), reload: stored.charge()}
 	slot := s.roomSlots.rooms[room]
 	s.roomSlots.chargeLocked(&slot.reserved, 0)
 	s.roomSlots.chargeLoadLocked(load, stored.charge())
@@ -678,7 +689,7 @@ func (s *Service) endLoadLocked(room string, at int) {
 		slot.loads = slices.Delete(slot.loads, at, at+1)
 		load.ended = true
 		s.residentBytes.Add(-load.bytes)
-		charge := max(load.uncapped, roomCharge(load.bytes))
+		charge := max(load.uncapped, load.reload)
 		s.roomSlots.chargeLocked(&load.charge, 0)
 		if slot.sockets > 0 && len(slot.loads) == 0 && slot.reserved == 0 {
 			s.roomSlots.chargeLocked(&slot.reserved, charge)

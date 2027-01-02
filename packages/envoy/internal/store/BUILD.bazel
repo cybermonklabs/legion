@@ -114,6 +114,7 @@ go_test(
         "role_claim_sweep_unreadable_test.go",
         "role_claim_test.go",
         "role_epoch_test.go",
+        "role_freeing_test.go",
         "role_guard_test.go",
         "role_holders_test.go",
         "role_release_elsewhere_test.go",

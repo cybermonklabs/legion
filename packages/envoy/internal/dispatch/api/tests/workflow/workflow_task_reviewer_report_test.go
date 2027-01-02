@@ -90,6 +90,10 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 			if !receipt.ForLaunch(f.Issue.Key, attempt, 1, reviewer.Token) || receipt.HandoffID == "" {
 				t.Fatalf("receipt = %+v, want a review handoff for the bound reviewer launch", receipt)
 			}
+			if tc.decision == report.TaskFail {
+				produced := apitest.TaskAttemptIn(t, f.Workflow(t), join).Report
+				f.TaskWorkflowRig.TakeReturned(t, "join", "", *produced, []string{receipt.ID})
+			}
 			workflow := f.Workflow(t)
 			review := apitest.TaskAttemptIn(t, workflow, attempt)
 			if review.Definition.Role != "reviewer" || review.Decision != tc.decision || review.PassStands != tc.passStands || review.Report == nil ||

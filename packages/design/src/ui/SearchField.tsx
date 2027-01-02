@@ -1,5 +1,6 @@
 import type { ComponentPropsWithRef } from "react";
-import { BAR_FACE } from "./control-size";
+import { BAR_FACE, type BarSize } from "./control-size";
+import { usePaletteMark } from "./PaletteScope";
 
 export type SearchFieldProps = Omit<
   ComponentPropsWithRef<"input">,
@@ -17,14 +18,21 @@ export type SearchFieldProps = Omit<
   readonly "aria-labelledby"?: never;
   readonly label: string;
   readonly beside?: boolean;
+  readonly size?: BarSize;
 };
 
-export function SearchField({ label, beside = false, ...props }: SearchFieldProps) {
+export function SearchField({
+  label,
+  beside = false,
+  size = "comfortable",
+  ...props
+}: SearchFieldProps) {
   return (
     <input
       {...props}
+      {...usePaletteMark()}
       aria-label={label}
-      className={`block min-w-0 rounded-lg border border-border-strong bg-surface-recessed text-sm text-ellipsis focus:border-focus ${BAR_FACE.comfortable} ${beside ? "flex-1" : "w-full"}`}
+      className={`block min-w-0 rounded-lg border border-border-strong bg-surface-recessed text-sm text-ellipsis focus:border-focus data-palette:text-text data-palette:placeholder:text-empty-state data-palette:focus:border-accent ${BAR_FACE[size]} ${beside ? "flex-1" : "w-full"}`}
       data-design-focus=""
       type="search"
     />

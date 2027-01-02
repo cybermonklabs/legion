@@ -220,7 +220,7 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, e
 }
 
 func (r *statesProof) backfill(assertion string) string {
-	return r.dispatchCommand(assertion, "ci-backfill")
+	return r.dispatchCommand(assertion, "ci-backfill", "--no-event-store")
 }
 
 func (r *statesProof) dispatchCommand(assertion string, args ...string) string {
