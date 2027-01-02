@@ -143,9 +143,6 @@ func (m QuestionMapMeta) HasPendingCopies() bool {
 	return len(m.pendingCopies) > 0
 }
 
-// Of is the document that the map was read for.
-func (m QuestionMapMeta) Of() string { return m.document }
-
 // InText lists the questions in the order of the text.
 func (m QuestionMapMeta) InText() []displaymodel.ReferenceQuestion {
 	questions := make([]displaymodel.ReferenceQuestion, 0, len(m.Questions))

@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact": {
+      "description": "The id of its document, and null where the list has none for it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "code": {
+      "description": "Why artifact is null.",
+      "enum": [
+        "ARTIFACT_NOT_FOUND",
+        "ARTIFACT_DELETED"
+      ],
+      "type": "string"
+    },
+    "source": {
+      "description": "The source= as it was sent.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "source",
+    "artifact"
+  ],
+  "type": "object"
+}
