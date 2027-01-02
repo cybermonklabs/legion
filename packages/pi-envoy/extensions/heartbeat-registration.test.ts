@@ -57,7 +57,7 @@ describe("envoy OMP extension", () => {
     "an idle registered session shows no wakeup in the host's pendingWork(), as its registry heartbeat runs on a plain timer until shutdown",
     inRow(async () => {
       globalThis.fetch = standInFetch((input, init) => responseWithRegistration(input, init, {}));
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?plain-heartbeat");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       const host = managedTimersStandIn();
       const context = { ...sessionContext("ses_plain_heartbeat"), ...host };
@@ -119,9 +119,7 @@ describe("envoy OMP extension", () => {
           registration_proof_bucket: "2026-01-01T00:00:00Z",
         });
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?private-registration-proof"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       const intervals: (() => void)[] = [];
       const context: SessionContext = {
@@ -216,7 +214,7 @@ describe("envoy OMP extension", () => {
         return responseWithRegistration(input, init, {});
       });
 
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?report-recovery");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       const host = managedTimersStandIn();
       const context = { ...sessionContext(session), ...host };
@@ -316,9 +314,7 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?heartbeat-hung-hook"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       let hookCalls = 0;
       onEnvoyRoleRegained(async () => {
         hookCalls += 1;
@@ -394,9 +390,7 @@ describe("envoy OMP extension", () => {
               registration_proof_bucket: "2026-01-01T00:00:00Z",
             });
           });
-          const { default: envoyExtension }: EnvoyModule = await import(
-            "./envoy.ts?heartbeat-wedged-pass"
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const fixture = createPi();
           const context: SessionContext = {
             ...sessionContext("ses_wedged_pass"),
@@ -464,9 +458,7 @@ describe("envoy OMP extension", () => {
             if (url.pathname === "/v1/interests/subscribe") ticks.accept();
             return responseWithRegistration(input, init, {});
           });
-          const { default: envoyExtension }: EnvoyModule = await import(
-            "./envoy.ts?heartbeat-wedged-move"
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const fixture = createPi();
           const context: SessionContext = {
             ...sessionContext("ses_wedged_move"),
@@ -529,9 +521,7 @@ describe("envoy OMP extension", () => {
             }
             return responseWithRegistration(input, init, {});
           });
-          const { default: envoyExtension }: EnvoyModule = await import(
-            "./envoy.ts?heartbeat-stalled-refresh-refused"
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const entries: { level: string; message: string; context?: unknown }[] = [];
           const stopSink = rowLogSink((entry) => entries.push(entry));
           try {
@@ -641,9 +631,7 @@ describe("envoy OMP extension", () => {
             }
             return responseWithRegistration(input, init, {});
           });
-          const { default: envoyExtension }: EnvoyModule = await import(
-            "./envoy.ts?heartbeat-stall-said-once"
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const warnings: string[] = [];
           const refreshed: unknown[] = [];
           const refreshMessages: string[] = [];
@@ -757,7 +745,7 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       });
-      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       const heartbeats: (() => void)[] = [];
       const context: SessionContext = {

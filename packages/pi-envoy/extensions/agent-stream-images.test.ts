@@ -59,7 +59,7 @@ function controlReads(session: string, prefix: string) {
 describe("an image in an Oh My Pi session", () => {
   test("is listed in the replay and in an earlier page, and its bytes come back through the control subject", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?agent-stream-images");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const session = "ses_images";
     const base = sessionContext(session);
@@ -137,7 +137,7 @@ describe("an image in an Oh My Pi session", () => {
 
   test("sent with a typed /skill: command is listed after the command, one with no type is counted, and its bytes come back from the stream and from an earlier page", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?agent-stream-images");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const session = "ses_skill_images";
     const base = sessionContext(session);
@@ -213,7 +213,7 @@ describe("an image in an Oh My Pi session", () => {
 
   test("of a typed /skill: command is checked once, however often an earlier page or a piece read is answered", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?agent-stream-images");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const session = "ses_skill_image_checks";
     const base = sessionContext(session);
@@ -281,7 +281,7 @@ describe("an image in an Oh My Pi session", () => {
 
   const outsideMessage = async (session: string, row: Record<string, unknown>) => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?agent-stream-images");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const base = sessionContext(session);
     const branch = [

@@ -258,7 +258,7 @@ export async function bootConsumer(
     const data = natsState.published.at(-1)?.data;
     events.push(data === undefined ? subject : `${subject} ${new TextDecoder().decode(data)}`);
   };
-  const { default: envoyExtension }: EnvoyModule = await import(`../extensions/envoy.ts?${query}`);
+  const { default: envoyExtension }: EnvoyModule = await import("../extensions/envoy");
   stillOn(ownRow, "starting the consumer session");
   const fixture = createPi();
   const intervals: (() => void)[] = [];

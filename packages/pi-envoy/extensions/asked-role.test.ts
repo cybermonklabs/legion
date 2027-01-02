@@ -145,7 +145,7 @@ interface ProcessOptions {
 }
 
 async function startProcess(query: string, { session = SESSION, onSave }: ProcessOptions = {}) {
-  const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?asked-role-${query}`);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const fixture = createPi();
   await envoyExtension(fixture.pi);
   const contextOf = (id: string): SessionContext => {

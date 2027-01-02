@@ -16,7 +16,7 @@ import { names, switchWorld } from "../test/switch-world";
 
 mockScheduledFileSystem();
 mockScheduledTimers();
-const entry: EnvoyModule = await import("./envoy.ts?session-switch");
+const entry: EnvoyModule = await import("./envoy");
 
 useExtensionHarness();
 

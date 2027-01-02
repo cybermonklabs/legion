@@ -645,12 +645,15 @@ import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
-void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
-  (module) => {
-    hostBuiltinCommands = module.listUserInputBuiltinCommands;
-  },
-  () => undefined
-);
+
+function readHostBuiltinCommands(): void {
+  void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
+    (module) => {
+      hostBuiltinCommands = module.listUserInputBuiltinCommands;
+    },
+    () => undefined
+  );
+}
 
 type NativeSessionEvents = {
   subscribe(listener: (event: { type: string; message?: unknown }) => void): () => void;
@@ -733,16 +736,22 @@ export function resetListenerRetryDelayForTests(): void {
 
 const MODULE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 
-let buildSource: { readonly stamp: string; readonly packed: boolean } = {
+const BUILT_FROM: { readonly stamp: string; readonly packed: boolean } = {
   stamp: join(MODULE_DIRECTORY, "build-commit"),
   packed: basename(MODULE_DIRECTORY) === "dist",
 };
+
+let buildSource = BUILT_FROM;
 
 export function setBuildSourceForTests(source: {
   readonly stamp: string;
   readonly packed: boolean;
 }): void {
   buildSource = source;
+}
+
+export function resetBuildSourceForTests(): void {
+  buildSource = BUILT_FROM;
 }
 
 function connectionBuild(): string | undefined {
@@ -992,18 +1001,17 @@ function resolveSkillsDirectory(): string {
   }
   return found;
 }
-const SKILLS_DIRECTORY = resolveSkillsDirectory();
 let checkoutEnvoySkills: string | undefined;
 
-function envoySkillsDirectory(): string {
-  if (SKILLS_DIRECTORY === PACKED_SKILLS_DIRECTORY) return PACKED_SKILLS_DIRECTORY;
+function envoySkillsDirectory(skillsDirectory: string): string {
+  if (skillsDirectory === PACKED_SKILLS_DIRECTORY) return PACKED_SKILLS_DIRECTORY;
   if (checkoutEnvoySkills !== undefined) return checkoutEnvoySkills;
 
   const legion = new Set(everyRowSkills().legion);
   const directory = mkdtempSync(join(tmpdir(), "envoy-skills-"));
   try {
-    for (const name of readdirSync(SKILLS_DIRECTORY)) {
-      const skill = join(SKILLS_DIRECTORY, name);
+    for (const name of readdirSync(skillsDirectory)) {
+      const skill = join(skillsDirectory, name);
       if (!legion.has(name) && existsSync(join(skill, "SKILL.md"))) {
         symlinkSync(skill, join(directory, name), "dir");
       }
@@ -1016,8 +1024,6 @@ function envoySkillsDirectory(): string {
   checkoutEnvoySkills = directory;
   return directory;
 }
-
-const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
 const NATIVE_ASK_OFF =
   "Dispatch is set up in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that cannot post the question, ask the person in your reply.";
@@ -1036,19 +1042,63 @@ async function dispatchSetUpInAgentShell(cwd: string): Promise<boolean> {
 }
 
 const PLUGIN_BIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "bin");
-const pluginBinOnPath = (process.env.PATH ?? "").split(delimiter).some((entry) => {
-  try {
-    return entry !== "" && realpathSync(entry) === PLUGIN_BIN;
-  } catch {
-    return false;
-  }
-});
-if (!pluginBinOnPath) {
-  process.env.PATH = `${PLUGIN_BIN}${delimiter}${process.env.PATH ?? ""}`;
+
+function pluginBinOnPath(path: string): boolean {
+  return path.split(delimiter).some((entry) => {
+    try {
+      return entry !== "" && realpathSync(entry) === PLUGIN_BIN;
+    } catch {
+      return false;
+    }
+  });
 }
-process.env.DISPATCH_HOST = "omp";
-const CONFIG_FILE = sessionConfigFile("omp", process.env);
-if (CONFIG_FILE.path !== null) process.env.ENVOY_CONFIG_FILE = CONFIG_FILE.path;
+
+interface ProcessAtStart {
+  readonly configFile: ReturnType<typeof sessionConfigFile>;
+  readonly skillsDirectory: string;
+  readonly dispatchFirstContext: string;
+}
+
+let processAtStart: ProcessAtStart | undefined;
+let serviceRequesterBound = false;
+
+// What every start of the extension does to its process, so that loading the module does nothing
+// and each start reads the environment and the files as they are then. A later start in the same
+// process finds the plugin's bin on PATH and the config file handed on, and names the process once.
+function prepareProcessForEnvoy(): ProcessAtStart {
+  if (!pluginBinOnPath(process.env.PATH ?? "")) {
+    process.env.PATH = `${PLUGIN_BIN}${delimiter}${process.env.PATH ?? ""}`;
+  }
+  process.env.DISPATCH_HOST = "omp";
+  const configFile = sessionConfigFile("omp", process.env);
+  if (configFile.path !== null) process.env.ENVOY_CONFIG_FILE = configFile.path;
+  if (!serviceRequesterBound) {
+    serviceRequesterBound = true;
+    const unnamed = bindServiceRequester();
+    if (unnamed !== undefined) {
+      scrubbedHostLogger.warn(
+        "envoy: OMP_SERVICE_REQUESTER cannot name this process, so agent-secrets-helper signs for none of the services Oh My Pi's service broker runs for this session",
+        { detail: messageFor(unnamed) }
+      );
+    }
+  }
+  readHostBuiltinCommands();
+  const skillsDirectory = resolveSkillsDirectory();
+  processAtStart = {
+    configFile,
+    skillsDirectory,
+    dispatchFirstContext: readDispatchFirstContext(dispatchFirstSkillFile(skillsDirectory)),
+  };
+  return processAtStart;
+}
+
+function startedProcess(): ProcessAtStart {
+  if (processAtStart === undefined) {
+    throw new Error("envoy: the extension has not started in this process");
+  }
+  return processAtStart;
+}
+
 const PI_ENVOY_USER_AGENT = `pi-envoy/${packageVersion}`;
 const timedDispatchClient = async (
   ms: number,
@@ -1057,7 +1107,7 @@ const timedDispatchClient = async (
 ) =>
   (
     await sessionDispatchClient(
-      CONFIG_FILE,
+      startedProcess().configFile,
       process.cwd(),
       { deadlineMs: ms },
       session,
@@ -1069,14 +1119,6 @@ const ownDispatchClient = (ms: number, session: () => string) =>
   timedDispatchClient(ms, session, { brokerFirst: true });
 
 const scrubbedHostLogger = scrubbedLogger(hostLogger);
-
-const serviceRequesterUnnamed = bindServiceRequester();
-if (serviceRequesterUnnamed !== undefined) {
-  scrubbedHostLogger.warn(
-    "envoy: OMP_SERVICE_REQUESTER cannot name this process, so agent-secrets-helper signs for none of the services Oh My Pi's service broker runs for this session",
-    { detail: messageFor(serviceRequesterUnnamed) }
-  );
-}
 
 interface FollowRelease
   extends Pick<OwnRemoval, "topics">,
@@ -1464,9 +1506,12 @@ interface EnvoyExtensionLater {
   ) => Promise<ToolResult>;
 }
 
-async function dispatchConfigForSession(session: BrokerSessionName): Promise<ActiveDispatchConfig> {
+async function dispatchConfigForSession(
+  configFile: ProcessAtStart["configFile"],
+  session: BrokerSessionName
+): Promise<ActiveDispatchConfig> {
   const resolution = (
-    await sessionDispatchSettings(CONFIG_FILE, process.env, {
+    await sessionDispatchSettings(configFile, process.env, {
       cwd: process.cwd(),
       session,
       namesPath: true,
@@ -1481,15 +1526,19 @@ async function dispatchConfigForSession(session: BrokerSessionName): Promise<Act
   return config;
 }
 
-function askNudgeSettingFor(): SessionSwitchSetting | Promise<SessionSwitchSetting> {
-  const configFile = CONFIG_FILE.error === null ? CONFIG_FILE : null;
-  return configFile === null ? { enabled: true, error: null } : askNudgeSetting(configFile.path);
+function askNudgeSettingFor(
+  configFile: ProcessAtStart["configFile"]
+): SessionSwitchSetting | Promise<SessionSwitchSetting> {
+  return configFile.error !== null
+    ? { enabled: true, error: null }
+    : askNudgeSetting(configFile.path);
 }
 
 export default async function envoyExtension(
   hostApi: PiApi,
   nativePath: NativeBuild = releasedNative
 ): Promise<void> {
+  const { configFile } = prepareProcessForEnvoy();
   const pi = scrubbedHost(hostApi);
   const vars = newEnvoyExtensionState();
   const logger = gatedLogger(() => vars.shuttingDown, scrubbedHostLogger);
@@ -1503,7 +1552,7 @@ export default async function envoyExtension(
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
   const later = {} as EnvoyExtensionLater;
-  const atStart = await sessionSettings(CONFIG_FILE, process.env, {
+  const atStart = await sessionSettings(configFile, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
     relayAlone: relayAlone({
@@ -1518,14 +1567,15 @@ export default async function envoyExtension(
     }),
   });
   const { envoy } = atStart;
-  const dispatchConfigFor = (session: BrokerSessionName) => dispatchConfigForSession(session);
+  const dispatchConfigFor = (session: BrokerSessionName) =>
+    dispatchConfigForSession(configFile, session);
   const inbound = envoy.enabled && !("off" in envoy.inbound);
   const program =
     envoy.enabled && "off" in envoy.inbound && envoy.inbound.chosen === true
       ? programBesideAt(process.env[PROGRAM_SOCKET_VAR] ?? "")
       : undefined;
   const startNotice = atStart.notice ?? "";
-  const askNudgeRead = askNudgeSettingFor();
+  const askNudgeRead = askNudgeSettingFor(configFile);
   const askNudge = askNudgeRead instanceof Promise ? await askNudgeRead : askNudgeRead;
   const setup: EnvoyExtensionSetup = {
     nativePath,
@@ -1979,7 +2029,7 @@ function installDispatchTurnsAndAsks(scope: EnvoyExtensionSetup, vars: EnvoyExte
   registerStaleAsksStop(pi, {
     readOpenAsks: async (session, signal) => {
       const dispatch = await sessionDispatchClient(
-        CONFIG_FILE,
+        startedProcess().configFile,
         process.cwd(),
         { signal, deadlineMs: OPEN_ASKS_TIMEOUT_MS },
         () => session,
@@ -2260,7 +2310,7 @@ type DispatchSessionPart = ReturnType<typeof installDispatchSession>;
 function installSkills(scope: EnvoyExtensionSetup) {
   const { pi } = scope;
   pi.on("resources_discover", async () => ({
-    skillPaths: [envoySkillsDirectory()],
+    skillPaths: [envoySkillsDirectory(startedProcess().skillsDirectory)],
   }));
 }
 
@@ -7801,7 +7851,9 @@ function installAgentStream(
     if (agentStreamDispatchFirst.has(stream)) return;
     if (context.sessionManager.getSessionId() !== session) return;
     try {
-      pi.appendEntry(DISPATCH_FIRST_ENTRY, { content: DISPATCH_FIRST_CONTEXT });
+      pi.appendEntry(DISPATCH_FIRST_ENTRY, {
+        content: startedProcess().dispatchFirstContext,
+      });
       agentStreamDispatchFirst.add(stream);
       recordStreamBranchEvents(session, context);
     } catch (error) {
@@ -12726,7 +12778,10 @@ function withDispatchFirstContext(
   }
 ): ContextEventResult | undefined {
   const { recordStreamDispatchFirst, event, context, id, mainContext, aged } = scope;
-  const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
+  const withSkill = withDispatchFirst(
+    aged ?? event.messages,
+    startedProcess().dispatchFirstContext
+  );
   if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
   const result = withSkill ?? aged;
   return result === undefined ? undefined : { messages: result };

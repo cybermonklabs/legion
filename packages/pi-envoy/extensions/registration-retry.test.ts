@@ -156,7 +156,7 @@ async function withOutageHost<T>(
   });
   const draws = spyOn(Math, "random").mockReturnValue(0);
   try {
-    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${options.query}`);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const notes: { atMs: number; message: string }[] = [];
     const transcripts = new Map<string, unknown[]>();
@@ -734,7 +734,7 @@ describe("envoy OMP extension", () => {
             ? Response.json({ error: "listener overloaded" }, { status: 503 })
             : responseWithRegistration(input, init, {})
         );
-        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?start-wakeup");
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         const host = managedTimersStandIn();
         const notes: string[] = [];
@@ -1575,9 +1575,7 @@ describe("envoy OMP extension", () => {
             }
             return responseWithRegistration(input, init, {});
           });
-          const { default: envoyExtension }: EnvoyModule = await import(
-            "./envoy.ts?role-topics-retry"
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const fixture = createPi();
           const intervals: (() => void)[] = [];
           const timers: (() => void)[] = [];
@@ -1654,7 +1652,7 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       });
-      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       const intervals: (() => void)[] = [];
       const timers: (() => void)[] = [];

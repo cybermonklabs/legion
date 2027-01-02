@@ -87,7 +87,7 @@ async function startAgent(
     readonly native?: StandInEnvoy;
   } = {}
 ) {
-  const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?beside-${label}`);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const told: string[] = [];
   rowLogSink(({ level, message }) => {
     if (level === "warn" || level === "error") told.push(message);

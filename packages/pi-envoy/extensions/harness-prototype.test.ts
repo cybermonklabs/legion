@@ -30,7 +30,7 @@ import {
 
 mockScheduledFileSystem();
 mockScheduledTimers();
-const entry: EnvoyModule = await import("./envoy.ts?harness-prototype");
+const entry: EnvoyModule = await import("./envoy");
 
 useExtensionHarness();
 

@@ -62,9 +62,7 @@ async function usedByStart(
   });
 
   const { used } = await usedBy(async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      `./envoy.ts?lazy-schemas-at-start-${row}`
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const handlers = new Map<string, EventHandler[]>();
     const host: TestPi = {

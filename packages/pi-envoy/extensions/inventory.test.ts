@@ -123,7 +123,7 @@ describe("envoy OMP extension", () => {
       const context = sessionContext("ses_inventory");
       // A query of its own gives the row a module of its own, loaded below the harness's mocks of
       // the host (`../test/envoy-module`); no static import can carry one.
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?inventory");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(recordingHost(fixture.pi, calls));
       const stop = rowSessionShutdown(fixture, context);
@@ -142,7 +142,7 @@ describe("envoy OMP extension", () => {
     "every tool of the inventory answers a call that still holds the host's intent as it answers the call without it",
     inRow(async () => {
       const context = sessionContext("ses_intent");
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?intent");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const stop = rowSessionShutdown(fixture, context);

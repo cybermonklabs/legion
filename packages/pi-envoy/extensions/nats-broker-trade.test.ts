@@ -101,9 +101,7 @@ describe("envoy OMP extension", () => {
             notify: (message) => notifications.push(message),
           },
         };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?broker-answers-no-trade"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const stop = rowSessionShutdown(fixture, context);
@@ -196,7 +194,7 @@ describe("envoy OMP extension", () => {
     "the released program without a server for the native path names the relay in its one trade for the listener and for NATS",
     inRow(async () => {
       const { asked } = brokerPod(() => "grant");
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?broker-names");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const { context } = noticeContext("ses_names");
@@ -280,9 +278,7 @@ describe("envoy OMP extension", () => {
             loggedTrade.push(entry.message);
           }
         });
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?broker-answers-503"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const { context, notifications } = noticeContext("ses_broker_503");
@@ -342,9 +338,7 @@ describe("envoy OMP extension", () => {
               loggedTrade.push(entry.message);
             }
           });
-          const { default: envoyExtension }: EnvoyModule = await import(
-            `./envoy.ts?broker-answers-${status}`
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const fixture = createPi();
           await envoyExtension(fixture.pi);
           const { context, notifications } = noticeContext(`ses_broker_${status}`);
@@ -381,7 +375,7 @@ describe("envoy OMP extension", () => {
     inRow(async () => {
       const { minted, trades } = brokerPod((trade) => (trade === 1 ? 503 : "grant"));
       const { context, notifications } = noticeContext("ses_broker_once_away");
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?broker-away-once");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const stop = rowSessionShutdown(fixture, context);
@@ -478,9 +472,7 @@ describe("envoy OMP extension", () => {
           setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
           setTimeout: () => undefined,
         };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?signin-client-in-settings-file"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const stop = rowSessionShutdown(fixture, context);
@@ -557,9 +549,7 @@ describe("envoy OMP extension", () => {
       });
       try {
         const { context, notifications } = noticeContext("ses_first_dial_refused");
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?first-dial-refused-twice"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const stop = rowSessionShutdown(fixture, context);
@@ -612,9 +602,7 @@ describe("envoy OMP extension", () => {
           expires_in: 900,
         });
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?nats-credential-switch"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const stop = rowSessionShutdown(fixture, sessionContext("ses_switch_to"));
@@ -670,7 +658,7 @@ describe("envoy OMP extension", () => {
         }
       });
       try {
-        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?keeper-notice");
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const stop = rowSessionShutdown(fixture, context);
@@ -740,7 +728,7 @@ describe("envoy OMP extension", () => {
           }
         });
         const before = noticeContext("ses_follow_from");
-        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?follow-bound");
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const after = noticeContext("ses_follow_to");
@@ -814,9 +802,7 @@ describe("envoy OMP extension", () => {
           expires_in: 900,
         });
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?nats-credential-failed-switch"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const oldControl = "agentstream.ses_failed_from.control";
@@ -868,9 +854,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, [])
       );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?agent-stream-ring-per-session"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const first = sessionContext("ses_ring_a");
@@ -1049,9 +1033,7 @@ describe("envoy OMP extension", () => {
     "a session the host resumes at its start replays the turns its transcript holds",
     inRow(async () => {
       globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?agent-stream-resumed-start"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const sent = "22222222-2222-4222-8222-222222222222";
@@ -1076,9 +1058,7 @@ describe("envoy OMP extension", () => {
     "a resumed session's tool result keeps its output in the replay after the host prunes it",
     inRow(async () => {
       globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?agent-stream-pruned-after-take-up"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const transcript = resumedTranscript("44444444-4444-4444-8444-444444444444");
@@ -1113,9 +1093,7 @@ describe("envoy OMP extension", () => {
     "a session the host resumes by a switch replays its own transcript's turns alone",
     inRow(async () => {
       globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?agent-stream-resumed-switch"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const left = sessionContext("ses_left");
@@ -1155,9 +1133,7 @@ describe("envoy OMP extension", () => {
     "a session that starts fresh replays only the turns it records",
     inRow(async () => {
       globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?agent-stream-fresh-start"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const base = sessionContext("ses_fresh");
@@ -1192,9 +1168,7 @@ describe("envoy OMP extension", () => {
     "a session whose ring holds a turn recorded before its pass still replays its earlier turns",
     inRow(async () => {
       globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?agent-stream-ring-before-the-pass"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const earlier = [
@@ -1246,9 +1220,7 @@ describe("envoy OMP extension", () => {
     "a session taken up again while its ring is watched replays the turns the ring holds",
     inRow(async () => {
       globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?agent-stream-filled-once"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const { historyMessages } = AGENT_STREAM_LIMITS;
@@ -1318,9 +1290,7 @@ describe("envoy OMP extension", () => {
           expires_in: 2,
         });
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?nats-credential-keeper"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const stop = rowSessionShutdown(fixture, sessionContext("ses_kept"));
@@ -1389,9 +1359,7 @@ describe("envoy OMP extension", () => {
           logged.push(entry.message);
         }
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?nats-credential-renewal-routed"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const { context, notifications } = noticeContext("ses_renewal_routed");

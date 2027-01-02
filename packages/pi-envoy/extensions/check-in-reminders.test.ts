@@ -349,7 +349,7 @@ async function bootBare(
     if (url.pathname.endsWith("/check-ins")) calls.push(url.pathname);
     return responseWithRegistration(input, init, {});
   });
-  const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const fixture = createPi();
   await envoyExtension(fixture.pi as unknown as PiApi);
   const context = sessionContext(session);

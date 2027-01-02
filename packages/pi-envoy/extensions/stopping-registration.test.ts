@@ -76,7 +76,7 @@ async function projectRefusedSession(query: string, session: string) {
     }
     return responseWithRegistration(input, init, {});
   };
-  const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const { fixture, intervals, notifications, context } = stoppingHost(session);
   await envoyExtension(fixture.pi);
   await fixture.handlers.get("session_start")?.({}, context);
@@ -227,7 +227,7 @@ async function roleSession(query: string, session: string) {
     }
     return responseWithRegistration(input, init, {});
   };
-  const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const regained: string[] = [];
   onEnvoyRoleRegained(async (role, reason) => {
     regained.push(`${role}:${reason}`);
@@ -449,7 +449,7 @@ async function heldRegistrationSession(query: string, session: string) {
     }
     return responseWithRegistration(input, init, {});
   };
-  const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const { fixture, intervals, notifications, context } = stoppingHost(session);
   await envoyExtension(fixture.pi);
   await fixture.handlers.get("session_start")?.({}, context);
@@ -706,9 +706,7 @@ test(
       if (deregisters(session, path, init)) await heldOn(heldDeletes);
       return responseWithRegistration(input, init, {});
     };
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?role-set-while-stopping"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const { fixture, context } = stoppingHost(session);
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);

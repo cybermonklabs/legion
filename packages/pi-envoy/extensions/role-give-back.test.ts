@@ -61,9 +61,7 @@ describe("envoy OMP extension", () => {
           }
         });
         try {
-          const { default: envoyExtension }: EnvoyModule = await import(
-            `./envoy.ts?notice-removal-${encodeURIComponent(name)}`
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const fixture = createPi();
           await envoyExtension(fixture.pi);
           const context = sessionContext(sessionID);
@@ -113,9 +111,7 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       };
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?shutdown-gives-back-role"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
 
       await envoyExtension(fixture.pi);
@@ -186,7 +182,7 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, []);
       };
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-alias");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const context = sessionContext();
@@ -228,9 +224,7 @@ describe("envoy OMP extension", () => {
       };
       const draw = spyOn(Math, "random");
       rowShutdown(() => draw.mockRestore());
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?role-lookup-retry-delay"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       await fixture.handlers.get("session_start")?.({}, sessionContext());
@@ -267,9 +261,7 @@ describe("envoy OMP extension", () => {
           }
           return responseWithRegistration(input, init, []);
         };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?refused-role-${holder}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         await fixture.handlers.get("session_start")?.({}, sessionContext());

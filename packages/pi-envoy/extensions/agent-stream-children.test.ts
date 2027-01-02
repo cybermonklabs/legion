@@ -95,9 +95,7 @@ function newestCursor(session: string): string {
 describe("envoy OMP extension", () => {
   test("a subagent's row carries a cursor whose history request reads the subagent's own record through the session's store, also after the session's files move, and a path reads nothing", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?agent-stream-children"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = "ses_children";
     const parentFile = `/stored-sessions/2026-12-28T20-00-00-000Z_${session}.jsonl`;
     const childFile = path.join(parentFile.replace(/\.jsonl$/u, ""), "Scout.jsonl");
@@ -164,9 +162,7 @@ describe("envoy OMP extension", () => {
   for (const reason of ["fork", "new"] as const) {
     test(`a subagent's cursor ${reason === "fork" ? "still reads its record after a fork" : "reads nothing after a move to a new session"}`, async () => {
       globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-      const { default: envoyExtension }: EnvoyModule = await import(
-        `./envoy.ts?agent-stream-children-${reason}`
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const session = `ses_children_${reason}`;
       const moved = `ses_children_${reason}_next`;
       const childFile = `/stored-sessions/2026-12-28T20-00-00-000Z_${session}/Scout.jsonl`;
@@ -211,9 +207,7 @@ describe("envoy OMP extension", () => {
 
   test("a subagent's failed reply says so in its own row on the subagent's page", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?agent-stream-children-failed"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = "ses_children_failed";
     const childFile = `/stored-sessions/2026-12-28T20-00-00-000Z_${session}/Scout.jsonl`;
     const entries = [
@@ -266,9 +260,7 @@ describe("envoy OMP extension", () => {
 
   test("a subagent's page describes its tool calls from its own record, with no start time or to-do changes from the parent", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?agent-stream-children-described"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = "ses_children_described";
     const childFile = `/stored-sessions/2026-12-28T20-00-00-000Z_${session}/Scout.jsonl`;
     const tasks = (status: string) => [{ name: "Ship", tasks: [{ content: "Write", status }] }];
@@ -391,9 +383,7 @@ describe("envoy OMP extension", () => {
 
   test("a subagent names the task call that started it, and that call's result names the subagent as it starts and ends", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?agent-stream-children-call"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = "ses_children_call";
     const childFile = `/stored-sessions/2026-12-28T20-00-00-000Z_${session}/Scout.jsonl`;
     const context = storedContext(session, storedChild(childFile));
@@ -532,7 +522,7 @@ describe("subagents read again from the session's records", () => {
     branch: () => readonly unknown[]
   ) => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const context = recordedContext(session, file, branch);
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -714,7 +704,7 @@ describe("subagents read again from the session's records", () => {
     testAgentRoster().push(hostChild(folder, "BadCaterpillar", "running"));
     const session = "ses_nested_live";
     const { context, fixture } = await started(session, session, file, () => upTo("008623bb"));
-    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${session}`);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const child = createPi();
     await envoyExtension(child.pi);
     const childContext = recordedContext("ses_child", `${folder}/BadCaterpillar.jsonl`, () => []);
@@ -858,7 +848,7 @@ describe("a call whose work runs on in the background", () => {
     for (const [id, state] of agents) {
       testAgentRoster().push(hostChild(file.replace(/\.jsonl$/, ""), id, state));
     }
-    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const host = {
       recent: jobs.filter((job) => job.status !== "running"),
       running: jobs.filter((job) => job.status === "running"),

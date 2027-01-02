@@ -277,9 +277,7 @@ async function startParent(
   flush?: () => Promise<void>
 ) {
   processes += 1;
-  const { default: envoyExtension }: EnvoyModule = await import(
-    `./envoy.ts?ended-subagent-${processes}`
-  );
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const fixture = createPi();
   const written: unknown[] = [];
   const cards: string[] = [];

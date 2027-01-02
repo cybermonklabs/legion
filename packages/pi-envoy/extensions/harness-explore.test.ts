@@ -38,7 +38,7 @@ import type { ToolResult } from "../test/stand-in-host";
 
 mockScheduledFileSystem();
 mockScheduledTimers();
-const entry: EnvoyModule = await import("./envoy.ts?harness-explore");
+const entry: EnvoyModule = await import("./envoy");
 
 useExtensionHarness();
 useListenerRetryDelay(0);

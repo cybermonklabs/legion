@@ -13,7 +13,7 @@ import { type Arriving, names, switchWorld } from "../test/switch-world";
 
 mockScheduledFileSystem();
 mockScheduledTimers();
-const entry: EnvoyModule = await import("./envoy.ts?role-over-a-switch");
+const entry: EnvoyModule = await import("./envoy");
 
 useExtensionHarness();
 restoreEnvironment(["ENVOY_ROLE_TOPICS"]);

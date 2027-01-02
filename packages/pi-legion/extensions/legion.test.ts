@@ -4442,15 +4442,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     process.env.OMP_PROFILE = "work";
     process.env.PI_CODING_AGENT_DIR = profile;
     process.env.ENVOY_CONFIG_FILE = handed;
-    const freshEntry = "../../pi-envoy/extensions/envoy.ts?profile";
-    const { default: profileEnvoy }: { default: typeof envoyExtension } = await import(freshEntry);
-    expect(process.env.ENVOY_CONFIG_FILE).toBe(path.join(profile, "envoy.json"));
     const pane = await bootPane({
       role: "architect",
       issue: "REPO-42",
       sessionId: "ses_plan_profile",
-      envoyEntry: profileEnvoy,
+      envoyEntry: envoyExtension,
     });
+    expect(process.env.ENVOY_CONFIG_FILE).toBe(path.join(profile, "envoy.json"));
     const asked: URL[] = [];
     const paneFetch = globalThis.fetch;
     globalThis.fetch = (async (input, init) => {

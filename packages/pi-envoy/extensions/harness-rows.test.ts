@@ -41,7 +41,7 @@ import { recordEntry } from "../test/stored-records";
 
 mockScheduledFileSystem();
 mockScheduledTimers();
-const entry: EnvoyModule = await import("./envoy.ts?harness-rows");
+const entry: EnvoyModule = await import("./envoy");
 
 useExtensionHarness();
 restoreEnvironment(["ENVOY_ROLE_TOPICS", "ENVOY_ASKED_FILE"]);

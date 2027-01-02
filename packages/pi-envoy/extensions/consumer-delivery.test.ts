@@ -242,7 +242,7 @@ describe("consumer delivery", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, [])
       );
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?connection-probe");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       let inboxes = 0;

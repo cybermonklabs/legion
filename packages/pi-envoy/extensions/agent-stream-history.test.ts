@@ -24,9 +24,7 @@ describe("envoy OMP extension", () => {
   test("pages the active OMP branch, announces navigation and quiet clear, and resumes the same chain", async () => {
     useRowGuard(30_000);
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?agent-stream-precompaction-history"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     let fixture = createPi();
     const session = "ses_history";
     const base = sessionContext(session);
@@ -256,8 +254,7 @@ describe("envoy OMP extension", () => {
       useRowGuard(30_000);
       globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
       process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-      const entry = `./envoy.ts?agent-stream-pending-page-${move.replace(" ", "-")}`;
-      const { default: envoyExtension }: EnvoyModule = await import(entry);
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       const session = "ses_pending_history";
       const base = sessionContext(session);
@@ -359,9 +356,7 @@ describe("envoy OMP extension", () => {
   // If this test fails because it is brittle, delete it.
   test("a follow-up written after later turns keeps the position live gave it in a restore and in a page, and a cursor issued at it reads on", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?agent-stream-follow-up-order"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = "ses_follow_up";
     const base = sessionContext(session);
     const said = (text: string) => [{ text, type: "text" }];

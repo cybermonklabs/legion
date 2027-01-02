@@ -76,7 +76,7 @@ beforeAll(async () => {
   process.env.ENVOY_CONFIG_FILE = envoyConfigFile;
   delete process.env.OMP_PROFILE;
   delete process.env.PI_CODING_AGENT_DIR;
-  const envoyEntry = await import("../../pi-envoy/extensions/envoy.ts?envoy-entry");
+  const envoyEntry = await import("../../pi-envoy/extensions/envoy");
   envoyExtension = envoyEntry.default;
   resetNatsConnectForTests = envoyEntry.resetNatsConnectForTests;
   envoyEntry.setNatsConnectForTests(natsStandInConnect);

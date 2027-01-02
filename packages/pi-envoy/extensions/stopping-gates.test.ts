@@ -68,9 +68,7 @@ test(
       }
       return responseWithRegistration(input, init, {});
     };
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?start-failed-while-stopping"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const notifications: string[] = [];
@@ -118,9 +116,7 @@ test(
       }
       return responseWithRegistration(input, init, {});
     };
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?start-failed-no-stop"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const notifications: string[] = [];
@@ -178,7 +174,7 @@ async function followingSession(query: string, session: string, topic: string) {
     }
     return responseWithRegistration(input, init, {});
   };
-  const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const fixture = createPi();
   const context = host(session, [], [], []);
   await envoyExtension(fixture.pi);
@@ -284,9 +280,7 @@ test(
       }
       return responseWithRegistration(input, init, {});
     };
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?switched-while-stopping"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const notifications: string[] = [];
     const intervals: (() => void)[] = [];
@@ -338,7 +332,7 @@ test(
       }
       return responseWithRegistration(input, init, {});
     };
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?switched-no-stop");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const notifications: string[] = [];
     const intervals: (() => void)[] = [];
@@ -377,7 +371,7 @@ test(
   inRow(async () => {
     const session = "ses_event_after_stop";
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?event-after-stop");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     let publishes = 0;
     const base = host(session, [], [], []);
@@ -411,7 +405,7 @@ test(
   inRow(async () => {
     const session = "ses_event_no_stop";
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?event-no-stop");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     let publishes = 0;
     const base = host(session, [], [], []);
@@ -464,7 +458,7 @@ async function sessionHoldingRole(
     if (path === "/v1/roles/set") return claimGranted(session, role);
     return responseWithRegistration(input, init, {});
   };
-  const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const fixture = createPi();
   const context = host(session, [], [], []);
   await envoyExtension(fixture.pi);
@@ -552,7 +546,7 @@ test(
     const session = "ses_claim_after_stop";
     const role = "legion-acme-repo-1-implementer";
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, {});
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?claim-after-stop");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const asked: string[] = [];
     const other: LegionRoleClaimInstance = {
       claim: async (target, claimed) => {

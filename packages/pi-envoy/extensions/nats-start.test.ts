@@ -95,7 +95,7 @@ describe("envoy OMP extension", () => {
           notify: (message) => notifications.push(message),
         },
       };
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?retry");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
 
       await envoyExtension(fixture.pi);
@@ -152,7 +152,7 @@ describe("envoy OMP extension", () => {
         ...sessionContext(session),
         ui: { ...sessionContext(session).ui, notify: (message) => notices.push(message) },
       };
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?nats-gone");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const shutdown = rowSessionShutdown(fixture, context);
@@ -222,7 +222,7 @@ describe("envoy OMP extension", () => {
           notify: () => {},
         },
       };
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?seed-notice");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       await fixture.handlers.get("session_start")?.({}, context);
@@ -263,9 +263,7 @@ describe("envoy OMP extension", () => {
             notify: (message) => notifications.push(message),
           },
         };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?redial-first-dial"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         await onPassClock(async (clock) => {
@@ -356,9 +354,7 @@ describe("envoy OMP extension", () => {
             notify: (message) => notifications.push(message),
           },
         };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?redial-resumed-start"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         await onPassClock(async (clock) => {
@@ -420,7 +416,7 @@ describe("envoy OMP extension", () => {
           ...sessionContext("ses_start_refused"),
           ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
         };
-        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?start-refused");
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const notRegistered = () =>
@@ -471,7 +467,7 @@ describe("envoy OMP extension", () => {
         },
       };
       await withPacedReads(undefined, async () => {
-        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?paced-start");
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const initialized = () => JSON.stringify(fixture.lines).includes('"kind":"initialization"');
@@ -514,7 +510,7 @@ describe("envoy OMP extension", () => {
       };
       try {
         await withPacedReads(undefined, async () => {
-          const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?paced-switch");
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const fixture = createPi();
           await envoyExtension(fixture.pi);
           await onPassClock(async (clock) => {
@@ -562,7 +558,7 @@ describe("envoy OMP extension", () => {
         await withPacedReads(
           () => held.promise,
           async () => {
-            const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?paced-tool");
+            const { default: envoyExtension }: EnvoyModule = await import("./envoy");
             const fixture = createPi();
             await envoyExtension(fixture.pi);
             const follow = fixture.tools.find(({ name }) => name === "envoy_subscribe");
@@ -623,9 +619,7 @@ describe("envoy OMP extension", () => {
       });
       try {
         const context = sessionContext("ses_other_redial");
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?start-other-redial"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         await onPassClock(async (clock) => {
@@ -682,9 +676,7 @@ describe("envoy OMP extension", () => {
           ui,
         };
         const moved: SessionContext = { ...sessionContext("ses_moved_to"), ui };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?start-left-redialing"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         await onPassClock(async (clock) => {
@@ -743,9 +735,7 @@ describe("envoy OMP extension", () => {
             notify: (message) => notifications.push(message),
           },
         };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?inbound-restored"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         await fixture.handlers.get("session_start")?.({}, context);
@@ -823,9 +813,7 @@ describe("envoy OMP extension", () => {
             notify: (message) => notifications.push(message),
           },
         };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?relay-lost-mid-session"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const stop = rowSessionShutdown(fixture, context);
@@ -940,9 +928,7 @@ describe("envoy OMP extension", () => {
           ...sessionContext(id),
           setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
         };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?control-lost-mid-session"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const stop = rowSessionShutdown(fixture, context);
@@ -996,7 +982,7 @@ describe("envoy OMP extension", () => {
         notify: (message) => notifications.push(message),
       },
     };
-    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const shutdown = rowSessionShutdown(fixture, context);
@@ -1265,7 +1251,7 @@ describe("envoy OMP extension", () => {
           );
           try {
             const context: SessionContext = sessionContext("ses_pass_budget");
-            const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?pass-budget");
+            const { default: envoyExtension }: EnvoyModule = await import("./envoy");
             const fixture = createPi();
             await envoyExtension(fixture.pi);
             await clock.run("the start", fixture.handlers.get("session_start")?.({}, context));
@@ -1300,7 +1286,8 @@ describe("envoy OMP extension", () => {
               readonly stamp: string;
               readonly packed: boolean;
             }) => void;
-          } = await import("./envoy.ts?connection-build");
+            readonly resetBuildSourceForTests: () => void;
+          } = await import("./envoy");
           const { default: envoyExtension }: EnvoyModule = entry;
           const commit = "0123456789abcdef0123456789abcdef01234567";
           const rows = [
@@ -1348,6 +1335,7 @@ describe("envoy OMP extension", () => {
         } finally {
           rmSync(stampDirectory, { recursive: true, force: true });
           setNatsConnectForTests(natsStandIn);
+          (await import("./envoy")).resetBuildSourceForTests();
         }
       });
     })
@@ -1391,9 +1379,7 @@ describe("envoy OMP extension", () => {
               notify: (message) => notifications.push(message),
             },
           };
-          const { default: envoyExtension }: EnvoyModule = await import(
-            `./envoy.ts?named-failure-${withheld.length}`
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const fixture = createPi();
           await envoyExtension(fixture.pi);
           await fixture.handlers.get("session_start")?.({}, context);

@@ -343,9 +343,7 @@ export async function useTool(
 }
 
 export async function bootSubagent(label: string, sessionDirectory: string) {
-  const { default: envoyExtension }: EnvoyModule = await import(
-    `../extensions/envoy.ts?subagent-${label}`
-  );
+  const { default: envoyExtension }: EnvoyModule = await import("../extensions/envoy");
   const child = createPi();
   await envoyExtension(child.pi as unknown as PiApi);
   const base = sessionContext("ses_child", false);
@@ -466,9 +464,7 @@ export async function bootRecordedHost(
     return answered;
   });
 
-  const { default: envoyExtension }: EnvoyModule = await import(
-    `../extensions/envoy.ts?recorded-${label}`
-  );
+  const { default: envoyExtension }: EnvoyModule = await import("../extensions/envoy");
   stillOn(ownRow, "starting the session on its journal");
   const fixture = createPi();
   let journal = first;

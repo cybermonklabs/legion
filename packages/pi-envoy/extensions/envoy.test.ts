@@ -669,7 +669,7 @@ async function bootDirectSession(
     }
     return responseWithRegistration(input, init, {});
   });
-  const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const fixture = createPi();
   const waiters: { readonly count: number; readonly resolve: () => void }[] = [];
   const recordedWhenDelivered: number[] = [];
@@ -2563,7 +2563,7 @@ describe("the live view's stop", () => {
   });
 
   test("a subagent instance publishes no turn frame and opens no stream control", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?stop-subagent");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext("ses_sub");
@@ -2816,7 +2816,7 @@ async function bootSessionPod(
     process.env.ENVOY_SESSION_ROLE = launch.role;
     if (launch.session !== undefined) process.env.ENVOY_SESSION_ROLE_SESSION = launch.session;
   }
-  const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+  const { default: envoyExtension }: EnvoyModule = await import("./envoy");
   const fixture = createPi();
   const intervals: (() => void)[] = [];
   const notices: string[] = [];
@@ -3112,7 +3112,7 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("discovers the bundled envoy skill from the repository root", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?resources-discover");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -3156,7 +3156,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?open-ask-summary");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = withSelfCheck(sessionContext("ses_reminder"));
@@ -3189,7 +3189,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     };
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?user-agent");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = withSelfCheck(sessionContext("ses_user_agent"));
@@ -3209,9 +3209,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?open-ask-unavailable"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = withSelfCheck({
@@ -3254,9 +3252,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?open-ask-availability-latch"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = withSelfCheck({
@@ -3318,7 +3314,7 @@ describe("envoy OMP extension", () => {
             });
             return;
           }
-          const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const session = await bootAskNudge(envoyExtension, "ses_switch_off", () => ({}));
           await session.userTurn();
           await session.stop();
@@ -3362,7 +3358,7 @@ describe("envoy OMP extension", () => {
             expect(run.deliveries).toEqual(["envoy-message", ASK_REMINDER_TYPE]);
             return;
           }
-          const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const session = await bootAskNudge(envoyExtension, "ses_switch_on", () => ({}));
           await session.userTurn();
           await session.stop();
@@ -3389,9 +3385,7 @@ describe("envoy OMP extension", () => {
               JSON.stringify({ askNudge: { enabled } })
             );
           }
-          const { default: envoyExtension }: EnvoyModule = await import(
-            `./envoy.ts?ask-nudge-unknown-${environment.trim()}-${enabled ?? "default"}`
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const session = await bootAskNudge(envoyExtension, "ses_switch_unknown", () => ({}));
           const state =
             enabled === false
@@ -3425,9 +3419,7 @@ describe("envoy OMP extension", () => {
       test(`the startup environment ${environment} is not read again during a turn`, async () => {
         process.env.ENVOY_ASK_NUDGE = environment;
         const file = join(configDirectory, "envoy.json");
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?ask-nudge-startup-${environment}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const session = await bootAskNudge(envoyExtension, "ses_switch_startup", () => ({}));
         process.env.ENVOY_ASK_NUDGE = environment === "on" ? "off" : "on";
         writeFileSync(file, JSON.stringify({ askNudge: { enabled: false } }));
@@ -3444,9 +3436,7 @@ describe("envoy OMP extension", () => {
         if (environment !== undefined) process.env.ENVOY_ASK_NUDGE = environment;
         const file = join(configDirectory, "envoy.json");
         writeFileSync(file, JSON.stringify({ askNudge: { enabled: "no" } }));
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?ask-nudge-switch-invalid-${environment ?? "unset"}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const session = await bootAskNudge(envoyExtension, "ses_switch_invalid", () => ({}));
         const state =
           environment === "off"
@@ -3481,9 +3471,7 @@ describe("envoy OMP extension", () => {
       test(`an invalid ${name} warns once and leaves the check enabled`, async () => {
         const file = join(configDirectory, "envoy.json");
         writeFileSync(file, JSON.stringify({ askNudge: section }));
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?ask-nudge-invalid-${name}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const session = await bootAskNudge(
           envoyExtension,
           "ses_switch_invalid_section",
@@ -3511,9 +3499,7 @@ describe("envoy OMP extension", () => {
           process.env.ENVOY_CONFIG_FILE = file;
           if (unreadable) mkdirSync(file);
           else writeFileSync(file, "{");
-          const { default: envoyExtension }: EnvoyModule = await import(
-            `./envoy.ts?ask-nudge-invalid-file-${unreadable}-${environment ?? "unset"}`
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy");
           const session = await bootAskNudge(envoyExtension, "ses_switch_invalid_file", () => ({}));
           const warnings = session.notifications.filter((notice) =>
             notice.includes("askNudge.enabled")
@@ -3556,9 +3542,7 @@ describe("envoy OMP extension", () => {
         const checkout = join(configDirectory, ".envoy", "envoy.json");
         writeFileSync(checkout, JSON.stringify({ askNudge: section }));
         process.chdir(configDirectory);
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?ask-nudge-switch-checkout-${name}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const session = await bootAskNudge(envoyExtension, "ses_switch_checkout", () => ({}));
         expect(session.notifications.filter((notice) => notice.includes("askNudge"))).toEqual([
           expect.stringContaining(
@@ -3575,7 +3559,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("nudges a WAITING stop, and its own reply-only continuation nudges nothing", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-fires");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_fires", () => ({}));
 
     await session.userTurn();
@@ -5876,9 +5860,7 @@ describe("envoy OMP extension", () => {
   }
 
   test("runs the stop-time check on the managed timer, after agent_end has returned", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-after-handler"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_after_handler", () => ({}), {
       holdTimers: true,
     });
@@ -5894,9 +5876,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a user turn between a stop and its timer leaves that stop unchecked", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-turn-before-timer"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_turn_before_timer", () => ({}), {
       holdTimers: true,
     });
@@ -5919,9 +5899,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a woken run between a stop and its timer leaves that stop unchecked", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-run-before-timer"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_run_before_timer", () => ({}), {
       holdTimers: true,
     });
@@ -5936,9 +5914,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("stays silent when the self-check answers PROCEEDING", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-proceeding"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_proceeding", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
     });
@@ -5950,7 +5926,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("the agent's next real work owes the period another check", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-rearm");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_rearm", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
     });
@@ -5980,9 +5956,7 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("neither a dispatch command nor a failed tool call re-arms the check", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-rearm-excluded"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_rearm_no", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
     });
@@ -6016,9 +5990,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a dispatch command with a comment where its line ends does not re-arm the check", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-rearm-commented"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_rearm_commented", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
     });
@@ -6044,7 +6016,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a bash command that is not a dispatch command owes a check, ledger or not", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-rearm-ls");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_rearm_ls", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
     });
@@ -6073,9 +6045,7 @@ describe("envoy OMP extension", () => {
       tool: "dispatch_ask",
       details: { ask: "ask-old" },
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-resumed-ledger"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_resumed_ledger", () => ({}));
 
     await session.userTurn();
@@ -6092,9 +6062,7 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("a malformed ledger line is logged with its file and line and never stalls the check", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-malformed-ledger"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_malformed_ledger", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
     });
@@ -6130,7 +6098,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("one armed period pays for at most five checks however much work happens", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-rearm-cap");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_rearm_cap", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
     });
@@ -6154,7 +6122,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a host that never answers the self-check is bounded by the extension's own clock", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-hangs");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const hung = Promise.withResolvers<{ readonly replyText: string }>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_hangs", () => ({}), {
       selfCheck: () => hung.promise,
@@ -6183,7 +6151,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("checks a fresh TUI whose session id the extension has not healed to yet", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-lazy-id");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_lazy", () => ({}), {
       lazySessionID: true,
     });
@@ -6195,9 +6163,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("work re-arms the check in a fresh TUI too", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-lazy-rearm"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_lazy_rearm", () => ({}), {
       lazySessionID: true,
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
@@ -6219,9 +6185,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("the heartbeat's drift heal leaves a fresh TUI's armed period alone", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-drift-heal"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_drift", () => ({}), {
       lazySessionID: true,
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
@@ -6237,9 +6201,7 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("the drift heal names the live id for the dispatch command and reads that id's ledger", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-drift-ledger"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_drift_ledger", () => ({}), {
       lazySessionID: true,
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
@@ -6262,9 +6224,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("re-establishing the same session during an Envoy outage keeps the armed period", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-nats-retry"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     natsState.failConnects = 99;
     const session = await bootAskNudge(envoyExtension, "ses_nudge_outage", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
@@ -6277,7 +6237,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a session change resets the period and aborts the check it invalidated", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-switch");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_switch", () => ({}), {
@@ -6331,9 +6291,7 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?ask-nudge-subagent"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const asked: string[] = [];
       const parent = createPi();
       await envoyExtension(parent.pi);
@@ -6370,7 +6328,7 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("stays silent when the self-check answers anything but WAITING", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-unparsed");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     let verdict = "I think I am probably waiting on Sami here.";
     const session = await bootAskNudge(envoyExtension, "ses_nudge_unparsed", () => ({}), {
       selfCheck: async () => ({ replyText: verdict }),
@@ -6395,9 +6353,7 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("stays silent when the self-check fails, and logs it once per session", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-selfcheck-fails"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const warnings: { readonly message: string; readonly context?: unknown }[] = [];
     const stopSink = logger.registerLogSink((entry) => {
       if (entry.level === "warn" && !entry.message.includes(WITHOUT_CREDENTIAL_NOTICE)) {
@@ -6434,9 +6390,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("never nudges on a host that cannot ask ephemerally", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-no-ephemeral"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_no_ephemeral", () => ({}), {
       sideTurn: false,
     });
@@ -6448,9 +6402,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("stays silent when a new user turn arrives while the self-check is in flight", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-selfcheck-stale"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_selfcheck_stale", () => ({}), {
@@ -6472,9 +6424,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("drops the verdict when the agent opened the ask itself while the check was in flight", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-ask-midflight"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_midflight", () => ({}), {
@@ -6500,9 +6450,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a slow arming query does not let a superseded check steer the turn just typed", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-slow-arming"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_slow_arming", () => ({}), {
@@ -6541,9 +6489,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a run that starts while the check is open is not steered, and its own settle is checked", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-run-midflight"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_run_midflight", () => ({}), {
@@ -6570,9 +6516,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a run that settles while the check is open is checked once the open check ends", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-settle-midflight"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_settle_midflight", () => ({}), {
@@ -6598,9 +6542,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a recorded settle that a newer turn has overtaken is not re-checked into that turn", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-settle-overtaken"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_settle_overtaken", () => ({}), {
@@ -6638,9 +6580,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a recorded settle is not re-checked while the turn that overtook it is still arming", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-settle-arming"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_settle_arming", () => ({}), {
@@ -6679,9 +6619,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a run that starts while Dispatch answers the stop pays for no check", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-run-during-query"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const query = Promise.withResolvers<void>();
     const queryOut = Promise.withResolvers<void>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_run_during_query", () => ({}), {
@@ -6706,9 +6644,7 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("a check this extension aborts is not logged as a failure", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-abort-quiet"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const warnings: { readonly message: string; readonly context?: unknown }[] = [];
     const stopSink = logger.registerLogSink((entry) => {
       if (entry.level === "warn" && !entry.message.includes(WITHOUT_CREDENTIAL_NOTICE)) {
@@ -6750,9 +6686,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("nudges a WAITING session even when it already holds an open ask", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-held-waiting"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_held_waiting", () => ({
       asks: [{ question: "Which deployment window should I use?" }],
     }));
@@ -6767,9 +6701,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("leaves a held ask silent when the self-check answers PROCEEDING", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-held-proceeding"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(
       envoyExtension,
       "ses_nudge_held_proceeding",
@@ -6786,9 +6718,7 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("names no open asks, or the age and question of the first five held asks, in the self-check", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-prompt-asks"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const longQuestion = `A held question that exceeds the prompt limit: ${"x".repeat(130)}`;
     const heldAsks = [
       { question: "First held question", age_seconds: 8_100 },
@@ -6834,7 +6764,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("the ask the agent opens itself spends the check the period owed", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-opens-ask");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_opens", () => ({}));
 
     await session.userTurn();
@@ -6858,9 +6788,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a dispatch doc-edit spends the check exactly when the server reports an ask block it added", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-document-block"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_document_block", () => ({}));
     const editThenStop = async (
       markdown: string,
@@ -6902,7 +6830,7 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("an eval cell during which the ledger grew owes no check, and an ask it opened spends one", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-eval");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_eval", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
     });
@@ -6943,9 +6871,7 @@ describe("envoy OMP extension", () => {
 
   test("dispatch ask --help or dispatch request-approval --help spends no check", async () => {
     for (const command of ["ask", "request-approval"]) {
-      const { default: envoyExtension }: EnvoyModule = await import(
-        `./envoy.ts?ask-nudge-help-${command}`
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const session = await bootAskNudge(envoyExtension, `ses_nudge_help_${command}`, () => ({}));
       await session.userTurn();
       await session.toolResult({
@@ -6964,9 +6890,7 @@ describe("envoy OMP extension", () => {
 
   // If this test fails because it is brittle, delete it.
   test("a document written through dispatch issue or dispatch artifact spends the check only when it holds an ask block", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-document-upload"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_document_upload", () => ({}));
 
     await session.userTurn();
@@ -7000,9 +6924,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("the five-check period budget applies while the session holds open asks", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-held-budget"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(
       envoyExtension,
       "ses_nudge_held_budget",
@@ -7027,9 +6949,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("waits for the real stop when OMP has already scheduled a continuation", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-will-continue"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_continue", () => ({}));
 
     await session.userTurn();
@@ -7041,7 +6961,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("never nudges a Legion-managed session", async () => {
-    const extension: EnvoyModule = await import("./envoy.ts?ask-nudge-legion");
+    const extension: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(extension.default, "ses_nudge_legion", () => ({}));
     await claimEnvoyRole("ses_nudge_legion", "legion-project-issue-worker", session.context);
 
@@ -7059,9 +6979,7 @@ describe("envoy OMP extension", () => {
 
   test("a transcript that records Legion driving the session excludes it under any id", async () => {
     for (const recordedID of ["ses_nudge_restored", "ses_nudge_before_the_fork"]) {
-      const extension: EnvoyModule = await import(
-        `./envoy.ts?ask-nudge-legion-resume-${recordedID}`
-      );
+      const extension: EnvoyModule = await import("./envoy");
       const session = await bootAskNudge(extension.default, "ses_nudge_restored", () => ({}), {
         branch: [
           {
@@ -7081,9 +6999,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("stays silent when Dispatch could not be reached this turn", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?ask-nudge-unreachable"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     let reachable = false;
     const session = await bootAskNudge(envoyExtension, "ses_nudge_offline", () => {
       if (!reachable) throw new Error("network offline");
@@ -7098,7 +7014,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("does not arm a period for a turn that carries no user text", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-synthetic");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_synthetic", () => ({}));
 
     await session.userTurn();
@@ -7111,7 +7027,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a session that starts cold cannot nudge until a user turn arms a period", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-resume");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_resume", () => ({}), {
       branch: [
         {
@@ -7132,7 +7048,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a second stop inside one Dispatch round trip is one nudge and one query", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-race");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_race", () => ({}), {
       holdStopQuery: () => held,
@@ -7152,7 +7068,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("never nudges a headless run the host gave no UI context", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-headless");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_headless", () => ({}), {
       hasUI: false,
     });
@@ -7165,7 +7081,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("never nudges a stop the run did not settle normally", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-unsettled");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_unsettled", () => ({}));
 
     await session.userTurn();
@@ -7227,7 +7143,7 @@ describe("envoy OMP extension", () => {
         trace_id: "trace_1",
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?eight-tool-contract");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -7536,9 +7452,7 @@ describe("envoy OMP extension", () => {
     const fixture = createPi({ zod: injected });
     process.env.DISPATCH_URL = "http://127.0.0.1:8767";
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?injected-zod-identity"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     await envoyExtension(fixture.pi);
 
     for (const tool of fixture.tools) {
@@ -7558,7 +7472,7 @@ describe("envoy OMP extension", () => {
       requests += 1;
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?envoy-tool-one-pass");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext());
@@ -7599,9 +7513,7 @@ describe("envoy OMP extension", () => {
         status: 404,
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?missing-target-error"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext());
@@ -7637,7 +7549,7 @@ describe("envoy OMP extension", () => {
         { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "15" } }
       );
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?sender-rate-limited");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext());
@@ -7693,9 +7605,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      `./envoy.ts?slack-post-${slack.port}`
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext());
@@ -7786,7 +7696,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?short-topic");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const context = sessionContext("ses_short_topic");
     await envoyExtension(fixture.pi);
@@ -7879,9 +7789,7 @@ describe("envoy OMP extension", () => {
         },
       };
       const start = async (process: string) => {
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?short-registry-${saved}-${firstRemoval}-${process}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension({
           ...fixture.pi,
@@ -7971,9 +7879,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?malformed-wildcard-base"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -8017,7 +7923,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?interest-recovery");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -8072,7 +7978,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     };
-    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${label}`);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     envoyPluginInterface().roleClaim.controllerProcess = controller;
@@ -8246,9 +8152,7 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        `./envoy.ts?old-form-role-record-${rewrite ? "rewritten" : "kept"}`
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
 
       await envoyExtension(fixture.pi);
@@ -8287,7 +8191,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-rebind");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -8346,7 +8250,7 @@ describe("envoy OMP extension", () => {
       }
       return response({});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-memory-rebind");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -8395,9 +8299,7 @@ describe("envoy OMP extension", () => {
       }
       return response({});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?role-new-resume-switch"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -8444,14 +8346,14 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: firstLife }: EnvoyModule = await import("./envoy.ts?role-reaped-life-1");
+    const { default: firstLife }: EnvoyModule = await import("./envoy");
     const first = createPi();
     await firstLife(first.pi);
     await first.handlers.get("session_start")?.({}, sessionContext("ses_reaped"));
     await first.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role: "sre" });
     expect(roleClaims).toEqual([{ session_id: "ses_reaped", role: "sre" }]);
 
-    const { default: secondLife }: EnvoyModule = await import("./envoy.ts?role-reaped-life-2");
+    const { default: secondLife }: EnvoyModule = await import("./envoy");
     const second = createPi();
     await secondLife(second.pi);
     const resumed = {
@@ -8498,7 +8400,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-no-steal");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const resumedParent = {
@@ -8563,9 +8465,7 @@ describe("envoy OMP extension", () => {
           }
           return responseWithRegistration(input, init, {});
         };
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?resume-opens-${holder ?? "nobody"}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const resumed = {
@@ -8623,7 +8523,7 @@ describe("envoy OMP extension", () => {
     const previous = process.env.ENVOY_ROLE_TOPICS;
     process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
     try {
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-topics-move");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const resumedContext = {
@@ -8693,7 +8593,7 @@ describe("envoy OMP extension", () => {
     const previous = process.env.ENVOY_ROLE_TOPICS;
     process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
     try {
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?lane-only-role");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const context = {
@@ -8746,9 +8646,11 @@ describe("envoy OMP extension", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("puts the plugin's dispatch command first on PATH and names Oh My Pi as its host", async () => {
+  test("each start puts the plugin's dispatch command first on PATH and names Oh My Pi as its host", async () => {
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     process.env.PATH = "/usr/bin:/bin";
-    await import("./envoy.ts?plugin-bin-path");
+    delete process.env.DISPATCH_HOST;
+    await envoyExtension(createPi().pi);
 
     const first = (process.env.PATH ?? "").split(delimiter)[0] ?? "";
     expect(first).toBe(join(import.meta.dir, "..", "bin"));
@@ -8758,13 +8660,14 @@ describe("envoy OMP extension", () => {
     expect(process.env.DISPATCH_HOST).toBe("omp");
   });
 
-  test("adds nothing to PATH when another name for its bin directory is already on it", async () => {
+  test("a start adds nothing to PATH when another name for its bin directory is already on it", async () => {
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const installed = mkdtempSync(join(tmpdir(), "pi-envoy-installed-"));
     const installedBin = join(installed, "bin");
     symlinkSync(join(import.meta.dir, "..", "bin"), installedBin);
     try {
       process.env.PATH = [installedBin, "/usr/bin", "/bin"].join(delimiter);
-      await import("./envoy.ts?plugin-bin-installed-path");
+      await envoyExtension(createPi().pi);
 
       expect(process.env.PATH).toBe([installedBin, "/usr/bin", "/bin"].join(delimiter));
     } finally {
@@ -8777,7 +8680,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?dispatch-session-id");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
 
@@ -8848,11 +8751,13 @@ describe("envoy OMP extension", () => {
   });
 
   test.skipIf(process.platform !== "linux")(
-    "loading the entry names this process in OMP_SERVICE_REQUESTER over an inherited value",
+    "starting the extension names this process in OMP_SERVICE_REQUESTER over an inherited value",
     () => {
       const marker = "service-requester-report ";
       const script = `
-        await import(${JSON.stringify(join(import.meta.dir, "envoy.ts"))});
+        const { createStandInHost } = await import(${JSON.stringify(join(import.meta.dir, "..", "test", "stand-in-host.ts"))});
+        const { default: envoyExtension } = await import(${JSON.stringify(join(import.meta.dir, "envoy.ts"))});
+        await envoyExtension(createStandInHost().pi);
         const overrides = Object.entries(process.env)
           .filter(([, value]) => value !== undefined)
           .map(([name, value]) => name + "=" + value);
@@ -8947,7 +8852,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?title-file-main");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     let title: string | undefined = "Saved carts";
@@ -8976,7 +8881,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?title-file-sub");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.(
@@ -8997,9 +8902,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?title-file-heartbeat"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const heartbeats: (() => void)[] = [];
@@ -9022,7 +8925,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?title-file-no-name");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     let name: string | undefined = "Saved carts";
@@ -9057,9 +8960,7 @@ describe("envoy OMP extension", () => {
         },
       })
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?title-file-envoy-off"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const heartbeats: (() => void)[] = [];
@@ -9088,9 +8989,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, []);
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?title-file-write-throws"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const heartbeats: (() => void)[] = [];
@@ -9113,9 +9012,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?title-file-tool-call-throws"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = titledContext("main", () => "Saved carts");
@@ -9137,9 +9034,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?native-dispatch-disabled"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
 
@@ -9184,7 +9079,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, {})
       );
-      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const context = agentContext("ses_ask", "main");
@@ -9304,9 +9199,7 @@ describe("envoy OMP extension", () => {
         return new Response("no request belongs here", { status: 500 });
       });
       try {
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?envoy-json-profile"
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const file = join(agentDirectory, "envoy.json");
@@ -9354,9 +9247,7 @@ describe("envoy OMP extension", () => {
         hosts.push(new URL(input.toString()).host);
         return responseWithRegistration(input, init, []);
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?envoy-json-envoy-only"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const notifications: string[] = [];
@@ -9396,9 +9287,7 @@ describe("envoy OMP extension", () => {
         auth.push(new Headers(init?.headers).get("Authorization"));
         return responseWithRegistration(input, init, []);
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?envoy-json-credentials"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       await fixture.handlers.get("session_start")?.({}, sessionContext("ses_credentials"));
@@ -9424,9 +9313,7 @@ describe("envoy OMP extension", () => {
         auth.push(new Headers(init?.headers).get("Authorization"));
         return responseWithRegistration(input, init, []);
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?envoy-json-pane-credentials"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       await fixture.handlers.get("session_start")?.({}, sessionContext("ses_pane_credentials"));
@@ -9453,7 +9340,7 @@ describe("envoy OMP extension", () => {
         })
       );
       process.env.ENVOY_CONFIG_FILE = handed;
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?envoy-json-handed");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
 
@@ -9485,7 +9372,7 @@ describe("envoy OMP extension", () => {
       process.env.LEGION_BOOT_TOKEN = "boot-token";
       process.env.LEGION_ROLE = "tester";
       const request = async (query: string): Promise<string> => {
-        const { default: extension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+        const { default: extension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await extension(fixture.pi);
         const context = fixture.handlers.get("context");
@@ -9509,9 +9396,7 @@ describe("envoy OMP extension", () => {
     test("envoy.json: a relative XDG_CONFIG_HOME still loads the plugin, with both sections off and said once", async () => {
       delete process.env.ENVOY_CONFIG_FILE;
       process.env.XDG_CONFIG_HOME = "relative/config";
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?envoy-json-relative-xdg"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const notifications: string[] = [];
@@ -9536,7 +9421,7 @@ describe("envoy OMP extension", () => {
     try {
       delete process.env.DISPATCH_STATE_DIR;
       process.env.XDG_STATE_HOME = stateHome;
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?state-dir");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       await fixture.handlers.get("session_start")?.({}, sessionContext("ses_state_dir"));
@@ -9550,7 +9435,7 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_state_dir"));
 
       process.env.DISPATCH_STATE_DIR = preset;
-      const again: EnvoyModule = await import("./envoy.ts?state-dir-set");
+      const again: EnvoyModule = await import("./envoy");
       const fixtureAgain = createPi();
       await again.default(fixtureAgain.pi);
       await fixtureAgain.handlers.get("session_start")?.({}, sessionContext("ses_state_dir"));
@@ -9580,9 +9465,7 @@ describe("envoy OMP extension", () => {
         },
       ]);
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?invalid-session-machine"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -9622,9 +9505,7 @@ describe("envoy OMP extension", () => {
       },
     ];
     globalThis.fetch = standInFetch(async () => response(sessions));
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?sessions-machine-filter"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const sessionsTool = fixture.tools.find((tool) => tool.name === "envoy_sessions");
@@ -9652,9 +9533,7 @@ describe("envoy OMP extension", () => {
       kind: "checks",
       number: 42,
     };
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?toon-structured-payload"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
     await envoyExtension({
@@ -9697,9 +9576,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("injects a non-JSON envelope payload as raw text without serializing its envelope", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?toon-plain-text-payload"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
     await envoyExtension({
@@ -9742,7 +9619,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("names the sender and injects a reply instruction for a peer agent message", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?sender-reply-hint");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
     await envoyExtension({
@@ -9787,7 +9664,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("renders a human envelope without reply metadata", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?human-rendering");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
     await envoyExtension({
@@ -9828,7 +9705,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("renders a message this session sent to itself as an ordinary delivery", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?self-echo");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
     await envoyExtension({
@@ -9870,7 +9747,7 @@ describe("envoy OMP extension", () => {
     });
   });
   test("deduplicates a webhook redelivery without suppressing a later envelope", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?dispatch-echo");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const afterEcho = Promise.withResolvers<void>();
     await envoyExtension({
@@ -9919,7 +9796,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("keeps a valid event id when a frame's dedupe key is empty", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?empty-dedupe-key");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const sentinel = Promise.withResolvers<void>();
     await envoyExtension({
@@ -9970,7 +9847,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("an empty event id identifies nothing, so two distinct frames that carry one both arrive", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?empty-event-id");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const sentinel = Promise.withResolvers<void>();
     await envoyExtension({
@@ -10003,9 +9880,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("never exposes a malformed envelope frame", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?toon-malformed-envelope"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
     await envoyExtension({
@@ -10056,7 +9931,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-agent-delivery");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
     await envoyExtension({
@@ -10129,9 +10004,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?role-set-keeps-bound-role"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext("ses_role_bound");
@@ -10224,7 +10097,7 @@ describe("envoy OMP extension", () => {
     const previous = process.env.ENVOY_ROLE_TOPICS;
     process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ "legion-controller": [alerts, `${base}.>`] });
     try {
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?two-claims");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const heartbeats: (() => void)[] = [];
@@ -10303,7 +10176,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     };
-    const { default: envoyExtension } = await import("./envoy.ts?role-claim-replaces");
+    const { default: envoyExtension } = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext("ses_replacing");
@@ -10352,9 +10225,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?controller-notice-lane"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     let shown = Promise.withResolvers<void>();
     await envoyExtension({
@@ -10580,9 +10451,7 @@ describe("envoy OMP extension", () => {
           }
           return responseWithRegistration(input, init, {});
         });
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?controller-inbound-${controller}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const shownIds = (): (string | undefined)[] =>
@@ -10700,9 +10569,7 @@ describe("envoy OMP extension", () => {
           }
           return responseWithRegistration(input, init, {});
         });
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?controller-watched-run-${controller}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         const shown = Promise.withResolvers<void>();
         await envoyExtension({
@@ -10761,9 +10628,7 @@ describe("envoy OMP extension", () => {
         globalThis.fetch = standInFetch(async (input, init) =>
           responseWithRegistration(input, init, {})
         );
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?controller-skips-nothing-${controller}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         envoyPluginInterface().roleClaim.controllerProcess = controller;
@@ -10906,9 +10771,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?controller-record-copies"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     envoyPluginInterface().roleClaim.controllerProcess = true;
@@ -10973,9 +10836,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?controller-lane-unheld"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext("ses_no_role");
@@ -10999,9 +10860,7 @@ describe("envoy OMP extension", () => {
         paths.push(new URL(input.toString()).pathname);
         return responseWithRegistration(input, init, []);
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?outage-still-registers"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, context);
@@ -11036,9 +10895,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, [])
       );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?background-confirm"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, live);
@@ -11097,9 +10954,7 @@ describe("envoy OMP extension", () => {
           });
         return responseWithRegistration(input, init, {});
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?one-bound-per-pass"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
 
@@ -11136,9 +10991,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, [])
       );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?reconnect-clears-mark"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
 
@@ -11177,9 +11030,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, [])
       );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?background-clears-mark"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, live);
@@ -11233,9 +11084,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, [])
       );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?shutdown-stops-asking"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, context);
@@ -11502,7 +11351,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${label}`);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const manager: { id: string; branch: () => readonly unknown[] } = {
@@ -14946,9 +14795,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtensionA }: EnvoyModule = await import(
-      "./envoy.ts?role-agent-takeover-a"
-    );
+    const { default: envoyExtensionA }: EnvoyModule = await import("./envoy");
     const fixtureA = createPi();
     await envoyExtensionA(fixtureA.pi);
     await fixtureA.handlers.get("session_start")?.({}, sessionContext("ses_role_a"));
@@ -14956,9 +14803,7 @@ describe("envoy OMP extension", () => {
     if (roleToolA === undefined) throw new Error("role tool was not registered for session A");
     await roleToolA.execute("", { role });
 
-    const { default: envoyExtensionB }: EnvoyModule = await import(
-      "./envoy.ts?role-agent-takeover-b"
-    );
+    const { default: envoyExtensionB }: EnvoyModule = await import("./envoy");
     const fixtureB = createPi();
     const injectedB = Promise.withResolvers<void>();
     await envoyExtensionB({
@@ -15009,9 +14854,7 @@ describe("envoy OMP extension", () => {
       if (!listenerAvailable) throw new Error("listener API unavailable");
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?role-agent-listener-down"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
     await envoyExtension({
@@ -15076,9 +14919,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?role-claim-heartbeat"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
@@ -15778,9 +15619,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?unsubscribe-preserves-role"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
@@ -15852,9 +15691,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?uncaptured-subscribe"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const base = sessionContext(session);
@@ -15931,7 +15768,7 @@ describe("envoy OMP extension", () => {
         delivery: consumerDelivery(session, { streamID: TEST_STREAM_ID }),
       });
     };
-    const { default: envoyExtension } = await import("./envoy.ts?uncaptured-subscribe-again");
+    const { default: envoyExtension } = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext(session));
@@ -15972,7 +15809,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?edge-refused-topic");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
@@ -16037,9 +15874,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?edge-refused-at-heartbeat"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
@@ -16112,9 +15947,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?edge-refused-twice-at-once"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
@@ -16183,9 +16016,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?edge-refused-behind-pass"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
@@ -16234,9 +16065,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?unsubscribed-in-flight"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const context = sessionContext("ses_unsubscribed_in_flight");
     await envoyExtension(fixture.pi);
@@ -16298,9 +16127,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?role-subscription-unsubscribe"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext("ses_role_subscription");
@@ -16379,7 +16206,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-reassert");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const regained: { readonly role: string; readonly reason: string }[] = [];
     onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
       regained.push({ role: regainedRole, reason });
@@ -16443,7 +16270,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-read-404");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const regained: { readonly role: string; readonly reason: string }[] = [];
     const regainFired = Promise.withResolvers<void>();
     onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
@@ -16496,7 +16323,7 @@ describe("envoy OMP extension", () => {
       if (url.pathname === "/v1/interests/subscribe") registrations += 1;
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-quiet");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const regained: unknown[] = [];
     onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
       regained.push({ role: regainedRole, reason });
@@ -16563,7 +16390,7 @@ describe("envoy OMP extension", () => {
       if (url.pathname === "/v1/interests/subscribe") registrations += 1;
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-409");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const regained: unknown[] = [];
     onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
       regained.push({ role: regainedRole, reason });
@@ -16642,9 +16469,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?heartbeat-outage-regain"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const regained: { readonly role: string; readonly reason: string }[] = [];
     const hooked = Promise.withResolvers<void>();
     onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
@@ -16718,9 +16543,7 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?heartbeat-stall-new-session"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       const intervals: (() => void)[] = [];
       const context: SessionContext = {
@@ -16793,9 +16616,7 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?heartbeat-stall-regain"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const regained: { readonly role: string; readonly reason: string }[] = [];
       const hooked = Promise.withResolvers<void>();
       onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
@@ -16878,9 +16699,7 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?abandoned-writes-nothing"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       const connected = Promise.withResolvers<void>();
       try {
@@ -16945,7 +16764,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?control-flush-fails");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const control = "agentstream.ses_control_flush.control";
 
@@ -16971,9 +16790,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, {})
       );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?abandoned-dial-closed"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       const connected = Promise.withResolvers<void>();
       try {
@@ -17027,9 +16844,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?heartbeat-role-read-failure"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const regained: unknown[] = [];
     onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
       regained.push({ role: regainedRole, reason });
@@ -17104,9 +16919,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?heartbeat-late-regain"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const regained: { readonly role: string; readonly reason: string }[] = [];
     const hooked = Promise.withResolvers<void>();
     onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
@@ -17178,7 +16991,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?register-session");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -17233,7 +17046,7 @@ describe("envoy OMP extension", () => {
           getSessionId: () => host.header.id,
         },
       };
-      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       await fixture.handlers.get("session_start")?.({}, context);
@@ -17309,9 +17122,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?register-labelled-session"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -17334,7 +17145,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?register-bounded");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext("ses_bounded");
@@ -17387,7 +17198,7 @@ describe("envoy OMP extension", () => {
         topics: ["notifications.agent.ses_target"],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?targeted-btw");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const asked: string[] = [];
 
@@ -17478,9 +17289,7 @@ describe("envoy OMP extension", () => {
       }
       return response({});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?targeted-comment-btw"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.(
@@ -17557,7 +17366,7 @@ describe("envoy OMP extension", () => {
           .map((call) => String(call[0]))
           .filter((line) => line.includes("failed to deliver"));
       try {
-        const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${name}`);
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         await fixture.handlers.get("session_start")?.(
@@ -17639,7 +17448,7 @@ describe("envoy OMP extension", () => {
     }) as typeof fetch;
     const keys = () => new Set(replies.map(({ key }) => key));
     try {
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?btw-reply-running");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const context = {
@@ -23734,9 +23543,7 @@ describe("envoy OMP extension", () => {
     });
 
     test("a subagent's own instance sends neither list, whatever it hears", async () => {
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?work-subagent-instance"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const context = sessionContext("ses_sub");
@@ -24626,7 +24433,7 @@ describe("envoy OMP extension", () => {
       await delivered(1);
 
       const forkQuery = "typed-note-acp-fork-instance";
-      const { default: forkExtension }: EnvoyModule = await import(`./envoy.ts?${forkQuery}`);
+      const { default: forkExtension }: EnvoyModule = await import("./envoy");
       const fork = createPi();
       await forkExtension(fork.pi);
       await fork.handlers.get("session_start")?.({}, sessionContext("ses_fork_fresh"));
@@ -24909,9 +24716,7 @@ describe("envoy OMP extension", () => {
         globalThis.fetch = standInFetch(async (input, init) =>
           responseWithRegistration(input, init, [])
         );
-        const { default: envoyExtension }: EnvoyModule = await import(
-          `./envoy.ts?pictures-${reason}`
-        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy");
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         await fixture.handlers.get("session_start")?.({}, sessionContext(from));
@@ -24938,7 +24743,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, [])
       );
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?pictures-restart");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
 
@@ -25234,7 +25039,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, {})
       );
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?pictures-shutdown");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       await fixture.handlers.get("session_start")?.({}, sessionContext("ses_pictures_shutdown"));
@@ -25249,9 +25054,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, {})
       );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?pictures-subagent-shutdown"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       shownPictures("ses_pictures_subagent").add("dispatch://LEGION-1/artifact/sub-png@v1");
@@ -25266,7 +25069,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?targeted-dedupe");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const distinctDelivery = Promise.withResolvers<void>();
     await envoyExtension({
@@ -25307,9 +25110,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?targeted-btw-rejection"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.(
@@ -25349,7 +25150,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?targeted-btw-retry");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     let sideTurns = 0;
     await envoyExtension(fixture.pi);
@@ -25408,9 +25209,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?targeted-btw-shutdown"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const calls: string[] = [];
     await envoyExtension(fixture.pi);
@@ -25451,7 +25250,7 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?targeted-malformed");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext("ses_delivery"));
@@ -25511,7 +25310,7 @@ describe("envoy OMP extension", () => {
       }
       return response({});
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?always-register");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const heartbeats: (() => void)[] = [];
     const context: SessionContext = {
@@ -25573,7 +25372,7 @@ describe("envoy OMP extension", () => {
       const parentFile = fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent.jsonl");
       const childFile = fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl");
       const registrations = recordingRegistrations();
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?subagent-session");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const connectsBefore = natsState.connectedNames.length;
       const heartbeats: (() => void)[] = [];
 
@@ -25649,7 +25448,7 @@ describe("envoy OMP extension", () => {
     transcript: (name: string) => string,
     restoredEntries?: readonly unknown[]
   ) {
-    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const heartbeats: (() => void)[] = [];
     const boot = async (
       id: string,
@@ -27221,9 +27020,7 @@ describe("envoy OMP extension", () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?identityless-subagent"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent.jsonl");
       const child = createPi();
       await envoyExtension(child.pi);
@@ -27543,7 +27340,7 @@ describe("envoy OMP extension", () => {
       recordBootstrappedSession(fixture.transcript("2026-09-23T00-00-00-000Z_ses_first.jsonl"));
       const rotatedFile = fixture.transcript("2026-09-23T00-01-00-000Z_ses_second.jsonl");
       const registrations = recordingRegistrations();
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?rotated-top-level");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const heartbeats: (() => void)[] = [];
       const reloaded = createPi();
       await envoyExtension(reloaded.pi);
@@ -27572,7 +27369,7 @@ describe("envoy OMP extension", () => {
       { id: "Scout", kind: "sub", session: liveSession("ses_sql_child"), sessionFile: childFile }
     );
     const registrations = recordingRegistrations();
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?sql-subagent");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const heartbeats: (() => void)[] = [];
     const parent = createPi();
     await envoyExtension(parent.pi);
@@ -27606,7 +27403,7 @@ describe("envoy OMP extension", () => {
       }
     );
     const registrations = recordingRegistrations();
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?no-session-parent");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const heartbeats: (() => void)[] = [];
     const parent = createPi();
     await envoyExtension(parent.pi);
@@ -27641,7 +27438,7 @@ describe("envoy OMP extension", () => {
       { id: "Scout", kind: "sub", parentId: "Main", session: child, sessionFile: null }
     );
     const registrations = recordingRegistrations();
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?live-roster-parent");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixtures = [];
     try {
       for (const context of [other, parent, child]) {
@@ -27684,7 +27481,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?register-title");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     let sessionName: string | undefined;
     const heartbeats: (() => void)[] = [];
@@ -27753,7 +27550,7 @@ describe("envoy OMP extension", () => {
       }
       return response({ session_id: "ses_registry", machine_id: "test", dir: "/tmp", topics: [] });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?live-registration");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
@@ -27835,9 +27632,7 @@ describe("envoy OMP extension", () => {
       }
       return response({ session_id: "ses_list", machine_id: "test", dir: "/tmp", topics: [] });
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?list-live-subscriptions"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -27865,7 +27660,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("reports the active session directory through envoy_whoami", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?whoami-directory");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const context = sessionContext("ses_whoami");
 
@@ -27904,7 +27699,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("registers /whoami and copies the current session ID to the clipboard", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?whoami-command");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const notifications: string[] = [];
 
@@ -27921,9 +27716,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("copies the new session identity from /whoami after an in-process switch", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?whoami-command-switch"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const notifications: string[] = [];
 
@@ -27941,9 +27734,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("still displays the current session ID when clipboard copy fails", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?whoami-command-copy-failure"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi({ clipboardError: new Error("clipboard unavailable") });
     const notifications: string[] = [];
 
@@ -27972,7 +27763,7 @@ describe("envoy OMP extension", () => {
       setInterval: (callback) => intervals.push(callback),
       ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
     };
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?unconfigured");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -28000,7 +27791,7 @@ describe("envoy OMP extension", () => {
       setInterval: (callback) => intervals.push(callback),
       ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
     };
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?seed-refused");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -28042,9 +27833,7 @@ describe("envoy OMP extension", () => {
     const bothSubscribesRefuse = async (instance: string): Promise<void> => {
       const file = process.env.ENVOY_CONFIG_FILE ?? "";
       configure(file);
-      const { default: envoyExtension }: EnvoyModule = await import(
-        `./envoy.ts?inbound-off-${slug}-${instance}`
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const context = sessionContext("ses_inbound_off");
@@ -28122,9 +27911,7 @@ describe("envoy OMP extension", () => {
           topics: [`notifications.role.${body.role ?? ""}`],
         });
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        `./envoy.ts?claim-inbound-off-${slug}`
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const context = sessionContext("ses_claim_inbound_off");
@@ -28142,7 +27929,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?session-switch");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -28158,9 +27945,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?branch-identity-notice"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -28180,9 +27965,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?fork-identity-notice"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -28202,9 +27985,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?handoff-identity-notice"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -28223,9 +28004,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?switch-identity-silent"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -28247,9 +28026,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?first-identity-silent"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -28273,9 +28050,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?identity-notice-outage"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const warnings: string[] = [];
     const stopSink = logger.registerLogSink((entry) => {
@@ -28307,9 +28082,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?switch-no-resubscribe"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     jest.useFakeTimers();
@@ -28335,7 +28108,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?unsubscribe-stays");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     jest.useFakeTimers();
@@ -28366,9 +28139,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?subscription-removed-drops-local"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     jest.useFakeTimers();
@@ -28416,9 +28187,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?subscription-removed-other-session"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -28457,9 +28226,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?subscription-removed-without-id"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -28523,9 +28290,7 @@ describe("envoy OMP extension", () => {
         }
         return response({});
       });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?unsubscribe-awaiting-retry"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
 
       await envoyExtension(fixture.pi);
@@ -28556,7 +28321,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?marker-is-consumed");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const home = deliverSubject("ses_home");
 
@@ -28597,7 +28362,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?deliver-retry");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     let throwNext = true;
     const failedInjection = Promise.withResolvers<void>();
@@ -28680,7 +28445,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?deliver-dedupe");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const deliveryAfterDuplicate = Promise.withResolvers<void>();
     await envoyExtension({
@@ -28726,9 +28491,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?deliver-overlapping-copies"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const following = Promise.withResolvers<void>();
     await envoyExtension({
@@ -28788,7 +28551,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?resubscribe");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const relay = deliverSubject("ses_deaf");
 
@@ -28826,7 +28589,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-blip");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const notifications: string[] = [];
@@ -28882,9 +28645,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?heartbeat-failures-logged"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const notifications: string[] = [];
@@ -28948,7 +28709,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-retry");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const scheduled: { readonly delayMs: number; readonly run: () => void | Promise<void> }[] = [];
@@ -29027,7 +28788,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?rebind-blip");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const logged: string[] = [];
     const stopSink = logger.registerLogSink((entry) => {
@@ -29077,7 +28838,7 @@ describe("envoy OMP extension", () => {
         topics: ["notifications.agent.ses_shutdown"],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?shutdown-deregister");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -29096,7 +28857,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?shutdown-hang");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -29123,9 +28884,7 @@ describe("envoy OMP extension", () => {
       }
       return response({});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?shutdown-parallel-drain"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -29165,9 +28924,7 @@ describe("envoy OMP extension", () => {
       }
       return response({});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?shutdown-settles-registration"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -29218,9 +28975,7 @@ describe("envoy OMP extension", () => {
       }
       return response({});
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?shutdown-bounds-settle"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -29256,9 +29011,7 @@ describe("envoy OMP extension", () => {
       requests.push(`${init?.method ?? "GET"} ${new URL(input.toString()).pathname}`);
       return responseWithRegistration(input, init, []);
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?switch-deregisters-old-id"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -29293,9 +29046,7 @@ describe("envoy OMP extension", () => {
         },
       ]);
     });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?sessions-render-state"
-    );
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -29323,7 +29074,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       })
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?whoami-live-id");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -29355,7 +29106,7 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-drift");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     let liveSessionID = "";
@@ -29411,7 +29162,7 @@ describe("envoy OMP extension", () => {
         delivery: consumerDelivery(body.session_id ?? "ses_omp", { streamID: TEST_STREAM_ID }),
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?subscribe-warnings");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
@@ -29432,7 +29183,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?inbox");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     const delivered = Promise.withResolvers<void>();
     let deliveryCount = 0;
@@ -29480,7 +29231,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("registers a plain-text renderer for envoy-message so inbound content never renders as a markdown code block", async () => {
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?message-renderer");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
 
@@ -29573,7 +29324,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     globalThis.fetch = originalFetch;
     natsState.realConnect = true;
     const sessionID = `ses_stall_${crypto.randomUUID().replaceAll("-", "")}`;
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?nats-stall");
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext(sessionID);
@@ -29683,7 +29434,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
         }),
         reconnect: false,
       });
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?reply-grant");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
       const context = sessionContext(SESSION);
@@ -29717,7 +29468,7 @@ describe("the send and publish answers", () => {
   async function bootTool(query: string, answer: unknown) {
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       responseWithRegistration(input, init, answer)) as typeof fetch;
-    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext(SESSION);
@@ -29880,7 +29631,7 @@ describe("an envelope that carries the role field", () => {
             status,
           })
         : responseWithRegistration(input, init, answer)) as typeof fetch;
-    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const base = sessionContext(SESSION);
