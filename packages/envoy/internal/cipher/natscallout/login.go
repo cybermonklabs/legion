@@ -267,11 +267,12 @@ func (s *Service) LoginState() LoginState {
 }
 
 func joinedState(logins []*hubLogin, state func(*hubLogin) LoginState) LoginState {
-	all := LoginState{Level: noLevel, Refused: true}
+	all := LoginState{Level: noLevel}
 	for _, login := range logins {
 		one := state(login)
-		all.Level, all.Refused = max(all.Level, one.Level), all.Refused && one.Refused
+		all.Level, all.Refused = max(all.Level, one.Level), all.Refused || one.Refused
 	}
+	all.Refused = all.Refused && all.Level == noLevel
 	return all
 }
 
@@ -281,9 +282,6 @@ func joinedState(logins []*hubLogin, state func(*hubLogin) LoginState) LoginStat
 // silence makes the process healthy only where it lasted on both: once one is refused, the other has to be accepted.
 func (s *Service) LoginReady() error {
 	silent, answer := s.clock.Now(), ErrLoginRefused
-	for _, login := range s.logins {
-		silent = login.status.silentUntil(silent, login.hub.refusedKey())
-	}
 	for _, login := range s.logins {
 		err := login.status.ready(silent, login.hub.refusedKey())
 		if err == nil {
@@ -350,8 +348,7 @@ func (s *Service) takeLoginAnswer(login *hubLogin, answer loginAnswer) {
 // hub is silent on the other set, the refusal waits for its answer for loginPendingBound.
 func (s *Service) reportLogin(final bool) {
 	state, until, two := s.LoginState(), s.clock.Now(), len(s.logins) > 1
-	stands := two && state.Level != noLevel
-	if two && !stands && !state.Refused && !final {
+	if two && state.Level == noLevel && !state.Refused && !final {
 		until = until.Add(-loginPendingBound)
 	}
 	for _, login := range s.logins {
@@ -364,7 +361,7 @@ func (s *Service) reportLogin(final bool) {
 			if answer.refuse != "" {
 				said = []any{"detail", answer.refuse}
 				switch {
-				case !stands:
+				case !slices.ContainsFunc(s.logins, func(other *hubLogin) bool { return other != login && !other.state().Refused }):
 					level, message = slog.LevelError, "natscallout: the hub refused the NATS auth service, which answers no client until the hub accepts it"
 				case login.next && answer.refuse == refusedKey:
 					message = "natscallout: the hub doesn't know the next keys yet"

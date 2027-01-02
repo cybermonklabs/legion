@@ -413,7 +413,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	if serverXKey != "" && slices.ContainsFunc(a.keys, func(own loginKeys) bool { return own.user == claims.ConnectOptions.Nkey }) {
 		refused := refuse(labelOwnKey, "the hub does not know this key of the auth service")
 		a.send(msg, req, nil, refused, by, serverXKey)
-		a.deps.Metrics.count(kind, refused)
+		a.deps.Metrics.record(kind, refused, a.clock.Now().Sub(received.at))
 		return
 	}
 	var decision Decision

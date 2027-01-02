@@ -34,7 +34,7 @@ func (s Settings) readKeys(clickHouseIssuer string) ([]loginKeys, error) {
 			return nil, err
 		}
 	}
-	if first, last := keys[0], keys[len(keys)-1]; first.sealing == last.sealing && first.signing != last.signing {
+	if first, last := keys[0], keys[len(keys)-1]; first.sealing != last.sealing && first.signing == last.signing {
 		return nil, fmt.Errorf("natscallout: %s and %s hold the same key, but %s and %s don't, so every answer would be signed with the first of these; give the next keys a sealing key of their own",
 			first.files.XKeySeedSetting, last.files.XKeySeedSetting, first.files.IssuerSeedSetting, last.files.IssuerSeedSetting)
 	}

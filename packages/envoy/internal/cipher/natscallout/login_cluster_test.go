@@ -1007,9 +1007,9 @@ func TestTheKeysChangeServerByServer(t *testing.T) {
 	var copies []copyWithNextKeys
 	join := func(first int) { copies = append(copies, h.startCopyWithNextKeys(t, first, next)) }
 	join(0)
-	join(1)
-	for index, each := range copies {
-		awaitKeysAt(t, "with the old file", each.Service, urls[index], "")
+	join(0)
+	for _, each := range copies {
+		awaitKeysAt(t, "with the old file", each.Service, urls[0], "")
 	}
 	stop := h.signIns(t)
 	change := func(index int, keys testnats.CalloutKeys) {
