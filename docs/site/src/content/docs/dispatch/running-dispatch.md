@@ -174,6 +174,19 @@ While nobody serves the endpoints, messages to sessions wait and go out once the
 At `envoy` a comment in a private project, and a follower's copy of an event there, goes to no session that lacks the project: Dispatch asks Envoy before it stores the copy, and a refused mention says so on its delivery line. Envoy has no list of projects for a session that runs without a registration, so that session gets its copy, as at `listener`.
 To go back, set `listener`: what waits goes out that way. Dispatch gives a message the same id at both values, so the stream keeps one copy for the session of a message that was tried at each.
 
+To use both settings, set `DISPATCH_SESSION_DELIVERY=envoy` first, then `DISPATCH_ROLE_DELIVERY=service`, and move roles to the role service last.
+Go back in the other order:
+
+1. Move the roles back to the listeners (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
+2. Set `DISPATCH_ROLE_DELIVERY=listener`.
+3. Set `DISPATCH_SESSION_DELIVERY=listener`.
+
+If you do step 2 before step 1, an event for a role can go to the agent that held the role before the move, and comments and messages to the role wait.
+If you do step 3 before step 1, an older release of Dispatch sends a comment that mentions a role twice to an agent that holds the role and has also claimed the issue. This release sends it once.
+
+For five minutes after the bucket `envoy_presence` is made, and each time it is made anew, the role service cannot say whether a stopped agent holds a role.
+If such an agent holds a role and has also claimed the issue, a comment that mentions the role then comes twice, at either value of `DISPATCH_SESSION_DELIVERY`.
+
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
 assertion Google Cloud's Identity-Aware Proxy signs instead

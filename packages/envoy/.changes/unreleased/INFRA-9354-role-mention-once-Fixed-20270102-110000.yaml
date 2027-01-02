@@ -4,7 +4,7 @@ body: |-
   comment there that mentions the role once. At `DISPATCH_SESSION_DELIVERY=listener` it got the comment
   twice, because Dispatch looked for the role's holder among the listener's claims, which do not hold the
   claims of the role service. Dispatch now asks the role service at either value of
-  `DISPATCH_SESSION_DELIVERY`, so a role can move to the role service before that setting becomes `envoy`.
+  `DISPATCH_SESSION_DELIVERY`.
 
   At `DISPATCH_SESSION_DELIVERY=listener` too, a comment or message whose holder does not take its mode now
   fails with that session's id and title, and a reply of the holder is taken as the holder's. Update the role
@@ -16,11 +16,14 @@ body: |-
   right since its start. If the name stays, give the auth service the entry `dispatch/<machine id>` for that
   process's `ENVOY_MACHINE_ID`.
 
-  Once the role service serves a role, do not set `DISPATCH_ROLE_DELIVERY` back to `listener` before the roles
-  are back with the listeners. Until then an event for such a role can go to the agent that held it at a
-  listener before the move, and its holder can miss it. A comment or message to the role waits, and Dispatch
-  logs the error `dispatch outbox: publish event` with `this listener does not serve role <role>`. It goes out
-  once a listener serves the role, and fails at its send limit, usually 24 hours after it was written.
+  Set `DISPATCH_SESSION_DELIVERY=envoy` first, then `DISPATCH_ROLE_DELIVERY=service`, and move roles to the role
+  service last. Go back in the other order, `DISPATCH_SESSION_DELIVERY` last: with an earlier release, a role at
+  the role service and `DISPATCH_SESSION_DELIVERY=listener`, such an agent gets comments twice. Do not set
+  `DISPATCH_ROLE_DELIVERY` back to `listener` before the roles are back: until then an event for such a role can
+  go to the agent that held it at a listener before the move, and its holder can miss it. A comment or message
+  to the role waits, and Dispatch logs the error `dispatch outbox: publish event` with `this listener does not
+  serve role <role>`. It goes out once a listener serves the role, and fails at its send limit, usually 24 hours
+  after it was written.
 time: 2027-01-02T11:00:00Z
 custom:
   Issue: INFRA-9354
