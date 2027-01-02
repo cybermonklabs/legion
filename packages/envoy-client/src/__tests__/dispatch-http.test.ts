@@ -11,6 +11,7 @@ import {
   TRANSACTION_TIMEOUT,
   WRITE_CONFLICT,
 } from "@legion/contracts";
+import type { SessionAnswersV2 } from "@legion/contracts/dispatch-api-v2";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
@@ -540,7 +541,7 @@ describe("DispatchClient", () => {
   const ANSWERS_FROM = "2026-10-24T00:00:00Z";
 
   const sessionAnswersBody = (members: Record<string, unknown> = {}) =>
-    routeAnswer(SESSION_ANSWERS, {
+    routeAnswer<SessionAnswersV2>(SESSION_ANSWERS, {
       session_id: "session-1",
       from: ANSWERS_FROM,
       to: null,
