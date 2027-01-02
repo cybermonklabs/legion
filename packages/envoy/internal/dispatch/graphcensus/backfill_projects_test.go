@@ -30,7 +30,7 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	for _, want := range []string{
 		"issue BACK-1: missing" + backfillCure, "artifact BACK-1/notes-md: missing" + backfillCure,
 		"artifact BACK/runbook-md: missing" + backfillCure,
-		"artifact agent/" + seeded.session + "/photo-png: missing" + backfillCure, "ask " + seeded.ask + ": missing" + backfillCure,
+		"artifact agent/" + seeded.session + "/photo-png: missing" + backfillCure,
 		"message " + seeded.issueMessage + ": missing" + backfillCure, "message " + seeded.direct + ": missing" + backfillCure,
 		"message " + seeded.reply + ": missing" + backfillCure, "comment " + seeded.comment + ": unscoped" + backfillCure,
 	} {
@@ -55,7 +55,6 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		{graphstore.KindArtifact, "BACK-1/notes-md", "BACK", nil, seeded.at},
 		{graphstore.KindArtifact, "BACK/runbook-md", "BACK", nil, seeded.at},
 		{graphstore.KindArtifact, "agent/" + seeded.session + "/photo-png", "", []string{"session:" + seeded.session}, seeded.at},
-		{graphstore.KindAsk, seeded.ask, "BACK", nil, seeded.at},
 		{graphstore.KindMessage, seeded.issueMessage, "BACK", nil, seeded.at},
 		{graphstore.KindMessage, seeded.direct, "", direct, seeded.at},
 		{graphstore.KindMessage, seeded.reply, "", direct, seeded.at.Add(time.Minute)},
@@ -93,36 +92,30 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	}
 
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		for _, table := range []string{"asks", "ask_followers"} {
-			if _, err := tx.Exec(ctx, `update `+table+` set node_kind = null, node_address = null
-				where node_kind = $1 and node_address = $2`, graphstore.KindAsk, seeded.ask); err != nil {
-				return err
-			}
-		}
 		_, err := tx.Exec(ctx, `
 			with tuples as (delete from graph_tuples where (from_kind = $1 and from_id = $2) or (to_kind = $1 and to_id = $2))
 			delete from graph_nodes where kind = $1 and id = $2
-		`, graphstore.KindAsk, seeded.ask)
+		`, graphstore.KindMessage, seeded.issueMessage)
 		return err
 	}); err != nil {
-		t.Fatalf("take the ask's node away: %v", err)
+		t.Fatalf("take the message's node away: %v", err)
 	}
 	incomplete, err := ProjectComplete(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("read the incomplete rows after the control: %v", err)
 	}
-	if want := []string{"ask " + seeded.ask + ": missing" + backfillCure}; !slices.Equal(incomplete, want) {
-		t.Errorf("with the ask's node taken away ProjectComplete answers %v, want %v", incomplete, want)
+	if want := []string{"message " + seeded.issueMessage + ": missing" + backfillCure}; !slices.Equal(incomplete, want) {
+		t.Errorf("with the message's node taken away ProjectComplete answers %v, want %v", incomplete, want)
 	}
 	census, err := ProjectCensus(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("take the project census after the control: %v", err)
 	}
 	for _, kind := range census {
-		if want := int64(0); kind.Kind == graphstore.KindAsk {
+		if want := int64(0); kind.Kind == graphstore.KindMessage {
 			want = 1
 			if kind.Missing != want {
-				t.Errorf("the census reads %+v for asks with one node taken away, want missing=1", kind)
+				t.Errorf("the census reads %+v for messages with one node taken away, want missing=1", kind)
 			}
 		} else if kind.Findings() != want {
 			t.Errorf("the census reads %+v for %s, want nothing", kind, kind.Kind)
@@ -154,10 +147,10 @@ func requireComplete(t *testing.T, ctx context.Context, database *store.Store, w
 }
 
 type seededRows struct {
-	at                               time.Time
-	session                          string
-	ask, issueMessage, direct, reply string
-	comment                          string
+	at                          time.Time
+	session                     string
+	issueMessage, direct, reply string
+	comment                     string
 }
 
 func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Store) seededRows {
@@ -165,7 +158,6 @@ func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Sto
 	seeded := seededRows{
 		at:           time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
 		session:      "01a1e0fe-90a3-76fa-b47a-7d62f39b4599",
-		ask:          "11111111-1111-4111-8111-000000000001",
 		issueMessage: "11111111-1111-4111-8111-000000000002",
 		direct:       "11111111-1111-4111-8111-000000000003",
 		reply:        "11111111-1111-4111-8111-000000000004",
@@ -183,12 +175,6 @@ func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Sto
 		values ('`+seeded.session+`', 'photo-png', 'photo.png', 'image', '`+alice+`', '2026-11-01 12:00:00+00');
 	`); err != nil {
 		t.Fatalf("seed the project, the issue and the documents: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into asks (id, issue_key, author, question, options, multiple, urgency, kind, created_at)
-		values ($1, 'BACK-1', $2, 'Does it ship?', '[]', false, 'med', 'question', $3)
-	`, seeded.ask, alice, seeded.at); err != nil {
-		t.Fatalf("seed the ask: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into messages (id, issue_key, author, body, created_at)

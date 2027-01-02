@@ -29,8 +29,8 @@ func TestAnIssueCommentWithNoAnchorIsCountedAmongTheRows(t *testing.T) {
 		if kind.Kind != graphstore.KindComment {
 			continue
 		}
-		if kind.Rows != 1 || kind.Missing != 1 || kind.PastBound != 0 {
-			t.Errorf("the project census reads %+v for comments, want rows=1 missing=1 past_bound=0", kind)
+		if kind.Rows != 1 || kind.Findings() != 0 || kind.PastBound != 0 {
+			t.Errorf("the project census reads %+v for comments, want rows=1, no finding and past_bound=0", kind)
 		}
 		return
 	}

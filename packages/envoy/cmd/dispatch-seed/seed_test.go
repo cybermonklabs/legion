@@ -1571,18 +1571,15 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	}
 	var printed strings.Builder
 	report.Write(&printed)
-	var commentKind graphcensus.KindReport
+	var read int64
 	for _, kind := range report.Kinds {
-		if kind.Kind == graphstore.KindComment {
-			commentKind = kind
-		}
+		read += kind.Rows
 	}
-	if commentKind.Rows == 0 {
-		t.Fatalf("the store census read no comment row, so it proves nothing about them:\n%s", printed.String())
+	if read == 0 {
+		t.Fatalf("the store census read no row, so it proves nothing:\n%s", printed.String())
 	}
-	if report.Differences() != 0 || commentKind.RowDifferences != 0 || commentKind.NodeDifferences != 0 {
-		t.Errorf("the store census reads %d difference(s) over the seeded database, %d and %d of them of comments:\n%s",
-			report.Differences(), commentKind.RowDifferences, commentKind.NodeDifferences, printed.String())
+	if report.Differences() != 0 {
+		t.Errorf("the store census reads %d difference(s) over the seeded database:\n%s", report.Differences(), printed.String())
 	}
 
 	type commentAuthor struct {

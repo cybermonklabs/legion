@@ -10,31 +10,6 @@ import (
 )
 
 var projections = []projection{{
-	name:     graphstore.KindComment,
-	nodeKind: graphstore.KindComment,
-	table:    "comments",
-	note: "one node per row; the digest is the row's created_at and author, the artifacts its anchor and its" +
-		" artifact_id name and the author graphstore.AuthorOf reads off it, against the node's made_at and" +
-		" made_by and the anchored_to, owned_by and authored_by tuples it states now",
-	rows: `
-		select 'comment ' || c.id::text, c.node_kind, c.node_address,
-		       md5(c.created_at::text || '|' || c.author::text || '|' || ` + statedLinks(
-		`'`+graphstore.TupleAnchoredTo+`>artifact:' || anchor.ref_key`,
-		`'`+graphstore.TupleOwnedBy+`>artifact:' || owner.ref_key`,
-		authoredLink("c.author"),
-	) + `)
-		from comments c` + refs.CommentStoreJoins + `
-		where ` + refs.CommentInTheStore,
-	nodes: `
-		select n.id, md5(n.made_at::text || '|' || n.made_by::text || '|' || ` + currentLinks(graphstore.KindComment,
-		kindIn("t.kind", commentLinkKinds)) + `)
-		from graph_nodes n where n.kind = '` + graphstore.KindComment + `'`,
-	pastBound: `
-		select count(*) from comments c` + refs.CommentStoreJoins + `
-		where not (` + refs.CommentInTheStore + `)
-		   or (c.author->>'kind' = '` + graphstore.KindSession + `'
-		       and octet_length(coalesce(c.author->>'id', '')) > ` + addressBound + `)`,
-}, {
 	name:     "block",
 	nodeKind: refs.BlockNodeKind,
 	table:    "document_blocks",
@@ -101,14 +76,12 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindPerson,
 	nodeKind: graphstore.KindPerson,
-	table: "comments.author, going_requests.author, asks.author, asks.answer, block_refs.decided_by," +
-		" graph_tuples.kept_by, events.payload, graph_nodes.made_by",
-	note: "no table projects a person, so the row side is the people the projected tables name as authors," +
-		" the owner of each session the server proved that wrote one, the person each ask's answer names and each" +
-		" answer the store took ever named, who wrote each decision and reading and their proved owners, each" +
-		" person a decision's Keep ever named, the author of each run, and the author of each lens, finding, risk" +
-		" and constraint, and of each run whose row is gone, that states its authored_by",
-	names:    `select p.login from (` + commentPeople(censusAuthors) + `) p`,
+	table:    "block_refs.decided_by, graph_tuples",
+	note: "no table projects a person, so the row side is the people the facts of the other nodes name: the author" +
+		" of each comment, ask, run, reading, lens, finding, risk and constraint, who wrote each decision, each" +
+		" person an answer or a decision's Keep ever named, and the owner the server proved of each of those that" +
+		" is a session",
+	names:    `select p.login from (` + recordedPeople(censusAuthors) + `) p`,
 	authored: true,
 	rows: `
 		select 'person ' || p.login, '` + graphstore.KindPerson + `', p.login, ''
@@ -117,13 +90,13 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindSession,
 	nodeKind: graphstore.KindSession,
-	table: "comments.author, going_requests.author, comment_deliveries, message_deliveries, comment_fallback_copies," +
-		" asks.author, ask_followers, block_refs.decided_by, events.payload, graph_nodes.made_by",
-	note: "no table projects a session, so the row side is the sessions those tables name as authors, as reached," +
-		" as askers, as followers and as who wrote a decision or a reading, the author of each run, the author of" +
-		" each lens, finding, risk and constraint, and of each run whose row is gone, that states its" +
-		" authored_by, and every session an ask.opened event named as the asker, an ask.follower_added event" +
-		" named or a comment.delivery receipt says the listener took an attempt to",
+	table: "comment_deliveries, message_deliveries, comment_fallback_copies, block_refs.decided_by, events.payload," +
+		" graph_tuples",
+	note: "no table projects a session, so the row side is the sessions a delivery reached, the sessions the facts" +
+		" of the other nodes name - the author of each comment, ask, run, reading, lens, finding, risk and" +
+		" constraint, who wrote each decision and each session that ever followed an ask - and every session an" +
+		" ask.opened event named as the asker, an ask.follower_added event named or a comment.delivery receipt" +
+		" says the listener took an attempt to",
 	names:    `select s.id from (` + recordedSessions(censusAuthors) + `) s`,
 	authored: true,
 	rows: `
@@ -193,21 +166,6 @@ var projections = []projection{{
 		rowOwed:     typedRowOwed,
 		emptyAgrees: true,
 	},
-	askProjection("ask_parent", "asks.block_artifact_id, asks.artifact_id",
-		"an ask's placement: the row side is every marked asks row as the triples of its node, part_of and the"+
-			" document holding its block, and owned_by and the document owning it, against the part_of to a document"+
-			" and the owned_by every ask node not gone states now; the part_of that stands an ask under a node of its"+
-			" issue's conversation tree no table projects",
-		`(document.id is not null or owner.id is not null)`,
-		[]string{`'` + graphstore.TuplePartOf + `', 'artifact', document.ref_key`, `'` + graphstore.TupleOwnedBy + `', 'artifact', owner.ref_key`},
-		`(t.kind = '`+graphstore.TupleOwnedBy+`' or t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind = '`+graphstore.KindArtifact+`')`),
-	askProjection("ask_anchor", "asks.block_artifact_id, asks.anchor",
-		"an ask's anchor: the row side is every marked asks row whose block's document or anchor names a"+
-			" document, as the triple of its node, anchored_to and that document, against the anchored_to every"+
-			" ask node not gone states now",
-		`anchor.id is not null`,
-		[]string{`'` + graphstore.TupleAnchoredTo + `', 'artifact', anchor.ref_key`},
-		`t.kind = '`+graphstore.TupleAnchoredTo+`'`),
 	edgeProjection(graphstore.TupleShaped+edgeSuffix, graphstore.TupleShaped,
 		"graph_edges' shaped: the row side is every shaped edge graph_edges answers out of a block or ask node not"+
 			" gone, read node by node, as the triple of that node, shaped and its far end, against every shaped tuple"+
@@ -227,18 +185,16 @@ var projections = []projection{{
 		"graph_edges' followed_by: the row side is every followed_by edge graph_edges answers out of an ask node"+
 			" not gone, read node by node, as the triple of that node, followed_by and its session, against every"+
 			" followed_by an ask node not gone states now",
-		"", `
-		select count(*) from ask_followers f where octet_length(f.session_id) > `+addressBound, graphstore.KindAsk),
+		"", "", graphstore.KindAsk),
 	edgeProjection("ask_parent"+edgeSuffix, graphstore.TupleOwnedBy,
-		"graph_edges' half of an ask's placement, its owned_by: the row side is every owned_by edge graph_edges"+
+		"graph_edges' owned_by of an ask: the row side is every owned_by edge graph_edges"+
 			" answers out of an ask node not gone, read node by node, as the triple of that node, owned_by and the"+
-			" document owning it, against every owned_by an ask node not gone states now; no arm of graph_edges answers"+
-			" an ask's part_of, which ask_parent holds against asks alone", "", askPastBound, graphstore.KindAsk),
+			" document owning it, against every owned_by an ask node not gone states now", "", "", graphstore.KindAsk),
 	edgeProjection("ask_anchor"+edgeSuffix, graphstore.TupleAnchoredTo,
 		"graph_edges' anchor of an ask: the row side is every anchored_to edge graph_edges answers out of an ask"+
 			" node not gone, read node by node, as the triple of that node, anchored_to and its document, against"+
 			" every anchored_to an ask node not gone states now",
-		"", askPastBound, graphstore.KindAsk),
+		"", "", graphstore.KindAsk),
 	baseAttributeCensus(graphstore.KindInteraction, graphstore.KindInteraction, nil, graphstore.VisibilityAuthor),
 	baseAttributeCensus(graphstore.KindLens, graphstore.KindLens, nil, ""),
 	baseAttributeCensus("finding", refs.BlockNodeKind, graphstore.FindingIDSQL, ""),
@@ -251,7 +207,6 @@ var projections = []projection{{
 var addressBound = strconv.Itoa(graphstore.MaxAddressBytes)
 
 var (
-	commentLinkKinds    = []string{graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy, graphstore.TupleAuthoredBy}
 	blockPlacementKinds = []string{graphstore.TupleInDocument, graphstore.TuplePartOf}
 	tieKinds            = []string{graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy}
 )

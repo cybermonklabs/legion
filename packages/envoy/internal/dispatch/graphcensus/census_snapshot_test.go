@@ -43,7 +43,6 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	`, document.artifactID, seeded.inner); err != nil {
 		t.Fatalf("write the inner block's reference to CORE-1: %v", err)
 	}
-	facts.LetRowsDiffer(t, database.Pool)
 	if err := database.Pool.QueryRow(ctx, `
 		insert into comments (artifact_id, author, body, anchor)
 		values ($1::uuid, '{"kind":"user","id":"alice"}', 'A remark on the spec.', jsonb_build_object('artifact_id', $1::text))
@@ -57,6 +56,7 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	`, agreeingSession); err != nil {
 		t.Fatalf("write the session's comment on the issue: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `update issues set route = 'role:' || $1 where key = 'CORE-1'`, agreeingRole); err != nil {
 		t.Fatalf("route the issue to role %s: %v", agreeingRole, err)
 	}
@@ -102,7 +102,7 @@ func storeCensusOf(t *testing.T, database *store.Store) *StoreReport {
 	return report
 }
 
-var seededKinds = []string{"comment", "block", "block_ref", graphstore.KindPerson, graphstore.KindSession,
+var seededKinds = []string{"block", "block_ref", graphstore.KindPerson, graphstore.KindSession,
 	graphstore.KindRole, graphstore.KindPage}
 
 func requireTheCensusAgrees(t *testing.T, what string, report *StoreReport) {

@@ -2179,7 +2179,7 @@ The four share one module, which pins their dependency versions, and one image; 
   So the server writes the node before the row and names no value for such a column, and no other SQL works one out.
   A short answer and its parts are read from the graph alone, through the views `going_request_facts` and `going_request_parts`.
   Their other columns are null and `going_events` gets no row, except from a server of the release before.
-  Only three parts of the server read those: the graph's backfill, its census, and the write of a part where a server of the release before left the answer without a node (`graphstore.WriteRun`).
+  No part of the server reads those.
   An answer whose `going_requests` row is gone is answered to nobody, although its node can still be there: the rows that say what the answer quotes went with that row.
   A writer of a part locks the run's node first, because the newest part of the graph decides the next number and whether the answer has ended.
   `internal/dispatch/store/README.md`, "Columns that repeat a fact of the graph", holds the rules and says how to add such a column.

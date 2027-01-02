@@ -58,7 +58,7 @@ func TestTheCensusReadsAReadingInAnAnsweredAskAsTheAskBlocksChild(t *testing.T) 
 	requireReadingParent(t, database, copied, "g2", "a1")
 
 	report := apitest.RequireTheCensusAgreesOver(t, database, "over readings in an answered ask and in its copy",
-		"block", "reading_parent", "shaped", "ask_parent", "ask_anchor")
+		"block", "reading_parent", "shaped")
 	for _, kind := range report.Kinds {
 		if kind.Kind == "reading_parent" && kind.Rows != 2 {
 			t.Errorf("reading_parent read %d rows, want the two readings this test wrote", kind.Rows)
