@@ -675,7 +675,7 @@ It works on Linux with an x86-64 processor.
   With `--rerun 20` it also runs 20 units again that hold.
   It prints each that gives something else, with what the new run asked and the record does not have, and withdraws the record.
 
-- `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked, and with what is never compared, such as the other permission bits of a file.
+- `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked, and with what is never compared, such as the other permission bits of a file. Where the store has no record of the unit, it says so on standard error and ends with 0.
 
 - `--by <name>=<text>`, such as `--by directory=/work/project`, says who made a record, and is no question.
   A unit kept on a record that was made with another text for a name given now says that text, as in `kept      demo/clean: from directory=/old/project: nothing that it used changed; …`.

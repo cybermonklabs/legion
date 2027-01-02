@@ -436,9 +436,15 @@ fn check(options: &Options) -> Result<bool> {
 
 fn show(options: &Options) -> Result<()> {
     let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
-    // It only looks, so where no store is it makes none and has nothing to print.
-    let Some(store) = Store::open_to_show(dir)? else { return Ok(()) };
-    tell_refused(&store);
+    // It only looks, so where no store is it makes none.
+    let store = Store::open_to_show(dir)?;
+    store.iter().for_each(tell_refused);
+    for unit in &options.units {
+        if store.as_ref().is_none_or(|store| store.records(unit).is_empty()) {
+            out::warn(format_args!("no record of {unit}"));
+        }
+    }
+    let Some(store) = store else { return Ok(()) };
     for record in options.units.iter().flat_map(|unit| store.records(unit)) {
         let (asked, carried) = record.asked_and_carried();
         let facts = |lists: &[Notes]| -> Value {

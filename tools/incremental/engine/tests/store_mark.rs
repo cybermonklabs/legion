@@ -247,18 +247,23 @@ fn who_shows_records_writes_nothing() {
     let scratch = Scratch::new();
     scratch.write("in.txt", "one");
     let store = scratch.store_dir();
-    let show = || {
-        let shown = engine(&["show"], &store, &["all"]);
+    let show_of = |units: &[&str]| {
+        let shown = engine(&["show"], &store, units);
         assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
-        String::from_utf8(shown.stdout).unwrap()
+        (String::from_utf8(shown.stdout).unwrap(), String::from_utf8(shown.stderr).unwrap())
     };
-    assert_eq!(show(), "");
+    let show = || show_of(&["all"]).0;
+    let (shown, said) = show_of(&["all"]);
+    assert!(shown.is_empty() && said.contains("no record of all"), "{shown}{said}");
     assert!(!store.exists(), "nobody ran anything there");
     run(&scratch, &store, &[]);
     fs::remove_file(store.join(mark::NAME)).unwrap();
     fs::remove_dir_all(store.join("layers")).unwrap();
     let before = all(&store);
     assert!(show().contains(r#""unit":"all""#));
+    let (shown, said) = show_of(&["all", "nobody"]);
+    assert!(shown.contains(r#""unit":"all""#) && said.contains("no record of nobody"), "{shown}{said}");
+    assert!(!said.contains("no record of all"), "{said}");
     assert_eq!(changed(&before, &store), [""; 0]);
 }
 
