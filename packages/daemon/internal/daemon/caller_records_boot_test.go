@@ -129,7 +129,7 @@ func TestTheBootWritesTheCallerRecordWithTheClientOfTheCallerRecordsKubeconfig(t
 	o.workflowTokens = &workflowTokenRecorder{}
 	startDaemon(t, cfg, o)
 
-	want := callersJSON(callerEntry{"uid-pod-controller", "high", ""})
+	want := callersJSON(callerIssuer, callerEntry{"uid-pod-controller", "high", ""})
 	var requests, unread []string
 	defer func() {
 		if t.Failed() {
