@@ -46,3 +46,19 @@ func TestMigrateIsIdempotent(t *testing.T) {
 		}
 	}
 }
+
+func TestABrokersPoolHasTenConnectionsByDefault(t *testing.T) {
+	for _, row := range []struct {
+		named []string
+		want  int32
+	}{{nil, 10}, {[]string{"pool_max_conns=3"}, 3}} {
+		s, err := Open(t.Context(), testDatabaseURL(t, row.named...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		if got := s.Pool.Config().MaxConns; got != row.want {
+			t.Errorf("a broker whose database address names %q has %d connections in its pool, want %d", row.named, got, row.want)
+		}
+	}
+}

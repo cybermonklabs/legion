@@ -103,7 +103,11 @@ type Recorder struct {
 	port    string
 }
 
-const PortEdge = "edge"
+// The listeners' names in the field port. The records of the main one's answers have no such field.
+const (
+	PortMain = "main"
+	PortEdge = "edge"
+)
 
 func EdgeMiddleware(next http.Handler, answers *metrics.Counter) http.Handler {
 	return middleware(next, answers, PortEdge, clock.Real())

@@ -21,6 +21,7 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc9449"
 	"authelia.com/provider/oauth2/token/jwt"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -557,9 +558,13 @@ func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, ses
 // answer's hint is noted for its refusal line (answer.Recorder.NoteHint): the library answers
 // invalid_request to dozens of malformed or refused requests, a trade the exchange refuses on
 // policy among them, and only the hint says which. An invalid_grant also names its cause and whom
-// it refused on its refusal line (noteGrantRefusal).
+// it refused on its refusal line (noteGrantRefusal). A trade that could not read how often access was
+// lost (accesscount.Seen.Unread) is answered so, 503 temporarily_unavailable, whatever err became of it.
 func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, request oauth2.AccessRequester, err error) {
 	err = issuerRefusal(err)
+	if unread := accesscount.From(ctx).Unread(); unread != nil {
+		err = oauth2.ErrTemporarilyUnavailable.WithHint("How often access was lost could not be read; try again.").WithWrap(unread).WithDebugError(unread)
+	}
 	if errors.Is(err, oauthstore.ErrUnstorableText) {
 		WriteRefusal(w, &Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID",
 			Message: "the request holds a control character in a form parameter or a DPoP proof's jti, or the proof's jti and target URI are too long, which the broker does not store"})

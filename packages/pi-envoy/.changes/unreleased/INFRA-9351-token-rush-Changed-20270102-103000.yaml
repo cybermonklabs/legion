@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Where the secrets broker refuses a trade because it cannot read how often access was lost, the error says so
+  and asks to try again.
+time: 2027-01-02T10:30:00Z
+custom:
+  Issue: INFRA-9351

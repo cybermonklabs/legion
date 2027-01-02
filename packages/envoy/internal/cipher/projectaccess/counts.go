@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
 // uncounted stands for a count that could not be read. No loss ever makes a count this one.
@@ -107,8 +108,9 @@ func (l *look) expect(name accesscount.Name) {
 }
 
 // of answers the counts of names. Those that the request has not read yet it reads with read, and one
-// that cannot be read is uncounted for the whole request.
-func (l *look) of(names []accesscount.Name, read func(context.Context, []accesscount.Name) (accesscount.Counts, error)) accesscount.Counts {
+// that cannot be read is uncounted for the whole request. The read goes over the connections that ctx, the
+// context of the question, reads over, since a sign-in can wait for a question that another request began.
+func (l *look) of(ctx context.Context, names []accesscount.Name, read func(context.Context, []accesscount.Name) (accesscount.Counts, error)) accesscount.Counts {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.read = read
@@ -121,7 +123,11 @@ func (l *look) of(names []accesscount.Name, read func(context.Context, []accessc
 		}
 		asked := slices.Collect(maps.Keys(l.expected))
 		clear(l.expected)
-		now, err := read(l.ctx, asked)
+		whole := l.ctx
+		if oauthstore.HasShortReads(ctx) {
+			whole = oauthstore.WithShortReads(whole)
+		}
+		now, err := read(whole, asked)
 		maps.Copy(l.counts, orUncounted(asked, now, err))
 	}
 	counts := accesscount.Counts{}
@@ -178,7 +184,7 @@ func (c *Client) counts(ctx context.Context, names ...accesscount.Name) accessco
 	decision := accesscount.From(ctx)
 	if decision == nil {
 		seen, _ := Expect(ctx, "").Value(lookKey{}).(*look)
-		return seen.of(names, c.readCounts)
+		return seen.of(ctx, names, c.readCounts)
 	}
 	counts, err := decision.Counts(names, func(names []accesscount.Name) (accesscount.Counts, error) {
 		return c.readCounts(ctx, names)

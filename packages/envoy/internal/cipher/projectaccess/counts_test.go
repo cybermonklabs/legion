@@ -3,6 +3,7 @@ package projectaccess_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -571,5 +573,83 @@ func TestALossThatIsTakenBackKeepsNobodyOut(t *testing.T) {
 			}
 			sees("once she has it again", true)
 		})
+	}
+}
+
+// idleKeeper counts each use of it beside the read of the counts.
+type idleKeeper struct {
+	countsKeeper
+	uses atomic.Int64
+}
+
+func (k *idleKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time, count int64) error {
+	k.uses.Add(1)
+	return k.Keeper.KeepPersonAnswer(ctx, person, kind, held, asOf, until, count)
+}
+
+func (k *idleKeeper) KeptMemberKind(ctx context.Context, person string) (store.MemberKind, bool, error) {
+	k.uses.Add(1)
+	return k.Keeper.KeptMemberKind(ctx, person)
+}
+
+func (k *idleKeeper) PersonStanding(ctx context.Context, person string) (store.Standing, bool, error) {
+	k.uses.Add(1)
+	return k.Keeper.PersonStanding(ctx, person)
+}
+
+func (k *idleKeeper) KeepProjectStanding(ctx context.Context, person, project string, standing store.ProjectStanding, counts accesscount.Counts) error {
+	k.uses.Add(1)
+	return k.Keeper.KeepProjectStanding(ctx, person, project, standing, counts)
+}
+
+func (k *idleKeeper) KeptProjectStanding(ctx context.Context, person, project string) (store.ProjectStanding, bool, error) {
+	k.uses.Add(1)
+	return k.Keeper.KeptProjectStanding(ctx, person, project)
+}
+
+func TestATradeWithoutItsCountsAsksNothing(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	keeper := &idleKeeper{countsKeeper: countsKeeper{Keeper: storetest.Open(t)}}
+	r := keepingClientOf(dispatch, keeper)
+	gate := hold.New(hold.Config{Access: r.client, Log: slog.New(r.logs), Now: r.clock.read})
+	questions := map[string]func(context.Context) error{
+		"whether ada sees a project": func(ctx context.Context) error {
+			_, err := r.client.Access(ctx, "PRIV", keptAda)
+			return err
+		},
+		"what kind of member ada is": func(ctx context.Context) error {
+			_, err := r.client.MemberKind(ctx, keptAda)
+			return err
+		},
+		"whether ada is held": func(ctx context.Context) error { return gate.Decide(ctx, keptAda).Err },
+	}
+	for what, ask := range questions {
+		if err := ask(t.Context()); err != nil {
+			t.Fatalf("%s, while the counts are read: %v", what, err)
+		}
+	}
+	if err := r.client.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatalf("wait until Dispatch's answers are kept: %v", err)
+	}
+	keeper.broken.Store(true)
+	for _, answers := range []struct {
+		are   string
+		older time.Duration
+	}{{"still remembered", 0}, {"kept and no longer remembered", projectaccess.CacheTTL}} {
+		r.clock.advance(answers.older)
+		for what, ask := range questions {
+			trade := accesscount.Track(t.Context())
+			calls, reads, uses := dispatch.Calls(), keeper.reads.Load(), keeper.uses.Load()
+			for range 2 {
+				if err := ask(trade); !errors.Is(err, accesscount.ErrUnread) {
+					t.Errorf("%s, in a trade without its counts whose answers are %s = %v, want accesscount.ErrUnread", what, answers.are, err)
+				}
+			}
+			if calls, reads, uses = dispatch.Calls()-calls, keeper.reads.Load()-reads, keeper.uses.Load()-uses; calls != 0 || reads != 1 || uses != 0 {
+				t.Errorf("%s, asked twice in a trade without its counts whose answers are %s, took %d questions to Dispatch, %d reads of the counts and %d other uses of the store; want 0, 1 and 0",
+					what, answers.are, calls, reads, uses)
+			}
+		}
 	}
 }
