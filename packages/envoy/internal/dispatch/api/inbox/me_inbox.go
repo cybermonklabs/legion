@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	inboxops "github.com/sjawhar/envoy/dispatchops/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -30,148 +30,104 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-type meInboxQuery struct {
-	core.AsOfQuery `dispatch:"private"`
-	Shape          string   `query:"shape" enum:"list,counts" default:"list"`
-	State          string   `query:"state" enum:"inbox,unread" default:"inbox"`
-	WaitingOn      string   `query:"waiting_on"`
-	Type           []string `query:"type" enum:"question,decision,approval,thread"`
-	Issue          string   `query:"issue"`
-	Artifact       string   `query:"artifact"`
-	CheckIns       bool     `query:"check_ins"`
+// Operations binds the operations of the Inbox to handlers that run on the server that server answers.
+func Operations(server func() *core.Server) []routing.Binding {
+	handle := inboxHandlers{server}
+	return []routing.Binding{routing.Bind(inboxops.Read, handle.read, routing.Hooks{})}
 }
 
-const meInboxShapeCounts = "counts"
+type inboxHandlers struct{ server func() *core.Server }
 
-type MeInbox struct {
-	Items  []meInboxEntry `json:"items"`
-	Counts meInboxCounts  `json:"counts"`
-	Total  *int           `json:"total,omitempty"`
-}
-
-type meInboxEntry struct {
-	Kind         string                   `json:"kind" enum:"ask,thread"`
-	Type         string                   `json:"type" enum:"question,decision,approval,thread"`
-	At           string                   `json:"at"`
-	Ask          *meInboxAsk              `json:"ask,omitempty"`
-	Thread       *displaymodel.MyReplyRow `json:"thread,omitempty"`
-	PriorityRank *meInboxPriorityRank     `json:"priority_rank,omitempty"`
-	Labels       []string                 `json:"labels" nullable:"false"`
-}
-
-type meInboxAsk struct {
-	InboxAsk      `dispatch:"private"`
-	OpenedEventID int64 `json:"opened_event_id"`
-}
-
-type meInboxPriorityRank struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Rank string `json:"rank"`
-}
-
-type meInboxCounts struct {
-	AsksWaiting   int            `json:"asks_waiting"`
-	ThreadsUnread int            `json:"threads_unread"`
-	NeedsYou      int            `json:"needs_you"`
-	ByType        map[string]int `json:"by_type"`
-}
-
-func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	ctx := r.Context()
-	query := core.V2Query[meInboxQuery](r)
-	if query.Issue != "" && query.Artifact != "" {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "issue and artifact name two owners; name at most one"))
-		return
-	}
-	issue, artifact, err := parseThreadOwner(query.Issue, query.Artifact)
+func (h inboxHandlers) read(ctx context.Context, in *inboxops.ReadInput) (*inboxops.ReadOutput, error) {
+	s := &Server{Server: h.server()}
+	person, err := in.Callers().Person()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	credential, err := s.RequestCredentialArgument(r)
+	caller := person.(model.Actor)
+	if in.Issue != "" && in.Artifact != "" {
+		return nil, core.Errorf(apicode.InvalidQuery, "issue and artifact name two owners; name at most one")
+	}
+	issue, artifact, err := parseThreadOwner(in.Issue, in.Artifact)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
+	}
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return nil, err
 	}
 	request := inbox.Request{
-		Reader: caller.ID, Who: caller, Credential: credential, State: query.State,
-		Types: query.Type, Issue: issue, CheckIns: query.CheckIns,
-		CountsOnly: query.Shape == meInboxShapeCounts, Trees: texttrees.Wanted(r), RewriteBound: core.AskRewriteBound(),
+		Reader: caller.ID, Who: caller, Credential: credential, State: in.State,
+		Types: in.Type, Issue: issue, CheckIns: in.CheckIns,
+		CountsOnly: in.Shape == inboxops.ShapeCounts, Trees: in.Trees == "1", RewriteBound: core.AskRewriteBound(),
 	}
 	if artifact != nil {
 		request.Artifact = *artifact
 	}
-	switch query.WaitingOn {
+	switch in.WaitingOn {
 	case "", inbox.WaitingOnMe:
 		request.WaitingOn = inbox.WaitingOnMe
 	case inbox.WaitingOnAnyone:
 		request.WaitingOn = inbox.WaitingOnAnyone
 	default:
-		login, _, err := s.InboxAssigneeFilter(ctx, query.WaitingOn, caller)
+		login, _, err := s.InboxAssigneeFilter(ctx, in.WaitingOn, caller)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return nil, err
 		}
 		if login == nil {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "waiting_on must be me, anyone or a person's email"))
-			return
+			return nil, core.Errorf(apicode.InvalidQuery, "waiting_on must be me, anyone or a person's email")
 		}
 		request.WaitingOn = *login
 	}
 	var shape core.ReadShape
 	if request.CountsOnly {
-		shape.Members = append(shape.Members, core.ReadShapeMember{Name: "shape", Value: meInboxShapeCounts})
+		shape.Members = append(shape.Members, core.ReadShapeMember{Name: "shape", Value: inboxops.ShapeCounts})
 	}
 	core.NoteReadShape(ctx, shape)
 	request.Schema = pmdoc.ServedSchema()
 	page, err := inbox.Read(ctx, s.Deps.Store.Pool, request)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
+	shown := ctx
 	if !request.CountsOnly {
-		ctx, _, err = core.WithSnapshotViewer(ctx, page.Viewer)
+		shown, _, err = core.WithSnapshotViewer(ctx, page.Viewer)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return nil, err
 		}
 	}
-	body, err := s.shapeMeInbox(ctx, page, request)
+	body, err := s.shapeMeInbox(shown, page, request)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	w.Header().Set(contracts.DispatchAsOfHeader, page.AsOf.UTC().Format(time.RFC3339Nano))
+	answer := &inboxops.ReadOutput{Body: body}
 	if page.Absent != nil {
 		asof.LeaveOut(ctx, page.Absent...)
-		routing.WriteJSON(w, http.StatusOK, body)
-		return
+	} else {
+		sent, _ := routing.RequestOf(ctx)
+		if answer, err = conditionalMeInbox(ctx, body, sent.Headers.Values("If-None-Match")); err != nil {
+			return nil, err
+		}
 	}
-	s.WriteMeInbox(w, r, body)
+	answer.AsOf = page.AsOf.UTC().Format(time.RFC3339Nano)
+	return answer, nil
 }
 
 const meInboxChunkEntries = 32
 
-func (s *Server) WriteMeInbox(w http.ResponseWriter, r *http.Request, body MeInbox) {
-	empty, err := json.Marshal(MeInbox{Items: []meInboxEntry{}, Counts: body.Counts, Total: body.Total})
+func conditionalMeInbox(ctx context.Context, body inboxops.MeInbox, ifNoneMatch []string) (*inboxops.ReadOutput, error) {
+	empty, err := json.Marshal(inboxops.MeInbox{Items: []inboxops.MeInboxEntry{}, Counts: body.Counts, Total: body.Total})
 	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("encode the inbox answer: %w", err))
-		return
+		return nil, fmt.Errorf("encode the inbox answer: %w", err)
 	}
 	const opening = `{"items":[`
 	if !bytes.HasPrefix(empty, []byte(opening+"]")) {
-		s.WriteHandlerError(w, r, fmt.Errorf("encode the inbox answer: it opens %.20q, not with its items", empty))
-		return
+		return nil, fmt.Errorf("encode the inbox answer: it opens %.20q, not with its items", empty)
 	}
 	head, tail := empty[:len(opening)], append(empty[len(opening):], '\n')
 	chunks := make([][]byte, (len(body.Items)+meInboxChunkEntries-1)/meInboxChunkEntries)
 	sums := make([][sha256.Size]byte, len(chunks))
-	group, _ := duty.NewGroup(r.Context(), runtime.GOMAXPROCS(0))
+	group, _ := duty.NewGroup(ctx, runtime.GOMAXPROCS(0))
 	for index := range chunks {
 		group.Go(func() error {
 			entries := body.Items[index*meInboxChunkEntries : min((index+1)*meInboxChunkEntries, len(body.Items))]
@@ -185,8 +141,7 @@ func (s *Server) WriteMeInbox(w http.ResponseWriter, r *http.Request, body MeInb
 		})
 	}
 	if err := group.Wait(); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	tag := sha256.New()
 	for _, piece := range [][]byte{head, tail} {
@@ -196,27 +151,32 @@ func (s *Server) WriteMeInbox(w http.ResponseWriter, r *http.Request, body MeInb
 	for index := range sums {
 		tag.Write(sums[index][:])
 	}
-	if core.AnswerNotModified(w, r, core.QuotedTag(tag.Sum(nil))) {
-		return
+	answer := &inboxops.ReadOutput{ETag: core.SightedTag(ctx, core.QuotedTag(tag.Sum(nil)))}
+	if core.IfNoneMatchMatches(ifNoneMatch, answer.ETag) {
+		answer.Status, answer.Body = http.StatusNotModified, []byte{}
+		return answer, nil
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(head)
+	size := len(head) + len(chunks) + len(tail)
+	for _, chunk := range chunks {
+		size += len(chunk)
+	}
+	encoded := append(make([]byte, 0, size), head...)
 	for index, chunk := range chunks {
 		if index > 0 {
-			_, _ = w.Write([]byte{','})
+			encoded = append(encoded, ',')
 		}
-		_, _ = w.Write(chunk)
+		encoded = append(encoded, chunk...)
 	}
-	_, _ = w.Write(tail)
+	answer.ContentType, answer.Body = "application/json", append(encoded, tail...)
+	return answer, nil
 }
 
 const meInboxDecodeRows = 64
 
-func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbox.Request) (MeInbox, error) {
-	body := MeInbox{
-		Items: []meInboxEntry{},
-		Counts: meInboxCounts{
+func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbox.Request) (inboxops.MeInbox, error) {
+	body := inboxops.MeInbox{
+		Items: []inboxops.MeInboxEntry{},
+		Counts: inboxops.MeInboxCounts{
 			AsksWaiting: page.Counts.AsksWaiting, ThreadsUnread: page.Counts.ThreadsUnread,
 			NeedsYou: page.Counts.NeedsYou, ByType: page.Counts.ByType,
 		},
@@ -231,7 +191,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	}
 	gates, err := decodeInboxGates(page.Gates)
 	if err != nil {
-		return MeInbox{}, err
+		return inboxops.MeInbox{}, err
 	}
 	texttrees.ShapeBuilt(request.Trees, func(reader *texttrees.Reader) {
 		for _, gate := range gates {
@@ -240,21 +200,21 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	})
 	titles, err := decodeInboxTitles(page.Titles)
 	if err != nil {
-		return MeInbox{}, err
+		return inboxops.MeInbox{}, err
 	}
 	labels, err := decodeInboxLabels(page.Labels)
 	if err != nil {
-		return MeInbox{}, err
+		return inboxops.MeInbox{}, err
 	}
 	threadGates := gates
 	if request.State != inbox.StateInbox {
 		threadGates = nil
 	}
-	var asks []InboxAsk
-	var askRanks []*meInboxPriorityRank
+	var asks []inboxops.InboxAsk
+	var askRanks []*inboxops.MeInboxPriorityRank
 	var agents []displaymodel.MyReplyRow
 	threads := make([]displaymodel.MyReplyRow, len(page.Threads))
-	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
+	threadRanks := make([]*inboxops.MeInboxPriorityRank, len(page.Threads))
 	checkInNow := s.CheckInClock().Now()
 	group, groupCtx := duty.NewGroup(ctx, 0)
 	group.Go(func() error {
@@ -305,16 +265,16 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		})
 	}
 	if err := group.Wait(); err != nil {
-		return MeInbox{}, err
+		return inboxops.MeInbox{}, err
 	}
 	_, atCut := asof.CutFrom(ctx)
 	for position, entry := range page.Entries {
-		item := meInboxEntry{Kind: inbox.KindThread, Type: entry.Type, At: apiform.Timestamp(entry.At), Labels: []string{}}
+		item := inboxops.MeInboxEntry{Kind: inbox.KindThread, Type: entry.Type, At: apiform.Timestamp(entry.At), Labels: []string{}}
 		switch entry.Kind {
 		case inbox.KindAsk:
 			ask := asks[entry.Index]
 			item.Kind, item.PriorityRank = inbox.KindAsk, askRanks[entry.Index]
-			item.Ask = &meInboxAsk{InboxAsk: ask, OpenedEventID: *ask.OpenedEventID}
+			item.Ask = &inboxops.MeInboxAsk{InboxAsk: ask, OpenedEventID: *ask.OpenedEventID}
 			if ask.Issue != nil {
 				item.Labels = labelsOf(labels, ask.Issue.Key)
 			}
@@ -344,9 +304,9 @@ func meInboxAskPlaces(entries []inbox.Entry) func(int) string {
 	return func(index int) string { return places[index] }
 }
 
-func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]InboxAskRead, []*meInboxPriorityRank, error) {
+func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]InboxAskRead, []*inboxops.MeInboxPriorityRank, error) {
 	reads := make([]InboxAskRead, len(rows))
-	ranks := make([]*meInboxPriorityRank, len(rows))
+	ranks := make([]*inboxops.MeInboxPriorityRank, len(rows))
 	shown := make([]asks.Shown, len(rows))
 	pointers := make([]*asks.Ask, len(rows))
 	beside := asks.Beside{Opened: make(map[string]int64, len(rows)), Mentions: map[string]int{}, Reworded: map[string]model.TextRewrite{}}
@@ -365,7 +325,7 @@ func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]In
 		}
 		read.Scope = model.ScopeNamed(scope)
 		if rankID != nil {
-			ranks[index] = &meInboxPriorityRank{ID: *rankID, Name: core.DerefString(rankTitle), Rank: core.DerefString(rankRank)}
+			ranks[index] = &inboxops.MeInboxPriorityRank{ID: *rankID, Name: core.DerefString(rankTitle), Rank: core.DerefString(rankRank)}
 		}
 		thread, err := decodeAskThreadParts(ctx, row)
 		if err != nil {
@@ -499,9 +459,9 @@ const (
 	commentSideFields     = 13
 )
 
-func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow, checkInNow time.Time) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
+func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow, checkInNow time.Time) ([]displaymodel.MyReplyRow, []*inboxops.MeInboxPriorityRank, error) {
 	threads := make([]displaymodel.MyReplyRow, len(rows))
-	ranks := make([]*meInboxPriorityRank, len(rows))
+	ranks := make([]*inboxops.MeInboxPriorityRank, len(rows))
 	for index, row := range rows {
 		thread, answerWrite, err := scanMyReplyRow(ctx, row.Row, s.Deps.Origins)
 		if err != nil {
@@ -527,7 +487,7 @@ func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow,
 				return nil, nil, fmt.Errorf("read a thread's priority rank: %w", err)
 			}
 			if id != nil {
-				ranks[index] = &meInboxPriorityRank{ID: *id, Name: core.DerefString(title), Rank: core.DerefString(rank)}
+				ranks[index] = &inboxops.MeInboxPriorityRank{ID: *id, Name: core.DerefString(title), Rank: core.DerefString(rank)}
 			}
 		}
 	}
