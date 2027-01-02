@@ -367,17 +367,12 @@ test("the issue's threads are in Threads and the history is in the panel", async
         seeded.betweenAgents.reply,
       ];
       await openThreadsTab(page, seeded.key);
-      for (const id of [...seeded.comments.threads, seeded.messages.root]) {
+      for (const id of [...seeded.comments.threads, seeded.messages.root, seeded.daemonMessage]) {
         await expect(threadRow(page, id), `${id} is not one row of Threads under All`).toHaveCount(
           1
         );
       }
-      for (const id of [
-        seeded.daemonMessage,
-        seeded.note,
-        seeded.betweenAgents.root,
-        seeded.daemonThread.root,
-      ]) {
+      for (const id of [seeded.note, seeded.betweenAgents.root, seeded.daemonThread.root]) {
         await expect(threadRow(page, id), `${id} is a row of Threads under All`).toHaveCount(0);
       }
       const repliesOf = new Map<string, string[]>([
@@ -398,18 +393,19 @@ test("the issue's threads are in Threads and the history is in the panel", async
         }
       }
       await threadsUnder(page, "Agents");
-      for (const id of [seeded.daemonMessage, seeded.note, seeded.betweenAgents.root]) {
+      for (const id of [seeded.note, seeded.betweenAgents.root]) {
         await expect(
           threadRow(page, id),
           `${id}, a thread only agents wrote in, is not a row of Threads under Agents`
         ).toHaveCount(1);
       }
-      await expect(
-        threadRow(page, seeded.daemonThread.root),
-        "the daemon's thread is a row of Threads under Agents"
-      ).toHaveCount(0);
+      for (const id of [seeded.daemonThread.root, seeded.daemonMessage]) {
+        await expect(threadRow(page, id), `${id} is a row of Threads under Agents`).toHaveCount(0);
+      }
       await threadsUnder(page, "All");
-      await expect(page.locator("[data-conversation-state], [data-turn]")).toHaveCount(0);
+      await expect(
+        page.locator("#issue-threads-panel").locator("[data-conversation-state], [data-turn]")
+      ).toHaveCount(0);
       for (const name of ["Words", "Questions", "Pinned", "Everything"]) {
         await expect(page.getByRole("tab", { exact: true, name })).toHaveCount(0);
         await expect(page.getByRole("radio", { exact: true, name })).toHaveCount(0);

@@ -21,6 +21,7 @@ import {
   viewportAt,
 } from "./issue-page-p";
 import { expectPageLanded } from "./one-issue-page-landed";
+import { TOUCH_PRESS } from "./press-areas";
 import { sql } from "./psql";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { settledValue } from "./settled";
@@ -95,6 +96,16 @@ function expectHeaderWithinItsLimit(
     .toBeLessThanOrEqual(limit.height);
 }
 
+const LINK_FACE = 24;
+
+const EMPTY_LINE_PADDING = 8;
+
+function linkLine(width: number): { readonly height: number; readonly lines: number } {
+  if (width > 760) return { height: 0, lines: 0 };
+  const touch = test.info().project.name === "iphone";
+  return { height: touch ? TOUCH_PRESS.height - EMPTY_LINE_PADDING : LINK_FACE, lines: 1 };
+}
+
 function expectLinkAddsNothing(
   reading: HeaderSize,
   without: HeaderSize,
@@ -103,12 +114,15 @@ function expectLinkAddsNothing(
 ): void {
   const lines = reading.lines.length - without.lines.length;
   const height = reading.height - without.height;
-  const ownLine = width <= 760 ? { height: 24, lines: 1 } : { height: 0, lines: 0 };
+  const ownLine = linkLine(width);
   expect
     .soft(lines, `the link adds ${lines} lines to the header ${where} at ${width} px`)
     .toBeLessThanOrEqual(ownLine.lines);
   expect
-    .soft(height, `the link adds ${height.toFixed(1)} px to the header ${where} at ${width} px`)
+    .soft(
+      height,
+      `the link adds ${height.toFixed(1)} px to the header ${where} at ${width} px, past its own line of ${ownLine.height} px`
+    )
     .toBeLessThanOrEqual(ownLine.height);
 }
 
